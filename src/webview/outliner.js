@@ -1034,6 +1034,7 @@ var Outliner = (function() {
     // 検索モードアイコン (Lucide風SVG)
     var ICON_TREE_MODE = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>';
     var ICON_FOCUS_MODE = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>';
+    var ICON_COL_MENU = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
     var ICON_MENU = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>';
     // outliner の表示の履歴（スコープ・検索）の Back / Forward。Notes パネルの Recent の Back / Forward（< >）と見分けるため ← →（Lucide arrow-left / right）
     var ICON_NAV_BACK = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>';
@@ -2838,6 +2839,8 @@ var Outliner = (function() {
         label.className = 'outliner-col-header-label';
         label.textContent = col.name || '';
         el.appendChild(label);
+        // 右端のメニューボタン: 右クリックと同じメニューを出す（右クリックに気づかなくても列の操作が分かるように）
+        el.appendChild(createColumnMenuButton(col));
 
         // outliner 列以外: D&D 並べ替え + 右クリック menu (rename / insert / remove)
         // outliner 列: D&D 不可、右クリック menu のみ (rename / insert right)
@@ -2857,6 +2860,38 @@ var Outliner = (function() {
 
         // 右端「+ Add column」ボタンは最後の列のヘッダー右に置く (renderTableMode 終端で追加)
         return el;
+    }
+
+    /** 列ヘッダー右端のメニューボタン。押すとボタンの下に右クリックと同じメニュー。開いているときにもう一度押すと閉じる */
+    function createColumnMenuButton(col) {
+        var btn = document.createElement('button');
+        btn.className = 'outliner-col-menu-btn';
+        btn.type = 'button';
+        btn.draggable = false;
+        btn.title = 'Column menu';
+        btn.setAttribute('aria-label', 'Column menu');
+        btn.setAttribute('aria-haspopup', 'menu');
+        btn.innerHTML = ICON_COL_MENU;
+        // ヘッダーの D&D（並べ替え）を始めない: dragstart はヘッダー（draggable の親）に来るので、押している間だけ親を draggable から外す
+        btn.addEventListener('mousedown', function (e) {
+            e.stopPropagation();
+            var headerEl = btn.parentNode;
+            if (!headerEl || !headerEl.draggable) return;
+            headerEl.draggable = false;
+            window.addEventListener('mouseup', function () { headerEl.draggable = true; }, { once: true, capture: true });
+        });
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            var existing = document.querySelector('.outliner-col-ctx-menu');
+            if (existing && existing.__anchorEl === btn) {
+                existing.__close();
+                return;
+            }
+            var r = btn.getBoundingClientRect();
+            openColumnContextMenu({ clientX: r.left, clientY: r.bottom + 2 }, col, { anchorEl: btn });
+        });
+        return btn;
     }
 
     /** Add column ボタン (一番右の列の resize handle 横に置く想定。F2.3 で full impl) */
@@ -4712,12 +4747,23 @@ var Outliner = (function() {
         });
     }
 
-    function openColumnContextMenu(e, col) {
+    /** e = 置く位置（clientX / clientY）。opts.anchorEl = 開いたボタン（その mousedown では閉じない — ボタンの click で開閉する） */
+    function openColumnContextMenu(e, col, opts) {
+        var anchorEl = (opts && opts.anchorEl) || null;
         // 既存 menu があれば消す
         var existing = document.querySelector('.outliner-col-ctx-menu');
-        if (existing) existing.parentNode.removeChild(existing);
+        if (existing) existing.__close();
         var menu = document.createElement('div');
         menu.className = 'outliner-col-ctx-menu';
+        menu.setAttribute('role', 'menu');
+        menu.__anchorEl = anchorEl;
+        menu.__close = closeMenu;
+        if (anchorEl) anchorEl.classList.add('is-open');
+        function closeMenu() {
+            if (menu.parentNode) menu.parentNode.removeChild(menu);
+            document.removeEventListener('mousedown', outside, true);
+            if (anchorEl) anchorEl.classList.remove('is-open');
+        }
         menu.style.position = 'fixed';
         menu.style.left = e.clientX + 'px';
         menu.style.top = e.clientY + 'px';
@@ -4732,7 +4778,7 @@ var Outliner = (function() {
             item.addEventListener('mousedown', function (ev) { ev.stopPropagation(); });
             item.addEventListener('click', function (ev) {
                 ev.stopPropagation();
-                if (menu.parentNode) menu.parentNode.removeChild(menu);
+                closeMenu();
                 handler();
             });
             menu.appendChild(item);
@@ -4783,12 +4829,11 @@ var Outliner = (function() {
         // typeof ガードは登録漏れ時に silent no-op になるため使わず、未登録は即座に分かる形にする。
         window.__menuPlacement.place(menu, { x: e.clientX, y: e.clientY });
         function outside(ev) {
-            if (!menu.contains(ev.target)) {
-                if (menu.parentNode) menu.parentNode.removeChild(menu);
-                document.removeEventListener('mousedown', outside, true);
-            }
+            if (menu.contains(ev.target)) return;
+            if (anchorEl && anchorEl.contains(ev.target)) return;
+            closeMenu();
         }
-        setTimeout(function () { document.addEventListener('mousedown', outside, true); }, 0);
+        setTimeout(function () { if (menu.parentNode) document.addEventListener('mousedown', outside, true); }, 0);
     }
 
     /** 列名 rename 用ダイアログ (window.prompt を避けてカスタム実装、blur 競合回避) */

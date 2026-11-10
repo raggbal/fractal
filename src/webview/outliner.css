@@ -1729,6 +1729,32 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+/* 列ヘッダー右端のメニューボタン（右クリックと同じメニュー）。普段は薄く、ヘッダーの hover・開いている間ははっきり */
+.outliner-col-menu-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    margin-left: 4px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.35;
+    cursor: pointer;
+}
+.outliner-col-header:hover .outliner-col-menu-btn,
+.outliner-col-menu-btn:focus-visible,
+.outliner-col-menu-btn.is-open {
+    opacity: 1;
+}
+.outliner-col-menu-btn:hover,
+.outliner-col-menu-btn.is-open {
+    background: var(--fr-color-fill-hover);
+}
 /* resize handle: header 右端に絶対配置、列境界とぴったり重なる。
  * 通常は width 5px の透明 hit area。hover/active 時に visible bar 2px (notes-resize-handle と統一)
  * のため、`::before` (overlay) を column 中心軸に表示。 */
