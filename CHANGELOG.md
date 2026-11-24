@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The extension bundle size limit used by the build check is now 3.25 MB (was 3 MB)
 
 ### Fixed
+- **Dropping from the VS Code Explorer with Shift did nothing** on the note tree, the outliner and the mindmap when the mouse was held still before releasing — VS Code then gives the page the drag's enter and the drop with nothing in between, and Fractal only accepted a drop once the drag had moved over it. Drops are now accepted as soon as the drag enters (also in Kiro)
 - **Move to Other Note on an outline** now brings the nodes' attachments and images to the other note (they were left behind, and the moved outline pointed at missing files)
 - **Move to Other Note** no longer deletes a file that a remaining tree item still uses
 - **Moving a markdown inside a linked folder** no longer trashes an image that an HTML in that folder still uses

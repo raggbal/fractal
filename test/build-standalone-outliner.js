@@ -90,6 +90,8 @@ editorScript = editorScript
 
 const sidePanelBridgeScript = fs.readFileSync(sidePanelBridgePath, 'utf-8');
 // FR-MFIT (sprint 20260901-075849 / ADRL-0109): menu-placement を本番 inline と対で登録する
+// 外から来た D&D を dragenter でも受け付ける（src/shared/drag-enter-accept.js）。本番 inline と対で登録する
+const dragEnterAcceptScript = fs.readFileSync(path.join(__dirname, '../src/shared/drag-enter-accept.js'), 'utf-8');
 const menuPlacementScript = fs.readFileSync(path.join(__dirname, '../src/shared/menu-placement.js'), 'utf-8');
 // FR-MSEL-02/04 (TASK-30): 複数選択 payload の正規化（本番 inline と対で 6 点登録）
 const batchPayloadScript = fs.readFileSync(path.join(__dirname, '../src/shared/batch-payload.js'), 'utf-8');
@@ -481,7 +483,7 @@ result = safeReplace(result, '__SHORTCUT_LIST_SCRIPT__', shortcutListScript);
 result = safeReplace(result, '__SHORTCUT_HUD_SCRIPT__', shortcutHudScript);
 result = safeReplace(result, '__SIDEPANEL_OVERFLOW_SCRIPT__', sidePanelOverflowScript);
 result = safeReplace(result, '__EDITOR_SCRIPT__', editorScript);
-result = safeReplace(result, '__LINK_PARSER_SCRIPT__', menuPlacementScript + '\n' + batchPayloadScript + '\n' + linkParserScript);
+result = safeReplace(result, '__LINK_PARSER_SCRIPT__', dragEnterAcceptScript + '\n' + menuPlacementScript + '\n' + batchPayloadScript + '\n' + linkParserScript);
 result = safeReplace(result, '__SIDEPANEL_BRIDGE__', sidePanelBridgeScript);
 result = safeReplace(result, '__TEST_HOST_BRIDGE__', testOutlinerHostBridge);
 result = safeReplace(result, '__OUTLINER_CELL_SCRIPT__', outlinerCellScript);

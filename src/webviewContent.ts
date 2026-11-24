@@ -94,6 +94,10 @@ export function getWebviewContent(
     // （window.__menuPlacement）。editor.js が消費するため、それより前に注入する。
     // 本番 inline はここ + ハーネス build-standalone.js の両方に要登録
     // （片方だけだと実機 silent no-op: generator_failures 2026-08-17 / TC-MFIT-03 が番人）
+    // 外から来た D&D を dragenter でも受け付ける（window.__dragEnterAccept）。VS Code の Explorer + Shift で
+    // dragenter のすぐあとに drop が来るとき用。受け口の処理より前に注入する。本番 inline はここ + ハーネス build の両方に要登録
+    const dragEnterAcceptScript = fs.readFileSync(
+        path.join(__dirname, 'shared', 'drag-enter-accept.js'), 'utf8');
     const menuPlacementScript = fs.readFileSync(
         path.join(__dirname, 'shared', 'menu-placement.js'), 'utf8');
     // FR-MSEL-02/04 (sprint 20260901-075849 / TASK-30): 複数選択 payload の正規化を共有する
@@ -189,6 +193,7 @@ export function getWebviewContent(
         ${hostBridgeScript}
     </script>
     <script nonce="${nonce}">
+        ${dragEnterAcceptScript}
         ${menuPlacementScript}
         ${batchPayloadScript}
     </script>
