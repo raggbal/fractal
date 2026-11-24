@@ -44,6 +44,6 @@
   "config.toolbarMode.title": "工具列",
   "config.translateTerminology.description": "術語的 CSV 或 TMX 檔案（絕對、~ 或相對於工作區），或 Amazon Translate 中已有的術語庫名稱。檔案用「Fractal: Update Translate Terminology」上傳（以檔名命名）。",
   "config.translateTerminology.title": "翻譯術語庫",
-  "config.viewerHtmlAllowScripts.description": "在沙箱中執行檔案檢視器開啟的 HTML 檔案的指令碼（無法存取你的檔案；fetch / XHR 被封鎖）。每個檔案仍可用檢視器的「Allow scripts」按鈕切換。",
+  "config.viewerHtmlAllowScripts.description": "在沙箱中執行檔案檢視器開啟的 HTML 檔案的指令碼。指令碼只能看到檢視器嵌入頁面的、HTML 旁邊的圖片、樣式、字型與指令碼，無法存取其他檔案；fetch / XHR 被封鎖。每個檔案仍可用檢視器的「Allow scripts」按鈕切換。",
   "config.viewerHtmlAllowScripts.title": "執行 HTML 檔案中的指令碼"
 }

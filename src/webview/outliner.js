@@ -1905,9 +1905,20 @@ var Outliner = (function() {
      *   - Streamed (50MB < size ≤ 1GB): chunked transfer via dropStream*
      *
      * Limits (large path): 1GB per file, 1GB total per drop, max 10 files.
+     *
+     * spec 20261119-1746 D4: 落とした全項目の場所が取れた（Electron 版の preload が出す）ときは、エクスプローラーからの
+     * D&D と同じ経路（dropVscodeUrisImport = host が場所から読む。HTML・md が参照するファイルも運べる / フォルダは
+     * host が Import folder の経路へ）で送り、上の 2 つは通らない（50MB 超も同じ）。mindmap の Finder drop もここを通る。
      */
     async function handleFilesDrop(e, targetNodeId, position) {
         var dt = e.dataTransfer;
+        // 場所は drop の最中（最初の await より前）に読む。取れない（VS Code 版）ときは null = 下の従来の中身の経路
+        var finderUris = (window.__fractalFinderDrop && typeof host.dropVscodeUrisImport === 'function')
+            ? window.__fractalFinderDrop.uris(dt) : null;
+        if (finderUris) {
+            importDroppedUris(finderUris, targetNodeId, position);
+            return;
+        }
         var bufferedItems = [];   // ≤ 50MB → existing buffered import
         var streamItems = [];     // > 50MB → streaming import (only "file" kind)
         var rejectedFolders = [];
@@ -2192,7 +2203,11 @@ var Outliner = (function() {
     function handleVscodeUrisDrop(e, targetNodeId, position) {
         var raw = e.dataTransfer.getData('application/vnd.code.uri-list') || '';
         var uris = raw.split(/\r?\n/).map(function(s) { return s.trim(); }).filter(Boolean);
-        if (uris.length === 0) return;
+        importDroppedUris(uris, targetNodeId, position);
+    }
+    /** URI の列を host へ（エクスプローラーの uri-list と、場所の取れた Finder の D&D — spec 20261119-1746 D4 — が共用） */
+    function importDroppedUris(uris, targetNodeId, position) {
+        if (uris.length === 0) { return; }
         host.dropVscodeUrisImport(uris, targetNodeId, position);
     }
 

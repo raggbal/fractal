@@ -2,7 +2,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as flatLayout from './flat-layout';
 import * as assetMover from './notes-asset-mover';
-import { isUnderNoteDir, collectMdLinkClosure, applyLinkUrlRewrites, extractAllAssetRefs, generateUniqueFileNamePreserving, copyEntityWithUniquify } from './paste-asset-handler';
+import { isUnderNoteDir, collectMdLinkClosure, applyLinkUrlRewrites, extractAllAssetRefs, generateUniqueFileNamePreserving, copyFileEntity, normalizeMdLinkKeys } from './paste-asset-handler';
+import type { MdPasteAssetReport } from './paste-asset-handler';
+import { isHtmlFileName, htmlDestForNote, isRealPathUnderRoots } from './html-asset-transfer';
+import type { HtmlTransferResult } from './html-asset-transfer';
+import { buildUniqueDrawioName } from './drawioTemplate';
 import { safeResolveUnderDir } from './path-safety';
 import { HistoryEntry, HistoryPane, historyPaneOf, pushHistoryEntry } from './history-store';
 import { extractFirstH1, parseAtxHeadingText, setFirstH1, writeFileIfChanged } from './md-h1-utils';
@@ -56,6 +60,97 @@ export interface NoteTreeFolder {
 }
 
 export type NoteTreeItem = NoteTreeFile | NoteTreeFolder;
+
+/**
+ * spec 20261119-1746-html-asset-import: 運んだ HTML 1 つぶんの結果（name = 元の名前）。
+ * notifyHtmlAssetResults にそのまま渡せる形。呼ぶ側は 1 回の操作ぶん集めてから 1 回知らせる。
+ */
+export interface HtmlCarryResult {
+    name: string;
+    result: HtmlTransferResult;
+}
+
+/** Move to Other Note の元の後始末の候補（notes-asset-mover.cleanupMovedAssets と同じ形） */
+type MoveCleanupCandidate = { absPath: string; recursive: boolean; isSharedAsset: boolean };
+
+/** p が dirs（path.resolve 済み）のどれかの中か。フォルダそのものは含まない（判定は isUnderNoteDir） */
+function isInsideAnyDir(p: string, dirs: string[]): boolean {
+    const r = path.resolve(p);
+    return dirs.some((d) => r !== d && isUnderNoteDir(r, d));
+}
+
+/** p に何かあるか（ファイル・フォルダ・リンク切れの symlink も — lstat） */
+function lexists(p: string): boolean {
+    try { fs.lstatSync(p); return true; } catch { return false; }
+}
+
+/** dir の下の全部のパス（dir からの相対。symlink のフォルダはたどらない）。無ければ空 */
+function listTreeRel(dir: string): Set<string> {
+    const out = new Set<string>();
+    const walk = (d: string, rel: string): void => {
+        let ents: fs.Dirent[] = [];
+        try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const e of ents) {
+            const r = rel ? path.join(rel, e.name) : e.name;
+            out.add(r);
+            if (e.isDirectory()) { walk(path.join(d, e.name), r); }
+        }
+    };
+    walk(dir, '');
+    return out;
+}
+
+/** 移動先で重ならない名前（drawio の多重拡張子は foo-1.drawio.svg — handleFileAsset と同じ。ほかは正典 generateUniqueFileNamePreserving） */
+function uniqueAssetName(dir: string, name: string): string {
+    return /\.drawio\.(svg|png)$/i.test(name)
+        ? buildUniqueDrawioName(name, (n) => fs.existsSync(path.join(dir, n)))
+        : generateUniqueFileNamePreserving(dir, name);
+}
+
+/**
+ * spec 20261119-1746 data-safety F1: Move to Other Note の移動先へのコピーの記録（失敗したときの巻き戻し用）。
+ * 巻き戻しで消すのは、この移動で新しくできたパスだけ。前からあった移動先のファイル・フォルダは消さない
+ * （md の資産の同じ名前のコピーで上書きしたものも消さない — 中身は戻せないが、消すよりよい）。
+ */
+class DstCopyJournal {
+    /** この移動で作ったパス（フォルダなら中身ごとこの移動のもの） */
+    private readonly made: string[] = [];
+    /** 前からあったフォルダと、そのときの中身（dir からの相対）。巻き戻しでは増えた分だけ消す */
+    private readonly grown: Array<{ dir: string; before: Set<string> }> = [];
+
+    /** これから dst（ファイル）を書く。まだ何もなければ巻き戻しで消すものに入れる（あれば消さない） */
+    file(dst: string): void {
+        if (!lexists(dst)) { this.made.push(dst); }
+    }
+    /** これから dir の中に書く。前からあれば今の中身を覚え、無ければ dir ごと消すものに入れる */
+    dir(dir: string): void {
+        if (lexists(dir)) { this.grown.push({ dir, before: listTreeRel(dir) }); } else { this.made.push(dir); }
+    }
+    /** mkdirSync（recursive）が作った一番上のフォルダ（undefined = 作っていない） */
+    mkdir(made: string | undefined): void {
+        if (made) { this.made.push(made); }
+    }
+    rollback(): void {
+        for (const g of this.grown) {
+            // 子から先に（長いパスほど深い）
+            const added = Array.from(listTreeRel(g.dir)).filter((r) => !g.before.has(r)).sort((a, b) => b.length - a.length);
+            for (const r of added) {
+                try { fs.rmSync(path.join(g.dir, r), { recursive: true, force: true }); } catch { /* noop */ }
+            }
+        }
+        for (const p of this.made.slice().reverse()) {
+            try { fs.rmSync(p, { recursive: true, force: true }); } catch { /* noop */ }
+        }
+    }
+}
+
+/** spec 20261119-1746 data-safety F1: Move to Other Note が移動先の名前と重ならない名前で運んだ資産（元の実体 path.resolve → 移動先の実体） */
+interface MovedAddedAssets {
+    /** node の添付・画像（HTML 以外） */
+    files: Map<string, string>;
+    /** HTML（node の添付・md の 📎）と、参照先を運んだ結果 */
+    html: Map<string, { dstAbs: string; result: HtmlTransferResult }>;
+}
 
 export interface NoteStructure {
     version: number;
@@ -281,7 +376,6 @@ export class NotesFileManager {
         index: number,
         bytes?: Buffer | Uint8Array
     ): string {
-        const id = NotesFileManager.generateOutlineId();
         const filesDir = flatLayout.resolveMdFilesDir(this.mainFolderPath);
         try { fs.mkdirSync(filesDir, { recursive: true }); } catch { /* ignore */ }
         // §4y sanitize → §4z uniquify（generateUniqueFileNamePreserving が入口で basename + 厳密名 ./.. ガード）
@@ -293,9 +387,47 @@ export class NotesFileManager {
         } catch (e) {
             console.error('[NotesFileManager] registerTreeFile write error:', e);
         }
+        return this.insertTreeFileItem(uniqueName, title, parentId, index);
+    }
 
+    /**
+     * registerTreeFile の path 版（spec 20261119-1746-html-asset-import — 場所の分かる口: エクスプローラーの D&D・+file・
+     * フォルダの登録・linkedfd → ツリー）。実体のコピーは正典 copyFileEntity:
+     * - HTML は参照先ごと（transferHtmlWithAssets — 画像 → images/・ほか → files/・URL を書き換え）。運ぶのは HTML のフォルダと
+     *   opts.sourceRoots の中を指す参照だけ（D2）。HTML の名前は registerTreeFile と同じ §4y sanitize + §4z uniquify
+     * - それ以外は registerTreeFile と同じ（files/ へ sanitize + uniquify してコピー）
+     * 実体をコピーできなければ登録しない（registerTreeFile と違い、実体の無い項目を作らない）。
+     * @returns 登録した item id と、HTML なら運んだ結果（outside・failed・truncated は呼ぶ側が notifyHtmlAssetResults で知らせる）/ null
+     */
+    registerTreeFileFromPath(
+        srcAbs: string,
+        title: string,
+        parentId: string | null,
+        index: number,
+        opts?: { sourceRoots?: string[]; report?: MdPasteAssetReport }
+    ): { id: string; html: HtmlTransferResult | null } | null {
+        try {
+            if (!srcAbs || !fs.statSync(srcAbs).isFile()) { return null; }
+        } catch {
+            return null;
+        }
+        const sanitized = NotesFileManager.sanitizeTreeFileName(path.basename(srcAbs));
+        const r = copyFileEntity(srcAbs, htmlDestForNote(this.getMdImagesDirPath(), this.getMdFilesDirPath()), sanitized, {
+            sourceRoots: opts?.sourceRoots,
+            report: opts?.report,
+        });
+        if (!r) {
+            console.error('[NotesFileManager] registerTreeFileFromPath error: copy failed:', srcAbs);
+            return null;
+        }
+        return { id: this.insertTreeFileItem(r.newName, title, parentId, index), html: r.html };
+    }
+
+    /** tree file item（ext:'file'）を台帳に足す（実体は files/<filename> に置いてあること）。registerTreeFile 系の共通部 */
+    private insertTreeFileItem(filename: string, title: string, parentId: string | null, index: number): string {
+        const id = NotesFileManager.generateOutlineId();
         const structure = this.getStructure();
-        structure.items[id] = { type: 'file', id, title: title || uniqueName, ext: 'file', filename: uniqueName };
+        structure.items[id] = { type: 'file', id, title: title || filename, ext: 'file', filename };
 
         const siblings = parentId && structure.items[parentId]?.type === 'folder'
             ? (structure.items[parentId] as NoteTreeFolder).childIds
@@ -1761,11 +1893,17 @@ export class NotesFileManager {
      * - .out: `<src>/<id>.out` + pageDir `<src>/<id>/`（pages/assets 丸ごと）を dst へ移動。
      * - .md : `<src>/_notes_md/<id>.md` + その md が参照する images/files を dst の `_notes_md/` へ移動。
      * - id が dst で衝突する場合は dst 用に採番し直す（ファイル名・pageDir・構造 id を一貫更新）。
-     * - copy→検証→元削除の順で、途中失敗時は dst の部分コピーを cleanup（NFR-03）。
+     * - copy→検証→元削除の順で、途中失敗時は dst の部分コピーを cleanup（NFR-03）。消すのはこの移動で dst に新しくできたものだけ
+     *   （前からあった dst のファイルは消さない — spec 20261119-1746 data-safety F1）。
+     * - spec 20261119-1746-html-asset-import: 運ぶ HTML（tree file item・md の 📎・.out の node の添付）は参照先も運ぶ。
+     *   .out は node の添付（filePath）と画像も運ぶ（D10）。元の資産は、ほかの item・HTML が使わないものだけ消す（D5）
+     * - node の添付・画像と HTML（と参照先）は移動先の名前と重ならない名前（-N）で運び、移動先の .out の node・md のリンクを書き換える
+     *   （移動先の同じ名前のファイルは上書きしない — data-safety F1）。参照先を全部は運べなかった HTML は元に残す（コピー扱い — F4）
      *
+     * @param opts.htmlResults 運んだ HTML の結果を積む（呼ぶ側が notifyHtmlAssetResults で 1 回知らせる）
      * @returns 移動先での新 id（成功時）/ null（対象が file でない・存在しない等）
      */
-    moveFileItemToOtherNote(itemId: string, dstFolderPath: string): string | null {
+    moveFileItemToOtherNote(itemId: string, dstFolderPath: string, opts?: { htmlResults?: HtmlCarryResult[] }): string | null {
         const structure = this.getStructure();
         const item = structure.items[itemId];
         if (!item || item.type !== 'file') { return null; }
@@ -1773,7 +1911,7 @@ export class NotesFileManager {
         //   .md/.out closure 機構に載せない（else-out に落とすと <src>/<uuid>.out が無く copy されず、
         //   dst に実体なし item が登録される回帰 = TC-TF-17 counterfactual）。
         if (item.ext === 'file') {
-            return this._moveTreeFileToOtherNote(itemId, item, dstFolderPath);
+            return this._moveTreeFileToOtherNote(itemId, item, dstFolderPath, opts?.htmlResults);
         }
         // FR-FLV (data-model §5 #4): folder link は Move Other Note 対象外（UI 非表示 + host 直叩き防御）。
         //   else-out に落とすと <src>/<id>.out が無いのに .out 複製経路へ流れる（TC-FLV-18 counterfactual）。
@@ -1790,6 +1928,8 @@ export class NotesFileManager {
 
         // コピー対象 (src 絶対パス → dst 絶対パス) を収集
         const copies: Array<{ src: string; dst: string; recursive: boolean }> = [];
+        // spec 20261119-1746: note の共有の画像・添付フォルダ（運ぶ資産・消してよい候補の範囲。D10 / N18）
+        const sharedDirs = this._sharedAssetDirs();
         // move-other-note-recursive-md: md 再帰移動の状態（.md / .out(flat) 両分岐が plan から充填）
         let mdClosureIdMap = new Map<string, string>();     // srcMdAbs → dst 新 id（起点 + closure）
         let mdMoveClosureAbs = new Set<string>();            // move する closure md（src 削除・structure 除去）
@@ -1800,6 +1940,8 @@ export class NotesFileManager {
         // notes-flat-storage (2026-07-07): flat .out は per-id フォルダを持たない。
         // page md は Note 直下、images/files は共有。フラットかどうかを .out の pageDir で判定。
         let outIsFlat = false;
+        // spec 20261119-1746 D10: .out の node の添付・画像（下のコピーで移動先の名前と重ならない名前にする — data-safety F1）
+        let nodeAssets: string[] = [];
         const srcOutPath = path.join(this.mainFolderPath, `${itemId}.out`);
         if (ext === 'out') {
             copies.push({ src: srcOutPath, dst: path.join(dstFolderPath, `${newId}.out`), recursive: false });
@@ -1837,6 +1979,10 @@ export class NotesFileManager {
                         mdClosureItemIds = plan.mdClosureItemIds;
                         hasMdClosurePlan = true;
                     }
+                    // spec 20261119-1746 D10: node の添付（filePath）と画像（images[]）も運ぶ（今までは運ばず元に孤児が残っていた）。
+                    // 同じ名前の計画（cpSync）には乗せない（移動先の同じ名前のファイルを上書きする — data-safety F1）。
+                    // 下のコピーで -N にして、移動先の .out の node を書き換える。元の後始末は下の候補に足す
+                    nodeAssets = this._outNodeAssetPaths(outData, sharedDirs);
                 } catch { /* .out 読めなければ本体だけ移動 */ }
             }
         } else {
@@ -1858,22 +2004,41 @@ export class NotesFileManager {
             mdClosureItemIds = plan.mdClosureItemIds;
             hasMdClosurePlan = true;
         }
+        // spec 20261119-1746 N18 / data-safety F1: md・page md の 📎 の HTML は同じ名前の計画から外す（参照先ごと移動先の名前と
+        // 重ならない名前で運び、md のリンクを書き換える — 下のコピー）。md のほかの資産は今までどおり同じ名前（範囲外）
+        const planHtml: string[] = [];
+        for (let i = copies.length - 1; i >= 0; i--) {
+            const c = copies[i];
+            if (c.recursive || !isHtmlFileName(c.src) || !isInsideAnyDir(c.src, sharedDirs)) { continue; }
+            planHtml.unshift(path.resolve(c.src));
+            copies.splice(i, 1);
+        }
 
-        // copy フェーズ (dst に配置)。失敗したら dst の作成済みを cleanup。
-        const created: string[] = [];
+        // copy フェーズ (dst に配置)。失敗したら、この移動で dst に新しくできたものだけ消す
+        // （前からあった dst のファイルは消さない — data-safety F1。journal が cpSync の前に有無を記録する）。
+        const journal = new DstCopyJournal();
+        let added: MovedAddedAssets = { files: new Map(), html: new Map() };
         try {
+            const fresh = new Map<string, string>(); // 同じ名前の計画で、前から無かった名前へ運んだファイル（元 → 移動先）
             for (const c of copies) {
                 if (!fs.existsSync(c.src)) { continue; }
-                fs.mkdirSync(path.dirname(c.dst), { recursive: true });
+                const isNew = !lexists(c.dst);
+                if (c.recursive) { journal.dir(c.dst); } else { journal.file(c.dst); }
+                journal.mkdir(fs.mkdirSync(path.dirname(c.dst), { recursive: true }));
                 fs.cpSync(c.src, c.dst, { recursive: c.recursive });
-                created.push(c.dst);
+                if (isNew && !c.recursive && fs.lstatSync(c.src).isFile()) { fresh.set(path.resolve(c.src), c.dst); }
             }
+            // spec 20261119-1746 D10 / N18: node の添付・画像と HTML（参照先も）は移動先の名前と重ならない名前で運び、参照を書き換える
+            added = this._copyAddedAssets(nodeAssets, planHtml, dstFolderPath, fresh, journal);
+            if (ext === 'out' && outIsFlat) { this._rewriteMovedOutNodeRefs(path.join(dstFolderPath, `${newId}.out`), added); }
+            if (hasMdClosurePlan) { this._rewriteMovedMdHtmlLinks(mdClosureIdMap, dstFm, added.html); }
         } catch (e) {
-            for (const d of created) {
-                try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* noop */ }
-            }
+            journal.rollback();
             console.error('[NotesFileManager] moveFileItemToOtherNote copy error:', e);
             return null;
+        }
+        if (opts?.htmlResults) {
+            for (const [src, h] of added.html) { opts.htmlResults.push({ name: path.basename(src), result: h.result }); }
         }
 
         // dst 構造に登録 (rootIds 先頭)。.out は title/pageDir を newId に合わせる。
@@ -1956,14 +2121,10 @@ export class NotesFileManager {
                 movedIds.add(path.basename(srcMdAbs, '.md'));
                 if (dstNewId) { movedIds.add(dstNewId); }
             }
-            // 共有アセット dir（basename が images/files 配下か）を判定するためのパス集合
-            const sharedImagesDir = path.join(this.mainFolderPath, 'images');
-            const sharedFilesDir = path.join(this.mainFolderPath, 'files');
-            const isShared = (p: string): boolean => {
-                const d = path.dirname(p);
-                return d === sharedImagesDir || d === sharedFilesDir;
-            };
-            const candidates: { absPath: string; recursive: boolean; isSharedAsset: boolean }[] = [];
+            // 共有アセット dir（images/・files/ の中か）。spec 20261119-1746: HTML の参照先・node の添付は
+            // images/・files/ の下の階層にもありうるので「中にある」で見る（共有なら残留参照の判定を通る = 消しすぎない側）
+            const isShared = (p: string): boolean => isInsideAnyDir(p, sharedDirs);
+            const candidates: MoveCleanupCandidate[] = [];
             if (ext === 'out') {
                 const srcOut = path.join(this.mainFolderPath, `${itemId}.out`);
                 candidates.push({ absPath: srcOut, recursive: false, isSharedAsset: false });
@@ -1991,7 +2152,18 @@ export class NotesFileManager {
                     candidates.push({ absPath: c.src, recursive: false, isSharedAsset: isShared(c.src) });
                 }
             }
-            assetMover.cleanupMovedAssets(this.mainFolderPath, movedIds, candidates);
+            // spec 20261119-1746 D10 / N18: -N で運んだ node の資産と HTML（と運べた参照先）も候補（images/・files/ の中だけ。ほかの item・
+            // HTML が使うものは _cleanupMovedSources が残す）。参照先を全部は運べなかった HTML（コピーの失敗・上限）は、HTML も参照先も
+            // 元に残す（コピー扱い — data-safety F4。移動先の HTML の運べなかった URL は元のまま）
+            for (const src of added.files.keys()) { candidates.push({ absPath: src, recursive: false, isSharedAsset: true }); }
+            for (const [src, h] of added.html) {
+                if (h.result.failed.length > 0 || h.result.truncated) { continue; }
+                candidates.push({ absPath: src, recursive: false, isSharedAsset: true });
+                for (const a of h.result.copied) {
+                    if (isInsideAnyDir(a, sharedDirs)) { candidates.push({ absPath: path.resolve(a), recursive: false, isSharedAsset: true }); }
+                }
+            }
+            for (const d of this._cleanupMovedSources(structure, null, movedIds, candidates)) { this.docCache.evict(d); }
         } catch (e) {
             console.error('[NotesFileManager] moveFileItemToOtherNote src cleanup error:', e);
         }
@@ -2019,28 +2191,49 @@ export class NotesFileManager {
     /**
      * FR-TF-18 (§4l): file 実体を別 note の files/ へコピーする共有部品（sanitize §4y + uniquify §4z）。
      * Move Other Note（src 掃除つき）と cross-note D&D（source orphan 契約 = src 不触）の両方が使う。
+     * spec 20261119-1746-html-asset-import（C8）: コピーは正典 copyFileEntity。HTML は参照先ごと
+     * （画像 → dst の images/・ほか → dst の files/・URL を書き換え）。運ぶのは opts.sourceRoots（省略時は実体の note —
+     * files/ の中の実体ならその 1 つ上。HTML は files/ から ../images/ を指す — D1）と HTML のフォルダの中を指す参照だけ（D2）。
+     * @param opts.htmlResults HTML を運んだ結果を積む（呼ぶ側が notifyHtmlAssetResults で 1 回知らせる）
      * @returns dst files/ 内の実体名（コピー失敗は null）
      */
-    static copyTreeFileEntityTo(srcEntityAbs: string, dstFolderPath: string): string | null {
+    static copyTreeFileEntityTo(
+        srcEntityAbs: string,
+        dstFolderPath: string,
+        opts?: { sourceRoots?: string[]; report?: MdPasteAssetReport; htmlResults?: HtmlCarryResult[] }
+    ): string | null {
         try {
             const dstFilesDir = flatLayout.resolveMdFilesDir(dstFolderPath);
             fs.mkdirSync(dstFilesDir, { recursive: true });
             const sanitized = NotesFileManager.sanitizeTreeFileName(path.basename(srcEntityAbs));
             // uniquify + copy は複製正典に委譲（TASK-01 集約 — sanitize/files 解決/返り値契約は不変）
-            const dstAbs = copyEntityWithUniquify(srcEntityAbs, dstFilesDir, sanitized);
-            if (!dstAbs) {
+            const r = copyFileEntity(srcEntityAbs, htmlDestForNote(flatLayout.resolveMdImagesDir(dstFolderPath), dstFilesDir), sanitized, {
+                sourceRoots: opts?.sourceRoots ?? NotesFileManager.noteRootsOfEntity(srcEntityAbs),
+                report: opts?.report,
+            });
+            if (!r) {
                 // 旧実装の外側 catch と同等の診断ログを復元（TASK-05 — canon は swallow 契約のまま）
                 console.error('[NotesFileManager] copyTreeFileEntityTo error: copy failed:', srcEntityAbs);
                 return null;
             }
-            return path.basename(dstAbs);
+            if (r.html && opts?.htmlResults) { opts.htmlResults.push({ name: path.basename(srcEntityAbs), result: r.html }); }
+            return r.newName;
         } catch (e) {
             console.error('[NotesFileManager] copyTreeFileEntityTo error:', e);
             return null;
         }
     }
 
-    private _moveTreeFileToOtherNote(itemId: string, item: NoteTreeFile, dstFolderPath: string): string | null {
+    /**
+     * spec 20261119-1746 D2: note の実体の参照先を運んでよい範囲（copyTreeFileEntityTo の既定）。
+     * files/ の中の実体ならその 1 つ上（= note・standalone outliner・md の添付の置き場）。ほかは HTML のフォルダだけ（[]）
+     */
+    private static noteRootsOfEntity(entityAbs: string): string[] {
+        const dir = path.dirname(path.resolve(entityAbs));
+        return path.basename(dir) === NotesFileManager.MD_FILES_SUBDIR ? [path.dirname(dir)] : [];
+    }
+
+    private _moveTreeFileToOtherNote(itemId: string, item: NoteTreeFile, dstFolderPath: string, htmlResults?: HtmlCarryResult[]): string | null {
         const structure = this.getStructure();
         const filename = item.filename;
         if (!filename) { return null; }
@@ -2050,9 +2243,12 @@ export class NotesFileManager {
         const dstFm = new NotesFileManager(dstFolderPath);
         const dstStructure = dstFm.getStructure();
 
-        // dst files/ へ copy（§4y sanitize + §4z uniquify — §4l 共有部品）
-        const dstName = NotesFileManager.copyTreeFileEntityTo(srcEntity, dstFolderPath);
+        // dst files/ へ copy（§4y sanitize + §4z uniquify — §4l 共有部品）。
+        // spec 20261119-1746 N18: HTML は参照先ごと（この note の中を指すものだけ — D2）
+        const carried: HtmlCarryResult[] = [];
+        const dstName = NotesFileManager.copyTreeFileEntityTo(srcEntity, dstFolderPath, { sourceRoots: [this.mainFolderPath], htmlResults: carried });
         if (!dstName) { return null; }
+        if (htmlResults) { htmlResults.push(...carried); }
 
         // dst 構造に登録（rootIds 先頭）
         let newId = itemId;
@@ -2063,6 +2259,11 @@ export class NotesFileManager {
         };
         dstStructure.rootIds.unshift(newId);
         dstFm.saveStructure();
+
+        // spec 20261119-1746 data-safety F4: HTML の参照先を全部は運べなかった（コピーの失敗・上限）ときは、元の HTML・参照先・
+        // ツリーの項目を残す（コピー扱い。移動先の HTML の運べなかった URL は元のまま = 元を消すと取り返せない）。
+        // 知らせるのは呼ぶ側（htmlResults の failed / truncated → notifyHtmlAssetResults）
+        if (carried.some((c) => c.result.failed.length > 0 || c.result.truncated)) { return newId; }
 
         // src 残留参照判定 → 実体削除 or 温存（§5）
         try {
@@ -2079,11 +2280,17 @@ export class NotesFileManager {
             if (!referencedByOtherFileItem) {
                 // (2) 他 .out/.md 本文の 📎 参照は cleanupMovedAssets 内の collectSurvivingAssetRefs が判定。
                 //     surviving に basename があれば削除スキップ（データロス防止）、無ければ削除。
-                assetMover.cleanupMovedAssets(
-                    this.mainFolderPath,
-                    new Set<string>([itemId, newId]),
-                    [{ absPath: srcEntity, recursive: false, isSharedAsset: true }]
-                );
+                const candidates: MoveCleanupCandidate[] = [{ absPath: srcEntity, recursive: false, isSharedAsset: true }];
+                // spec 20261119-1746 N18 / D5: HTML は運んだ参照先も候補（運んだ結果の copied = 運べた参照先の元のパス）。
+                // 消してよいのは note の images/・files/ の中だけ
+                if (isHtmlFileName(srcEntity) && carried.length > 0) {
+                    const sharedDirs = this._sharedAssetDirs();
+                    for (const a of carried[0].result.copied) {
+                        if (isInsideAnyDir(a, sharedDirs)) { candidates.push({ absPath: path.resolve(a), recursive: false, isSharedAsset: true }); }
+                    }
+                }
+                this._cleanupMovedSources(structure, itemId, new Set<string>([itemId, newId]), candidates)
+                    .forEach((d) => this.docCache.evict(d));
                 // SEC-3: src 実体が削除されうる経路なのでキャッシュも evict（temporal に残っても
                 // mtime 不一致で無効化されるが、本文テキストを残さない対称性を優先）
                 this.docCache.evict(srcEntity);
@@ -2097,6 +2304,177 @@ export class NotesFileManager {
         this.removeItemFromStructure(structure, itemId);
         this.saveStructure();
         return newId;
+    }
+
+    /** spec 20261119-1746: note の共有の画像・添付フォルダ（flat の images/・files/ と、解決した legacy の置き場） */
+    private _sharedAssetDirs(): string[] {
+        return Array.from(new Set([
+            path.join(this.mainFolderPath, NotesFileManager.MD_IMAGES_SUBDIR),
+            path.join(this.mainFolderPath, NotesFileManager.MD_FILES_SUBDIR),
+            this.getMdImagesDirPath(),
+            this.getMdFilesDirPath(),
+        ].map((d) => path.resolve(d))));
+    }
+
+    /**
+     * spec 20261119-1746 D10: .out の node の添付（filePath）と画像（images[]）の実体。基準は .out の dir（= note。cleanup-core と同じ
+     * safeResolveUnderDir）。note の images/・files/ の中にあるファイルだけ（ほかは運ばない・消さない）。
+     */
+    private _outNodeAssetPaths(outData: unknown, sharedDirs: string[]): string[] {
+        const nodes = (outData && typeof outData === 'object' ? (outData as { nodes?: unknown }).nodes : null) || {};
+        const found = new Set<string>();
+        const add = (rel: unknown): void => {
+            if (typeof rel !== 'string' || !rel) { return; }
+            const abs = safeResolveUnderDir(this.mainFolderPath, rel);
+            if (!abs || found.has(abs) || !isInsideAnyDir(abs, sharedDirs)) { return; }
+            try { if (!fs.statSync(abs).isFile()) { return; } } catch { return; }
+            found.add(abs);
+        };
+        for (const n of Object.values(nodes as Record<string, { images?: unknown; filePath?: unknown } | null>)) {
+            if (!n || typeof n !== 'object') { continue; }
+            if (Array.isArray(n.images)) { for (const r of n.images) { add(r); } }
+            add(n.filePath);
+        }
+        return Array.from(found);
+    }
+
+    /**
+     * spec 20261119-1746 data-safety F1（D10 / N18 / D11）: Move to Other Note が運ぶようにした資産を、移動先の名前と重ならない名前で
+     * 移動先の images/・files/ へ運ぶ（同じ名前で上書きすると、移動先の項目が別の中身を指し、移動先の元の中身は戻らない）。
+     * - node の添付・画像（HTML 以外）: 元の images/ の中なら移動先の images/、ほかは files/ へ（衝突は -N。COPYFILE_EXCL で上書きしない）。
+     *   同じ名前の計画（page md の資産）が前から無かった名前へ同じ実体を運んでいれば、それを使う（1 回だけコピー — D11）
+     * - HTML（node の添付・md の 📎）: 正典 copyFileEntity（参照先も -N・URL を書き換え。運ぶのはこの note の中を指すものだけ — D2）
+     * - 実体が symlink でこの note の外を指すものは運ばない（D2。参照は元のまま）
+     * 書き込む images/・files/ は journal に記録する。運べなければ throw（呼ぶ側が巻き戻す）。
+     * @param planHtml md・page md の 📎 の HTML（同じ名前の計画から外したもの）
+     * @param fresh 同じ名前の計画で、前から無かった名前へ運んだファイル（元 path.resolve → 移動先）
+     */
+    private _copyAddedAssets(
+        nodeAssets: string[],
+        planHtml: string[],
+        dstFolderPath: string,
+        fresh: Map<string, string>,
+        journal: DstCopyJournal
+    ): MovedAddedAssets {
+        const out: MovedAddedAssets = { files: new Map(), html: new Map() };
+        if (nodeAssets.length === 0 && planHtml.length === 0) { return out; }
+        const dstImagesDir = path.join(dstFolderPath, NotesFileManager.MD_IMAGES_SUBDIR);
+        const dstFilesDir = path.join(dstFolderPath, NotesFileManager.MD_FILES_SUBDIR);
+        journal.dir(dstImagesDir);
+        journal.dir(dstFilesDir);
+        const srcImageDirs = Array.from(new Set([
+            path.join(this.mainFolderPath, NotesFileManager.MD_IMAGES_SUBDIR), this.getMdImagesDirPath(),
+        ].map((d) => path.resolve(d))));
+        const inNote = (p: string): boolean => isRealPathUnderRoots(p, [this.mainFolderPath]);
+        const htmls: string[] = [...planHtml];
+        for (const a of nodeAssets) {
+            const src = path.resolve(a);
+            if (isHtmlFileName(src)) { htmls.push(src); continue; }
+            if (out.files.has(src) || !inNote(src)) { continue; }
+            const reuse = fresh.get(src);
+            if (reuse) { out.files.set(src, reuse); continue; }
+            const dir = isInsideAnyDir(src, srcImageDirs) ? dstImagesDir : dstFilesDir;
+            fs.mkdirSync(dir, { recursive: true });
+            const dst = path.join(dir, uniqueAssetName(dir, path.basename(src)));
+            fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL);
+            out.files.set(src, dst);
+        }
+        for (const h of htmls) {
+            if (out.html.has(h) || !inNote(h)) { continue; }
+            const r = copyFileEntity(h, htmlDestForNote(dstImagesDir, dstFilesDir), path.basename(h), { sourceRoots: [this.mainFolderPath] });
+            if (!r || !r.html) { throw new Error(`HTML copy failed: ${h}`); }
+            out.html.set(h, { dstAbs: r.destAbs, result: r.html });
+        }
+        return out;
+    }
+
+    /**
+     * spec 20261119-1746 D10: 移動先の .out の node の添付（filePath）・画像（images[]）を、_copyAddedAssets が運んだ先へ書き換える。
+     * 参照は元の .out の場所（= note — _outNodeAssetPaths と同じ）から解き、移動先の .out の場所からの相対で書く。運ばなかった参照は元のまま
+     */
+    private _rewriteMovedOutNodeRefs(dstOutPath: string, added: MovedAddedAssets): void {
+        if (added.files.size === 0 && added.html.size === 0) { return; }
+        const data = JSON.parse(fs.readFileSync(dstOutPath, 'utf8'));
+        const nodes = (data && typeof data.nodes === 'object' && data.nodes) || {};
+        const dstDir = path.dirname(dstOutPath);
+        const moved = (ref: unknown): string | null => {
+            if (typeof ref !== 'string' || !ref) { return null; }
+            const abs = safeResolveUnderDir(this.mainFolderPath, ref);
+            const to = abs ? (added.files.get(abs) ?? added.html.get(abs)?.dstAbs) : undefined;
+            return to ? path.relative(dstDir, to).split(path.sep).join('/') : null;
+        };
+        let changed = false;
+        for (const n of Object.values(nodes) as Array<{ images?: unknown; filePath?: unknown } | null>) {
+            if (!n || typeof n !== 'object') { continue; }
+            const f = moved(n.filePath);
+            if (f !== null && f !== n.filePath) { n.filePath = f; changed = true; }
+            if (!Array.isArray(n.images)) { continue; }
+            const prev = n.images as unknown[];
+            const next = prev.map((r) => moved(r) ?? r);
+            if (next.some((r, i) => r !== prev[i])) { n.images = next; changed = true; }
+        }
+        if (changed) { fs.writeFileSync(dstOutPath, JSON.stringify(data, null, 2), 'utf8'); }
+    }
+
+    /**
+     * spec 20261119-1746 N18: 移動先の md（起点・closure・page md）の、_copyAddedAssets が運んだ HTML へのリンク（📎 など）を書き換える。
+     * リンクは元の md の場所から解く（生の URL と decode した URL — normalizeMdLinkKeys。decode して当たったら書く URL も encode）。
+     * 書き換えるのは URL の部分だけ（applyLinkUrlRewrites）
+     * @param mdMap 元の md の絶対パス → 移動先の id（mdClosureIdMap）
+     */
+    private _rewriteMovedMdHtmlLinks(mdMap: Map<string, string>, dstFm: NotesFileManager, html: MovedAddedAssets['html']): void {
+        if (html.size === 0) { return; }
+        for (const [srcMdAbs, dstId] of mdMap.entries()) {
+            const dstMdAbs = dstFm.getMdFilePath(dstId);
+            if (!fs.existsSync(dstMdAbs)) { continue; }
+            const body = fs.readFileSync(dstMdAbs, 'utf8');
+            const renames = new Map<string, string>();
+            for (const lk of mdLinkParser.parseMarkdownLinks(body) as Array<{ url?: string }>) {
+                const keys = normalizeMdLinkKeys(lk.url || '');
+                for (let i = 0; i < keys.length; i++) {
+                    const hit = keys[i] ? html.get(path.resolve(path.dirname(srcMdAbs), keys[i])) : undefined;
+                    if (!hit) { continue; }
+                    const rel = path.relative(path.dirname(dstMdAbs), hit.dstAbs).split(path.sep).join('/');
+                    renames.set(keys[0], i === 0 ? rel : encodeURI(rel));
+                    break;
+                }
+            }
+            if (renames.size > 0) { fs.writeFileSync(dstMdAbs, applyLinkUrlRewrites(body, renames), 'utf8'); }
+        }
+    }
+
+    /**
+     * Move to Other Note の元の後始末（tree file・md・.out の 3 分岐で共通）。実削除は notes-asset-mover.cleanupMovedAssets。
+     * - 残る tree file item（ext:'file'）の実体は候補から外す（collectSurvivingAssetRefs は tree file item を数えない —
+     *   HTML の参照先・md の 📎 が別の tree file item の実体と同じでも消さない）
+     * - spec 20261119-1746 D5: 候補の HTML のうち、残る item・残る HTML のどれも参照しないものだけを「出ていく HTML」
+     *   （excludeHtmlFiles = その HTML の参照は残っている参照に数えない）にする。残る HTML（ほかから参照される）の参照は
+     *   残っている参照に数える（残る HTML の画像・ファイルを消さない）。残る HTML が参照する HTML も残るので、収まるまで繰り返す
+     * @param movingItemId 動かす tree file item の id（その実体は守らない）。md・.out の分岐は null
+     * @returns 消したパス
+     */
+    private _cleanupMovedSources(
+        structure: NoteStructure,
+        movingItemId: string | null,
+        movedIds: Set<string>,
+        candidates: MoveCleanupCandidate[]
+    ): string[] {
+        const keep = new Set<string>();
+        for (const [id, it] of Object.entries(structure.items)) {
+            if (id === movingItemId || it.type !== 'file' || it.ext !== 'file') { continue; }
+            const p = this.resolveTreeFileEntity(it.filename);
+            if (p) { keep.add(path.resolve(p)); }
+        }
+        const list = candidates.filter((c) => !keep.has(path.resolve(c.absPath)));
+        const leaving = new Set(list.filter((c) => c.isSharedAsset && isHtmlFileName(c.absPath)).map((c) => path.resolve(c.absPath)));
+        for (let changed = leaving.size > 0; changed;) {
+            changed = false;
+            const surviving = assetMover.collectSurvivingAssetRefs(this.mainFolderPath, movedIds, { excludeHtmlFiles: leaving });
+            for (const h of Array.from(leaving)) {
+                if (assetMover.hasSurvivingRef(surviving, path.basename(h))) { leaving.delete(h); changed = true; }
+            }
+        }
+        return assetMover.cleanupMovedAssets(this.mainFolderPath, movedIds, list, { excludeHtmlFiles: leaving });
     }
 
     /**

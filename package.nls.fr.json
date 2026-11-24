@@ -44,6 +44,6 @@
   "config.toolbarMode.title": "Barre d'outils",
   "config.translateTerminology.description": "Un fichier CSV ou TMX de vos termes (absolu, ~ ou relatif à l'espace de travail), ou le nom d'une terminologie déjà présente dans Amazon Translate. Téléversez un fichier avec « Fractal: Update Translate Terminology » (elle porte le nom du fichier).",
   "config.translateTerminology.title": "Terminologie de traduction",
-  "config.viewerHtmlAllowScripts.description": "Exécute les scripts des fichiers HTML ouverts dans la visionneuse, dans un bac à sable (sans accès à vos fichiers ; fetch / XHR bloqués). Chaque fichier peut être basculé avec le bouton « Allow scripts » de la visionneuse.",
+  "config.viewerHtmlAllowScripts.description": "Exécute les scripts des fichiers HTML ouverts dans la visionneuse, dans un bac à sable. Les scripts voient les images, styles, polices et scripts situés à côté du fichier HTML, que la visionneuse intègre à la page, mais aucun autre fichier ; fetch / XHR bloqués. Chaque fichier peut être basculé avec le bouton « Allow scripts » de la visionneuse.",
   "config.viewerHtmlAllowScripts.title": "Exécuter les scripts des fichiers HTML"
 }

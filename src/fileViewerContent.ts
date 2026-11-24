@@ -9,12 +9,25 @@ import * as vscode from 'vscode';
 import { ViewerKind } from './shared/viewer-target';
 import { getNonce } from './webviewContent';
 import { migrateLegacyTheme } from './shared/settings-provider';
+import { isHtmlFileName, htmlEmbedAllowList } from './shared/html-asset-transfer';
+
+/**
+ * spec 20261119-1746 SEC-1: viewer が HTML に埋め込んでよいファイルの webview の URL（3 面の host が同じものを渡す）。
+ * 中身は host が実体（realpath）で範囲の中と確かめた htmlEmbedAllowList。HTML の fileUri と同じ asWebviewUri で URL にする
+ * （viewer は参照の URL と一覧の URL の復号した path を完全一致で比べる — OS ごとの path の形を viewer に持ち込まない）。
+ * HTML でない・読めないときは空（viewer は何も埋め込まない）
+ */
+export function htmlEmbedAllowUris(webview: { asWebviewUri(uri: vscode.Uri): vscode.Uri }, htmlAbs: string): string[] {
+    if (!isHtmlFileName(htmlAbs)) { return []; }
+    return htmlEmbedAllowList(htmlAbs).map((p) => webview.asWebviewUri(vscode.Uri.file(p)).toString());
+}
 
 export function getFileViewerHtml(
     webview: vscode.Webview,
     extensionUri: vscode.Uri,
     fileUri: vscode.Uri,
-    kind: ViewerKind
+    kind: ViewerKind,
+    opts?: { embedAllow?: string[] }
 ): string {
     const pdfjsDir = vscode.Uri.joinPath(extensionUri, 'media', 'pdfjs-viewer');
     const asUri = (u: vscode.Uri): string => webview.asWebviewUri(u).toString();
@@ -55,6 +68,8 @@ export function getFileViewerHtml(
             xlsx: asUri(vscode.Uri.joinPath(modulesDir, 'viewer-xlsx.mjs')),
             pptx: asUri(vscode.Uri.joinPath(modulesDir, 'viewer-pptx.mjs')),
             drawio: asUri(vscode.Uri.joinPath(modulesDir, 'viewer-drawio.mjs')),
+            // spec 20261119-1746 D6: html の隣の画像・CSS・フォント・script の埋め込み（openHtml が読む）
+            html: asUri(vscode.Uri.joinPath(modulesDir, 'viewer-html.mjs')),
         },
         // sprint 20261009-130815 / ADRL-0135: drawio の描画ライブラリ（viewer-drawio が fetch して隔離 iframe に埋め込む）
         drawioAssetUris: {
@@ -63,6 +78,8 @@ export function getFileViewerHtml(
         },
         kind,
         fileUri: asUri(fileUri),
+        // spec 20261119-1746 SEC-1: html の埋め込みの一覧（htmlEmbedAllowUris。無い = 埋め込まない）
+        ...(opts && Array.isArray(opts.embedAllow) ? { embedAllow: opts.embedAllow } : {}),
         // 2026-10-27: html viewer の script 既定（設定 fractal.viewerHtmlAllowScripts・既定 ON）
         htmlScriptsDefault: vscode.workspace.getConfiguration('fractal').get<boolean>('viewerHtmlAllowScripts', true),
         // ADRL-0067: html 面の copy ヘルパー注入とオプトイン rewrite が使う nonce。

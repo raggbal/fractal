@@ -9,6 +9,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import type { HtmlTransferResult } from './html-asset-transfer';
 
 // ────────────────────────────────────────────
 // Types
@@ -30,18 +31,25 @@ export interface ImportMdOptions {
      *
      * **指定すると随伴転送の正典 `copyMdPasteAssets` に切り替わる**（FR-OIF-06 / sprint 20260901-075849）:
      * 画像だけでなく **📎 file リンクと subpage md リンクも複製 + リンク書換**され、
-     * `restrictSourceRoots` による containment が効く。
+     * `restrictSourceRoots` による containment が効く。importMdFile（パス経路）も同じ
+     * （spec 20261119-1746 D3: md の 1 枚取り込みの口を D2 の決まりにそろえる）。
      *
      * 未指定 = 従来の `processImages`（画像のみ・containment なし）で **byte 不変**。
-     * 既存呼び出し面（drop-import）の挙動を変えないための opt-in。
+     * 移行前の呼び出し面（outliner へのエクスプローラー D&D の一部・Import .md files）の挙動を変えないための opt-in。
      */
     fileDir?: string;
     /**
      * 資産の読取を許す root 集合（NFR-DCP-01）。`fileDir` 指定時のみ効く。
      * md 本文はディスク上の**非信頼入力**なので、絶対パス・境界外 `../` の参照は複製しない
-     * （リンクは原文のまま温存）。
+     * （リンクは原文のまま温存）。未指定 = その md のフォルダ（spec 20261119-1746 D2 / D3。MCP importOneMd と同じ）。
      */
     restrictSourceRoots?: string[];
+    /**
+     * spec 20261119-1746: 📎 の HTML を参照先ごと運んだ結果の受け皿（opt-in・`fileDir` 指定時のみ）。
+     * md 自身が外を指して運ばなかった画像・📎 も md の名前で 1 件積む（D2 の件数の通知。HTML の分とは重ねない）。
+     * 呼ぶ側は操作ぶん集めてから notifyHtmlAssetResults に 1 回だけ渡す。
+     */
+    htmlResults?: Array<{ name: string; result: HtmlTransferResult }>;
 }
 
 export interface ImportMdItem {
@@ -83,9 +91,13 @@ export function importMdFile(
     // プレーンテキスト正規化
     let content = normalizeMarkdownPlainText(rawContent);
 
-    // 画像処理
+    // 資産の随伴。fileDir 指定時は正典（画像・📎・subpage + containment — spec 20261119-1746 D3）、未指定時は従来の画像のみ
     const sourceDir = path.dirname(sourcePath);
-    content = processImages(content, sourceDir, imageDir, pageDir);
+    if (options?.fileDir) {
+        content = carryMdAssets(content, sourceDir, sourcePath, pageDir, imageDir, options.fileDir, options);
+    } else {
+        content = processImages(content, sourceDir, imageDir, pageDir);
+    }
 
     // pageId 生成
     const pageId = crypto.randomUUID();
@@ -159,21 +171,8 @@ export function importMdFilesCore(
                 // FR-OIF-06: 画像 / 📎 file / subpage md をまとめて複製 + リンク書換 + containment。
                 // 旧 processImages は kind==='image' だけを処理し 📎/subpage を素通ししていたため、
                 // md が pages/<uuid>.md に置かれると本文が元フォルダ基準を指してリンク切れになっていた。
-                // eslint-disable-next-line @typescript-eslint/no-var-requires
-                const pah = require('./paste-asset-handler');
-                const res = pah.copyMdPasteAssets({
-                    markdown: content,
-                    sourceMdDir: item.sourceDir,
-                    sourceImageDir: item.sourceDir,
-                    sourceFileDir: item.sourceDir,
-                    destImageDir: imageDir,
-                    destFileDir: options.fileDir,
-                    destMdDir: pageDir,
-                    restrictSourceRoots: options.restrictSourceRoots,
-                    // 起点 md の実パス: subpage の戻りリンク（循環）で起点自身を再複製しない（ADRL-0110 / TC-OIF-21）
-                    sourceMdAbs: path.join(item.sourceDir, item.name),
-                });
-                content = res.rewrittenMarkdown;
+                content = carryMdAssets(content, item.sourceDir, path.join(item.sourceDir, item.name), pageDir, imageDir,
+                    options.fileDir, options);
             } else {
                 content = processImages(content, item.sourceDir, imageDir, pageDir);
             }
@@ -191,6 +190,50 @@ export function importMdFilesCore(
     }
 
     return results;
+}
+
+/**
+ * 資産の随伴の正典呼び出し（importMdFile / importMdFilesCore の fileDir 指定時で共有 — 2 か所に書かない）。
+ * 画像 → imageDir（copy-<ts>- 接頭辞）・📎 → fileDir（元名 + -N）・subpage → pageDir（元名 + -N）+ リンク書き換え。
+ * containment は restrictSourceRoots、未指定ならその md のフォルダ（spec 20261119-1746 D2 / D3 — L-20260820-g09）。
+ * htmlResults があれば、外を指して運ばなかった md の参照も md の名前で積む（mdOutsideOutcome。📎 の HTML が出した分は引く）。
+ */
+function carryMdAssets(
+    content: string,
+    sourceDir: string,
+    sourceMdAbs: string,
+    pageDir: string,
+    imageDir: string,
+    fileDir: string,
+    options: ImportMdOptions
+): string {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const pah = require('./paste-asset-handler');
+    const sink = options.htmlResults;
+    const from = sink ? sink.length : 0;
+    // 受け皿があるときだけ report を取る（無い呼び出しは今までどおり）
+    const report = sink ? { copied: [] as string[], copyFailed: [] as string[], skipped: [] as string[] } : undefined;
+    const res = pah.copyMdPasteAssets({
+        markdown: content,
+        sourceMdDir: sourceDir,
+        sourceImageDir: sourceDir,
+        sourceFileDir: sourceDir,
+        destImageDir: imageDir,
+        destFileDir: fileDir,
+        destMdDir: pageDir,
+        restrictSourceRoots: options.restrictSourceRoots ?? [sourceDir],
+        // 起点 md の実パス: subpage の戻りリンク（循環）で起点自身を再複製しない（ADRL-0110 / TC-OIF-21）
+        sourceMdAbs,
+        // 📎 の HTML を運んだ結果（opt-in。正典が受け皿に積む）
+        htmlResults: sink,
+        report,
+    });
+    if (sink && report) {
+        // spec 20261119-1746 D2 / D3: md の外の参照の件数（この md の 📎 の HTML が自分の outcome に出した分は引く）
+        const md = pah.mdOutsideOutcome(path.basename(sourceMdAbs), report, sink.slice(from));
+        if (md) { sink.push(md); }
+    }
+    return res.rewrittenMarkdown;
 }
 
 /**

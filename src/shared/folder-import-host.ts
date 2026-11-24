@@ -5,10 +5,15 @@
  * 2 つの host 面（outlinerProvider の standalone .out / notesEditorProvider の Notes mode）が
  * この 1 実装を共有し、面側は「パス 4 本の解決」と「webview への 1 message」だけを持つ
  * （面ごとに dialog/modal/通知を書き分けない = 「N 面の一部にだけ配線」の回避）。
+ *
+ * spec 20261119-1746-html-asset-import: 取り込んだ HTML の参照先を運べなかった分（外・失敗・上限）は
+ * 操作ぶんまとめて 1 回だけ知らせる（outcome.html → queueHtmlAssetResults。ファイルとフォルダを一緒に落とした
+ * D&D は、ファイルの側（createDropImportHandler の onHtmlAssets）も同じ待ち行列に積むので 1 回になる — レビュー F7）。
  */
 import * as vscode from 'vscode';
 import { t } from '../i18n/messages';
 import { runFolderImport, runSendToOutliner, FolderImportOutcome } from './folder-import';
+import { queueHtmlAssetResults } from './html-asset-notify';
 
 export interface FolderImportTarget {
     /** md 実体の置き場（pages/ — flat-layout は provider 側の getter が解決済み） */
@@ -26,7 +31,7 @@ export interface FolderImportTarget {
  * 戻り値の status が 'imported' のときだけ呼び出し側が importFolderResult を post する。
  */
 export async function runFolderImportWithDialog(target: FolderImportTarget): Promise<FolderImportOutcome> {
-    return runFolderImport({
+    const outcome = await runFolderImport({
         pageDir: target.pageDir,
         imageDir: target.imageDir,
         fileDir: target.fileDir,
@@ -57,6 +62,9 @@ export async function runFolderImportWithDialog(target: FolderImportTarget): Pro
             vscode.window.showWarningMessage(t('importFolderSkipped').replace('{count}', String(skipped)));
         },
     });
+    // spec 20261119-1746 D2 / D7: HTML の参照先の結果は操作ぶんまとめて 1 回（待ち行列 = 同じ操作のほかの分と合わせる）
+    queueHtmlAssetResults(outcome.html || []);
+    return outcome;
 }
 
 /**
@@ -70,7 +78,7 @@ export async function runSendToOutlinerWithDialogs(
     target: FolderImportTarget,
     roots: string[]
 ): Promise<FolderImportOutcome> {
-    return runSendToOutliner({
+    const outcome = await runSendToOutliner({
         pageDir: target.pageDir,
         imageDir: target.imageDir,
         fileDir: target.fileDir,
@@ -90,6 +98,10 @@ export async function runSendToOutlinerWithDialogs(
             vscode.window.showWarningMessage(t('importFolderSkipped').replace('{count}', String(skipped)));
         },
     });
+    // spec 20261119-1746 D2 / D7: 全 root の HTML の結果をまとめて 1 回（フォルダ D&D の importDroppedFoldersIntoOut もここを通る。
+    // 同じ D&D のファイルの分 = onHtmlAssets も待ち行列に積むので、合わせて 1 回 — レビュー F7）
+    queueHtmlAssetResults(outcome.html || []);
+    return outcome;
 }
 
 /**

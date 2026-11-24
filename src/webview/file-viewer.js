@@ -12,7 +12,8 @@
  * import / window 参照は禁止（NFR-FV-02 — TC-FV-31 が番人）。
  *
  * 設定は window.__viewerConfig（host の fileViewerContent.ts / テストハーネスが注入）:
- *   { pdfjsLibUri, workerUri, cMapUrl, standardFontDataUrl, kind?, fileUri?, nonce? }
+ *   { pdfjsLibUri, workerUri, cMapUrl, standardFontDataUrl, kind?, fileUri?, nonce?, embedAllow? }
+ *   （embedAllow = html の埋め込みの一覧。sidepanel/note 面は open の opts.embedAllow で渡す — spec 20261119-1746 SEC-1）
  * kind/fileUri があれば自動オープン（standalone 面）。sidepanel/note 面は
  * window.__fileViewer.open(kind, uri, mountEl) で任意の要素にマウントする（1 実装 3 マウント）。
  */
@@ -448,9 +449,10 @@
                 btn.setAttribute('aria-label', ontLabel);
                 btn.innerHTML = VIEWER_ICONS.openInNewTab;
                 btn.addEventListener('click', () => {
+                    // viewerEmbedAllow: タブを開き直しても host が確かめた埋め込みの一覧を使う（spec 20261119-1746 SEC-1）
                     window.__notesTabManager.openInNewTab(
                         filePath || fileUri, 'file', decodeURIComponentSafe(name),
-                        { viewerKind: kind, viewerFileUri: fileUri });
+                        { viewerKind: kind, viewerFileUri: fileUri, viewerEmbedAllow: (opts && opts.embedAllow) || undefined });
                     // sidepanel 発ならペインを閉じる（md precedent: openTab 後の closeSidePanelImmediate
                     // — outliner.js:7833。loadTab 側の close は「タブ切替時」の排他で、初回 open 時の
                     // 対はここ）※ loadTab too — 二重 close は no-op なので安全
@@ -676,13 +678,34 @@
         return html.replace(/<script(?=[\s>])/gi, `<script nonce="${nonce}"`);
     }
 
-    async function openHtml(mount, fileUri, state) {
+    /**
+     * spec 20261119-1746-html-asset-import D6（paths.md V1）: HTML が参照する画像・CSS・フォント・script を親で読み、
+     * data: / inline にして HTML に埋め込む（viewer-html モジュール）。
+     * sandbox の iframe（opaque origin）からはローカルの資源が読めない（Electron は request guard — ADR-0014）。
+     * 埋め込むのは host が実体で確かめた一覧（embedAllow — htmlEmbedAllowList の URL）に載っているものだけ（SEC-1）。
+     * 一覧の無い面（古い host）・モジュールの無い面・失敗は元の HTML のまま（今までどおり base だけ）
+     */
+    async function inlineHtmlLocalAssets(html, htmlUrl, embedAllow) {
+        if (!Array.isArray(embedAllow) || embedAllow.length === 0) { return html; }
+        try {
+            const mod = await loadViewerModule('html');
+            const r = await mod.default.inlineHtmlAssets(html, htmlUrl, { fetch: (u) => fetch(u), embedAllow });
+            return (r && typeof r.html === 'string') ? r.html : html;
+        } catch (e) {
+            return html;
+        }
+    }
+
+    async function openHtml(mount, fileUri, state, embedAllow) {
         const body = mount.querySelector('.viewer-body') || buildBody(mount);
         const resp = await fetch(fileUri);
         if (!resp.ok) { throw new Error(`fetch failed: ${resp.status}`); }
-        const raw = await resp.text();
         // 相対参照の基底 = html の親 dir の絶対 URL（blob iframe 内の相対 base は解決不能のため必ず絶対化）
         const absUrl = new URL(fileUri, (typeof location !== 'undefined' && location.href) || undefined).href;
+        // 埋め込みは開くたびに 1 回だけ（script のトグルの再描画 render() はこれを使い回す — spec 20261119-1746 D6）
+        const raw = await inlineHtmlLocalAssets(await resp.text(), absUrl, embedAllow);
+        // 埋め込みを待つ間に閉じた・別のファイルを開いた（destroy で body が mount から外れた）なら作らない
+        if (!mount.contains(body)) { return null; }
         const baseHref = absUrl.replace(/[^/]*$/, '');
         const baseTag = `<base href="${baseHref}">`;
         const nonce = viewerNonce();
@@ -1091,7 +1114,8 @@
                     try { pdf.destroy(); window.__lastPdfDocDestroyed = true; } catch { /* best-effort */ }
                 });
             } else if (kind === 'html') {
-                await openHtml(mount, fileUri, state);
+                // opts.embedAllow = host が実体で確かめた埋め込みの一覧（spec 20261119-1746 SEC-1。無ければ埋め込まない）
+                await openHtml(mount, fileUri, state, opts && opts.embedAllow);
             } else if (VIEWER_MODULE_KINDS.indexOf(kind) !== -1) {
                 // sprint 20260823-165314 / FR-FV-17: kind 別 ESM モジュールへ委譲（汎用 mount 契約）。
                 // locHint/findQuery はモジュールが one-shot 消費する（open() 側の :findQuery 自動 find
@@ -1153,7 +1177,9 @@
     window.__fileViewer = { open, destroy, parseLocHint };
 
     // standalone 面: config に kind/fileUri が来ていれば自動オープン
+    // （embedAllow = fileViewerProvider が実体で確かめた埋め込みの一覧 — spec 20261119-1746 SEC-1）
     if (config.kind && config.fileUri) {
-        open(config.kind, config.fileUri, document.getElementById('viewer-root'));
+        open(config.kind, config.fileUri, document.getElementById('viewer-root'), undefined,
+            Array.isArray(config.embedAllow) ? { embedAllow: config.embedAllow } : undefined);
     }
 })();

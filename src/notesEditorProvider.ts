@@ -48,7 +48,11 @@ import { parseDataUrl, mimeToExt } from './shared/data-url-image-extractor';
 import { safeResolveUnderDir, safeResolveUnderFolderRoot } from './shared/path-safety';
 import { removeMdAnchorAndEcho } from './shared/md-anchor-remove';
 import { linkedfdRootsOf, crossesLinkedfdBoundary } from './shared/linkedfd-boundary';
-import { transferMdWithAssets, noteCoords, mdCoords, makeTransferCoords, copyMdPasteAssets, generateUniqueFileNamePreserving } from './shared/paste-asset-handler';
+import { transferMdWithAssets, noteCoords, mdCoords, makeTransferCoords, copyMdPasteAssets, generateUniqueFileNamePreserving, copyFileEntity, HtmlAssetOutcome } from './shared/paste-asset-handler';
+import { isHtmlFileName, htmlDestForNote } from './shared/html-asset-transfer';
+import { notifyHtmlAssetResults, notifyDropWithoutPath, queueHtmlAssetResults, queueDropWithoutPath } from './shared/html-asset-notify';
+import { htmlEmbedAllowUris } from './fileViewerContent';
+import { exportViewerFile } from './fileViewerProvider';
 import { createFolderViewAutoReload } from './shared/folder-view-autoreload';
 import { openFileExternalOrDownload } from './shared/open-external-or-download';
 
@@ -73,7 +77,7 @@ import {
     ensureDirectoryExists,
     generateUniqueFileName,
 } from './editorProvider';
-import { saveDroppedMdAsSubpage, dataUrlToUtf8, resolveSubpageTitle } from './shared/md-subpage-utils';
+import { saveDroppedMdAsSubpage, saveDroppedMdAsSubpageFromPath, dataUrlToUtf8, resolveSubpageTitle } from './shared/md-subpage-utils';
 
 /**
  * NotesEditorProvider — WebviewPanel で Notes エディタを開く
@@ -198,6 +202,8 @@ export class NotesEditorProvider {
                 // FR-VFB-04: 横断検索ヒット経由の open は検索語を同乗（viewer が自動 find）
                 findQuery: (find && find.findQuery) || '',
                 locHint: (find && find.locHint) || '',
+                // spec 20261119-1746 SEC-1: html は host が実体で確かめた埋め込みの一覧（viewer はこれに載るものだけ埋め込む）
+                ...(kind === 'html' ? { embedAllow: htmlEmbedAllowUris(panel.webview, filePath) } : {}),
             });
             return true;
         } catch {
@@ -289,11 +295,14 @@ export class NotesEditorProvider {
         );
         if (!picked) { return; } // キャンセル → 何もしない
 
-        const newId = fm.moveFileItemToOtherNote(itemId, picked.folderPath);
+        // spec 20261119-1746 N18 / D10: 運んだ HTML（ツリーの HTML・md の 📎・.out の添付）の参照先の結果を 1 回知らせる
+        const movedHtml: HtmlAssetOutcome[] = [];
+        const newId = fm.moveFileItemToOtherNote(itemId, picked.folderPath, { htmlResults: movedHtml });
         if (!newId) {
             vscode.window.showErrorMessage(t('notesMoveFailed') || 'Move failed.');
             return;
         }
+        notifyHtmlAssetResults(movedHtml);
         // src webview 更新 + ツリー refresh (dst は次回開いた時に反映)
         sender.postMessage({
             type: 'notesFileListChanged',
@@ -704,7 +713,12 @@ export class NotesEditorProvider {
             getDisplayUri: (p: string) => panel.webview.asWebviewUri(vscode.Uri.file(p)).toString(),
             onFailed: () => {
                 vscode.window.showWarningMessage(t('dropImportFailed'));
-            }
+            },
+            // spec 20261119-1746 A1 / A3: 運べなかった参照先（D2 外・失敗・上限）と、中身だけ届いた HTML・md の
+            // ローカル参照（D4）を 1 回の drop で 1 回ずつ知らせる（createDropImportHandler が集めて呼ぶ）。
+            // HTML の結果は待ち行列へ（F7: ファイルとフォルダを一緒に落とした drop は、フォルダ側の結果と合わせて 1 回）
+            onHtmlAssets: queueHtmlAssetResults,
+            onDropWithoutPath: notifyDropWithoutPath,
         });
 
         // v0.207.96: Streaming D&D sink for files > 50MB.
@@ -869,6 +883,8 @@ export class NotesEditorProvider {
                 msg.extra = {
                     viewerKind: res.viewerKind,
                     viewerFileUri: panel.webview.asWebviewUri(vscode.Uri.file(filePath)).toString(),
+                    // spec 20261119-1746 SEC-1: html の埋め込みの一覧（タブの state に残り、タブを開き直しても同じ一覧で開く）
+                    ...(res.viewerKind === 'html' ? { viewerEmbedAllow: htmlEmbedAllowUris(panel.webview, filePath) } : {}),
                 };
             }
             panel.webview.postMessage(msg);
@@ -934,16 +950,8 @@ export class NotesEditorProvider {
                 vscode.env.clipboard.writeText(link);
             },
             viewerExportFile: async (filePath: string) => {
-                // 単品コピー DL（mindmap-export-host.ts:44-58 precedent 型）
-                const target = await vscode.window.showSaveDialog({
-                    defaultUri: vscode.Uri.file(path.basename(filePath))
-                });
-                if (!target) { return; }
-                try {
-                    await vscode.workspace.fs.writeFile(target, fs.readFileSync(filePath));
-                } catch (e) {
-                    vscode.window.showWarningMessage(String((e as Error).message || e));
-                }
+                // 単品コピー DL（mindmap-export-host.ts:44-58 precedent 型）。spec 20261119-1746 F5: HTML は参照先ごと（3 面とも exportViewerFile）
+                await exportViewerFile(filePath);
             },
             openResourceRootsSettings: () => {
                 vscode.commands.executeCommand('workbench.action.openSettings', 'fractal.resourceRoots');
@@ -1210,7 +1218,13 @@ export class NotesEditorProvider {
                 const filePaths = fileUris.map(u => u.fsPath).sort();
                 const pagesDir = fileManager.getPagesDirPath();
                 const imageDir = fileManager.getOutlinerImageDirPath();
-                const results = importMdFiles(filePaths, pagesDir, imageDir);
+                // spec 20261119-1746 D3（A8）: md の画像・📎・subpage を運ぶ（containment = その md のフォルダ）。📎 は files/
+                const mdHtml: HtmlAssetOutcome[] = [];
+                const results = importMdFiles(filePaths, pagesDir, imageDir, {
+                    fileDir: fileManager.getOutlinerFileDirPath(),
+                    htmlResults: mdHtml,
+                });
+                notifyHtmlAssetResults(mdHtml);
 
                 senderRef.postMessage({
                     type: 'importMdFilesResult',
@@ -1235,11 +1249,14 @@ export class NotesEditorProvider {
                 if (!currentOutFilePath) return;
                 const fileDir = fileManager.getOutlinerFileDirPath();
                 const outDir = path.dirname(currentOutFilePath);
-                const results = importFiles(filePaths, fileDir, outDir);
+                // spec 20261119-1746 A6: HTML は参照先ごと（HTML → files/、画像 → outliner の images/）。
+                // 運べなかった分は 1 回知らせ、webview には絶対パス入りの html を送らない
+                const results = importFiles(filePaths, fileDir, outDir, { imageDir: fileManager.getOutlinerImageDirPath() });
+                notifyHtmlAssetResults(results.map((r) => (r.html ? { name: r.title, result: r.html } : null)));
 
                 senderRef.postMessage({
                     type: 'importFilesResult',
-                    results,
+                    results: results.map((r) => ({ title: r.title, filePath: r.filePath })),
                     targetNodeId,
                     position: 'after'
                 });
@@ -1452,6 +1469,8 @@ export class NotesEditorProvider {
                 // eslint-disable-next-line @typescript-eslint/no-var-requires
                 const { duplicateMdEntity, duplicateFileEntity } = require('./shared/paste-asset-handler');
                 const mdDir = path.dirname(mdFilePath);
+                // spec 20261119-1746 N24: 複製した HTML（📎 の HTML・subpage の 📎 の HTML）の参照先の結果を 1 回知らせる
+                const dupHtml: HtmlAssetOutcome[] = [];
                 try {
                     if (kind === 'file') {
                         const filesDir = resolveFilesDirForMd(mdFilePath);
@@ -1460,7 +1479,7 @@ export class NotesEditorProvider {
                             vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe'));
                             return;
                         }
-                        const newName = duplicateFileEntity(path.dirname(abs), path.basename(abs));
+                        const newName = duplicateFileEntity(path.dirname(abs), path.basename(abs), { htmlResults: dupHtml });
                         const newHref = path.relative(mdDir, path.join(path.dirname(abs), newName)).replace(/\\/g, '/');
                         panel.webview.postMessage({
                             type: 'duplicateLinkEntityResult', newHref, newFileName: newName, kind, destination
@@ -1471,12 +1490,13 @@ export class NotesEditorProvider {
                             vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe'));
                             return;
                         }
-                        const r = duplicateMdEntity(abs, fileManager.getMainFolderPath());
+                        const r = duplicateMdEntity(abs, fileManager.getMainFolderPath(), { htmlResults: dupHtml });
                         const newHref = path.relative(mdDir, r.newMdPath).replace(/\\/g, '/');
                         panel.webview.postMessage({
                             type: 'duplicateLinkEntityResult', newHref, newStem: r.newStem, kind, destination
                         });
                     }
+                    notifyHtmlAssetResults(dupHtml);
                 } catch (err) {
                     console.error('[notes duplicateLinkEntity] failed:', err);
                     vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe'));
@@ -1647,7 +1667,8 @@ export class NotesEditorProvider {
 
                 try {
                     const base64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
-                    fs.writeFileSync(destPath, Buffer.from(base64, 'base64'));
+                    const fileBytes = Buffer.from(base64, 'base64');
+                    fs.writeFileSync(destPath, fileBytes);
                     const spDir = path.dirname(sidePanelFilePath);
                     const relPath = path.relative(spDir, destPath).replace(/\\/g, '/');
                     panel.webview.postMessage({
@@ -1656,6 +1677,8 @@ export class NotesEditorProvider {
                         fileName: destFileName,
                         sidePanelFilePath, // FR: 宛先=sidepanel
                     });
+                    // spec 20261119-1746 D4（M1）: 中身だけ届いた HTML は本体だけ。ローカル参照があれば drop ぶんまとめて 1 回知らせる
+                    if (isHtmlFileName(fileName)) { queueDropWithoutPath(fileName, fileBytes); }
                 } catch (e) {
                     console.error('[Notes] saveFileToDir error:', e);
                 }
@@ -1665,6 +1688,22 @@ export class NotesEditorProvider {
                 if (!fs.existsSync(filesDir)) fs.mkdirSync(filesDir, { recursive: true });
 
                 const originalName = path.basename(filePath);
+                if (isHtmlFileName(originalName)) {
+                    // spec 20261119-1746 M2: HTML は参照先ごと（HTML → files/、画像 → images/。containment = HTML のフォルダ）
+                    const h = copyFileEntity(filePath, htmlDestForNote(resolveImagesDirForMd(sidePanelFilePath), filesDir), originalName);
+                    if (!h) {
+                        console.error('[Notes] readAndInsertFile error: HTML not copied:', filePath);
+                        return;
+                    }
+                    panel.webview.postMessage({
+                        type: 'insertFileLink',
+                        markdownPath: path.relative(path.dirname(sidePanelFilePath), h.destAbs).replace(/\\/g, '/'),
+                        fileName: h.newName,
+                        sidePanelFilePath, // FR: 宛先=sidepanel
+                    });
+                    if (h.html) { queueHtmlAssetResults([{ name: originalName, result: h.html }]); }   // drop ぶんまとめて 1 回
+                    return;
+                }
                 let destFileName = originalName;
                 let destPath = path.join(filesDir, destFileName);
                 let counter = 1;
@@ -1759,13 +1798,16 @@ export class NotesEditorProvider {
                 const destPath = path.join(filesDir, destFileName);
                 try {
                     const base64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
-                    fs.writeFileSync(destPath, Buffer.from(base64, 'base64'));
+                    const fileBytes = Buffer.from(base64, 'base64');
+                    fs.writeFileSync(destPath, fileBytes);
                     const markdownPath = toMarkdownPath(destPath, cur, useAbsolute, forceRelative);
                     panel.webview.postMessage({
                         type: 'insertFileLink',
                         markdownPath,
                         fileName: destFileName,
                     });
+                    // spec 20261119-1746 D4（M1）: 中身だけ届いた HTML は本体だけ。ローカル参照があれば drop ぶんまとめて 1 回知らせる
+                    if (fileName && isHtmlFileName(fileName)) { queueDropWithoutPath(fileName, fileBytes); }
                 } catch (e) {
                     console.error('[Notes] saveMdFileToDir error:', e);
                 }
@@ -1777,12 +1819,16 @@ export class NotesEditorProvider {
                 const cur = fileManager.getCurrentFilePath();
                 if (!cur || !cur.endsWith('.md')) return;
                 try {
-                    const r = saveDroppedMdAsSubpage(cur, dataUrlToUtf8(dataUrl), fileName || 'untitled.md');
+                    const mdName = fileName || 'untitled.md';
+                    const mdBody = dataUrlToUtf8(dataUrl);
+                    const r = saveDroppedMdAsSubpage(cur, mdBody, mdName);
                     panel.webview.postMessage({
                         type: 'insertSubpageLink',
                         markdownPath: r.relPath,
                         title: r.title,
                     });
+                    // spec 20261119-1746 D4: 中身だけ届いた md の画像・📎・subpage は運べない（あれば 1 回知らせる）
+                    queueDropWithoutPath(mdName, mdBody);
                 } catch (e) {
                     console.error('[Notes] saveMdAsSubpageForNotesMd error:', e);
                 }
@@ -1791,13 +1837,20 @@ export class NotesEditorProvider {
                 const cur = fileManager.getCurrentFilePath();
                 if (!cur || !cur.endsWith('.md')) return;
                 try {
-                    const content = fs.readFileSync(filePath, 'utf8');
-                    const r = saveDroppedMdAsSubpage(cur, content, path.basename(filePath));
+                    // spec 20261119-1746 D3（M2）: 場所の分かる md は画像・📎・subpage も運ぶ（containment = その md のフォルダ）。
+                    // 置き場は main md の添付と同じ <note>/images・files
+                    const mdHtml: HtmlAssetOutcome[] = [];
+                    const r = saveDroppedMdAsSubpageFromPath(cur, filePath, {
+                        imageDir: fileManager.getMdImagesDirPath(),
+                        fileDir: fileManager.getMdFilesDirPath(),
+                        htmlResults: mdHtml,
+                    });
                     panel.webview.postMessage({
                         type: 'insertSubpageLink',
                         markdownPath: r.relPath,
                         title: r.title,
                     });
+                    queueHtmlAssetResults(mdHtml);   // md エディタは 1 ファイル 1 message — drop ぶんまとめて 1 回
                 } catch (e) {
                     console.error('[Notes] readMdAsSubpageForNotesMd error:', e);
                 }
@@ -1838,27 +1891,37 @@ export class NotesEditorProvider {
             // FR-B07: Notes sidepanel md への .md D&D → subpage 登録（sidepanel md と同階層）
             saveMdAsSubpageForSidePanel: (dataUrl: string, fileName: string, sidePanelFilePath: string) => {
                 try {
-                    const r = saveDroppedMdAsSubpage(sidePanelFilePath, dataUrlToUtf8(dataUrl), fileName || 'untitled.md');
+                    const mdName = fileName || 'untitled.md';
+                    const mdBody = dataUrlToUtf8(dataUrl);
+                    const r = saveDroppedMdAsSubpage(sidePanelFilePath, mdBody, mdName);
                     panel.webview.postMessage({
                         type: 'insertSubpageLink',
                         markdownPath: r.relPath,
                         title: r.title,
                         sidePanelFilePath,
                     });
+                    // spec 20261119-1746 D4: 中身だけ届いた md の画像・📎・subpage は運べない（あれば 1 回知らせる）
+                    queueDropWithoutPath(mdName, mdBody);
                 } catch (e) {
                     console.error('[Notes] saveMdAsSubpageForSidePanel error:', e);
                 }
             },
             readMdAsSubpageForSidePanel: (filePath: string, sidePanelFilePath: string) => {
                 try {
-                    const content = fs.readFileSync(filePath, 'utf8');
-                    const r = saveDroppedMdAsSubpage(sidePanelFilePath, content, path.basename(filePath));
+                    // spec 20261119-1746 D3（M2）: 場所の分かる md は画像・📎・subpage も運ぶ（containment = その md のフォルダ）
+                    const mdHtml: HtmlAssetOutcome[] = [];
+                    const r = saveDroppedMdAsSubpageFromPath(sidePanelFilePath, filePath, {
+                        imageDir: resolveImagesDirForMd(sidePanelFilePath),
+                        fileDir: resolveFilesDirForMd(sidePanelFilePath),
+                        htmlResults: mdHtml,
+                    });
                     panel.webview.postMessage({
                         type: 'insertSubpageLink',
                         markdownPath: r.relPath,
                         title: r.title,
                         sidePanelFilePath,
                     });
+                    queueHtmlAssetResults(mdHtml);   // md エディタは 1 ファイル 1 message — drop ぶんまとめて 1 回
                 } catch (e) {
                     console.error('[Notes] readMdAsSubpageForSidePanel error:', e);
                 }
@@ -1871,6 +1934,21 @@ export class NotesEditorProvider {
                 ensureDirectoryExists(filesDir);
                 const useAbsolute = false;
                 const forceRelative = false;
+                if (isHtmlFileName(filePath)) {
+                    // spec 20261119-1746 M2: HTML は参照先ごと（HTML → files/、画像 → <note>/images。containment = HTML のフォルダ）
+                    const h = copyFileEntity(filePath, htmlDestForNote(fileManager.getMdImagesDirPath(), filesDir), path.basename(filePath));
+                    if (!h) {
+                        console.error('[Notes] readAndInsertMdFile error: HTML not copied:', filePath);
+                        return;
+                    }
+                    panel.webview.postMessage({
+                        type: 'insertFileLink',
+                        markdownPath: toMarkdownPath(h.destAbs, cur, useAbsolute, forceRelative),
+                        fileName: h.newName,
+                    });
+                    if (h.html) { queueHtmlAssetResults([{ name: path.basename(filePath), result: h.html }]); }   // drop ぶんまとめて 1 回
+                    return;
+                }
                 const destFileName = generateUniqueFileNamePreserving(filesDir, path.basename(filePath));
                 const destPath = path.join(filesDir, destFileName);
                 try {
@@ -2349,6 +2427,7 @@ export class NotesEditorProvider {
                         outlinerCutCanMoveToMd(fileManager, store, sidePanelFilePath),
                     onCutConsumed: () => OutlinerClipboardStore.markCutConsumed(),
                 });
+                notifyHtmlAssetResults(result.html || []);   // spec 20261119-1746 N7: 1 回の貼り付けで 1 回
                 panel.webview.postMessage({
                     type: 'pasteWithAssetCopyResult',
                     markdown: result.markdown,
@@ -2363,6 +2442,7 @@ export class NotesEditorProvider {
                 const destFileDir = resolveFilesDirForMd(sidePanelFilePath);
                 const destMdDir = path.dirname(sidePanelFilePath);
 
+                const pasteHtml: HtmlAssetOutcome[] = [];
                 const result = copyMdPasteAssets({
                     markdown,
                     sourceMdDir: sourceContext.mdDir,
@@ -2370,8 +2450,10 @@ export class NotesEditorProvider {
                     sourceFileDir: sourceContext.fileDir,
                     destImageDir,
                     destFileDir,
-                    destMdDir
+                    destMdDir,
+                    htmlResults: pasteHtml,
                 });
+                notifyHtmlAssetResults(pasteHtml);   // spec 20261119-1746 N21: 📎 の HTML の結果を 1 回
 
                 panel.webview.postMessage({
                     type: 'pasteWithAssetCopyResult',
@@ -3925,12 +4007,15 @@ export function linkMdAsSubpageForNotesMdCore(
         // 相対リンクにすると linkedfd の md が Fractal の md を指し、1 つの実体をツリーと linkedfd が共有してしまう
         const crossesBoundary = crossesLinkedfdBoundary(linkedfdRootsOf(fileManager), filePath, cur);
         if (!curInThisNote || crossesBoundary) {
-            const r = transferMdWithAssets(filePath, makeTransferCoords(mdCoords(filePath), mdCoords(cur)));
+            // spec 20261119-1746 N23: md の 📎 の HTML も参照先ごと運ばれる。運べなかった分は drop ぶんまとめて 1 回知らせる
+            const mdHtml: HtmlAssetOutcome[] = [];
+            const r = transferMdWithAssets(filePath, makeTransferCoords(mdCoords(filePath), mdCoords(cur)), undefined, { htmlResults: mdHtml });
             senderRef.postMessage({
                 type: 'insertSubpageLink',
                 markdownPath: r.newName,
                 title: resolveSubpageTitle(content, r.newName),
             });
+            queueHtmlAssetResults(mdHtml);
             return;
         }
         const relPath = path.relative(path.dirname(cur), filePath).replace(/\\/g, '/');
@@ -3986,8 +4071,11 @@ export function registerSubpageFromMdCore(
         } else {
             // 随伴転送（FR-ACC-03 — dest note フラット座標へ画像/📎/subpage 再帰ごと複製。
             // 台帳登録は新 md 1 件のみ = closure md は台帳外〔liveness は md-link closure〕）
-            const r = transferMdWithAssets(abs, makeTransferCoords(mdCoords(abs), noteCoords(mainFolder)));
+            // spec 20261119-1746 N23: 📎 の HTML の結果は batch（registerMdLinksToTreeBatch）ぶんまとめて 1 回
+            const mdHtml: HtmlAssetOutcome[] = [];
+            const r = transferMdWithAssets(abs, makeTransferCoords(mdCoords(abs), noteCoords(mainFolder)), undefined, { htmlResults: mdHtml });
             fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
+            queueHtmlAssetResults(mdHtml);
         }
         senderRef.postMessage({
             type: 'notesFileListChanged',

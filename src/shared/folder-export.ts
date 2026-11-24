@@ -10,6 +10,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { handlePageAssets, handleFileAsset, generateUniqueFileNamePreserving } from './paste-asset-handler';
+import type { HtmlAssetOutcome } from './paste-asset-handler';
+import { htmlDestAdjacent } from './html-asset-transfer';
 
 /** Windows の予約デバイス名（大小無視・拡張子を除いた base で判定） */
 const WINDOWS_RESERVED = new Set([
@@ -153,6 +155,8 @@ export interface FolderExportOutcome {
     folders: number;
     files: number;
     skipped: number;
+    /** spec 20261119-1746: 運んだ HTML（file node と md の 📎）ごとの結果。呼ぶ側が notifyHtmlAssetResults に 1 回渡す */
+    html?: HtmlAssetOutcome[];
 }
 
 /** 200 超で確認 modal（Import 側 FOLDER_IMPORT_CONFIRM_THRESHOLD と同じ閾値系譜） */
@@ -209,6 +213,19 @@ export async function runFolderExport(tree: ExportNode[], deps: FolderExportDeps
     const exportMd = deps.exportMd ?? handlePageAssets;
     const exportFile = deps.exportFile ?? handleFileAsset;
     let folders = 0, files = 0, skipped = 0;
+    const html: HtmlAssetOutcome[] = [];
+
+    /**
+     * spec 20261119-1746 D2: file node の HTML の参照先をコピーしてよいフォルダ（HTML のフォルダは常に許される）。
+     * outliner からは note / .out の dir。md の選択範囲から（src dir が空）は、files/ の HTML なら隣の images/ だけ足す
+     * （viewer が files/ の HTML に隣の images/ を読ませるのと同じ範囲 — D6）。
+     */
+    const htmlSourceRoots = (filePath: string): string[] => {
+        const abs = path.isAbsolute(filePath) ? filePath : path.resolve(deps.srcOutDir, filePath);
+        const dir = path.dirname(abs);
+        const sibling = path.basename(dir).toLowerCase() === 'files' ? [path.join(path.dirname(dir), 'images')] : [];
+        return [deps.srcOutDir, deps.srcFileDir, deps.srcImageDir, ...sibling].filter((r) => !!r);
+    };
 
     const warn = (what: string, target: string, reason: unknown): void => {
         console.warn(`[Outliner] folder export: ${what} skipped:`, target, reason);
@@ -261,6 +278,7 @@ export async function runFolderExport(tree: ExportNode[], deps: FolderExportDeps
                 pageId: String(node.pageId),
                 newPageId: baseName,          // 非 null 必須（null は cut 意味論 — §C4）
                 nodeImages: node.images || [],
+                htmlResults: html,            // spec 20261119-1746 C4: md の 📎 の HTML（<dir>/files/ + <dir>/images/）
             });
             const mdAbs = path.join(dir, `${baseName}.md`);
             if (!fs.existsSync(mdAbs)) { skipped++; warn('md', mdAbs, 'page md not produced'); return; }
@@ -274,7 +292,10 @@ export async function runFolderExport(tree: ExportNode[], deps: FolderExportDeps
         } catch (e) { skipped++; warn('md', `${dir}/${baseName}.md`, e); }
     };
 
-    /** file 添付を出力（handleFileAsset へ委譲・dest 名は composeName 済みの確定名） */
+    /**
+     * file 添付を出力（handleFileAsset へ委譲・dest 名は composeName 済みの確定名）。
+     * spec 20261119-1746 E2: HTML は実フォルダの決まり — HTML は node のフォルダ、参照先は隣の images/ と files/（D1）
+     */
     const writeFile = (node: ExportNode, dir: string, destName: string): void => {
         try {
             const res = exportFile({
@@ -285,9 +306,12 @@ export async function runFolderExport(tree: ExportNode[], deps: FolderExportDeps
                 filePath: String(node.filePath),
                 useCollisionSuffix: true,
                 destName,
+                htmlDest: htmlDestAdjacent(dir),
+                sourceRoots: htmlSourceRoots(String(node.filePath)),
             });
             if (!res || !res.newFilePath) { skipped++; warn('file', String(node.filePath), 'copy failed'); return; }
             files++;
+            if (res.html) { html.push({ name: path.basename(String(node.filePath)), result: res.html }); }
         } catch (e) { skipped++; warn('file', String(node.filePath), e); }
     };
 
@@ -387,5 +411,5 @@ export async function runFolderExport(tree: ExportNode[], deps: FolderExportDeps
 
     exportInto(destRoot, new Set<string>(), tree);
     deps.notifyDone(folders, files, skipped);
-    return { status: 'exported', destRoot, folders, files, skipped };
+    return { status: 'exported', destRoot, folders, files, skipped, html };
 }

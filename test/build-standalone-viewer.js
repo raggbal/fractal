@@ -37,7 +37,8 @@ copyDir(PDFJS_SRC, PDFJS_DEST);
 const VIEWER_MODULES_SRC = path.join(ROOT, 'out', 'webview');
 const VIEWER_MODULES_DEST = path.join(__dirname, 'html', 'viewer-modules');
 fs.mkdirSync(VIEWER_MODULES_DEST, { recursive: true });
-for (const kind of ['text', 'image', 'docx', 'xlsx', 'pptx', 'drawio']) {
+// html = openHtml の埋め込み（spec 20261119-1746-html-asset-import D6）
+for (const kind of ['text', 'image', 'docx', 'xlsx', 'pptx', 'drawio', 'html']) {
     const f = path.join(VIEWER_MODULES_SRC, `viewer-${kind}.mjs`);
     if (fs.existsSync(f)) { fs.copyFileSync(f, path.join(VIEWER_MODULES_DEST, `viewer-${kind}.mjs`)); }
 }
@@ -129,6 +130,7 @@ window.__viewerConfig = {
         xlsx: './viewer-modules/viewer-xlsx.mjs',
         pptx: './viewer-modules/viewer-pptx.mjs',
         drawio: './viewer-modules/viewer-drawio.mjs',
+        html: './viewer-modules/viewer-html.mjs',
     },
     drawioAssetUris: {
         viewerStatic: './drawio-viewer/viewer-static.min.js',

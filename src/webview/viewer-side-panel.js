@@ -221,6 +221,8 @@
             window.__fileViewer.open(kind, fileUri, mount, filePath, {
                 onExpand: toggleExpand,
                 onClose: () => close({ byUser: true }),
+                // html の埋め込みの一覧（host が実体で確かめたもの — spec 20261119-1746 SEC-1。無ければ埋め込まない）
+                embedAllow: (openOpts && Array.isArray(openOpts.embedAllow)) ? openOpts.embedAllow : undefined,
             });
         }
     }
@@ -325,7 +327,7 @@
     window.addEventListener('message', (event) => {
         const msg = event.data;
         if (msg && msg.type === 'openViewerPanel') {
-            open(msg.kind, msg.fileUri, msg.filePath ? msg.filePath.split('/').pop() : '', msg.filePath, { overlay: !!msg.overlay });
+            open(msg.kind, msg.fileUri, msg.filePath ? msg.filePath.split('/').pop() : '', msg.filePath, { overlay: !!msg.overlay, embedAllow: msg.embedAllow });
         } else if (msg && msg.type === 'closeViewerPanel') {
             close();
         }

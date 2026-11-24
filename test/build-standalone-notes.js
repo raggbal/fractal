@@ -380,6 +380,10 @@ const testNotesHostBridge = `
         notesRegisterExternalMd: function(items, parentId, index) {
             window.__testApi.notesMessages.push({ type: 'notesRegisterExternalMd', items: items, parentId: parentId, index: index });
         },
+        // FR-TF-17: エクスプローラーの uri-list / spec 20261119-1746 D4: 場所の取れた Finder の D&D（本番 notes-host-bridge.js のミラー）
+        notesRegisterExternalUris: function(uris, parentId, index) {
+            window.__testApi.notesMessages.push({ type: 'notesRegisterExternalUris', uris: uris, parentId: parentId, index: index });
+        },
         // FR-TF-05b: Outliner file node → ツリー D&D（既存経路。回帰番人 TC-NDA-10c が観測する）
         notesRegisterFileFromOutNode: function(payload, parentId, index) {
             window.__testApi.notesMessages.push({ type: 'notesRegisterFileFromOutNode', payload: payload, parentId: parentId, index: index });
@@ -750,7 +754,13 @@ const html = `<!DOCTYPE html>
         pdfjsLibUri: './pdfjs-viewer/pdfjs-lib.mjs',
         workerUri: './pdfjs-viewer/pdf.worker.min.mjs',
         cMapUrl: './pdfjs-viewer/cmaps/',
-        standardFontDataUrl: './pdfjs-viewer/standard_fonts/'
+        standardFontDataUrl: './pdfjs-viewer/standard_fonts/',
+        // spec 20261119-1746-html-asset-import D6: note 面の openHtml も HTML の隣の画像・CSS・フォント・script を埋め込む
+        // （本番 notesWebviewContent.ts の viewerModuleUris.html のミラー。実体は build-standalone-viewer.js が
+        // test/html/viewer-modules/ へ供給する — test:build:all の順）
+        viewerModuleUris: {
+            html: './viewer-modules/viewer-html.mjs'
+        }
     };
     __FILE_VIEWER_SCRIPT2__
     </script>

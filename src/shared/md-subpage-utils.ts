@@ -5,7 +5,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { extractFirstH1 } from './md-h1-utils';
-import { generateUniqueFileNamePreserving } from './paste-asset-handler';
+import {
+    generateUniqueFileNamePreserving, transferMdWithAssets, makeTransferCoords, adjacentCoords, mdCoords, mdOutsideOutcome,
+} from './paste-asset-handler';
+import type { MdPasteAssetReport } from './paste-asset-handler';
+import type { HtmlTransferResult } from './html-asset-transfer';
 
 /**
  * subpage リンクの表示タイトルを解決する。
@@ -46,6 +50,42 @@ export function saveDroppedMdAsSubpage(
         relPath: unique,
         title: resolveSubpageTitle(content, unique),
         fileName: unique,
+    };
+}
+
+/**
+ * spec 20261119-1746 D3（paths.md M2）: 場所の分かる md の D&D（エクスプローラーから）。
+ * 置き場・名前（uniquify）・返り値は saveDroppedMdAsSubpage と同じで、md の画像・📎・subpage も運ぶ
+ * （正典 transferMdWithAssets。source 座標 = 落とした md のフォルダとその images/ files/ = containment もそこまで、
+ * dest 座標 = 対象 md の隣 + opts の dir か resolveImagesDirForMd / resolveFilesDirForMd）。
+ * opts.htmlResults: md の 📎 の HTML を参照先ごと運んだ結果の受け皿（呼ぶ側が notifyHtmlAssetResults で 1 回知らせる）。
+ * md 自身が外を指して運ばなかった画像・📎 も md の名前で 1 件積む（D2 の件数。📎 の HTML が出した分は引く）。
+ * fs の失敗（元が無い・書けない）は throw（saveDroppedMdAsSubpage と同じ契約）。
+ */
+export function saveDroppedMdAsSubpageFromPath(
+    targetMdAbs: string,
+    srcMdAbs: string,
+    opts?: { imageDir?: string; fileDir?: string; htmlResults?: Array<{ name: string; result: HtmlTransferResult }> }
+): { relPath: string; title: string; fileName: string } {
+    const dest = mdCoords(targetMdAbs);
+    const coords = makeTransferCoords(adjacentCoords(path.dirname(srcMdAbs)), {
+        mdDir: dest.mdDir,
+        imageDir: opts?.imageDir ?? dest.imageDir,
+        fileDir: opts?.fileDir ?? dest.fileDir,
+    });
+    const sink = opts?.htmlResults;
+    const from = sink ? sink.length : 0;
+    const report: MdPasteAssetReport | undefined = sink ? { copied: [], copyFailed: [], skipped: [] } : undefined;
+    const r = transferMdWithAssets(srcMdAbs, coords, path.basename(srcMdAbs), { htmlResults: sink, report });
+    if (sink && report) {
+        // spec 20261119-1746 D2 / D3: 外を指して運ばなかった md の参照の件数（この md の 📎 の HTML の分は引く）
+        const md = mdOutsideOutcome(path.basename(srcMdAbs), report, sink.slice(from));
+        if (md) { sink.push(md); }
+    }
+    return {
+        relPath: r.newName,
+        title: resolveSubpageTitle(fs.readFileSync(r.destMdPath, 'utf8'), r.newName),
+        fileName: r.newName,
     };
 }
 

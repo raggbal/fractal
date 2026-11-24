@@ -5,7 +5,7 @@
  * - 実行の前後で Notes フォルダを走査し、変わった / できた / ゴミ箱へ移したファイルを返す（JSON の changed / created / trashed）
  * - destructive な操作は、その操作で新たに孤児になった実体（cleanup-core の判定）をゴミ箱へ移す
  *   （UI の Cleanup と MCP の doctor が「孤児 0」で一致する状態を保つ — AC-2）
- * - dryRun は Notes フォルダの写し（md / .out / outline.note は中身ごと、画像・添付は空の同名ファイル）の上で
+ * - dryRun は Notes フォルダの写し（md / .out / outline.note と HTML・CSS は中身ごと、画像・添付は空の同名ファイル）の上で
  *   同じ処理を走らせ、何が変わるかだけを返す（本物には触らない）
  */
 import * as fs from 'node:fs';
@@ -13,6 +13,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { NotesFileManager } from '../../../src/shared/notes-file-manager';
 import { scanSingleNoteCore } from '../../../src/shared/cleanup-core';
+import { isCssFileName, isHtmlFileName } from '../../../src/shared/html-asset-transfer';
+import { VIEWER_SIZE_LIMIT } from '../../../src/shared/viewer-target';
 import { ToolError, hashOfFile, serialized, withAtomicWrites } from './guard';
 import { moveToOsTrash, requireTrash, trashBackend } from './trash';
 
@@ -106,7 +108,18 @@ function removeEmptyNewDirs(root: string, had: Set<string>): void {
     }
 }
 
-/** 写しを作る: md / .out / outline.note / .json は中身ごと、それ以外は空の同名ファイル */
+/**
+ * 写しに中身ごと入れるか。md / .out / outline.note / .json と、HTML・CSS（spec 20261119-1746 D5: 使われている HTML が
+ * 参照する画像・ファイルは使用中 = cleanup-core が中を読む。空にすると dryRun の trashed / created が本番とずれる）。
+ * HTML・CSS は共有の関数が中を読む大きさ（VIEWER_SIZE_LIMIT）まで（それより大きいものは本番でも読まれない）
+ */
+function keepsBody(abs: string): boolean {
+    if (isMeta(abs)) { return true; }
+    if (!isHtmlFileName(abs) && !isCssFileName(abs)) { return false; }
+    try { return fs.statSync(abs).size <= VIEWER_SIZE_LIMIT; } catch { return false; }
+}
+
+/** 写しを作る: keepsBody は中身ごと、それ以外は空の同名ファイル */
 function makeSandbox(roots: string[]): Map<string, string> {
     const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fractal-dryrun-'));
     const map = new Map<string, string>();
@@ -117,7 +130,7 @@ function makeSandbox(roots: string[]): Map<string, string> {
             const rel = path.relative(r, abs);
             const to = path.join(dst, rel);
             fs.mkdirSync(path.dirname(to), { recursive: true });
-            if (isMeta(abs)) { fs.copyFileSync(abs, to); } else { fs.writeFileSync(to, ''); }
+            if (keepsBody(abs)) { fs.copyFileSync(abs, to); } else { fs.writeFileSync(to, ''); }
         });
         map.set(path.resolve(r), dst);
     });
@@ -240,7 +253,7 @@ export function runWrite<A, T>(
 
 /** dryRun の返り値に付ける注意（本物で消すにはゴミ箱が要る） */
 export function dryRunNote(destructive: boolean): Record<string, unknown> {
-    const note: Record<string, unknown> = { dryRunNote: '書き込んでいません。Notes フォルダの写しで同じ処理を走らせた結果です（画像・添付は中身なしの同名ファイルで代用。新しく採番される nodeId / pageId / itemId は本番では別の値になります）。' };
+    const note: Record<string, unknown> = { dryRunNote: '書き込んでいません。Notes フォルダの写しで同じ処理を走らせた結果です（画像・添付は中身なしの同名ファイルで代用。HTML・CSS は中身ごと。新しく採番される nodeId / pageId / itemId は本番では別の値になります）。' };
     if (destructive && !trashBackend()) { note.trashWarning = 'この環境では OS のゴミ箱が使えないため、本番では TRASH_UNAVAILABLE で拒否されます。'; }
     return note;
 }

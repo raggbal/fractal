@@ -16,6 +16,7 @@ import { createHybridFileWatcher, DrawioFileWatcher } from './drawioWatcher';
 import { recordSelfWrite, isRecentSelfWrite, clearSelfWrites } from './self-write-registry';
 import { resolveMdSaveAgainstDisk } from './md-save-guard';
 import { isViewerTarget, VIEWER_SIZE_LIMIT } from './viewer-target';
+import { htmlEmbedAllowUris } from '../fileViewerContent';
 
 /** Webview への通信インターフェース */
 export interface SidePanelHost {
@@ -501,6 +502,8 @@ export class SidePanelManager {
             filePath,
             fileUri: fileWebviewUri,
             ...(opts && opts.overlay ? { overlay: true } : {}),
+            // spec 20261119-1746 SEC-1: html は host が実体で確かめた埋め込みの一覧（viewer はこれに載るものだけ埋め込む）
+            ...(kind === 'html' ? { embedAllow: htmlEmbedAllowUris(this.host, filePath) } : {}),
         });
         // sidepanel viewer を出す全経路（outliner の 📎・md の 📎・sidepanel md 内リンク・folder view）が通る
         // 単一の choke point なので、Recent の記録はここで行う（Back / Forward の開き直しは noHistory で止める）

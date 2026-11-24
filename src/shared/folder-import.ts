@@ -8,12 +8,15 @@
  *   中断し {ok:false} を返す（コピー 0 = 原状不変。部分取り込みしない — FR-OIF-03）
  * - totalCount > 200（FOLDER_IMPORT_CONFIRM_THRESHOLD）は呼び出し側が確認 modal を出す
  * - 並び = フォルダ先行・名前昇順（fv listing と同じ — node 挿入順の決定論）
+ * - spec 20261119-1746-html-asset-import D9: HTML は参照先ごと取り込み（containment = 取り込むフォルダ）、
+ *   参照先は closure（node にしない = md と同じ）。結果は outcome.html（host が 1 回だけ知らせる）
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import { importMdFilesCore, ImportMdItem, ImportedMdFile, ImportMdOptions } from './markdown-import';
-import { importFilesCore, ImportFileItem, ImportedFile } from './file-import';
+import { importFiles, importFilesCore, ImportFileItem, ImportedFile } from './file-import';
 import { extractAllAssetRefs, applyLinkUrlRewrites, normalizeMdLinkKeys } from './paste-asset-handler';
+import { isHtmlFileName, collectHtmlAssetClosure, createHtmlWalkCache, HtmlTransferResult } from './html-asset-transfer';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const mdLinkParser = require('./markdown-link-parser');
 
@@ -124,18 +127,53 @@ export function walkFolderForImport(
  *   （rev1 は「参照された md は無条件で closure」だったため `a.md ⇄ b.md` で両方が抑止され何も取り込まれなかった）。
  *
  * closure に入った実体は **node を作らない**（実体のコピーは md の随伴転送が担う = FR-OIF-06）。
+ *
+ * spec 20261119-1746-html-asset-import D9（ADRL-0110 の closure ≡ 複製集合を HTML に広げる）:
+ * - 走査 HTML も md と同じ root / closure 規則に乗る。HTML の closure は正典 `collectHtmlAssetClosure`
+ *   （containment = HTML のフォルダ + `rootAbs`）= `transferHtmlWithAssets` が運ぶ集合そのもの（規則を写経しない）
+ * - md の 📎 が HTML なら、エンジン（copyMdPasteAssets の 📎 ループ）がその HTML を参照先ごと運ぶので、その closure も積む
+ * - 参照は種類をまたいでたどる: X の root 判定は「ほかの走査 md・HTML が運ぶか」（md の subpage・📎・画像、
+ *   HTML の closure）
+ * - D9 の例外（spec 20261119-1746）: HTML がたどる md（.md / .markdown）は closure に入れない = root のまま
+ *   page・md 項目として自分の画像ごと取り込む（前の動き）。HTML の転送は files/ にただの写しを運ぶので HTML のリンクも切れない
+ * - root（node になる md・HTML）は closure に入れない（ただのファイルとしてほかに運ばれても、node 側が自分の参照先を運ぶ）
+ * - 照合は path.resolve した走査パス。HTML の参照先は realpath も走査の座標に戻して積む（中の symlink 経由の参照）
+ * - HTML・CSS の読み・stat は 1 回の計算で 1 回だけ（createHtmlWalkCache を全 HTML の closure で共有。
+ *   相互リンクのサイトで HTML ごとに全ページを読み直すと O(N²) の読みになる — spec 20261119-1746 レビュー）
  */
 export function computeMdClosure(entries: FolderImportEntry[], rootAbs: string): Set<string> {
-    // 走査 md（走査順 = 循環時の root 昇格順）
-    const walkMds: string[] = [];
-    const collectMd = (list: FolderImportEntry[]): void => {
+    return computeImportClosure(entries, rootAbs, { md: true }).closure;
+}
+
+/**
+ * spec 20261119-1746 D9: 走査 HTML だけの closure（md の参照はたどらない。HTML がリンクする md も入れない = md 項目のまま）。
+ * md を別に運ぶ経路（ツリーへのフォルダ登録など）が「HTML が参照するファイルを別の項目にしない」ために使う。
+ * root / 循環の規則と HTML の closure の求め方は computeMdClosure と同じ 1 本（computeImportClosure）。
+ */
+export function computeHtmlClosure(entries: FolderImportEntry[], rootAbs: string): Set<string> {
+    return computeImportClosure(entries, rootAbs, { md: false }).closure;
+}
+
+/** closure の本体。subpages = closure のうち md の subpage として複製される md（FR-OIF-08 の台帳に載せる分） */
+function computeImportClosure(
+    entries: FolderImportEntry[],
+    rootAbs: string,
+    opts: { md: boolean }
+): { closure: Set<string>; subpages: Set<string> } {
+    // 走査 md・HTML（走査順 = 循環時の root 昇格順）
+    const walkDocs: string[] = [];
+    const collectDocs = (list: FolderImportEntry[]): void => {
         for (const e of list) {
-            if (e.kind === 'dir') { collectMd(e.children); } else if (e.kind === 'md') { walkMds.push(path.resolve(e.absPath)); }
+            if (e.kind === 'dir') { collectDocs(e.children); continue; }
+            if ((opts.md && e.kind === 'md') || (e.kind === 'file' && isHtmlFileName(e.name))) { walkDocs.push(path.resolve(e.absPath)); }
         }
     };
-    collectMd(entries);
+    collectDocs(entries);
     const closure = new Set<string>();
-    if (walkMds.length === 0) { return closure; }
+    const subpages = new Set<string>();
+    if (walkDocs.length === 0) { return { closure, subpages }; }
+    const docSet = new Set(walkDocs);
+    const isMdDoc = (abs: string): boolean => /\.md$/i.test(abs);   // 走査の md 判定（walkFolderForImport）と同じ
 
     /** rootAbs 配下に clamp して絶対パスへ。境界外 / 絶対パス指定 / 外部 URL は null。 */
     const resolveUnderRoot = (baseDir: string, ref: string): string | null => {
@@ -152,75 +190,127 @@ export function computeMdClosure(entries: FolderImportEntry[], rootAbs: string):
         return abs;
     };
 
-    /** 1 md の直接参照（エンジンと同じ 3 形式のみ・decode + containment + 実在）。読めない md は空。 */
-    const refsCache = new Map<string, { mds: string[]; assets: string[] }>();
-    const refsOf = (mdAbs: string): { mds: string[]; assets: string[] } => {
+    /**
+     * 1 md の直接参照（エンジンと同じ 3 形式のみ・decode + containment + 実在）。読めない md は空。
+     * htmls = assets のうち 📎 の HTML（エンジンが参照先ごと運ぶ — spec 20261119-1746 C2 / C3）
+     */
+    const refsCache = new Map<string, { mds: string[]; assets: string[]; htmls: string[] }>();
+    const refsOf = (mdAbs: string): { mds: string[]; assets: string[]; htmls: string[] } => {
         const hit = refsCache.get(mdAbs);
         if (hit) { return hit; }
-        const out = { mds: [] as string[], assets: [] as string[] };
+        const out = { mds: [] as string[], assets: [] as string[], htmls: [] as string[] };
         let body: string;
         try { body = fs.readFileSync(mdAbs, 'utf8'); } catch { refsCache.set(mdAbs, out); return out; }
         const baseDir = path.dirname(mdAbs);
         const refs = extractAllAssetRefs(body);
-        const push = (raw: string, isMd: boolean): void => {
+        const push = (raw: string, kind: 'md' | 'asset' | 'attach'): void => {
             const abs = resolveUnderRoot(baseDir, raw);
             if (!abs || !fs.existsSync(abs)) { return; }
-            (isMd ? out.mds : out.assets).push(path.resolve(abs));
+            const p = path.resolve(abs);
+            (kind === 'md' ? out.mds : out.assets).push(p);
+            if (kind === 'attach' && isHtmlFileName(p)) { out.htmls.push(p); }
         };
-        for (const u of refs.images) { push(u, false); }
-        for (const u of refs.files) { push(u, false); }
-        for (const r of refs.mdLinkRefs) { if (r.isSubpage) { push(r.url, true); } }
+        for (const u of refs.images) { push(u, 'asset'); }
+        for (const u of refs.files) { push(u, 'attach'); }
+        for (const r of refs.mdLinkRefs) { if (r.isSubpage) { push(r.url, 'md'); } }
         refsCache.set(mdAbs, out);
         return out;
     };
 
-    /** start から subpage エッジで到達する md 集合（循環なら start 自身も含みうる）。 */
-    const reachMds = (start: string): Set<string> => {
+    /**
+     * spec 20261119-1746 D9: HTML が運ぶ参照先（正典 collectHtmlAssetClosure。containment = HTML のフォルダ + rootAbs）。
+     * 走査の座標（path.resolve）に、realpath を rootAbs の座標へ戻したものも足す（中の symlink を経た参照）。
+     * md（.md / .markdown）は除く（D9 の例外 — root のまま page・md 項目にする。HTML の転送はただの写しも運ぶ）。
+     * 読みは walkCache で 1 回の計算の中だけ使い回す（この関数はファイルを書かない）。
+     */
+    const rootReal = ((): string | null => { try { return fs.realpathSync(rootAbs); } catch { return null; } })();
+    const toWalkPath = (real: string): string | null => {
+        if (!rootReal) { return null; }
+        const rel = path.relative(rootReal, real);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) { return null; }
+        return path.join(path.resolve(rootAbs), rel);
+    };
+    const isMdLike = (abs: string): boolean => /\.(md|markdown)$/i.test(abs);
+    const walkCache = createHtmlWalkCache();
+    const htmlCache = new Map<string, string[]>();
+    const htmlCarried = (htmlAbs: string): string[] => {
+        const hit = htmlCache.get(htmlAbs);
+        if (hit) { return hit; }
+        let out: string[] = [];
+        try {
+            const c = collectHtmlAssetClosure(htmlAbs, { sourceRoots: [rootAbs], cache: walkCache });
+            const walkForms = c.assetsReal.map(toWalkPath).filter((p): p is string => !!p);
+            out = Array.from(new Set([...c.assets, ...walkForms])).filter((p) => !isMdLike(p));
+        } catch { /* 読めない HTML は参照なし（エンジンも本体を運べない） */ }
+        htmlCache.set(htmlAbs, out);
+        return out;
+    };
+
+    /** start が root として運ぶ走査 md・HTML（md は subpage をたどる。循環なら start 自身も含みうる）。 */
+    const reachDocs = (start: string): Set<string> => {
         const seen = new Set<string>();
+        const addDocs = (list: string[]): void => { for (const f of list) { if (docSet.has(f)) { seen.add(f); } } };
+        if (!isMdDoc(start)) { addDocs(htmlCarried(start)); return seen; }
+        const visited = new Set<string>();
         const stack = [start];
         while (stack.length > 0) {
             const m = stack.pop()!;
-            for (const n of refsOf(m).mds) {
-                if (!seen.has(n)) { seen.add(n); stack.push(n); }
+            if (visited.has(m)) { continue; }
+            visited.add(m);
+            const r = refsOf(m);
+            addDocs(r.assets);                                       // 📎・画像で運ばれる md・HTML（ただのファイル）
+            for (const h of r.htmls) { addDocs(htmlCarried(h)); }    // 📎 の HTML が運ぶ md・HTML
+            for (const n of r.mds) {
+                seen.add(n);
+                if (!visited.has(n)) { stack.push(n); }
             }
         }
         return seen;
     };
 
-    // root = 他の走査 md（自分以外）から到達されない走査 md
+    // root = 他の走査 md・HTML（自分以外）が運ばない走査 md・HTML
     const referenced = new Set<string>();
-    for (const m of walkMds) {
-        for (const n of reachMds(m)) { if (n !== m) { referenced.add(n); } }
+    for (const d of walkDocs) {
+        for (const n of reachDocs(d)) { if (n !== d) { referenced.add(n); } }
     }
-    const roots: string[] = walkMds.filter((m) => !referenced.has(m));
+    const roots: string[] = walkDocs.filter((d) => !referenced.has(d));
 
-    /** roots から到達する参照先（md + 資産）を closure に積む。root 自身は入れない。 */
+    /** roots が運ぶ参照先（md の subpage と資産・📎 の HTML の closure・HTML の closure）を closure に積む。root 自身は入れない。 */
     const build = (): void => {
         closure.clear();
+        subpages.clear();
         const rootSet = new Set(roots);
         const visited = new Set<string>();
-        const stack = [...roots];
+        const stack: string[] = [];
+        for (const r of roots) {
+            if (isMdDoc(r)) { stack.push(r); } else { for (const a of htmlCarried(r)) { closure.add(a); } }
+        }
         while (stack.length > 0) {
             const m = stack.pop()!;
             if (visited.has(m)) { continue; }
             visited.add(m);
             const r = refsOf(m);
             for (const a of r.assets) { closure.add(a); }
+            for (const h of r.htmls) { for (const a of htmlCarried(h)) { closure.add(a); } }
             for (const n of r.mds) {
-                if (!rootSet.has(n)) { closure.add(n); }
+                if (!rootSet.has(n)) { closure.add(n); subpages.add(n); }
                 if (!visited.has(n)) { stack.push(n); }
             }
         }
+        for (const r of roots) { closure.delete(r); subpages.delete(r); }
     };
     build();
-    // 相互参照だけで閉じた群（どの root からも到達しない走査 md）は走査順先頭を root に昇格して繰り返す
+    // 相互参照だけで閉じた群（どの root からも到達しない走査 md・HTML）は走査順先頭を root に昇格して繰り返す
+    // （HTML はページ同士のリンクで閉じた群が多いので、判定は Set で O(1) にする）
+    const promoted = new Set(roots);
     for (;;) {
-        const unreached = walkMds.find((m) => !roots.includes(m) && !closure.has(m));
+        const unreached = walkDocs.find((d) => !promoted.has(d) && !closure.has(d));
         if (!unreached) { break; }
         roots.push(unreached);
+        promoted.add(unreached);
         build();
     }
-    return closure;
+    return { closure, subpages };
 }
 
 /**
@@ -438,6 +528,11 @@ export interface FolderImportOutcome {
     error?: 'too_many' | 'too_deep';
     entries: FolderImportResultEntry[];
     skipped: number;
+    /**
+     * spec 20261119-1746: node にした HTML ごとの参照先の結果（HTML が無ければ無い）。
+     * host（folder-import-host）が操作ぶんまとめて notifyHtmlAssetResults に 1 回渡す。
+     */
+    html?: Array<{ name: string; result: HtmlTransferResult }>;
 }
 
 /**
@@ -479,14 +574,17 @@ export async function runFolderImport(deps: FolderImportDeps): Promise<FolderImp
     // closure の実体は **node を作らず、ここでも個別コピーしない** — コピーとリンク書換は
     // md 側の随伴（markdown-import の copyMdPasteAssets 経路）が担う。
     // 二重コピーを避けるのと、files//images/ の folder node を作らないための 2 つが目的。
-    const closure = computeMdClosure(walked.entries, rootAbs);
+    // spec 20261119-1746 D9: HTML が参照する実体も closure（HTML の随伴 = transferHtmlWithAssets が運ぶ）
+    const { closure, subpages } = computeImportClosure(walked.entries, rootAbs, { md: true });
+    const htmlOutcomes: Array<{ name: string; result: HtmlTransferResult }> = [];
 
     // FR-OIF-08（TASK-44）: 取り込んだ実体の台帳（元絶対パス → 取込先）。呼び出し側が渡せば記録のみ（張り替えは呼び出し側が 1 回）
     const importedMap: ImportedMap = deps.importedMap ?? new Map();
     const pagesBefore = listMdNames(deps.pageDir);
     // TASK-48（DSN-16）: closure 複製 subpage（node にならない md）も元 dir を台帳に持つ —
     // その page 自身のプレーン file リンクを rewriteImportedPlainLinks が元 dir 基準で解決できるようにする
-    for (const abs of closure) {
+    // （📎 がただのファイルとして運ぶ md は pages/ に入らないので載せない。HTML がリンクする md は root = page — spec 20261119-1746 D9）
+    for (const abs of subpages) {
         if (/\.md$/i.test(abs) && !importedMap.has(path.resolve(abs))) {
             importedMap.set(path.resolve(abs), { kind: 'subpage', srcDir: path.dirname(abs), name: path.basename(abs) });
         }
@@ -517,11 +615,23 @@ export async function runFolderImport(deps: FolderImportDeps): Promise<FolderImp
                     const [imported] = importMd([item], deps.pageDir, deps.imageDir, {
                         fileDir: deps.fileDir,
                         restrictSourceRoots: [rootAbs],
+                        htmlResults: htmlOutcomes,   // spec 20261119-1746 C2: 📎 の HTML の結果も同じ受け皿へ
                     });
                     // 現行 core は 1 要素なら「throw か 1 件返す」の二択だが、空返しを取り込まないための契約ガード
                     if (!imported) { skipped++; warnSkipped(e.absPath, 'importMd returned no result'); continue; }
                     importedMap.set(path.resolve(e.absPath), { kind: 'md', pageId: imported.pageId, srcDir: path.dirname(e.absPath) });
                     out.push({ kind: 'md', name: e.name, pageId: imported.pageId });
+                } else if (isHtmlFileName(e.name)) {
+                    // spec 20261119-1746 D9: HTML は参照先ごと（本体 → files/・画像 → images/・ほか → files/）。
+                    // containment = 取り込むフォルダ（closure の計算と同じ root — closure ≡ 複製集合）
+                    const [imported] = importFiles([e.absPath], deps.fileDir, deps.outDir, {
+                        imageDir: deps.imageDir,
+                        sourceRoots: [rootAbs],
+                    });
+                    if (!imported) { skipped++; warnSkipped(e.absPath, 'HTML could not be copied'); continue; }
+                    importedMap.set(path.resolve(e.absPath), { kind: 'file', filePath: imported.filePath });
+                    if (imported.html) { htmlOutcomes.push({ name: e.name, result: imported.html }); }
+                    out.push({ kind: 'file', name: e.name, filePath: imported.filePath });
                 } else {
                     const item: ImportFileItem = { name: e.name, buffer: fs.readFileSync(e.absPath) };
                     const [imported] = importFile([item], deps.fileDir, deps.outDir);
@@ -551,7 +661,7 @@ export async function runFolderImport(deps: FolderImportDeps): Promise<FolderImp
         skipped += rw.skipped;
     }
     if (skipped > 0) { deps.notifySkipped(skipped); }
-    return { status: 'imported', entries: resultEntries, skipped };
+    return { status: 'imported', entries: resultEntries, skipped, ...(htmlOutcomes.length > 0 ? { html: htmlOutcomes } : {}) };
 }
 
 /**
@@ -610,6 +720,8 @@ export async function runSendToOutliner(deps: Omit<FolderImportDeps, 'pickFolder
     // FR-OIF-08（TASK-44）: 全 root 共通の台帳。root を跨いだプレーンリンクも 1 パスで張り替える
     const importedMap: ImportedMap = new Map();
     const pagesBefore = listMdNames(deps.pageDir);
+    // spec 20261119-1746: 全 root の HTML の結果（host が 1 回だけ知らせる）
+    const htmlOutcomes: Array<{ name: string; result: HtmlTransferResult }> = [];
 
     for (const rootAbs of deps.roots) {
         let stat: fs.Stats;
@@ -632,6 +744,7 @@ export async function runSendToOutliner(deps: Omit<FolderImportDeps, 'pickFolder
             if (outcome.status !== 'imported') { continue; }
             all.push(...outcome.entries);
             skipped += outcome.skipped;
+            if (outcome.html) { htmlOutcomes.push(...outcome.html); }
             continue;
         }
 
@@ -650,10 +763,21 @@ export async function runSendToOutliner(deps: Omit<FolderImportDeps, 'pickFolder
                     fileDir: deps.fileDir,
                     // containment: その md の隣接資産だけを許す（親 dir 全体を開かない）
                     restrictSourceRoots: [path.dirname(rootAbs)],
+                    htmlResults: htmlOutcomes,   // spec 20261119-1746 C2: 📎 の HTML の結果
                 });
                 if (!imported) { skipped++; continue; }
                 importedMap.set(path.resolve(rootAbs), { kind: 'md', pageId: imported.pageId, srcDir: path.dirname(rootAbs) });
                 all.push({ kind: 'md', name, pageId: imported.pageId });
+            } else if (isHtmlFileName(name)) {
+                // spec 20261119-1746 L5: HTML 1 件は参照先ごと。containment = その HTML のフォルダ（md の 1 件と同じ）
+                const [imported] = importFiles([rootAbs], deps.fileDir, deps.outDir, {
+                    imageDir: deps.imageDir,
+                    sourceRoots: [path.dirname(rootAbs)],
+                });
+                if (!imported) { skipped++; console.warn('[Outliner] send to outliner: HTML could not be copied:', rootAbs); continue; }
+                importedMap.set(path.resolve(rootAbs), { kind: 'file', filePath: imported.filePath });
+                if (imported.html) { htmlOutcomes.push({ name, result: imported.html }); }
+                all.push({ kind: 'file', name, filePath: imported.filePath });
             } else {
                 const importFile = deps.importFile ?? importFilesCore;
                 const [imported] = importFile([{ name, buffer: fs.readFileSync(rootAbs) }], deps.fileDir, deps.outDir);
@@ -675,7 +799,7 @@ export async function runSendToOutliner(deps: Omit<FolderImportDeps, 'pickFolder
     const rw = rewriteImportedPlainLinks(deps.pageDir, importedMap, addedMdNames(deps.pageDir, pagesBefore), deps.outDir);
     skipped += rw.skipped;
     if (skipped > 0) { deps.notifySkipped(skipped); }   // NFR-MSEL-03: 集計通知 1 回
-    return { status: 'imported', entries: all, skipped };
+    return { status: 'imported', entries: all, skipped, ...(htmlOutcomes.length > 0 ? { html: htmlOutcomes } : {}) };
 }
 
 // ────────────────────────────────────────────

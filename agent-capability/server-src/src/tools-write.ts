@@ -8,6 +8,11 @@
  * spec 20261027-1700-mcp-full-ops: 処理は src/shared の正典（NotesFileManager / notes-ops-core /
  * markdown-import / file-import / drop-import / paste-asset-handler / md-h1-utils）と、webview と同じ
  * OutlinerModel を呼ぶだけにし、ここには引数の検査・対象の特定・JSON の返り値だけを書く。
+ *
+ * spec 20261119-1746-html-asset-import（D2 / D13 / X1・X2・X3・N18・N20）: fractal_attach の HTML は拡張機能と同じ正典
+ * （md は copyFileEntity、.out は importFiles — どちらも中で html-asset-transfer）で参照先の画像・ファイルごと運ぶ。
+ * fractal_add の md 取り込み（📎 の HTML）・fractal_tree duplicate / move-to-note・fractal_modify の別 note への move は、
+ * 正典が運んだ HTML の結果を html / htmlWarning で返す（attach と同じ形）。ここに HTML の処理は書かない。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -21,7 +26,9 @@ import {
 import { importMdFilesCore } from '../../../src/shared/markdown-import';
 import { importFiles } from '../../../src/shared/file-import';
 import { saveImageBuffer } from '../../../src/shared/drop-import';
-import { generateUniqueFileNamePreserving, sanitizeSubpageLabel } from '../../../src/shared/paste-asset-handler';
+import { FOLDER_IMPORT_MAX_DEPTH, FOLDER_IMPORT_MAX_FILES } from '../../../src/shared/folder-import';
+import { copyFileEntity, sanitizeSubpageLabel } from '../../../src/shared/paste-asset-handler';
+import { HtmlTransferResult, htmlDestForNote, isHtmlFileName } from '../../../src/shared/html-asset-transfer';
 import { resolveImagesDirForMd, resolveFilesDirForMd } from '../../../src/shared/flat-layout';
 import { extractFirstH1 } from '../../../src/shared/md-h1-utils';
 import {
@@ -106,16 +113,25 @@ function expandMd(patterns: string[]): string[] {
     return [...new Set(files)];
 }
 
-/** 外部の md 1 本を page md として取り込む（正典 importMdFilesCore + 📎 化。画像・添付・subpage も複製して書き換え） */
-function importOneMd(srcAbs: string, pagesDir: string, imagesDir: string, filesDir: string): { pageId: string; title: string } {
+/**
+ * 外部の md 1 本を page md として取り込む（正典 importMdFilesCore + 📎 化。画像・添付・subpage も複製して書き換え）。
+ * 正典の受け皿（spec 20261119-1746 X3 / D2）には 📎 の HTML（subpage の 📎 も）の結果と、md 自身が外を指して運ばなかった
+ * 参照（mdOutsideOutcome。名前は md）が入る → carry.html / carry.md に分けて積む（md は HTML の欄に入れない）
+ * @returns outside = md 自身が外を指して運ばなかった参照（リンクはそのまま）
+ */
+function importOneMd(srcAbs: string, pagesDir: string, imagesDir: string, filesDir: string, carry: MdCarry): { pageId: string; title: string; outside: string[] } {
     const raw = fs.readFileSync(srcAbs, 'utf8');
     const sourceDir = path.dirname(srcAbs);
     const title = extractFirstH1(raw) || path.basename(srcAbs).replace(/\.(md|markdown)$/i, '');
     const content = promoteLocalFileLinksToAttachments(raw, sourceDir);
+    const sink: HtmlDone[] = [];
     const [r] = importMdFilesCore([{ name: path.basename(srcAbs), content, sourceDir }], pagesDir, imagesDir, {
-        title, fileDir: filesDir, restrictSourceRoots: [sourceDir],
+        title, fileDir: filesDir, restrictSourceRoots: [sourceDir], htmlResults: sink,
     });
-    return { pageId: r.pageId, title };
+    const md = sink.filter((h) => !isHtmlFileName(h.name));
+    carry.html.push(...inNoteNames(sink.filter((h) => isHtmlFileName(h.name))));
+    carry.md.push(...md);
+    return { pageId: r.pageId, title, outside: md.flatMap((h) => h.result.outside) };
 }
 
 function resolveFolderRef(st: NoteStructureView, ref: string | undefined, match: MatchMode | undefined): string | null {
@@ -147,6 +163,100 @@ function itemView(noteDir: string, id: string): Json {
     const it = flattenTree(buildTree(st)).find((x) => x.id === id);
     if (!it) { return { itemId: id }; }
     return { itemId: id, type: it.type, title: it.title, ...(it.absPath ? { absPath: it.absPath } : {}), folderPath: it.folderPath };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// HTML を運んだ結果（fractal_add / fractal_modify / fractal_attach / fractal_tree で共有 — spec 20261119-1746）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * 運んだ HTML 1 つぶん（正典の HtmlAssetOutcome / HtmlCarryResult と同じ形）。
+ * name は attach・add・duplicate では note の中にできた HTML の名前（inNoteNames）、move では元の名前
+ */
+type HtmlDone = { name: string; result: HtmlTransferResult };
+
+/** fractal_add の md 取り込みで正典の受け皿に入ったもの: html = 📎 の HTML、md = md 自身が外を指して運ばなかった参照 */
+type MdCarry = { html: HtmlDone[]; md: HtmlDone[] };
+
+/**
+ * htmlWarning の文言を選ぶ操作（運べる範囲 D2 が操作ごとに違う）。fractal_add の md 取り込みの 📎 の HTML は attach、
+ * md 自身の参照は md
+ */
+type HtmlOp = 'attach' | 'move' | 'duplicate' | 'md';
+
+/**
+ * HTML を運んだ結果（spec 20261119-1746 D2 / D7）。copied = 運んだ参照先の数（画像 → images/、ほか → files/）、
+ * outside = 運べる範囲の外を指す参照・missing = 実体の無い参照・failed = コピーに失敗した参照（どれも URL はそのまま）
+ */
+function htmlOutcome(r: HtmlTransferResult): Json {
+    return { copied: r.copied.length, outside: r.outside, missing: r.missing, failed: r.failed, truncated: r.truncated };
+}
+
+/** 返り値の html 欄（運んだ HTML ごとに 1 つ。1 つも無ければ欄ごと出さない） */
+function htmlList(done: HtmlDone[]): Json {
+    return done.length ? { html: done.map((h) => ({ name: h.name, ...htmlOutcome(h.result) })) } : {};
+}
+
+/** 正典は元の名前で積む → note の中にできた HTML の名前（衝突なら -N）にする（attach と同じ名前で知らせる） */
+function inNoteNames(done: HtmlDone[]): HtmlDone[] {
+    return done.map((h) => ({ name: h.result.newName || h.name, result: h.result }));
+}
+
+/**
+ * 操作ごとの文言（運べる範囲 D2）。attach = HTML のフォルダの中（md 取り込みは md のフォルダの中 ⊇ HTML のフォルダ）、
+ * move = 移動元の note の images/・files/ の中、duplicate = その note の中、md = 取り込む md のフォルダの中。
+ * duplicate の複製は元と同じフォルダにできるので、複製しなかった参照も元と同じファイルを指したまま（切れない。共有になるだけ）。
+ * outside は「N 件は」の直後に続く（英字で始まるものは前に半角空白）
+ */
+const HTML_WARN: Record<HtmlOp, { skip: string; outside: string; kept: string }> = {
+    attach: {
+        skip: '取り込んでいません',
+        outside: ' HTML のフォルダの外にあるため取り込んでいません（URL はそのまま。HTML と同じフォルダかその下に置けば取り込めます）',
+        kept: '（URL はそのまま）',
+    },
+    move: { skip: '運んでいません', outside: '移動元の note の images/・files/ の外にあるため運んでいません（URL はそのまま）', kept: '（URL はそのまま）' },
+    duplicate: {
+        skip: '複製していません',
+        outside: ' note の外にあるため複製していません（URL はそのまま。複製も元と同じファイルを指します）',
+        kept: '（URL はそのまま。複製も元と同じファイルを指します）',
+    },
+    md: {
+        skip: '取り込んでいません',
+        outside: ' md のフォルダの外にあるため取り込んでいません（リンクはそのまま。md と同じフォルダかその下に置けば取り込めます）',
+        kept: '（リンクはそのまま）',
+    },
+};
+
+/** エージェントがユーザーに伝える文（拡張機能の通知 htmlAssets* と同じ内容。操作ぶんをまとめて 1 つ。何も無ければ undefined） */
+function htmlWarning(done: HtmlDone[], op: HtmlOp): string | undefined {
+    const w = HTML_WARN[op];
+    const msgs: string[] = [];
+    for (const { name, result: r } of done) {
+        if (r.outside.length) { msgs.push(`${name} が参照している ${r.outside.length} 件は${w.outside}。`); }
+        if (r.missing.length) { msgs.push(`${name} が参照している ${r.missing.length} 件はファイルが見つからないため${w.skip}（URL はそのまま）。`); }
+        if (r.failed.length) { msgs.push(`${name} が参照している ${r.failed.length} 件をコピーできませんでした${w.kept}。`); }
+        if (r.truncated) { msgs.push(`${name} が参照しているファイルが多すぎるため、一部を${w.skip}（上限: ${FOLDER_IMPORT_MAX_FILES} ファイル / 深さ ${FOLDER_IMPORT_MAX_DEPTH}）。`); }
+    }
+    return msgs.length ? msgs.join('\n') : undefined;
+}
+
+function withHtmlWarning<T extends Json>(result: T, done: HtmlDone[], op: HtmlOp = 'attach'): T {
+    const w = htmlWarning(done, op);
+    return w ? { ...result, htmlWarning: w } : result;
+}
+
+/**
+ * fractal_add の md 取り込みの返り値に html 欄（📎 の HTML だけ）と htmlWarning を足す（X3）。
+ * htmlWarning は md 自身が外を指して運ばなかった参照（md の文言）→ 📎 の HTML（attach の文言）の順
+ */
+function withMdCarry<T extends Json>(result: T, carry: MdCarry): T {
+    const w = [htmlWarning(carry.md, 'md'), htmlWarning(carry.html, 'attach')].filter((x): x is string => !!x);
+    return { ...result, ...htmlList(carry.html), ...(w.length ? { htmlWarning: w.join('\n') } : {}) };
+}
+
+/** page / subpage の欄: md 自身が外を指して運ばなかった参照（あるときだけ） */
+function mdOutsideField(outside: string[]): { outside?: string[] } {
+    return outside.length ? { outside } : {};
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -194,11 +304,15 @@ export async function toolAdd(a: AddArgs): Promise<Json> {
             const imagesDir = resolveImagesDirForMd(x.targetMd);
             const filesDir = resolveFilesDirForMd(x.targetMd);
             for (const d of [dir, imagesDir, filesDir]) { assertInside(x.root, d); }
-            const made: { absPath: string; title: string; link: string }[] = [];
+            const made: { absPath: string; title: string; link: string; outside?: string[] }[] = [];
+            const carry: MdCarry = { html: [], md: [] }; // spec 20261119-1746 X3: 取り込んだ md で運んだ HTML・運ばなかった参照
             if (sources.length) {
                 for (const src of sources) {
-                    const r = importOneMd(src, dir, imagesDir, filesDir);
-                    made.push({ absPath: path.join(dir, `${r.pageId}.md`), title: r.title, link: `[[${sanitizeSubpageLabel(r.title)}]](${r.pageId}.md)` });
+                    const r = importOneMd(src, dir, imagesDir, filesDir, carry);
+                    made.push({
+                        absPath: path.join(dir, `${r.pageId}.md`), title: r.title, link: `[[${sanitizeSubpageLabel(r.title)}]](${r.pageId}.md)`,
+                        ...mdOutsideField(r.outside),
+                    });
                 }
             } else {
                 const title = String(a.text);
@@ -209,7 +323,7 @@ export async function toolAdd(a: AddArgs): Promise<Json> {
             const body = fs.readFileSync(x.targetMd, 'utf8');
             const ins = insertBlock(body, made.map((m) => m.link).join('\n\n'), { heading: a.heading, match: a.match, position: a.mdPosition });
             atomicWriteFile(x.targetMd, ins.body);
-            return { op: 'add-subpage', absPath: x.targetMd, insertedAtLine: ins.insertedAtLine, subpages: made, ...lockNote(lock) };
+            return withMdCarry({ op: 'add-subpage', absPath: x.targetMd, insertedAtLine: ins.insertedAtLine, subpages: made, ...lockNote(lock) }, carry);
         });
         return finish(out);
     }
@@ -235,6 +349,7 @@ export async function toolAdd(a: AddArgs): Promise<Json> {
         const filesDir = filesDirOf(doc);
         for (const d of [pagesDir, imagesDir, filesDir]) { assertInside(x.root, d, 'page / 画像 / 添付の保存先（.out の pageDir / imageDir / fileDir）'); }
         const pages: Json[] = [];
+        const carry: MdCarry = { html: [], md: [] }; // spec 20261119-1746 X3: 取り込んだ md で運んだ HTML・運ばなかった参照
         let groupNodeId: string | undefined;
         const asPage = (nodeId: string, pageId: string) => {
             const n = doc.model.nodes[nodeId];
@@ -244,19 +359,22 @@ export async function toolAdd(a: AddArgs): Promise<Json> {
             const group = addNodeAt(doc.model, refId, position, String(a.groupName ?? a.text ?? 'Imported'));
             groupNodeId = group.id;
             for (const src of sources) {
-                const r = importOneMd(src, pagesDir, imagesDir, filesDir);
+                const r = importOneMd(src, pagesDir, imagesDir, filesDir, carry);
                 const n = doc.model.addNode(group.id, null, r.title);
                 asPage(n.id, r.pageId);
-                pages.push({ nodeId: n.id, pageId: r.pageId, pageMdPath: pagePathOf(doc, r.pageId), title: r.title, source: src });
+                pages.push({ nodeId: n.id, pageId: r.pageId, pageMdPath: pagePathOf(doc, r.pageId), title: r.title, source: src, ...mdOutsideField(r.outside) });
             }
         } else {
-            const r = importOneMd(sources[0], pagesDir, imagesDir, filesDir);
+            const r = importOneMd(sources[0], pagesDir, imagesDir, filesDir, carry);
             const n = addNodeAt(doc.model, refId, position, a.text !== undefined ? String(a.text) : r.title);
             asPage(n.id, r.pageId);
-            pages.push({ nodeId: n.id, pageId: r.pageId, pageMdPath: pagePathOf(doc, r.pageId), title: doc.model.nodes[n.id].text, source: sources[0] });
+            pages.push({
+                nodeId: n.id, pageId: r.pageId, pageMdPath: pagePathOf(doc, r.pageId), title: doc.model.nodes[n.id].text, source: sources[0],
+                ...mdOutsideField(r.outside),
+            });
         }
         saveOut(doc);
-        return { op: 'add-pages', absPath: x.outPath, ...(groupNodeId ? { groupNodeId } : {}), pages, ...lockNote(lock) };
+        return withMdCarry({ op: 'add-pages', absPath: x.outPath, ...(groupNodeId ? { groupNodeId } : {}), pages, ...lockNote(lock) }, carry);
     });
     return finish(out);
 }
@@ -339,6 +457,7 @@ export async function toolModify(a: ModifyArgs): Promise<Json> {
                 checkExpectedHash(x.toOut, a.targetExpectedHash, 'targetExpectedHash');
                 let newRootId: string;
                 let pageIdMap: Record<string, string> = {};
+                const htmlMoved: HtmlDone[] = []; // spec 20261119-1746: 別 note へ運んだ HTML の結果（htmlWarning 用）
                 if (!crossNote) {
                     const r = moveOutNodesIntoOtherOutCore(x.outPath, x.toOut, [tid!]);
                     if (r.status === 'dirs-differ') {
@@ -347,7 +466,7 @@ export async function toolModify(a: ModifyArgs): Promise<Json> {
                     if (r.status !== 'moved') { throw new ToolError('FAILED', '移動できませんでした'); }
                     newRootId = r.newRootIds[0];
                 } else {
-                    const r = transferOutNodesToOtherNoteCore(x.outPath, x.toOut, [tid!]);
+                    const r = transferOutNodesToOtherNoteCore(x.outPath, x.toOut, [tid!], undefined, { htmlResults: htmlMoved });
                     if (!r) { throw new ToolError('FAILED', '移動できませんでした'); }
                     newRootId = r.newRootIds[0];
                     pageIdMap = r.pageIdMap;
@@ -361,7 +480,9 @@ export async function toolModify(a: ModifyArgs): Promise<Json> {
                 }
                 const t = loadOut(x.toOut);
                 const n = t.model.nodes[newRootId];
-                return { ...base, nodeId: newRootId, previousNodeId: tid, toOut: x.toOut, crossNote, parentId: n?.parentId ?? null, pageIdMap };
+                return withHtmlWarning({
+                    ...base, nodeId: newRootId, previousNodeId: tid, toOut: x.toOut, crossNote, parentId: n?.parentId ?? null, pageIdMap, ...htmlList(htmlMoved),
+                }, htmlMoved, 'move');
             }
             case 'make-page': {
                 if (node!.isPage) { throw new ToolError('INVALID', 'このノードはもうページです'); }
@@ -453,6 +574,7 @@ export async function toolAttach(a: AttachArgs): Promise<Json> {
             const body = fs.readFileSync(x.md, 'utf8');
             const links: string[] = [];
             const assets: Json[] = [];
+            const htmlDone: HtmlDone[] = [];
             for (const src of images) {
                 // 画像の保存は正典 drop-import.saveImageBuffer（image_<ts>_<rand>.<ext>）
                 const r = saveImageBuffer(fs.readFileSync(src), path.extname(src).slice(1).toLowerCase(), { imageDir: imagesDir, outDir: mdDir });
@@ -460,18 +582,19 @@ export async function toolAttach(a: AttachArgs): Promise<Json> {
                 assets.push({ kind: 'image', source: src, absPath: path.resolve(mdDir, r.imagePath), rel: r.imagePath });
             }
             for (const src of files) {
-                fs.mkdirSync(filesDir, { recursive: true });
-                const name = generateUniqueFileNamePreserving(filesDir, safeAttachmentName(src));
-                const dest = path.join(filesDir, name);
-                fs.copyFileSync(src, dest);
-                const rel = path.relative(mdDir, dest).replace(/\\/g, '/');
+                // 実体のコピーは正典 copyFileEntity（衝突は -1 -2）。HTML は参照先ごと: 画像 → images/、ほか → files/、
+                // URL をコピー先に書き換える。運ぶのは HTML のフォルダの中を指す参照だけ（sourceRoots 無し — spec 20261119-1746 D2 / X1）
+                const r = copyFileEntity(src, htmlDestForNote(imagesDir, filesDir), safeAttachmentName(src));
+                if (!r) { throw new ToolError('FAILED', `添付をコピーできませんでした: ${src}`); }
+                const rel = path.relative(mdDir, r.destAbs).replace(/\\/g, '/');
                 // 添付リンクは UI と同じ [📎 name](rel)（正典 buildFileLinkMarkdown。Cleanup が数える形 — 監査 B-6）
-                links.push(buildFileLinkMarkdown(name, rel));
-                assets.push({ kind: 'file', source: src, absPath: dest, rel });
+                links.push(buildFileLinkMarkdown(r.newName, rel));
+                assets.push({ kind: 'file', source: src, absPath: r.destAbs, rel, ...(r.html ? { html: htmlOutcome(r.html) } : {}) });
+                if (r.html) { htmlDone.push({ name: r.newName, result: r.html }); }
             }
             const ins = insertBlock(body, links.join('\n\n'), { heading: a.heading, match: a.match, position: a.mdPosition });
             atomicWriteFile(x.md, ins.body);
-            return { op: 'attach-md', absPath: x.md, insertedAtLine: ins.insertedAtLine, links, assets, ...lockNote(lock) };
+            return withHtmlWarning({ op: 'attach-md', absPath: x.md, insertedAtLine: ins.insertedAtLine, links, assets, ...lockNote(lock) }, htmlDone);
         });
         return finish(out);
     }
@@ -491,11 +614,15 @@ export async function toolAttach(a: AttachArgs): Promise<Json> {
         assertInside(x.root, imagesDir, '画像の保存先（.out の imageDir）');
         assertInside(x.root, filesDir, '添付の保存先（.out の fileDir）');
         const saveImg = (src: string): string => saveImageBuffer(fs.readFileSync(src), path.extname(src).slice(1).toLowerCase(), { imageDir: imagesDir, outDir: doc.noteDir }).imagePath;
-        // 添付の保存は正典 file-import.importFiles（UI の Import files と同じ。衝突は -1 -2）
-        const saveFile = (src: string) => {
-            const [r] = importFiles([src], filesDir, doc.noteDir);
+        const htmlDone: HtmlDone[] = [];
+        // 添付の保存は正典 file-import.importFiles（UI の Import files と同じ。衝突は -1 -2）。
+        // HTML も同じ口で参照先ごと（画像 → .out の imageDir、ほか → fileDir、URL の書き換え。運ぶのは HTML の
+        // フォルダの中を指す参照だけ — spec 20261119-1746 D2 / X2。A3・A6 と同じ 1 実装 — L-20260809-d11）
+        const saveFile = (src: string): { title: string; filePath: string; html: HtmlTransferResult | null } => {
+            const [r] = importFiles([src], filesDir, doc.noteDir, { imageDir: imagesDir });
             if (!r) { throw new ToolError('FAILED', `添付をコピーできませんでした: ${src}`); }
-            return r;
+            if (r.html) { htmlDone.push({ name: r.html.newName, result: r.html }); }
+            return { title: r.title, filePath: r.filePath, html: r.html ?? null };
         };
 
         if (a.append) {
@@ -516,7 +643,10 @@ export async function toolAttach(a: AttachArgs): Promise<Json> {
             n.filePath = r.filePath;
             if (!n.text) { model.updateText(tid, r.title); }
             saveOut(doc);
-            return { op: 'attach-append', absPath: x.outPath, nodeId: tid, filePath: r.filePath, fileAbsPath: path.resolve(doc.noteDir, r.filePath), ...(prev ? { replaced: prev } : {}), ...lockNote(lock) };
+            return withHtmlWarning({
+                op: 'attach-append', absPath: x.outPath, nodeId: tid, filePath: r.filePath, fileAbsPath: path.resolve(doc.noteDir, r.filePath),
+                ...(r.html ? { html: htmlOutcome(r.html) } : {}), ...(prev ? { replaced: prev } : {}), ...lockNote(lock),
+            }, htmlDone);
         }
 
         const refId = a.parent !== undefined && a.parent !== 'root' ? resolveNodeRef(model, a.parent, { match: a.match, what: 'parent' }) : null;
@@ -538,11 +668,11 @@ export async function toolAttach(a: AttachArgs): Promise<Json> {
             const node: OutNode = last ? addNodeAt(model, last, 'after', String(a.text ?? r.title)) : addNodeAt(model, refId, position, String(a.text ?? r.title));
             node.filePath = r.filePath;
             nodeIds.push(node.id);
-            added.push({ nodeId: node.id, filePath: r.filePath, fileAbsPath: path.resolve(doc.noteDir, r.filePath), source: src });
+            added.push({ nodeId: node.id, filePath: r.filePath, fileAbsPath: path.resolve(doc.noteDir, r.filePath), source: src, ...(r.html ? { html: htmlOutcome(r.html) } : {}) });
             last = node.id;
         }
         saveOut(doc);
-        return { op: 'attach-new-node', absPath: x.outPath, nodeIds, nodeId: nodeIds[0], files: added, ...lockNote(lock) };
+        return withHtmlWarning({ op: 'attach-new-node', absPath: x.outPath, nodeIds, nodeId: nodeIds[0], files: added, ...lockNote(lock) }, htmlDone);
     });
     return finish(out, destructive);
 }
@@ -634,19 +764,26 @@ export async function toolTree(a: TreeArgs): Promise<Json> {
             case 'duplicate': {
                 const it = item!;
                 if (!['out', 'md', 'file'].includes(it.type)) { throw new ToolError('INVALID', 'duplicate できるのは .out / md / file の項目です'); }
-                // 正典 notes-ops-core.duplicateTreeItemEntity（UI の Duplicate と同じ。資産も複製して 1:1 所有）
-                const newId = duplicateTreeItemEntity(fm, it.id);
+                // 正典 notes-ops-core.duplicateTreeItemEntity（UI の Duplicate と同じ。資産も複製して 1:1 所有）。
+                // HTML（ツリーの HTML・md の 📎・.out の node の添付）は参照先も複製され、その結果を返す（spec 20261119-1746 N20）
+                const carried: HtmlDone[] = [];
+                const newId = duplicateTreeItemEntity(fm, it.id, { htmlResults: carried });
                 if (!newId) { throw new ToolError('FAILED', '複製できませんでした'); }
-                return { ...base, ...itemView(x.noteDir, newId), sourceItemId: it.id };
+                const htmlDone = inNoteNames(carried);
+                return withHtmlWarning({ ...base, ...itemView(x.noteDir, newId), sourceItemId: it.id, ...htmlList(htmlDone) }, htmlDone, 'duplicate');
             }
             case 'move-to-note': {
                 const it = item!;
                 if (!['out', 'md', 'file'].includes(it.type)) { throw new ToolError('INVALID', 'move-to-note できるのは .out / md / file の項目です'); }
                 checkExpectedHash(path.join(x.toNoteDir!, 'outline.note'), a.targetExpectedHash, 'targetExpectedHash');
-                // 正典 NotesFileManager.moveFileItemToOtherNote（UI の Move to Other Note と同じ。page md・subpage・資産ごと）
-                const newId = fm.moveFileItemToOtherNote(it.id, x.toNoteDir!);
+                // 正典 NotesFileManager.moveFileItemToOtherNote（UI の Move to Other Note と同じ。page md・subpage・資産ごと。
+                // HTML（ツリーの HTML・md の 📎・.out の node の添付）は参照先も — spec 20261119-1746 N18 / D10）
+                const htmlDone: HtmlDone[] = [];
+                const newId = fm.moveFileItemToOtherNote(it.id, x.toNoteDir!, { htmlResults: htmlDone });
                 if (!newId) { throw new ToolError('FAILED', '別の note へ移動できませんでした'); }
-                return { ...base, previousItemId: it.id, toNoteDir: x.toNoteDir, ...itemView(x.toNoteDir!, newId) };
+                return withHtmlWarning({
+                    ...base, previousItemId: it.id, toNoteDir: x.toNoteDir, ...itemView(x.toNoteDir!, newId), ...htmlList(htmlDone),
+                }, htmlDone, 'move');
             }
         }
         throw new ToolError('INVALID', `unknown op: ${a.op}`);

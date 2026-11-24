@@ -14,7 +14,9 @@ const esbuild = require('esbuild');
 
 const ROOT = path.join(__dirname, '..');
 const OUT = path.join(ROOT, 'out', 'webview');
-const KINDS = ['text', 'image', 'docx', 'xlsx', 'pptx', 'drawio'];
+// html（spec 20261119-1746-html-asset-import D6）: kind の viewer ではなく、file-viewer.js の openHtml が
+// blob を作る前に読む「隣の画像・CSS・フォント・script の埋め込み」（src/shared/html-asset-refs.js を畳み込む）
+const KINDS = ['text', 'image', 'docx', 'xlsx', 'pptx', 'drawio', 'html'];
 
 // drawio（sprint 20261009-130815 / ADRL-0135）: iframe 内で実行する frame-boot.js は bundle せず
 // 文字列として取り込む（viewer-drawio が nonce 付き inline script として blob 文書に埋め込む）

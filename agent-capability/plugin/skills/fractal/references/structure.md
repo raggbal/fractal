@@ -8,7 +8,7 @@ Fractal は VSCode 拡張 (`imaken.fractal`) と Electron 単体アプリ (`frac
 - 検査: `fractal_doctor`（読むだけ。参照切れ・孤児（UI の Cleanup と同じ判定）・ツリーの整合）
 - **md の本文は直接編集してよい**（自分の Read / Edit で。Fractal の画面は入力中の外部変更を合成して取り込む）。ただし:
   - (a) **H1（タイトル）は tool で変える**: ツリーの md item は `fractal_tree` の rename、page md は page ノードの `fractal_modify` set-text（ツリー / ノードのタイトルと H1 を一緒に変える）。tree にも page にも属さない md（subpage 等）の H1 は同期先が無いので直接編集でよい
-  - (b) **画像・添付・subpage は tool で足す**: `fractal_attach`（`![](images/..)` / `[📎 名前](files/..)`）・`fractal_add` の targetMd（`[[タイトル]](xxx.md)`）。実体を images/ files/ へコピーし、Cleanup が参照として数える書式で書く（手で `[名前](files/..)` と書くと孤児と判定されて消される）
+  - (b) **画像・添付・subpage は tool で足す**: `fractal_attach`（`![](images/..)` / `[📎 名前](files/..)`。HTML は参照する画像・ファイルごと — §6「HTML の添付」）・`fractal_add` の targetMd（`[[タイトル]](xxx.md)`）。実体を images/ files/ へコピーし、Cleanup が参照として数える書式で書く（手で `[名前](files/..)` と書くと孤児と判定されて消される）
   - (c) **`.out` / `outline.note` は直接書かない**（ノード・ツリーの操作は必ず tool）
 
 ### MCP で書くときの決まり（spec 20261027-1700-mcp-full-ops）
@@ -251,7 +251,16 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 - md のファイル名・添付名に `[` `]` `?` `#` や対応の取れない括弧があるとリンクが壊れる（`fractal_attach` は `_` に置き換える）。subpage の md 名に空白があると UI の Cleanup が孤児と誤判定するので、空白の無い名前にする（`fractal_doctor` が WARN で知らせる）
 - subpage は独立 md からも page md からも張れる（`fractal_summary` の md はこれを再帰的に辿る）
 - テーブルはセル内改行を `<br>` で平坦化する独自正規化あり（`src/shared/markdown-import.ts` `normalizeMultiLineTableCells`）
-- `fractal_add` の md 取り込みも同じ処理（正典 `importMdFilesCore`）を行う。md の画像・📎 添付・subpage と、ローカルファイルへのプレーンリンク（📎 にしてから）を Notes フォルダへ複製して書き換える（md と同じフォルダより外を指す参照は複製しない）
+- `fractal_add` の md 取り込みも同じ処理（正典 `importMdFilesCore`）を行う。md の画像・📎 添付・subpage と、ローカルファイルへのプレーンリンク（📎 にしてから）を Notes フォルダへ複製して書き換える（md と同じフォルダより外を指す参照は複製しない。📎 の HTML は参照する画像・ファイルごと）
+
+### HTML の添付（spec 20261119-1746-html-asset-import）
+
+- HTML（`.html` / `.htm`）も添付として `files/` に置かれる（md からは `[📎 名前](files/名前.html)`、ノードは `filePath`）。note の中（standalone outliner・md の添付先も同じ）の HTML は、画像を `../images/<名前>`、ほかの添付（CSS・PDF・フォント・JS・別の HTML）を同じ `files/` の `<名前>` で参照する
+- `fractal_attach`（`files` に HTML）で取り込むと、HTML が参照するローカルの画像を `images/`、ほかのファイルを `files/` へコピーし、HTML（とそれがリンクする HTML・CSS）の URL をコピー先に書き換える。名前は元のまま（衝突は `-1` `-2`）。書き換えるのは URL の部分だけで、文字コードやほかのバイトは変えない。`http(s):` `data:` `mailto:` `#…` はそのまま
+- コピーするのは **HTML のフォルダの中**（同じフォルダかその下）を指す参照だけ。外を指す参照（`../`・絶対パス・`file://`・外を指す symlink）はコピーせず URL もそのまま（返り値の `html.outside`）。1 つの HTML から 2000 ファイル・20 段まで（超えたら `html.truncated`）
+- **HTML を作って note に入れるとき**: 作業フォルダ（Notes フォルダの外）に HTML と画像・ファイルを置き（HTML と同じフォルダかその下）、相対パスで参照してから `fractal_attach` する。画像を `data:` URL で埋め込んだ 1 ファイルの HTML でもよい。note の `files/` に HTML を直接書かない（`images/` に無い画像を指すとリンクが切れる）
+- UI の Cleanup（Clean Unused Files）は、使われている HTML（とそれがリンクする HTML・CSS）が参照する画像・ファイルも使用中に数える
+- linkedfd（ツリーにリンクした実フォルダ）や Export folder では、`images/` と `files/` は HTML の隣に作られる（HTML からは `images/<名前>` / `files/<名前>`）
 
 ---
 
@@ -329,6 +338,7 @@ Electron 側は `~/Library/Application Support/fractal-desktop/config.json` の�
 - `fractal_modify` の page-to-md は画面と同じく元のノードを空のノードとして残す（要らなければ delete）。md-to-page は md item をツリーから外して page にする
 - 別の note への移動（`fractal_modify` move + toOut / `fractal_tree` move-to-note）は page md・画像・添付・subpage を移動先へ複製してから、移動元で参照されなくなった実体を片付ける
 - md を page として取り込むと、md 内の画像・📎 添付・ローカルファイルへのリンク・subpage は Notes フォルダへコピーされ相対パスに書き換わる（URL・anchor・存在しないファイル・md のフォルダより外の参照はそのまま）
+- HTML を `fractal_attach` で添付すると、HTML のフォルダの中を指す画像・ファイルも `images/` `files/` へコピーされ URL が書き換わる（外・存在しない参照はそのまま）。返り値の `html` と `htmlWarning` をユーザーへの報告に使う
 - `fractal_doctor` は書き込まない。孤児の判定は UI の Cleanup（Clean Unused Files）と同じ。修復は結果をユーザーと相談してから
 - `fractal_search` はバイナリ添付の中身を検索しない（パスだけ。docx / pptx / xlsx / pdf は抽出して検索）。`outline.note` のフォルダ階層は結果に反映しない
 - サーバーの実体は `agent-capability/plugin/server/server.mjs`（`npm run compile` / `node agent-capability/server-src/build.mjs` で作る bundle。SDK・zod・src/shared の正典を含む）。`agent-capability/server-src/src/server.mjs` はソースの入口で、直接は起動できない

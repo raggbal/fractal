@@ -9,6 +9,8 @@ import * as path from 'path';
 import { extractMarkdownImagePaths } from './markdown-image-utils';
 import { safeResolveUnderDir } from './path-safety';
 import { resolveMdFilesDir } from './flat-layout';
+import { collectHtmlAssetClosure, createHtmlWalkCache, isHtmlFileName } from './html-asset-transfer';
+import type { HtmlClosure, HtmlWalkCache } from './html-asset-transfer';
 const { extractMarkdownFileLinks } = require('./markdown-link-parser');
 
 export async function listOutFiles(mainFolderPath: string): Promise<string[]> {
@@ -28,6 +30,14 @@ export async function listAllImages(mainFolderPath: string): Promise<string[]> {
 }
 
 export async function listAllFiles(mainFolderPath: string): Promise<string[]> {
+    return listAllFilesSync(mainFolderPath);
+}
+
+/**
+ * listAllFiles の同期版（note の files/ と {id}/files/ — _notes_md/files/ も — の全ファイル）。
+ * spec 20261119-1746-html-asset-import D5: Move to Other Note の残っている参照（notes-asset-mover）も同じ範囲の HTML を読む
+ */
+export function listAllFilesSync(mainFolderPath: string): string[] {
     // Walk files/ directories and return ALL files (any extension)
     const result: string[] = [];
     if (!fs.existsSync(mainFolderPath)) { return result; }
@@ -382,6 +392,88 @@ export async function buildMdLinkClosureLive(
     return live;
 }
 
+/** 字面のパス p が dir（どちらも path.resolve 済み）そのものか、その中か */
+function isSameOrUnder(p: string, dir: string): boolean {
+    return p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+}
+
+function realOrNull(p: string): string | null {
+    // spec 20261119-1746（data-safety F5）: native = ディスク上の大文字小文字（エンジンの assetsReal と同じ形。
+    // ../Images/Logo.png の実体 images/logo.png を readdir の字面に戻せる）
+    try { return fs.realpathSync.native(p); } catch { return null; }
+}
+
+export interface HtmlRefsUnionOpts {
+    /** 起点にした HTML と、ほかの起点の closure に入っていた HTML（字面）。同じ Set を渡し続けると 2 回目からは新しい HTML だけ読む */
+    done?: Set<string>;
+    /** collectHtmlAssetClosure の上限（既定 = 転送と同じ FOLDER_IMPORT_MAX_*）。Infinity = 上限なし */
+    maxFiles?: number;
+    maxDepth?: number;
+    /** spec 20261119-1746（regressions F6）: 1 回の計算の中の読み・stat の使い回し（createHtmlWalkCache。書き込みの後には使わない） */
+    cache?: HtmlWalkCache;
+}
+
+/**
+ * spec 20261119-1746-html-asset-import D5（paths.md R1〜R4）: HTML（起点）がたどる実体の和集合。
+ *
+ * 「使っているか」を数える 3 か所（Clean Notes = scanSingleNoteCore・Move to Other Note の後始末 = notes-asset-mover・
+ * linkedfd の移動の後始末 = fv-residual-refs）がこの 1 本を使う。たどるのは正典 collectHtmlAssetClosure
+ * （転送が運ぶのと同じ集合 — リンク先の HTML・CSS とその参照先を含む。中を読めない HTML・CSS の参照先は数えない — 転送も運ばない）。
+ * - containment: HTML のフォルダ + rootDir（note・linkedfd の root）。外は数えない（候補にもならない）
+ * - 返すのは 3 つの形: 字面のパス（起点の字面から path.resolve）・実体（realpathSync.native = ディスク上の大文字小文字）・
+ *   実体が rootDir の realpath の下なら rootDir からの字面に戻した形（root の中の symlink はリンク先の実体を守る・絶対パスの参照も拾う）。
+ *   比べる相手（walkRecursive・listAllFiles は rootDir の字面 + readdir の名前、report.copied は URL の字面）とは同じ形どうしで当たる。
+ *   spec 20261119-1746（data-safety F3 / F5）: ../Images/Logo.png（字面）と実体 images/logo.png は、戻した形が readdir の字面と一致する
+ * - 起点の HTML そのものも返す（起点 = 残る・使用中の HTML。下の読み直さない HTML が起点へリンクし返す分もこれで入る）
+ * - ほかの起点の closure に入っていた HTML は起点にし直さない（containment が rootDir の中に収まるなら、
+ *   その closure は「この closure + この起点」の部分集合）。done には 3 つの形を全部入れる（実体の形で起点にし直さない）
+ * - truncated: 上限で切れた参照があった。呼ぶ側は安全側（消さない）に倒すので、そこで止める
+ */
+export function collectHtmlRefsUnion(
+    htmlRoots: Iterable<string>,
+    rootDir: string,
+    opts?: HtmlRefsUnionOpts
+): { paths: Set<string>; truncated: boolean } {
+    const paths = new Set<string>();
+    const done = opts?.done ?? new Set<string>();
+    const rootLex = path.resolve(rootDir);
+    const rootReal = realOrNull(rootLex);
+    const inRoot = (real: string | null): boolean => !!real && !!rootReal && isSameOrUnder(real, rootReal);
+    const toLexical = (real: string): string | null =>
+        inRoot(real) ? path.join(rootLex, path.relative(rootReal as string, real)) : null;
+    for (const r of htmlRoots) {
+        const start = path.resolve(r);
+        if (done.has(start)) { continue; }
+        done.add(start);
+        let c: HtmlClosure;
+        try {
+            c = collectHtmlAssetClosure(start, { sourceRoots: [rootLex], maxFiles: opts?.maxFiles, maxDepth: opts?.maxDepth, cache: opts?.cache });
+        } catch {
+            continue; // HTML が無い → 参照先も無い
+        }
+        paths.add(start);
+        const startReal = realOrNull(start);
+        if (startReal) { paths.add(startReal); done.add(startReal); }
+        const startBack = toLexical(startReal ?? start);
+        if (startBack) { paths.add(startBack); done.add(startBack); }
+        for (let i = 0; i < c.assets.length; i++) {
+            const lex = c.assets[i];
+            const real = c.assetsReal[i];
+            const back = toLexical(real);
+            paths.add(lex);
+            paths.add(real);
+            if (back) { paths.add(back); }
+            if (isHtmlFileName(lex) && isHtmlFileName(real) && inRoot(path.dirname(real)) && inRoot(realOrNull(path.dirname(lex)))) {
+                done.add(lex);
+                done.add(real);
+                if (back) { done.add(back); }
+            }
+        }
+        if (c.truncated) { return { paths, truncated: true }; }
+    }
+    return { paths, truncated: false };
+}
+
 /**
  * CleanupCandidate — vscode 依存なしの候補型
  */
@@ -415,10 +507,34 @@ export async function scanSingleNoteCore(mainFolderPath: string): Promise<Cleanu
     // md→md リンク推移閉包で live を拡張してから Pass2 を回す。
     // 順序が load-bearing: Pass2（画像/添付）は liveMd を起点に md 本文を読むため、
     // 先に md-liveness を確定させないと、推移的に live 化した md の画像/添付が守られない（TC-CM-06）。
-    const liveMd = await buildMdLinkClosureLive(liveMd0, mainFolderPath);
+    let liveMd = await buildMdLinkClosureLive(liveMd0, mainFolderPath);
 
-    const liveImages = await buildPass2LiveImages(liveMd, initialLiveImages, mainFolderPath);
-    const liveFiles = await buildPass2LiveFiles(liveMd, initialLiveFiles, mainFolderPath);
+    let liveImages = await buildPass2LiveImages(liveMd, initialLiveImages, mainFolderPath);
+    let liveFiles = await buildPass2LiveFiles(liveMd, initialLiveFiles, mainFolderPath);
+
+    // spec 20261119-1746-html-asset-import D5（paths.md R1 / R4）: 使用中の HTML（liveFiles の HTML = tree の file item・
+    // node.filePath・使用中の md の 📎）と、それがリンクする HTML・CSS の参照先も使用中。たどれた実体は liveImages・liveFiles の
+    // 両方に足す（files/ の画像・drawio は両方の一覧に出る）。HTML がリンクする md が増えたら md の closure と Pass2 をやり直す
+    // （その md の 📎 の HTML がまた増えうるので、起点にしていない HTML が無くなるまで。HTML は 1 回ずつ起点にするので終わる）。
+    // 上限なし: 上限で切ると「使っていない」側に倒れ、既定で全部選ばれた削除候補に出る。note の中に閉じるので note のファイル数で頭打ち
+    // spec 20261119-1746（regressions F6 / data-safety F5）: 1 回のスキャンで読み・stat は 1 回（cache は書き込みをしないこの scan の中だけ）。
+    // paths には実体（native の大文字小文字）とそれを note の字面に戻した形も入る（候補 = note の字面 + readdir の名前と当たる）
+    const htmlDone = new Set<string>();
+    const htmlCache = createHtmlWalkCache();
+    const noteLex = path.resolve(mainFolderPath);
+    for (;;) {
+        const roots = Array.from(liveFiles).filter((p) => isHtmlFileName(p) && !htmlDone.has(path.resolve(p)));
+        if (roots.length === 0) { break; }
+        const { paths } = collectHtmlRefsUnion(roots, mainFolderPath, { done: htmlDone, maxFiles: Infinity, maxDepth: Infinity, cache: htmlCache });
+        // md の closure は note の字面の形だけで回す（実体の形は同じ md の重複 — 候補の一覧も note の字面）
+        const reachedMd = Array.from(paths).filter((p) => /\.md$/i.test(p) && !liveMd.has(p) && isSameOrUnder(p, noteLex));
+        for (const p of paths) { liveImages.add(p); liveFiles.add(p); }
+        if (reachedMd.length > 0) {
+            liveMd = await buildMdLinkClosureLive(new Set([...liveMd, ...reachedMd]), mainFolderPath);
+            liveImages = await buildPass2LiveImages(liveMd, liveImages, mainFolderPath);
+            liveFiles = await buildPass2LiveFiles(liveMd, liveFiles, mainFolderPath);
+        }
+    }
 
     const allMd = await listAllMd(mainFolderPath);
     const orphanMd = allMd.filter(p => !liveMd.has(p));

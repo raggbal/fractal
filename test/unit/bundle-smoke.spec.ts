@@ -7,7 +7,7 @@
  * TC-SDK-30: バンドルを vscode stub つきで require → activate/deactivate が export され throw しない
  * TC-SDK-31: R2 番人 — バンドル環境で initLocale('ja') → messages と webviewMessages の両方が ja 実値
  *            （英語 fallback でない。variable require のままだとバンドルで locale 解決失敗 = RED）
- * TC-SDK-32: バンドルサイズ ≤ 3MB（NFR-SDK-03）
+ * TC-SDK-32: バンドルサイズ ≤ 3.25MB（NFR-SDK-03。spec 20261119-1746 で 3MB から上げた）
  * TC-SDK-33: バンドルに external の `require("vscode")` が残存する
  *            （@aws-sdk 同梱 assert は呼び出し側置換〔TASK-04/05〕後に効くため、
  *             本 TASK 時点では extension.ts が SDK を import しておらず存在しない。
@@ -165,11 +165,13 @@ test.describe('D. bundle-smoke (esbuild 実行後の out/extension.js)', () => {
         );
     });
 
-    test('TC-SDK-32: バンドルサイズ ≤ 3MB (NFR-SDK-03)', () => {
+    test('TC-SDK-32: バンドルサイズ ≤ 3.25MB (NFR-SDK-03)', () => {
         const stat = fs.statSync(BUNDLE_PATH);
-        const THREE_MB = 3 * 1024 * 1024;
-        expect(stat.size, `out/extension.js が ${(stat.size / 1024 / 1024).toFixed(2)}MB で 3MB 超`).toBeLessThanOrEqual(
-            THREE_MB
+        // 上限の目的は大きな依存（AWS SDK のクライアント等、数百 KB〜MB）の紛れ込みを止めること。
+        // spec 20261119-1746-html-asset-import で HTML の参照先を運ぶ正典（約 17KB）が入り 3MB を超えたため 3.25MB に上げた。
+        const LIMIT = 3.25 * 1024 * 1024;
+        expect(stat.size, `out/extension.js が ${(stat.size / 1024 / 1024).toFixed(2)}MB で 3.25MB 超`).toBeLessThanOrEqual(
+            LIMIT
         );
     });
 

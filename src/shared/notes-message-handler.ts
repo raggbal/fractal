@@ -7,10 +7,12 @@ import { resolveSubpageTitle, saveDroppedMdAsSubpage } from './md-subpage-utils'
 import { importMdFiles } from './markdown-import';
 import { OutlinerClipboardStore, ClipboardNodeData } from './outliner-clipboard-store';
 import * as crypto from 'crypto';
-import { walkFolderCount, walkFolderEntries, copyFolderRecursive } from './folder-copy-engine';
-import { handlePageAssets, handleImageAssets, handleFileAsset, copyImageAssets, moveImageAssets, resolveCrossPasteCut, runMdIntoOutlinerPaste, generateUniqueFileNamePreserving, copyEntityWithUniquify, transferMdWithAssets, noteCoords, adjacentCoords, mdCoords, makeTransferCoords, TransferCoords, MdPasteAssetReport, duplicateMdEntity, extractMdClipFileLinks } from './paste-asset-handler';
-import { collectFvSurvivingAssetRefs } from './fv-residual-refs';
-import { checkBatchLimit, BatchLimitVerdict, FOLDER_IMPORT_MAX_FILES, FOLDER_IMPORT_MAX_DEPTH } from './folder-import';
+import { walkFolderCount, walkFolderEntries, copyFolderRecursive, DirWalkEntry } from './folder-copy-engine';
+import { handlePageAssets, handleImageAssets, handleFileAsset, copyImageAssets, moveImageAssets, resolveCrossPasteCut, runMdIntoOutlinerPaste, generateUniqueFileNamePreserving, copyEntityWithUniquify, copyFileEntity, HtmlAssetOutcome, transferMdWithAssets, noteCoords, adjacentCoords, mdCoords, makeTransferCoords, TransferCoords, MdPasteAssetReport, duplicateMdEntity, extractMdClipFileLinks, mdOutsideOutcome } from './paste-asset-handler';
+import { isHtmlFileName, htmlDestAdjacent, htmlDestForNote, transferHtmlWithAssets, HtmlTransferResult, HtmlDest, countLocalRefsInContent } from './html-asset-transfer';
+import { notifyHtmlAssetResults, queueHtmlAssetResults, notifyDropWithoutPath } from './html-asset-notify';
+import { collectFvSurvivingAssetRefs, fvRefsHas } from './fv-residual-refs';
+import { checkBatchLimit, BatchLimitVerdict, FOLDER_IMPORT_MAX_FILES, FOLDER_IMPORT_MAX_DEPTH, computeHtmlClosure, hasNonClosureDescendant, FolderImportEntry, walkFolderForImport } from './folder-import';
 import { safeResolveUnderDir, safeResolveUnderFolderRoot } from './path-safety';
 import { readFolderViewExpanded, saveFolderViewExpanded, readFolderViewShowHidden, saveFolderViewShowHidden } from './folderview-state';
 import { isViewerTarget } from './viewer-target';
@@ -944,6 +946,7 @@ export async function handleNotesMessage(
             }
             const currentFilePath = fileManager.getCurrentFilePath();
             const destPagesDir = fileManager.getPagesDirPath();
+            const pgHtml: HtmlAssetOutcome[] = [];   // spec 20261119-1746 N25: page md の 📎 の HTML を運んだ結果
             const result = handlePageAssets({
                 srcOutDir: clipData.sourceOutDir,
                 srcPagesDir: clipData.sourcePagesDirPath,
@@ -952,8 +955,11 @@ export async function handleNotesMessage(
                 pageId: message.pageId,
                 newPageId: pgCut.effectiveIsCut ? null : effNewPageId,
                 nodeImages: message.nodeImages || [],
-                sameDirSkip: pgCut.effectiveIsCut
+                sameDirSkip: pgCut.effectiveIsCut,
+                htmlResults: pgHtml,
             });
+            // 複数 node の貼り付けは node ごとに message が来る → まとめて 1 回知らせる
+            queueHtmlAssetResults(pgHtml);
             sender.postMessage({
                 type: 'updateNodeImages',
                 nodeId: message.targetNodeId,
@@ -999,6 +1005,7 @@ export async function handleNotesMessage(
             if (!message.mdText || !message.sourceContext || !message.targetNodeId) break;
             const xpCurrentFile = fileManager.getCurrentFilePath();
             const xpDestPagesDir = fileManager.getPagesDirPath();
+            const xpHtml: HtmlAssetOutcome[] = [];   // spec 20261119-1746 N9: 📎 の HTML を運んだ結果（1 回の貼り付け = message 1 本）
             const xpResult = runMdIntoOutlinerPaste({
                 mdText: message.mdText,
                 sourceContext: message.sourceContext,
@@ -1007,7 +1014,9 @@ export async function handleNotesMessage(
                 destPagesDir: xpDestPagesDir,
                 destImagesDir: fileManager.getOutlinerImageDirPath(),
                 destFilesDir: fileManager.getFileDirPath(),
+                htmlResults: xpHtml,
             });
+            notifyHtmlAssetResults(xpHtml);
             sender.postMessage({
                 type: 'pasteMdIntoOutlinerResult',
                 targetNodeId: message.targetNodeId,
@@ -1030,8 +1039,12 @@ export async function handleNotesMessage(
                 destFileDir: destFileDirFA,
                 filePath: message.filePath,
                 useCollisionSuffix: !faCut.effectiveIsCut,
-                sameDirSkip: faCut.effectiveIsCut
+                sameDirSkip: faCut.effectiveIsCut,
+                // spec 20261119-1746 N1〜N3 / D1: HTML の参照先の画像は貼り付け先 .out の images dir（hint のある .out は files/ の隣と限らない）
+                destImageDir: fileManager.getOutlinerImageDirPath(),
             });
+            // 複数 node の貼り付けは node ごとに message が来る → まとめて 1 回知らせる
+            if (resultFA.html) { queueHtmlAssetResults([{ name: path.basename(String(message.filePath)), result: resultFA.html }]); }
             sender.postMessage({
                 type: 'updateNodeFilePath',
                 nodeId: message.nodeId,
@@ -1733,6 +1746,9 @@ export async function handleNotesMessage(
         case 'notesRegisterExternalMd':
             if (Array.isArray(message.items) && platform.notesRegisterExternalMd) {
                 await platform.notesRegisterExternalMd(message.items, message.parentId ?? null, message.index ?? 0, sender);
+                // spec 20261119-1746 D4（paths.md T1）: 中身だけ届いた drop（1 drop = この message 1 本）。本体だけ入るので、
+                // ローカル参照のある HTML・md があれば件数入りの案内を 1 回出す（参照の無いものだけなら出さない）
+                notifyDropWithoutPath(treeDropWithoutPathItems(message.items));
             }
             break;
 
@@ -2015,7 +2031,10 @@ export async function handleNotesMessage(
             if (expandLimit.truncated || expandLimit.tooDeep) {
                 platform.showErrorMessage?.(t('importFolderTooMany'));
             }
-            sender.postMessage({ type: 'droppedPathsResolved', requestId: message.requestId ?? null, files, sidePanelFilePath: message.sidePanelFilePath ?? null });
+            const resolved = { type: 'droppedPathsResolved', requestId: message.requestId ?? null, files, sidePanelFilePath: message.sidePanelFilePath ?? null };
+            // sidepanel の md から来たら sidePanelMessage で包む（main が .out のとき、sidepanel の EditorInstance へは
+            // outliner.js が sidePanelMessage しか回さない。standalone outliner の OP と同じ形 — spec 20261119-1746 M3）
+            sender.postMessage(message.sidePanelFilePath ? { type: 'sidePanelMessage', data: resolved } : resolved);
             break;
         }
         // FR-MSEL-04 rev3: ツリー内 `.out` / md item 宛ての結合 batch
@@ -2867,6 +2886,32 @@ export async function handleNotesMessage(
 
 // §4y: files/ 添付の markdown リンク書式 buildFileLinkMarkdown は notes-ops-core へ移した（上で re-export）。
 
+/**
+ * spec 20261119-1746-html-asset-import: ツリー・md・outliner の経路（paths.md の T / N）で運んだ HTML の結果の受け皿。
+ * 知らせるのは 1 回の操作で 1 回: NMH の batch が受け皿（outer）を渡したらそこへ積むだけ（batch がループの後に
+ * notifyHtmlAssetResults を 1 回呼ぶ）。渡されない 1 件の経路は queueHtmlAssetResults に積む（provider の batch が
+ * 1 件ずつ呼んでも 1 回にまとまる）。commit は運び終えたときだけ呼ぶ。
+ */
+function treeHtmlSink(outer?: HtmlAssetOutcome[]): { items: HtmlAssetOutcome[]; commit(): void } {
+    const items: HtmlAssetOutcome[] = [];
+    return {
+        items,
+        commit: () => {
+            if (outer) { outer.push(...items); } else { queueHtmlAssetResults(items); }
+            items.length = 0;
+        },
+    };
+}
+
+/**
+ * spec 20261119-1746 D2: 別の場所から運ぶ実体（HTML）の参照先を運んでよい範囲。実体が linkedfd の中ならその linkedfd root、
+ * それ以外は undefined（copyTreeFileEntityTo の既定 = 実体の files/ の 1 つ上 = note・standalone outliner・md の添付の置き場）
+ */
+function htmlSourceRootsOf(fileManager: NotesFileManager, entityAbs: string): string[] | undefined {
+    const root = linkedfdRootOf(linkedfdRootsOf(fileManager), entityAbs);
+    return root ? [root] : undefined;
+}
+
 /** file item id → .out の絶対パス解決（id / path のどちらで渡されても解決する） */
 function resolveOutPathRef(fileManager: NotesFileManager, ref: string): string | null {
     if (typeof ref === 'string' && ref.endsWith('.out') && fs.existsSync(ref)) { return ref; }
@@ -2898,6 +2943,21 @@ function rawInsertTreeFileEntry(
     siblings.splice(safeIndex, 0, id);
     fileManager.saveStructure();
     return id;
+}
+
+/**
+ * FR-TF-05b / FR-NDA-01: outliner node の添付をツリー項目にするときの実体名。この note の files/ にあればそのまま
+ * （無コピー = 所有の移し替え）、ほか（legacy per-id dir・別 note の .out 等）は files/ へ複製した名前。
+ * spec 20261119-1746 B1: 複製は正典 copyTreeFileEntityTo（§4y sanitize + §4z uniquify。HTML は参照先ごと note の
+ * images/ files/ へ。containment = 実体の files/ の 1 つ上、linkedfd の中ならその root）。結果は htmlResults に積む
+ * @returns 登録する files/ の実体名 / null = 複製できなかった
+ */
+function registerableTreeFileName(fileManager: NotesFileManager, abs: string, htmlResults?: HtmlAssetOutcome[]): string | null {
+    const filesDir = fileManager.getMdFilesDirPath();
+    const relToFiles = path.relative(filesDir, abs);
+    const underFiles = !!relToFiles && !relToFiles.startsWith('..') && !path.isAbsolute(relToFiles);
+    if (underFiles) { return path.basename(abs); }
+    return NotesFileManager.copyTreeFileEntityTo(abs, fileManager.getMainFolderPath(), { sourceRoots: htmlSourceRootsOf(fileManager, abs), htmlResults });
 }
 
 /**
@@ -3060,19 +3120,22 @@ export function isCrossNoteDrop(srcMainFolder: string, destMdAbsPath: string): b
 /**
  * FR-TF-18 (§4l): file 実体を dest md の note へ必要ならコピーし、dest md からの相対リンクパスを返す。
  * 同一 note なら実体不動で従来の相対化のみ（所有の移し替え）。
+ * spec 20261119-1746 N8 / N13: cross-note の HTML は参照先ごと dest md の添付先（HTML・ほか → files/、画像 → images/）へ。
+ * 運んだ結果は htmlResults に積む（知らせるのは呼ぶ側）。
  * @returns insertFileLink に使う markdownPath（cross-note でコピー失敗なら null = 中断）
  */
 function resolveAttachTargetPath(
     fileManager: NotesFileManager,
     fileAbs: string,
-    destMdAbs: string
+    destMdAbs: string,
+    htmlResults?: HtmlAssetOutcome[]
 ): string | null {
     if (!isCrossNoteDrop(fileManager.getMainFolderPath(), destMdAbs)) {
         return path.relative(path.dirname(destMdAbs), fileAbs).replace(/\\/g, '/');
     }
     // cross-note: dest note の files/ へコピー（§4y/§4z 合流 — copyTreeFileEntityTo）
     const destMainFolder = path.dirname(resolveFilesDirForMd(destMdAbs));
-    const dstName = NotesFileManager.copyTreeFileEntityTo(fileAbs, destMainFolder);
+    const dstName = NotesFileManager.copyTreeFileEntityTo(fileAbs, destMainFolder, { sourceRoots: htmlSourceRootsOf(fileManager, fileAbs), htmlResults });
     if (!dstName) { return null; }
     const dstAbs = path.join(resolveFilesDirForMd(destMdAbs), dstName);
     return path.relative(path.dirname(destMdAbs), dstAbs).replace(/\\/g, '/');
@@ -3097,13 +3160,16 @@ export function linkMdAsSubpageForSidePanelCore(
     mdFileId: string | null,
     sidePanelFilePath: string,
     // W10: ツリーの cmd+c（複製）で別の note の md へ貼るとき。正典が実体を複製するので台帳の項目を残す
-    keepSource?: boolean
+    keepSource?: boolean,
+    // spec 20261119-1746 N23: md の 📎 の HTML を運んだ結果の受け皿（無ければこの 1 件で知らせる）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): boolean {
     // 🔴 成否を返す（TASK-38 = NFR-MSEL-03）: batch から呼ばれた時に失敗を集計へ届けるため。
     // 単一経路の既存呼び出し元は返り値を無視するだけなので後方互換。
     if (!sidePanelFilePath || !sidePanelFilePath.endsWith('.md')) { return false; }
     if (!fs.existsSync(filePath)) { return false; }
     if (path.resolve(filePath) === path.resolve(sidePanelFilePath)) { return false; }
+    const html = treeHtmlSink(opts?.htmlResults);
     try {
         const content = fs.readFileSync(filePath, 'utf8');
         // cross 判定は source md の note 基準（FR-ACC-03 — target/source どちらが外でも随伴転送に倒す）
@@ -3115,7 +3181,7 @@ export function linkMdAsSubpageForSidePanelCore(
         let title: string;
         if (crossNote || crossBoundary) {
             // 随伴転送（FR-ACC-03 — 画像/📎/subpage 再帰を dest note 座標へ。source は温存 = orphan 契約）
-            const r = transferMdWithAssets(filePath, transferCoordsForMd(filePath, sidePanelFilePath));
+            const r = transferMdWithAssets(filePath, transferCoordsForMd(filePath, sidePanelFilePath), undefined, { htmlResults: html.items });
             markdownPath = r.newName;
             title = resolveSubpageTitle(content, r.newName);
         } else {
@@ -3123,6 +3189,7 @@ export function linkMdAsSubpageForSidePanelCore(
             title = resolveSubpageTitle(content, path.basename(filePath));
         }
         sender.postMessage({ type: 'insertSubpageLink', markdownPath, title, sidePanelFilePath });
+        html.commit();
         // FR-TF-18: 同一 note / 別 note とも元 tree item を除去（別 note の md 実体は温存 = orphan）
         // spec linkedfd-copy-only D1/D2: linkedfd と Fractal の境界をまたぐなら元を残す（複製）
         if (mdFileId && !keepSource && !crossBoundary) {
@@ -3160,6 +3227,7 @@ export function treeMdItemToMdEditor(
  * FR-TF-19 (§4m) / W8: outliner の file 添付 1 件 → md editor へ 📎 リンクの挿入指示を送る（.out は触らない）。
  * node.filePath を outDir 基準で clamp → cross-note なら dest note へ複製（§4l）→ insertFileLink。
  * 単一経路（attachOutNodeFileToMd）と複数経路（attachOutNodeAssetsToMd）が共有する正典。
+ * spec 20261119-1746 N8: cross-note の HTML は参照先ごと（resolveAttachTargetPath）。結果は htmlResults に積む。
  * @returns 解決した実体の絶対パス（境界判定に使う）。解決できなければ null（何も送らない）
  */
 function postOutNodeFileLinkToMd(
@@ -3168,13 +3236,14 @@ function postOutNodeFileLinkToMd(
     outDir: string,
     node: { text?: string; filePath?: string | null },
     target: string,
-    sidePanelFilePath: string | null | undefined
+    sidePanelFilePath: string | null | undefined,
+    htmlResults?: HtmlAssetOutcome[]
 ): string | null {
     if (!node || !node.filePath) { return null; }
     const fileAbs = safeResolveUnderDir(outDir, node.filePath);
     if (!fileAbs || !fs.existsSync(fileAbs)) { return null; }
     const title = String(node.text || path.basename(fileAbs));
-    const markdownPath = resolveAttachTargetPath(fileManager, fileAbs, target);
+    const markdownPath = resolveAttachTargetPath(fileManager, fileAbs, target, htmlResults);
     if (markdownPath === null) { return null; }
     const msg: Record<string, unknown> = { type: 'insertFileLink', markdownPath, fileName: title };
     if (sidePanelFilePath) { msg.sidePanelFilePath = sidePanelFilePath; }
@@ -3186,6 +3255,7 @@ function postOutNodeFileLinkToMd(
  * FR-TF-19 (§4m) / W8: outliner の page 添付 1 件 → md editor へ subpage リンクの挿入指示を送る（.out は触らない）。
  * page md を resolvePagesDir + clamp で解決 → cross-note なら dest 隣へ随伴転送（FR-ACC-03）→ insertSubpageLink。
  * 開いている md 自身の page は自分へのリンクになるので送らない（W8: 複数で混ざったら飛ばす）。
+ * spec 20261119-1746: page md の 📎 の HTML は随伴転送（C2）が参照先ごと運ぶ。結果は htmlResults に積む。
  * @returns 解決した page md の絶対パス。解決できなければ null
  */
 function postOutPageLinkToMd(
@@ -3197,7 +3267,8 @@ function postOutPageLinkToMd(
     titleHint: string | undefined,
     target: string,
     sidePanelFilePath: string | null | undefined,
-    asBlock: boolean
+    asBlock: boolean,
+    htmlResults?: HtmlAssetOutcome[]
 ): string | null {
     const pagesDir = resolvePagesDir(outPath, fileManager.getMainFolderPath(), {
         pageDir: outData.pageDir, imageDir: outData.imageDir, fileDir: outData.fileDir,
@@ -3214,7 +3285,7 @@ function postOutPageLinkToMd(
     const srcNoteFolder = path.dirname(resolveFilesDirForMd(srcMdPath));
     if (isCrossNoteDrop(srcNoteFolder, target)) {
         // 随伴転送（FR-ACC-03）
-        const r = transferMdWithAssets(srcMdPath, transferCoordsForMd(srcMdPath, target));
+        const r = transferMdWithAssets(srcMdPath, transferCoordsForMd(srcMdPath, target), undefined, { htmlResults });
         markdownPath = r.newName;
     } else {
         markdownPath = path.relative(path.dirname(target), srcMdPath).replace(/\\/g, '/');
@@ -3240,6 +3311,7 @@ function writeOutAndEcho(fileManager: NotesFileManager, sender: NotesSender, out
  * FR-TF-19 (§4m): outliner 📎 file node → md editor 添付。
  * node.filePath を outDir 基準 clamp → dest md へ 📎 リンク挿入（cross-note は §4l = dest コピー）→
  * 元 node の後始末（FR-TF-05b 規約: 子なし削除 / 子あり filePath null 化）。元実体は温存（source orphan 契約）。
+ * spec 20261119-1746 N8: cross-note の HTML は参照先ごと（運んだ結果は 1 回知らせる）。
  */
 export function attachOutNodeFileToMd(
     fileManager: NotesFileManager,
@@ -3255,8 +3327,10 @@ export function attachOutNodeFileToMd(
         if (!outPath) { return; }
         const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
         const node = outData.nodes && outData.nodes[payload.nodeId];
-        const fileAbs = postOutNodeFileLinkToMd(fileManager, sender, path.dirname(outPath), node, target, sidePanelFilePath);
+        const html = treeHtmlSink();
+        const fileAbs = postOutNodeFileLinkToMd(fileManager, sender, path.dirname(outPath), node, target, sidePanelFilePath, html.items);
         if (!fileAbs) { return; }
+        html.commit();
         // 元 node の後始末（treeFileRegisterFromOutNode と同一規約）
         // spec linkedfd-copy-only D1/D2: linkedfd と Fractal の境界をまたぐなら元を残す（複製）
         if (crossesLinkedfd(fileManager, [fileAbs, outPath], target)) { return; }
@@ -3286,8 +3360,10 @@ export function importOutPageNodeToMd(
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
         if (!outPath) { return; }
         const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
-        const srcMdPath = postOutPageLinkToMd(fileManager, sender, outPath, outData, payload.pageId, payload.title, target, sidePanelFilePath, false);
+        const html = treeHtmlSink();   // spec 20261119-1746: page md の 📎 の HTML を運んだ結果
+        const srcMdPath = postOutPageLinkToMd(fileManager, sender, outPath, outData, payload.pageId, payload.title, target, sidePanelFilePath, false, html.items);
         if (!srcMdPath) { return; }
+        html.commit();
         // 元 page node の後始末（notesImportOutPageNodeAsMd と同一: page 属性クリア・node/children 温存）
         // spec linkedfd-copy-only D1/D2: linkedfd と Fractal の境界をまたぐなら元を残す（複製）
         const node = outData.nodes && outData.nodes[payload.nodeId];
@@ -3349,13 +3425,14 @@ export async function attachOutNodeAssetsToMd(
             if (hasFile) { entries.push({ nodeId: it.nodeId, kind: 'file' }); }
         }
         const touchedNodes: string[] = [];
+        const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746 N8: batch = 1 回の操作。HTML の通知はループの後に 1 回
         const r = await runPlatformBatch(entries, (en) => {
             const node = outData.nodes && outData.nodes[en.nodeId];
             if (!node) { return { ok: false, reason: 'not_found' }; }
             // 値は payload でなく disk の node から読む（webview の pageId / filePath を信じない）
             if (en.kind === 'page') {
                 if (!(node.isPage && node.pageId)) { return { ok: false, reason: 'not_found' }; }
-                const src = postOutPageLinkToMd(fileManager, sender, outPath, outData, String(node.pageId), node.text, target, sidePanelFilePath, true);
+                const src = postOutPageLinkToMd(fileManager, sender, outPath, outData, String(node.pageId), node.text, target, sidePanelFilePath, true, htmlResults);
                 if (!src) { return { ok: false, reason: 'skipped' }; }
                 if (!crossesLinkedfd(fileManager, [src, outPath], target)) {
                     node.isPage = false; node.pageId = null;
@@ -3363,7 +3440,7 @@ export async function attachOutNodeAssetsToMd(
                 }
                 return true;
             }
-            const abs = postOutNodeFileLinkToMd(fileManager, sender, outDir, node, target, sidePanelFilePath);
+            const abs = postOutNodeFileLinkToMd(fileManager, sender, outDir, node, target, sidePanelFilePath, htmlResults);
             if (!abs) { return { ok: false, reason: 'skipped' }; }
             if (!crossesLinkedfd(fileManager, [abs, outPath], target)) {
                 node.filePath = null;
@@ -3371,6 +3448,7 @@ export async function attachOutNodeAssetsToMd(
             }
             return true;
         }, deps);
+        notifyHtmlAssetResults(htmlResults);
         if (touchedNodes.length > 0) {
             for (const id of touchedNodes) { detachOutNodeAssetsOwnership(outData, id); }
             writeOutAndEcho(fileManager, sender, outPath, outData);
@@ -3386,13 +3464,17 @@ export async function attachOutNodeAssetsToMd(
  * FR-TF-19 (§4m): md 📎 file リンク → 別の md editor へ添付移動。
  * href を resolveFilesDirForMd(sourceMdPath) 基準 clamp → dest md へ 📎 リンク挿入
  * （cross-note = dest コピー §4l）→ 元 md からアンカー除去（removeFileLink）。元実体は温存。
+ * spec 20261119-1746 N12: cross-note の HTML は参照先ごと（containment = 元 md の note、linkedfd の中ならその root）。
+ * @param opts.htmlResults batch の受け皿（無ければこの 1 件で知らせる — treeHtmlSink）
  */
 export function attachMdFileLinkToMd(
     fileManager: NotesFileManager,
     sender: NotesSender,
     payload: { href: string; sourceMdPath: string },
-    sidePanelFilePath?: string | null
+    sidePanelFilePath?: string | null,
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): boolean {
+    const html = treeHtmlSink(opts?.htmlResults);
     try {
         if (!payload || !payload.href || !payload.sourceMdPath) { return false; }
         const target = sidePanelFilePath ? sidePanelFilePath : fileManager.getCurrentFilePath();
@@ -3412,7 +3494,7 @@ export function attachMdFileLinkToMd(
         let markdownPath: string;
         if (isCrossNoteDrop(srcMainFolder, target)) {
             const destMainFolder = path.dirname(resolveFilesDirForMd(target));
-            const dstName = NotesFileManager.copyTreeFileEntityTo(abs, destMainFolder);
+            const dstName = NotesFileManager.copyTreeFileEntityTo(abs, destMainFolder, { sourceRoots: htmlSourceRootsOf(fileManager, abs), htmlResults: html.items });
             if (!dstName) { return false; }
             const dstAbs = path.join(resolveFilesDirForMd(target), dstName);
             markdownPath = path.relative(path.dirname(target), dstAbs).replace(/\\/g, '/');
@@ -3422,6 +3504,7 @@ export function attachMdFileLinkToMd(
         const msg: Record<string, unknown> = { type: 'insertFileLink', markdownPath, fileName: title };
         if (sidePanelFilePath) { msg.sidePanelFilePath = sidePanelFilePath; }
         sender.postMessage(msg);
+        html.commit();
         // spec linkedfd-copy-only D1/D2: linkedfd と Fractal の境界をまたぐなら元を残す（複製）
         if (crossesLinkedfd(fileManager, [payload.sourceMdPath, abs], target)) { return true; }
         removeMdAnchorAndEcho(payload.sourceMdPath, payload.href, sender, 'file'); // fs 正典 + エコーの 2 段（TASK-03 集約）
@@ -3436,13 +3519,17 @@ export function attachMdFileLinkToMd(
  * FR-TF-19 (§4m): md subpage リンク → 別の md editor へ移動。
  * href を source md 基準で解決 → dest md へ insertSubpageLink（cross-note = dest 隣へ複製 §4l）→
  * 元 md からアンカー除去（removeSubpageLink）。元 md 実体は温存（source orphan 契約）。
+ * spec 20261119-1746 N23: subpage の 📎 の HTML は随伴転送（C2 / C3）が参照先ごと運ぶ。
+ * @param opts.htmlResults batch の受け皿（無ければこの 1 件で知らせる — treeHtmlSink）
  */
 export function linkMdSubpageToMd(
     fileManager: NotesFileManager,
     sender: NotesSender,
     payload: { href: string; sourceMdPath: string; title?: string },
-    sidePanelFilePath?: string | null
+    sidePanelFilePath?: string | null,
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): boolean {
+    const html = treeHtmlSink(opts?.htmlResults);
     try {
         if (!payload || !payload.href || !payload.sourceMdPath) { return false; }
         const target = sidePanelFilePath ? sidePanelFilePath : fileManager.getCurrentFilePath();
@@ -3461,7 +3548,7 @@ export function linkMdSubpageToMd(
         let markdownPath: string;
         if (isCrossNoteDrop(srcMainFolder, target)) {
             // 随伴転送（FR-ACC-03）
-            const r = transferMdWithAssets(abs, transferCoordsForMd(abs, target));
+            const r = transferMdWithAssets(abs, transferCoordsForMd(abs, target), undefined, { htmlResults: html.items });
             markdownPath = r.newName;
         } else {
             markdownPath = path.relative(path.dirname(target), abs).replace(/\\/g, '/');
@@ -3469,6 +3556,7 @@ export function linkMdSubpageToMd(
         const msg: Record<string, unknown> = { type: 'insertSubpageLink', markdownPath, title };
         if (sidePanelFilePath) { msg.sidePanelFilePath = sidePanelFilePath; }
         sender.postMessage(msg);
+        html.commit();
         // spec linkedfd-copy-only D1/D2: linkedfd と Fractal の境界をまたぐなら元を残す（複製）
         if (crossesLinkedfd(fileManager, [payload.sourceMdPath, abs], target)) { return true; }
         removeMdAnchorAndEcho(payload.sourceMdPath, payload.href, sender, 'subpage'); // fs 正典 + エコーの 2 段（TASK-03 集約）
@@ -3485,9 +3573,12 @@ export function treeFileAttachToMdEditor(
     id: string,
     sidePanelFilePath?: string | null,
     // W10: ツリーの cmd+c（複製）で別の note の md へ貼るとき。正典が実体を複製するので台帳の項目を残す
-    keepSource?: boolean
+    keepSource?: boolean,
+    // spec 20261119-1746 N13: batch の受け皿（無ければこの 1 件で知らせる — provider の batch も 1 回にまとまる）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): boolean {
     // 🔴 成否を返す（TASK-38 = NFR-MSEL-03）: batch から呼ばれた時に失敗を集計へ届けるため。
+    const html = treeHtmlSink(opts?.htmlResults);
     try {
         const safeName = ensureSafeTreeFileName(fileManager, id);
         if (!safeName) { return false; }
@@ -3497,12 +3588,14 @@ export function treeFileAttachToMdEditor(
         if (!target) { return false; }
         const item: any = fileManager.getStructure().items[id];
         const title = String((item && item.title) || safeName);
-        // FR-TF-18: cross-note は dest note へ実体コピー（元実体は温存 = source orphan 契約）
-        const markdownPath = resolveAttachTargetPath(fileManager, fileAbs, target);
+        // FR-TF-18: cross-note は dest note へ実体コピー（元実体は温存 = source orphan 契約）。
+        // spec 20261119-1746 N13: HTML は参照先ごと dest md の添付先へ
+        const markdownPath = resolveAttachTargetPath(fileManager, fileAbs, target, html.items);
         if (markdownPath === null) { return false; } // コピー失敗 — 台帳を触らず中断
         const msg: Record<string, unknown> = { type: 'insertFileLink', markdownPath, fileName: title };
         if (sidePanelFilePath) { msg.sidePanelFilePath = sidePanelFilePath; }
         sender.postMessage(msg);
+        html.commit();
         // spec linkedfd-copy-only D1/D2: linkedfd と Fractal の境界をまたぐなら元を残す（複製）
         if (keepSource || crossesLinkedfd(fileManager, [fileAbs], target)) { return true; }
         fileManager.unregisterTreeFileFromStructureOnly(id);
@@ -3562,10 +3655,13 @@ export function treeFileImportAtPosition(
 /**
  * md 📎 file リンク（href / sourceMdPath）→ この note 内の実体 abs を解決する（FR-TF-20 の共通部）。
  * source md の files/ 配下に限る（clamp）。cross-note なら dest note の files/ へコピーして dest 側 abs を返す。
+ * spec 20261119-1746 N10 / N11 / N12: cross-note の HTML は参照先ごと note の images/ files/ へ（containment = 元 md の
+ * note、linkedfd の中ならその root）。結果は htmlResults に積む（渡されなければこの 1 件で知らせる）。
  */
 export function resolveMdFileLinkEntityForNote(
     fileManager: NotesFileManager,
-    payload: { href: string; sourceMdPath: string }
+    payload: { href: string; sourceMdPath: string },
+    htmlResults?: HtmlAssetOutcome[]
 ): string | null {
     if (!payload || !payload.href || !payload.sourceMdPath) { return null; }
     const filesDir = resolveFilesDirForMd(payload.sourceMdPath);
@@ -3578,8 +3674,10 @@ export function resolveMdFileLinkEntityForNote(
     const srcMainFolder = path.dirname(filesDir);
     // cross-note（drop 先 .out / md の note ≠ src md の note）なら dest note の files/ へコピー
     if (isCrossNoteDrop(srcMainFolder, path.join(fileManager.getMainFolderPath(), '__dest__.md'))) {
-        const dstName = NotesFileManager.copyTreeFileEntityTo(abs, fileManager.getMainFolderPath());
+        const html = treeHtmlSink(htmlResults);
+        const dstName = NotesFileManager.copyTreeFileEntityTo(abs, fileManager.getMainFolderPath(), { sourceRoots: htmlSourceRootsOf(fileManager, abs), htmlResults: html.items });
         if (!dstName) { return null; }
+        html.commit();
         return path.join(fileManager.getMdFilesDirPath(), dstName);
     }
     return abs;
@@ -3591,10 +3689,12 @@ export function importMdFileLinkIntoOut(
     payload: { href: string; sourceMdPath: string },
     outFileId: string,
     targetNodeId: string | null,
-    position: string | null
+    position: string | null,
+    // spec 20261119-1746 N10: batch の受け皿（無ければこの 1 件で知らせる）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): boolean {
     try {
-        const entityAbs = resolveMdFileLinkEntityForNote(fileManager, payload);
+        const entityAbs = resolveMdFileLinkEntityForNote(fileManager, payload, opts?.htmlResults);
         if (!entityAbs) { return false; }
         const outPath = resolveOutPathRef(fileManager, outFileId);
         const baseDir = outPath ? path.dirname(outPath) : fileManager.getMainFolderPath();
@@ -3632,8 +3732,10 @@ export function importMdSubpageIntoOut(
     // dropFilesResult（kind 'md'）を post する。📎 側（importMdFileLinkIntoOut）と同じ受け口にそろえ、
     // batch が 1 本の dropFilesResult にまとめて選択順に並べられるようにする（.out 直書き + updateData と
     // webview の dropFilesResult が混ざると、後の updateData が webview 側で入れた node を上書きする）
-    opts?: { asDropResult?: boolean }
+    // spec 20261119-1746 N23: htmlResults = md の 📎 の HTML を運んだ結果の受け皿（無ければこの 1 件で知らせる）
+    opts?: { asDropResult?: boolean; htmlResults?: HtmlAssetOutcome[] }
 ): boolean {
+    const html = treeHtmlSink(opts?.htmlResults);
     try {
         if (!payload || !payload.href || !payload.sourceMdPath) { return false; }
         let decoded: string;
@@ -3650,8 +3752,9 @@ export function importMdSubpageIntoOut(
         let pageMdAbs = abs;
         if (isCrossNoteDrop(srcMainFolder, outPath)) {
             // 随伴転送（FR-ACC-03 — dest note フラット座標。throw は外側 catch = 従来の診断ログ経路）
-            const r = transferMdWithAssets(abs, makeTransferCoords(mdCoords(abs), noteCoords(fileManager.getMainFolderPath())));
+            const r = transferMdWithAssets(abs, makeTransferCoords(mdCoords(abs), noteCoords(fileManager.getMainFolderPath())), undefined, { htmlResults: html.items });
             pageMdAbs = r.destMdPath;
+            html.commit();
         }
         const pageId = path.basename(pageMdAbs, '.md');
         if (opts && opts.asDropResult) {
@@ -3702,10 +3805,12 @@ export function importMdFileLinkIntoOutFile(
     fileManager: NotesFileManager,
     sender: NotesSender,
     payload: { href: string; sourceMdPath: string },
-    outFileId: string
+    outFileId: string,
+    // spec 20261119-1746 N10: batch の受け皿（無ければこの 1 件で知らせる）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): boolean {
     try {
-        const entityAbs = resolveMdFileLinkEntityForNote(fileManager, payload);
+        const entityAbs = resolveMdFileLinkEntityForNote(fileManager, payload, opts?.htmlResults);
         if (!entityAbs) { return false; }
         const outPath = resolveOutPathRef(fileManager, outFileId);
         if (!outPath) { return false; }
@@ -3738,14 +3843,18 @@ export function importMdFileLinkIntoOutFile(
  * 2026-09-04（rc.7 手動テスト (3)）: md editor の subpage / 📎 リンク → note tree の md item（**開いていなくてよい**）。
  * 対象 md 末尾へリンク行を追記（disk 直書き = FR-TF-04 契約）し、元 md からリンクを除去（移動意味論）。
  * 自分自身（source === target / リンク先 === target）は no-op。
+ * spec 20261119-1746 N12: cross-note の 📎 の HTML（と subpage の 📎 の HTML）は参照先ごと運ぶ。
+ * @param opts.htmlResults batch の受け皿（無ければこの 1 件で知らせる）
  */
 export function linkMdLinkIntoMdItem(
     fileManager: NotesFileManager,
     sender: NotesSender,
     payload: { href: string; sourceMdPath: string; title?: string },
     kind: 'subpage' | 'file',
-    targetMdId: string
+    targetMdId: string,
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): boolean {
+    const html = treeHtmlSink(opts?.htmlResults);
     try {
         if (!payload || !payload.href || !payload.sourceMdPath) { return false; }
         const dstMd = fileManager.getFilePathById(targetMdId);
@@ -3761,17 +3870,18 @@ export function linkMdLinkIntoMdItem(
             if (path.resolve(abs) === path.resolve(dstMd)) { return false; }
             let pageAbs = abs;
             if (isCrossNoteDrop(srcMainFolder, dstMd)) {
-                const r = transferMdWithAssets(abs, transferCoordsForMd(abs, dstMd));
+                const r = transferMdWithAssets(abs, transferCoordsForMd(abs, dstMd), undefined, { htmlResults: html.items });
                 pageAbs = path.join(path.dirname(dstMd), r.newName);
             }
             const title = resolveSubpageTitle(fs.readFileSync(pageAbs, 'utf8'), path.basename(pageAbs));
             line = `[[${title}]](${path.relative(path.dirname(dstMd), pageAbs).replace(/\\/g, '/')})`;
         } else {
-            const entityAbs = resolveMdFileLinkEntityForNote(fileManager, payload);
+            const entityAbs = resolveMdFileLinkEntityForNote(fileManager, payload, html.items);
             if (!entityAbs) { return false; }
             line = buildFileLinkMarkdown(path.basename(entityAbs), path.relative(path.dirname(dstMd), entityAbs).replace(/\\/g, '/'));
         }
         appendLineToMd(dstMd, line);
+        html.commit();
         // spec linkedfd-copy-only D1/D2: linkedfd と Fractal の境界をまたぐなら元を残す（複製）
         if (crossesLinkedfd(fileManager, [payload.sourceMdPath], dstMd)) { return true; }
         removeMdAnchorAndEcho(payload.sourceMdPath, payload.href, sender, kind);
@@ -3843,9 +3953,12 @@ export async function attachMdLinksToMdBatch(
 ): Promise<{ verdict: BatchLimitVerdict; outcome: BatchOutcome }> {
     const { sourceMdPath, items } = normalizeMdLinkBatch(batch);
     const blockSender = subpageAsBlockSender(sender);
-    return runPlatformBatch(items, (it) => (it.kind === 'file'
-        ? attachMdFileLinkToMd(fileManager, blockSender, { href: it.href, sourceMdPath }, sidePanelFilePath)
-        : linkMdSubpageToMd(fileManager, blockSender, { href: it.href, sourceMdPath, title: it.title }, sidePanelFilePath)), deps);
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
+    const r = await runPlatformBatch(items, (it) => (it.kind === 'file'
+        ? attachMdFileLinkToMd(fileManager, blockSender, { href: it.href, sourceMdPath }, sidePanelFilePath, { htmlResults })
+        : linkMdSubpageToMd(fileManager, blockSender, { href: it.href, sourceMdPath, title: it.title }, sidePanelFilePath, { htmlResults })), deps);
+    notifyHtmlAssetResults(htmlResults);
+    return r;
 }
 
 /**
@@ -3872,9 +3985,11 @@ export async function importMdLinksIntoOutBatch(
             sender.postMessage(m);   // 元リンクの除去エコー（removeFileLink 等）はそのまま
         },
     };
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
     const r = await runPlatformBatch(items, (it) => (it.kind === 'file'
-        ? importMdFileLinkIntoOut(fileManager, collectSender, { href: it.href, sourceMdPath }, outFileId, null, null)
-        : importMdSubpageIntoOut(fileManager, collectSender, { href: it.href, sourceMdPath, title: it.title }, outFileId, null, null, { asDropResult: true })), deps);
+        ? importMdFileLinkIntoOut(fileManager, collectSender, { href: it.href, sourceMdPath }, outFileId, null, null, { htmlResults })
+        : importMdSubpageIntoOut(fileManager, collectSender, { href: it.href, sourceMdPath, title: it.title }, outFileId, null, null, { asDropResult: true, htmlResults })), deps);
+    notifyHtmlAssetResults(htmlResults);
     if (results.length > 0) {
         sender.postMessage({ type: 'dropFilesResult', results, targetNodeId: targetNodeId ?? null, position: position ?? null });
     }
@@ -3894,9 +4009,12 @@ export async function importMdLinksIntoOutItemBatch(
     deps: MdLinkBatchDeps
 ): Promise<{ verdict: BatchLimitVerdict; outcome: BatchOutcome }> {
     const { sourceMdPath, items } = normalizeMdLinkBatch(batch);
-    return runPlatformBatch(items.slice().reverse(), (it) => (it.kind === 'subpage'
-        ? importMdSubpageIntoOut(fileManager, sender, { href: it.href, sourceMdPath, title: it.title }, targetOutId, null, null)
-        : importMdFileLinkIntoOutFile(fileManager, sender, { href: it.href, sourceMdPath }, targetOutId)), deps);
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
+    const r = await runPlatformBatch(items.slice().reverse(), (it) => (it.kind === 'subpage'
+        ? importMdSubpageIntoOut(fileManager, sender, { href: it.href, sourceMdPath, title: it.title }, targetOutId, null, null, { htmlResults })
+        : importMdFileLinkIntoOutFile(fileManager, sender, { href: it.href, sourceMdPath }, targetOutId, { htmlResults })), deps);
+    notifyHtmlAssetResults(htmlResults);
+    return r;
 }
 
 /** W3: md リンク（複数）→ ツリーの md 行（末尾へ 1 行ずつ追記 = 選択順）。1 件は linkMdLinkIntoMdItem */
@@ -3908,8 +4026,11 @@ export async function linkMdLinksIntoMdItemBatch(
     deps: MdLinkBatchDeps
 ): Promise<{ verdict: BatchLimitVerdict; outcome: BatchOutcome }> {
     const { sourceMdPath, items } = normalizeMdLinkBatch(batch);
-    return runPlatformBatch(items, (it) =>
-        linkMdLinkIntoMdItem(fileManager, sender, { href: it.href, sourceMdPath, title: it.title }, it.kind, targetMdId), deps);
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
+    const r = await runPlatformBatch(items, (it) =>
+        linkMdLinkIntoMdItem(fileManager, sender, { href: it.href, sourceMdPath, title: it.title }, it.kind, targetMdId, { htmlResults }), deps);
+    notifyHtmlAssetResults(htmlResults);
+    return r;
 }
 
 /**
@@ -4012,6 +4133,7 @@ export function detachOutNodeFileOwnership(
  * FR-TF-05b (§4e): outliner の file 添付 node をツリーへ D&D。
  * node.filePath を outDir 基準で clamp 解決 → 共有 files/ 配下なら無コピー登録（basename）/
  * legacy 配下なら files/ へ copy + §4z uniquify 登録 → 元 node.filePath を null 化（所有移し替え）。
+ * spec 20261119-1746 B1（paths.md N15）: copy は正典 copyTreeFileEntityTo（HTML は参照先ごと note の images/ files/ へ）。
  */
 export function treeFileRegisterFromOutNode(
     fileManager: NotesFileManager,
@@ -4031,20 +4153,10 @@ export function treeFileRegisterFromOutNode(
         // node.filePath は outDir 基準の相対（or 絶対）→ traversal clamp（files/ 外 escape 防御）
         const abs = safeResolveUnderDir(outDir, node.filePath);
         if (!abs || !fs.existsSync(abs)) { return; }
-        const filesDir = fileManager.getMdFilesDirPath();
-        const relToFiles = path.relative(filesDir, abs);
-        const underFiles = !!relToFiles && !relToFiles.startsWith('..') && !path.isAbsolute(relToFiles);
-        let filename: string;
-        if (underFiles) {
-            // 既に共有 files/ 配下 → 無コピーでそのまま登録（1:1 所有を node → tree item へ移す）
-            filename = path.basename(abs);
-        } else {
-            // legacy per-id dir 等 → files/ へ copy + §4z uniquify
-            try { fs.mkdirSync(filesDir, { recursive: true }); } catch { /* ignore */ }
-            const sanitized = NotesFileManager.sanitizeTreeFileName(path.basename(abs));
-            filename = generateUniqueFileNamePreserving(filesDir, sanitized);
-            fs.copyFileSync(abs, path.join(filesDir, filename));
-        }
+        const html = treeHtmlSink();
+        const filename = registerableTreeFileName(fileManager, abs, html.items);
+        if (!filename) { return; }   // コピーできない — 登録も node の後始末もしない
+        html.commit();
         const title = String(node.text || filename);
         rawInsertTreeFileEntry(fileManager, filename, title, parentId, index);
 
@@ -4117,7 +4229,7 @@ export function treeNodeAssetsRegister(
 
         const mainFolder = fileManager.getMainFolderPath();
         const hints = { pageDir: outData.pageDir, imageDir: outData.imageDir, fileDir: outData.fileDir };
-        const filesDir = fileManager.getMdFilesDirPath();
+        const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746 B1: 1 回の D&D = 1 回の通知（全 node の後）
         let cursor = index;
         let touched = 0;
 
@@ -4152,17 +4264,9 @@ export function treeNodeAssetsRegister(
             if (asset.kind === 'file' && asset.filePath) {
                 const abs = safeResolveUnderDir(outDir, asset.filePath);
                 if (!abs || !fs.existsSync(abs)) { continue; }
-                const relToFiles = path.relative(filesDir, abs);
-                const underFiles = !!relToFiles && !relToFiles.startsWith('..') && !path.isAbsolute(relToFiles);
-                let filename: string;
-                if (underFiles) {
-                    filename = path.basename(abs);
-                } else {
-                    try { fs.mkdirSync(filesDir, { recursive: true }); } catch { /* ignore */ }
-                    const sanitized = NotesFileManager.sanitizeTreeFileName(path.basename(abs));
-                    filename = generateUniqueFileNamePreserving(filesDir, sanitized);
-                    fs.copyFileSync(abs, path.join(filesDir, filename));
-                }
+                // spec 20261119-1746 B1: copy は正典 copyTreeFileEntityTo（HTML は参照先ごと）。運べなければ node に残す
+                const filename = registerableTreeFileName(fileManager, abs, htmlResults);
+                if (!filename) { continue; }
                 rawInsertTreeFileEntry(fileManager, filename, String(node.text || filename), parentId, cursor);
                 node.filePath = null;
                 cursor += 1;
@@ -4177,6 +4281,7 @@ export function treeNodeAssetsRegister(
         detachOutNodeAssetsOwnership(outData, item.nodeId);
         }   // for items
 
+        notifyHtmlAssetResults(htmlResults);
         if (touched === 0) { return; }
         // .out の保存・UI 反映・ツリー再描画は**全 node 処理後に 1 回**（N 回の updateData / 通知を作らない）
         fs.writeFileSync(outPath, JSON.stringify(outData, null, 2), 'utf8');
@@ -4220,14 +4325,18 @@ export function detachOutNodeAssetsOwnership(
  * FR-TF-06b (§4g): md editor 内の 📎 file リンクをツリーへ D&D。
  * href を resolveFilesDirForMd(sourceMdPath) 基準で clamp（traversal は登録も removeFileLink もせず中断）→
  * 同じ note = 無コピー登録 / 別 note = この note の files/ へ複製して登録（W6）→ 元 md の該当アンカー除去（removeFileLink）。
+ * spec 20261119-1746 N11: 複製する HTML は参照先ごと note の images/ files/ へ（containment = 元 md の note、linkedfd の中ならその root）。
+ * @param opts.htmlResults batch の受け皿（無ければこの 1 件で知らせる — provider の batch も 1 回にまとまる）
  */
 export function treeFileRegisterFromMdLink(
     fileManager: NotesFileManager,
     sender: NotesSender,
     payload: { href: string; sourceMdPath: string },
     parentId: string | null,
-    index: number
+    index: number,
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): boolean {
+    const html = treeHtmlSink(opts?.htmlResults);
     try {
         if (!payload || !payload.href || !payload.sourceMdPath) { return false; }
         const filesDir = resolveFilesDirForMd(payload.sourceMdPath);
@@ -4242,18 +4351,20 @@ export function treeFileRegisterFromMdLink(
         // spec linkedfd-copy-only D1/D2: linkedfd の中の md（sidepanel で開いたもの）から来たら境界をまたぐ。
         // 無コピー登録だと note の files/ に実体が無い項目になるので、note へ複製して登録し、元 md のリンクも残す
         if (crossesLinkedfd(fileManager, [payload.sourceMdPath, abs], fileManager.getMainFolderPath())) {
-            const copiedName = NotesFileManager.copyTreeFileEntityTo(abs, fileManager.getMainFolderPath());
+            const copiedName = NotesFileManager.copyTreeFileEntityTo(abs, fileManager.getMainFolderPath(), { sourceRoots: htmlSourceRootsOf(fileManager, abs), htmlResults: html.items });
             if (!copiedName) { return false; }
             rawInsertTreeFileEntry(fileManager, copiedName, copiedName, parentId, index);
+            html.commit();
             sendFileListWithStructure(fileManager, sender);
             return true;
         }
         // W6: 別 note の md（sidepanel）から来たら、この note の files/ へ実体を複製してから登録する
         // （無コピーだと名前だけの項目になる）。同じ note なら実体不動。解決は md → outliner / md 行と同じ正典を使う
-        const entityAbs = resolveMdFileLinkEntityForNote(fileManager, payload);
+        const entityAbs = resolveMdFileLinkEntityForNote(fileManager, payload, html.items);
         if (!entityAbs) { return false; }
         const filename = path.basename(entityAbs);
         rawInsertTreeFileEntry(fileManager, filename, filename, parentId, index);
+        html.commit();
         // 元リンクは実体の確保（複製）と登録が済んでから外す（移動）
         removeMdAnchorAndEcho(payload.sourceMdPath, payload.href, sender, 'file'); // fs 正典 + エコーの 2 段（TASK-03 集約）
         sendFileListWithStructure(fileManager, sender);
@@ -4344,36 +4455,101 @@ async function trashSourceBestEffort(deps: FolderMoveDeps, absPath: string): Pro
  *   スキャナ上限超過（aborted）は資産温存・md のみ削除（安全側）
  * - 削除は trashSourceBestEffort = trash → FR-FLV-34 フォールバック（複製成功確認済み — md と同一裁定）
  * - note 起点（MoveIn/MoveFromMd）・cross-note は従来どおり温存（本関数を呼ばない）
+ * - spec 20261119-1746-html-asset-import D8: HTML の移動も同じ形（srcAbs = 動かす HTML・report = transferHtmlWithAssets の report）。
+ *   動かす md・HTML と、一緒に運んだ md・HTML（report.copied の md・HTML）は残る参照の起点にしない（ほかの md・HTML が使う資産は残る）
+ * - spec 20261119-1746（data-safety F2 / regressions F4）: 同じ linkedfd の中の移動は followLinks: 'embedded' で運ぶので、
+ *   report.copied は埋め込まれるもの（画像・CSS・script・フォント・iframe）だけ。`<a href>` の先のページは運ばず・消さない。
+ *   htmlOutcomes（この移動で運んだ HTML の結果 — md の 📎 の HTML を含む）に failed・truncated があれば部分失敗 = 何も消さない
+ *   （truncated = 運ばなかった参照があり、運んだ先の URL がそこだけ元のまま）。
+ *   元（md・HTML 本体）は先に trash し、そのあとで残る参照を数える（残る HTML が動かす HTML へ `<a href>` でリンクしていても、
+ *   消えた元の中はたどらない = 元だけが使う資産は残らない。D8「ほかの md・HTML が使う資産は残す」）。照合は fvRefsHas（字面と実体）
  */
 async function cleanupFvMoveSource(
     deps: FolderMoveDeps,
     rootAbs: string,
-    srcMdAbs: string,
-    report: MdPasteAssetReport
+    srcAbs: string,
+    report: MdPasteAssetReport,
+    htmlOutcomes?: HtmlAssetOutcome[]
 ): Promise<{ partialFail: boolean }> {
-    if (report.copyFailed.length > 0) {
+    if (report.copyFailed.length > 0 || htmlOutcomesIncomplete(htmlOutcomes)) {
         console.error('[Notes] fv move: partial attachment copy failure — source untouched:', report.copyFailed);
         deps.showErrorMessage(
             (deps.t('folderViewMovePartialFail') || 'Moved copy created, but some attachments failed to copy — original files were kept: ')
-            + path.basename(srcMdAbs)
+            + path.basename(srcAbs)
         );
         // TASK-18 (QUAL-6): batch 経路が「成功」に数えないよう部分失敗を戻り値でも伝える
         // （通知の抑止だけでは集計に穴が残り、利用者が失敗を検知できない）
         return { partialFail: true };
     }
-    const closureMds = report.copied.filter((p) => /\.md$/i.test(p)).map((p) => path.resolve(p));
-    const { refs, aborted } = collectFvSurvivingAssetRefs(rootAbs, new Set([path.resolve(srcMdAbs), ...closureMds]));
-    await trashSourceBestEffort(deps, srcMdAbs); // md 本体は従来どおり削除
+    const leavingDocs = report.copied.filter((p) => /\.md$/i.test(p) || isHtmlFileName(p)).map((p) => path.resolve(p));
+    await trashSourceBestEffort(deps, srcAbs); // md・HTML 本体は従来どおり削除（残る参照を数える前 — 上の data-safety F2）
+    const { refs, aborted } = collectFvSurvivingAssetRefs(rootAbs, new Set([path.resolve(srcAbs), ...leavingDocs]), { candidates: report.copied });
     if (aborted) {
         console.warn('[Notes] fv move: residual-ref scan aborted (size limit) — accompanied assets kept (safe side)');
         return { partialFail: false };
     }
     for (const abs of report.copied) {
-        if (refs.has(path.resolve(abs))) { continue; } // 残留参照 → 温存
+        if (fvRefsHas(refs, abs)) { continue; } // 残留参照 → 温存（字面と実体の両方で照合 — data-safety F3）
         if (!fs.existsSync(abs)) { continue; }
         await trashSourceBestEffort(deps, abs);
     }
     return { partialFail: false };
+}
+
+/** spec 20261119-1746（data-safety F2）: 運んだ HTML の結果に、コピーできなかった・上限で運ばなかった参照があるか */
+function htmlOutcomesIncomplete(items?: HtmlAssetOutcome[]): boolean {
+    return (items || []).some((o) => !!o && !!o.result && (o.result.truncated || o.result.failed.length > 0));
+}
+
+/**
+ * spec 20261119-1746（data-safety F2 / regressions F4）: 元と先がどれも同じ linkedfd（root）の中なら 'embedded'
+ * （`<a href>` の先のページは運ばず元のファイルを指す — 移動の後始末でリンク先のページを巻き込まない）。
+ * linkedfd をまたぐ・Fractal との間は 'all'（D7: リンク先も運ぶ）。判定は host が実パスで行う（linkedfdRootOf）
+ */
+function fvFollowLinks(root: string, paths: Array<string | null | undefined>): 'all' | 'embedded' {
+    const r = linkedfdRootOf([root], root);
+    if (!r) { return 'all'; }
+    return paths.every((p) => !!p && linkedfdRootOf([root], p) === r) ? 'embedded' : 'all';
+}
+
+/**
+ * spec 20261119-1746（data-safety F2）: linkedfd の経路で file 実体を 1 つ運ぶ。copyFileEntity と同じ契約（成功 = 運んだ先 /
+ * 失敗 = null・元は無傷）で、HTML のときだけ followLinks を渡す（'all' は copyFileEntity そのもの）
+ */
+function copyFvFileEntity(
+    srcAbs: string,
+    dest: HtmlDest,
+    preferredName: string,
+    opts: { sourceRoots: string[]; report?: MdPasteAssetReport; followLinks: 'all' | 'embedded' }
+): { destAbs: string; newName: string; html: HtmlTransferResult | null } | null {
+    if (opts.followLinks === 'all' || !(isHtmlFileName(preferredName || srcAbs) || isHtmlFileName(srcAbs))) {
+        return copyFileEntity(srcAbs, dest, preferredName, { sourceRoots: opts.sourceRoots, report: opts.report });
+    }
+    try {
+        const r = transferHtmlWithAssets(srcAbs, dest, {
+            preferredName, sourceRoots: opts.sourceRoots, report: opts.report, followLinks: 'embedded',
+        });
+        return { destAbs: r.destHtmlPath, newName: r.newName, html: r };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * spec 20261119-1746-html-asset-import: linkedfd の経路（paths.md の L1〜L11）で運んだ HTML の結果の受け皿。
+ * 知らせるのは 1 回の操作で 1 回: batch が受け皿（outer）を渡したら成功した分をそこへ積むだけ（batch がループの後に
+ * notifyHtmlAssetResults を 1 回呼ぶ）、渡されない単発の操作は commit で自分の分を 1 回知らせる。
+ * commit は成功したときだけ呼ぶ（失敗した操作は失敗の通知が別に出ている）。
+ */
+function fvHtmlSink(outer?: HtmlAssetOutcome[]): { items: HtmlAssetOutcome[]; commit(): void } {
+    const items: HtmlAssetOutcome[] = [];
+    return {
+        items,
+        commit: () => {
+            if (outer) { outer.push(...items); } else { notifyHtmlAssetResults(items); }
+            items.length = 0;
+        },
+    };
 }
 
 // ── FR-MSEL: 複数選択 D&D の batch 基盤（§4-1 / §4-3b / §4-4） ──
@@ -4627,8 +4803,12 @@ async function finalizeSourceSide(
     mode: 'duplicate' | 'move',
     ctx: {
         deps: FolderMoveDeps;
-        /** fv 側 source（fv→tree / fv 内 / fv→md）。md なら随伴資産も対象 */
-        fvSource?: { root: string; srcAbs: string; mdReport: MdPasteAssetReport | null };
+        /**
+         * fv 側 source（fv→tree / fv 内 / fv→md）。md なら随伴資産も対象。
+         * spec 20261119-1746 D8: HTML も report を渡せば同じ（md・HTML の report。null = 本体だけ）。
+         * htmlOutcomes = この転送で運んだ HTML の結果（failed・truncated があれば何も消さない — data-safety F2）
+         */
+        fvSource?: { root: string; srcAbs: string; mdReport: MdPasteAssetReport | null; htmlOutcomes?: HtmlAssetOutcome[] };
         /** note 側 source（tree→fv）。台帳除去 + 実体 trash */
         noteSource?: { fileManager: NotesFileManager; srcItemId: string; srcKind: TreeBatchKind; srcAbs: string };
         /** md の 📎 / subpage リンク source（md → fv）。リンク除去 + 実体 trash。root = 転送先 linkedfd */
@@ -4654,10 +4834,10 @@ async function finalizeSourceSide(
     }
     if (ctx.fvSource) {
         if (ctx.fvSource.mdReport) {
-            // FR-ACD-01: md 本体 + 随伴資産の削除フェーズ
-            await cleanupFvMoveSource(ctx.deps, ctx.fvSource.root, ctx.fvSource.srcAbs, ctx.fvSource.mdReport);
+            // FR-ACD-01: md 本体 + 随伴資産の削除フェーズ（spec 20261119-1746 D8: HTML も同じ）
+            await cleanupFvMoveSource(ctx.deps, ctx.fvSource.root, ctx.fvSource.srcAbs, ctx.fvSource.mdReport, ctx.fvSource.htmlOutcomes);
         } else {
-            await trashSourceBestEffort(ctx.deps, ctx.fvSource.srcAbs);   // 非 md = 本体のみ
+            await trashSourceBestEffort(ctx.deps, ctx.fvSource.srcAbs);   // 非 md・非 HTML = 本体のみ
         }
         removed += 1;
     }
@@ -4711,14 +4891,16 @@ export async function folderViewMoveToTreeBatch(
             sender.postMessage(message);
         },
     };
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
     const r = await runBatchTransfer(list, async (item) => {
         const lid = item.folderLinkId || folderLinkId;
         parents.add(parentRelOf(item.relPath));
         // ★ 1 件の処理は既存の単一経路をそのまま呼ぶ（意味論を二重実装しない）
-        const ok = await folderViewMoveToTree(fileManager, lid, item.relPath, parentId, cursor, quietDeps, quietSender);
+        const ok = await folderViewMoveToTree(fileManager, lid, item.relPath, parentId, cursor, quietDeps, quietSender, { htmlResults });
         if (ok) { cursor += 1; }
         return { ok, reason: ok ? undefined : 'transfer_failed' };
     }, batchDepsOf(deps));
+    notifyHtmlAssetResults(htmlResults);
     if (listResent) {
         parents.forEach((rel) => { sendFolderViewList(fileManager, folderLinkId, rel, sender); });
     }
@@ -4754,12 +4936,14 @@ export async function folderViewMoveInBatch(
             sender.postMessage(message);
         },
     };
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
     const r = await runBatchTransfer(list, async (item) => {
         const kind = asTreeBatchKind(item.srcKind);
         if (!kind) { return { ok: false, reason: 'kind_unsupported' }; }
-        const ok = await folderViewMoveIn(fileManager, folderLinkId, dstDirRelPath, kind, item.srcItemId, quietDeps, quietSender);
+        const ok = await folderViewMoveIn(fileManager, folderLinkId, dstDirRelPath, kind, item.srcItemId, quietDeps, quietSender, { htmlResults });
         return { ok, reason: ok ? undefined : 'transfer_failed' };
     }, batchDepsOf(deps));
+    notifyHtmlAssetResults(htmlResults);
     if (listResent) { sendFolderViewList(fileManager, folderLinkId, dstDirRelPath, sender); }
     return r;
 }
@@ -4861,6 +5045,28 @@ function batchDepsOf(deps: FolderMoveDeps): {
     };
 }
 
+/** spec 20261119-1746 D9: walkFolderEntries の平らな列 → folder-import の木（並びは walk の順。親フォルダは子より先に出る） */
+function folderImportTreeOf(entries: DirWalkEntry[]): { roots: FolderImportEntry[]; dirs: Map<string, FolderImportEntry> } {
+    const roots: FolderImportEntry[] = [];
+    const kids = new Map<string, FolderImportEntry[]>([['.', roots]]);
+    const dirs = new Map<string, FolderImportEntry>();
+    for (const e of entries) {
+        const list = kids.get(path.dirname(e.rel));
+        if (!list) { continue; }
+        const name = path.basename(e.rel);
+        if (e.kind === 'dir') {
+            const children: FolderImportEntry[] = [];
+            const node: FolderImportEntry = { kind: 'dir', name, children };
+            kids.set(e.rel, children);
+            dirs.set(e.rel, node);
+            list.push(node);
+        } else {
+            list.push(/\.md$/i.test(name) ? { kind: 'md', name, absPath: e.abs } : { kind: 'file', name, absPath: e.abs });
+        }
+    }
+    return { roots, dirs };
+}
+
 /**
  * FR-FDP-05 / ADRL-0128（TASK-10）: linkedfd のフォルダを **note ツリーへ複製**する正典。
  *
@@ -4874,6 +5080,11 @@ function batchDepsOf(deps: FolderMoveDeps): {
  *   ① `statSync` 追従 + 入口 1 回だけの clamp → linkedfd root 外へ脱出しうる
  *   ② `registerMarkdownFile(content)` で本文をそのまま登録 → **フォルダ内 md の資産随伴が無い**
  *   ③ `.filter(n => !n.startsWith('.'))` が無条件 → `showHidden` ON で dotfile が黙って消える
+ *
+ * spec 20261119-1746-html-asset-import（paths.md L4 / D9）: HTML は registerTreeFileFromPath で参照先ごと note の
+ * images/ files/ へ（containment = linkedfd root）。HTML が参照するファイル（computeHtmlClosure）は別の項目にせず
+ * （HTML と一緒に運ぶ = 二重にコピーしない）、それだけが入ったフォルダも作らない（Import folder と同じ hasNonClosureDescendant）。
+ * opts.htmlResults = 運んだ HTML の結果の受け皿（知らせるのは呼ぶ側）。
  */
 export async function registerFolderTreeFromFs(
     fileManager: NotesFileManager,
@@ -4882,7 +5093,7 @@ export async function registerFolderTreeFromFs(
     parentId: string | null,
     index: number,
     deps: FolderMoveDeps,
-    opts?: { showHidden?: boolean; accompanyMd?: boolean }
+    opts?: { showHidden?: boolean; accompanyMd?: boolean; htmlResults?: HtmlAssetOutcome[] }
 ): Promise<{ ok: boolean; folders: number; files: number; skipped: number }> {
     const showHidden = opts?.showHidden === true;
     const accompanyMd = opts?.accompanyMd !== false;   // 既定で随伴（FR-FDP-05 の受け入れ条件）
@@ -4927,6 +5138,14 @@ export async function registerFolderTreeFromFs(
     dirIds.set('.', rootId);
     cursors.set('.', 0);
 
+    // spec 20261119-1746 D9: HTML が運ぶ参照先（closure ≡ 転送が運ぶ集合）。HTML が無ければ空 = 今までどおり
+    const tree = folderImportTreeOf(entries);
+    const htmlClosure = computeHtmlClosure(tree.roots, srcAbs);
+    const onlyHtmlClosure = (dirRel: string): boolean => {
+        const node = tree.dirs.get(dirRel);
+        return htmlClosure.size > 0 && !!node && !hasNonClosureDescendant(node, htmlClosure);
+    };
+
     let folders = 1; let files = 0;
     for (const e of entries) {
         const parentRel = path.dirname(e.rel) === '.' ? '.' : path.dirname(e.rel);
@@ -4934,10 +5153,12 @@ export async function registerFolderTreeFromFs(
         if (pid === undefined) { continue; }   // 親が作れていない（0 件処理の残骸を作らない）
         const name = path.basename(e.rel);
         if (e.kind === 'dir') {
+            if (onlyHtmlClosure(e.rel)) { continue; }   // 中身は全部 HTML の参照先（HTML と一緒に note の images/ files/ へ）
             const id = createFolderUnder(parentRel, name);
             if (id) { dirIds.set(e.rel, id); cursors.set(e.rel, 0); folders++; }
             continue;
         }
+        if (htmlClosure.has(path.resolve(e.abs))) { continue; }   // D9: HTML の参照先は別の項目にしない
         try {
             if (/\.md$/i.test(name)) {
                 if (accompanyMd) {
@@ -4950,12 +5171,17 @@ export async function registerFolderTreeFromFs(
                         e.abs,
                         makeTransferCoords(mdCoords(e.abs), noteCoords(fileManager.getMainFolderPath())),
                         undefined,
-                        { extraSourceRoots: [root] });
+                        { extraSourceRoots: [root], htmlResults: opts?.htmlResults });
                     fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, pid, nextIndex(parentRel));
                 } else {
                     const content = fs.readFileSync(e.abs, 'utf8');
                     fileManager.registerMarkdownFile(content, resolveSubpageTitle(content, name), pid, nextIndex(parentRel));
                 }
+            } else if (isHtmlFileName(name)) {
+                // spec 20261119-1746 L4: HTML は参照先ごと note の images/ files/ へ（containment = linkedfd root）。運べなければ飛ばす
+                const reg = fileManager.registerTreeFileFromPath(e.abs, name, pid, nextIndex(parentRel), { sourceRoots: [root] });
+                if (!reg) { continue; }
+                if (reg.html) { opts?.htmlResults?.push({ name, result: reg.html }); }
             } else {
                 fileManager.registerTreeFile(name, name, pid, nextIndex(parentRel), fs.readFileSync(e.abs));
             }
@@ -4974,8 +5200,11 @@ export async function folderViewMoveToTree(
     parentId: string | null,
     index: number,
     deps: FolderMoveDeps,
-    sender: NotesSender
+    sender: NotesSender,
+    // spec 20261119-1746: batch が渡す HTML の結果の受け皿（無ければこの 1 回の操作で知らせる）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): Promise<boolean> {
+    const html = fvHtmlSink(opts?.htmlResults);
     const root = fileManager.resolveFolderRoot(folderLinkId);
     if (!root) {
         deps.showErrorMessage(deps.t('folderLinkBroken') || 'Linked folder not found. Re-link it first.');
@@ -4988,8 +5217,9 @@ export async function folderViewMoveToTree(
     if (fs.lstatSync(srcAbs).isDirectory()) {
         const r = await registerFolderTreeFromFs(
             fileManager, root, srcAbs, parentId, index, deps,
-            { showHidden: readFolderViewShowHidden(root), accompanyMd: true });
+            { showHidden: readFolderViewShowHidden(root), accompanyMd: true, htmlResults: html.items });
         if (!r.ok) { return false; }
+        html.commit();
         sendFileListWithStructure(fileManager, sender);
         sendFolderViewList(fileManager, folderLinkId, parentRelOf(relPath), sender);
         return true;
@@ -5003,12 +5233,15 @@ export async function folderViewMoveToTree(
             // 随伴転送（FR-ACC-02: fv 隣接座標 → note フラット座標へ変換）。台帳登録は新 md 1 件のみ
             //（closure md は台帳外 = liveness は md-link closure）。throw は外側 catch = 従来の失敗経路
             const report: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
-            const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), noteCoords(fileManager.getMainFolderPath())), undefined, { extraSourceRoots: [root], report }); // NFR-ACC-02b rev2: linkedfd root 境界
+            const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), noteCoords(fileManager.getMainFolderPath())), undefined, { extraSourceRoots: [root], report, htmlResults: html.items }); // NFR-ACC-02b rev2: linkedfd root 境界
             fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
             mdMoveReport = report;
         } else {
-            const bytes = fs.readFileSync(srcAbs);
-            fileManager.registerTreeFile(base, base, parentId, index, bytes);
+            // spec 20261119-1746 L4: 場所が分かるので registerTreeFileFromPath（HTML は参照先ごと note の images/ files/ へ。
+            // containment = linkedfd root）。ほかは今までどおり files/ へ sanitize + uniquify してコピー。運べなければ失敗の経路へ
+            const reg = fileManager.registerTreeFileFromPath(srcAbs, base, parentId, index, { sourceRoots: [root] });
+            if (!reg) { throw new Error(`copy failed: ${base}`); }
+            if (reg.html) { html.items.push({ name: base, result: reg.html }); }
         }
     } catch (e) {
         notifyOperationFailed(deps, e);
@@ -5016,6 +5249,7 @@ export async function folderViewMoveToTree(
     }
     // FR-DCP-01: linkedfd 側は残す（'duplicate'）。分岐は finalizeSourceSide の 1 箇所だけ
     await finalizeSourceSide('duplicate', { deps, fvSource: { root, srcAbs, mdReport: mdMoveReport } });
+    html.commit();
     sendFileListWithStructure(fileManager, sender);
     const parentRel = parentRelOf(relPath);
     sendFolderViewList(fileManager, folderLinkId, parentRel, sender);
@@ -5035,8 +5269,11 @@ export async function folderViewMoveIn(
     srcKind: TreeBatchKind,
     srcItemId: string,
     deps: FolderMoveDeps,
-    sender: NotesSender
+    sender: NotesSender,
+    // spec 20261119-1746: batch が渡す HTML の結果の受け皿（無ければこの 1 回の操作で知らせる）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): Promise<boolean> {
+    const html = fvHtmlSink(opts?.htmlResults);
     if (srcKind !== 'md' && srcKind !== 'file') {
         // folder は TASK-11（Duplicate / clipboard）と TASK-10 の経路で扱う。
         // ここ（tree → linkedfd の単数移動）は本 sprint のスコープ外なので明示的に不受理のまま。
@@ -5070,14 +5307,17 @@ export async function folderViewMoveIn(
     if (srcKind === 'md') {
         // 随伴転送（FR-ACC-02: note フラット → fv 隣接座標へ変換。images//files/ は資産がある時のみ作成）
         try {
-            const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), adjacentCoords(dstDirAbs)), preferredName);
+            const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), adjacentCoords(dstDirAbs)), preferredName, { htmlResults: html.items });
             dstAbs = r.destMdPath;
         } catch (e) {
             console.error('[fractal] transferMdWithAssets failed (folderViewMoveIn):', e); // reviewer iter1 QUAL-2 — W2 規範
             dstAbs = null;
         }
     } else {
-        dstAbs = copyEntityWithUniquify(srcAbs, dstDirAbs, preferredName);
+        // spec 20261119-1746 L1: HTML は参照先ごと（HTML の隣に images/ files/。containment = note）。ほかは今までどおり uniquify コピー
+        const r = copyFileEntity(srcAbs, htmlDestAdjacent(dstDirAbs), preferredName, { sourceRoots: [fileManager.getMainFolderPath()] });
+        dstAbs = r ? r.destAbs : null;
+        if (r && r.html) { html.items.push({ name: path.basename(srcAbs), result: r.html }); }
     }
     if (!dstAbs) {
         deps.showErrorMessage(deps.t('folderViewOperationFailed') || 'Move failed.');
@@ -5085,6 +5325,7 @@ export async function folderViewMoveIn(
     }
     // FR-DCP-02: note 側は台帳 item も実体も残す（'duplicate'）
     await finalizeSourceSide('duplicate', { deps, noteSource: { fileManager, srcItemId, srcKind, srcAbs } });
+    html.commit();
     sendFileListWithStructure(fileManager, sender);
     sendFolderViewList(fileManager, folderLinkId, dstDirRelPath, sender);
     return true;
@@ -5107,8 +5348,10 @@ export async function folderViewMoveIntoMd(
     sender: NotesSender,
     // 2026-09-05 R24: 対象 md が開いていない（tree の md 行）→ editor へ post せず末尾へ追記
     // W11: mode 'copy' = linkedfd の cmd+c → md の cmd+v。同じ linkedfd の md 宛てでも元を消さない（D&D だけが移動）
-    opts?: { writeToDisk?: boolean; mode?: 'move' | 'copy' }
+    // spec 20261119-1746: htmlResults = batch が渡す HTML の結果の受け皿（無ければこの 1 回の操作で知らせる）
+    opts?: { writeToDisk?: boolean; mode?: 'move' | 'copy'; htmlResults?: HtmlAssetOutcome[] }
 ): Promise<boolean> {
+    const html = fvHtmlSink(opts?.htmlResults);
     // W11: source 側後処理の分岐は finalizeSourceSide の 1 か所のまま（copy は 'duplicate' = 何もしない）
     const finalizeMode: 'duplicate' | 'move' = (opts && opts.mode === 'copy') ? 'duplicate' : 'move';
     const emit = (line: string, msg: Record<string, unknown>): void => {
@@ -5143,7 +5386,7 @@ export async function folderViewMoveIntoMd(
             const noteReport: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
             try {
                 // 随伴転送（FR-ACC-02: fv 隣接 → target md の座標〔note md = 共有 dir〕へ変換）
-                const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), mdCoords(targetMdPath)), base, { extraSourceRoots: [root], report: noteReport }); // NFR-ACC-02b rev2
+                const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), mdCoords(targetMdPath)), base, { extraSourceRoots: [root], report: noteReport, htmlResults: html.items }); // NFR-ACC-02b rev2
                 newName = r.newName;
             } catch (e) {
                 notifyOperationFailed(deps, e);
@@ -5159,11 +5402,15 @@ export async function folderViewMoveIntoMd(
             // W11: 複製（cmd+c）は同じ dir でも別の実体を作る（同じ md を 2 か所が指さない）
             const sameDir = finalizeMode === 'move' && path.resolve(path.dirname(srcAbs)) === path.resolve(targetDir);
             if (!sameDir) {
-                // 随伴転送（FR-ACC-02 fv→fv 変種: source md 隣接 → target md 隣接座標）
+                // 随伴転送（FR-ACC-02 fv→fv 変種: source md 隣接 → target md 隣接座標）。
+                // spec 20261119-1746（data-safety F2）: 同じ linkedfd の md 宛ては 📎 の HTML の `<a href>` の先を運ばない（'embedded'）
                 let copied: string | null = null;
                 const fvReport: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
                 try {
-                    const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), adjacentCoords(targetDir)), base, { extraSourceRoots: [root], report: fvReport }); // NFR-ACC-02b rev2
+                    const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), adjacentCoords(targetDir)), base, {
+                        extraSourceRoots: [root], report: fvReport, htmlResults: html.items, // NFR-ACC-02b rev2
+                        htmlFollowLinks: fvFollowLinks(root, [srcAbs, targetMdPath]),
+                    });
                     copied = r.destMdPath;
                 } catch (e) {
                     console.error('[fractal] transferMdWithAssets failed (folderViewMoveIntoMd fv):', e); // reviewer iter1 QUAL-2
@@ -5175,7 +5422,7 @@ export async function folderViewMoveIntoMd(
                 }
                 dstAbs = copied;
                 // FR-ACD-01（同じ linkedfd の中の md 宛て = 移動）/ それ以外の場所の md 宛て = 複製（spec linkedfd-copy-only D2）
-                await finalizeSourceSide(finalizeMode, { deps, fvSource: { root, srcAbs, mdReport: fvReport }, dstAbs: copied });
+                await finalizeSourceSide(finalizeMode, { deps, fvSource: { root, srcAbs, mdReport: fvReport, htmlOutcomes: html.items }, dstAbs: copied });
             }
             let title = '';
             try { title = extractFirstH1(fs.readFileSync(dstAbs, 'utf8')) || ''; } catch { /* fallback */ }
@@ -5202,14 +5449,20 @@ export async function folderViewMoveIntoMd(
         });
     } else {
         // その他 → 保存先 files/ + 📎 リンク
-        const filesDir = resolveFilesDirForMd(targetMdPath);
-        try { fs.mkdirSync(filesDir, { recursive: true }); } catch { /* ignore */ }
-        const dstAbs = copyEntityWithUniquify(srcAbs, filesDir, base);
+        // spec 20261119-1746 L6: HTML は参照先ごと md の添付先の座標へ（HTML・ほか → files/、画像 → images/。containment = linkedfd root）。
+        // 同じ linkedfd の md へ動かすときは md と同じ後始末（D8: 全部運べたら元の HTML と、ほかが使わない参照先を trash）。
+        // 同じ linkedfd の md 宛ては `<a href>` の先のページを運ばず元を指す（'embedded' — data-safety F2）
+        const report: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
+        const r = copyFvFileEntity(srcAbs, htmlDestForNote(resolveImagesDirForMd(targetMdPath), resolveFilesDirForMd(targetMdPath)), base, {
+            sourceRoots: [root], report, followLinks: fvFollowLinks(root, [srcAbs, targetMdPath]),
+        });
+        const dstAbs = r ? r.destAbs : null;
         if (!dstAbs) {
             deps.showErrorMessage(deps.t('folderViewOperationFailed') || 'Move failed.');
             return false;
         }
-        await finalizeSourceSide(finalizeMode, { deps, fvSource: { root, srcAbs, mdReport: null }, dstAbs }); // 境界をまたぐなら複製（D2）
+        if (r && r.html) { html.items.push({ name: base, result: r.html }); }
+        await finalizeSourceSide(finalizeMode, { deps, fvSource: { root, srcAbs, mdReport: r && r.html ? report : null, htmlOutcomes: html.items }, dstAbs }); // 境界をまたぐなら複製（D2）
         const markdownPath = path.relative(targetDir, dstAbs).replace(/\\/g, '/');
         emit(buildFileLinkMarkdown(path.basename(dstAbs), markdownPath), {
             type: 'insertFileLink',
@@ -5218,6 +5471,7 @@ export async function folderViewMoveIntoMd(
             sidePanelFilePath: targetMdPath,
         });
     }
+    html.commit();
     const parentRel = parentRelOf(relPath);
     sendFolderViewList(fileManager, folderLinkId, parentRel, sender);
     return true;
@@ -5252,12 +5506,15 @@ export async function folderViewMoveIntoMdBatch(
             editorSender.postMessage(message);   // リンク挿入指示（insertSubpageLink 等）は editor へ
         },
     };
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
+    const oneOpts = Object.assign({}, opts, { htmlResults });
     const r = await runBatchTransfer(list, async (rel) => {
         parents.add(parentRelOf(rel));
         // ★ 1 件の処理は既存の単一経路をそのまま呼ぶ（意味論を二重実装しない）
-        const ok = await folderViewMoveIntoMd(fileManager, folderLinkId, rel, targetMdPath, quietDeps, quietSender, opts);
+        const ok = await folderViewMoveIntoMd(fileManager, folderLinkId, rel, targetMdPath, quietDeps, quietSender, oneOpts);
         return { ok, reason: ok ? undefined : 'transfer_failed' };
     }, batchDepsOf(deps));
+    notifyHtmlAssetResults(htmlResults);
     if (listResent) {
         parents.forEach((rel) => { sendFolderViewList(fileManager, folderLinkId, rel, sender); });
     }
@@ -5277,8 +5534,11 @@ export async function folderViewMoveFromMd(
     dstDirRelPath: string,
     payload: { href: string; sourceMdPath: string; isSubpage?: boolean },
     deps: FolderMoveDeps,
-    sender: NotesSender
+    sender: NotesSender,
+    // spec 20261119-1746: batch が渡す HTML の結果の受け皿（無ければこの 1 回の操作で知らせる）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): Promise<boolean> {
+    const html = fvHtmlSink(opts?.htmlResults);
     if (!payload || !payload.href || !payload.sourceMdPath) { return false; }
     const root = fileManager.resolveFolderRoot(folderLinkId);
     if (!root) {
@@ -5315,28 +5575,49 @@ export async function folderViewMoveFromMd(
     if (path.resolve(path.dirname(srcAbs)) === path.resolve(dstDirAbs)) { return false; } // 実体の現在地への drop = no-op（唯一の silent）
 
     let dstAbs: string | null = null;
+    // spec 20261119-1746（data-safety F2）: 元の md とリンク先がどちらも同じ linkedfd の中（= 移動）なら、📎 の HTML の
+    // `<a href>` の先のページは運ばず元を指す（'embedded'）。Fractal の md から来た（= 境界をまたぐ複製）なら 'all'（D7）
+    const followLinks = fvFollowLinks(root, [srcAbs, payload.sourceMdPath]);
     if (payload.isSubpage) {
         // 随伴転送（FR-ACC-02: note 共有 → fv 隣接座標へ変換）
         try {
-            const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), adjacentCoords(dstDirAbs)));
+            const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), adjacentCoords(dstDirAbs)), undefined, { htmlResults: html.items, htmlFollowLinks: followLinks });
             dstAbs = r.destMdPath;
         } catch (e) {
             console.error('[fractal] transferMdWithAssets failed (folderViewMoveFromMd):', e); // reviewer iter1 QUAL-2
             dstAbs = null;
         }
     } else {
-        dstAbs = copyEntityWithUniquify(srcAbs, dstDirAbs, path.basename(srcAbs));
+        // spec 20261119-1746 L3: 📎 の HTML は参照先ごと（HTML の隣に images/ files/）。containment = 元の md の note、
+        // 元の md が linkedfd の中ならその linkedfd root（D2）。ほかは今までどおり uniquify コピー
+        const mdLinkedRoot = linkedfdRootOf(linkedfdRootsOf(fileManager), payload.sourceMdPath);
+        const r = copyFvFileEntity(srcAbs, htmlDestAdjacent(dstDirAbs), path.basename(srcAbs), {
+            sourceRoots: [mdLinkedRoot || path.dirname(resolveFilesDirForMd(payload.sourceMdPath))], followLinks,
+        });
+        dstAbs = r ? r.destAbs : null;
+        if (r && r.html) { html.items.push({ name: path.basename(srcAbs), result: r.html }); }
     }
     if (!dstAbs) {
         deps.showErrorMessage(deps.t('folderViewOperationFailed') || 'Move failed.');
         return false; // 複製失敗 → md 本文・元実体とも不変（INV-3/INV-5）
     }
-    // spec linkedfd-copy-only D1/D2: Fractal の md（note 側）から来たら境界をまたぐので複製 = リンクも実体も残す。
-    // 同じ linkedfd の中の md から来たときだけ従来どおり移動（リンク除去 + 元 trash）。判定は finalizeSourceSide
-    await finalizeSourceSide('move', {
-        deps,
-        mdAnchorSource: { root, srcAbs, sourceMdPath: payload.sourceMdPath, href: payload.href, isSubpage: !!payload.isSubpage, sender },
-    });
+    if (followLinks === 'embedded' && htmlOutcomesIncomplete(html.items)) {
+        // spec 20261119-1746（data-safety F2 / エッジケース「linkedfd の中の移動は全部成功したときだけ元を消す」）: 同じ linkedfd の中
+        // （'embedded' = 下の finalizeSourceSide が移動にする場合）で HTML の参照先を運びきれなかった（failed・truncated）ら移動にしない
+        // = リンクも元の HTML も残す（運んだ先のコピーは残る）。境界をまたぐ複製は元を消さないので HTML の通知だけ
+        deps.showErrorMessage(
+            (deps.t('folderViewMovePartialFail') || 'Moved copy created, but some attachments failed to copy — original files were kept: ')
+            + path.basename(srcAbs)
+        );
+    } else {
+        // spec linkedfd-copy-only D1/D2: Fractal の md（note 側）から来たら境界をまたぐので複製 = リンクも実体も残す。
+        // 同じ linkedfd の中の md から来たときだけ従来どおり移動（リンク除去 + 元 trash）。判定は finalizeSourceSide
+        await finalizeSourceSide('move', {
+            deps,
+            mdAnchorSource: { root, srcAbs, sourceMdPath: payload.sourceMdPath, href: payload.href, isSubpage: !!payload.isSubpage, sender },
+        });
+    }
+    html.commit();
     sendFolderViewList(fileManager, folderLinkId, dstDirRelPath, sender);
     return true;
 }
@@ -5365,11 +5646,13 @@ export async function folderViewMoveFromMdBatch(
             sender.postMessage(message);
         },
     };
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
     const r = await runBatchTransfer(items, async (it) => {
         const ok = await folderViewMoveFromMd(fileManager, folderLinkId, dstDirRelPath,
-            { href: it.href, sourceMdPath, isSubpage: it.kind === 'subpage' }, quietDeps, quietSender);
+            { href: it.href, sourceMdPath, isSubpage: it.kind === 'subpage' }, quietDeps, quietSender, { htmlResults });
         return { ok, reason: ok ? undefined : 'transfer_failed' };
     }, batchDepsOf(deps));
+    notifyHtmlAssetResults(htmlResults);
     if (listResent) { sendFolderViewList(fileManager, folderLinkId, dstDirRelPath, sender); }
     return r;
 }
@@ -5434,6 +5717,8 @@ export async function folderLinkAdd(
  * FR-FTM-01 (sprint 20260818-183407): +file ボタン（showOpenDialog 確定）で選択したファイル群を
  * tree に登録する。振り分けは registerExternalDroppedUris と同一（.md = md item / 他 = file item）。
  * host fs 直読みのため 50MB cap なし（FR-TF-17 と同一裁定）。空配列（キャンセル）= 副作用ゼロ。
+ * spec 20261119-1746（paths.md T5）: 1 件は registerExternalFileIntoTree（HTML は参照先ごと・md は D3 で画像・📎・subpage も）。
+ * 運べなかった HTML の参照先は 1 回知らせる。
  */
 export function addTreeFilesFromPaths(
     fileManager: NotesFileManager,
@@ -5442,24 +5727,16 @@ export function addTreeFilesFromPaths(
 ): void {
     if (!Array.isArray(fsPaths) || fsPaths.length === 0) { return; }
     let registered = 0;
+    const htmlResults: HtmlAssetOutcome[] = [];
     for (const fsPath of fsPaths) {
         try {
             if (!fs.existsSync(fsPath) || !fs.statSync(fsPath).isFile()) { continue; }
-            const name = path.basename(fsPath);
-            if (/\.md$/i.test(name)) {
-                const content = fs.readFileSync(fsPath, 'utf8');
-                const title = resolveSubpageTitle(content, name);
-                fileManager.registerMarkdownFile(content, title, null, registered);
-                registered++;
-            } else {
-                const buf = fs.readFileSync(fsPath);
-                fileManager.registerTreeFile(name, name, null, registered, buf);
-                registered++;
-            }
+            if (registerExternalFileIntoTree(fileManager, fsPath, null, registered, htmlResults)) { registered++; }
         } catch (e) {
             console.error('[Notes] addTreeFilesFromPaths skip:', fsPath, e);
         }
     }
+    notifyHtmlAssetResults(htmlResults);
     if (registered > 0) {
         sendFileListWithStructure(fileManager, sender);
     }
@@ -5899,7 +6176,8 @@ export async function folderViewDelete(
 }
 
 /** FR-ACC-04: エントリの Duplicate（md = 資産随伴の同 dir 複製〔duplicateMdEntity・boundary = folderRoot〕
- *  / file = 単体複製 / dir = 非対応通知。clamp 経由・folderRoot 外は不発 — ADRL-ACC-3）。 */
+ *  / file = 単体複製 / dir = 非対応通知。clamp 経由・folderRoot 外は不発 — ADRL-ACC-3）。
+ *  spec 20261119-1746 L9: HTML は参照先ごと複製（copyFileEntity — 隣に images/ files/、boundary = folderRoot）。 */
 export async function folderViewDuplicate(
     fileManager: NotesFileManager,
     folderLinkId: string,
@@ -5931,20 +6209,26 @@ export async function folderViewDuplicate(
         sendFolderViewList(fileManager, folderLinkId, parentRelOf(relPath), sender);
         return true;
     }
+    const html = fvHtmlSink();   // spec 20261119-1746: Duplicate 1 回 = 1 回の操作
     try {
         if (/\.md$/i.test(abs)) {
-            duplicateMdEntity(abs, path.resolve(root)); // 同 dir 複製 + 隣接資産 + subpage 再帰（ADRL-0078 改訂版）
+            duplicateMdEntity(abs, path.resolve(root), { htmlResults: html.items, htmlFollowLinks: 'embedded' }); // 同 dir 複製 + 隣接資産 + subpage 再帰（ADRL-0078 改訂版）。同じ linkedfd の中なので 📎 の HTML の <a href> の先は複製しない（spec 20261119-1746 D7）
         } else {
-            const copied = copyEntityWithUniquify(abs, path.dirname(abs), path.basename(abs));
-            if (!copied) {
+            // spec 20261119-1746 L9: HTML は参照先も複製（1:1 — 複製は自分の画像・CSS を持つ。HTML の隣に images/ files/、
+            // containment = linkedfd root）。ほかは今までどおり同じ dir へ uniquify コピー。
+            // 同じ linkedfd の中なので `<a href>` の先のページは複製せず元を指す（'embedded' — data-safety F2）
+            const r = copyFvFileEntity(abs, htmlDestAdjacent(path.dirname(abs)), path.basename(abs), { sourceRoots: [root], followLinks: 'embedded' });
+            if (!r) {
                 deps.showErrorMessage(deps.t('folderViewOperationFailed') || 'Duplicate failed.');
                 return false;
             }
+            if (r.html) { html.items.push({ name: path.basename(abs), result: r.html }); }
         }
     } catch (e) {
         notifyOperationFailed(deps, e);
         return false;
     }
+    html.commit();
     sendFolderViewList(fileManager, folderLinkId, parentRelOf(relPath), sender);
     return true;
 }
@@ -6034,15 +6318,17 @@ export async function folderViewMoveBatch(
     // FR-FDP-08（TASK-08）: **walk → 実件数 → 既存ゲート**の 2 段（数え方は countFvBatchGate に 1 本化 = W12 と共有）。
     const root = fileManager.resolveFolderRoot(folderLinkId);
     const { gateTotal, folderCount, innerFileCount } = await countFvBatchGate(root, list);
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
     const r = await runBatchTransfer(list, async (rel) => {
         parents.add(parentRelOf(rel));
-        const flags: { partialFail?: boolean } = {};
+        const flags: { partialFail?: boolean; htmlResults?: HtmlAssetOutcome[] } = { htmlResults };
         const ok = await folderViewMove(fileManager, folderLinkId, rel, dstDirRelPath, quietDeps, quietSender, quietMoveDeps, mode, flags);
-        // 部分失敗（md の随伴資産が一部コピーできず source を温存した）は **成功に数えない**。
+        // 部分失敗（md・HTML の随伴資産が一部コピーできず source を温存した）は **成功に数えない**。
         // iteration 1 は `folderViewMove` が true を返すため succeeded に入り、失敗が集計に現れなかった。
         if (ok && flags.partialFail) { return { ok: false, reason: 'partial_attachment' }; }
         return { ok, reason: ok ? undefined : 'transfer_failed' };
     }, Object.assign({}, batchDepsOf(moveDeps), { totalCountOverride: gateTotal }));
+    notifyHtmlAssetResults(htmlResults);
     if (r.verdict === 'ok') {
         // NFR-FDP-06 / FR-FDP-09（TASK-08）: **何が動いたか**を集計通知に載せる（undo が無いため唯一の手がかり）。
         // フォルダを含む操作は 1 件でも通知する（ファイルのみ 1 件は従来どおり無通知 = 既存 UX 不変）。
@@ -6093,10 +6379,14 @@ export function folderViewCopyEntryPath(
  * - フォルダ = folder-copy-engine で再帰（FR-FNM-01: フォルダはドットを拡張子と見ない uniquify）
  * - ファイル = uniquify コピー（`folderViewDuplicate` と同じ関数）
  * - md = 随伴資産ごと（`transferMdWithAssets`。srcRoot を追加 root として許容 = NFR-ACC-02b rev2）
+ * - HTML = 参照先ごと（spec 20261119-1746 L8 / L11: HTML の隣に images/ files/、containment = srcRoot）
  * folderViewMove の copy（同じ linkedfd の中）と W12 の folderViewCopyAcrossLinks（別の linkedfd へ）が共有する。
+ * spec 20261119-1746（data-safety F2）: 先が srcRoot の中（同じ linkedfd）なら HTML・md の 📎 の HTML の `<a href>` の先は
+ * 複製せず元を指す（'embedded'）。別の linkedfd へは 'all'（D7: リンク先も運ぶ）
+ * @param htmlResults 運んだ HTML の結果の受け皿（md の 📎 の HTML も。知らせるのは呼ぶ側）
  * @returns 複製先の絶対パス / 失敗なら null
  */
-async function copyFvEntryInto(srcRoot: string, absSrc: string, absDstDir: string): Promise<string | null> {
+async function copyFvEntryInto(srcRoot: string, absSrc: string, absDstDir: string, htmlResults?: HtmlAssetOutcome[]): Promise<string | null> {
     try {
         if (fs.lstatSync(absSrc).isDirectory()) {
             const destName = generateUniqueFileNamePreserving(absDstDir, path.basename(absSrc), { treatAsDir: true });
@@ -6106,11 +6396,16 @@ async function copyFvEntryInto(srcRoot: string, absSrc: string, absDstDir: strin
             });
             return (outcome.ok && outcome.dstAbs !== null) ? outcome.dstAbs : null;
         }
+        const followLinks = fvFollowLinks(srcRoot, [absSrc, absDstDir]);
         if (/\.md$/i.test(path.basename(absSrc))) {
-            const r = transferMdWithAssets(absSrc, makeTransferCoords(mdCoords(absSrc), adjacentCoords(absDstDir)), undefined, { extraSourceRoots: [srcRoot] });
+            const r = transferMdWithAssets(absSrc, makeTransferCoords(mdCoords(absSrc), adjacentCoords(absDstDir)), undefined, {
+                extraSourceRoots: [srcRoot], htmlResults, htmlFollowLinks: followLinks,
+            });
             return r.destMdPath;
         }
-        return copyEntityWithUniquify(absSrc, absDstDir, path.basename(absSrc));
+        const r = copyFvFileEntity(absSrc, htmlDestAdjacent(absDstDir), path.basename(absSrc), { sourceRoots: [srcRoot], followLinks });
+        if (r && r.html) { htmlResults?.push({ name: path.basename(absSrc), result: r.html }); }
+        return r ? r.destAbs : null;
     } catch (e) {
         console.error('[Notes] copyFvEntryInto failed:', absSrc, e);
         return null;
@@ -6122,6 +6417,8 @@ async function copyFvEntryInto(srcRoot: string, absSrc: string, absDstDir: strin
  * - md は随伴転送（transferMdWithAssets + cleanupFvMoveSource — fv 起点 MoveToTree/MoveIntoMd と
  *   同型の第 3 適用先。copy→全成功検証→残留参照温存 trash・同名は uniquify 共存）
  * - 非 md（ファイル/フォルダ）は従来どおり fs.rename（同名/自己子孫/EXDEV は中断・copy+delete 禁止 — 不変）
+ * - spec 20261119-1746-html-asset-import D8（paths.md L7）: HTML の移動は md と同じ形（transferHtmlWithAssets +
+ *   cleanupFvMoveSource。rename だと隣の images/ files/ が置いていかれる）。HTML の複製（copy）は copyFvEntryInto
  * moveDeps は必須（md 分岐の trash/通知に使う）。唯一の呼び出し元 notesEditorProvider.ts が常に
  * folderMoveDeps を渡す（FR-FLV-34 の deleteFile フォールバック込み）。
  */
@@ -6149,9 +6446,11 @@ export async function folderViewMove(
      * TASK-18 (QUAL-6): md 分岐の随伴資産が部分失敗したことを呼び出し元へ surface する out-param。
      * 単一経路（既存 2 呼び出し元）は渡さない = 戻り値の意味論は byte 不変。
      * batch 経路だけがこれを見て `runBatchTransfer` の集計に載せる。
+     * spec 20261119-1746: htmlResults = batch が渡す HTML の結果の受け皿（無ければこの 1 回の操作で知らせる）
      */
-    outFlags?: { partialFail?: boolean }
+    outFlags?: { partialFail?: boolean; htmlResults?: HtmlAssetOutcome[] }
 ): Promise<boolean> {
+    const html = fvHtmlSink(outFlags?.htmlResults);
     const root = fileManager.resolveFolderRoot(folderLinkId);
     if (!root) {
         deps.showErrorMessage(deps.t('folderLinkBroken') || 'Linked folder not found. Re-link it first.');
@@ -6175,9 +6474,13 @@ export async function folderViewMove(
 
     if (/\.md$/i.test(path.basename(absSrc)) && fs.statSync(absSrc).isFile()) {
         // ── md 分岐（ADRL-0102）: 同名は engine の uniquify に委ねるため衝突チェックしない ──
+        // spec 20261119-1746（data-safety F2 / regressions F4）: 同じ linkedfd の中なので 📎 の HTML は埋め込まれるものだけ運び、
+        // `<a href>` の先のページ（HTML・md）は運ばず元を指す（'embedded'）= 後始末でリンク先のページを消さない
         const report: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
         try {
-            transferMdWithAssets(absSrc, makeTransferCoords(mdCoords(absSrc), adjacentCoords(absDstDir)), undefined, { extraSourceRoots: [root], report }); // NFR-ACC-02b rev2: linkedfd root 境界
+            transferMdWithAssets(absSrc, makeTransferCoords(mdCoords(absSrc), adjacentCoords(absDstDir)), undefined, {
+                extraSourceRoots: [root], report, htmlResults: html.items, htmlFollowLinks: 'embedded', // NFR-ACC-02b rev2: linkedfd root 境界
+            });
         } catch (e) {
             notifyOperationFailed(deps, e);
             return false; // 複製失敗 → 元不変（INV-5）
@@ -6185,12 +6488,41 @@ export async function folderViewMove(
         // ADRL-0120: `transferMdWithAssets` は元から copy。**削除フェーズを呼ばなければ複製**になる
         //（ADRL-0106 が面間複製で採った「source 側処理だけ止める」形と同型）。
         if (mode === 'move') {
-            const cleanup = await cleanupFvMoveSource(moveDeps, root, absSrc, report); // 全成功時のみ削除・残留参照温存
+            const cleanup = await cleanupFvMoveSource(moveDeps, root, absSrc, report, html.items); // 全成功時のみ削除・残留参照温存
             if (cleanup.partialFail && outFlags) { outFlags.partialFail = true; } // TASK-18: batch の集計へ
         }
+        html.commit();
         const srcParentRelMd = parentRelOf(srcRelPath);
         sendFolderViewList(fileManager, folderLinkId, srcParentRelMd, sender);
         if (dstDirRelPath !== srcParentRelMd) {
+            sendFolderViewList(fileManager, folderLinkId, dstDirRelPath, sender);
+        }
+        return true;
+    }
+
+    if (mode === 'move' && isHtmlFileName(path.basename(absSrc)) && fs.statSync(absSrc).isFile()) {
+        // ── HTML 分岐（spec 20261119-1746 D8 / paths.md L7）: md 分岐と同じ形。参照先ごと移動先へコピー（HTML の隣に
+        // images/ files/・containment = linkedfd root・同名は engine の uniquify）→ 全部運べたときだけ元の HTML と、
+        // ほかの md・HTML が使わない参照先を trash（cleanupFvMoveSource）。複製（copy）は下の copyFvEntryInto。
+        // 同じ linkedfd の中なので埋め込まれるもの（画像・CSS・script・フォント・iframe）だけ運び、`<a href>` の先のページは
+        // 運ばず元を指す（'embedded' — data-safety F2: リンクでつながったページとその資産を後始末で消さない） ──
+        const report: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
+        let moved: HtmlTransferResult;
+        try {
+            moved = transferHtmlWithAssets(absSrc, htmlDestAdjacent(absDstDir), {
+                sourceRoots: [root], report, preferredName: path.basename(absSrc), followLinks: 'embedded',
+            });
+        } catch (e) {
+            notifyOperationFailed(deps, e);
+            return false; // 複製失敗 → 元不変（INV-5）
+        }
+        html.items.push({ name: path.basename(absSrc), result: moved });
+        const cleanup = await cleanupFvMoveSource(moveDeps, root, absSrc, report, html.items); // 全成功時のみ削除・残留参照温存
+        if (cleanup.partialFail && outFlags) { outFlags.partialFail = true; } // TASK-18: batch の集計へ
+        html.commit();
+        const srcParentRelHtml = parentRelOf(srcRelPath);
+        sendFolderViewList(fileManager, folderLinkId, srcParentRelHtml, sender);
+        if (dstDirRelPath !== srcParentRelHtml) {
             sendFolderViewList(fileManager, folderLinkId, dstDirRelPath, sender);
         }
         return true;
@@ -6204,11 +6536,12 @@ export async function folderViewMove(
         // 旧実装はここで拒否通知を出して return していたが、webview 側が先に dir を捨てていたため
         // **到達不能な dead branch** だった（CHANGELOG の記載と実挙動が矛盾していた）。
         // 新エンジンに委譲し、同名は uniquify。複製の本体は copyFvEntryInto（W12 の別 linkedfd への複製と共有）
-        const copied = await copyFvEntryInto(root, absSrc, absDstDir);
+        const copied = await copyFvEntryInto(root, absSrc, absDstDir, html.items);
         if (!copied) {
             deps.showErrorMessage(deps.t('folderViewOperationFailed') || 'Copy failed.');
             return false;
         }
+        html.commit();
         const srcParentRelCopy = parentRelOf(srcRelPath);
         sendFolderViewList(fileManager, folderLinkId, srcParentRelCopy, sender);
         if (dstDirRelPath !== srcParentRelCopy) {
@@ -6259,13 +6592,98 @@ export function registerExternalDroppedFileItem(
 ): string | null {
     if (!item || item.kind !== 'file') { return null; }
     const b64 = typeof item.bytes === 'string' ? item.bytes : '';
-    const estimate = Math.floor(b64.length * 3 / 4);
-    if (estimate > 50 * 1024 * 1024) {
+    if (externalDropTooLarge(b64)) {
         if (typeof notify === 'function') { notify(item.name); }
         return null;
     }
     const buf = Buffer.from(b64, 'base64');
     return fileManager.registerTreeFile(item.name, item.name, parentId, index, buf);
+}
+
+/** FR-TF-01 (§4a): 外部 D&D の 1 ファイルの上限（webview の MAX_ATTACH_BYTES と同じ 50MB）。base64 の長さから推定（decode 前） */
+function externalDropTooLarge(b64: string): boolean {
+    return Math.floor(b64.length * 3 / 4) > 50 * 1024 * 1024;
+}
+
+/**
+ * spec 20261119-1746 D4（paths.md T1）: 中身だけ届いたツリーへの D&D（notesRegisterExternalMd の items）のうち、
+ * ローカルの画像・ファイルを参照している HTML・md の名前と件数（notifyDropWithoutPath にそのまま渡す。0 件は入れない）。
+ * 名前は md = 登録したタイトル（outliner の A1 = dropUnresolvedRefsOf と同じ）、HTML = ファイル名。
+ * 登録されない項目（50MB 超 — registerExternalDroppedFileItem と同じ上限）は数えない。
+ */
+export function treeDropWithoutPathItems(
+    items: Array<{ kind?: string; name?: string; content?: string; bytes?: string } | null | undefined>
+): Array<{ name: string; count: number }> {
+    const out: Array<{ name: string; count: number }> = [];
+    for (const it of Array.isArray(items) ? items : []) {
+        if (!it) { continue; }
+        if (it.kind === 'md') {
+            const name = it.name || 'untitled.md';
+            const content = typeof it.content === 'string' ? it.content : '';
+            const count = countLocalRefsInContent(name, content);
+            if (count > 0) { out.push({ name: resolveSubpageTitle(content, name), count }); }
+        } else if (it.kind === 'file' && typeof it.name === 'string' && isHtmlFileName(it.name)) {
+            const b64 = typeof it.bytes === 'string' ? it.bytes : '';
+            if (externalDropTooLarge(b64)) { continue; }
+            const count = countLocalRefsInContent(it.name, Buffer.from(b64, 'base64'));
+            if (count > 0) { out.push({ name: it.name, count }); }
+        }
+    }
+    return out;
+}
+
+/**
+ * spec 20261119-1746（paths.md T2 / T5）: 場所の分かる外のファイル 1 件をツリーへ登録する（エクスプローラーの D&D・
+ * Electron で場所の取れた Finder の D&D・+file）。
+ * - md（D3）: md のフォルダの中の画像・📎・subpage を運ぶ（registerFolderIntoTreeAt の md と同じ transferMdWithAssets。
+ *   containment = md の座標 = md のフォルダ。外を指すものは運ばずリンクも元のまま）
+ * - ほか: registerTreeFileFromPath（HTML は参照先ごと note の images/ files/ へ。containment = HTML のフォルダだけ）
+ * - spec 20261119-1746 D2 / D3（coverage F2 / regressions F5）: md が外を指して運ばなかった参照も HTML と同じ通知で件数を知らせる
+ *   （htmlResults に mdOwnOutsideOutcome を積む。知らせるのは呼ぶ側 = 1 回の操作で 1 回）
+ * @returns 登録できたか（false = 実体を運べなかった。台帳は触らない）
+ */
+function registerExternalFileIntoTree(
+    fileManager: NotesFileManager,
+    fsPath: string,
+    parentId: string | null,
+    index: number,
+    htmlResults: HtmlAssetOutcome[]
+): boolean {
+    const name = path.basename(fsPath);
+    if (/\.md$/i.test(name)) {
+        const content = fs.readFileSync(fsPath, 'utf8');
+        const title = resolveSubpageTitle(content, name);
+        const report: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
+        const htmlBefore = htmlResults.length;
+        // 名前は今までの registerMarkdownFile と同じ新しい id（<id>.md。元の名前だと .out の id と重なると登録できない）
+        const r = transferMdWithAssets(fsPath, makeTransferCoords(mdCoords(fsPath), noteCoords(fileManager.getMainFolderPath())),
+            `${NotesFileManager.generateOutlineId()}.md`, { htmlResults, report });
+        const outside = mdOwnOutsideOutcome(name, report, htmlResults.slice(htmlBefore));
+        if (outside) { htmlResults.push(outside); }
+        return fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
+    }
+    const reg = fileManager.registerTreeFileFromPath(fsPath, name, parentId, index);
+    if (!reg) { return false; }
+    if (reg.html) { htmlResults.push({ name, result: reg.html }); }
+    return true;
+}
+
+/**
+ * spec 20261119-1746 D2 / D3: md の 1 枚取り込みで、md（と subpage）自身の参照のうち外を指して運ばなかったものの通知
+ * （mdOutsideOutcome = report.skipped のうち実在するもの）。report.skipped には 📎 の HTML の外・無い参照も入る
+ * （その HTML の結果 fromHtml で別に知らせる）ので、その分を 1 件ずつ引いてから渡す（同じ参照を 2 回数えない）
+ */
+function mdOwnOutsideOutcome(name: string, report: MdPasteAssetReport, fromHtml: HtmlAssetOutcome[]): HtmlAssetOutcome | null {
+    const left = new Map<string, number>();
+    for (const o of fromHtml) {
+        for (const p of [...o.result.outside, ...o.result.missing]) { left.set(p, (left.get(p) || 0) + 1); }
+    }
+    const own = report.skipped.filter((p) => {
+        const n = left.get(p) || 0;
+        if (n > 0) { left.set(p, n - 1); return false; }
+        return true;
+    });
+    return mdOutsideOutcome(name, { copied: [], copyFailed: [], skipped: own });
 }
 
 /**
@@ -6274,8 +6692,9 @@ export function registerExternalDroppedFileItem(
  * buffered 経路の cap は webview メモリ保護が根拠で、host 直読みには該当しない）。
  * - file: / vscode-remote: scheme を受理（droppedUriToFsPath 正典 — FR-RMT-01。他 scheme は silent skip）
  * - 不存在 / ディレクトリは skip
- * - `.md`（case-insensitive）→ registerMarkdownFile（title は H1 / stem = 既存 md 経路と同一）
- * - その他 → registerTreeFile（sanitize §4y + uniquify §4z は registerTreeFile 内蔵に合流）
+ * - `.md`（case-insensitive）→ 随伴転送で note 直下へ（title は H1 / stem = 既存 md 経路と同一。spec 20261119-1746 D3:
+ *   md のフォルダの中の画像・📎・subpage も運ぶ）
+ * - その他 → registerTreeFileFromPath（sanitize §4y + uniquify §4z。HTML は参照先ごと — spec 20261119-1746 T2）
  * - 挿入は uri 列挙順に index 連番（skip は index を消費しない）・postback は登録 ≥1 件で 1 回
  */
 /**
@@ -6333,13 +6752,19 @@ export function checkFolderRegisterLimits(
  * 裁定 R37: 呼び出し（トップレベル）で `checkFolderRegisterLimits` を通し、上限超過なら **0 件で中断**して
  * `out.limit` に理由を立てる（呼び出し側が通知 1 回）。プリフライト後も内側に深さ上限を残すのは
  * TOCTOU（プリフライトと登録の間に symlink が張られる）に対する二重防御。
+ *
+ * spec 20261119-1746-html-asset-import（paths.md T3 / T4・D9）: HTML は registerTreeFileFromPath で参照先ごと note の
+ * images/ files/ へ（containment = 落としたフォルダ）。HTML が参照するファイル（computeHtmlClosure）は別の項目にせず
+ * （HTML と一緒に運ぶ = 二重にコピーしない）、それだけが入ったフォルダも作らない（Import folder・linkedfd → ツリーと同じ）。
+ * HTML の無いフォルダは今までどおり。htmlResults = 運んだ HTML の結果の受け皿（知らせるのは呼ぶ側）。
  */
 export function registerFolderIntoTree(
     fileManager: NotesFileManager,
     dirAbs: string,
     parentId: string | null,
     index: number,
-    out?: FolderRegisterOutcome
+    out?: FolderRegisterOutcome,
+    htmlResults?: HtmlAssetOutcome[]
 ): number {
     const verdict = checkFolderRegisterLimits(dirAbs);
     if (verdict !== 'ok') {
@@ -6347,11 +6772,37 @@ export function registerFolderIntoTree(
         console.warn('[Notes] registerFolderIntoTree aborted (%s): %s', verdict, dirAbs);
         return 0;
     }
-    return registerFolderIntoTreeAt(fileManager, dirAbs, parentId, index, 1, out, dirAbs);
+    return registerFolderIntoTreeAt(fileManager, dirAbs, parentId, index, 1, out, dirAbs, treeFolderHtmlPlan(dirAbs), htmlResults);
 }
 
 /** 裁定 R37: 上限超過の理由チャネル（i18n key は Import folder と共用 = `importFolderTooMany`） */
 export type FolderRegisterOutcome = { limit?: 'too_many' | 'too_deep' };
+
+/** spec 20261119-1746 D9: フォルダの HTML が運ぶ参照先（closure ≡ 転送が運ぶ集合）と、中身が全部それのフォルダ（path.resolve 済み） */
+interface TreeFolderHtmlPlan { closure: Set<string>; closureOnlyDirs: Set<string> }
+
+/**
+ * spec 20261119-1746 D9: 落としたフォルダの HTML の closure を、Import folder と同じ walk（walkFolderForImport — dotfile と
+ * symlink を除く = 登録の walk と同じ集合）と同じ規則（computeHtmlClosure・hasNonClosureDescendant）で求める。
+ * HTML が無ければ空 = 今までどおり。walk が上限で止まったら（プリフライト後に増えた = TOCTOU）空にする（今までどおり全部登録）
+ */
+function treeFolderHtmlPlan(dirAbs: string): TreeFolderHtmlPlan {
+    const plan: TreeFolderHtmlPlan = { closure: new Set(), closureOnlyDirs: new Set() };
+    const walked = walkFolderForImport(dirAbs);
+    if (!walked.ok) { return plan; }
+    plan.closure = computeHtmlClosure(walked.entries, dirAbs);
+    if (plan.closure.size === 0) { return plan; }
+    const visit = (list: FolderImportEntry[], base: string): void => {
+        for (const e of list) {
+            if (e.kind !== 'dir') { continue; }
+            const abs = path.resolve(base, e.name);
+            if (!hasNonClosureDescendant(e, plan.closure)) { plan.closureOnlyDirs.add(abs); continue; }
+            visit(e.children, abs);
+        }
+    };
+    visit(walked.entries, dirAbs);
+    return plan;
+}
 
 function registerFolderIntoTreeAt(
     fileManager: NotesFileManager,
@@ -6361,7 +6812,10 @@ function registerFolderIntoTreeAt(
     depth: number,
     out?: FolderRegisterOutcome,
     /** 資産随伴の探索根（= 落としたフォルダ自身）。それより外は複製せずリンク原文を温存する。 */
-    srcRoot: string = dirAbs
+    srcRoot: string = dirAbs,
+    /** spec 20261119-1746 D9: HTML の closure（別の項目にしないファイル・フォルダ） */
+    plan: TreeFolderHtmlPlan = { closure: new Set(), closureOnlyDirs: new Set() },
+    htmlResults?: HtmlAssetOutcome[]
 ): number {
     if (depth > FOLDER_IMPORT_MAX_DEPTH) {
         if (out) { out.limit = 'too_deep'; }
@@ -6389,11 +6843,13 @@ function registerFolderIntoTreeAt(
         const abs = path.join(dirAbs, d.name);
         const n = d.name;
         if (d.isDirectory()) {
-            const sub = registerFolderIntoTreeAt(fileManager, abs, folderId, cursor, depth + 1, out, srcRoot);
+            if (plan.closureOnlyDirs.has(path.resolve(abs))) { continue; }   // D9: 中身は全部 HTML の参照先（HTML と一緒に運ぶ）
+            const sub = registerFolderIntoTreeAt(fileManager, abs, folderId, cursor, depth + 1, out, srcRoot, plan, htmlResults);
             if (sub > 0) { made += sub; cursor++; }
             continue;
         }
         if (!d.isFile()) { continue; }
+        if (plan.closure.has(path.resolve(abs))) { continue; }   // D9: HTML の参照先は別の項目にしない
         try {
             if (/\.md$/i.test(n)) {
                 // 🔴 2026-09-16 訂正（FR-ACC-01 / FR-FDP-05 と同じ扱い）: **資産随伴を通す**。
@@ -6407,8 +6863,13 @@ function registerFolderIntoTreeAt(
                     abs,
                     makeTransferCoords(mdCoords(abs), noteCoords(fileManager.getMainFolderPath())),
                     undefined,
-                    { extraSourceRoots: [srcRoot] });
+                    { extraSourceRoots: [srcRoot], htmlResults });
                 fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, folderId, cursor);
+            } else if (isHtmlFileName(n)) {
+                // spec 20261119-1746 T3 / T4: HTML は参照先ごと note の images/ files/ へ（containment = 落としたフォルダ）。運べなければ飛ばす
+                const reg = fileManager.registerTreeFileFromPath(abs, n, folderId, cursor, { sourceRoots: [srcRoot] });
+                if (!reg) { continue; }
+                if (reg.html) { htmlResults?.push({ name: n, result: reg.html }); }
             } else {
                 fileManager.registerTreeFile(n, n, folderId, cursor, fs.readFileSync(abs));
             }
@@ -6422,6 +6883,8 @@ function registerFolderIntoTreeAt(
 
 /**
  * 2026-09-05 R27（Finder 経路）: webview が FileSystem API で読んだフォルダ payload → tmp に実体化 → registerFolderIntoTree。
+ * spec 20261119-1746 T4: 一時フォルダの中を指す HTML の参照先は運ぶ（containment = そのフォルダ）。
+ * フォルダ 1 つごとに message が来る（複数のフォルダの drop は複数本）ので、運べなかった分はまとめて 1 回知らせる。
  */
 export function registerExternalDroppedFolder(
     fileManager: NotesFileManager,
@@ -6435,7 +6898,9 @@ export function registerExternalDroppedFolder(
     if (!mat) { return 0; }
     try {
         // 裁定 R37: 上限超過は 0 件で中断し、理由を out 経由で呼び出し側（provider）へ返す
-        const made = registerFolderIntoTree(fileManager, mat.root, parentId, index, out);
+        const htmlResults: HtmlAssetOutcome[] = [];
+        const made = registerFolderIntoTree(fileManager, mat.root, parentId, index, out, htmlResults);
+        queueHtmlAssetResults(htmlResults);
         if (made > 0) { sendFileListWithStructure(fileManager, sender); }
         return made;
     } finally {
@@ -6530,6 +6995,8 @@ export function registerExternalDroppedUris(
     const uriName = (u: string) => {
         try { return decodeURIComponent(String(u).split(/[?#]/)[0].split('/').pop() || u); } catch { return u; }
     };
+    // spec 20261119-1746 T2 / T3: 1 回の drop = message 1 本。運べなかった HTML の参照先はループの後に 1 回知らせる
+    const htmlResults: HtmlAssetOutcome[] = [];
     for (const uri of uris) {
         try {
             // URI → fs パス変換は正典 droppedUriToFsPath（file: / vscode-remote: 受理 — FR-RMT-01）
@@ -6540,7 +7007,7 @@ export function registerExternalDroppedUris(
                 // 2026-09-05 R27: フォルダ → tree フォルダ + 中身（md / file）を再帰登録
                 // 裁定 R37: 上限超過（2000 件 / 深さ 20）は 0 件中断 → 理由を failed[] に載せる（provider が表示）
                 const outcome: FolderRegisterOutcome = {};
-                const made = registerFolderIntoTree(fileManager, fsPath, parentId, index + registered, outcome);
+                const made = registerFolderIntoTree(fileManager, fsPath, parentId, index + registered, outcome, htmlResults);
                 if (made > 0) { registered++; } else if (outcome.limit === 'too_many') {
                     failed.push(`${path.basename(fsPath)} (too many files: limit ${FOLDER_IMPORT_MAX_FILES})`);
                 } else if (outcome.limit === 'too_deep') {
@@ -6549,22 +7016,18 @@ export function registerExternalDroppedUris(
                 continue;
             }
             if (!fs.statSync(fsPath).isFile()) { failed.push(`${path.basename(fsPath)} (unsupported entry)`); continue; }
-            const name = path.basename(fsPath);
-            if (/\.md$/i.test(name)) {
-                const content = fs.readFileSync(fsPath, 'utf8');
-                const title = resolveSubpageTitle(content, name);
-                fileManager.registerMarkdownFile(content, title, parentId, index + registered);
+            // spec 20261119-1746 T2: 場所が分かるので HTML は参照先ごと、md（D3）は画像・📎・subpage ごと
+            if (registerExternalFileIntoTree(fileManager, fsPath, parentId, index + registered, htmlResults)) {
                 registered++;
             } else {
-                const buf = fs.readFileSync(fsPath);
-                fileManager.registerTreeFile(name, name, parentId, index + registered, buf);
-                registered++;
+                failed.push(`${path.basename(fsPath)} (read error)`);
             }
         } catch (e) {
             console.error('[Notes] registerExternalDroppedUris skip:', uri, e);
             failed.push(`${uriName(uri)} (read error)`);
         }
     }
+    notifyHtmlAssetResults(htmlResults);
     if (registered > 0) {
         sendFileListWithStructure(fileManager, sender);
     }
@@ -6577,6 +7040,7 @@ export function registerExternalDroppedUris(
  * 台帳は元 item の直後に新 item を挿入（title は uniquify サフィックス追従 — 名前の発明なし）。
  * 複製後の 2 item は資産を一切共有しない（1:1 所有維持）。folder link / 実フォルダは対象外
  * （メニュー非表示 — requirement の裁定）。
+ * spec 20261119-1746 N20: HTML（file・md の 📎・.out の node の添付）は参照先も複製する。運べなかった参照先は 1 回知らせる。
  */
 export function duplicateTreeItemCore(
     fileManager: NotesFileManager,
@@ -6584,8 +7048,10 @@ export function duplicateTreeItemCore(
     sender: NotesSender
 ): boolean {
     // 実体複製 + 台帳挿入は正典 notes-ops-core.duplicateTreeItemEntity（MCP の fractal_tree duplicate と同じ関数）
-    const newId = duplicateTreeItemEntity(fileManager, itemId);
+    const htmlResults: HtmlAssetOutcome[] = [];
+    const newId = duplicateTreeItemEntity(fileManager, itemId, { htmlResults });
     if (!newId) { return false; }
+    notifyHtmlAssetResults(htmlResults);
     sendFileListWithStructure(fileManager, sender);
     return true;
 }
@@ -6630,12 +7096,15 @@ export function normalizeTreeClipItems(raw: unknown): TreeClipItem[] {
  * - 別の note・linkedfd の md へ: 正典が実体を複製するので、元をそのまま渡して台帳の項目を残す（keepSource）
  * - フォルダ（folder link）: そのまま渡す（受け手が kind_unsupported として集計に数える）
  * @param mdTarget md editor 宛てのときの md の絶対パス（それ以外の受け手 = 常に同じ note なので null）
+ * @param opts.htmlResults 複製した HTML の結果の受け皿（spec 20261119-1746 N19。無ければこの 1 件で知らせる —
+ *   転送の側が積む結果とも 1 回にまとまる）
  * @returns 複製に失敗したら null（集計で duplicate_failed に数える）
  */
 export function prepareTreeClipCopy(
     fileManager: NotesFileManager,
     it: TreeBatchItem,
-    mdTarget: string | null
+    mdTarget: string | null,
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): { item: TreeBatchItem; keepSource: boolean } | null {
     if (it.kind === 'folder') { return { item: it, keepSource: true }; }
     if (mdTarget) {
@@ -6644,8 +7113,10 @@ export function prepareTreeClipCopy(
             return { item: it, keepSource: true };
         }
     }
-    const newId = duplicateTreeItemEntity(fileManager, it.id);
+    const html = treeHtmlSink(opts?.htmlResults);
+    const newId = duplicateTreeItemEntity(fileManager, it.id, { htmlResults: html.items });
     if (!newId) { return null; }
+    html.commit();
     if (it.kind === 'md') { return { item: { kind: 'md', id: newId, filePath: fileManager.getMdFilePath(newId) }, keepSource: false }; }
     return { item: { kind: 'file', id: newId, filePath: null }, keepSource: false };
 }
@@ -6738,15 +7209,17 @@ export async function pasteTreeClipIntoTree(
     const before = dstOf();
     const anchor = index >= 0 && index < before.length ? before[index] : null;
     const ids: string[] = [];
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746 N19: 複製の HTML は参照先も 1:1。通知はループの後に 1 回
     const r = await runPlatformBatch(items, (it) => {
         if (!structure.items[it.id]) { return { ok: false, reason: 'not_found' }; }
         if (!copy) { ids.push(it.id); return true; }
         if (it.kind === 'folder') { return { ok: false, reason: 'kind_unsupported' }; }
-        const newId = duplicateTreeItemEntity(fileManager, it.id);
+        const newId = duplicateTreeItemEntity(fileManager, it.id, { htmlResults });
         if (!newId) { return { ok: false, reason: 'duplicate_failed' }; }
         ids.push(newId);
         return true;
     }, deps);
+    notifyHtmlAssetResults(htmlResults);
     if (ids.length > 0) {
         const now = dstOf();
         const at = anchor ? now.indexOf(anchor) : -1;
@@ -6756,13 +7229,17 @@ export async function pasteTreeClipIntoTree(
     return r;
 }
 
-/** W11: ツリーへ md の実体を 1 件登録する。移動 = note 直下の md をそのまま台帳へ / それ以外 = 随伴資産ごと note 直下へ複製して登録 */
+/**
+ * W11: ツリーへ md の実体を 1 件登録する。移動 = note 直下の md をそのまま台帳へ / それ以外 = 随伴資産ごと note 直下へ複製して登録。
+ * spec 20261119-1746 N16 / N22: 複製では md の 📎 の HTML も参照先ごと（C2）。結果は htmlResults に積む
+ */
 function registerMdEntityIntoTree(
     fileManager: NotesFileManager,
     srcMd: string,
     parentId: string | null,
     index: number,
-    move: boolean
+    move: boolean,
+    htmlResults?: HtmlAssetOutcome[]
 ): { ok: boolean; reason?: string } {
     if (!srcMd || !fs.existsSync(srcMd) || !fs.statSync(srcMd).isFile()) { return { ok: false, reason: 'not_found' }; }
     const mainFolder = fileManager.getMainFolderPath();
@@ -6774,19 +7251,24 @@ function registerMdEntityIntoTree(
         return ok ? { ok: true } : { ok: false, reason: 'already_registered' };
     }
     // 随伴転送（FR-ACC-03 — registerSubpageFromMdCore の別 note 分岐と同じ呼び方）
-    const r = transferMdWithAssets(srcMd, makeTransferCoords(mdCoords(srcMd), noteCoords(mainFolder)));
+    const r = transferMdWithAssets(srcMd, makeTransferCoords(mdCoords(srcMd), noteCoords(mainFolder)), undefined, { htmlResults });
     const ok = fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
     return ok ? { ok: true } : { ok: false, reason: 'transfer_failed' };
 }
 
-/** W11: ツリーへ添付ファイルを 1 件登録する。移動 = この note の files/ の実体をそのまま台帳へ / それ以外 = files/ へ複製して登録 */
+/**
+ * W11: ツリーへ添付ファイルを 1 件登録する。移動 = この note の files/ の実体をそのまま台帳へ / それ以外 = files/ へ複製して登録。
+ * spec 20261119-1746 N16 / N22: 複製は正典 copyTreeFileEntityTo（HTML は参照先ごと note の images/ files/ へ。containment =
+ * 実体の files/ の 1 つ上、linkedfd の中ならその root）。移動（同じ note の files/）は実体を動かさない。結果は htmlResults に積む
+ */
 function registerFileEntityIntoTree(
     fileManager: NotesFileManager,
     abs: string,
     title: string,
     parentId: string | null,
     index: number,
-    move: boolean
+    move: boolean,
+    htmlResults?: HtmlAssetOutcome[]
 ): { ok: boolean; reason?: string } {
     if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) { return { ok: false, reason: 'not_found' }; }
     const filesDir = fileManager.getMdFilesDirPath();
@@ -6801,7 +7283,7 @@ function registerFileEntityIntoTree(
             return { ok: false, reason: 'already_registered' };
         }
     } else {
-        filename = NotesFileManager.copyTreeFileEntityTo(abs, fileManager.getMainFolderPath());
+        filename = NotesFileManager.copyTreeFileEntityTo(abs, fileManager.getMainFolderPath(), { sourceRoots: htmlSourceRootsOf(fileManager, abs), htmlResults });
     }
     if (!filename) { return { ok: false, reason: 'transfer_failed' }; }
     rawInsertTreeFileEntry(fileManager, filename, title || filename, parentId, index);
@@ -6860,15 +7342,17 @@ export async function pasteMdClipToTree(
     // 移動にしてよいのは「cut・同じ note の中の md・linkedfd の境界をまたがない」ときだけ
     const move = !!isCut && !isCrossNoteDrop(mainFolder, srcMdProbe) && !crossesLinkedfd(fileManager, [srcMdProbe], mainFolder);
     let cursor = index;
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746 N22: 1 回の貼り付け = 1 回の通知（ループの後）
     const r = await runPlatformBatch(links, (lk) => {
         const abs = resolveMdClipLinkEntity(ctx, lk);
         if (!abs) { return { ok: false, reason: 'not_found' }; }
         const res = lk.kind === 'subpage'
-            ? registerMdEntityIntoTree(fileManager, abs, parentId, cursor, move)
-            : registerFileEntityIntoTree(fileManager, abs, lk.title, parentId, cursor, move);
+            ? registerMdEntityIntoTree(fileManager, abs, parentId, cursor, move, htmlResults)
+            : registerFileEntityIntoTree(fileManager, abs, lk.title, parentId, cursor, move, htmlResults);
         if (res.ok) { cursor += 1; }
         return res;
     }, deps);
+    notifyHtmlAssetResults(htmlResults);
     if (cursor > index) { sendFileListWithStructure(fileManager, sender); }
     return r;
 }
@@ -6945,13 +7429,15 @@ export async function pasteOutlinerClipToTree(
     }
     if (assets.length === 0) { return null; }
     let cursor = index;
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746 N16: 1 回の貼り付け = 1 回の通知（ループの後）
     const r = await runPlatformBatch(assets, (a) => {
         const res = a.kind === 'page'
-            ? registerMdEntityIntoTree(fileManager, safeResolveUnderDir(store.sourcePagesDirPath, `${a.ref}.md`) || '', parentId, cursor, move)
-            : registerFileEntityIntoTree(fileManager, safeResolveUnderDir(store.sourceOutDir, a.ref) || '', a.text, parentId, cursor, move);
+            ? registerMdEntityIntoTree(fileManager, safeResolveUnderDir(store.sourcePagesDirPath, `${a.ref}.md`) || '', parentId, cursor, move, htmlResults)
+            : registerFileEntityIntoTree(fileManager, safeResolveUnderDir(store.sourceOutDir, a.ref) || '', a.text, parentId, cursor, move, htmlResults);
         if (res.ok) { cursor += 1; }
         return res;
     }, deps);
+    notifyHtmlAssetResults(htmlResults);
     if (cursor > index) { sendFileListWithStructure(fileManager, sender); }
     if (move && cursor > index) { OutlinerClipboardStore.markCutConsumed(); }
     return r;
@@ -6984,15 +7470,17 @@ export async function folderViewCopyAcrossLinks(
     const { gateTotal, folderCount, innerFileCount } = await countFvBatchGate(srcRoot, list);
     let dstReal = absDstDir;
     try { dstReal = fs.realpathSync(absDstDir); } catch { /* そのまま */ }
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746 L11: batch = 1 回の操作。HTML の通知はループの後に 1 回
     const r = await runBatchTransfer(list, async (rel) => {
         const absSrc = safeResolveUnderFolderRoot(srcRoot, rel);
         if (!absSrc || !fs.existsSync(absSrc)) { return { ok: false, reason: 'not_found' }; }
         let srcReal = absSrc;
         try { srcReal = fs.realpathSync(absSrc); } catch { /* そのまま */ }
         if (dstReal === srcReal || dstReal.startsWith(srcReal + path.sep)) { return { ok: false, reason: 'into_self' }; }
-        const copied = await copyFvEntryInto(srcRoot, absSrc, absDstDir);
+        const copied = await copyFvEntryInto(srcRoot, absSrc, absDstDir, htmlResults);
         return copied ? { ok: true } : { ok: false, reason: 'transfer_failed' };
     }, Object.assign({}, batchDepsOf(deps), { totalCountOverride: gateTotal }));
+    notifyHtmlAssetResults(htmlResults);
     if (r.verdict === 'ok') {
         if (folderCount > 0 && typeof deps.showInformationMessage === 'function') {
             deps.showInformationMessage(

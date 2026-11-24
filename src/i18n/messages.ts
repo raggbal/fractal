@@ -41,6 +41,12 @@ export interface Messages {
   importFolderConfirmProceed: string; // modal の実行ボタン
   importFolderTooMany: string;        // 上限超過（件数/深さ）— コピー 0 で中断
   importFolderSkipped: string;        // {count} プレース（個別失敗の集計）
+  // spec 20261119-1746-html-asset-import: HTML・md の参照先（画像・ファイル）を運べなかったときの host 通知（{name} / {count}）
+  htmlAssetsFinderNoPath: string;     // VS Code 版の Finder D&D（場所が届かない）
+  htmlAssetsDropNoPath: string;       // それ以外の host（Electron 等）で場所が取れなかった D&D
+  htmlAssetsOutsideSkipped: string;   // 元のフォルダの外を指す参照（コピーせずリンクも元のまま）
+  htmlAssetsCopyFailed: string;       // コピーに失敗した参照
+  htmlAssetsTruncated: string;        // 上限（2000 ファイル / 深さ 20）
   // FR-SND / NFR-MSEL-03 (sprint 20260901-075849): 送る系の完了通知 + batch 集計（すべて host t()）
   sendToOutlinerDone: string;         // {count} / {skipped} プレース
   sendToOutlinerNoOutline: string;    // TASK-46: `.out` 未オープンで「Outliner に送る」を押した時の通知（取り込み 0）

@@ -170,22 +170,13 @@ test.describe('FR-DCP-01: linkedfd → note ツリーは複製', () => {
             // note 側に実体は作られていない
             expect(fs.existsSync(path.join(s.noteDir, 'files', 'b.pdf')), '書込不能なのに実体ができた').toBe(false);
 
-            // ⚠️ **既存の欠陥をここで固定する（本 TASK のスコープ外 — 隠さずに明示する）**:
-            // `NotesFileManager.registerTreeFile`（notes-file-manager.ts:241-245）は writeFileSync の
-            // 例外を console.error で飲んだうえで **台帳 item だけを登録して id を返す**。そのため
-            // 実体ゼロの item が残り、`folderViewMoveToTree` にも失敗が伝わらず**エラー通知が出ない**。
-            // FR-DCP-01 の受け入れ条件は「エラー通知」を含むが、これは fv→tree の複製化とは独立した
-            // 既存の失敗ハンドリング欠陥で、修正には `notes-file-manager.ts`（本 TASK の変更ファイル外）の
-            // 契約変更（戻り値を成否にする / 失敗時ロールバック）が必要。
-            // この assert が **将来 false になったら通知が実装された**ということなので、その時点で
-            // 上の説明ごと更新する（「通知が無いのが正しい」と読ませないため反転条件で書く）。
-            expect(calls.errors.length,
-                'エラー通知が実装された — registerTreeFile の失敗ハンドリングが直った可能性。'
-                + 'この TC のコメントと期待値を更新すること').toBe(0);
+            // 🔄 **期待反転**（spec 20261119-1746-html-asset-import / paths.md L4）: 以前ここで固定していた既存の欠陥
+            //（`registerTreeFile` が writeFileSync の例外を飲んで台帳 item だけを登録し、失敗も通知されない）は、
+            // fv → ツリーの登録が `registerTreeFileFromPath`（実体をコピーできなければ登録しない・null を返す）に
+            // 変わって直った。失敗は通知され（FR-DCP-01 の受け入れ条件の「エラー通知」）、実体の無い item は残らない。
+            expect(calls.errors.length, '複製の失敗が通知されない').toBe(1);
             const orphan = (Object.values(s.m.getStructure().items) as any[]).filter((it) => it.ext === 'file');
-            expect(orphan.length,
-                '既存欠陥の記録: 実体が書けなくても台帳 item は 1 件登録される'
-                + '（registerTreeFile が例外を飲むため）').toBe(1);
+            expect(orphan.length, '実体が書けないのに台帳 item が登録された').toBe(0);
         } finally {
             try { fs.chmodSync(path.join(s.noteDir, 'files'), 0o755); } catch { /* ignore */ }
             s.cleanup();

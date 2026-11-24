@@ -89,6 +89,8 @@
                 inTab: !!(opts && opts.inTab),
                 findQuery: (opts && opts.findQuery) || '',
                 locHint: (opts && opts.locHint) || '',
+                // html の埋め込みの一覧（host が実体で確かめたもの — spec 20261119-1746 SEC-1。無ければ埋め込まない）
+                embedAllow: (opts && Array.isArray(opts.embedAllow)) ? opts.embedAllow : undefined,
             });
             // open は toolbar を同期構築する（最初の await より前）— ≡ ボタンを先頭に追加
             const bar = container.querySelector('.viewer-toolbar');
@@ -123,8 +125,8 @@
     window.addEventListener('message', (event) => {
         const msg = event.data;
         if (msg && msg.type === 'showNoteViewer') {
-            // FR-VFB-04: findQuery/locHint を viewer へ透過（検索ヒット → 自動 find）
-            showViewer(msg.kind, msg.fileUri, msg.fileName, msg.filePath, { findQuery: msg.findQuery || '', locHint: msg.locHint || '' });
+            // FR-VFB-04: findQuery/locHint を viewer へ透過（検索ヒット → 自動 find）。embedAllow も透過（spec 20261119-1746 SEC-1）
+            showViewer(msg.kind, msg.fileUri, msg.fileName, msg.filePath, { findQuery: msg.findQuery || '', locHint: msg.locHint || '', embedAllow: msg.embedAllow });
         } else if (msg && msg.type === 'hideNoteViewer') {
             hideViewer();
         }

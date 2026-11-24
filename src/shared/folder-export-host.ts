@@ -4,10 +4,14 @@
  *
  * Import 側 `folder-import-host.ts` の対称。2 面（outlinerProvider の standalone `.out` /
  * notesEditorProvider の Notes mode）がこの 1 実装を共有し、面側は**パス 4 本の解決**だけを持つ。
+ *
+ * spec 20261119-1746-html-asset-import（E2 / L2）: 書き出した HTML の参照先を運べなかった分（外・失敗・上限）は
+ * 操作ぶんまとめてここで 1 回だけ知らせる（outcome.html → notifyHtmlAssetResults）。
  */
 import * as vscode from 'vscode';
 import { t } from '../i18n/messages';
 import { runFolderExport, ExportNode, FolderExportDeps, FolderExportOutcome } from './folder-export';
+import { notifyHtmlAssetResults } from './html-asset-notify';
 
 export interface FolderExportTarget {
     /** 出力する node 木（webview の buildExportTree が組んだ DOM-ExportPayload） */
@@ -51,6 +55,7 @@ export function isExportDestinationRejected(guardResult?: { ok: boolean; reason?
  * 🔴 レイアウト / 名前 / 資産コピー / uniquify / 上限 modal は **Export folder と完全に同一**
  * （`runFolderExport` をそのまま呼ぶ）。差分は `pickDestination` が dialog を出さずに
  * folder link の root を返すことだけ = FR-EXF-02/03/04 の既存裁定をそのまま継承する。
+ * HTML の参照先の通知（spec 20261119-1746 L2）も runFolderExportWithDialog が 1 回出す（ここでは出さない = 二重にしない）。
  */
 export async function runSendNodesToFolderLink(
     target: FolderExportTarget & { destRoot: string }
@@ -62,7 +67,7 @@ export async function runSendNodesToFolderLink(
 }
 
 export async function runFolderExportWithDialog(target: FolderExportTarget): Promise<FolderExportOutcome> {
-    return runFolderExport(target.tree, {
+    const outcome = await runFolderExport(target.tree, {
         srcOutDir: target.srcOutDir,
         srcPagesDir: target.srcPagesDir,
         srcFileDir: target.srcFileDir,
@@ -124,4 +129,8 @@ export async function runFolderExportWithDialog(target: FolderExportTarget): Pro
             vscode.window.showWarningMessage(t('importFolderTooMany'));
         },
     });
+    // spec 20261119-1746 D2 / D7（E2・L2）: file node と md の 📎 の HTML の結果は操作ぶんまとめて 1 回
+    //（linkedfd に送る runSendNodesToFolderLink もここを通る。キャンセル・上限超過では html が無い = 何も出ない）
+    notifyHtmlAssetResults(outcome.html || []);
+    return outcome;
 }

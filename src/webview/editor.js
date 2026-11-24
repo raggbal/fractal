@@ -313,6 +313,75 @@ if (typeof window !== 'undefined') {
     window.__hasRichHtmlContentForTest = hasRichHtmlContent;
 }
 
+// 素のテキストが絶対パスか（mac/Linux: 先頭 `/`＝従来判定そのまま。Windows: ドライブレター/UNC を追加許容）。
+// md の drop の text/plain 判定と、Finder の D&D の場所の判定（finderDropPaths）が共用する。
+function looksLikeAbsolutePath(p) {
+    p = String(p || '');
+    return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
+}
+
+// spec 20261119-1746 D4: Finder から落とした項目の場所（絶対パス）。[{ path, isDir }]（drop 順）か null。
+// 場所を出すのは Electron 版の panel の preload だけ（window.fractalElectron.getPathForFile = webUtils）。VS Code 版の
+// webview には中身しか届かない（2026-11-22 実機: types=['Files'] のみ）ので null。1 件でも場所の取れない項目
+// （ブラウザから落とした画像など中身だけのもの）があっても null = 呼ぶ側は従来の中身の経路のまま。
+// drop の最中に同期で呼ぶ（DataTransfer は drop の後で読めなくなる）。
+function finderDropPaths(dt) {
+    var api = (typeof window !== 'undefined') ? window.fractalElectron : null;
+    if (!api || typeof api.getPathForFile !== 'function' || !dt || !dt.items) { return null; }
+    var out = [];
+    try {
+        for (var i = 0; i < dt.items.length; i++) {
+            var it = dt.items[i];
+            if (!it || it.kind !== 'file') { continue; }
+            var f = it.getAsFile ? it.getAsFile() : null;
+            var p = f ? api.getPathForFile(f) : '';
+            if (typeof p !== 'string' || !p || !looksLikeAbsolutePath(p)) { return null; }
+            var ent = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+            out.push({ path: p, isDir: !!(ent && ent.isDirectory) });
+        }
+    } catch (err) { return null; }
+    return out.length > 0 ? out : null;
+}
+
+// 絶対パス → file:// URI（host は正典 droppedUriToFsPath = url.fileURLToPath で同じパスに戻す。往復は
+// test/specs/electron-finder-drop-path.spec.ts の AC-14 が host の関数で pin）。区間ごとに encodeURIComponent
+// （空白・#・?・%・非 ASCII もそのまま戻る）。\ を / に読むのは Windows のパス（C:\… / \\server\share\…）だけ
+// （POSIX の \ は名前の文字）。
+function fsPathToFileUri(p) {
+    var s = String(p);
+    var win = /^[A-Za-z]:[\\/]/.test(s) || s.startsWith('\\\\');
+    var host = '';
+    if (win) {
+        s = s.replace(/\\/g, '/');
+        if (s.startsWith('//')) {
+            var cut = s.indexOf('/', 2);
+            host = cut < 0 ? s.slice(2) : s.slice(2, cut);
+            s = cut < 0 ? '/' : s.slice(cut);
+        } else {
+            s = '/' + s;
+        }
+    }
+    return 'file://' + host + s.split('/').map(function(seg, i) {
+        return (win && !host && i === 1) ? seg : encodeURIComponent(seg);   // ドライブ（C:）はそのまま = file:///C:/…
+    }).join('/');
+}
+
+// 受け口ごとの使い方: md エディタ = paths（ファイルは readAndInsert*・フォルダは resolveDroppedPaths）/
+// outliner・mindmap・note ツリー = uris（エクスプローラーの uri-list と同じ形で host へ）。editor.js はどの webview
+// （Notes・単体の outliner・単体の md）にも入るので、ここに 1 つだけ置く。
+if (typeof window !== 'undefined') {
+    window.__fractalFinderDrop = {
+        paths: finderDropPaths,
+        uris: function(dt) {
+            var list = finderDropPaths(dt);
+            if (!list) { return null; }
+            try {
+                return list.map(function(x) { return fsPathToFileUri(x.path); });
+            } catch (err) { return null; }   // 名前に孤立サロゲートがある等（encodeURIComponent の URIError）→ 中身の経路
+        }
+    };
+}
+
 // EditorInstance class — Phase 2 skeleton wrapping legacy IIFE code
 class EditorInstance {
     // ===== Static members =====
@@ -21404,6 +21473,17 @@ class EditorInstance {
             }
             return walk(dirEntry);
         }
+
+        // spec 20261119-1746 D4: Finder から落とした項目の場所が取れた（Electron 版）ときは、エクスプローラーからの
+        // D&D と同じ経路（readAndInsert* = host が場所から読む。HTML・md が参照するファイルも運べる / フォルダは
+        // resolveDroppedPaths で host が展開。dispatchDroppedPathEntries は下の uri-list の経路と共用）。50MB 超も同じ。
+        // 場所が取れない（VS Code 版）・フォルダがあるのに host が展開できないときは下の従来の中身の経路
+        const finderEntries = finderDropPaths(e.dataTransfer);
+        if (finderEntries && (typeof targetHost.resolveDroppedPaths === 'function' || !finderEntries.some(function(x) { return x.isDir; }))) {
+            dispatchDroppedPathEntries(finderEntries);
+            return;
+        }
+
         const dirEntriesOnDrop = [];
         try {
             const itemsForDirs = e.dataTransfer?.items;
@@ -21486,10 +21566,7 @@ class EditorInstance {
             const parts = String(p || '').split(/[\\/]/);
             return parts.pop();
         }
-        // 素のテキストが絶対パスか（mac/Linux: 先頭 `/`＝従来判定そのまま。Windows: ドライブレター/UNC を追加許容）
-        function looksLikeAbsolutePath(p) {
-            return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
-        }
+        // 素のテキストが絶対パスかは module スコープの looksLikeAbsolutePath（Finder の場所の判定と共用）
 
         // vscode-remote:// URI → fs パス（vscode server / Remote の Explorer drag — FR-RMT-01）。
         // host 正典 droppedUriToFsPath（drop-import.ts）と同規則の最小ミラー: authority を除いた
@@ -21538,51 +21615,58 @@ class EditorInstance {
             }
         }
 
-        if (filePath) {
-            // MD-45/MD-46/MD-13拡張: classifyDroppedFile で 4 経路に分岐。
-            // 2026-09-04: uri-list の複数パスは全件を順に host へ（host 側の読み込み・挿入は message 順 = drop 順）
-            const pathsToInsert = uriPaths.length > 0 ? uriPaths : [filePath];
-            const dispatchDroppedPath = function(onePath) {
-                const oneName = basenameOfPath(onePath);
-                const pathCls = classifyDroppedFile(oneName);
-                if (isMdDropName(oneName)) {
-                    // FR-B07: uri-list 経路の .md → subpage（host がファイルを読んで同階層コピー + リンク返信）
-                    if (typeof targetHost.readAndInsertMdAsSubpage === 'function') {
-                        targetHost.readAndInsertMdAsSubpage(onePath);
-                    } else {
-                        targetHost.readAndInsertFile(onePath);
-                    }
-                } else if (pathCls === 'drawio-file') {
-                    logger.log('Found drawio file path:', onePath);
-                    if (typeof targetHost.readAndInsertDrawio === 'function') {
-                        targetHost.readAndInsertDrawio(onePath);
-                    } else {
-                        // fallback to file path
-                        targetHost.readAndInsertFile(onePath);
-                    }
-                } else if (pathCls === 'image') {
-                    logger.log('Found image file path:', onePath);
-                    targetHost.readAndInsertImage(onePath);
+        // MD-45/MD-46/MD-13拡張: パス 1 件を classifyDroppedFile で 4 経路に分岐して host へ（host がファイルを読む）。
+        // uri-list（エクスプローラー）と、場所の取れた Finder の D&D（spec 20261119-1746 D4・上）が共用する
+        function dispatchDroppedPath(onePath) {
+            const oneName = basenameOfPath(onePath);
+            const pathCls = classifyDroppedFile(oneName);
+            if (isMdDropName(oneName)) {
+                // FR-B07: uri-list 経路の .md → subpage（host がファイルを読んで同階層コピー + リンク返信）
+                if (typeof targetHost.readAndInsertMdAsSubpage === 'function') {
+                    targetHost.readAndInsertMdAsSubpage(onePath);
                 } else {
-                    logger.log('Found non-image file path:', onePath);
                     targetHost.readAndInsertFile(onePath);
                 }
-            };
-            // 2026-09-05 FR-DFI-02: フォルダが混ざり得る（Explorer）。拡張子付きのパスは従来どおり即 dispatch、
-            // 拡張子の無いパス（= フォルダの可能性）だけ host にディレクトリ展開を頼み、返ってきたファイル列を順に dispatch。
-            // 旧 host（未対応）は従来どおりそのまま dispatch（フォルダは host 側で読めず skip）。
-            const hasExt = function(p) { return /\.[^./\\]{1,10}$/.test(basenameOfPath(p)); };
-            const maybeDirs = [];
-            for (const onePath of pathsToInsert) {
-                if (hasExt(onePath) || typeof targetHost.resolveDroppedPaths !== 'function') { dispatchDroppedPath(onePath); }
-                else { maybeDirs.push(onePath); }
+            } else if (pathCls === 'drawio-file') {
+                logger.log('Found drawio file path:', onePath);
+                if (typeof targetHost.readAndInsertDrawio === 'function') {
+                    targetHost.readAndInsertDrawio(onePath);
+                } else {
+                    // fallback to file path
+                    targetHost.readAndInsertFile(onePath);
+                }
+            } else if (pathCls === 'image') {
+                logger.log('Found image file path:', onePath);
+                targetHost.readAndInsertImage(onePath);
+            } else {
+                logger.log('Found non-image file path:', onePath);
+                targetHost.readAndInsertFile(onePath);
             }
-            if (maybeDirs.length > 0) {
+        }
+        // 2026-09-05 FR-DFI-02: パスの列（[{ path, isDir }]）を drop 順に host へ。ファイルは即 dispatch、フォルダだけ
+        // host にディレクトリ展開を頼み、返ってきたファイル列を順に dispatch。
+        // 旧 host（未対応）は従来どおりそのまま dispatch（フォルダは host 側で読めず skip）。
+        function dispatchDroppedPathEntries(entries) {
+            const dirs = [];
+            for (const x of entries) {
+                if (!x.isDir || typeof targetHost.resolveDroppedPaths !== 'function') { dispatchDroppedPath(x.path); }
+                else { dirs.push(x.path); }
+            }
+            if (dirs.length > 0) {
                 window.__pendingDroppedPathResolutions = window.__pendingDroppedPathResolutions || {};
                 const reqId = 'dp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
                 window.__pendingDroppedPathResolutions[reqId] = { dispatch: dispatchDroppedPath };
-                targetHost.resolveDroppedPaths(maybeDirs, reqId);
+                targetHost.resolveDroppedPaths(dirs, reqId);
             }
+        }
+
+        if (filePath) {
+            // 2026-09-04: uri-list の複数パスは全件を順に host へ（host 側の読み込み・挿入は message 順 = drop 順）
+            const pathsToInsert = uriPaths.length > 0 ? uriPaths : [filePath];
+            // 2026-09-05 FR-DFI-02: フォルダが混ざり得る（Explorer）。uri-list ではフォルダか分からないので、
+            // 拡張子の無いパス（= フォルダの可能性）をフォルダとして扱う（拡張子付きは従来どおり即 dispatch）
+            const hasExt = function(p) { return /\.[^./\\]{1,10}$/.test(basenameOfPath(p)); };
+            dispatchDroppedPathEntries(pathsToInsert.map(function(p) { return { path: p, isDir: !hasExt(p) }; }));
             return;
         }
         

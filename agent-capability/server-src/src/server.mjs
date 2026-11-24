@@ -118,6 +118,7 @@ async function startServer() {
                 '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note は直接書かない）',
                 '(3) 返り値の JSON（nodeId / pageId / absPath / contentHash）で次の操作を続ける。本文で指定して AMBIGUOUS になったら candidates の id を使う',
                 '削除・移動・ページ解除の前は dryRun で確かめられる。削除は OS のゴミ箱へ移す。',
+                'HTML を note に入れるときは、画像・ファイルを HTML と同じフォルダかその下に置いて相対パスで参照し、fractal_attach の files で添付する（参照先は images/ files/ へコピーされ URL が書き換わる。外を指す参照は取り込まない）。note の files/ に HTML を直接書かない。',
             ].join('\n'),
         },
     );
@@ -237,11 +238,11 @@ async function startServer() {
     reg('fractal_add', {
         description: [
             'Fractal に足す（追加系）。モードは 4 つで、どれか 1 つを指定する:',
-            '(1) note（.out の絶対パス）+ text → ノードを 1 つ足す（tags は本文の #tag から、taskMode の .out ならルートのノードに checkbox が付く。画面と同じ）。note + md（取り込む md の絶対パス。複数なら groupName の親ノードの下にまとめる。dir/*.md も可）→ md を page ノードとして取り込む（md の画像・📎 添付・ローカルファイルへのリンク・subpage は Notes フォルダへ複製して書き換える）。位置は parent（基準ノードの id か本文。省略 = ルート）と position（child = 子の末尾が既定）。',
+            '(1) note（.out の絶対パス）+ text → ノードを 1 つ足す（tags は本文の #tag から、taskMode の .out ならルートのノードに checkbox が付く。画面と同じ）。note + md（取り込む md の絶対パス。複数なら groupName の親ノードの下にまとめる。dir/*.md も可）→ md を page ノードとして取り込む（md の画像・📎 添付・ローカルファイルへのリンク・subpage は Notes フォルダへ複製して書き換える。📎 の HTML は参照する画像・ファイルごと）。位置は parent（基準ノードの id か本文。省略 = ルート）と position（child = 子の末尾が既定）。',
             '(2) createOutliner（タイトル）+ notesDir → 新しい .out を作り outline.note に登録（parentFolder / after でツリーの置き場。既定 = ルートの先頭）。',
             '(3) createMd（タイトル）+ notesDir → 新しい独立 md（# タイトル）を作り登録。',
             '(4) targetMd（md の絶対パス）+ md（取り込む md）か text（新しい subpage のタイトル）→ subpage を作って [[タイトル]](xxx.md) のリンクを targetMd に入れる（heading の節の末尾 / mdPosition）。',
-            '返り値 JSON: add-node → { nodeId, parentId, absPath, changed: [{ absPath, contentHash }] } / add-pages → { pages: [{ nodeId, pageId, pageMdPath, title }], groupNodeId? } / create-outliner・create-md → { absPath, itemId } / add-subpage → { subpages: [{ absPath, title, link }] }。',
+            '返り値 JSON: add-node → { nodeId, parentId, absPath, changed: [{ absPath, contentHash }] } / add-pages → { pages: [{ nodeId, pageId, pageMdPath, title }], groupNodeId? } / create-outliner・create-md → { absPath, itemId } / add-subpage → { subpages: [{ absPath, title, link }] }。md を取り込んで 📎 の HTML を運んだときは html: [{ name, copied, outside, missing, failed, truncated }]、md 自身が md のフォルダの外を指して運ばなかった参照は pages[] / subpages[] の outside。運ばなかった参照があれば htmlWarning（ユーザーに伝える）。',
         ].join('\n'),
         inputSchema: {
             note: P('書き込む .out の絶対パス'),
@@ -272,7 +273,7 @@ async function startServer() {
             'make-page（ノードをページにして # 本文の先頭行 の page md を作る）/ unpage（ページを解除。page md はゴミ箱へ）/',
             'page-to-md（page ノードをツリーの独立 md item にする。parentFolder / after で置き場。元のノードは空のノードとして残る＝画面と同じ）/',
             'md-to-page（mdItem = 同じ note のツリーの md item を、この .out の page ノードにする。target / position で位置。md item はツリーから外れる）。',
-            'dryRun で変更内容だけ確かめられる。返り値 JSON: { op, nodeId, absPath, changed: [{ absPath, contentHash }], created, trashed, ... }（make-page → pageId / pageMdPath、page-to-md → mdItemId / absPath、md-to-page → nodeId / pageId、move toOut → 移動先での nodeId と previousNodeId、delete → removedNodeIds）。',
+            'dryRun で変更内容だけ確かめられる。返り値 JSON: { op, nodeId, absPath, changed: [{ absPath, contentHash }], created, trashed, ... }（make-page → pageId / pageMdPath、page-to-md → mdItemId / absPath、md-to-page → nodeId / pageId、move toOut → 移動先での nodeId と previousNodeId、delete → removedNodeIds）。別の note へ move して HTML の添付を運んだときは html: [{ name, copied, outside, missing, failed, truncated }]、運ばなかった参照があれば htmlWarning（ユーザーに伝える）。',
         ].join('\n'),
         inputSchema: {
             note: noDash('パス').describe('.out の絶対パス'),
@@ -299,13 +300,14 @@ async function startServer() {
             '(1) note（.out）→ 画像ノード（images を 1 ノードに）/ 添付ノード（files を 1 ファイル 1 ノード）を parent・position の位置に足す。',
             '(2) note + target + append → 既存ノードに後付け（画像は追加、添付は 1 つだけ。page ノードには添付を付けられない＝page と file は排他。既に添付があれば replace: true で置き換え、古い添付はゴミ箱へ）。',
             '(3) targetMd（md）→ 画像は ![](images/...)、添付は [📎 名前](files/...) のリンクを heading の節の末尾（mdPosition）に入れる（Fractal の画面と同じ書式。Cleanup が添付として数える）。',
-            'ファイル名の [ ] ? # と対応しない括弧は _ に置き換える（リンクが壊れないように）。返り値 JSON: { op, absPath, nodeId / nodeIds, images / files / assets: [{ absPath, rel }], links?, changed, created }。',
+            'HTML（.html / .htm）は files で渡す: HTML が参照するローカルの画像を images/、ほかのファイル（CSS・PDF・フォント・別の HTML 等）を files/ へコピーし、HTML の URL をコピー先に書き換える（HTML は files/ に入り、画像を ../images/名前 で参照する）。コピーするのは HTML と同じフォルダかその下を指す参照だけ（../・絶対パス・file:// はコピーせず URL もそのまま）。HTML を作るときは画像・ファイルを HTML のフォルダの中に置いて相対パスで参照する（data: URL で埋め込んだ 1 ファイルの HTML でもよい）。',
+            'ファイル名の [ ] ? # と対応しない括弧は _ に置き換える（リンクが壊れないように）。返り値 JSON: { op, absPath, nodeId / nodeIds, images / files / assets: [{ absPath, rel, html? }], links?, changed, created, htmlWarning? }。html（HTML のとき）= { copied（運んだ参照先の数）, outside, missing, failed, truncated }。htmlWarning があればユーザーに伝える。',
         ].join('\n'),
         inputSchema: {
             note: P('.out の絶対パス（targetMd と排他）'),
             targetMd: P('リンクを足す md の絶対パス'),
             images: PL('画像ファイルの絶対パス'),
-            files: PL('添付ファイルの絶対パス'),
+            files: PL('添付ファイルの絶対パス（HTML は参照する画像・ファイルごと取り込む）'),
             parent: T('新しいノードの基準ノード（id か本文）'),
             position: NODE_POS,
             text: T('新しいノードの本文'),
@@ -325,7 +327,7 @@ async function startServer() {
             'rename（title に変える。.out は title、md は先頭 H1 も一緒に変わる）/ delete（.out は持っている page md ごと、md / 添付はその実体を OS のゴミ箱へ。仮想フォルダは中身を親へ移して消す。folderLink はリンクだけ外す）/',
             'move（parentFolder（"root" か仮想フォルダ）と after（この項目の直後）/ position（first / last・既定 last）でツリーの中を移動）/ create-folder（title の仮想フォルダを作る。既定 = 先頭）/',
             'duplicate（.out / md / 添付を資産ごと複製して直後に置く）/ move-to-note（toNoteDir の別の note へ、page md・subpage・資産ごと移す）。',
-            '削除・移動は dryRun で確かめられる。返り値 JSON: { op, itemId, type, title, absPath, noteDir, changed: [{ absPath, contentHash }], created, trashed }（duplicate / move-to-note は新しい itemId / absPath）。',
+            '削除・移動は dryRun で確かめられる。返り値 JSON: { op, itemId, type, title, absPath, noteDir, changed: [{ absPath, contentHash }], created, trashed }（duplicate / move-to-note は新しい itemId / absPath）。duplicate / move-to-note で HTML を運んだときは html: [{ name, copied, outside, missing, failed, truncated }]。運ばなかった参照があれば htmlWarning（ユーザーに伝える）。',
         ].join('\n'),
         inputSchema: {
             noteDir: noDash('パス').describe('Notes フォルダ（outline.note のあるフォルダ）の絶対パス'),

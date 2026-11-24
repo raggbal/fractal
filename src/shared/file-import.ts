@@ -3,10 +3,14 @@
  *
  * Copies files to fileDir preserving original filenames with collision suffix (-1, -2, etc.)
  * Returns relative paths from outDir for storage in node.filePath.
+ *
+ * spec 20261119-1746-html-asset-import: 場所の分かる HTML（importFiles）は参照先ごと運ぶ
+ * （画像 → imageDir・ほか → fileDir・URL 書き換え・containment = html-asset-transfer）。中身だけの importFilesCore は今のまま。
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { isHtmlFileName, htmlDestForNote, transferHtmlWithAssets, HtmlTransferResult } from './html-asset-transfer';
 
 // ────────────────────────────────────────────
 // Types
@@ -15,11 +19,21 @@ import * as path from 'path';
 export interface ImportedFile {
     title: string;       // Original filename (used as node text)
     filePath: string;    // Relative path from outDir to copied file
+    /** spec 20261119-1746: HTML を参照先ごと運んだ結果（HTML のときだけ。呼ぶ側が notifyHtmlAssetResults で知らせる） */
+    html?: HtmlTransferResult;
 }
 
 export interface ImportFileItem {
     name: string;        // Original filename
     buffer: Buffer;      // File content as Buffer
+}
+
+/** spec 20261119-1746: importFiles の HTML の置き場と containment */
+export interface ImportFilesOpts {
+    /** HTML が参照する画像の置き場（既定 = fileDir の隣の images/） */
+    imageDir?: string;
+    /** HTML のフォルダのほかにコピーを許すフォルダ（D2。フォルダ取り込みならそのフォルダ） */
+    sourceRoots?: string[];
 }
 
 // ────────────────────────────────────────────
@@ -30,16 +44,56 @@ export interface ImportFileItem {
  * Import files by copying them to fileDir with unique names.
  * Thin wrapper over importFilesCore for file path based input.
  *
+ * spec 20261119-1746 D1/D2: HTML は transferHtmlWithAssets で参照先ごと運ぶ（本体は fileDir、画像は imageDir、
+ * ほかは fileDir。HTML のフォルダ + sourceRoots の外を指す参照は運ばない）。運べなかった HTML は読めないファイルと同じく飛ばす。
+ *
  * @param filePaths  Array of absolute paths to source files
  * @param fileDir    Target directory for copied files
  * @param outDir     Base directory (for calculating relative paths)
+ * @param opts       HTML の画像の置き場・containment（HTML が無ければ使わない）
  * @returns Array of ImportedFile results
  */
 export function importFiles(
     filePaths: string[],
     fileDir: string,
-    outDir: string
+    outDir: string,
+    opts?: ImportFilesOpts
 ): ImportedFile[] {
+    // HTML が無ければ従来どおり 1 回の importFilesCore（byte 不変）
+    if (!filePaths.some((p) => isHtmlFileName(path.basename(p)))) {
+        return importFilesCore(readImportItems(filePaths), fileDir, outDir);
+    }
+    if (!fs.existsSync(fileDir)) {
+        fs.mkdirSync(fileDir, { recursive: true });
+    }
+    const dest = htmlDestForNote(opts?.imageDir ?? path.join(path.dirname(fileDir), 'images'), fileDir);
+    // 入力順を保つため 1 件ずつ（HTML 以外の 1 件は importFilesCore と同じ規則）
+    const results: ImportedFile[] = [];
+    for (const sourcePath of filePaths) {
+        if (!isHtmlFileName(path.basename(sourcePath))) {
+            results.push(...importFilesCore(readImportItems([sourcePath]), fileDir, outDir));
+            continue;
+        }
+        if (!fs.existsSync(sourcePath)) {
+            continue;
+        }
+        try {
+            const r = transferHtmlWithAssets(sourcePath, dest, { sourceRoots: opts?.sourceRoots });
+            results.push({
+                title: path.basename(sourcePath),
+                filePath: path.relative(outDir, r.destHtmlPath).replace(/\\/g, '/'),
+                html: r,
+            });
+        } catch {
+            // 本体を読めない・書けない HTML は読めないファイルと同じく飛ばす
+            continue;
+        }
+    }
+    return results;
+}
+
+/** パス → 中身（無い・読めないものは飛ばす） */
+function readImportItems(filePaths: string[]): ImportFileItem[] {
     // Build items from file paths, skipping non-existent files
     const items: ImportFileItem[] = [];
     for (const sourcePath of filePaths) {
@@ -56,8 +110,7 @@ export function importFiles(
             continue;
         }
     }
-
-    return importFilesCore(items, fileDir, outDir);
+    return items;
 }
 
 /**

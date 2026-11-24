@@ -13,8 +13,10 @@ import {
     extractForceRelativeFilePath,
     removeAllDirectives
 } from './shared/markdown-directives';
-import { copyMdPasteAssets, resolvePasteWithAssetCopyDest, generateUniqueFileNamePreserving } from './shared/paste-asset-handler';
-import { saveDroppedMdAsSubpage, dataUrlToUtf8 } from './shared/md-subpage-utils';
+import { copyMdPasteAssets, resolvePasteWithAssetCopyDest, generateUniqueFileNamePreserving, copyFileEntity, HtmlAssetOutcome } from './shared/paste-asset-handler';
+import { saveDroppedMdAsSubpage, saveDroppedMdAsSubpageFromPath, dataUrlToUtf8 } from './shared/md-subpage-utils';
+import { isHtmlFileName, htmlDestForNote } from './shared/html-asset-transfer';
+import { notifyHtmlAssetResults, queueHtmlAssetResults, queueDropWithoutPath } from './shared/html-asset-notify';
 import {
     resolveSaveDirFromSidecar,
     readSaveDirConfig,
@@ -1116,13 +1118,17 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                     const spDocUri = this.resolveImageDocumentUri(message.sidePanelFilePath, sidePanel.watchedPath, document);
                     const spTarget = sidePanel.watchedPath === message.sidePanelFilePath ? message.sidePanelFilePath : undefined;
                     try {
-                        const r = saveDroppedMdAsSubpage(spDocUri.fsPath, dataUrlToUtf8(message.dataUrl), message.fileName || 'untitled.md');
+                        const mdName = message.fileName || 'untitled.md';
+                        const mdBody = dataUrlToUtf8(message.dataUrl);
+                        const r = saveDroppedMdAsSubpage(spDocUri.fsPath, mdBody, mdName);
                         webviewPanel.webview.postMessage({
                             type: 'insertSubpageLink',
                             markdownPath: r.relPath,
                             title: r.title,
                             sidePanelFilePath: spTarget,
                         });
+                        // spec 20261119-1746 D4: 中身だけ届いた md の画像・📎・subpage は運べない（あれば drop ぶんまとめて 1 回知らせる）
+                        queueDropWithoutPath(mdName, mdBody);
                     } catch (e) {
                         console.error('[Editor] saveMdAsSubpage error:', e);
                     }
@@ -1132,14 +1138,22 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                     const spDocUri = this.resolveImageDocumentUri(message.sidePanelFilePath, sidePanel.watchedPath, document);
                     const spTarget = sidePanel.watchedPath === message.sidePanelFilePath ? message.sidePanelFilePath : undefined;
                     try {
-                        const content = fs.readFileSync(message.filePath, 'utf8');
-                        const r = saveDroppedMdAsSubpage(spDocUri.fsPath, content, path.basename(message.filePath));
+                        // spec 20261119-1746 D3（M2）: 場所の分かる md は画像・📎・subpage も運ぶ（containment = その md のフォルダ）。
+                        // 置き場は対象 md の保存先（サイドカー .fractal.json の指定があればそこ — 画像・📎 の D&D と同じ）
+                        const spDocContent = await this.resolveImageDocumentContent(message.sidePanelFilePath, sidePanel.watchedPath, sidePanel.document, document);
+                        const mdHtml: HtmlAssetOutcome[] = [];
+                        const r = saveDroppedMdAsSubpageFromPath(spDocUri.fsPath, message.filePath, {
+                            imageDir: imageDirectoryManager.getImageDirectory(spDocUri, spDocContent),
+                            fileDir: fileDirectoryManager.getFileDirectory(spDocUri, spDocContent),
+                            htmlResults: mdHtml,
+                        });
                         webviewPanel.webview.postMessage({
                             type: 'insertSubpageLink',
                             markdownPath: r.relPath,
                             title: r.title,
                             sidePanelFilePath: spTarget,
                         });
+                        queueHtmlAssetResults(mdHtml);   // md エディタは 1 ファイル 1 message — drop ぶんまとめて 1 回
                     } catch (e) {
                         console.error('[Editor] readAndInsertMdAsSubpage error:', e);
                     }
@@ -1387,6 +1401,8 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                     const { duplicateMdEntity, duplicateFileEntity } = require('./shared/paste-asset-handler');
                     const dTargetMd = message.sidePanelFilePath || document.uri.fsPath;
                     const dMdDir = path.dirname(dTargetMd);
+                    // spec 20261119-1746 N24: 複製した HTML（📎 の HTML・subpage の 📎 の HTML）の参照先の結果を 1 回知らせる
+                    const dHtml: HtmlAssetOutcome[] = [];
                     try {
                         const dAbs = resolveLinkTargetUnder(dMdDir, dTargetMd, dHref);
                         if (!dAbs || !fs.existsSync(dAbs)) {
@@ -1394,20 +1410,21 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                             break;
                         }
                         if (dKind === 'file') {
-                            const newName = duplicateFileEntity(path.dirname(dAbs), path.basename(dAbs));
+                            const newName = duplicateFileEntity(path.dirname(dAbs), path.basename(dAbs), { htmlResults: dHtml });
                             webviewPanel.webview.postMessage({
                                 type: 'duplicateLinkEntityResult',
                                 newHref: path.relative(dMdDir, path.join(path.dirname(dAbs), newName)).replace(/\\/g, '/'),
                                 newFileName: newName, kind: dKind, destination: message.destination
                             });
                         } else {
-                            const r = duplicateMdEntity(dAbs, dMdDir);
+                            const r = duplicateMdEntity(dAbs, dMdDir, { htmlResults: dHtml });
                             webviewPanel.webview.postMessage({
                                 type: 'duplicateLinkEntityResult',
                                 newHref: path.relative(dMdDir, r.newMdPath).replace(/\\/g, '/'),
                                 newStem: r.newStem, kind: dKind, destination: message.destination
                             });
                         }
+                        notifyHtmlAssetResults(dHtml);
                     } catch (err) {
                         console.error('[duplicateLinkEntity] failed:', err);
                         vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe'));
@@ -1478,6 +1495,7 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                             path.resolve(store.sourceOutDir) === path.resolve(path.dirname(targetMd)),
                         onCutConsumed: () => OutlinerClipboardStore.markCutConsumed(),
                     });
+                    notifyHtmlAssetResults(result.html || []);   // spec 20261119-1746 N7: 1 回の貼り付けで 1 回
                     webviewPanel.webview.postMessage({
                         type: 'pasteWithAssetCopyResult',
                         markdown: result.markdown,
@@ -1508,6 +1526,7 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                         const destFileDir = fileDirectoryManager.getFileDirectory(spUri, spContent);
                         const destMdDir = path.dirname(xpDestMd);
 
+                        const pasteHtml: HtmlAssetOutcome[] = [];
                         const result = copyMdPasteAssets({
                             markdown: message.markdown,
                             sourceMdDir: message.sourceContext.mdDir,
@@ -1515,8 +1534,10 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                             sourceFileDir: message.sourceContext.fileDir,
                             destImageDir,
                             destFileDir,
-                            destMdDir
+                            destMdDir,
+                            htmlResults: pasteHtml,
                         });
+                        notifyHtmlAssetResults(pasteHtml);   // spec 20261119-1746 N21: 📎 の HTML の結果を 1 回
 
                         webviewPanel.webview.postMessage({
                             type: 'pasteWithAssetCopyResult',
@@ -2041,6 +2062,8 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                 fileName: uniqueFileName,
                 sidePanelFilePath: spFilePath // FR: 宛先=sidepanel
             });
+            // spec 20261119-1746 D4（M1）: 中身だけ届いた HTML は本体だけ。ローカル参照があれば drop ぶんまとめて 1 回知らせる
+            if (isHtmlFileName(fileNameToUse)) { queueDropWithoutPath(fileNameToUse, fileBuffer); }
         } catch (error) {
             console.error('[DEBUG] Failed to save file:', error);
             vscode.window.showErrorMessage(`${t('failedToSaveFile')}${error}`);
@@ -2063,6 +2086,24 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
 
             // Ensure the directory exists
             ensureDirectoryExists(fileDir);
+
+            if (isHtmlFileName(filePath)) {
+                // spec 20261119-1746 M2: HTML は参照先ごと（HTML → 添付の保存先、画像 → 画像の保存先。containment = HTML のフォルダ）
+                const htmlName = path.basename(filePath);
+                const h = copyFileEntity(filePath,
+                    htmlDestForNote(imageDirectoryManager.getImageDirectory(documentUri, documentContent), fileDir), htmlName);
+                if (!h) { throw new Error(`HTML not copied: ${filePath}`); }
+                webview.postMessage({
+                    type: 'insertFileLink',
+                    markdownPath: toMarkdownPath(h.destAbs, documentUri.fsPath,
+                        fileDirectoryManager.shouldUseAbsoluteFilePath(documentUri),
+                        fileDirectoryManager.shouldForceRelativeFilePath(documentUri, documentContent)),
+                    fileName: h.newName,
+                    sidePanelFilePath: spFilePath // FR: 宛先=sidepanel
+                });
+                if (h.html) { queueHtmlAssetResults([{ name: htmlName, result: h.html }]); }   // drop ぶんまとめて 1 回
+                return;
+            }
 
             // Generate unique filename preserving original name
             const originalFileName = path.basename(filePath);

@@ -9728,6 +9728,10 @@ window.__createSidePanelBridgeMethods = function(postFn) {
         notesRegisterExternalMd: function(items, parentId, index) {
             window.__testApi.notesMessages.push({ type: 'notesRegisterExternalMd', items: items, parentId: parentId, index: index });
         },
+        // FR-TF-17: エクスプローラーの uri-list / spec 20261119-1746 D4: 場所の取れた Finder の D&D（本番 notes-host-bridge.js のミラー）
+        notesRegisterExternalUris: function(uris, parentId, index) {
+            window.__testApi.notesMessages.push({ type: 'notesRegisterExternalUris', uris: uris, parentId: parentId, index: index });
+        },
         // FR-TF-05b: Outliner file node → ツリー D&D（既存経路。回帰番人 TC-NDA-10c が観測する）
         notesRegisterFileFromOutNode: function(payload, parentId, index) {
             window.__testApi.notesMessages.push({ type: 'notesRegisterFileFromOutNode', payload: payload, parentId: parentId, index: index });
@@ -12060,6 +12064,75 @@ function hasRichHtmlContent(h) {
 // テスト seam(TC-KP-05 が module 化後の判定不変を検査する)
 if (typeof window !== 'undefined') {
     window.__hasRichHtmlContentForTest = hasRichHtmlContent;
+}
+
+// 素のテキストが絶対パスか（mac/Linux: 先頭 `/`＝従来判定そのまま。Windows: ドライブレター/UNC を追加許容）。
+// md の drop の text/plain 判定と、Finder の D&D の場所の判定（finderDropPaths）が共用する。
+function looksLikeAbsolutePath(p) {
+    p = String(p || '');
+    return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
+}
+
+// spec 20261119-1746 D4: Finder から落とした項目の場所（絶対パス）。[{ path, isDir }]（drop 順）か null。
+// 場所を出すのは Electron 版の panel の preload だけ（window.fractalElectron.getPathForFile = webUtils）。VS Code 版の
+// webview には中身しか届かない（2026-11-22 実機: types=['Files'] のみ）ので null。1 件でも場所の取れない項目
+// （ブラウザから落とした画像など中身だけのもの）があっても null = 呼ぶ側は従来の中身の経路のまま。
+// drop の最中に同期で呼ぶ（DataTransfer は drop の後で読めなくなる）。
+function finderDropPaths(dt) {
+    var api = (typeof window !== 'undefined') ? window.fractalElectron : null;
+    if (!api || typeof api.getPathForFile !== 'function' || !dt || !dt.items) { return null; }
+    var out = [];
+    try {
+        for (var i = 0; i < dt.items.length; i++) {
+            var it = dt.items[i];
+            if (!it || it.kind !== 'file') { continue; }
+            var f = it.getAsFile ? it.getAsFile() : null;
+            var p = f ? api.getPathForFile(f) : '';
+            if (typeof p !== 'string' || !p || !looksLikeAbsolutePath(p)) { return null; }
+            var ent = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+            out.push({ path: p, isDir: !!(ent && ent.isDirectory) });
+        }
+    } catch (err) { return null; }
+    return out.length > 0 ? out : null;
+}
+
+// 絶対パス → file:// URI（host は正典 droppedUriToFsPath = url.fileURLToPath で同じパスに戻す。往復は
+// test/specs/electron-finder-drop-path.spec.ts の AC-14 が host の関数で pin）。区間ごとに encodeURIComponent
+// （空白・#・?・%・非 ASCII もそのまま戻る）。\ を / に読むのは Windows のパス（C:\… / \\server\share\…）だけ
+// （POSIX の \ は名前の文字）。
+function fsPathToFileUri(p) {
+    var s = String(p);
+    var win = /^[A-Za-z]:[\\/]/.test(s) || s.startsWith('\\\\');
+    var host = '';
+    if (win) {
+        s = s.replace(/\\/g, '/');
+        if (s.startsWith('//')) {
+            var cut = s.indexOf('/', 2);
+            host = cut < 0 ? s.slice(2) : s.slice(2, cut);
+            s = cut < 0 ? '/' : s.slice(cut);
+        } else {
+            s = '/' + s;
+        }
+    }
+    return 'file://' + host + s.split('/').map(function(seg, i) {
+        return (win && !host && i === 1) ? seg : encodeURIComponent(seg);   // ドライブ（C:）はそのまま = file:///C:/…
+    }).join('/');
+}
+
+// 受け口ごとの使い方: md エディタ = paths（ファイルは readAndInsert*・フォルダは resolveDroppedPaths）/
+// outliner・mindmap・note ツリー = uris（エクスプローラーの uri-list と同じ形で host へ）。editor.js はどの webview
+// （Notes・単体の outliner・単体の md）にも入るので、ここに 1 つだけ置く。
+if (typeof window !== 'undefined') {
+    window.__fractalFinderDrop = {
+        paths: finderDropPaths,
+        uris: function(dt) {
+            var list = finderDropPaths(dt);
+            if (!list) { return null; }
+            try {
+                return list.map(function(x) { return fsPathToFileUri(x.path); });
+            } catch (err) { return null; }   // 名前に孤立サロゲートがある等（encodeURIComponent の URIError）→ 中身の経路
+        }
+    };
 }
 
 // EditorInstance class — Phase 2 skeleton wrapping legacy IIFE code
@@ -33153,6 +33226,17 @@ class EditorInstance {
             }
             return walk(dirEntry);
         }
+
+        // spec 20261119-1746 D4: Finder から落とした項目の場所が取れた（Electron 版）ときは、エクスプローラーからの
+        // D&D と同じ経路（readAndInsert* = host が場所から読む。HTML・md が参照するファイルも運べる / フォルダは
+        // resolveDroppedPaths で host が展開。dispatchDroppedPathEntries は下の uri-list の経路と共用）。50MB 超も同じ。
+        // 場所が取れない（VS Code 版）・フォルダがあるのに host が展開できないときは下の従来の中身の経路
+        const finderEntries = finderDropPaths(e.dataTransfer);
+        if (finderEntries && (typeof targetHost.resolveDroppedPaths === 'function' || !finderEntries.some(function(x) { return x.isDir; }))) {
+            dispatchDroppedPathEntries(finderEntries);
+            return;
+        }
+
         const dirEntriesOnDrop = [];
         try {
             const itemsForDirs = e.dataTransfer?.items;
@@ -33235,10 +33319,7 @@ class EditorInstance {
             const parts = String(p || '').split(/[\\/]/);
             return parts.pop();
         }
-        // 素のテキストが絶対パスか（mac/Linux: 先頭 `/`＝従来判定そのまま。Windows: ドライブレター/UNC を追加許容）
-        function looksLikeAbsolutePath(p) {
-            return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
-        }
+        // 素のテキストが絶対パスかは module スコープの looksLikeAbsolutePath（Finder の場所の判定と共用）
 
         // vscode-remote:// URI → fs パス（vscode server / Remote の Explorer drag — FR-RMT-01）。
         // host 正典 droppedUriToFsPath（drop-import.ts）と同規則の最小ミラー: authority を除いた
@@ -33287,51 +33368,58 @@ class EditorInstance {
             }
         }
 
-        if (filePath) {
-            // MD-45/MD-46/MD-13拡張: classifyDroppedFile で 4 経路に分岐。
-            // 2026-09-04: uri-list の複数パスは全件を順に host へ（host 側の読み込み・挿入は message 順 = drop 順）
-            const pathsToInsert = uriPaths.length > 0 ? uriPaths : [filePath];
-            const dispatchDroppedPath = function(onePath) {
-                const oneName = basenameOfPath(onePath);
-                const pathCls = classifyDroppedFile(oneName);
-                if (isMdDropName(oneName)) {
-                    // FR-B07: uri-list 経路の .md → subpage（host がファイルを読んで同階層コピー + リンク返信）
-                    if (typeof targetHost.readAndInsertMdAsSubpage === 'function') {
-                        targetHost.readAndInsertMdAsSubpage(onePath);
-                    } else {
-                        targetHost.readAndInsertFile(onePath);
-                    }
-                } else if (pathCls === 'drawio-file') {
-                    logger.log('Found drawio file path:', onePath);
-                    if (typeof targetHost.readAndInsertDrawio === 'function') {
-                        targetHost.readAndInsertDrawio(onePath);
-                    } else {
-                        // fallback to file path
-                        targetHost.readAndInsertFile(onePath);
-                    }
-                } else if (pathCls === 'image') {
-                    logger.log('Found image file path:', onePath);
-                    targetHost.readAndInsertImage(onePath);
+        // MD-45/MD-46/MD-13拡張: パス 1 件を classifyDroppedFile で 4 経路に分岐して host へ（host がファイルを読む）。
+        // uri-list（エクスプローラー）と、場所の取れた Finder の D&D（spec 20261119-1746 D4・上）が共用する
+        function dispatchDroppedPath(onePath) {
+            const oneName = basenameOfPath(onePath);
+            const pathCls = classifyDroppedFile(oneName);
+            if (isMdDropName(oneName)) {
+                // FR-B07: uri-list 経路の .md → subpage（host がファイルを読んで同階層コピー + リンク返信）
+                if (typeof targetHost.readAndInsertMdAsSubpage === 'function') {
+                    targetHost.readAndInsertMdAsSubpage(onePath);
                 } else {
-                    logger.log('Found non-image file path:', onePath);
                     targetHost.readAndInsertFile(onePath);
                 }
-            };
-            // 2026-09-05 FR-DFI-02: フォルダが混ざり得る（Explorer）。拡張子付きのパスは従来どおり即 dispatch、
-            // 拡張子の無いパス（= フォルダの可能性）だけ host にディレクトリ展開を頼み、返ってきたファイル列を順に dispatch。
-            // 旧 host（未対応）は従来どおりそのまま dispatch（フォルダは host 側で読めず skip）。
-            const hasExt = function(p) { return /\.[^./\\]{1,10}$/.test(basenameOfPath(p)); };
-            const maybeDirs = [];
-            for (const onePath of pathsToInsert) {
-                if (hasExt(onePath) || typeof targetHost.resolveDroppedPaths !== 'function') { dispatchDroppedPath(onePath); }
-                else { maybeDirs.push(onePath); }
+            } else if (pathCls === 'drawio-file') {
+                logger.log('Found drawio file path:', onePath);
+                if (typeof targetHost.readAndInsertDrawio === 'function') {
+                    targetHost.readAndInsertDrawio(onePath);
+                } else {
+                    // fallback to file path
+                    targetHost.readAndInsertFile(onePath);
+                }
+            } else if (pathCls === 'image') {
+                logger.log('Found image file path:', onePath);
+                targetHost.readAndInsertImage(onePath);
+            } else {
+                logger.log('Found non-image file path:', onePath);
+                targetHost.readAndInsertFile(onePath);
             }
-            if (maybeDirs.length > 0) {
+        }
+        // 2026-09-05 FR-DFI-02: パスの列（[{ path, isDir }]）を drop 順に host へ。ファイルは即 dispatch、フォルダだけ
+        // host にディレクトリ展開を頼み、返ってきたファイル列を順に dispatch。
+        // 旧 host（未対応）は従来どおりそのまま dispatch（フォルダは host 側で読めず skip）。
+        function dispatchDroppedPathEntries(entries) {
+            const dirs = [];
+            for (const x of entries) {
+                if (!x.isDir || typeof targetHost.resolveDroppedPaths !== 'function') { dispatchDroppedPath(x.path); }
+                else { dirs.push(x.path); }
+            }
+            if (dirs.length > 0) {
                 window.__pendingDroppedPathResolutions = window.__pendingDroppedPathResolutions || {};
                 const reqId = 'dp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
                 window.__pendingDroppedPathResolutions[reqId] = { dispatch: dispatchDroppedPath };
-                targetHost.resolveDroppedPaths(maybeDirs, reqId);
+                targetHost.resolveDroppedPaths(dirs, reqId);
             }
+        }
+
+        if (filePath) {
+            // 2026-09-04: uri-list の複数パスは全件を順に host へ（host 側の読み込み・挿入は message 順 = drop 順）
+            const pathsToInsert = uriPaths.length > 0 ? uriPaths : [filePath];
+            // 2026-09-05 FR-DFI-02: フォルダが混ざり得る（Explorer）。uri-list ではフォルダか分からないので、
+            // 拡張子の無いパス（= フォルダの可能性）をフォルダとして扱う（拡張子付きは従来どおり即 dispatch）
+            const hasExt = function(p) { return /\.[^./\\]{1,10}$/.test(basenameOfPath(p)); };
+            dispatchDroppedPathEntries(pathsToInsert.map(function(p) { return { path: p, isDir: !hasExt(p) }; }));
             return;
         }
         
@@ -40192,9 +40280,20 @@ var Outliner = (function() {
      *   - Streamed (50MB < size ≤ 1GB): chunked transfer via dropStream*
      *
      * Limits (large path): 1GB per file, 1GB total per drop, max 10 files.
+     *
+     * spec 20261119-1746 D4: 落とした全項目の場所が取れた（Electron 版の preload が出す）ときは、エクスプローラーからの
+     * D&D と同じ経路（dropVscodeUrisImport = host が場所から読む。HTML・md が参照するファイルも運べる / フォルダは
+     * host が Import folder の経路へ）で送り、上の 2 つは通らない（50MB 超も同じ）。mindmap の Finder drop もここを通る。
      */
     async function handleFilesDrop(e, targetNodeId, position) {
         var dt = e.dataTransfer;
+        // 場所は drop の最中（最初の await より前）に読む。取れない（VS Code 版）ときは null = 下の従来の中身の経路
+        var finderUris = (window.__fractalFinderDrop && typeof host.dropVscodeUrisImport === 'function')
+            ? window.__fractalFinderDrop.uris(dt) : null;
+        if (finderUris) {
+            importDroppedUris(finderUris, targetNodeId, position);
+            return;
+        }
         var bufferedItems = [];   // ≤ 50MB → existing buffered import
         var streamItems = [];     // > 50MB → streaming import (only "file" kind)
         var rejectedFolders = [];
@@ -40479,7 +40578,11 @@ var Outliner = (function() {
     function handleVscodeUrisDrop(e, targetNodeId, position) {
         var raw = e.dataTransfer.getData('application/vnd.code.uri-list') || '';
         var uris = raw.split(/\r?\n/).map(function(s) { return s.trim(); }).filter(Boolean);
-        if (uris.length === 0) return;
+        importDroppedUris(uris, targetNodeId, position);
+    }
+    /** URI の列を host へ（エクスプローラーの uri-list と、場所の取れた Finder の D&D — spec 20261119-1746 D4 — が共用） */
+    function importDroppedUris(uris, targetNodeId, position) {
+        if (uris.length === 0) { return; }
         host.dropVscodeUrisImport(uris, targetNodeId, position);
     }
 
@@ -53458,7 +53561,12 @@ var notesFilePanel = (function() {
         var raw = '';
         try { raw = e.dataTransfer.getData('application/vnd.code.uri-list') || ''; } catch (err) { raw = ''; }
         var uris = raw.split(/\r?\n/).map(function(s) { return s.trim(); }).filter(Boolean);
-        if (uris.length === 0) return;
+        registerDroppedUris(uris, parentId, index);
+    }
+    // URI の列を host へ（host が場所から読んで登録。フォルダは tree フォルダ + 中身）。
+    // エクスプローラーの uri-list と、場所の取れた Finder の D&D（spec 20261119-1746 D4）が共用する
+    function registerDroppedUris(uris, parentId, index) {
+        if (uris.length === 0) { return; }
         if (typeof bridge.notesRegisterExternalUris === 'function') {
             bridge.notesRegisterExternalUris(uris, parentId, index);
         }
@@ -53486,7 +53594,16 @@ var notesFilePanel = (function() {
     //          その他 → readAsArrayBuffer → base64 → {kind:'file', name, bytes}（添付 file 経路 新設）。
     // 50MB 超の file は per-file で skip し bridge.notifyError で明示通知（旧 registerExternalMdFiles の
     // 「非 md を silent skip」は撤廃）。md/file が 0 件なら bridge を呼ばない。挿入位置は呼び出し側が決定。
+    // spec 20261119-1746 D4: 落とした全項目の場所が取れた（Electron 版の preload が出す）ときは、エクスプローラーからの
+    // D&D と同じ registerDroppedUris（host が場所から読む。HTML・md が参照するファイルも運べる / フォルダもそのまま /
+    // 50MB の上限なし）。取れない（VS Code 版）ときは下の従来の中身の経路。場所は drop の最中に同期で読む
     function registerExternalDroppedFiles(e, parentId, index) {
+        var finderUris = (window.__fractalFinderDrop && typeof bridge.notesRegisterExternalUris === 'function')
+            ? window.__fractalFinderDrop.uris(e.dataTransfer) : null;
+        if (finderUris) {
+            registerDroppedUris(finderUris, parentId, index);
+            return;
+        }
         var files = [];
         // 2026-09-05 R27: Finder のフォルダ（DirectoryEntry）は中身を読んで tree フォルダとして登録
         //（reader は outliner.js の __outlinerReadDirectoryEntry を共用 — notes は常に同 document）
@@ -63463,7 +63580,13 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
         pdfjsLibUri: './pdfjs-viewer/pdfjs-lib.mjs',
         workerUri: './pdfjs-viewer/pdf.worker.min.mjs',
         cMapUrl: './pdfjs-viewer/cmaps/',
-        standardFontDataUrl: './pdfjs-viewer/standard_fonts/'
+        standardFontDataUrl: './pdfjs-viewer/standard_fonts/',
+        // spec 20261119-1746-html-asset-import D6: note 面の openHtml も HTML の隣の画像・CSS・フォント・script を埋め込む
+        // （本番 notesWebviewContent.ts の viewerModuleUris.html のミラー。実体は build-standalone-viewer.js が
+        // test/html/viewer-modules/ へ供給する — test:build:all の順）
+        viewerModuleUris: {
+            html: './viewer-modules/viewer-html.mjs'
+        }
     };
     /**
  * file-viewer.js — file viewer webview 本体（PDF レンダ + HTML sandbox 表示 + 読み込み失敗 UI）
@@ -63479,7 +63602,8 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
  * import / window 参照は禁止（NFR-FV-02 — TC-FV-31 が番人）。
  *
  * 設定は window.__viewerConfig（host の fileViewerContent.ts / テストハーネスが注入）:
- *   { pdfjsLibUri, workerUri, cMapUrl, standardFontDataUrl, kind?, fileUri?, nonce? }
+ *   { pdfjsLibUri, workerUri, cMapUrl, standardFontDataUrl, kind?, fileUri?, nonce?, embedAllow? }
+ *   （embedAllow = html の埋め込みの一覧。sidepanel/note 面は open の opts.embedAllow で渡す — spec 20261119-1746 SEC-1）
  * kind/fileUri があれば自動オープン（standalone 面）。sidepanel/note 面は
  * window.__fileViewer.open(kind, uri, mountEl) で任意の要素にマウントする（1 実装 3 マウント）。
  */
@@ -63915,9 +64039,10 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
                 btn.setAttribute('aria-label', ontLabel);
                 btn.innerHTML = VIEWER_ICONS.openInNewTab;
                 btn.addEventListener('click', () => {
+                    // viewerEmbedAllow: タブを開き直しても host が確かめた埋め込みの一覧を使う（spec 20261119-1746 SEC-1）
                     window.__notesTabManager.openInNewTab(
                         filePath || fileUri, 'file', decodeURIComponentSafe(name),
-                        { viewerKind: kind, viewerFileUri: fileUri });
+                        { viewerKind: kind, viewerFileUri: fileUri, viewerEmbedAllow: (opts && opts.embedAllow) || undefined });
                     // sidepanel 発ならペインを閉じる（md precedent: openTab 後の closeSidePanelImmediate
                     // — outliner.js:7833。loadTab 側の close は「タブ切替時」の排他で、初回 open 時の
                     // 対はここ）※ loadTab too — 二重 close は no-op なので安全
@@ -64143,13 +64268,34 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
         return html.replace(/<script(?=[\s>])/gi, `<script nonce="${nonce}"`);
     }
 
-    async function openHtml(mount, fileUri, state) {
+    /**
+     * spec 20261119-1746-html-asset-import D6（paths.md V1）: HTML が参照する画像・CSS・フォント・script を親で読み、
+     * data: / inline にして HTML に埋め込む（viewer-html モジュール）。
+     * sandbox の iframe（opaque origin）からはローカルの資源が読めない（Electron は request guard — ADR-0014）。
+     * 埋め込むのは host が実体で確かめた一覧（embedAllow — htmlEmbedAllowList の URL）に載っているものだけ（SEC-1）。
+     * 一覧の無い面（古い host）・モジュールの無い面・失敗は元の HTML のまま（今までどおり base だけ）
+     */
+    async function inlineHtmlLocalAssets(html, htmlUrl, embedAllow) {
+        if (!Array.isArray(embedAllow) || embedAllow.length === 0) { return html; }
+        try {
+            const mod = await loadViewerModule('html');
+            const r = await mod.default.inlineHtmlAssets(html, htmlUrl, { fetch: (u) => fetch(u), embedAllow });
+            return (r && typeof r.html === 'string') ? r.html : html;
+        } catch (e) {
+            return html;
+        }
+    }
+
+    async function openHtml(mount, fileUri, state, embedAllow) {
         const body = mount.querySelector('.viewer-body') || buildBody(mount);
         const resp = await fetch(fileUri);
         if (!resp.ok) { throw new Error(`fetch failed: ${resp.status}`); }
-        const raw = await resp.text();
         // 相対参照の基底 = html の親 dir の絶対 URL（blob iframe 内の相対 base は解決不能のため必ず絶対化）
         const absUrl = new URL(fileUri, (typeof location !== 'undefined' && location.href) || undefined).href;
+        // 埋め込みは開くたびに 1 回だけ（script のトグルの再描画 render() はこれを使い回す — spec 20261119-1746 D6）
+        const raw = await inlineHtmlLocalAssets(await resp.text(), absUrl, embedAllow);
+        // 埋め込みを待つ間に閉じた・別のファイルを開いた（destroy で body が mount から外れた）なら作らない
+        if (!mount.contains(body)) { return null; }
         const baseHref = absUrl.replace(/[^/]*$/, '');
         const baseTag = `<base href="${baseHref}">`;
         const nonce = viewerNonce();
@@ -64558,7 +64704,8 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
                     try { pdf.destroy(); window.__lastPdfDocDestroyed = true; } catch { /* best-effort */ }
                 });
             } else if (kind === 'html') {
-                await openHtml(mount, fileUri, state);
+                // opts.embedAllow = host が実体で確かめた埋め込みの一覧（spec 20261119-1746 SEC-1。無ければ埋め込まない）
+                await openHtml(mount, fileUri, state, opts && opts.embedAllow);
             } else if (VIEWER_MODULE_KINDS.indexOf(kind) !== -1) {
                 // sprint 20260823-165314 / FR-FV-17: kind 別 ESM モジュールへ委譲（汎用 mount 契約）。
                 // locHint/findQuery はモジュールが one-shot 消費する（open() 側の :findQuery 自動 find
@@ -64620,8 +64767,10 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
     window.__fileViewer = { open, destroy, parseLocHint };
 
     // standalone 面: config に kind/fileUri が来ていれば自動オープン
+    // （embedAllow = fileViewerProvider が実体で確かめた埋め込みの一覧 — spec 20261119-1746 SEC-1）
     if (config.kind && config.fileUri) {
-        open(config.kind, config.fileUri, document.getElementById('viewer-root'));
+        open(config.kind, config.fileUri, document.getElementById('viewer-root'), undefined,
+            Array.isArray(config.embedAllow) ? { embedAllow: config.embedAllow } : undefined);
     }
 })();
 
@@ -64718,6 +64867,8 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
                 inTab: !!(opts && opts.inTab),
                 findQuery: (opts && opts.findQuery) || '',
                 locHint: (opts && opts.locHint) || '',
+                // html の埋め込みの一覧（host が実体で確かめたもの — spec 20261119-1746 SEC-1。無ければ埋め込まない）
+                embedAllow: (opts && Array.isArray(opts.embedAllow)) ? opts.embedAllow : undefined,
             });
             // open は toolbar を同期構築する（最初の await より前）— ≡ ボタンを先頭に追加
             const bar = container.querySelector('.viewer-toolbar');
@@ -64752,8 +64903,8 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
     window.addEventListener('message', (event) => {
         const msg = event.data;
         if (msg && msg.type === 'showNoteViewer') {
-            // FR-VFB-04: findQuery/locHint を viewer へ透過（検索ヒット → 自動 find）
-            showViewer(msg.kind, msg.fileUri, msg.fileName, msg.filePath, { findQuery: msg.findQuery || '', locHint: msg.locHint || '' });
+            // FR-VFB-04: findQuery/locHint を viewer へ透過（検索ヒット → 自動 find）。embedAllow も透過（spec 20261119-1746 SEC-1）
+            showViewer(msg.kind, msg.fileUri, msg.fileName, msg.filePath, { findQuery: msg.findQuery || '', locHint: msg.locHint || '', embedAllow: msg.embedAllow });
         } else if (msg && msg.type === 'hideNoteViewer') {
             hideViewer();
         }
@@ -67109,6 +67260,14 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
                 sidePanel: { open: false, filePath: null, scrollTop: 0 },
             };
         }
+        /**
+         * file タブを複製するとき（Duplicate Tab・＋）に引き継ぐ viewer の表示素材（FR-FV-13 の extra と同じ形）。
+         * 無いと複製したタブは kind も URL も無く開けず、html の埋め込みの一覧も落ちる（spec 20261119-1746 SEC-1）
+         */
+        function viewerExtraOf(tab) {
+            if (!tab || tab.kind !== 'file') return undefined;
+            return { viewerKind: tab.viewerKind, viewerFileUri: tab.viewerFileUri, viewerEmbedAllow: tab.viewerEmbedAllow };
+        }
         function basenameNoExt(fp) {
             if (!fp) return tmsg('tabUntitled', 'Untitled');
             var base = String(fp).replace(/^.*[\/\\]/, '');
@@ -67155,7 +67314,10 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
                     window.__viewerSidePanel.close();
                 }
                 if (window.__viewerDispatcher && typeof window.__viewerDispatcher.showViewer === 'function') {
-                    window.__viewerDispatcher.showViewer(tab.viewerKind, tab.viewerFileUri, tab.title, tab.filePath, { inTab: true });
+                    // viewerEmbedAllow: タブを開いたときに host が実体で確かめた html の埋め込みの一覧（spec 20261119-1746 SEC-1）。
+                    // 再活性化でも同じ一覧で開く（無いタブは埋め込まない）
+                    window.__viewerDispatcher.showViewer(tab.viewerKind, tab.viewerFileUri, tab.title, tab.filePath,
+                        { inTab: true, embedAllow: tab.viewerEmbedAllow });
                 }
                 return;
             }
@@ -67245,7 +67407,7 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
             // FR-TB-05: 同じファイルを完全独立の新タブで開く（+ ボタンと同ロジック）。
             // folder タブは updateData（syncActiveFile での title 補正）が来ないため title を明示継承
             addTabMenuItem(menu, tmsg('tabDuplicate', 'Duplicate Tab'), function() {
-                openInNewTab(tab.filePath, tab.kind, tab.kind === 'folder' ? tab.title : undefined);
+                openInNewTab(tab.filePath, tab.kind, tab.kind === 'folder' ? tab.title : undefined, viewerExtraOf(tab));
             });
             // FR-TB-04: このタブだけ残して他を全部閉じる
             addTabMenuItem(menu, tmsg('tabCloseOthers', 'Close Other Tabs'), function() {
@@ -67380,7 +67542,7 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
                 addBtn.setAttribute('aria-label', tmsg('tabNewAria', 'New tab (duplicate current)'));
                 addBtn.addEventListener('click', function() {
                     var cur = getActive();
-                    if (cur) openInNewTab(cur.filePath, cur.kind, cur.kind === 'folder' ? cur.title : undefined);
+                    if (cur) openInNewTab(cur.filePath, cur.kind, cur.kind === 'folder' ? cur.title : undefined, viewerExtraOf(cur));
                 });
                 tabBarEl.appendChild(addBtn);
             }
@@ -67392,7 +67554,8 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
         }
 
         // ── 公開: 新タブを開く（FR-TAB-02。extra は FR-FV-13 — file タブの viewer 表示素材
-        //   { viewerKind: 'pdf'|'html', viewerFileUri } を TabState にマージ。既存呼び出しは不変） ──
+        //   { viewerKind: 'pdf'|'html', viewerFileUri, viewerEmbedAllow? } を TabState にマージ。既存呼び出しは不変。
+        //   viewerEmbedAllow = html の埋め込みの一覧 — spec 20261119-1746 SEC-1） ──
         function openInNewTab(filePath, kind, title, extra) {
             if (!filePath) return null;
             // 現アクティブの状態を退避 + flush（unload 前）

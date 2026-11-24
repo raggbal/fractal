@@ -430,7 +430,13 @@ const html = `<!DOCTYPE html>
         pdfjsLibUri: './pdfjs-viewer/pdfjs-lib.mjs',
         workerUri: './pdfjs-viewer/pdf.worker.min.mjs',
         cMapUrl: './pdfjs-viewer/cmaps/',
-        standardFontDataUrl: './pdfjs-viewer/standard_fonts/'
+        standardFontDataUrl: './pdfjs-viewer/standard_fonts/',
+        // spec 20261119-1746-html-asset-import D6: sidepanel 面の openHtml も HTML の隣の画像・CSS・フォント・script を埋め込む
+        // （本番 outlinerWebviewContent.ts の viewerModuleUris.html のミラー。実体は build-standalone-viewer.js が
+        // test/html/viewer-modules/ へ供給する — test:build:all の順）
+        viewerModuleUris: {
+            html: './viewer-modules/viewer-html.mjs'
+        }
     };
     __FILE_VIEWER_SCRIPT__
     </script>

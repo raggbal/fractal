@@ -10,14 +10,16 @@ import { SidePanelManager } from './shared/sidePanelManager';
 import { recordSelfWrite, isRecentSelfWrite, clearSelfWrites } from './shared/self-write-registry';
 import { resolveResourceRoots } from './shared/resource-roots';
 import { importMdFiles } from './shared/markdown-import';
-import { saveDroppedMdAsSubpage, dataUrlToUtf8 } from './shared/md-subpage-utils';
+import { saveDroppedMdAsSubpage, saveDroppedMdAsSubpageFromPath, dataUrlToUtf8 } from './shared/md-subpage-utils';
 import { importFiles } from './shared/file-import';
 import { runFolderImportWithDialog, importDroppedFoldersIntoOut } from './shared/folder-import-host';
 import { runFolderExportWithDialog } from './shared/folder-export-host';
 import { ExportNode } from './shared/folder-export';
-import { processDropFilesImport, processDropVscodeUrisImport, createDropImportHandler, DropImportItem, partitionDroppedUris, materializeDroppedFolder, DroppedFolderPayload } from './shared/drop-import';
+import { processDropFilesImport, processDropVscodeUrisImport, createDropImportHandler, DropImportItem, partitionDroppedUris, materializeDroppedFolder, DroppedFolderPayload, expandDroppedPathsToFiles } from './shared/drop-import';
 import { OutlinerClipboardStore } from './shared/outliner-clipboard-store';
-import { handlePageAssets, handleImageAssets, handleFileAsset, copyImageAssets, moveImageAssets, copyMdPasteAssets, resolveCrossPasteCut, runMdIntoOutlinerPaste } from './shared/paste-asset-handler';
+import { handlePageAssets, handleImageAssets, handleFileAsset, copyImageAssets, moveImageAssets, copyMdPasteAssets, resolveCrossPasteCut, runMdIntoOutlinerPaste, copyFileEntity, HtmlAssetOutcome } from './shared/paste-asset-handler';
+import { isHtmlFileName, htmlDestForNote } from './shared/html-asset-transfer';
+import { notifyHtmlAssetResults, notifyDropWithoutPath, queueHtmlAssetResults, queueDropWithoutPath } from './shared/html-asset-notify';
 import { setFirstH1, writeFileIfChanged } from './shared/md-h1-utils';
 import { safeResolveUnderDir } from './shared/path-safety';
 import * as flatLayout from './shared/flat-layout';
@@ -32,6 +34,7 @@ import { copyImageToClipboard, openImageInNewTab } from './shared/image-clipboar
 import { DropStreamHost } from './shared/drop-stream-host';
 import { isViewerTarget, VIEWER_SIZE_LIMIT, viewerViewType } from './shared/viewer-target';
 import { buildInAppFileLinkForFolder } from './shared/viewer-inapp-link';
+import { exportViewerFile } from './fileViewerProvider';
 import { runExportMdToPdf, PdfExportDeps, ExecResult, PdfPanelLike } from './shared/pdf-export-host';
 import { execFile as cpExecFile } from 'child_process';
 
@@ -293,7 +296,12 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
             onFailed: (names: string[]) => {
                 const head = names.slice(0, 3).join(', ');
                 vscode.window.showWarningMessage(`${t('dropImportFailed')}: ${head}${names.length > 3 ? '...' : ''}`);
-            }
+            },
+            // spec 20261119-1746 A1 / A3: 運べなかった参照先（D2 外・失敗・上限）と、中身だけ届いた HTML・md の
+            // ローカル参照（D4）を 1 回の drop で 1 回ずつ知らせる（createDropImportHandler が集めて呼ぶ）。
+            // HTML の結果は待ち行列へ（F7: ファイルとフォルダを一緒に落とした drop は、フォルダ側の結果と合わせて 1 回）
+            onHtmlAssets: queueHtmlAssetResults,
+            onDropWithoutPath: notifyDropWithoutPath,
         };
         const handleFinderDrop = createDropImportHandler(processDropFilesImport, dropHandlerDeps);
         const handleExplorerDrop = createDropImportHandler(processDropVscodeUrisImport, dropHandlerDeps);
@@ -384,8 +392,14 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
 
                         const filePaths = fileUris.map(u => u.fsPath).sort();
                         const pageDir = this.getPagesDirPath(document);
-                        const imageDir = path.join(pageDir, 'images');
-                        const results = importMdFiles(filePaths, pageDir, imageDir);
+                        // spec 20261119-1746 D3（A8）: md の画像・📎・subpage を運ぶ（containment = その md のフォルダ）。
+                        // 画像は outliner の images/（D&D の取り込み = resolveDirs と同じ置き場）、📎 は files/
+                        const mdHtml: HtmlAssetOutcome[] = [];
+                        const results = importMdFiles(filePaths, pageDir, this.getOutlinerImageDirPath(document), {
+                            fileDir: this.getFileDirPath(document),
+                            htmlResults: mdHtml,
+                        });
+                        notifyHtmlAssetResults(mdHtml);
 
                         webviewPanel.webview.postMessage({
                             type: 'importMdFilesResult',
@@ -409,11 +423,14 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         const filePaths = fileUris.map(u => u.fsPath).sort();
                         const fileDir = this.getFileDirPath(document);
                         const outDir = path.dirname(document.uri.fsPath);
-                        const results = importFiles(filePaths, fileDir, outDir);
+                        // spec 20261119-1746 A6: HTML は参照先ごと（HTML → files/、画像 → outliner の images/）。
+                        // 運べなかった分は 1 回知らせ、webview には絶対パス入りの html を送らない
+                        const results = importFiles(filePaths, fileDir, outDir, { imageDir: this.getOutlinerImageDirPath(document) });
+                        notifyHtmlAssetResults(results.map((r) => (r.html ? { name: r.title, result: r.html } : null)));
 
                         webviewPanel.webview.postMessage({
                             type: 'importFilesResult',
-                            results,
+                            results: results.map((r) => ({ title: r.title, filePath: r.filePath })),
                             targetNodeId: message.targetNodeId,
                             position: 'after'
                         });
@@ -441,7 +458,8 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         const pageDir = this.getPagesDirPath(document);
                         const outcome = await runFolderImportWithDialog({
                             pageDir,
-                            imageDir: path.join(pageDir, 'images'),
+                            // spec 20261119-1746 D1（A7）: 画像は outliner の images/（files/ の HTML の隣。viewer・cleanup が見る所）
+                            imageDir: this.getOutlinerImageDirPath(document),
                             fileDir: this.getFileDirPath(document),
                             outDir: path.dirname(document.uri.fsPath),
                         });
@@ -479,7 +497,7 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                             const pageDirD = this.getPagesDirPath(document);
                             await importDroppedFoldersIntoOut({
                                 pageDir: pageDirD,
-                                imageDir: path.join(pageDirD, 'images'),
+                                imageDir: this.getOutlinerImageDirPath(document),   // spec 20261119-1746 D1（A4）: Import folder と同じ
                                 fileDir: this.getFileDirPath(document),
                                 outDir: path.dirname(document.uri.fsPath),
                             }, dirs, { postMessage: (m: unknown) => webviewPanel.webview.postMessage(m) }, message.targetNodeId ?? null, message.position ?? null);
@@ -495,7 +513,7 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                             const pageDirF = this.getPagesDirPath(document);
                             await importDroppedFoldersIntoOut({
                                 pageDir: pageDirF,
-                                imageDir: path.join(pageDirF, 'images'),
+                                imageDir: this.getOutlinerImageDirPath(document),   // spec 20261119-1746 D1（A5）: Import folder と同じ
                                 fileDir: this.getFileDirPath(document),
                                 outDir: path.dirname(document.uri.fsPath),
                             }, [mat.root], { postMessage: (m: unknown) => webviewPanel.webview.postMessage(m) }, message.targetNodeId ?? null, message.position ?? null);
@@ -563,16 +581,8 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
 
                     case 'viewerExportFile': {
                         if (!message.filePath) break;
-                        const src = String(message.filePath);
-                        const target = await vscode.window.showSaveDialog({
-                            defaultUri: vscode.Uri.file(path.basename(src))
-                        });
-                        if (!target) break;
-                        try {
-                            await vscode.workspace.fs.writeFile(target, fs.readFileSync(src));
-                        } catch (e) {
-                            vscode.window.showWarningMessage(String((e as Error).message || e));
-                        }
+                        // spec 20261119-1746 F5: HTML は参照先ごと（3 面とも exportViewerFile）
+                        await exportViewerFile(String(message.filePath));
                         break;
                     }
 
@@ -847,6 +857,7 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                 });
                             }
                             await this.ensurePagesDir(document);
+                            const pgHtml: HtmlAssetOutcome[] = [];
                             const result = handlePageAssets({
                                 srcOutDir: clipData.sourceOutDir,
                                 srcPagesDir: clipData.sourcePagesDirPath,
@@ -855,8 +866,11 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                 pageId: message.pageId,
                                 newPageId: pgCut.effectiveIsCut ? null : effNewPageId,
                                 nodeImages: message.nodeImages || [],
-                                sameDirSkip: pgCut.effectiveIsCut
+                                sameDirSkip: pgCut.effectiveIsCut,
+                                htmlResults: pgHtml,
                             });
+                            // spec 20261119-1746 N25: page md の 📎 の HTML の結果。貼り付けは node ごとに届くのでまとめて 1 回
+                            queueHtmlAssetResults(pgHtml);
                             webviewPanel.webview.postMessage({
                                 type: 'updateNodeImages',
                                 nodeId: message.targetNodeId,
@@ -901,6 +915,7 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         // FR-XP-02 (sprint 20260808-000219): md 範囲選択 copy → outliner paste。
                         // notes-message-handler.ts の同 case と対称（片肺禁止）。
                         if (message.mdText && message.sourceContext && message.targetNodeId) {
+                            const xpHtml: HtmlAssetOutcome[] = [];
                             const xpResult = runMdIntoOutlinerPaste({
                                 mdText: message.mdText,
                                 sourceContext: message.sourceContext,
@@ -909,7 +924,9 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                 destPagesDir: this.getPagesDirPath(document),
                                 destImagesDir: this.getOutlinerImageDirPath(document),
                                 destFilesDir: this.getFileDirPath(document),
+                                htmlResults: xpHtml,
                             });
+                            notifyHtmlAssetResults(xpHtml);   // spec 20261119-1746 N9: 1 回の貼り付けで 1 回
                             webviewPanel.webview.postMessage({
                                 type: 'pasteMdIntoOutlinerResult',
                                 targetNodeId: message.targetNodeId,
@@ -929,10 +946,14 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                 srcFileDir: fileClipData.sourceFileDirPath || path.join(fileClipData.sourceOutDir, 'files'),
                                 destOutDir: path.dirname(document.uri.fsPath),
                                 destFileDir: this.getFileDirPath(document),
+                                // spec 20261119-1746 N1 / N2: HTML の参照する画像は outliner の images/（containment は既定 = 元の .out のフォルダ）
+                                destImageDir: this.getOutlinerImageDirPath(document),
                                 filePath: message.filePath,
                                 useCollisionSuffix: !faCut.effectiveIsCut,
                                 sameDirSkip: faCut.effectiveIsCut
                             });
+                            // 貼り付けは node ごとに届くのでまとめて 1 回
+                            if (result.html) { queueHtmlAssetResults([{ name: path.basename(String(message.filePath)), result: result.html }]); }
                             webviewPanel.webview.postMessage({
                                 type: 'updateNodeFilePath',
                                 nodeId: message.nodeId,
@@ -1132,6 +1153,8 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         const { duplicateMdEntity, duplicateFileEntity } = require('./shared/paste-asset-handler');
                         const dOutDir = path.dirname(document.uri.fsPath);
                         const dMdDir = path.dirname(message.sidePanelFilePath);
+                        // spec 20261119-1746 N24: 複製した HTML（📎 の HTML・subpage の 📎 の HTML）の参照先の結果を 1 回知らせる
+                        const dHtml: HtmlAssetOutcome[] = [];
                         try {
                             const dAbs = resolveLinkTargetUnder(dOutDir, message.sidePanelFilePath, dHref);
                             if (!dAbs || !fs.existsSync(dAbs)) {
@@ -1139,20 +1162,21 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                 break;
                             }
                             if (dKind === 'file') {
-                                const newName = duplicateFileEntity(path.dirname(dAbs), path.basename(dAbs));
+                                const newName = duplicateFileEntity(path.dirname(dAbs), path.basename(dAbs), { htmlResults: dHtml });
                                 webviewPanel.webview.postMessage({
                                     type: 'duplicateLinkEntityResult',
                                     newHref: path.relative(dMdDir, path.join(path.dirname(dAbs), newName)).replace(/\\/g, '/'),
                                     newFileName: newName, kind: dKind, destination: message.destination
                                 });
                             } else {
-                                const r = duplicateMdEntity(dAbs, dOutDir);
+                                const r = duplicateMdEntity(dAbs, dOutDir, { htmlResults: dHtml });
                                 webviewPanel.webview.postMessage({
                                     type: 'duplicateLinkEntityResult',
                                     newHref: path.relative(dMdDir, r.newMdPath).replace(/\\/g, '/'),
                                     newStem: r.newStem, kind: dKind, destination: message.destination
                                 });
                             }
+                            notifyHtmlAssetResults(dHtml);
                         } catch (err) {
                             console.error('[outliner duplicateLinkEntity] failed:', err);
                             vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe'));
@@ -1218,6 +1242,7 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                     path.resolve(store.sourceOutDir) === path.resolve(path.dirname(message.sidePanelFilePath)),
                                 onCutConsumed: () => OutlinerClipboardStore.markCutConsumed(),
                             });
+                            notifyHtmlAssetResults(result.html || []);   // spec 20261119-1746 N7: 1 回の貼り付けで 1 回
                             webviewPanel.webview.postMessage({
                                 type: 'pasteWithAssetCopyResult',
                                 markdown: result.markdown,
@@ -1236,6 +1261,7 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                             const destFileDir = flatLayout.resolveFilesDirForMd(message.sidePanelFilePath);
                             const destMdDir = path.dirname(message.sidePanelFilePath);
 
+                            const pasteHtml: HtmlAssetOutcome[] = [];
                             const result = copyMdPasteAssets({
                                 markdown: message.markdown,
                                 sourceMdDir: message.sourceContext.mdDir,
@@ -1243,8 +1269,10 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                 sourceFileDir: message.sourceContext.fileDir,
                                 destImageDir,
                                 destFileDir,
-                                destMdDir
+                                destMdDir,
+                                htmlResults: pasteHtml,
                             });
+                            notifyHtmlAssetResults(pasteHtml);   // spec 20261119-1746 N21: 📎 の HTML の結果を 1 回
 
                             webviewPanel.webview.postMessage({
                                 type: 'pasteWithAssetCopyResult',
@@ -1429,7 +1457,8 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                 counter++;
                             }
                             const base64Data = message.dataUrl.replace(/^data:[^;]+;base64,/, '');
-                            fs.writeFileSync(destPath, Buffer.from(base64Data, 'base64'));
+                            const fileBytes = Buffer.from(base64Data, 'base64');
+                            fs.writeFileSync(destPath, fileBytes);
                             const spDir = path.dirname(message.sidePanelFilePath);
                             const relPath = path.relative(spDir, destPath).replace(/\\/g, '/');
                             webviewPanel.webview.postMessage({
@@ -1438,6 +1467,8 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                 fileName: destFileName,
                                 sidePanelFilePath: message.sidePanelFilePath // FR: 宛先=sidepanel
                             });
+                            // spec 20261119-1746 D4（M1）: 中身だけ届いた HTML は本体だけ。ローカル参照があれば drop ぶんまとめて 1 回知らせる
+                            if (isHtmlFileName(originalName)) { queueDropWithoutPath(originalName, fileBytes); }
                         }
                         break;
                     }
@@ -1446,13 +1477,17 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                     case 'saveMdAsSubpage': {
                         if (message.sidePanelFilePath && message.dataUrl) {
                             try {
-                                const r = saveDroppedMdAsSubpage(message.sidePanelFilePath, dataUrlToUtf8(message.dataUrl), message.fileName || 'untitled.md');
+                                const mdName = message.fileName || 'untitled.md';
+                                const mdBody = dataUrlToUtf8(message.dataUrl);
+                                const r = saveDroppedMdAsSubpage(message.sidePanelFilePath, mdBody, mdName);
                                 webviewPanel.webview.postMessage({
                                     type: 'insertSubpageLink',
                                     markdownPath: r.relPath,
                                     title: r.title,
                                     sidePanelFilePath: message.sidePanelFilePath,
                                 });
+                                // spec 20261119-1746 D4: 中身だけ届いた md の画像・📎・subpage は運べない（あれば 1 回知らせる）
+                                queueDropWithoutPath(mdName, mdBody);
                             } catch (e) {
                                 console.error('[Outliner] saveMdAsSubpage error:', e);
                             }
@@ -1462,18 +1497,43 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                     case 'readAndInsertMdAsSubpage': {
                         if (message.sidePanelFilePath && message.filePath) {
                             try {
-                                const content = fs.readFileSync(message.filePath, 'utf8');
-                                const r = saveDroppedMdAsSubpage(message.sidePanelFilePath, content, path.basename(message.filePath));
+                                // spec 20261119-1746 D3（M2）: 場所の分かる md は画像・📎・subpage も運ぶ（containment = その md のフォルダ）
+                                const mdHtml: HtmlAssetOutcome[] = [];
+                                const r = saveDroppedMdAsSubpageFromPath(message.sidePanelFilePath, message.filePath, {
+                                    imageDir: flatLayout.resolveImagesDirForMd(message.sidePanelFilePath),
+                                    fileDir: flatLayout.resolveFilesDirForMd(message.sidePanelFilePath),
+                                    htmlResults: mdHtml,
+                                });
                                 webviewPanel.webview.postMessage({
                                     type: 'insertSubpageLink',
                                     markdownPath: r.relPath,
                                     title: r.title,
                                     sidePanelFilePath: message.sidePanelFilePath,
                                 });
+                                queueHtmlAssetResults(mdHtml);   // md エディタは 1 ファイル 1 message — drop ぶんまとめて 1 回
                             } catch (e) {
                                 console.error('[Outliner] readAndInsertMdAsSubpage error:', e);
                             }
                         }
+                        break;
+                    }
+
+                    // 2026-09-05 FR-DFI-02 / spec 20261119-1746 M3: sidepanel md へのフォルダの D&D（エクスプローラー・
+                    // 場所の取れた Finder）。dir を展開して返す（webview は 1 ファイルの経路を順に呼ぶ）。editorProvider /
+                    // notes と同じ展開。standalone outliner の md の EditorInstance は sidepanel だけなので sidePanelMessage で届ける
+                    case 'resolveDroppedPaths': {
+                        // 裁定 R37: 上限（2000 件 / 深さ 20）に当たったら黙って切り捨てず警告 1 回（Import folder と同じ文言）
+                        const expandLimit: { truncated?: boolean; tooDeep?: boolean } = {};
+                        const files = expandDroppedPathsToFiles(
+                            Array.isArray(message.paths) ? (message.paths as unknown[]).map(String) : [],
+                            undefined, undefined, expandLimit);
+                        if (expandLimit.truncated || expandLimit.tooDeep) {
+                            vscode.window.showWarningMessage(t('importFolderTooMany'));
+                        }
+                        webviewPanel.webview.postMessage({
+                            type: 'sidePanelMessage',
+                            data: { type: 'droppedPathsResolved', requestId: message.requestId ?? null, files, sidePanelFilePath: message.sidePanelFilePath ?? null },
+                        });
                         break;
                     }
 
@@ -1486,6 +1546,23 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                             }
                             const srcPath = message.filePath;
                             const originalName = path.basename(srcPath);
+                            if (isHtmlFileName(originalName)) {
+                                // spec 20261119-1746 M2: HTML は参照先ごと（HTML → files/、画像 → images/。containment = HTML のフォルダ）
+                                const h = copyFileEntity(srcPath,
+                                    htmlDestForNote(flatLayout.resolveImagesDirForMd(message.sidePanelFilePath), filesDir), originalName);
+                                if (!h) {
+                                    console.error('[Outliner] readAndInsertFile error: HTML not copied:', srcPath);
+                                    break;
+                                }
+                                webviewPanel.webview.postMessage({
+                                    type: 'insertFileLink',
+                                    markdownPath: path.relative(path.dirname(message.sidePanelFilePath), h.destAbs).replace(/\\/g, '/'),
+                                    fileName: h.newName,
+                                    sidePanelFilePath: message.sidePanelFilePath // FR: 宛先=sidepanel
+                                });
+                                if (h.html) { queueHtmlAssetResults([{ name: originalName, result: h.html }]); }   // drop ぶんまとめて 1 回
+                                break;
+                            }
                             let destFileName = originalName;
                             let destPath = path.join(filesDir, destFileName);
                             let counter = 1;

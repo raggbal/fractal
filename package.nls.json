@@ -44,6 +44,6 @@
   "config.toolbarMode.title": "Toolbar",
   "config.translateTerminology.description": "A CSV or TMX file of your terms (absolute, ~, or relative to the workspace), or the name of a terminology already in Amazon Translate. Upload a file with \"Fractal: Update Translate Terminology\" (it is named after the file).",
   "config.translateTerminology.title": "Translation terminology",
-  "config.viewerHtmlAllowScripts.description": "Run the scripts of HTML files opened in the file viewer, in a sandbox (no access to your files; fetch / XHR are blocked). Each file can still be switched with the viewer's \"Allow scripts\" button.",
+  "config.viewerHtmlAllowScripts.description": "Run the scripts of HTML files opened in the file viewer, in a sandbox. The scripts can see the images, styles, fonts and scripts next to the HTML that the viewer embeds into the page, but no other files; fetch / XHR are blocked. Each file can still be switched with the viewer's \"Allow scripts\" button.",
   "config.viewerHtmlAllowScripts.title": "Run scripts in HTML files"
 }

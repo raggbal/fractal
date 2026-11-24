@@ -76,6 +76,14 @@
                 sidePanel: { open: false, filePath: null, scrollTop: 0 },
             };
         }
+        /**
+         * file タブを複製するとき（Duplicate Tab・＋）に引き継ぐ viewer の表示素材（FR-FV-13 の extra と同じ形）。
+         * 無いと複製したタブは kind も URL も無く開けず、html の埋め込みの一覧も落ちる（spec 20261119-1746 SEC-1）
+         */
+        function viewerExtraOf(tab) {
+            if (!tab || tab.kind !== 'file') return undefined;
+            return { viewerKind: tab.viewerKind, viewerFileUri: tab.viewerFileUri, viewerEmbedAllow: tab.viewerEmbedAllow };
+        }
         function basenameNoExt(fp) {
             if (!fp) return tmsg('tabUntitled', 'Untitled');
             var base = String(fp).replace(/^.*[\/\\]/, '');
@@ -122,7 +130,10 @@
                     window.__viewerSidePanel.close();
                 }
                 if (window.__viewerDispatcher && typeof window.__viewerDispatcher.showViewer === 'function') {
-                    window.__viewerDispatcher.showViewer(tab.viewerKind, tab.viewerFileUri, tab.title, tab.filePath, { inTab: true });
+                    // viewerEmbedAllow: タブを開いたときに host が実体で確かめた html の埋め込みの一覧（spec 20261119-1746 SEC-1）。
+                    // 再活性化でも同じ一覧で開く（無いタブは埋め込まない）
+                    window.__viewerDispatcher.showViewer(tab.viewerKind, tab.viewerFileUri, tab.title, tab.filePath,
+                        { inTab: true, embedAllow: tab.viewerEmbedAllow });
                 }
                 return;
             }
@@ -212,7 +223,7 @@
             // FR-TB-05: 同じファイルを完全独立の新タブで開く（+ ボタンと同ロジック）。
             // folder タブは updateData（syncActiveFile での title 補正）が来ないため title を明示継承
             addTabMenuItem(menu, tmsg('tabDuplicate', 'Duplicate Tab'), function() {
-                openInNewTab(tab.filePath, tab.kind, tab.kind === 'folder' ? tab.title : undefined);
+                openInNewTab(tab.filePath, tab.kind, tab.kind === 'folder' ? tab.title : undefined, viewerExtraOf(tab));
             });
             // FR-TB-04: このタブだけ残して他を全部閉じる
             addTabMenuItem(menu, tmsg('tabCloseOthers', 'Close Other Tabs'), function() {
@@ -347,7 +358,7 @@
                 addBtn.setAttribute('aria-label', tmsg('tabNewAria', 'New tab (duplicate current)'));
                 addBtn.addEventListener('click', function() {
                     var cur = getActive();
-                    if (cur) openInNewTab(cur.filePath, cur.kind, cur.kind === 'folder' ? cur.title : undefined);
+                    if (cur) openInNewTab(cur.filePath, cur.kind, cur.kind === 'folder' ? cur.title : undefined, viewerExtraOf(cur));
                 });
                 tabBarEl.appendChild(addBtn);
             }
@@ -359,7 +370,8 @@
         }
 
         // ── 公開: 新タブを開く（FR-TAB-02。extra は FR-FV-13 — file タブの viewer 表示素材
-        //   { viewerKind: 'pdf'|'html', viewerFileUri } を TabState にマージ。既存呼び出しは不変） ──
+        //   { viewerKind: 'pdf'|'html', viewerFileUri, viewerEmbedAllow? } を TabState にマージ。既存呼び出しは不変。
+        //   viewerEmbedAllow = html の埋め込みの一覧 — spec 20261119-1746 SEC-1） ──
         function openInNewTab(filePath, kind, title, extra) {
             if (!filePath) return null;
             // 現アクティブの状態を退避 + flush（unload 前）

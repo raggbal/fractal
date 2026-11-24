@@ -1769,7 +1769,12 @@ var notesFilePanel = (function() {
         var raw = '';
         try { raw = e.dataTransfer.getData('application/vnd.code.uri-list') || ''; } catch (err) { raw = ''; }
         var uris = raw.split(/\r?\n/).map(function(s) { return s.trim(); }).filter(Boolean);
-        if (uris.length === 0) return;
+        registerDroppedUris(uris, parentId, index);
+    }
+    // URI の列を host へ（host が場所から読んで登録。フォルダは tree フォルダ + 中身）。
+    // エクスプローラーの uri-list と、場所の取れた Finder の D&D（spec 20261119-1746 D4）が共用する
+    function registerDroppedUris(uris, parentId, index) {
+        if (uris.length === 0) { return; }
         if (typeof bridge.notesRegisterExternalUris === 'function') {
             bridge.notesRegisterExternalUris(uris, parentId, index);
         }
@@ -1797,7 +1802,16 @@ var notesFilePanel = (function() {
     //          その他 → readAsArrayBuffer → base64 → {kind:'file', name, bytes}（添付 file 経路 新設）。
     // 50MB 超の file は per-file で skip し bridge.notifyError で明示通知（旧 registerExternalMdFiles の
     // 「非 md を silent skip」は撤廃）。md/file が 0 件なら bridge を呼ばない。挿入位置は呼び出し側が決定。
+    // spec 20261119-1746 D4: 落とした全項目の場所が取れた（Electron 版の preload が出す）ときは、エクスプローラーからの
+    // D&D と同じ registerDroppedUris（host が場所から読む。HTML・md が参照するファイルも運べる / フォルダもそのまま /
+    // 50MB の上限なし）。取れない（VS Code 版）ときは下の従来の中身の経路。場所は drop の最中に同期で読む
     function registerExternalDroppedFiles(e, parentId, index) {
+        var finderUris = (window.__fractalFinderDrop && typeof bridge.notesRegisterExternalUris === 'function')
+            ? window.__fractalFinderDrop.uris(e.dataTransfer) : null;
+        if (finderUris) {
+            registerDroppedUris(finderUris, parentId, index);
+            return;
+        }
         var files = [];
         // 2026-09-05 R27: Finder のフォルダ（DirectoryEntry）は中身を読んで tree フォルダとして登録
         //（reader は outliner.js の __outlinerReadDirectoryEntry を共用 — notes は常に同 document）

@@ -1,9 +1,12 @@
 // export-bundle-host — md export bundle の VS Code 依存部分（フォルダ選択 + 実行 + 通知）。
 // 3 provider（notes / standalone md / outliner sidepanel）が共通で使う（FR-EX-03）。
 // root md 解決は各 provider が行い、ここには解決済みの絶対パスが渡る。
+// spec 20261119-1746-html-asset-import（E1 / E3）: bundle に運んだ HTML の参照先を運べなかった分（外・失敗・上限）は
+// 操作ぶんまとめてここで 1 回だけ知らせる（result.html → notifyHtmlAssetResults）。
 import * as vscode from 'vscode';
 import { exportBundle, ExportOptions } from './md-export-core';
 import { runOutlinerNodesExportBundle, OutlinerPasteNode } from './paste-asset-handler';
+import { notifyHtmlAssetResults } from './html-asset-notify';
 
 /**
  * フォルダ選択ダイアログを出し、選ばれたら root md を起点に bundle を出力する。
@@ -30,6 +33,8 @@ export async function runExportBundle(rootMdAbs: string, options: ExportOptions,
     } else {
         vscode.window.showErrorMessage(`Export failed: ${result.error || 'unknown error'}`);
     }
+    // spec 20261119-1746 D2 / D7（E3）: 📎 の HTML の結果は操作ぶんまとめて 1 回（失敗した bundle では html が無い）
+    notifyHtmlAssetResults(result.html || []);
 }
 
 /**
@@ -56,4 +61,6 @@ export async function runExportOutlinerNodesBundle(args: {
     } else {
         vscode.window.showErrorMessage(`Export failed: ${result.error || 'unknown error'}`);
     }
+    // spec 20261119-1746 D2 / D7（E1）: file node と page md の 📎 の HTML の結果は操作ぶんまとめて 1 回
+    notifyHtmlAssetResults(result.html || []);
 }

@@ -44,6 +44,6 @@
   "config.toolbarMode.title": "Barra de herramientas",
   "config.translateTerminology.description": "Un archivo CSV o TMX con sus términos (absoluto, ~ o relativo al área de trabajo), o el nombre de una terminología que ya está en Amazon Translate. Suba un archivo con \"Fractal: Update Translate Terminology\" (toma el nombre del archivo).",
   "config.translateTerminology.title": "Terminología de traducción",
-  "config.viewerHtmlAllowScripts.description": "Ejecuta los scripts de los archivos HTML abiertos en el visor, en un entorno aislado (sin acceso a sus archivos; fetch / XHR bloqueados). Cada archivo se puede cambiar con el botón \"Allow scripts\" del visor.",
+  "config.viewerHtmlAllowScripts.description": "Ejecuta los scripts de los archivos HTML abiertos en el visor, en un entorno aislado. Los scripts ven las imágenes, estilos, fuentes y scripts que están junto al HTML y que el visor incrusta en la página, pero ningún otro archivo; fetch / XHR bloqueados. Cada archivo se puede cambiar con el botón \"Allow scripts\" del visor.",
   "config.viewerHtmlAllowScripts.title": "Ejecutar scripts de los archivos HTML"
 }

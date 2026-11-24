@@ -44,6 +44,6 @@
   "config.toolbarMode.title": "工具栏",
   "config.translateTerminology.description": "术语的 CSV 或 TMX 文件（绝对、~ 或相对于工作区），或 Amazon Translate 中已有的术语库名称。文件用“Fractal: Update Translate Terminology”上传（以文件名命名）。",
   "config.translateTerminology.title": "翻译术语库",
-  "config.viewerHtmlAllowScripts.description": "在沙盒中运行文件查看器打开的 HTML 文件的脚本（无法访问你的文件；fetch / XHR 被阻止）。每个文件仍可用查看器的“Allow scripts”按钮切换。",
+  "config.viewerHtmlAllowScripts.description": "在沙盒中运行文件查看器打开的 HTML 文件的脚本。脚本只能看到查看器嵌入页面的、HTML 旁边的图片、样式、字体和脚本，无法访问其他文件；fetch / XHR 被阻止。每个文件仍可用查看器的“Allow scripts”按钮切换。",
   "config.viewerHtmlAllowScripts.title": "运行 HTML 文件中的脚本"
 }

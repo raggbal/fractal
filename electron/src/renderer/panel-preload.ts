@@ -1,8 +1,14 @@
 /**
  * Preload of a Notes panel window (sandbox + contextIsolation, ADR-0013 / spec D3).
  *
- * The page gets exactly one global: acquireVsCodeApi() — VS Code's webview API (postMessage /
- * getState / setState), callable once like VS Code. Everything else stays in this isolated world:
+ * The page gets two globals:
+ *   acquireVsCodeApi()               VS Code's webview API (postMessage / getState / setState), callable once like VS Code
+ *   fractalElectron.getPathForFile   the path of a File the user dropped from Finder (webUtils; '' when the File
+ *                                    has no file behind it). VS Code never gives a webview this path, so the page
+ *                                    sends such drops by content there; with a path it takes the Explorer-drop
+ *                                    route and the host can carry what an HTML / md references (spec 20261119-1746 D4)
+ * Both exist only in the panel's own top frame (setUpPanel runs after the host checked the frame), never in the
+ * sandboxed viewer iframe. Everything else stays in this isolated world:
  *   page → host   acquireVsCodeApi().postMessage(msg)   → ipc 'fractal-panel:post'
  *   host → page   ipc 'fractal-panel:message'           → window.postMessage(msg) ('message' event, like VS Code)
  *   ready         DOMContentLoaded of this document     → ipc 'fractal-panel:content-ready' (generation)
@@ -15,7 +21,7 @@
  * A sandboxed preload can only require('electron'): the channel names are duplicated from
  * electron/src/main/ipc.ts — keep both in sync.
  */
-import { contextBridge, ipcRenderer, webFrame } from 'electron';
+import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron';
 
 const CH = {
     init: 'fractal-panel:init',
@@ -89,6 +95,20 @@ function setUpPanel(reply: InitReply): void {
             },
             getState: () => state,
         };
+    });
+
+    // --- the path of a dropped file (spec 20261119-1746 D4) ---
+    // Only a File the user dropped or picked has a path; a File the page made itself gives ''. Anything that is not
+    // a File gives '' too (webUtils throws on it), so the page can call it on every dropped item.
+    contextBridge.exposeInMainWorld('fractalElectron', {
+        getPathForFile: (file: unknown): string => {
+            try {
+                const p = webUtils.getPathForFile(file as File);
+                return typeof p === 'string' ? p : '';
+            } catch {
+                return '';
+            }
+        },
     });
 
     // --- host → page ---

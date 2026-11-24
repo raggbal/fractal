@@ -9,6 +9,7 @@
  * このモジュールは:
  *   1. 削除前に「src Note の残留 item（他 .out の node.images/filePath + 他 .md 本文）が
  *      同じアセットを参照していないか」を走査し、参照ありなら削除をスキップする。
+ *      spec 20261119-1746-html-asset-import D5: files/ の HTML（とそれがリンクする HTML・CSS）の参照も数える。
  *   2. アセット参照判定を basename の部分文字列一致でなく、md リンク/相対パスの
  *      完全一致で行う（`a.png` が `banana.png` に誤マッチしない）。
  *
@@ -18,9 +19,28 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { extractAllAssetRefs } from './paste-asset-handler';
+import { extractAllAssetRefs, normalizeMdLinkKeys } from './paste-asset-handler';
+import { collectHtmlRefsUnion, listAllFilesSync } from './cleanup-core';
+import { isHtmlFileName } from './html-asset-transfer';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const mdLinkParser = require('./markdown-link-parser');
 
 const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.bmp', '.ico']);
+
+/**
+ * spec 20261119-1746 data-safety F3c: macOS・Windows の既定のファイルシステムは名前の大文字小文字（macOS は Unicode の正規化も）を
+ * 区別しない。`Images/Logo.png` と書いた md・HTML も images/logo.png を使っている。残っている参照はたたんだ名前でも数え、
+ * たたんだ名前で比べる（多めに残す = 消しすぎない側）。
+ */
+const FOLD_NAMES = process.platform === 'darwin' || process.platform === 'win32';
+function foldName(name: string): string {
+    return name.normalize('NFC').toLowerCase();
+}
+
+/** collectSurvivingAssetRefs の結果に basename があるか（macOS・Windows はたたんだ名前で比べる） */
+export function hasSurvivingRef(surviving: Set<string>, basename: string): boolean {
+    return surviving.has(basename) || (FOLD_NAMES && surviving.has(foldName(basename)));
+}
 
 /** md 本文 or .out の参照文字列からアセット basename の集合を抽出（相対パスの最終要素）。 */
 function refBasenames(refs: string[]): Set<string> {
@@ -34,22 +54,62 @@ function refBasenames(refs: string[]): Set<string> {
     return set;
 }
 
-/** md 本文から画像/添付リンクの URL を抽出（`](url)` の url 部分）。 */
+/**
+ * md 本文から画像/添付リンクの URL を抽出（![alt](url) と [text](url) の両方）。
+ * spec 20261119-1746 data-safety F3c: 正典 parseMarkdownLinks で拾う（`<images/my pic.png>`・空白入りの URL・title も扱える。
+ * 旧 regex `[^)\s]+` は空白で切れて `<images/my` を数え、使用中の画像を消していた）。URL は normalizeMdLinkKeys で
+ * `<>`・title・`?#` を外し、生の形と decode した形の両方を返す（`my%20pic.png` は `my pic.png` も使っている）。
+ */
 function extractMdLinkUrls(body: string): string[] {
     const urls: string[] = [];
-    // ![alt](url) と [text](url) の両方。balanced ではないが基本形をカバー。
-    const re = /\]\(([^)\s]+)/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(body)) !== null) { urls.push(m[1]); }
+    for (const tok of mdLinkParser.parseMarkdownLinks(body) as Array<{ url?: string }>) {
+        for (const k of normalizeMdLinkKeys(tok.url || '')) { if (k) { urls.push(k); } }
+    }
     return urls;
+}
+
+export interface SurvivingRefOpts {
+    /**
+     * spec 20261119-1746-html-asset-import D5: 出ていく HTML（files/ の絶対パス）。この HTML は起点にしない（その参照も、その HTML
+     * 自身の名前も「残っている参照」に数えない）。それ以外の files/ の HTML は残る HTML として、その名前と参照する画像・ファイルを
+     * 残っている参照に数える。出ていく HTML でも、残る HTML がリンクしていれば、その HTML と参照先はリンク先として数える（消さない）。
+     */
+    excludeHtmlFiles?: Set<string>;
+}
+
+/**
+ * spec 20261119-1746-html-asset-import D5（paths.md R2）: note の files/（と {id}/files/・_notes_md/files/ — cleanup-core の
+ * listAllFilesSync と同じ範囲）の HTML（= 残る HTML）の名前と、それがたどる画像・ファイル（リンク先の HTML・CSS とその参照先も）の
+ * basename を refs に足す。使われている HTML かは問わない（安全側 = 消さない）。たどるのは正典（collectHtmlRefsUnion →
+ * collectHtmlAssetClosure）で、URL の文字参照・percent-encode・文字コードを戻した実体の名前で数える（`my%20pic.png` は `my pic.png`）。
+ * 上限なし: 上限で切ると残っている参照を落として消す側に倒れる。note の中に閉じるので note のファイル数で頭打ち。
+ */
+function addHtmlRefBasenames(mainFolderPath: string, exclude: Set<string> | undefined, refs: Set<string>): void {
+    const exLex = new Set<string>();
+    const exReal = new Set<string>();
+    for (const p of exclude ?? []) {
+        exLex.add(path.resolve(p));
+        try { exReal.add(fs.realpathSync(p)); } catch { /* 無い HTML は一覧にも出ない */ }
+    }
+    let listed: string[] = [];
+    try { listed = listAllFilesSync(mainFolderPath); } catch { return; }
+    const roots = listed.filter((p) => {
+        if (!isHtmlFileName(p) || exLex.has(path.resolve(p))) { return false; }
+        try { return !exReal.has(fs.realpathSync(p)); } catch { return false; }
+    });
+    if (roots.length === 0) { return; }
+    const { paths } = collectHtmlRefsUnion(roots, mainFolderPath, { maxFiles: Infinity, maxDepth: Infinity });
+    for (const p of paths) { refs.add(path.basename(p)); }
 }
 
 /**
  * src Note フォルダ内で、moving item（除外 id）を除いた残留 item が参照するアセット basename の集合を返す。
  * - 各 .out の node.images / node.filePath
- * - 各 .md（Note 直下 + legacy _notes_md/）の本文リンク
+ * - 各 .md（Note 直下 + legacy _notes_md/）の本文リンク（正典 parseMarkdownLinks。生の URL と decode した URL の両方 — spec 20261119-1746）
+ * - spec 20261119-1746-html-asset-import D5: files/ の HTML（opts.excludeHtmlFiles を除く）の名前と、それがたどる画像・ファイル
+ * - macOS・Windows は上の全部のたたんだ名前（小文字・NFC）も。照合は hasSurvivingRef で
  */
-export function collectSurvivingAssetRefs(mainFolderPath: string, excludeIds: Set<string>): Set<string> {
+export function collectSurvivingAssetRefs(mainFolderPath: string, excludeIds: Set<string>, opts?: SurvivingRefOpts): Set<string> {
     const refs = new Set<string>();
     const addAll = (s: Set<string>) => { for (const x of s) { refs.add(x); } };
 
@@ -90,6 +150,9 @@ export function collectSurvivingAssetRefs(mainFolderPath: string, excludeIds: Se
             }
         }
     }
+    addHtmlRefBasenames(mainFolderPath, opts?.excludeHtmlFiles, refs);
+    // spec 20261119-1746 data-safety F3c: macOS・Windows はたたんだ名前も（比べるのは hasSurvivingRef）
+    if (FOLD_NAMES) { for (const r of Array.from(refs)) { refs.add(foldName(r)); } }
     return refs;
 }
 
@@ -166,15 +229,16 @@ export function collectSurvivingMdLinkRefs(mainFolderPath: string, excludeIds: S
 export function cleanupMovedAssets(
     mainFolderPath: string,
     movedIds: Set<string>,
-    deleteCandidates: { absPath: string; recursive: boolean; isSharedAsset: boolean }[]
+    deleteCandidates: { absPath: string; recursive: boolean; isSharedAsset: boolean }[],
+    opts?: SurvivingRefOpts
 ): string[] {
-    const surviving = collectSurvivingAssetRefs(mainFolderPath, movedIds);
+    const surviving = collectSurvivingAssetRefs(mainFolderPath, movedIds, opts);
     const deleted: string[] = [];
     for (const c of deleteCandidates) {
         if (!fs.existsSync(c.absPath)) { continue; }
         if (c.isSharedAsset) {
             const base = path.basename(c.absPath);
-            if (surviving.has(base)) {
+            if (hasSurvivingRef(surviving, base)) {
                 // 残留 item がまだ参照 → 削除しない（データロス防止）
                 continue;
             }

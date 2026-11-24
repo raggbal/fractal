@@ -10,9 +10,13 @@
 // 既存 exported util のみ使う（paste-asset-handler.ts は変更しない）:
 //   extractAllAssetRefs / applyLinkUrlRewrites / generateUniqueFileNamePreserving
 //   + buildUniqueDrawioName（drawioTemplate）。
+// spec 20261119-1746（E3 / B3）: 📎 の HTML は HTML の正典（transferHtmlWithAssets）で参照先ごと bundle へ運ぶ。
 import * as fs from 'fs';
 import * as path from 'path';
-import { extractAllAssetRefs, applyLinkUrlRewrites } from './paste-asset-handler';
+import { extractAllAssetRefs, applyLinkUrlRewrites, mdCoords } from './paste-asset-handler';
+import type { HtmlAssetOutcome } from './paste-asset-handler';
+import { isHtmlFileName, htmlDestForNote, transferHtmlWithAssets } from './html-asset-transfer';
+import type { HtmlTransferResult } from './html-asset-transfer';
 import { buildUniqueDrawioName } from './drawioTemplate';
 
 export interface ExportOptions {
@@ -29,6 +33,8 @@ export interface ExportResult {
     imageCount: number;
     fileCount: number;
     error?: string;
+    /** spec 20261119-1746: 運んだ 📎 の HTML ごとの結果（呼ぶ側が notifyHtmlAssetResults に 1 回渡す） */
+    html?: HtmlAssetOutcome[];
 }
 
 type ReadBody = (abs: string) => string | null;
@@ -219,6 +225,34 @@ export function exportBundle(args: {
             return (toFiles ? 'files/' : 'images/') + unique;
         };
 
+        // spec 20261119-1746 E3: 📎 の HTML は参照先ごと（HTML → files/、画像 → images/、ほか → files/）。
+        // HTML の本文は非信頼入力なので、参照先は「その md の座標」（md の dir・images/・files/）の中だけ運ぶ（D2）。
+        // エンジンは実在で -N を付けるので、書いた名前を used に足して後の copyAsset と衝突させない。
+        const html: HtmlAssetOutcome[] = [];
+        const listDir = (d: string): string[] => { try { return fs.readdirSync(d); } catch { return []; } };
+        const copyHtml = (srcAbs: string, mdAbs: string): string | null => {
+            if (fileMemo.has(srcAbs)) { return 'files/' + fileMemo.get(srcAbs)!; }
+            if (!fileExists(srcAbs)) { return null; }
+            const imgBefore = listDir(imagesDir).length;
+            const fileBefore = listDir(filesDir).length;
+            const c = mdCoords(mdAbs);
+            let r: HtmlTransferResult;
+            try {
+                r = transferHtmlWithAssets(srcAbs, htmlDestForNote(imagesDir, filesDir), {
+                    sourceRoots: [c.mdDir, c.imageDir, c.fileDir],
+                });
+            } catch { return null; }
+            const imgNames = listDir(imagesDir);
+            const fileNames = listDir(filesDir);
+            for (const n of imgNames) { usedImg.add(n.toLowerCase()); }
+            for (const n of fileNames) { usedFile.add(n.toLowerCase()); }
+            imageCount += imgNames.length - imgBefore;
+            fileCount += fileNames.length - fileBefore;   // HTML 本体と、参照先の CSS・PDF 等
+            fileMemo.set(srcAbs, r.newName);
+            html.push({ name: path.basename(srcAbs), result: r });
+            return 'files/' + r.newName;
+        };
+
         // 4) 各 md を処理: アセットコピー + 本文リンク書換 → bundle に write
         for (const abs of closure) {
             const body0 = readBody(abs);
@@ -233,10 +267,10 @@ export function exportBundle(args: {
                 const rel = copyAsset(srcAbs, isDrawio(ref));
                 if (rel && rel !== ref) renames.set(ref, rel);
             }
-            // 添付 → files/
+            // 添付 → files/（HTML は参照先ごと — spec 20261119-1746 E3）
             for (const ref of refs.files) {
                 const srcAbs = path.isAbsolute(ref) ? path.resolve(ref) : path.resolve(curDir, ref);
-                const rel = copyAsset(srcAbs, true);
+                const rel = isHtmlFileName(srcAbs) ? copyHtml(srcAbs, abs) : copyAsset(srcAbs, true);
                 if (rel && rel !== ref) renames.set(ref, rel);
             }
             // md-to-md リンク（両種別）→ nameMap の bundle 相対名（越境可の target 解決）
@@ -255,7 +289,7 @@ export function exportBundle(args: {
             fs.writeFileSync(path.join(bundleDir, nameMap.get(abs)!), body, 'utf8');
         }
 
-        return { ok: true, bundleDir, mdCount: closure.length, imageCount, fileCount };
+        return { ok: true, bundleDir, mdCount: closure.length, imageCount, fileCount, html };
     } catch (e) {
         return {
             ok: false,

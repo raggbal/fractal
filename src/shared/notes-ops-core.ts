@@ -20,7 +20,8 @@ import { extractFirstH1, setFirstH1, writeFileIfChanged } from './md-h1-utils';
 import { resolveSubpageTitle } from './md-subpage-utils';
 import { importMdFiles } from './markdown-import';
 import { moveSubtreeToOtherOut, collectSubtreeIds, OutDoc, OutNode } from './out-node-move';
-import { handlePageAssets, copyImageAssets, copyFileAsset, extractAllAssetRefs } from './paste-asset-handler';
+import { handlePageAssets, copyImageAssets, handleFileAsset, extractAllAssetRefs } from './paste-asset-handler';
+import type { HtmlAssetOutcome } from './paste-asset-handler';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 小さな書式・位置の正典
@@ -393,7 +394,9 @@ export function transferOutNodesToOtherNoteCore(
     srcOutPath: string,
     targetOutFilePath: string,
     nodeIds: string[],
-    idSeed?: string
+    idSeed?: string,
+    // spec 20261119-1746: HTML を参照先ごと運んだ結果（外を指す・失敗・上限）を積む受け皿（呼ぶ側が 1 回知らせる）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): TransferNodesToOtherNoteResult | null {
     if (!fs.existsSync(srcOutPath) || !fs.existsSync(targetOutFilePath)) { return null; }
     const srcData = JSON.parse(fs.readFileSync(srcOutPath, 'utf8')) as OutDoc;
@@ -409,6 +412,7 @@ export function transferOutNodesToOtherNoteCore(
     const dstPagesDir = resolvePagesDir(targetOutFilePath, dstOutDir, dstHints);
     const srcFilesDir = resolveFilesDir(srcOutPath, srcOutDir, srcHints);
     const dstFilesDir = resolveFilesDir(targetOutFilePath, dstOutDir, dstHints);
+    const dstImagesDir = resolveImagesDir(targetOutFilePath, dstOutDir, dstHints);
 
     const pageIdMap: Record<string, string> = {};
     const srcAssetCandidates: string[] = [];
@@ -440,6 +444,7 @@ export function transferOutNodesToOtherNoteCore(
                 const r = handlePageAssets({
                     srcOutDir, srcPagesDir, destOutDir: dstOutDir, destPagesDir: dstPagesDir,
                     pageId: n.pageId, newPageId, nodeImages: images, sameDirSkip: false,
+                    htmlResults: opts?.htmlResults,
                 });
                 pageIdMap[n.pageId] = newPageId;
                 n.pageId = newPageId;
@@ -454,10 +459,13 @@ export function transferOutNodesToOtherNoteCore(
             if (n.filePath) {
                 const abs = safeResolveUnderDir(srcOutDir, n.filePath);
                 if (abs) { srcAssetCandidates.push(abs); }
-                const r = copyFileAsset({
+                // HTML なら参照先ごと（画像は移動先の .out の images へ — spec 20261119-1746 C1）
+                const r = handleFileAsset({
                     srcOutDir, srcFileDir: srcFilesDir, destOutDir: dstOutDir, destFileDir: dstFilesDir, filePath: n.filePath,
+                    useCollisionSuffix: true, sameDirSkip: false, destImageDir: dstImagesDir,
                 });
                 if (r.newFilePath) { n.filePath = r.newFilePath; }
+                if (r.html && opts?.htmlResults) { opts.htmlResults.push({ name: path.basename(abs || n.filePath), result: r.html }); }
             }
         }
     }
@@ -485,9 +493,11 @@ export function transferOutNodesToOtherNoteCore(
  * 実体複製は DuplicationCore（paste-asset-handler の duplicate*Entity — ADRL-0078・uniquify 正典）。
  * 台帳は元 item の直後に新 item を挿入（title は uniquify サフィックス追従 — 名前の発明なし）。
  * 複製後の 2 item は資産を一切共有しない（1:1 所有維持）。folder link / 実フォルダは対象外。
+ * spec 20261119-1746 N20: HTML（file item・md の 📎・.out の node の添付）は参照先も複製する（C5〜C7）。
+ * 運んだ HTML の結果は opts.htmlResults に積む（知らせるのは呼ぶ側 — vscode はここでは触らない）。
  * @returns 新しい item id（失敗・対象外は null）
  */
-export function duplicateTreeItemEntity(fileManager: NotesFileManager, itemId: string): string | null {
+export function duplicateTreeItemEntity(fileManager: NotesFileManager, itemId: string, opts?: { htmlResults?: HtmlAssetOutcome[] }): string | null {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const dup = require('./paste-asset-handler');
     const structure = fileManager.getStructure();
@@ -522,7 +532,7 @@ export function duplicateTreeItemEntity(fileManager: NotesFileManager, itemId: s
             // eslint-disable-next-line @typescript-eslint/no-var-requires
             const { resolveMdFilesDir } = require('./flat-layout');
             const filesDir = resolveMdFilesDir(mainFolder);
-            const newName = dup.duplicateFileEntity(filesDir, filename);
+            const newName = dup.duplicateFileEntity(filesDir, filename, { htmlResults: opts?.htmlResults });
             const newId = NotesFileManager.generateOutlineId();
             const oldStem = path.basename(filename, path.extname(filename));
             const newStem = path.basename(newName, path.extname(newName));
@@ -537,7 +547,7 @@ export function duplicateTreeItemEntity(fileManager: NotesFileManager, itemId: s
         } else if (ext === 'md') {
             const mdPath = fileManager.getMdFilePath(itemId);
             if (!fs.existsSync(mdPath)) { return null; }
-            const r = dup.duplicateMdEntity(mdPath, mainFolder);
+            const r = dup.duplicateMdEntity(mdPath, mainFolder, { htmlResults: opts?.htmlResults });
             // 新 item id = 新 stem（getMdFilePath(id) = <note>/<id>.md の対応を保つ）
             structure.items[r.newStem] = {
                 type: 'file', id: r.newStem,
@@ -553,7 +563,7 @@ export function duplicateTreeItemEntity(fileManager: NotesFileManager, itemId: s
             // .out item（ext なし）
             const outPath = path.join(mainFolder, `${itemId}.out`);
             if (!fs.existsSync(outPath)) { return null; }
-            const r = dup.duplicateOutEntity(outPath, mainFolder);
+            const r = dup.duplicateOutEntity(outPath, mainFolder, { htmlResults: opts?.htmlResults });
             structure.items[r.newOutId] = {
                 type: 'file', id: r.newOutId,
                 title: titleWithSuffix(itemId, r.newOutId, item.title),

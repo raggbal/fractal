@@ -8,6 +8,9 @@
  * v12 拡張: processDropVscodeUrisImport() for VSCode Explorer D&D
  * (application/vnd.code.uri-list type) — uses importFiles/importMdFiles
  * directly with file paths for full relative image resolution support.
+ *
+ * spec 20261119-1746-html-asset-import: 場所の分かる D&D（Explorer）は HTML を参照先ごと・md を画像 / 📎 / subpage ごと
+ * 運ぶ（containment = そのファイルのフォルダ）。中身だけの D&D（Finder）はローカル参照の件数を結果に載せる（D4 の案内）。
  */
 
 import * as fs from 'fs';
@@ -17,6 +20,7 @@ import * as url from 'url';
 import { importFiles, importFilesCore } from './file-import';
 import { importMdFiles, importMdFilesCore } from './markdown-import';
 import { FOLDER_IMPORT_MAX_FILES, FOLDER_IMPORT_MAX_DEPTH } from './folder-import';
+import { isHtmlFileName, countLocalRefsInContent, HtmlTransferResult } from './html-asset-transfer';
 
 // ────────────────────────────────────────────
 // Types
@@ -27,10 +31,25 @@ export type DropImportItem =
     | { kind: 'image'; name: string; dataUrl: string }
     | { kind: 'file'; name: string; bytes: Uint8Array };
 
+/**
+ * spec 20261119-1746: HTML を参照先ごと運んだ結果のうち、知らせる分（name = 取り込んだ HTML の名前）。
+ * provider は notifyHtmlAssetResults([{ name, result: html }]) に渡す（createDropImportHandler の onHtmlAssets）。
+ */
+export interface DropHtmlOutcome {
+    name: string;
+    outside: string[];
+    failed: string[];
+    truncated: boolean;
+}
+
 export type DropImportResult =
-    | { kind: 'md'; ok: true; title: string; pageId: string }
+    // unresolvedRefs（spec 20261119-1746 D4）: 中身だけ届いた md が参照するローカルの画像・📎・subpage の数（運べなかった分）
+    // attachedHtml: 場所の分かる md の 📎 の HTML を参照先ごと運んだ結果（C2）と、md 自身が外を指して運ばなかった参照
+    //   （name = md のファイル名。D2 / D3 の件数の通知 — mdOutsideOutcome）
+    | { kind: 'md'; ok: true; title: string; pageId: string; unresolvedRefs?: number; unresolvedName?: string; attachedHtml?: DropHtmlOutcome[] }
     | { kind: 'image'; ok: true; imagePath: string; displayUri: string }
-    | { kind: 'file'; ok: true; title: string; filePath: string }
+    // html: 場所の分かる HTML を参照先ごと運んだ結果 / unresolvedRefs: 中身だけ届いた HTML・md のローカル参照の数
+    | { kind: 'file'; ok: true; title: string; filePath: string; html?: DropHtmlOutcome; unresolvedRefs?: number }
     | { kind: 'md' | 'image' | 'file'; ok: false; name: string; error: string };
 
 export interface DropImportContext {
@@ -131,12 +150,64 @@ export function saveImageFromDataUrl(
 }
 
 // ────────────────────────────────────────────
+// spec 20261119-1746-html-asset-import: 参照先の結果・件数（provider の通知用）
+// ────────────────────────────────────────────
+
+/** md として参照を数える名前か（Finder の file 項目の .markdown も数える — countLocalRefsInContent と同じ判定） */
+function isMdLikeName(name: string): boolean {
+    return /\.(md|markdown)$/i.test(String(name || ''));
+}
+
+/**
+ * D4: 中身だけ届いた HTML・md のローカル参照の数（HTML・md 以外は undefined = 結果に載せない）。
+ * 場所が分からないので運べない — provider が notifyDropWithoutPath で 1 回知らせる。
+ */
+function unresolvedRefsOf(name: string, content: Buffer | string): number | undefined {
+    if (!isHtmlFileName(name) && !isMdLikeName(name)) { return undefined; }
+    try { return countLocalRefsInContent(name, content); } catch { return 0; }
+}
+
+/** HTML を運んだ結果 → 結果に載せる分（D2 外・失敗・D7 上限） */
+function toDropHtmlOutcome(name: string, r: HtmlTransferResult): DropHtmlOutcome {
+    return { name, outside: r.outside, failed: r.failed, truncated: r.truncated };
+}
+
+/**
+ * 結果のうち、HTML を参照先ごと運んだもの（HTML 本体と md の 📎 の HTML）と、md が外を指して運ばなかった参照
+ * （md の attachedHtml に md の名前で入る — spec 20261119-1746 D3）。notifyHtmlAssetResults の入力形
+ */
+export function dropHtmlOutcomesOf(results: DropImportResult[]): Array<{ name: string; result: DropHtmlOutcome }> {
+    const out: Array<{ name: string; result: DropHtmlOutcome }> = [];
+    for (const r of results || []) {
+        if (r && r.ok && r.kind === 'file' && r.html) { out.push({ name: r.html.name, result: r.html }); }
+        if (r && r.ok && r.kind === 'md' && r.attachedHtml) {
+            for (const h of r.attachedHtml) { out.push({ name: h.name, result: h }); }
+        }
+    }
+    return out;
+}
+
+/** 結果のうち、中身だけ届いてローカル参照を運べなかったもの（notifyDropWithoutPath の入力形。0 件は入れない） */
+export function dropUnresolvedRefsOf(results: DropImportResult[]): Array<{ name: string; count: number }> {
+    const out: Array<{ name: string; count: number }> = [];
+    for (const r of results || []) {
+        if (r && r.ok && (r.kind === 'md' || r.kind === 'file') && (r.unresolvedRefs || 0) > 0) {
+            out.push({ name: (r.kind === 'md' && r.unresolvedName) || r.title, count: r.unresolvedRefs as number });
+        }
+    }
+    return out;
+}
+
+// ────────────────────────────────────────────
 // Main processing function
 // ────────────────────────────────────────────
 
 /**
  * Process dropped files import.
  * Groups items by kind, processes each group, and returns results in original order.
+ *
+ * spec 20261119-1746 D4: 中身だけ届く（元の場所が分からない）ので参照先は運べない。本体だけ入れ、
+ * HTML・md の結果に unresolvedRefs（ローカル参照の数）を載せる。ほかは今のまま。
  *
  * @param items Array of drop import items with kind, name, and content/dataUrl/bytes
  * @param ctx   Context with directories for file placement
@@ -175,7 +246,9 @@ export async function processDropFilesImport(
                     kind: 'md',
                     ok: true,
                     title: mr.title,
-                    pageId: mr.pageId
+                    pageId: mr.pageId,
+                    unresolvedRefs: unresolvedRefsOf(mdItems[i].name, mdItems[i].content),
+                    unresolvedName: mdItems[i].name // 案内にはファイル名を出す（title は H1）
                 };
             });
         } catch (err) {
@@ -213,11 +286,14 @@ export async function processDropFilesImport(
             });
             const fileResults = importFilesCore(fileItems, ctx.fileDir, ctx.outDir);
             fileResults.forEach((fr, i) => {
+                const refs = unresolvedRefsOf(fileItems[i].name, fileItems[i].buffer);
                 results[groups.file[i].idx] = {
                     kind: 'file',
                     ok: true,
                     title: fr.title,
-                    filePath: fr.filePath
+                    filePath: fr.filePath,
+                    // HTML・md 以外は今のまま（キーを足さない）
+                    ...(refs === undefined ? {} : { unresolvedRefs: refs })
                 };
             });
         } catch (err) {
@@ -248,6 +324,9 @@ export async function processDropFilesImport(
  * - No 50MB limit (no webview memory involved)
  * - .md files get full relative image resolution (sourceDir from fsPath)
  *  - Non-local schemes (not file:/vscode-remote:) are rejected with error (FR-RMT-01)
+ * - spec 20261119-1746 D3: .md は画像・📎・subpage を正典 copyMdPasteAssets で運ぶ（containment = md のフォルダ）
+ * - spec 20261119-1746 A3: HTML は参照先ごと（画像 → ctx.imageDir・ほか → ctx.fileDir。containment = HTML のフォルダ）。
+ *   結果の html に運べなかった分（外・失敗・上限）を載せる（provider が 1 回知らせる）
  *
  * @param uris Array of file:// / vscode-remote:// URIs from dataTransfer.getData(...)
  * @param ctx    Context with directories for file placement
@@ -313,40 +392,44 @@ export async function processDropVscodeUrisImport(
     const mdPaths: { fsPath: string; idx: number }[] = [];
     const imagePaths: { fsPath: string; name: string; idx: number }[] = [];
     const filePaths: { fsPath: string; idx: number }[] = [];
+    const htmlPaths: { fsPath: string; idx: number }[] = [];   // spec 20261119-1746 A3
 
     for (const p of parsed) {
         if (p.kind === 'md') {
             mdPaths.push({ fsPath: p.fsPath, idx: p.idx });
         } else if (p.kind === 'image') {
             imagePaths.push({ fsPath: p.fsPath, name: path.basename(p.fsPath), idx: p.idx });
+        } else if (isHtmlFileName(path.basename(p.fsPath))) {
+            htmlPaths.push({ fsPath: p.fsPath, idx: p.idx });
         } else {
             filePaths.push({ fsPath: p.fsPath, idx: p.idx });
         }
     }
 
     // Process .md files using existing importMdFiles (with full relative image resolution)
-    if (mdPaths.length > 0) {
+    // spec 20261119-1746 D3: fileDir を渡して正典（画像・📎・subpage + リンク書き換え・containment = md のフォルダ）へ。
+    // 1 件ずつ（📎 の HTML を運んだ結果と md の外の参照の件数をその md の結果に載せる・読めない md で結果の並びがずれない）
+    for (const p of mdPaths) {
         try {
-            const paths = mdPaths.map(p => p.fsPath);
-            const mdResults = importMdFiles(paths, ctx.pageDir, ctx.imageDir);
-
-            mdResults.forEach((mr, i) => {
-                results[mdPaths[i].idx] = {
-                    kind: 'md',
-                    ok: true,
-                    title: mr.title,
-                    pageId: mr.pageId
-                };
-            });
+            const htmlResults: Array<{ name: string; result: HtmlTransferResult }> = [];
+            const [mr] = importMdFiles([p.fsPath], ctx.pageDir, ctx.imageDir, { fileDir: ctx.fileDir, htmlResults });
+            if (!mr) {
+                throw new Error(`File not found or unreadable: ${p.fsPath}`);
+            }
+            results[p.idx] = {
+                kind: 'md',
+                ok: true,
+                title: mr.title,
+                pageId: mr.pageId,
+                ...(htmlResults.length > 0 ? { attachedHtml: htmlResults.map((h) => toDropHtmlOutcome(h.name, h.result)) } : {})
+            };
         } catch (err) {
-            mdPaths.forEach(p => {
-                results[p.idx] = {
-                    kind: 'md',
-                    ok: false,
-                    name: path.basename(p.fsPath),
-                    error: String(err)
-                };
-            });
+            results[p.idx] = {
+                kind: 'md',
+                ok: false,
+                name: path.basename(p.fsPath),
+                error: String(err)
+            };
         }
     }
 
@@ -391,6 +474,26 @@ export async function processDropVscodeUrisImport(
         }
     }
 
+    // spec 20261119-1746 A3: HTML は 1 件ずつ参照先ごと（本体 → fileDir・画像 → imageDir・ほか → fileDir）。
+    // containment は HTML のフォルダだけ（D2。外を指す参照は運ばず URL も元のまま = html.outside）
+    for (const h of htmlPaths) {
+        try {
+            const [fr] = importFiles([h.fsPath], ctx.fileDir, ctx.outDir, { imageDir: ctx.imageDir });
+            if (!fr) {
+                throw new Error(`File not found or unreadable: ${h.fsPath}`);
+            }
+            results[h.idx] = {
+                kind: 'file',
+                ok: true,
+                title: fr.title,
+                filePath: fr.filePath,
+                ...(fr.html ? { html: toDropHtmlOutcome(fr.title, fr.html) } : {})
+            };
+        } catch (err) {
+            results[h.idx] = { kind: 'file', ok: false, name: path.basename(h.fsPath), error: String(err) };
+        }
+    }
+
     return results;
 }
 
@@ -403,6 +506,16 @@ export interface DropImportHandlerDeps {
     postMessage: (msg: Record<string, unknown>) => void;
     getDisplayUri?: (filePath: string) => string;
     onFailed?: (names: string[]) => void;
+    /**
+     * spec 20261119-1746 D2 / D7: HTML を参照先ごと運んだ結果（1 回の drop ぶんをまとめて 1 回だけ呼ぶ。HTML が無ければ呼ばない）。
+     * provider は notifyHtmlAssetResults（html-asset-notify）を渡す。
+     */
+    onHtmlAssets?: (items: Array<{ name: string; result: DropHtmlOutcome }>) => void;
+    /**
+     * spec 20261119-1746 D4: 中身だけ届いた HTML・md のローカル参照（1 件以上あるものだけ・1 回の drop で 1 回）。
+     * provider は notifyDropWithoutPath（html-asset-notify）を渡す。
+     */
+    onDropWithoutPath?: (items: Array<{ name: string; count: number }>) => void;
 }
 
 /**
@@ -426,7 +539,23 @@ export function createDropImportHandler<P>(
         if (failed.length > 0 && deps.onFailed) {
             deps.onFailed(failed.map(f => f.name));
         }
-        deps.postMessage({ type: 'dropFilesResult', results, targetNodeId, position });
+        // spec 20261119-1746: 1 回の drop ぶんを集めてから 1 回だけ知らせる
+        const html = dropHtmlOutcomesOf(results);
+        if (html.length > 0 && deps.onHtmlAssets) {
+            deps.onHtmlAssets(html);
+        }
+        const noPath = dropUnresolvedRefsOf(results);
+        if (noPath.length > 0 && deps.onDropWithoutPath) {
+            deps.onDropWithoutPath(noPath);
+        }
+        // webview には運んだ結果（元の絶対パスの並び）を渡さない — 使わないうえ、パスを画面に出さない
+        const forWebview = results.map((r) => {
+            if (!r || !r.ok) { return r; }
+            // eslint-disable-next-line @typescript-eslint/no-unused-vars
+            const { html: _h, attachedHtml: _a, ...rest } = r as DropImportResult & { html?: unknown; attachedHtml?: unknown };
+            return rest as DropImportResult;
+        });
+        deps.postMessage({ type: 'dropFilesResult', results: forWebview, targetNodeId, position });
     };
 }
 

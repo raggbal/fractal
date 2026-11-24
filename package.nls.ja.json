@@ -44,6 +44,6 @@
   "config.toolbarMode.title": "ツールバー",
   "config.translateTerminology.description": "用語の CSV か TMX のファイル（絶対・~・ワークスペースからの相対）か、Amazon Translate に登録済みの用語集の名前。ファイルは「Fractal: Update Translate Terminology」でアップロードします（名前はファイル名から作ります）。",
   "config.translateTerminology.title": "翻訳の用語集",
-  "config.viewerHtmlAllowScripts.description": "ファイルビューアで開いた HTML のスクリプトを、隔離された枠の中で動かします（ほかのファイルには触れず、fetch・XHR は止まります）。ファイルごとにはビューアの「Allow scripts」で切り替えられます。",
+  "config.viewerHtmlAllowScripts.description": "ファイルビューアで開いた HTML のスクリプトを、隔離された枠の中で動かします。スクリプトから見えるのは、ビューアがページに埋め込む HTML の隣の画像・スタイル・フォント・スクリプトだけです（ほかのファイルには触れず、fetch・XHR は止まります）。ファイルごとにはビューアの「Allow scripts」で切り替えられます。",
   "config.viewerHtmlAllowScripts.title": "HTML ファイルのスクリプトを動かす"
 }

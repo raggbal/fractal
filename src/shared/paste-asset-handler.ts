@@ -13,6 +13,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { extractMarkdownImagePaths } from './markdown-image-utils';
 import { buildUniqueDrawioName } from './drawioTemplate';
+import {
+    HtmlSourceOutsideRootsError, isHtmlFileName, htmlDestForNote, htmlDestAdjacent, transferHtmlWithAssets, isRealPathUnderRoots,
+} from './html-asset-transfer';
+import type { HtmlDest, HtmlTransferResult } from './html-asset-transfer';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const parser = require('./markdown-link-parser');
 
@@ -22,6 +26,81 @@ export interface PasteAssetResult {
 
 function ensureDir(dir: string): void {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// spec 20261119-1746-html-asset-import: file 実体のコピーで HTML を参照先ごと運ぶ（paths.md の C1〜C7 / E1）
+// ────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 運んだ HTML 1 つ分の結果（name = 元の HTML の名前）。opt-in の out-param / 返り値で呼ぶ側へ返す。
+ * 呼ぶ側は 1 回の操作ぶん集めてから notifyHtmlAssetResults に 1 回だけ渡す（vscode はここでは触らない）。
+ */
+export interface HtmlAssetOutcome {
+    name: string;
+    result: HtmlTransferResult;
+}
+
+/**
+ * containment の root から空・重複を落とす。空文字は realpath で cwd になり「全部許す」になるため必ず落とす
+ * （md の選択範囲の Export folder は srcOutDir = '' で呼ぶ）。
+ */
+function htmlRoots(roots: Array<string | null | undefined>): string[] {
+    return Array.from(new Set(roots.filter((r): r is string => typeof r === 'string' && r.trim() !== '')));
+}
+
+/**
+ * md の 📎 が HTML のとき（C2 / C3 / C4）: 参照先ごと md と同じ座標へ運ぶ
+ * （HTML = destFileDir、画像 = destImageDir、ほか = destFileDir）。HTML の本文は非信頼入力なので
+ * containment は sourceRoots（呼ぶ側の restrictSourceRoots か元 note の座標）で必ず掛ける — L-20260820-g09。
+ * report: 参照先はエンジンが記録し、HTML 本体はここで copied / copyFailed に記録する。
+ * @returns 運んだ HTML の絶対パス / null = HTML 本体を運べなかった（リンクは元のまま）
+ */
+function transferMdAttachedHtml(
+    srcAbs: string,
+    destImageDir: string,
+    destFileDir: string,
+    sourceRoots: Array<string | null | undefined>,
+    report?: MdPasteAssetReport,
+    htmlResults?: HtmlAssetOutcome[],
+    // spec 20261119-1746: 同じ linkedfd の中で動かす・複製するときは 'embedded'（<a href> の先は運ばず元を指す）
+    followLinks?: 'all' | 'embedded',
+): string | null {
+    const roots = htmlRoots(sourceRoots);
+    try {
+        // 📎 の中かどうかは呼ぶ側が文字列で見ている。symlink で外の HTML を指していたら運ばない（実体で判定 — L-20260820-g09）
+        const r = transferHtmlWithAssets(srcAbs, htmlDestForNote(destImageDir, destFileDir), {
+            sourceRoots: roots, report, requireSourceUnderRoots: roots.length > 0, followLinks,
+        });
+        report?.copied.push(srcAbs);
+        htmlResults?.push({ name: path.basename(srcAbs), result: r });
+        return r.destHtmlPath;
+    } catch (e) {
+        if (e instanceof HtmlSourceOutsideRootsError) { report?.skipped.push(srcAbs); return null; }
+        report?.copyFailed.push(srcAbs);
+        return null;
+    }
+}
+
+/**
+ * md の 1 枚取り込み（D3）で、元のフォルダの外を指して運ばなかった参照を HTML と同じ通知の形にする（D2「件数を知らせる」）。
+ * report.skipped のうち実在するもの = 外を指した参照（無いものは数えない）。0 件なら null。
+ * reported（任意）: 同じ取り込みで 📎 の HTML が自分の outcome に出した外の参照（report.skipped にも入る）は引く
+ * （同じパスを md と HTML の 2 回数えない — spec 20261119-1746）。
+ */
+export function mdOutsideOutcome(
+    name: string,
+    report: MdPasteAssetReport,
+    reported?: Array<{ result: { outside: string[] } } | null | undefined>,
+): HtmlAssetOutcome | null {
+    const already = new Set<string>();
+    for (const o of reported || []) { for (const p of o?.result?.outside || []) { already.add(path.resolve(p)); } }
+    const outside = Array.from(new Set(report.skipped.filter((p) => {
+        if (already.has(path.resolve(p))) { return false; }
+        try { return fs.existsSync(p); } catch { return false; }
+    })));
+    if (outside.length === 0) { return null; }
+    return { name, result: { destHtmlPath: '', newName: name, copied: [], failed: [], outside, missing: [], truncated: false } };
 }
 
 function resolveSourceImage(ref: string, srcOutDir: string, srcPagesDir: string): string | null {
@@ -101,10 +180,11 @@ export function isUnderNoteDir(target: string, noteDir: string): boolean {
  * source containment（reviewer iter1 SEC-1）: 解決済み資産パスが許可 roots のいずれかの配下か。
  * roots 未指定 = 制限なし（paste 直接経路の既存挙動 — 絶対パス import は spec pin 済みの仕様）。
  * 指定時 = ディスク上の md 本文（非信頼入力）由来の絶対パス /../ escape 参照を複製対象から外す。
+ * 判定は実体（参照先も roots も realpath）。roots の中の symlink が外を指していたら外（spec 20261119-1746 D2 / SEC-2）。
  */
 function isRefUnderRoots(srcAbs: string, roots?: string[]): boolean {
     if (!roots || roots.length === 0) return true;
-    return roots.some((r) => isUnderNoteDir(srcAbs, r));
+    return isRealPathUnderRoots(srcAbs, roots);
 }
 
 /**
@@ -160,7 +240,8 @@ export function collectMdLinkClosure(
             if (!ref.isSubpage) { continue; } // 参照リンクは follow しない（複製しない）
             const url = ref.url;
             const target = path.isAbsolute(url) ? path.resolve(url) : path.resolve(curDir, url);
-            if (!isUnderNoteDir(target, sourceMdDir) || !fs.existsSync(target)) {
+            // 中かどうかは実体で見る（sourceMdDir の中の symlink が外の md を指していたら外 — spec 20261119-1746 SEC-2）
+            if (!fs.existsSync(target) || !isRealPathUnderRoots(target, [sourceMdDir])) {
                 external.add(target); // 自note外 subpage or 解決不能 → 複製しない（ADRL-0002）
                 continue;
             }
@@ -267,6 +348,8 @@ function copyAssetsAndRewriteForMd(
     imgCopier?: (srcAbs: string, desiredName: string) => string,
     restrictSourceRoots?: string[],
     report?: MdPasteAssetReport,
+    // spec 20261119-1746 C3: 📎 の HTML の containment（restrictSourceRoots が無い paste 経路では元 note の座標）と結果の受け皿
+    html?: { sourceRoots?: string[]; results?: HtmlAssetOutcome[]; followLinks?: 'all' | 'embedded' },
 ): string {
     const destMdDir = path.dirname(destMdAbs);
     const refs = extractAllAssetRefs(body);
@@ -302,6 +385,14 @@ function copyAssetsAndRewriteForMd(
         if (!fs.existsSync(src)) { report?.skipped.push(src); continue; }
         if (!isRefUnderRoots(src, restrictSourceRoots)) { report?.skipped.push(src); continue; } // SEC-1: roots 外は複製しない
         ensureDir(destFileDir);   // FR-ACC-02: 実体をコピーするときだけ作る
+        if (!isDrawio(ref) && isHtmlFileName(src)) {
+            // spec 20261119-1746 C3: subpage closure の 📎 の HTML も参照先ごと（画像 → destImageDir・ほか → destFileDir）
+            const roots = restrictSourceRoots && restrictSourceRoots.length > 0
+                ? restrictSourceRoots : (html?.sourceRoots || [curDir]);
+            const d = transferMdAttachedHtml(src, destImageDir, destFileDir, roots, report, html?.results, html?.followLinks);
+            if (d) { renames.set(ref, path.relative(destMdDir, d).replace(/\\/g, '/')); }
+            continue;
+        }
         const originalName = path.basename(ref);
         const lower = originalName.toLowerCase();
         const isMultiExt = lower.endsWith('.drawio.svg') || lower.endsWith('.drawio.png');
@@ -353,6 +444,8 @@ export function handlePageAssets(opts: {
     newPageId: string | null;
     nodeImages: string[];
     sameDirSkip?: boolean;
+    /** spec 20261119-1746 C4: page md（と subpage）の 📎 の HTML を運んだ結果の受け皿（opt-in。呼ぶ側が 1 回だけ通知する） */
+    htmlResults?: HtmlAssetOutcome[];
 }): PasteAssetResult {
     // Same-dir check (only when sameDirSkip=true)
     if (opts.sameDirSkip && opts.srcPagesDir === opts.destPagesDir) {
@@ -464,10 +557,20 @@ export function handlePageAssets(opts: {
     const fileRefs: string[] = Array.from(new Set([...regularFileRefs, ...bodyDrawioRefs, ...nodeImageDrawio]));
     if (fileRefs.length > 0) {
         const fileRenames = new Map<string, string>();
+        const htmlRenames = new Map<string, string>();   // spec 20261119-1746 C4: cut でも書き換える（新しい名前で運ぶため）
         for (const fileRef of fileRefs) {
             const srcFile = resolveSourceImage(fileRef, opts.srcOutDir, opts.srcPagesDir);
             if (!srcFile) continue;
             ensureDir(destFilesDir);   // FR-ACC-02: 実体をコピーするときだけ作る
+            if (!isDrawioAsset(fileRef) && isHtmlFileName(srcFile)) {
+                // spec 20261119-1746 C4: 📎 の HTML は参照先ごと（HTML → files/、画像 → images/）。
+                // cut でも新しい名前で運ぶ（同名の別の HTML を指さない）。元が既にその場所にある cut だけは何もしない
+                if (isCut && path.resolve(srcFile) === path.resolve(destFilesDir, path.basename(srcFile))) { continue; }
+                const d = transferMdAttachedHtml(srcFile, destImagesDir, destFilesDir,
+                    [opts.srcOutDir, opts.srcPagesDir], undefined, opts.htmlResults);
+                if (d) { htmlRenames.set(fileRef, path.relative(destMdDir, d).replace(/\\/g, '/')); }
+                continue;
+            }
             const originalName = path.basename(fileRef);
             // TC-03: drawio.svg/png は多重拡張子 suffix 対応
             const lowerOrig = originalName.toLowerCase();
@@ -500,6 +603,7 @@ export function handlePageAssets(opts: {
             newMdContent = applyLinkUrlRewrites(newMdContent, imgRenames);
             newMdContent = applyLinkUrlRewrites(newMdContent, fileRenames);
         }
+        newMdContent = applyLinkUrlRewrites(newMdContent, htmlRenames);
     }
 
     // ── mdLinks: [text](*.md) の完全再帰複製（scope3） ────────────────────────
@@ -512,6 +616,7 @@ export function handlePageAssets(opts: {
         // closure 複製（uniquify 予約 → 複製 → 資産複製 + リンク書換）はエンジンに集約（TASK-04）。
         const closureNameMap = replicateMdClosureToDest({
             closure, destMdDir: opts.destPagesDir, destImageDir: destImagesDir, destFileDir: destFilesDir,
+            htmlSourceRoots: [opts.srcOutDir, opts.srcPagesDir], htmlResults: opts.htmlResults, // spec 20261119-1746 C3
         });
         // 起点(newMdContent) の md-link のみ書換（★LOW-1: 起点の画像/添付は scope2 で処理済み・二重処理しない）
         newMdContent = rewriteMdLinksInBody(newMdContent, sourceMdDir, opts.destPagesDir, closureNameMap);
@@ -622,7 +727,13 @@ export function handleFileAsset(opts: {
      * 衝突時は useCollisionSuffix に従って既存 uniquify 規則で連番になる。
      */
     destName?: string;
-}): { newFilePath: string | null } {
+    /** spec 20261119-1746 D1: HTML の参照先の画像の置き場（既定 = destFileDir の隣の images/） */
+    destImageDir?: string;
+    /** spec 20261119-1746 D2: HTML の参照先をコピーしてよいフォルダ（既定 = [srcOutDir]。HTML のフォルダは常に許す） */
+    sourceRoots?: string[];
+    /** spec 20261119-1746 D1: HTML の置き場の上書き（実フォルダ = htmlDestAdjacent。Export folder が使う） */
+    htmlDest?: HtmlDest;
+}): { newFilePath: string | null; html?: HtmlTransferResult } {
     // Same-dir check (only when sameDirSkip=true)
     if (opts.sameDirSkip && opts.srcFileDir === opts.destFileDir) {
         return { newFilePath: opts.filePath };
@@ -635,10 +746,29 @@ export function handleFileAsset(opts: {
     if (!fs.existsSync(srcFilePath)) {
         return { newFilePath: null };
     }
-    ensureDir(opts.destFileDir);   // FR-ACC-02: 実体をコピーするときだけ作る
-
     // destName 指定時はそれを希望名にする（Export folder = node text 名。未指定は従来どおり src の basename）
     const originalName = opts.destName ? path.basename(opts.destName) : path.basename(srcFilePath);
+
+    if (isHtmlFileName(srcFilePath)) {
+        // spec 20261119-1746 C1: HTML は参照先ごと運ぶ（画像 → images/、ほか → files/、URL を書き換え）。
+        // cut でも常に新しい名前で複製する（同名の別の HTML を指さない — 中身と参照先が違いうる）。
+        // 元がそのまま運び先にある cut（下の非 HTML の srcFilePath === destFilePath と同じ）だけは何もしない
+        const dest = opts.htmlDest
+            || htmlDestForNote(opts.destImageDir || path.join(path.dirname(opts.destFileDir), 'images'), opts.destFileDir);
+        if (!opts.useCollisionSuffix && path.resolve(srcFilePath) === path.resolve(dest.htmlDir, originalName)) {
+            return { newFilePath: opts.filePath };
+        }
+        try {
+            const r = transferHtmlWithAssets(srcFilePath, dest, {
+                preferredName: originalName,
+                sourceRoots: htmlRoots(opts.sourceRoots || [opts.srcOutDir]),
+            });
+            return { newFilePath: path.relative(opts.destOutDir, r.destHtmlPath).replace(/\\/g, '/'), html: r };
+        } catch {
+            return { newFilePath: null };
+        }
+    }
+    ensureDir(opts.destFileDir);   // FR-ACC-02: 実体をコピーするときだけ作る
     // TC-03 仕様準拠: 多重拡張子 (.drawio.svg / .drawio.png) は suffix を多重拡張子の前に付ける
     // (foo.drawio.svg → foo-1.drawio.svg、generateUniqueFileNamePreserving だと foo.drawio-1.svg になる)
     const lowerName = originalName.toLowerCase();
@@ -785,7 +915,7 @@ export function copyFileAsset(opts: {
     destOutDir: string;
     destFileDir: string;
     filePath: string; // relative from srcOutDir
-}): { newFilePath: string | null } {
+}): { newFilePath: string | null; html?: HtmlTransferResult } {
     return handleFileAsset({
         srcOutDir: opts.srcOutDir,
         srcFileDir: opts.srcFileDir,
@@ -808,7 +938,7 @@ export function moveFileAsset(opts: {
     destOutDir: string;
     destFileDir: string;
     filePath: string;
-}): { newFilePath: string | null } {
+}): { newFilePath: string | null; html?: HtmlTransferResult } {
     return handleFileAsset({
         srcOutDir: opts.srcOutDir,
         srcFileDir: opts.srcFileDir,
@@ -869,6 +999,12 @@ export function replicateMdClosureToDest(opts: {
     destFileDir: string;
     restrictSourceRoots?: string[]; // SEC-1: closure member の資産参照にも source containment を通す
     report?: MdPasteAssetReport;    // NFR-ACD-01: opt-in 複製結果報告
+    /** spec 20261119-1746 C3: 📎 の HTML の参照先の containment（restrictSourceRoots が無いときに使う = 元 note の座標） */
+    htmlSourceRoots?: string[];
+    /** spec 20261119-1746: 📎 の HTML を運んだ結果の受け皿（opt-in） */
+    htmlResults?: HtmlAssetOutcome[];
+    /** spec 20261119-1746: 📎 の HTML の `<a href>` の先を運ぶか（'embedded' = 運ばず元を指す） */
+    htmlFollowLinks?: 'all' | 'embedded';
 }): Map<string, string> {
     const { closure, destMdDir, destImageDir, destFileDir } = opts;
     if (closure.length > 0) ensureDir(destMdDir);
@@ -897,7 +1033,8 @@ export function replicateMdClosureToDest(opts: {
         const curSrcDir = path.dirname(srcAbs); // ★resolve 基準 = その md 自身の dir
         let body = '';
         try { body = fs.readFileSync(destAbs, 'utf8'); } catch { continue; }
-        body = copyAssetsAndRewriteForMd(body, curSrcDir, destImageDir, destFileDir, destAbs, closureImgCopier, opts.restrictSourceRoots, opts.report);
+        body = copyAssetsAndRewriteForMd(body, curSrcDir, destImageDir, destFileDir, destAbs, closureImgCopier, opts.restrictSourceRoots, opts.report,
+            { sourceRoots: opts.htmlSourceRoots, results: opts.htmlResults, followLinks: opts.htmlFollowLinks });
         body = rewriteMdLinksInBody(body, curSrcDir, destMdDir, closureNameMap);
         try { fs.writeFileSync(destAbs, body, 'utf8'); } catch { /* ignore */ }
     }
@@ -975,7 +1112,8 @@ export function transferMdWithAssets(
     preferredName?: string,
     // NFR-ACC-02b rev2: fv 起点移動は linkedfd root を追加 root として許容（linkedfd 内共有フォルダ運用の随伴）
     // NFR-ACD-01: report = opt-in 複製結果報告（削除フェーズの全成功判定に使う）
-    opts?: { extraSourceRoots?: string[]; report?: MdPasteAssetReport }
+    // spec 20261119-1746: htmlResults = 📎 の HTML を運んだ結果の受け皿（opt-in。返り値の shape は変えない）
+    opts?: { extraSourceRoots?: string[]; report?: MdPasteAssetReport; htmlResults?: HtmlAssetOutcome[]; htmlFollowLinks?: 'all' | 'embedded' }
 ): { destMdPath: string; newName: string } {
     if (!fs.existsSync(srcMdAbs) || !fs.statSync(srcMdAbs).isFile()) {
         throw new Error(`transferMdWithAssets: source not found: ${srcMdAbs}`);
@@ -992,6 +1130,8 @@ export function transferMdWithAssets(
         // SEC-1: ディスク上の md 本文は非信頼入力 — 資産の読取は source 座標 3 dir（+ 呼び出し面が明示した追加 root）に contain する
         restrictSourceRoots: [coords.sourceMdDir, coords.sourceImageDir, coords.sourceFileDir, ...(opts?.extraSourceRoots || [])],
         report: opts?.report,
+        htmlResults: opts?.htmlResults,
+        htmlFollowLinks: opts?.htmlFollowLinks,
     });
     ensureDir(coords.destMdDir);
     const newName = generateUniqueFileNamePreserving(
@@ -1018,6 +1158,34 @@ export function copyEntityWithUniquify(srcAbs: string, dstDirAbs: string, prefer
     } catch {
         return null;
     }
+}
+
+/**
+ * file 実体を 1 つ運ぶ正典（spec 20261119-1746-html-asset-import）。HTML なら参照先ごと
+ * （transferHtmlWithAssets — 画像 → dest.imageDir・ほか → dest.fileDir・URL 書き換え・containment）、
+ * それ以外は copyEntityWithUniquify（dest.htmlDir へ uniquify コピー）。
+ * dest.htmlDir = 実体そのものの置き場（note なら files/、実フォルダならそのフォルダ）。
+ * 成功 = 運んだ先 / 失敗 = null（元は無傷・例外は swallow — copyEntityWithUniquify と同じ契約）。
+ * html は HTML のときだけ結果（outside / failed / truncated を呼ぶ側が notifyHtmlAssetResults で知らせる）。
+ */
+export function copyFileEntity(
+    srcAbs: string,
+    dest: { htmlDir: string; imageDir: string; fileDir: string },
+    preferredName: string,
+    opts?: { sourceRoots?: string[]; report?: MdPasteAssetReport }
+): { destAbs: string; newName: string; html: HtmlTransferResult | null } | null {
+    if (isHtmlFileName(preferredName || srcAbs) || isHtmlFileName(srcAbs)) {
+        try {
+            // 空の root は落とす（realpath('') = cwd で containment が効かなくなる）
+            const r = transferHtmlWithAssets(srcAbs, dest, { preferredName, sourceRoots: htmlRoots(opts?.sourceRoots || []), report: opts?.report });
+            return { destAbs: r.destHtmlPath, newName: r.newName, html: r };
+        } catch {
+            return null;
+        }
+    }
+    try { fs.mkdirSync(dest.htmlDir, { recursive: true }); } catch { /* copyEntityWithUniquify が失敗を返す */ }
+    const d = copyEntityWithUniquify(srcAbs, dest.htmlDir, preferredName);
+    return d ? { destAbs: d, newName: path.basename(d), html: null } : null;
 }
 
 /**
@@ -1172,9 +1340,19 @@ export function copyMdPasteAssets(opts: {
      * Import folder（`markdown-import.ts`）だけが渡す。
      */
     sourceMdAbs?: string;
+    /** spec 20261119-1746: 📎 の HTML（subpage の 📎 を含む）を運んだ結果の受け皿（opt-in。呼ぶ側が 1 回だけ通知する） */
+    htmlResults?: HtmlAssetOutcome[];
+    /** spec 20261119-1746: 📎 の HTML の `<a href>` の先を運ぶか（同じ linkedfd の中では 'embedded'） */
+    htmlFollowLinks?: 'all' | 'embedded';
 }): MdPasteAssetResult {
     // Step 1: webview URL 接頭辞を strip して、後段が絶対パスとして扱えるようにする
     let rewrittenMarkdown = stripWebviewUrlPrefixes(opts.markdown);
+
+    // spec 20261119-1746 C2 / C3: 📎 の HTML の参照先の containment。restrictSourceRoots があればそれ、
+    // 無い paste 経路でも元 note の座標に閉じる（md の paste は絶対パスも運ぶが、HTML の本文は非信頼入力 — L-20260820-g09）
+    const htmlSourceRoots = opts.restrictSourceRoots && opts.restrictSourceRoots.length > 0
+        ? opts.restrictSourceRoots
+        : htmlRoots([opts.sourceMdDir, opts.sourceImageDir, opts.sourceFileDir]);
 
     // Step 2: ![]() / [📎]() を全件抽出 (絶対パスも含める。extractImagePaths は絶対パスをスキップするので使わない)
     const refs = extractAllAssetRefs(rewrittenMarkdown);
@@ -1260,6 +1438,13 @@ export function copyMdPasteAssets(opts: {
         if (!isRefUnderRoots(srcAbsolute, opts.restrictSourceRoots)) { opts.report?.skipped.push(srcAbsolute); continue; } // SEC-1
         ensureDir(opts.destFileDir);   // FR-ACC-02: 実体をコピーするときだけ作る
 
+        if (isHtmlFileName(srcAbsolute)) {
+            // spec 20261119-1746 C2: 📎 の HTML は参照先ごと md と同じ座標へ（HTML → destFileDir、画像 → destImageDir）
+            const d = transferMdAttachedHtml(srcAbsolute, opts.destImageDir, opts.destFileDir, htmlSourceRoots, opts.report, opts.htmlResults, opts.htmlFollowLinks);
+            if (d) { fileRenameMap.set(filePath, path.relative(opts.destMdDir, d).replace(/\\/g, '/')); }
+            continue;
+        }
+
         const originalName = path.basename(filePath);
         const uniqueName = generateUniqueFileNamePreserving(opts.destFileDir, originalName);
         const destAbsolute = path.join(opts.destFileDir, uniqueName);
@@ -1294,6 +1479,7 @@ export function copyMdPasteAssets(opts: {
         closure, destMdDir: opts.destMdDir, destImageDir: opts.destImageDir, destFileDir: opts.destFileDir,
         restrictSourceRoots: opts.restrictSourceRoots,
         report: opts.report,
+        htmlSourceRoots, htmlResults: opts.htmlResults, htmlFollowLinks: opts.htmlFollowLinks, // spec 20261119-1746 C3
     });
 
     // 起点 md（rewrittenMarkdown）の md-link 書換のみ呼び出し側で実施
@@ -1346,6 +1532,8 @@ export function buildOutlinerNodesPasteMd(opts: {
      * dir が違えば名前を保って置く。元の実体は消さない = Clean Notes が回収）。false / 省略 = 従来どおり複製。
      */
     isCut?: boolean;
+    /** spec 20261119-1746: file 添付・page md の 📎 の HTML を運んだ結果の受け皿（opt-in） */
+    htmlResults?: HtmlAssetOutcome[];
 }): { markdown: string } {
     const destMdDir = path.dirname(opts.destMdPath);
     const isCut = !!opts.isCut;
@@ -1374,6 +1562,7 @@ export function buildOutlinerNodesPasteMd(opts: {
                     newPageId: null,
                     nodeImages: node.images || [],
                     sameDirSkip: path.resolve(opts.srcPagesDir) === path.resolve(destMdDir),
+                    htmlResults: opts.htmlResults,
                 });
                 line = `${indent}- [[${sanitizeSubpageLabel(node.text)}]](${node.pageId}.md)`;
             } else if (fs.existsSync(srcMd)) {
@@ -1389,6 +1578,7 @@ export function buildOutlinerNodesPasteMd(opts: {
                     pageId: node.pageId,
                     newPageId: newPageId,
                     nodeImages: node.images || [],
+                    htmlResults: opts.htmlResults,
                 });
                 // 改善2 (手動検収): label = nodetext なので素の text を繰り返さずリンクのみにする
                 line = `${indent}- [[${sanitizeSubpageLabel(node.text)}]](${newPageId}.md)`;
@@ -1412,7 +1602,10 @@ export function buildOutlinerNodesPasteMd(opts: {
                 // 先に同名の別ファイルがあっても上書きも流用もしない（uniquify = copy と同じ）
                 useCollisionSuffix: !sameFileDir,
                 sameDirSkip: sameFileDir,
+                // spec 20261119-1746 C1: HTML の参照先の画像は貼り付け先 md の images/（export bundle では bundle の images/）
+                destImageDir: opts.destImagesDir,
             });
+            if (r.html) { opts.htmlResults?.push({ name: path.basename(node.filePath), result: r.html }); }
             if (sameFileDir && !fs.existsSync(path.resolve(opts.srcOutDir, node.filePath))) { r.newFilePath = null; }
             if (r.newFilePath) {
                 // sameDirSkip は元の filePath（.out 基準）をそのまま返すので、そのときは .out の dir から解決する
@@ -1489,7 +1682,7 @@ export function runOutlinerNodesPaste(opts: {
     canMove?: (store: { sourceOutDir: string; sourceOutFilePath?: string }) => boolean;
     /** W9: 移動として貼ったら呼ぶ（Store の cut を消費する = 2 回目の貼り付けは複製にして、同じ実体を 2 か所が指さないようにする） */
     onCutConsumed?: () => void;
-}): { markdown: string; moved?: boolean } {
+}): { markdown: string; moved?: boolean; html?: HtmlAssetOutcome[] } {
     const store = opts.getClipboard(opts.plainText);
     if (!store) {
         // fallback: 添付なしリストのみ (複製はソース dir が不明なため不可)
@@ -1500,6 +1693,7 @@ export function runOutlinerNodesPaste(opts: {
     const storeIsCut = !!store.isCut;
     const moved = resolveCrossPasteCut(!!opts.isCut, storeIsCut).effectiveIsCut
         && (typeof opts.canMove === 'function' ? opts.canMove(store) : false);
+    const html: HtmlAssetOutcome[] = []; // spec 20261119-1746: 呼ぶ側が 1 回だけ notifyHtmlAssetResults(html) する
     const r = buildOutlinerNodesPasteMd({
         nodes: store.nodes,
         srcOutDir: store.sourceOutDir,
@@ -1509,9 +1703,10 @@ export function runOutlinerNodesPaste(opts: {
         destFilesDir: opts.destFilesDir,
         destImagesDir: opts.destImagesDir,
         isCut: moved,
+        htmlResults: html,
     });
     if (moved && typeof opts.onCutConsumed === 'function') { opts.onCutConsumed(); }
-    return { markdown: r.markdown, moved };
+    return { markdown: r.markdown, moved, html };
 }
 
 /**
@@ -1529,7 +1724,7 @@ export function runOutlinerNodesExportBundle(opts: {
     srcFileDir: string;
     dest: string;                      // ダイアログで選択済みの出力先フォルダ
     generatePageId?: () => string;     // テスト注入
-}): { ok: boolean; bundleDir?: string; error?: string } {
+}): { ok: boolean; bundleDir?: string; error?: string; html?: HtmlAssetOutcome[] } {
     try {
         // nodeId は webview message 経由 (.out から verbatim ロード = 外部由来になりうる) で
         // 信頼境界を越えるため、path に使う前に basename 化して traversal を遮断する
@@ -1548,6 +1743,7 @@ export function runOutlinerNodesExportBundle(opts: {
         const stripped = (opts.nodes || []).map(n => ({ ...n, images: [] as string[] }));
 
         const destMdPath = path.join(bundleDir, `${base}.md`);
+        const html: HtmlAssetOutcome[] = [];
         const r = buildOutlinerNodesPasteMd({
             nodes: stripped,
             srcOutDir: opts.srcOutDir,
@@ -1555,11 +1751,14 @@ export function runOutlinerNodesExportBundle(opts: {
             srcFileDir: opts.srcFileDir,
             destMdPath: destMdPath,                         // dirname = bundleDir → page md は bundleDir 直下 (FR-EB-03)
             destFilesDir: path.join(bundleDir, 'files'),    // file 添付 → files/
-            destImagesDir: path.join(bundleDir, 'images'),  // 非 page 画像は stripped で不発。page 本文画像は handlePageAssets 側
+            // 非 page 画像は stripped で不発。page 本文画像は handlePageAssets 側。
+            // spec 20261119-1746 E1: file node の HTML が参照する画像もここ（bundle の中で閉じる）
+            destImagesDir: path.join(bundleDir, 'images'),
             generatePageId: opts.generatePageId,
+            htmlResults: html,
         });
         fs.writeFileSync(destMdPath, r.markdown);
-        return { ok: true, bundleDir };
+        return { ok: true, bundleDir, html };
     } catch (e) {
         return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
@@ -1650,6 +1849,8 @@ export function runMdIntoOutlinerPaste(opts: {
     destPagesDir: string;
     destImagesDir: string;
     destFilesDir: string;
+    /** spec 20261119-1746 N9: 📎 の HTML を運んだ結果の受け皿（opt-in） */
+    htmlResults?: HtmlAssetOutcome[];
 }): { nodes: MdOutlinerPasteNode[] } {
     // SEC-4 (reviewer): sourceContext は OS クリップボード由来の外部入力。
     // 3 フィールドが string でなければ複製せずプレーンテキスト扱い（型ガード）。
@@ -1672,6 +1873,7 @@ export function runMdIntoOutlinerPaste(opts: {
             destImageDir: opts.destImagesDir,
             destFileDir: opts.destFilesDir,
             destMdDir: opts.destPagesDir,
+            htmlResults: opts.htmlResults,
         });
         body = r.rewrittenMarkdown;
     }
@@ -1745,11 +1947,24 @@ export function runMdIntoOutlinerPaste(opts: {
 /**
  * files/ 実体の複製。同 dir に uniquify 新名でコピーし新 filename を返す。
  * 元 filename が存在しない場合は throw（呼び出し側がエラー通知 — silent 握り禁止）。
+ * spec 20261119-1746 C5: HTML は参照先も複製する（1:1 — 複製どうしで画像・CSS を共有しない）。
+ * files/ の HTML は note の座標（画像 → 隣の images/、ほか → files/、containment = note）、
+ * files/ 以外（実フォルダ）の HTML は隣の images/ files/（containment = そのフォルダ）。
  */
-export function duplicateFileEntity(filesDirAbs: string, filename: string): string {
+export function duplicateFileEntity(filesDirAbs: string, filename: string, opts?: { htmlResults?: HtmlAssetOutcome[] }): string {
     const srcAbs = path.join(filesDirAbs, path.basename(String(filename || '')));
     if (!fs.existsSync(srcAbs) || !fs.statSync(srcAbs).isFile()) {
         throw new Error(`duplicateFileEntity: source not found: ${srcAbs}`);
+    }
+    if (isHtmlFileName(srcAbs)) {
+        const inFilesDir = path.basename(filesDirAbs).toLowerCase() === 'files';
+        const r = transferHtmlWithAssets(srcAbs, inFilesDir
+            ? htmlDestForNote(path.join(path.dirname(filesDirAbs), 'images'), filesDirAbs)
+            : htmlDestAdjacent(filesDirAbs), {
+            sourceRoots: [inFilesDir ? path.dirname(filesDirAbs) : filesDirAbs],
+        });
+        opts?.htmlResults?.push({ name: path.basename(srcAbs), result: r });
+        return r.newName;
     }
     const newName = generateUniqueFileNamePreserving(filesDirAbs, path.basename(srcAbs));
     fs.copyFileSync(srcAbs, path.join(filesDirAbs, newName));
@@ -1762,6 +1977,12 @@ function replaceRelBasename(rel: string, newName: string): string {
     return (dir === '.' ? newName : dir.replace(/\\/g, '/') + '/' + newName);
 }
 
+/** 同じフォルダか（字面が違っても実体が同じなら同じ — macOS の大文字小文字・symlink） */
+function isSameDir(a: string, b: string): boolean {
+    if (path.resolve(a) === path.resolve(b)) { return true; }
+    try { return fs.realpathSync.native(a) === fs.realpathSync.native(b); } catch { return false; }
+}
+
 /**
  * md 実体の複製。本文参照 asset（画像 / 📎 添付）を各 uniquify 複製して本文リンクを
  * whole-link-target で書換え、md 自体を同 dir に uniquify 新名で書き出す。
@@ -1769,9 +1990,17 @@ function replaceRelBasename(rel: string, newName: string): string {
  * 収集は collectMdLinkClosure 正典: visited set 循環打ち切り・noteDir 境界 clamp・
  * 自note外/解決不能は複製しない）。参照リンク（非 subpage の md リンク）は複製しない
  * （共有参照温存 — subpage = 所有 / 参照リンク = 共有のゲート反転は ADR-0009 と同じ）。
+ * spec 20261119-1746 C6: 📎 の HTML は参照先も複製する（HTML は元と同じ dir。参照先は md の files/ の HTML なら
+ * md の images/ files/、ほかの場所の HTML なら HTML の隣の images/ files/。containment = noteDir）。
+ * 画像・📎 の containment は実体（noteDir の中の symlink が外を指していたら複製しない — D2 / SEC-2 と同じ）。
  * @param noteDirAbs 再帰の note 境界（省略時 = dirname(mdPathAbs)）
+ * @param opts.htmlFollowLinks 📎 の HTML の `<a href>` の先（既定 'all' = 複製。同じ linkedfd の中の Duplicate は 'embedded' = 元を指す — D7）
  */
-export function duplicateMdEntity(mdPathAbs: string, noteDirAbs?: string): { newMdPath: string; newStem: string } {
+export function duplicateMdEntity(
+    mdPathAbs: string,
+    noteDirAbs?: string,
+    opts?: { htmlResults?: HtmlAssetOutcome[]; htmlFollowLinks?: 'all' | 'embedded' },
+): { newMdPath: string; newStem: string } {
     if (!fs.existsSync(mdPathAbs) || !fs.statSync(mdPathAbs).isFile()) {
         throw new Error(`duplicateMdEntity: source not found: ${mdPathAbs}`);
     }
@@ -1801,8 +2030,24 @@ export function duplicateMdEntity(mdPathAbs: string, noteDirAbs?: string): { new
             if (path.isAbsolute(rel)) continue; // 絶対パス参照は複製対象外（所有外）
             const srcAbs = path.resolve(dir, rel);
             if (!fs.existsSync(srcAbs)) continue; // 欠損参照は skip（既存の best-effort 流儀）
-            if (!isUnderNoteDir(srcAbs, noteDir)) continue; // SEC-1: `../` escape も所有外（境界 = noteDir。外部 dir への複製書込を遮断）
+            // SEC-1: `../` escape も所有外（境界 = noteDir。外部 dir への複製書込を遮断）。
+            // 判定は実体（中の symlink が外を指していたら外 — spec 20261119-1746 SEC-2。subpage の collectMdLinkClosure と同じ）
+            if (!isRealPathUnderRoots(srcAbs, [noteDir])) continue;
             const assetDir = path.dirname(srcAbs);
+            if (isHtmlFileName(srcAbs) && refs.files.includes(rel)) {
+                // spec 20261119-1746 C6: HTML は元と同じ dir に複製（1:1）。参照先は、md の files/ の HTML なら md の座標、
+                // ほかの場所の HTML なら HTML の隣の images/ files/（duplicateFileEntity の inFilesDir と同じ決まり。
+                // md の images/ に入れると HTML のフォルダの外になり viewer が埋め込めない — レビュー F6）
+                const c = mdCoords(abs);
+                const r = transferHtmlWithAssets(srcAbs, isSameDir(assetDir, c.fileDir)
+                    ? { htmlDir: assetDir, imageDir: c.imageDir, fileDir: c.fileDir }
+                    : htmlDestAdjacent(assetDir), {
+                    sourceRoots: [noteDir], followLinks: opts?.htmlFollowLinks,
+                });
+                opts?.htmlResults?.push({ name: path.basename(srcAbs), result: r });
+                renames.set(rel, replaceRelBasename(rel, r.newName));
+                continue;
+            }
             const newName = generateUniqueFileNamePreserving(assetDir, path.basename(srcAbs));
             fs.copyFileSync(srcAbs, path.join(assetDir, newName));
             renames.set(rel, replaceRelBasename(rel, newName));
@@ -1827,8 +2072,9 @@ export function duplicateMdEntity(mdPathAbs: string, noteDirAbs?: string): { new
  * filePath・images[] を複製して参照を書換えた新 .out を同 dir に uniquify 新名で書き出す。
  * 複製後の 2 つの .out は資産を一切共有しない。
  * title は uniquify 結果のサフィックスに追従（'My Out' + '-1' — 名前の発明はしない）。
+ * spec 20261119-1746 C7: filePath が HTML なら参照先も複製する（HTML は元と同じ dir、画像・ほかは .out の images/ files/）。
  */
-export function duplicateOutEntity(outPathAbs: string, noteDirAbs: string): { newOutPath: string; newOutId: string } {
+export function duplicateOutEntity(outPathAbs: string, noteDirAbs: string, opts?: { htmlResults?: HtmlAssetOutcome[] }): { newOutPath: string; newOutId: string } {
     if (!fs.existsSync(outPathAbs) || !fs.statSync(outPathAbs).isFile()) {
         throw new Error(`duplicateOutEntity: source not found: ${outPathAbs}`);
     }
@@ -1846,7 +2092,7 @@ export function duplicateOutEntity(outPathAbs: string, noteDirAbs: string): { ne
             const pageAbs = flatLayout.resolvePageFilePath(outPathAbs, node.pageId, noteDirAbs, dup);
             if (pageAbs && fs.existsSync(pageAbs)) {
                 // noteDirAbs 伝搬で page md 本文の subpage も再帰複製される（ADRL-0078 改訂版）
-                const r = duplicateMdEntity(pageAbs, noteDirAbs);
+                const r = duplicateMdEntity(pageAbs, noteDirAbs, opts);
                 node.pageId = r.newStem;
             }
         }
@@ -1855,9 +2101,20 @@ export function duplicateOutEntity(outPathAbs: string, noteDirAbs: string): { ne
             const srcAbs = path.resolve(outDir, node.filePath);
             if (fs.existsSync(srcAbs)) {
                 const assetDir = path.dirname(srcAbs);
-                const newName = generateUniqueFileNamePreserving(assetDir, path.basename(srcAbs));
-                fs.copyFileSync(srcAbs, path.join(assetDir, newName));
-                node.filePath = replaceRelBasename(node.filePath, newName);
+                if (isHtmlFileName(srcAbs)) {
+                    // spec 20261119-1746 C7: HTML は元と同じ dir に複製し、参照先は .out の images/ files/ へ（1:1）
+                    const r = transferHtmlWithAssets(srcAbs, {
+                        htmlDir: assetDir,
+                        imageDir: flatLayout.resolveImagesDir(outPathAbs, noteDirAbs, dup),
+                        fileDir: flatLayout.resolveFilesDir(outPathAbs, noteDirAbs, dup),
+                    }, { sourceRoots: htmlRoots([noteDirAbs]) });
+                    opts?.htmlResults?.push({ name: path.basename(srcAbs), result: r });
+                    node.filePath = replaceRelBasename(node.filePath, r.newName);
+                } else {
+                    const newName = generateUniqueFileNamePreserving(assetDir, path.basename(srcAbs));
+                    fs.copyFileSync(srcAbs, path.join(assetDir, newName));
+                    node.filePath = replaceRelBasename(node.filePath, newName);
+                }
             }
         }
         // 画像（outDir 相対）

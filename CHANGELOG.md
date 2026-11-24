@@ -5,6 +5,27 @@ All notable changes to the "Fractal" extension extension will be documented in t
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **HTML carries its images and files** — importing an HTML (VS Code Explorer drop with Shift, Import any files…, Import folder / folder drops, linked folders, MCP `fractal_attach`) or moving / copying it between notes and linked folders (copy & paste, drag & drop, Duplicate, Move to Other Note, Export folder, export bundles) now copies the local images it references into `images/` and the other local files it links (CSS, scripts, fonts, PDFs, other HTML pages, followed recursively up to 2000 files / 20 levels) into `files/`, and rewrites the HTML's URLs. Inside a note the HTML lives in `files/`; in a linked folder `images/` and `files/` are created next to it. Only references inside the HTML's own folder are copied (inside the note or linked folder when it moves there); others keep their URL and are reported in a notice. The rest of the file is left byte for byte (any encoding)
+- **The file viewer shows an HTML's local images, styles, fonts and scripts** — the viewer embeds the files next to the HTML (and the note's `images/` for an HTML in `files/`) before showing it, so they also appear in the desktop app. The HTML's own scripts can see what is embedded; PDFs and other attachments are never embedded
+- **Finder drops in the desktop app know where the file came from**, so an HTML or markdown dropped from Finder brings its images and attachments, the same as a VS Code Explorer drop
+- **A notice when a Finder drop in VS Code cannot bring an HTML's or markdown's images** — VS Code only hands over the file's content, so the notice suggests dragging it from the Explorer (hold Shift) instead
+- **Fractal plugin (Claude Code / Codex / Kiro)** — the skill and the `fractal_attach` / `fractal_tree` / `fractal_modify` descriptions explain how to create and import HTML; `fractal_attach` carries an HTML's images and files and returns `html` / `htmlWarning`
+
+### Changed
+- **Dropping a single markdown** (VS Code Explorer onto the outliner or the tree, Import .md files…, into a markdown editor) now carries its images, 📎 attachments and subpages like Import folder does, with the same rule: only files inside the markdown's folder (before, the outliner copied images from anywhere and the tree and the editors copied nothing)
+- **Clean Notes counts HTML references** — images and files used by an HTML in use (tree item, node attachment, 📎 link) are no longer listed as unused
+- **Moving an HTML inside a linked folder** moves its `images/` / `files/` with it (copy, then the originals go to the trash only when every copy succeeded and nothing else in the folder still uses them), like markdown. Pages it links to with `<a href>` stay where they are (the links are rewritten to point at them); copying or duplicating inside the same linked folder works the same way
+- The extension bundle size limit used by the build check is now 3.25 MB (was 3 MB)
+
+### Fixed
+- **Move to Other Note on an outline** now brings the nodes' attachments and images to the other note (they were left behind, and the moved outline pointed at missing files)
+- **Move to Other Note** no longer deletes a file that a remaining tree item still uses
+- **Moving a markdown inside a linked folder** no longer trashes an image that an HTML in that folder still uses
+- **Dropping a folder on a side-panel markdown in Notes** while an outline is open in the main pane did nothing; the files are now inserted
+
 ## [1.4.2] - 2026-11-09
 
 ### Added
