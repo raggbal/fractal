@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The extension bundle size limit used by the build check is now 3.25 MB (was 3 MB)
 
 ### Fixed
-- **Dropping from the VS Code Explorer with Shift did nothing** on the note tree, the outliner and the mindmap when the mouse was held still before releasing — VS Code then gives the page the drag's enter and the drop with nothing in between, and Fractal only accepted a drop once the drag had moved over it. Drops are now accepted as soon as the drag enters (also in Kiro)
+- **Opening the outliner's ⋯ menu pushed the search row down**, leaving a blank line under the title (it stayed after the menu closed, and the row no longer stayed in place while scrolling)
+- **Dropping from the VS Code Explorer with Shift** onto the note tree, the outliner or the mindmap is now accepted as soon as the drag enters, so it also works when the mouse is held still before releasing (VS Code then hands over only the enter and the drop). Note: VS Code 1.140 and later — and Kiro — currently do not pass Explorer drags to extension pages at all ([microsoft/vscode#339036](https://github.com/microsoft/vscode/issues/339036)); until that is fixed, use Import any files… or +file, which also bring an HTML's images and files
 - **Move to Other Note on an outline** now brings the nodes' attachments and images to the other note (they were left behind, and the moved outline pointed at missing files)
 - **Move to Other Note** no longer deletes a file that a remaining tree item still uses
 - **Moving a markdown inside a linked folder** no longer trashes an image that an HTML in that folder still uses

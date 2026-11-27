@@ -9,6 +9,7 @@
  * TC-OHL-03 2 行目: 集中ボタン → 検索欄 → ← → → view 切替（→ から 10px 以上離す）。undo / redo は 2 行目に無い
  * TC-OHL-04 ← → のアイコン（Recent の < > と見分ける）
  * TC-OHL-05 1 行目・2 行目とも 36px。スクロールしても 1 行目は一番上、2 行目はその直下に残る。スクロールの位置は揺れない
+ * TC-OHL-06 ⋯ のメニューを開いても 2 行目は動かない（1 行目との間に空白の行ができない）。閉じたあとも sticky のまま
  */
 import { test, expect, Page } from '@playwright/test';
 
@@ -98,6 +99,41 @@ async function scrollAndMeasure(page: Page, top: number) {
         };
     }, top);
 }
+
+test('TC-OHL-06 ⋯ のメニューを開いても 2 行目は動かない（1 行目との間に空白の行ができない）。閉じたあともスクロールで 2 行目は 1 行目の直下に残る', async ({ page }) => {
+    // 2026-11-27 ユーザー報告: Notes の outliner で ⋯ を開くと、検索バーの sticky を relative で上書きして top: 36px の分だけ下へずれていた。
+    // initOutliner を呼び直すと ⋯ の click が二重に付く（1 回で開いて閉じる）ので、本番と同じ updateData で中身を入れる
+    await page.goto('/standalone-notes.html');
+    await page.waitForFunction(() => (window as any).__testApi?.ready);
+    await page.evaluate(() => {
+        const nodes: any = {}; const rootIds: string[] = [];
+        for (let i = 0; i < 120; i++) { const id = 'n' + i; rootIds.push(id); nodes[id] = { id, parentId: null, children: [], text: 'line ' + i }; }
+        const out = '/test/notes/long.out';
+        (window as any).__hostMessageHandler({ type: 'updateData', kind: 'out', fileChangeId: 1, outFileKey: out, data: { version: 1, title: 'long', rootIds, nodes } });
+        (window as any).__testApi.initNotesPanel([{ filePath: out, title: 'long', id: 'long' }], out,
+            { version: 1, rootIds: ['long'], items: { long: { type: 'file', id: 'long', title: 'long', ext: 'out' } } });
+    });
+    await page.waitForSelector('.outliner-node');
+    await page.waitForTimeout(300);
+    const before = await scrollAndMeasure(page, 0);
+    const btn = page.locator('.outliner-container .outliner-menu-btn');
+    await btn.click();
+    const dropdown = page.locator('.outliner-menu-dropdown');
+    await expect(dropdown).toBeVisible();
+    const open = await scrollAndMeasure(page, 0);
+    expect(Math.abs(open.search.top - before.search.top), '2 行目が下へずれない').toBeLessThan(0.5);
+    const dd = (await dropdown.boundingBox())!;
+    const b = (await btn.boundingBox())!;
+    expect(Math.abs(dd.y - open.search.bottom), 'メニューは 2 行目の直下').toBeLessThan(2);
+    expect(Math.abs((dd.x + dd.width) - (b.x + b.width)), 'メニューの右端は ⋯ の右端').toBeLessThan(2);
+    // 外をクリックして閉じる
+    await page.locator('.outliner-container .outliner-page-title-input').click();
+    await expect(dropdown).toHaveCount(0);
+    const closed = await scrollAndMeasure(page, 0);
+    expect(Math.abs(closed.search.top - before.search.top), '閉じたあとも元の位置').toBeLessThan(0.5);
+    const down = await scrollAndMeasure(page, 600);
+    expect(Math.abs(down.search.top - (down.boxTop + 36)), 'スクロールしても 2 行目は 1 行目の直下').toBeLessThan(0.5);
+});
 
 test('TC-OHL-05 1 行目・2 行目とも 36px。スクロールしても 1 行目は一番上、2 行目はその直下に残る', async ({ page }) => {
     await setupLongNotesOutliner(page);

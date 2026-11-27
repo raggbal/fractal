@@ -47103,7 +47103,11 @@ var Outliner = (function() {
 
         // 検索バーを基準に配置（メニューボタンの直下に表示）
         var searchBar = document.querySelector('.outliner-search-bar');
-        searchBar.style.position = 'relative';
+        // スクロールの中の検索バーは sticky（top: 36px で 1 行目の直下に止める）。relative で上書きすると top の 36px だけ
+        // 下へずれ、1 行目との間に空白の行ができる（閉じても戻らない）。sticky も absolute の子の基準になるので、static のときだけ足す
+        if (window.getComputedStyle(searchBar).position === 'static') {
+            searchBar.style.position = 'relative';
+        }
         searchBar.appendChild(dropdown);
 
         // メニューボタンの位置を基準にright値を計算
