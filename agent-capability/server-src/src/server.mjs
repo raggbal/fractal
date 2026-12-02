@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * fractal-mcp — Fractal（Notes / Outliner .out / outline.note / page md）を読み書きする MCP サーバー（stdio）。
+ * fractal-mcp — Fractal（Notes / Outliner .out / outline.note / page md / Canvas .canvas）を読み書きする MCP サーバー（stdio）。
  *
  * spec 20261027-1700-mcp-full-ops / ADR-0012:
  * - このファイルは「ソースの入口」。実行するのは esbuild で 1 ファイルにした agent-capability/plugin/server/server.mjs
@@ -113,9 +113,9 @@ async function startServer() {
         { name: 'fractal', version: '2.0.0' },
         {
             instructions: [
-                'Fractal（アウトライナー .out / outline.note / page md）を読み書きする tools。初めて触るときは fractal_structure を読む。',
+                'Fractal（アウトライナー .out / outline.note / page md / キャンバス .canvas）を読み書きする tools。初めて触るときは fractal_structure を読む。',
                 '手順: (1) 対象を fractal_resolve（タイトル → 絶対パス / id）か fractal_get（中身と contentHash）で特定する。Notes フォルダが分からなければ fractal_list_folders / fractal_list_notes。候補が複数ならユーザーに選んでもらう',
-                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note は直接書かない）',
+                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas は直接書かない。キャンバスは fractal_get で読むのと fractal_tree の改名・削除・複製・移動だけ）',
                 '(3) 返り値の JSON（nodeId / pageId / absPath / contentHash）で次の操作を続ける。本文で指定して AMBIGUOUS になったら candidates の id を使う',
                 '削除・移動・ページ解除の前は dryRun で確かめられる。削除は OS のゴミ箱へ移す。',
                 'HTML を note に入れるときは、画像・ファイルを HTML と同じフォルダかその下に置いて相対パスで参照し、fractal_attach の files で添付する（参照先は images/ files/ へコピーされ URL が書き換わる。外を指す参照は取り込まない）。note の files/ に HTML を直接書かない。',
@@ -127,7 +127,7 @@ async function startServer() {
     // ── 読む ──
 
     reg('fractal_structure', {
-        description: 'Fractal の Notes / Outliner(.out) / outline.note / Page(md) / 画像・ファイルのデータモデルと、Notes フォルダの見つけ方の説明を返す（Markdown の文書）。Fractal のファイルを読む・書く前に一度読む。',
+        description: 'Fractal の Notes / Outliner(.out) / outline.note / Page(md) / Canvas(.canvas) / 画像・ファイルのデータモデルと、Notes フォルダの見つけ方の説明を返す（Markdown の文書）。Fractal のファイルを読む・書く前に一度読む。',
         annotations: { readOnlyHint: true },
     }, async () => text(STRUCTURE_MD));
 
@@ -137,7 +137,7 @@ async function startServer() {
     }, async () => text(await cliText('search', ['--list-folders', '--json'])));
 
     reg('fractal_list_notes', {
-        description: 'note（Notes フォルダ = outline.note のあるフォルダ）の一覧と、各 note のツリーの項目（.out / md / 添付 file / 仮想 folder / folderLink）を JSON で返す。folders を渡したらそのフォルダだけを見る（自動検出しない）。返り値: { notes: [{ noteDir, noteTitle, dirName, outlineNotePath, contentHash, counts, items?: [{ id, type: out|md|file|folder|folderLink, title, folderPath, absPath, exists }] }] }。items は folders / noteName を指定したとき（または includeItems: true）だけ出る。',
+        description: 'note（Notes フォルダ = outline.note のあるフォルダ）の一覧と、各 note のツリーの項目（.out / md / キャンバス canvas / 添付 file / 仮想 folder / folderLink）を JSON で返す。folders を渡したらそのフォルダだけを見る（自動検出しない）。返り値: { notes: [{ noteDir, noteTitle, dirName, outlineNotePath, contentHash, counts, items?: [{ id, type: out|md|canvas|file|folder|folderLink, title, folderPath, absPath, exists }] }] }。items は folders / noteName を指定したとき（または includeItems: true）だけ出る。',
         inputSchema: {
             folders: PL('Notes フォルダの絶対パス（省略時は登録済みを自動検出）'),
             noteName: TL('note 名（noteTitle かフォルダ名）の部分一致で絞る'),
@@ -147,7 +147,7 @@ async function startServer() {
     }, async (a) => json(await toolListNotes(a, discoverFolders)));
 
     reg('fractal_resolve', {
-        description: 'タイトルや本文から対象（note / ツリーの項目 / ノード / page / md の見出し）を特定して、絶対パス・id・contentHash を返す。完全一致が既定（match で prefix / contains）。1 件ならその 1 件を { ok, result } で返し、2 件以上なら isError の AMBIGUOUS で候補（kind / title / id / absPath / パンくず）を返す（ユーザーに選んでもらう）。0 件は NOT_FOUND。kind: note（note の表示名）/ item（outline.note の .out・md・添付・フォルダ）/ page（page ノード。node の本文か page md の H1）/ node（.out のノード。within で .out を指定すると速い）/ heading（within の md の見出し）/ any（既定 = note + item + page）。result の例: { kind: "item", type: "md", title, itemId, noteDir, absPath, contentHash } / { kind: "page", nodeId, outPath, pageMdPath, contentHash }。',
+        description: 'タイトルや本文から対象（note / ツリーの項目 / ノード / page / md の見出し）を特定して、絶対パス・id・contentHash を返す。完全一致が既定（match で prefix / contains）。1 件ならその 1 件を { ok, result } で返し、2 件以上なら isError の AMBIGUOUS で候補（kind / title / id / absPath / パンくず）を返す（ユーザーに選んでもらう）。0 件は NOT_FOUND。kind: note（note の表示名）/ item（outline.note の .out・md・キャンバス・添付・フォルダ）/ page（page ノード。node の本文か page md の H1）/ node（.out のノード。within で .out を指定すると速い）/ heading（within の md の見出し）/ any（既定 = note + item + page）。result の例: { kind: "item", type: "md", title, itemId, noteDir, absPath, contentHash } / { kind: "page", nodeId, outPath, pageMdPath, contentHash }。',
         inputSchema: {
             query: z.string().min(1).describe('探すタイトル / 本文 / 見出し（または id）'),
             kind: z.enum(['any', 'note', 'item', 'node', 'page', 'heading']).describe('探す対象の種類（既定 any = note・ツリーの項目・page）').optional(),
@@ -160,9 +160,9 @@ async function startServer() {
     }, async (a) => json(await toolResolve(a, discoverFolders)));
 
     reg('fractal_get', {
-        description: '1 つの対象の中身を JSON で返す（読むだけ）。path に (a) Notes フォルダ → note のツリー（items: id / type / title / absPath / 入れ子）(b) .out → ノード木（各ノード: id / text / children / checked / isPage・pageId・pageMdPath / images / filePath・fileAbsPath / tags。node で部分木、depth で深さを絞れる）(c) md → 本文 body・h1・headings（level / text / line / path）・subpages・images・files（📎 添付）・owner（tree の md item / page node のどちらの持ち物か）。どれも contentHash を返すので、書き込み系の expectedHash に渡す。',
+        description: '1 つの対象の中身を JSON で返す（読むだけ）。path に (a) Notes フォルダ → note のツリー（items: id / type / title / absPath / 入れ子）(b) .out → ノード木（各ノード: id / text / children / checked / isPage・pageId・pageMdPath / images / filePath・fileAbsPath / tags。node で部分木、depth で深さを絞れる）(c) md → 本文 body・h1・headings（level / text / line / path）・subpages・images・files（📎 添付）・owner（tree の md item / page node のどちらの持ち物か）(d) .canvas → キャンバス canvas（{ version, id, title, items: [{ id, type: sticky|text|shape|frame|image|link, x, y, w, h, text?, color?, shape?, link?（fractal:// の In-App リンク）, src?（画像の相対パス） }], edges: [{ id, from, to, label?, color? }] }。並び順が重なり順）・title・itemCount・edgeCount・images（src / absPath / exists）・readOnly（未知の version）。キャンバスは読むだけ（カードの追加・変更の tool は無い）。どれも contentHash を返すので、書き込み系の expectedHash に渡す。',
         inputSchema: {
-            path: noDash('パス').describe('Notes フォルダ / outline.note / .out / .md の絶対パス'),
+            path: noDash('パス').describe('Notes フォルダ / outline.note / .out / .md / .canvas の絶対パス'),
             node: T('.out のとき: このノード（id か本文）の部分木だけ'),
             match: MATCH,
             depth: z.number().int().min(0).describe('.out のとき: 返す深さ（0 = 指定したノード / ルートだけ。省略 = 全部）').optional(),
@@ -172,14 +172,14 @@ async function startServer() {
     }, async (a) => json(toolGet(a)));
 
     reg('fractal_search', {
-        description: 'Fractal の outline ノード / page md / ルート md / 添付ファイル（PDF / Office / テキストの中身も）を横断検索し、JSON で返す。全フィルタは AND（note → outliner → md(H1) → 行）。tags / checked / outlineName / h1 を指定すれば query は省略できる。',
+        description: 'Fractal の outline ノード / page md / ルート md / キャンバスの文字（付箋・テキスト・図形・フレームの名前・矢印のラベル・タイトル。kind: "canvas"・canvasPath・matches[].itemId = 当たった item / 矢印の id）/ 添付ファイル（PDF / Office / テキストの中身も）を横断検索し、JSON で返す。全フィルタは AND（note → outliner → md(H1) → 行）。tags / checked / outlineName / h1 を指定すれば query は省略できる（キャンバスは query があるときだけ・outlineName / h1 を指定したら対象外）。',
         inputSchema: {
-            query: T('検索語（"ext:pdf" のように拡張子でも絞れる）'),
+            query: T('検索語（"ext:pdf" のように拡張子でも絞れる。キャンバスだけなら "ext:canvas"）'),
             folders: PL('Notes フォルダの絶対パス（省略時は自動検出）'),
             regex: B('query を正規表現として扱う'),
             caseSensitive: B('大文字小文字を区別する'),
             wholeWord: B('単語単位で一致'),
-            scope: z.array(z.enum(['outline', 'node', 'page', 'md', 'file'])).describe('検索対象の種類').optional(),
+            scope: z.array(z.enum(['outline', 'node', 'page', 'md', 'file', 'canvas'])).describe('検索対象の種類（canvas = キャンバスの文字）').optional(),
             tags: TL('タグで絞る（# なしでも可）'),
             checked: z.enum(['true', 'false', 'none', 'any']).describe('タスク状態で絞る').optional(),
             noteName: TL('note 名の部分一致'),
@@ -323,10 +323,10 @@ async function startServer() {
 
     reg('fractal_tree', {
         description: [
-            'note のツリー（outline.note: .out / md / 添付 file / 仮想フォルダ / folderLink）を操作する。item は項目の id / タイトル（既定は完全一致・曖昧なら AMBIGUOUS で候補）/ 絶対パス。op:',
-            'rename（title に変える。.out は title、md は先頭 H1 も一緒に変わる）/ delete（.out は持っている page md ごと、md / 添付はその実体を OS のゴミ箱へ。仮想フォルダは中身を親へ移して消す。folderLink はリンクだけ外す）/',
+            'note のツリー（outline.note: .out / md / キャンバス canvas / 添付 file / 仮想フォルダ / folderLink）を操作する。item は項目の id / タイトル（既定は完全一致・曖昧なら AMBIGUOUS で候補）/ 絶対パス。op:',
+            'rename（title に変える。.out は title、md は先頭 H1、canvas は中身の title も一緒に変わる）/ delete（.out は持っている page md ごと、md / 添付はその実体を、canvas はほかの項目が使っていない画像ごと OS のゴミ箱へ。仮想フォルダは中身を親へ移して消す。folderLink はリンクだけ外す）/',
             'move（parentFolder（"root" か仮想フォルダ）と after（この項目の直後）/ position（first / last・既定 last）でツリーの中を移動）/ create-folder（title の仮想フォルダを作る。既定 = 先頭）/',
-            'duplicate（.out / md / 添付を資産ごと複製して直後に置く）/ move-to-note（toNoteDir の別の note へ、page md・subpage・資産ごと移す）。',
+            'duplicate（.out / md / canvas / 添付を資産ごと複製して直後に置く）/ move-to-note（toNoteDir の別の note へ、page md・subpage・資産ごと移す）。canvas の複製・移動は画像も運び、同じ名前があれば空いた名前にして src を書き換える（リンクカードの先の文書は運ばない）。',
             '削除・移動は dryRun で確かめられる。返り値 JSON: { op, itemId, type, title, absPath, noteDir, changed: [{ absPath, contentHash }], created, trashed }（duplicate / move-to-note は新しい itemId / absPath）。duplicate / move-to-note で HTML を運んだときは html: [{ name, copied, outside, missing, failed, truncated }]。運ばなかった参照があれば htmlWarning（ユーザーに伝える）。',
         ].join('\n'),
         inputSchema: {

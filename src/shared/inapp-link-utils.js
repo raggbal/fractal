@@ -4,10 +4,11 @@
 //   page link: fractal://note/{folder}/{outFileId}/page/{pageId}
 //   md   link: fractal://note/{folder}/md/{mdFileId}          （FR-B11 追加）
 //   file link: fractal://note/{folder}/file/{fileId}          （FR-FV-09 追加）
+//   canvas link: fractal://note/{folder}/canvas/{canvasId}    （canvas D4 追加）
 //   node link: fractal://note/{folder}/{outFileId}/{nodeId}
 //   out  link: fractal://note/{folder}/{outFileId}            （FR-B11 追加・2 セグメント）
 //
-// parse は最長一致順 page → md → file → node → out。md/file link は node link と同じ
+// parse は最長一致順 page → md → file → canvas → node → out。md/file/canvas link は node link と同じ
 // 3 セグメント形（outFileId 位置がリテラル 'md'/'file'）なので、md/file を node より先に
 // 判定する（この順を崩すと md/file link が outFileId='md'/'file' の node link に誤解釈される）。
 // outFileId は生成 id なので 'md'/'file' と衝突する現実的リンクは存在しない
@@ -47,6 +48,12 @@ function buildFileLink(folderName, fileId) {
         encodeURIComponent(fileId);
 }
 
+function buildCanvasLink(folderName, canvasId) {
+    return 'fractal://note/' +
+        encodeURIComponent(folderName) + '/canvas/' +
+        encodeURIComponent(canvasId);
+}
+
 function parseFractalLink(url) {
     // Page link: fractal://note/{folder}/{outFileId}/page/{pageId}
     var pageMatch = url.match(/^fractal:\/\/note\/([^/]+)\/([^/]+)\/page\/([^/?]+)$/);
@@ -72,6 +79,15 @@ function parseFractalLink(url) {
         return {
             noteFolderName: decodeURIComponent(fileMatch[1]),
             fileId: decodeURIComponent(fileMatch[2]),
+        };
+    }
+    // Canvas link: fractal://note/{folder}/canvas/{canvasId}（canvas D4 — node link より先に判定。
+    // md / file 分岐と同前提: outFileId は生成 id なので 'canvas' と衝突しない）
+    var canvasMatch = url.match(/^fractal:\/\/note\/([^/]+)\/canvas\/([^/?]+)$/);
+    if (canvasMatch) {
+        return {
+            noteFolderName: decodeURIComponent(canvasMatch[1]),
+            canvasId: decodeURIComponent(canvasMatch[2]),
         };
     }
     // Node link: fractal://note/{folder}/{outFileId}/{nodeId}
@@ -100,6 +116,7 @@ var _api = {
     buildOutLink: buildOutLink,
     buildMdLink: buildMdLink,
     buildFileLink: buildFileLink,
+    buildCanvasLink: buildCanvasLink,
     parseFractalLink: parseFractalLink,
 };
 

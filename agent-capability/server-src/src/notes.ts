@@ -4,17 +4,22 @@
  * NotesFileManager.getStructure() は読み込み時に outline.note を書き戻す（disk 同期）ので、
  * 読むだけの tool（get / resolve / list_notes）はここで outline.note を直接 parse する。
  * 書き込み系は NotesFileManager（正典）を使う。
+ *
+ * spec 20261201-1713-canvas: ツリーの項目に canvas（ext:'canvas' = <note>/<id>.canvas）を足した。実体パスは
+ * 正典 NotesFileManager.getCanvasFilePath（note 直下の 1 段に閉じる。constructor も getCanvasFilePath も
+ * outline.note を読まない・書かない）。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { safeResolveUnderDir } from '../../../src/shared/path-safety';
 import { resolveMdFilesDir, resolveMdFilePath, resolvePagesDir } from '../../../src/shared/flat-layout';
+import { NotesFileManager } from '../../../src/shared/notes-file-manager';
 import { ToolError, hashOfFile } from './guard';
 import { MatchMode, textMatches, truncate } from './outdoc';
 
 export interface TreeItem {
     id: string;
-    type: 'folder' | 'out' | 'md' | 'file' | 'folderLink';
+    type: 'folder' | 'out' | 'md' | 'file' | 'folderLink' | 'canvas';
     title: string;
     /** 実体の絶対パス（folder = なし / folderLink = リンク先） */
     absPath?: string;
@@ -57,7 +62,13 @@ export function itemKind(noteDir: string, item: any): { type: TreeItem['type']; 
         return { type: 'file', absPath: abs ?? undefined };
     }
     if (ext === 'folder') { return { type: 'folderLink', absPath: item.folderPath }; }
+    if (ext === 'canvas') { return { type: 'canvas', absPath: canvasPathOf(noteDir, item.id) ?? undefined }; }
     return { type: 'out', absPath: path.join(noteDir, `${item.id}.out`) };
+}
+
+/** canvas の実体パス（正典 NotesFileManager.getCanvasFilePath。traversal・サブフォルダを含む id は null） */
+export function canvasPathOf(noteDir: string, id: string): string | null {
+    return new NotesFileManager(noteDir).getCanvasFilePath(String(id ?? ''));
 }
 
 /** outline.note をツリーにする（仮想フォルダの入れ子を保つ） */
@@ -92,14 +103,14 @@ export function itemCandidate(x: TreeItem) {
 }
 
 /**
- * outline.note の item（.out / md / file / folder）を id か title で特定する。
+ * outline.note の item（.out / md / canvas / file / folder）を id か title で特定する。
  * title は match（既定 exact）。0 件 = NOT_FOUND（候補付き）、2 件以上 = AMBIGUOUS（候補 = id / title / フォルダのパンくず）。
  */
 export function resolveTreeItem(st: NoteStructureView, ref: string, opts: { match?: MatchMode; what: string; types?: TreeItem['type'][] }): TreeItem {
     const all = flattenTree(buildTree(st)).filter((x) => !opts.types || opts.types.includes(x.type));
     const byId = all.find((x) => x.id === ref);
     if (byId) { return byId; }
-    // 絶対パスでも指定できる（.out / md / file の実体）
+    // 絶対パスでも指定できる（.out / md / canvas / file の実体）
     if (path.isAbsolute(ref)) {
         const byPath = all.find((x) => x.absPath && path.resolve(x.absPath) === path.resolve(ref));
         if (byPath) { return byPath; }

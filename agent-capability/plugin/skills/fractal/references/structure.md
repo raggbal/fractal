@@ -3,13 +3,13 @@
 Fractal は VSCode 拡張 (`imaken.fractal`) と Electron 単体アプリ (`fractal-desktop`) の両方で動く。どちらも同じ **Notes フォルダ** を扱う。AI が Fractal のノートを追加編集／検索する際、これを読めば「どこに何があるか」が分かる。
 
 関連 tools（fractal MCP。返り値はどれも JSON。`fractal_structure` / `fractal_summary` だけ Markdown）:
-- 探す・読む: `fractal_list_folders`（Notes フォルダ）/ `fractal_list_notes`（note とツリーの項目）/ `fractal_resolve`（タイトル → 絶対パス・id・contentHash）/ `fractal_get`（.out のノード木・md の本文と H1・見出し・subpage・ツリー）/ `fractal_search`（全文 + tags / checked）/ `fractal_summary`（全内容を 1 本の md に）
-- 書く: `fractal_add`（ノード・page・新しい .out / md・subpage）/ `fractal_modify`（ノードの変更・ページ化 / 解除 / md との変換・別の .out / note への移動）/ `fractal_attach`（画像・添付）/ `fractal_tree`（ツリーの rename / delete / move / create-folder / duplicate / move-to-note）
+- 探す・読む: `fractal_list_folders`（Notes フォルダ）/ `fractal_list_notes`（note とツリーの項目）/ `fractal_resolve`（タイトル → 絶対パス・id・contentHash）/ `fractal_get`（.out のノード木・md の本文と H1・見出し・subpage・キャンバスの中身・ツリー）/ `fractal_search`（全文 + tags / checked。キャンバスの文字も）/ `fractal_summary`（全内容を 1 本の md に）
+- 書く: `fractal_add`（ノード・page・新しい .out / md・subpage）/ `fractal_modify`（ノードの変更・ページ化 / 解除 / md との変換・別の .out / note への移動）/ `fractal_attach`（画像・添付）/ `fractal_tree`（ツリーの rename / delete / move / create-folder / duplicate / move-to-note。キャンバスも）
 - 検査: `fractal_doctor`（読むだけ。参照切れ・孤児（UI の Cleanup と同じ判定）・ツリーの整合）
 - **md の本文は直接編集してよい**（自分の Read / Edit で。Fractal の画面は入力中の外部変更を合成して取り込む）。ただし:
   - (a) **H1（タイトル）は tool で変える**: ツリーの md item は `fractal_tree` の rename、page md は page ノードの `fractal_modify` set-text（ツリー / ノードのタイトルと H1 を一緒に変える）。tree にも page にも属さない md（subpage 等）の H1 は同期先が無いので直接編集でよい
   - (b) **画像・添付・subpage は tool で足す**: `fractal_attach`（`![](images/..)` / `[📎 名前](files/..)`。HTML は参照する画像・ファイルごと — §6「HTML の添付」）・`fractal_add` の targetMd（`[[タイトル]](xxx.md)`）。実体を images/ files/ へコピーし、Cleanup が参照として数える書式で書く（手で `[名前](files/..)` と書くと孤児と判定されて消される）
-  - (c) **`.out` / `outline.note` は直接書かない**（ノード・ツリーの操作は必ず tool）
+  - (c) **`.out` / `outline.note` / `.canvas` は直接書かない**（ノード・ツリーの操作は必ず tool。キャンバスは MCP からは読むだけ — §6b）
 
 ### MCP で書くときの決まり（spec 20261027-1700-mcp-full-ops）
 
@@ -97,6 +97,7 @@ Note の一覧の正は **Notes 一覧ファイル**（`<name>.fractal`。初回
 ├── <basename>.out                  ← Outliner ファイル (JSON) — basename = ファイル名 (拡張子なし)
 ├── <pageId>.md                     ← Page MD（ノードに紐づく本文）— note 直下フラット
 ├── <mdId>.md                       ← Notes-md（.out を持たない独立 md item）— 同じく直下
+├── <canvasId>.canvas               ← キャンバス (JSON) — 付箋・図形・矢印・画像・リンクカードを自由に置くボード（§6b）
 ├── images/                         ← 全 .out / 全 md 共有の画像保存先
 │   └── image_<ts>_<rand>.png
 ├── files/                          ← 全 .out / 全 md 共有のファイル添付保存先
@@ -106,7 +107,7 @@ Note の一覧の正は **Notes 一覧ファイル**（`<name>.fractal`。初回
 
 **フラット規約**（正典: `src/shared/flat-layout.ts`）:
 - page md は **note フォルダ直下**（`<note>/<pageId>.md`）。per-outliner のサブフォルダは作らない。
-- 画像/添付は **共有** `<note>/images/`・`<note>/files/`（全 .out・全 md で共有）。
+- 画像/添付は **共有** `<note>/images/`・`<note>/files/`（全 .out・全 md・全キャンバスで共有）。
 - 移行済み .out には `pageDir: "."`, `imageDir: "./images"`, `fileDir: "./files"` のヒントが書かれる（`FLAT_OUT_HINTS`）。
 - 未移行 note を fractal で開くと移行ゲートが出てフラット化を促す。
 
@@ -153,9 +154,11 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 }
 ```
 
-- `type: "file"` の item は **2 種類**（`ext` フィールドで判別。正典: notes-file-manager.ts `NoteTreeFile`）:
+- `type: "file"` の item は `ext` フィールドで種類を判別する（正典: notes-file-manager.ts `NoteTreeFile`）:
   - `ext` 省略 or `"out"` → **Outliner**。`id` = 拡張子を除いた `.out` ファイル名（実体 `<note>/<id>.out`）
   - `ext: "md"` → **独立 md item**（Notes-md）。実体 `<note>/<id>.md`
+  - `ext: "canvas"` → **キャンバス**。`id` = 拡張子を除いた `.canvas` ファイル名（実体 `<note>/<id>.canvas`。§6b）
+  - `ext: "file"` → ツリーに置いた添付（実体 `<note>/files/<filename>`）/ `ext: "folder"` → note の外の実フォルダへのリンク（folderLink）
 - `noteTitle`（optional）= **Note 全体の表示名**。未設定ならフォルダ名で表示（本体 `resolveNoteLabel` / clipper / skills も同規約）
 - `type: "folder"` は仮想フォルダ（ディスク上のディレクトリではない）
 - `color` は Tailwind palette 名（`red`/`orange`/.../`zinc`）または undefined
@@ -264,13 +267,66 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 
 ---
 
+## 6b. キャンバス（`.canvas`）— spec 20261201-1713-canvas / ADR-0016
+
+付箋・テキスト・図形・矢印・フレーム・画像・リンクカードを自由に置けるボード（Miro のような）。`.out`・md に並ぶ第 3 のファイルで、Notes のツリー（`ext: "canvas"`）・Notes のタブ・VS Code の custom editor（`*.canvas`）・desktop app のどれでも開く。中身は **Fractal 独自の JSON**（拡張子は同じでも Obsidian の JSON Canvas ではない。`version` の無い JSON は「開けません」）。
+
+```json
+{
+  "version": 1,
+  "id": "<canvasId>",
+  "title": "企画のボード",
+  "items": [
+    { "id": "i1", "type": "frame",  "x": -40, "y": -40, "w": 480, "h": 320, "text": "案" },
+    { "id": "i2", "type": "sticky", "x": 0,   "y": 0,   "w": 160, "h": 120, "text": "付箋の文字", "color": "yellow" },
+    { "id": "i3", "type": "shape",  "x": 240, "y": 0,   "w": 160, "h": 100, "text": "図形", "color": "blue", "shape": "ellipse" },
+    { "id": "i4", "type": "link",   "x": 0,   "y": 200, "w": 260, "h": 104, "link": "fractal://note/<folder>/md/<mdId>" },
+    { "id": "i5", "type": "image",  "x": 520, "y": 0,   "w": 240, "h": 180, "src": "images/image_<ts>_<rand>.png" }
+  ],
+  "edges": [
+    { "id": "e1", "from": "i2", "to": "i3", "label": "理由" }
+  ]
+}
+```
+
+- `items[].type`: `sticky`（付箋・`color`）/ `text` / `shape`（`shape`: `rect` / `ellipse` / `diamond`）/ `frame`（`text` = フレームの名前）/ `image`（`src`）/ `link`（リンクカード・`link`）。座標は負でもよい。**並び順が重なり順**（後ろほど手前）
+- `edges`: 矢印。`from` / `to` は item の id（item を消すとそれを指す矢印も消える）。`label` 任意
+- id は 1 枚の中で一意。表示位置（スクロール・ズーム）はファイルに入れない（画面の状態）
+- `text` はプレーンテキスト（HTML として描かない）
+- **リンクカード**の `link` は In-App リンク（下の形）。カードに出すタイトル・冒頭はファイルに持たず、開くたびにリンク先から引く（先が無ければ「見つかりません」と出てカードは残る）
+- **画像**は note の共有 `images/` に置き、`src` は canvas からの相対パス（`images/<名前>`）
+- **未知の version** は読み取り専用で開き、上書きしない。**壊れた JSON** は「開けません」と出して上書きしない
+- 正典は `src/shared/canvas-model.js`（作る・読む・書き出す・検索する文字）。拡張機能・webview・MCP がこれを使う
+
+In-App リンク（`fractal://`）の形:
+
+| リンク先 | 形 |
+|---|---|
+| キャンバス | `fractal://note/{note のフォルダ名}/canvas/{canvasId}` |
+| 独立 md | `fractal://note/{folder}/md/{mdId}` |
+| Outliner（.out） | `fractal://note/{folder}/{outId}` |
+| ノード | `fractal://note/{folder}/{outId}/{nodeId}` |
+| page | `fractal://note/{folder}/{outId}/page/{pageId}` |
+| ツリーの添付 | `fractal://note/{folder}/file/{fileId}` |
+
+MCP でできること（MCP からはカード・矢印の追加や変更はしない。`.canvas` を直接書かない）:
+- **読む**: `fractal_get`（path に `.canvas`）→ `canvas`（正典で読んだ上の形）・`title`・`itemCount` / `edgeCount`・`images`（`src` / `absPath` / `exists`）・`readOnly`・`contentHash`。壊れた JSON は `INVALID`
+- **探す**: `fractal_search` がタイトル・付箋 / テキスト / 図形の文字・フレームの名前・矢印のラベルに当たる（`kind: "canvas"`・`canvasPath`・`matches[].itemId` = 当たった item / 矢印の id — `fractal_get` の `canvas.items` / `edges` の id。`scope: ["canvas"]` か `ext:canvas` で絞れる）。リンクカードのタイトルは当たらない
+- **ツリー操作**: `fractal_tree` の rename（中身の `title` も変わる）/ delete（ほかの項目が使っていない画像もゴミ箱へ）/ move / duplicate・move-to-note（画像も運び、同じ名前があれば空いた名前にして `src` を書き換える。リンクカードの先の文書は運ばない）
+
+---
+
 ## 7. 検索の範囲（`NotesFileManager.searchFilesStreaming` と同じ方針）
 
-検索は 1 つの Notes フォルダ内で 3 層にわたる:
+検索は 1 つの Notes フォルダ内で次の層にわたる:
 
 1. **`.out` のノード**: `text` と `subtext[:500]`
 2. **ルート直下 `.md`**: 本文
 3. **Page `.md`**: ただし「その `.out` の `nodes` を走査し、`pageId` を持つノードに対応する `<pageId>.md` だけ」を検索（ディレクトリ全列挙ではない）→ **未リンクページや他 outline 所有ページを混ぜないため**
+4. **キャンバス `.canvas`**: タイトル・付箋 / テキスト / 図形の文字・フレームの名前・矢印のラベル（どれを当てるかは正典 `canvas-model.extractSearchText`。1 行ずつ）。リンクカードのタイトル・冒頭はファイルに無いので当たらない。壊れた JSON は飛ばす
+5. **添付 `files/`**: PDF / Office / テキストの中身
+
+`ext:md` / `ext:out` / `ext:canvas` / `ext:pdf` のように先頭に書くと、その種類だけに絞れる（`.out` = out、note md・page md = md、キャンバス = canvas、添付 = 実際の拡張子）。
 
 MD 本文の検索前に、DOM レンダ後テキストと一致させるため以下正規化:
 - `![](...)` を丸ごと削除
@@ -320,7 +376,8 @@ Electron 側は `~/Library/Application Support/fractal-desktop/config.json` の�
 
 ## 参照ソース
 
-- `src/shared/notes-file-manager.ts` — `.out` / `outline.note` I/O、検索
+- `src/shared/notes-file-manager.ts` — `.out` / `outline.note` / `.canvas` I/O、検索
+- `src/shared/canvas-model.js` — キャンバス（`.canvas`）の形の正典（作る・読む・書き出す・検索する文字）
 - `src/shared/markdown-import.ts` — MD 取り込み、画像処理、テーブル正規化
 - `src/shared/file-import.ts` — ファイル添付コピー
 - `src/shared/drop-import.ts` — D&D 経路の統合
@@ -337,6 +394,7 @@ Electron 側は `~/Library/Application Support/fractal-desktop/config.json` の�
 - `fractal_modify` の delete / unpage と `fractal_tree` の delete は、その操作で参照されなくなった page md・画像・添付を OS のゴミ箱へ移す（戻せる）。`dryRun: true` で先に確かめられる
 - `fractal_modify` の page-to-md は画面と同じく元のノードを空のノードとして残す（要らなければ delete）。md-to-page は md item をツリーから外して page にする
 - 別の note への移動（`fractal_modify` move + toOut / `fractal_tree` move-to-note）は page md・画像・添付・subpage を移動先へ複製してから、移動元で参照されなくなった実体を片付ける
+- キャンバスは読む（`fractal_get`）・探す（`fractal_search`）・ツリー操作（`fractal_tree`）だけ。カード・矢印を足す・変える tool は無いので、`.canvas` を書き換えたいときはユーザーに Fractal の画面で操作してもらう（§6b）
 - md を page として取り込むと、md 内の画像・📎 添付・ローカルファイルへのリンク・subpage は Notes フォルダへコピーされ相対パスに書き換わる（URL・anchor・存在しないファイル・md のフォルダより外の参照はそのまま）
 - HTML を `fractal_attach` で添付すると、HTML のフォルダの中を指す画像・ファイルも `images/` `files/` へコピーされ URL が書き換わる（外・存在しない参照はそのまま）。返り値の `html` と `htmlWarning` をユーザーへの報告に使う
 - `fractal_doctor` は書き込まない。孤児の判定は UI の Cleanup（Clean Unused Files）と同じ。修復は結果をユーザーと相談してから

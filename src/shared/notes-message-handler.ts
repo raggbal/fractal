@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { ExportNode } from './folder-export';
-import { NotesFileManager } from './notes-file-manager';
+import { NotesFileManager, parseCanvasText } from './notes-file-manager';
 import { historyPaneOf } from './history-store';
 import { resolveSubpageTitle, saveDroppedMdAsSubpage } from './md-subpage-utils';
 import { importMdFiles } from './markdown-import';
@@ -30,6 +30,10 @@ import { removeMdAnchorAndEcho } from './md-anchor-remove';
 import { linkedfdRootsOf, linkedfdRootOf, crossesLinkedfdBoundary } from './linkedfd-boundary';
 import { ExportOptions } from './md-export-core';
 import { t } from '../i18n/messages';
+import { resolveCanvasLinks, resolveCanvasPastePaths, resolveCanvasLinkTargetPath, saveCanvasImageFile } from './notes-canvas-host';
+// spec 20261201-1713-canvas: canvas の正典（画像の src の一覧 — 中身だけ届いた D&D の件数）
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const canvasModelCjs = require('./canvas-model');
 
 /**
  * Webview へのメッセージ送信インターフェース
@@ -51,11 +55,14 @@ export interface NotesSender {
  * union にすると新しい kind を足したときの分岐漏れが**コンパイル時に落ちる**。
  * md / file 枝の既存フィールドは 1 つも縮めない（NFR-FDP-07 / TC-KIND-3）。
  */
-export type TreeBatchKind = 'md' | 'file' | 'folder';
+export type TreeBatchKind = 'md' | 'file' | 'folder' | 'canvas';
 export type TreeBatchItem =
     | { kind: 'md'; id: string; /** md のみ（subpage リンク挿入に必要） */ filePath?: string | null }
     | { kind: 'file'; id: string; filePath?: string | null }
-    | { kind: 'folder'; id: string; filePath?: string | null };
+    | { kind: 'folder'; id: string; filePath?: string | null }
+    // spec 20261201-1713-canvas（ADRL-0125）: canvas の枝。outliner / md / linkedfd への転送の意味論は無いので、
+    // 受け手は kind_unsupported として集計に数える（黙って落とさない）。ツリーの中の移動・複製は 1 件と同じ経路（L-20261105）
+    | { kind: 'canvas'; id: string; filePath?: string | null };
 
 /** 網羅検査（union に kind を足して分岐を書き忘れるとここで型エラーになる）。 */
 export function assertNeverKind(x: never): never {
@@ -68,7 +75,7 @@ export function assertNeverKind(x: never): never {
  * 不正なら `null` を返し、呼び出し側が不受理として扱う（黙って既定値に倒さない）。
  */
 export function asTreeBatchKind(raw: unknown): TreeBatchKind | null {
-    return (raw === 'md' || raw === 'file' || raw === 'folder') ? raw : null;
+    return (raw === 'md' || raw === 'file' || raw === 'folder' || raw === 'canvas') ? raw : null;
 }
 
 export interface NotesPlatformActions {
@@ -276,6 +283,13 @@ export interface NotesPlatformActions {
     copyLlmsTxtBothTree?(tree: unknown, outFilePath: string, sender: NotesSender): void;
     /** アプリ内リンクナビゲーション */
     navigateInAppLink?(href: string): void;
+    // ── spec 20261201-1713-canvas ──
+    /** 登録した全 Notes フォルダ（D10: canvas のリンクカード・パスの貼り付けは全一覧の和集合で解決）。無ければこの note だけ */
+    getAllNoteFolders?(): string[];
+    /** canvas の画像の相対パス（item.src）の基点 URL（webview から見た canvas の dir。末尾 / なし） */
+    getCanvasImageBaseUri?(canvasFilePath: string): string;
+    /** D8: 右クリック「リンクを置く」の選択（md / .out / canvas の In-App リンク。キャンセルは []） */
+    pickCanvasLinks?(): Promise<string[]>;
     /** リンク挿入ダイアログ表示 (サイドパネル editor 用) */
     requestInsertLink?(text: string, sender: NotesSender): void;
     /** FR-7: 手動クリーンアップコマンド (全 note 一気モード) */
@@ -558,6 +572,79 @@ function sendFileListWithStructure(
     });
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// spec 20261201-1713-canvas: Notes のタブで開いた canvas（kind 'canvas'）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** i18n のキーが locale に無ければ fallback（t は無いキーをそのまま返す） */
+function tOr(key: string, fallback: string): string {
+    const v = t(key as any);
+    return v && v !== key ? v : fallback;
+}
+
+/** canvas のパスか（拡張子だけ。台帳の検査は NotesFileManager.isRegisteredCanvasPath） */
+export function isCanvasFilePath(filePath: unknown): boolean {
+    return typeof filePath === 'string' && /\.canvas$/i.test(filePath);
+}
+
+/** D10: canvas のリンクを引く Notes フォルダ（全一覧の和集合。この note は必ず含める） */
+function canvasNoteFolders(fileManager: NotesFileManager, platform: NotesPlatformActions): string[] {
+    const all = (platform.getAllNoteFolders?.() || []).slice();
+    const self = fileManager.getMainFolderPath();
+    if (!all.some((f) => path.resolve(f) === path.resolve(self))) { all.unshift(self); }
+    return all;
+}
+
+/**
+ * D6: 開いている canvas の外部変更を webview に知らせる（fileChangeId を付けない = ファイル切替ではない。
+ * canvas は自分が送った内容と同じなら無視し、違えば読み直して undo を空にする）。壊れた JSON もそのまま渡す（「開けません」）
+ */
+export function postCanvasExternalUpdate(sender: NotesSender, filePath: string, content: string): void {
+    sender.postMessage({ type: 'updateData', kind: 'canvas', externalUpdate: true, content, filePath });
+}
+
+/**
+ * canvas を開いたことを webview に知らせる（notes-canvas-dispatcher.js が受ける）。
+ * content は文字列のまま渡す（壊れた JSON は webview の canvas-model が「開けません」を出す — D6）。
+ * opts.focusItemId: 開いたら選んで真ん中に出す item / 矢印の id（検索の結果から開いたとき — 当たった付箋など）
+ */
+export function postCanvasUpdate(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    platform: NotesPlatformActions,
+    filePath: string,
+    content: string,
+    opts?: { focusItemId?: string | null }
+): void {
+    const focusItemId = typeof opts?.focusItemId === 'string' && opts.focusItemId ? opts.focusItemId : undefined;
+    sender.postMessage({
+        type: 'updateData',
+        kind: 'canvas',
+        content,
+        filePath,
+        imageBaseUri: platform.getCanvasImageBaseUri?.(filePath) || '',
+        fileChangeId: fileManager.getFileChangeId(),
+        outFileKey: fileManager.getCurrentFilePath(),
+        title: fileManager.resolveTitleForPath(filePath, content),
+        ...(focusItemId ? { focusItemId } : {}),
+    });
+}
+
+/** canvas を main pane に開く（notesOpenFile・削除後の開き直し・作成・検索の結果の共通。openFile 済みの content を渡す） */
+function openCanvasInMainPane(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    platform: NotesPlatformActions,
+    filePath: string,
+    content: string,
+    opts?: { focusItemId?: string | null }
+): void {
+    platform.mdMainClosed?.();
+    platform.saveLastOpenedFile?.(filePath);
+    sendFileListWithStructure(fileManager, sender, filePath);
+    postCanvasUpdate(fileManager, sender, platform, filePath, content, opts);
+}
+
 /**
  * Notes メッセージハンドラ
  * webview からのメッセージを処理する共通ロジック
@@ -619,6 +706,11 @@ export async function handleNotesMessage(
             // stale sync（ファイル切替前のデータ）を無視
             if (message.fileChangeId !== undefined && message.fileChangeId !== fileManager.getFileChangeId()) {
                 console.log('[NotesMessageHandler] syncData REJECTED stale fileChangeId got=', message.fileChangeId, 'expected=', fileManager.getFileChangeId());
+                break;
+            }
+            // spec 20261201-1713-canvas D6: canvas を開いている間の outliner の syncData は捨てる（canvas は notesSaveCanvas だけで書く）
+            if (isCanvasFilePath(fileManager.getCurrentFilePath())) {
+                console.log('[NotesMessageHandler] syncData REJECTED: current file is a canvas');
                 break;
             }
             console.log('[NotesMessageHandler] syncData received from webview at', new Date().toISOString(), 'size=', (message.content || '').length, 'B fileChangeId=', message.fileChangeId);
@@ -1520,7 +1612,10 @@ export async function handleNotesMessage(
                 // FR-HP-03: 履歴に記録（sendFileListWithStructure が structure ごと送るので、その前に）。
                 // spec 20261027-1142-recent-history-nav D3: Back / Forward からの open（noHistory）は記録しない。
                 if (!message.noHistory) { fileManager.recordFileHistory(message.filePath, 'main'); }
-                if (isMd) {
+                if (isCanvasFilePath(message.filePath)) {
+                    // spec 20261201-1713-canvas D3: canvas は main pane の canvas で開く（JSON.parse に流さない — 壊れていても開く）
+                    openCanvasInMainPane(fileManager, sender, platform, message.filePath, content);
+                } else if (isMd) {
                     sendFileListWithStructure(fileManager, sender, message.filePath);
                     sender.postMessage({
                         type: 'updateData',
@@ -1615,6 +1710,125 @@ export async function handleNotesMessage(
             break;
         }
 
+        // spec 20261201-1713-canvas D3: ツリーの新規からキャンバスを作る（作る形は正典 canvas-model — NotesFileManager.createCanvasFile）
+        case 'notesCreateCanvasFile': {
+            fileManager.flushSave();
+            const filePath = fileManager.createCanvasFile(message.title || 'Untitled', message.parentId || null, message.afterId || null);
+            const content = fileManager.openFile(filePath);
+            if (content !== null) {
+                fileManager.recordFileHistory(filePath, 'main');
+                openCanvasInMainPane(fileManager, sender, platform, filePath, content);
+            }
+            break;
+        }
+
+        // D6: canvas の保存（編集のたび — webview が 300ms まとめる）。宛先は filePath で決める（main pane が別のファイルに
+        // 切り替わった後に遅れて届いた保存でも、その canvas にだけ書く）。中身は正典で検査（壊れた・未知の version は書かない）
+        case 'notesSaveCanvas': {
+            const fp = String(message.filePath || '');
+            const content = typeof message.content === 'string' ? message.content : '';
+            const baseHash = typeof message.baseHash === 'string' ? message.baseHash : null;
+            const r = fileManager.saveCanvasFile(fp, content, { baseHash });
+            if (!r.ok) {
+                console.warn('[NotesMessageHandler] notesSaveCanvas rejected:', r.reason, fp);
+                if (r.reason === 'disk_broken' || r.reason === 'disk_read_only') {
+                    platform.showErrorMessage?.(tOr('canvasCannotOpen', 'This canvas cannot be opened') + ': ' + path.basename(fp));
+                }
+                if (r.reason === 'conflict' && typeof r.disk === 'string') {
+                    // 楽観ロック: 外（MCP・別の画面・同期）が先に書いた中身を消さない。webview はその中身で読み直す
+                    //（この保存の編集は残らないので知らせる）。開いている canvas が別のファイルへ移っていれば知らせるだけ
+                    if (fileManager.getCurrentFilePath() === fp) { postCanvasExternalUpdate(sender, fp, r.disk); }
+                    platform.showInformationMessage?.(tOr('canvasReloadedExternal', 'The canvas was changed outside this editor, so it was reloaded. Your last change was not saved.') + ' (' + path.basename(fp) + ')');
+                    if (r.titleChanged) { sendFileListWithStructure(fileManager, sender); }
+                }
+                break;
+            }
+            if (r.titleChanged) { sendFileListWithStructure(fileManager, sender); }
+            break;
+        }
+
+        // D2 / D7: リンクカードのタイトル・冒頭を元から引く（ファイルには持たない）。元が無ければ missing
+        case 'notesResolveCanvasLinks': {
+            const urls = (Array.isArray(message.urls) ? message.urls : []).map(String);
+            let results: unknown[] = [];
+            try {
+                results = resolveCanvasLinks(canvasNoteFolders(fileManager, platform), urls);
+            } catch (e) {
+                console.error('[NotesMessageHandler] notesResolveCanvasLinks failed:', e);
+                results = urls.map((url: string) => ({ url, title: '', excerpt: '', kind: '', missing: true }));
+            }
+            sender.postMessage({ type: 'canvasLinksResolved', filePath: message.filePath || null, results });
+            break;
+        }
+
+        // D8: 貼ったファイルパス（md・.out）を登録済みの note から引いて In-App リンクに（note に無いものは null = 文字の付箋）
+        case 'notesResolveCanvasPastePaths': {
+            const paths = (Array.isArray(message.paths) ? message.paths : []).map(String);
+            let results: unknown[] = [];
+            try {
+                results = resolveCanvasPastePaths(canvasNoteFolders(fileManager, platform), paths);
+            } catch (e) {
+                console.error('[NotesMessageHandler] notesResolveCanvasPastePaths failed:', e);
+                results = paths.map((p: string) => ({ path: p, link: null }));
+            }
+            sender.postMessage({ type: 'canvasPastePathsResolved', filePath: message.filePath || null, requestId: message.requestId, results });
+            break;
+        }
+
+        // D5: 画像の貼り付け・D&D・ツールバー → note の images/ に保存して item.src（canvas からの相対パス）を返す
+        case 'notesSaveCanvasImage': {
+            const fp = String(message.filePath || '');
+            if (!fileManager.isRegisteredCanvasPath(fp)) {
+                sender.postMessage({ type: 'canvasImageSaved', filePath: fp, requestId: message.requestId, error: 'not-registered' });
+                break;
+            }
+            const r = saveCanvasImageFile(fp, fileManager.getMdImagesDirPath(), message.dataUrl, message.fileName);
+            if ('src' in r) {
+                sender.postMessage({ type: 'canvasImageSaved', filePath: fp, requestId: message.requestId, src: r.src });
+            } else {
+                if (r.error === 'too-large') {
+                    platform.showErrorMessage?.(tOr('canvasImageTooLarge', 'The image is too large.'));
+                } else if (r.error === 'write-failed') {
+                    platform.showErrorMessage?.(tOr('canvasImageSaveFailed', 'Could not save the image.') + (r.detail ? ' ' + r.detail : ''));
+                }
+                sender.postMessage({ type: 'canvasImageSaved', filePath: fp, requestId: message.requestId, error: r.error });
+            }
+            break;
+        }
+
+        // D7: リンクカードの Cmd/Ctrl+クリック = webview 内の新しいタブで開く（md / .out / canvas。node・page はその .out）。
+        // 開けないもの（file リンク・見つからない）は通常の openLink（In-App リンクの解決）に回す
+        case 'notesOpenCanvasLinkInNewTab': {
+            const href = String(message.href || '');
+            // D2: リンクカードは In-App リンクだけ。ほかの scheme（file:// の .app・vscode:// など）は OS に渡さない
+            //（中身は canvas のファイル・貼った clip から来る — 外から作れる）
+            if (!href.startsWith('fractal://')) { break; }
+            const target = resolveCanvasLinkTargetPath(canvasNoteFolders(fileManager, platform), href);
+            const sameNote = !!target && path.resolve(path.dirname(target.filePath)) === path.resolve(fileManager.getMainFolderPath());
+            if (target && sameNote) {
+                fileManager.flushSave();
+                sender.postMessage({ type: 'openInWebviewTab', filePath: target.filePath, kind: target.kind });
+            } else {
+                platform.navigateInAppLink?.(href);
+            }
+            break;
+        }
+
+        // D8: 右クリック「リンクを置く」— host の選択（QuickPick）で選んだ In-App リンクを canvas に置く
+        case 'notesCanvasPlaceLink': {
+            const urls = (await platform.pickCanvasLinks?.()) || [];
+            if (urls.length > 0) {
+                sender.postMessage({
+                    type: 'canvasInsertLinks',
+                    filePath: message.filePath || null,
+                    urls,
+                    clientX: typeof message.clientX === 'number' ? message.clientX : undefined,
+                    clientY: typeof message.clientY === 'number' ? message.clientY : undefined,
+                });
+            }
+            break;
+        }
+
         case 'notesDeleteFile': {
             const wasCurrent = fileManager.getCurrentFilePath() === message.filePath;
             await fileManager.deleteFile(message.filePath);
@@ -1628,6 +1842,10 @@ export async function handleNotesMessage(
                             platform.saveLastOpenedFile(fp);
                         }
                         const isMd = fp.endsWith('.md');
+                        if (isCanvasFilePath(fp)) {
+                            openCanvasInMainPane(fileManager, sender, platform, fp, content);
+                            break;
+                        }
                         sendFileListWithStructure(fileManager, sender, fp);
                         if (isMd) {
                             sender.postMessage({
@@ -1661,6 +1879,12 @@ export async function handleNotesMessage(
         case 'notesRenameTitle': {
             fileManager.renameTitle(message.filePath, message.newTitle);
             sendFileListWithStructure(fileManager, sender);
+            // spec 20261201-1713-canvas: 開いている canvas の名前を変えたら、書き換えた中身を canvas に渡す（古い title で上書きさせない）
+            if (isCanvasFilePath(message.filePath) && fileManager.getCurrentFilePath() === message.filePath) {
+                try {
+                    postCanvasExternalUpdate(sender, message.filePath, fs.readFileSync(message.filePath, 'utf8'));
+                } catch { /* 読めない — 次の外部変更で */ }
+            }
             break;
         }
 
@@ -2669,7 +2893,13 @@ export async function handleNotesMessage(
             fileManager.flushSave();
             const jumpFilePath = fileManager.getFilePathById(message.fileId);
             const jumpContent = fileManager.openFile(jumpFilePath);
-            if (jumpContent !== null) {
+            if (jumpContent !== null && isCanvasFilePath(jumpFilePath)) {
+                // spec 20261201-1713-canvas: canvas の検索ヒットからの open は canvas で開く（JSON を outliner に流さない）。
+                // nodeId = 当たった item / 矢印の id（searchFilesStreaming の canvas の段）→ webview がその item を選んで真ん中に出す
+                fileManager.recordFileHistory(jumpFilePath, 'main');
+                openCanvasInMainPane(fileManager, sender, platform, jumpFilePath, jumpContent,
+                    { focusItemId: typeof message.nodeId === 'string' ? message.nodeId : null });
+            } else if (jumpContent !== null) {
                 fileManager.recordFileHistory(jumpFilePath, 'main'); // FR-HP-03（検索から .out へジャンプ）
                 if (platform.saveLastOpenedFile) {
                     platform.saveLastOpenedFile(jumpFilePath);
@@ -4940,6 +5170,8 @@ export async function folderViewMoveInBatch(
     const r = await runBatchTransfer(list, async (item) => {
         const kind = asTreeBatchKind(item.srcKind);
         if (!kind) { return { ok: false, reason: 'kind_unsupported' }; }
+        // spec 20261201-1713-canvas: canvas は linkedfd へ運ばない（ツリーの clipboard から来る。失敗ではなく理由付きで外す）
+        if (kind === 'canvas') { return { ok: false, reason: 'kind_unsupported' }; }
         const ok = await folderViewMoveIn(fileManager, folderLinkId, dstDirRelPath, kind, item.srcItemId, quietDeps, quietSender, { htmlResults });
         return { ok, reason: ok ? undefined : 'transfer_failed' };
     }, batchDepsOf(deps));
@@ -4992,7 +5224,7 @@ export function normalizeTreeBatchItems(
     for (const x of raw as Array<Record<string, unknown>>) {
         if (!x) { onRejected?.(x, 'unknown_kind'); continue; }
         const kind = x.kind;
-        if (kind !== 'md' && kind !== 'file' && kind !== 'folder') { onRejected?.(x, 'unknown_kind'); continue; }
+        if (kind !== 'md' && kind !== 'file' && kind !== 'folder' && kind !== 'canvas') { onRejected?.(x, 'unknown_kind'); continue; }
         if (!x.id) { onRejected?.(x, 'missing_id'); continue; }
         const filePath = typeof x.filePath === 'string' ? x.filePath : null;
         const id = String(x.id);
@@ -5000,6 +5232,7 @@ export function normalizeTreeBatchItems(
             case 'md': out.push({ kind: 'md', id, filePath }); break;
             case 'file': out.push({ kind: 'file', id, filePath }); break;
             case 'folder': out.push({ kind: 'folder', id, filePath }); break;
+            case 'canvas': out.push({ kind: 'canvas', id, filePath }); break;
             default: return assertNeverKind(kind);   // 網羅検査（kind を足したらここで落ちる）
         }
     }
@@ -5177,6 +5410,13 @@ export async function registerFolderTreeFromFs(
                     const content = fs.readFileSync(e.abs, 'utf8');
                     fileManager.registerMarkdownFile(content, resolveSubpageTitle(content, name), pid, nextIndex(parentRel));
                 }
+            } else if (isCanvasFilePath(name)) {
+                // spec 20261201-1713-canvas: .md と同じく canvas の項目に（画像は note の images/ へ写して src を書き換える。
+                // containment = linkedfd root）。読めない canvas（壊れた JSON・未知の version）は今までどおり添付（同じ位置）
+                const at = nextIndex(parentRel);
+                if (!fileManager.importCanvasFileFromPath(e.abs, pid, at, { sourceRoots: [root] })) {
+                    fileManager.registerTreeFile(name, name, pid, at, fs.readFileSync(e.abs));
+                }
             } else if (isHtmlFileName(name)) {
                 // spec 20261119-1746 L4: HTML は参照先ごと note の images/ files/ へ（containment = linkedfd root）。運べなければ飛ばす
                 const reg = fileManager.registerTreeFileFromPath(e.abs, name, pid, nextIndex(parentRel), { sourceRoots: [root] });
@@ -5237,11 +5477,19 @@ export async function folderViewMoveToTree(
             fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
             mdMoveReport = report;
         } else {
-            // spec 20261119-1746 L4: 場所が分かるので registerTreeFileFromPath（HTML は参照先ごと note の images/ files/ へ。
-            // containment = linkedfd root）。ほかは今までどおり files/ へ sanitize + uniquify してコピー。運べなければ失敗の経路へ
-            const reg = fileManager.registerTreeFileFromPath(srcAbs, base, parentId, index, { sourceRoots: [root] });
-            if (!reg) { throw new Error(`copy failed: ${base}`); }
-            if (reg.html) { html.items.push({ name: base, result: reg.html }); }
+            // spec 20261201-1713-canvas: .canvas は .md と同じく note の canvas の項目にする（importCanvasFileFromPath — 画像は
+            // note の images/ へ空いた名前で写して src を書き換える。containment = linkedfd root。リンクカードの先は運ばない）。
+            // 読めない canvas（壊れた JSON・未知の version）は null → 下の添付（今までどおり）
+            const canvasId = isCanvasFilePath(base)
+                ? fileManager.importCanvasFileFromPath(srcAbs, parentId, index, { sourceRoots: [root] })
+                : null;
+            if (!canvasId) {
+                // spec 20261119-1746 L4: 場所が分かるので registerTreeFileFromPath（HTML は参照先ごと note の images/ files/ へ。
+                // containment = linkedfd root）。ほかは今までどおり files/ へ sanitize + uniquify してコピー。運べなければ失敗の経路へ
+                const reg = fileManager.registerTreeFileFromPath(srcAbs, base, parentId, index, { sourceRoots: [root] });
+                if (!reg) { throw new Error(`copy failed: ${base}`); }
+                if (reg.html) { html.items.push({ name: base, result: reg.html }); }
+            }
         }
     } catch (e) {
         notifyOperationFailed(deps, e);
@@ -6597,7 +6845,24 @@ export function registerExternalDroppedFileItem(
         return null;
     }
     const buf = Buffer.from(b64, 'base64');
+    // spec 20261201-1713-canvas: .canvas は md（registerMarkdownFile）と同じく中身から canvas の項目に。場所が分からないので画像は
+    // 運べない（件数は treeDropWithoutPathItems が知らせる）。読めない canvas（壊れた JSON・未知の version）は今までどおり添付
+    if (isCanvasFilePath(item.name)) {
+        const canvasId = fileManager.importCanvasFromText(buf.toString('utf8'), item.name, parentId, index);
+        if (canvasId) { return canvasId; }
+    }
     return fileManager.registerTreeFile(item.name, item.name, parentId, index, buf);
+}
+
+/**
+ * spec 20261201-1713-canvas: canvas の中身が参照するローカルの画像（相対パスの src）の数。読めない canvas（添付で入る）は 0。
+ * 画像の src の一覧は正典 canvas-model.listImageSrcs（URL 形・絶対パスは数えない — 運ぶ対象ではない）
+ */
+function canvasLocalImageCount(text: string): number {
+    const parsed = parseCanvasText(text);
+    if (!parsed.ok || parsed.readOnly || !parsed.canvas) { return 0; }
+    return (canvasModelCjs.listImageSrcs(parsed.canvas) as string[])
+        .filter((src) => !/^[a-z][a-z0-9+.-]*:/i.test(src) && !path.isAbsolute(src) && !/^[a-zA-Z]:[\\/]/.test(src)).length;
 }
 
 /** FR-TF-01 (§4a): 外部 D&D の 1 ファイルの上限（webview の MAX_ATTACH_BYTES と同じ 50MB）。base64 の長さから推定（decode 前） */
@@ -6626,6 +6891,12 @@ export function treeDropWithoutPathItems(
             const b64 = typeof it.bytes === 'string' ? it.bytes : '';
             if (externalDropTooLarge(b64)) { continue; }
             const count = countLocalRefsInContent(it.name, Buffer.from(b64, 'base64'));
+            if (count > 0) { out.push({ name: it.name, count }); }
+        } else if (it.kind === 'file' && typeof it.name === 'string' && isCanvasFilePath(it.name)) {
+            // spec 20261201-1713-canvas: canvas の画像（相対パスの src）は運べない（registerExternalDroppedFileItem）
+            const b64 = typeof it.bytes === 'string' ? it.bytes : '';
+            if (externalDropTooLarge(b64)) { continue; }
+            const count = canvasLocalImageCount(Buffer.from(b64, 'base64').toString('utf8'));
             if (count > 0) { out.push({ name: it.name, count }); }
         }
     }
@@ -6661,6 +6932,11 @@ function registerExternalFileIntoTree(
         const outside = mdOwnOutsideOutcome(name, report, htmlResults.slice(htmlBefore));
         if (outside) { htmlResults.push(outside); }
         return fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
+    }
+    // spec 20261201-1713-canvas: .canvas は md と同じく canvas の項目に（画像は canvas のフォルダの中のものを note の images/ へ写す —
+    // md の containment と同じ）。読めない canvas（壊れた JSON・未知の version）は下の添付（今までどおり）
+    if (isCanvasFilePath(name) && fileManager.importCanvasFileFromPath(fsPath, parentId, index, { sourceRoots: [path.dirname(fsPath)] })) {
+        return true;
     }
     const reg = fileManager.registerTreeFileFromPath(fsPath, name, parentId, index);
     if (!reg) { return false; }
@@ -6865,6 +7141,12 @@ function registerFolderIntoTreeAt(
                     undefined,
                     { extraSourceRoots: [srcRoot], htmlResults });
                 fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, folderId, cursor);
+            } else if (isCanvasFilePath(n)) {
+                // spec 20261201-1713-canvas: md と同じく canvas の項目に（画像は note の images/ へ写して src を書き換える。
+                // containment = 落としたフォルダ）。読めない canvas（壊れた JSON・未知の version）は今までどおり添付
+                if (!fileManager.importCanvasFileFromPath(abs, folderId, cursor, { sourceRoots: [srcRoot] })) {
+                    fileManager.registerTreeFile(n, n, folderId, cursor, fs.readFileSync(abs));
+                }
             } else if (isHtmlFileName(n)) {
                 // spec 20261119-1746 T3 / T4: HTML は参照先ごと note の images/ files/ へ（containment = 落としたフォルダ）。運べなければ飛ばす
                 const reg = fileManager.registerTreeFileFromPath(abs, n, folderId, cursor, { sourceRoots: [srcRoot] });
@@ -7079,7 +7361,7 @@ export function normalizeTreeClipItems(raw: unknown): TreeClipItem[] {
     for (const x of raw as Array<Record<string, unknown>>) {
         if (!x || typeof x !== 'object') { continue; }
         const kind = x.kind;
-        if (kind !== 'md' && kind !== 'file' && kind !== 'folder' && kind !== 'out') { continue; }
+        if (kind !== 'md' && kind !== 'file' && kind !== 'folder' && kind !== 'out' && kind !== 'canvas') { continue; }
         if (!x.id) { continue; }
         const filePath = typeof x.filePath === 'string' ? x.filePath : null;
         const seq = typeof x.seq === 'number' ? x.seq : Number.MAX_SAFE_INTEGER;
@@ -7107,6 +7389,8 @@ export function prepareTreeClipCopy(
     opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): { item: TreeBatchItem; keepSource: boolean } | null {
     if (it.kind === 'folder') { return { item: it, keepSource: true }; }
+    // spec 20261201-1713-canvas: canvas は md / outliner へ運ばない（pasteTreeClipIntoEditor が先に kind_unsupported で外す）
+    if (it.kind === 'canvas') { return null; }
     if (mdTarget) {
         const srcAbs = it.kind === 'md' ? fileManager.getMdFilePath(it.id) : fileManager.getTreeFilePath(it.id);
         if (srcAbs && (isCrossNoteDrop(fileManager.getMainFolderPath(), mdTarget) || crossesLinkedfd(fileManager, [srcAbs], mdTarget))) {
@@ -7133,6 +7417,9 @@ function resolveTreeClipItemFromLedger(fileManager: NotesFileManager, raw: TreeB
     }
     if (raw.kind === 'file') {
         return item.type === 'file' && item.ext === 'file' ? { kind: 'file', id: raw.id, filePath: null } : null;
+    }
+    if (raw.kind === 'canvas') {
+        return item.type === 'file' && item.ext === 'canvas' ? { kind: 'canvas', id: raw.id, filePath: null } : null;
     }
     return { kind: 'folder', id: raw.id, filePath: null };
 }
@@ -7171,7 +7458,8 @@ export async function pasteTreeClipIntoEditor(
         sendFileListWithStructure(fileManager, sender);
     };
     return runPlatformBatch(ordered, async (raw) => {
-        if (raw.kind === 'out') { return { ok: false, reason: 'kind_unsupported' }; }
+        // spec 20261201-1713-canvas: canvas も .out と同じく md / outliner に落とす意味論が無い
+        if (raw.kind === 'out' || raw.kind === 'canvas') { return { ok: false, reason: 'kind_unsupported' }; }
         const it = resolveTreeClipItemFromLedger(fileManager, raw);
         if (!it) { return { ok: false, reason: 'not_found' }; }
         const prep = copy ? prepareTreeClipCopy(fileManager, it, mdTarget) : { item: it, keepSource: false };

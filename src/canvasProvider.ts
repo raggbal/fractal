@@ -1,0 +1,344 @@
+import * as vscode from 'vscode';
+import * as path from 'path';
+import { getCanvasWebviewContent, getBrokenCanvasHtml, classifyCanvasContent } from './canvasWebviewContent';
+import { t, getWebviewMessages, initLocale } from './i18n/messages';
+import { recordSelfWrite, isRecentSelfWrite, clearSelfWrites } from './shared/self-write-registry';
+import { getCurrentTheme } from './shared/vscode-settings-provider';
+import * as flatLayout from './shared/flat-layout';
+// 正典（Notes の message handler と同じ関数 — L-20261027-mcp-mirror-drift。写しを持たない）
+import {
+    resolveCanvasLinks, resolveCanvasPastePaths, saveCanvasImageFile,
+    CANVAS_MAX_RESOLVE, CanvasLinkInfo, CanvasPathLink,
+} from './shared/notes-canvas-host';
+
+// 正典（src/shared の手書き JS）。extension.ts の parseFractalLink と同じく require で読む
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const CanvasModel = require('./shared/canvas-model');
+
+export type { CanvasLinkInfo, CanvasPathLink };
+
+export interface CanvasProviderDeps {
+    /** 登録済みの Notes フォルダ（D10: In-App リンクは全一覧の和集合で解決） */
+    getNoteFolders: () => string[];
+    /** 差し替え（テスト等）。無ければ正典 notes-canvas-host の resolveCanvasLinks / resolveCanvasPastePaths */
+    resolveLinks?: (urls: string[]) => CanvasLinkInfo[] | Promise<CanvasLinkInfo[]>;
+    resolvePastePaths?: (paths: string[]) => CanvasPathLink[] | Promise<CanvasPathLink[]>;
+}
+
+/** i18n の文言（webview の表のキー。足りなければ英語の既定） */
+function msgOr(key: string, fallback: string): string {
+    const v = (getWebviewMessages() as unknown as Record<string, string | undefined>)[key];
+    return typeof v === 'string' && v ? v : fallback;
+}
+
+/**
+ * CanvasProvider — .canvas 用 Custom Text Editor Provider（spec 20261201-1713-canvas D3 / D6）
+ *
+ * 中身の正典は src/shared/canvas-model.js。リンク・パスの解決と画像の保存は src/shared/notes-canvas-host.ts（Notes と同じ関数）。
+ * 保存は .out と同じ applyEdit + self-write ledger。壊れた JSON は webview を起こさずエラーの画面にする（上書きしない）。
+ *
+ * undo / redo: canvas の履歴は webview が持つ（canvas.js は処理したキーを VS Code に転送しない）。VS Code 側の 'undo'
+ * （Edit メニュー・webview の外の focus からの Cmd+Z）は custom editor の TextDocument を戻すので、戻った文書は
+ * 元（最後に同期した中身）に書き直して保存し、webview に canvasUndo / canvasRedo を送って canvas の履歴で 1 歩動かす
+ * （D6: 保存は自動のまま。D9: 未知の version・壊れた JSON の前の中身を蘇らせて上書きしない）。
+ */
+export class CanvasProvider implements vscode.CustomTextEditorProvider {
+    constructor(
+        private readonly context: vscode.ExtensionContext,
+        private readonly deps: CanvasProviderDeps
+    ) {}
+
+    public async resolveCustomTextEditor(
+        document: vscode.TextDocument,
+        webviewPanel: vscode.WebviewPanel,
+        _token: vscode.CancellationToken
+    ): Promise<void> {
+        webviewPanel.webview.html = '';
+
+        const documentDir = vscode.Uri.joinPath(document.uri, '..');
+        webviewPanel.webview.options = {
+            enableScripts: true,
+            localResourceRoots: [
+                vscode.Uri.joinPath(this.context.extensionUri, 'media'),
+                documentDir,
+                vscode.Uri.file(this.getImageDirPath(document)),
+            ],
+        };
+
+        // 壊れた JSON の画面を出しているか（外で直されたら作り直す）
+        let showingBroken = false;
+        let isApplyingOwnEdit = false;
+        // 最後に webview と揃えた文書の中身（VS Code の undo で戻されたら、これに書き直す）
+        let syncedText = document.getText();
+        const stem = path.basename(document.uri.fsPath).replace(/\.canvas$/i, '');
+
+        const updateWebview = () => {
+            try {
+                const content = document.getText();
+                const msgs = getWebviewMessages() as unknown as Record<string, string>;
+                const verdict = classifyCanvasContent(content);
+                if (verdict.kind === 'broken') {
+                    const base = path.basename(document.uri.fsPath);
+                    vscode.window.showErrorMessage(`${t('noteOpenFailed')}: ${base} — ${verdict.error}`);
+                    webviewPanel.webview.html = getBrokenCanvasHtml(base, verdict.error || '', msgs);
+                    showingBroken = true;
+                    return;
+                }
+                showingBroken = false;
+                webviewPanel.webview.html = getCanvasWebviewContent(webviewPanel.webview, content, {
+                    theme: getCurrentTheme(this.context),
+                    webviewMessages: msgs,
+                    imageBaseUri: webviewPanel.webview.asWebviewUri(documentDir).toString(),
+                    // 空のファイルの id はファイル名（In-App リンクの canvasId と揃える — D4）
+                    newCanvasDefaults: { id: stem, title: stem },
+                });
+            } catch (error) {
+                console.error('[Canvas] Error updating webview:', error);
+                const esc = String(error).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                webviewPanel.webview.html = `<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';"><title>Error</title></head>
+<body style="padding:20px;font-family:sans-serif;">
+<h2>Failed to load canvas</h2>
+<p>Please try closing and reopening this file.</p>
+<details><summary>Error details</summary><pre>${esc}</pre></details>
+</body></html>`;
+            }
+        };
+
+        updateWebview();
+
+        const post = (msg: Record<string, unknown>) => webviewPanel.webview.postMessage(msg);
+
+        /** 外の変更を webview へ（壊れた画面のときは作り直す — 直っていれば編集できる画面になる） */
+        const pushExternal = () => {
+            syncedText = document.getText();
+            if (showingBroken) { updateWebview(); return; }
+            post({ type: 'updateData', content: syncedText });
+        };
+        const setApplying = (b: boolean) => { isApplyingOwnEdit = b; };
+
+        const disposables: vscode.Disposable[] = [];
+
+        disposables.push(
+            webviewPanel.webview.onDidReceiveMessage(async (message) => {
+                if (!message || typeof message.type !== 'string') { return; }
+                switch (message.type) {
+                    case 'saveCanvas': {
+                        if (typeof message.content !== 'string') { break; }
+                        // D6 / D9: 壊れた JSON・未知の version のファイルは上書きしない（webview が送ってきても拒む）
+                        const current = document.getText();
+                        if (current.trim()) {
+                            const cur = CanvasModel.parseCanvas(current);
+                            if (!cur.ok || cur.readOnly) { break; }
+                        }
+                        const next = CanvasModel.parseCanvas(message.content);
+                        if (!next.ok || next.readOnly || next.isNew) { break; }
+                        if (message.content === current) { break; }
+                        // 楽観ロック: webview が元にした中身（baseHash）が今の文書と違う = 外の変更を取り込む前の編集。
+                        // 書くと外の変更を消すので書かずに、今の文書で読み直させる（Notes の saveCanvasFile と同じ）
+                        if (typeof message.baseHash === 'string' && message.baseHash !== CanvasModel.hashText(current)) {
+                            console.warn('[Canvas] saveCanvas: stale base — reloading the webview with the current document');
+                            pushExternal();
+                            vscode.window.showInformationMessage(msgOr('canvasReloadedExternal', 'The canvas was changed outside this editor, so it was reloaded. Your last change was not saved.'));
+                            break;
+                        }
+                        try {
+                            isApplyingOwnEdit = true;
+                            await this.applyEdit(document, message.content);
+                        } finally {
+                            isApplyingOwnEdit = false;
+                        }
+                        syncedText = document.getText();
+                        // D6: 編集のたびに自動で保存する
+                        await document.save();
+                        break;
+                    }
+
+                    case 'resolveCanvasLinks': {
+                        const urls: string[] = Array.isArray(message.urls)
+                            ? message.urls.filter((u: unknown) => typeof u === 'string').slice(0, CANVAS_MAX_RESOLVE)
+                            : [];
+                        if (!urls.length) { break; }
+                        let results: CanvasLinkInfo[];
+                        try {
+                            results = this.deps.resolveLinks
+                                ? await this.deps.resolveLinks(urls)
+                                : resolveCanvasLinks(this.deps.getNoteFolders(), urls);
+                        } catch (e) {
+                            console.error('[Canvas] resolveCanvasLinks failed:', e);
+                            results = urls.map(url => ({ url, title: '', excerpt: '', kind: '', missing: true }));
+                        }
+                        post({ type: 'canvasLinksResolved', results });
+                        break;
+                    }
+
+                    case 'resolveCanvasPastePaths': {
+                        const paths: string[] = Array.isArray(message.paths)
+                            ? message.paths.filter((p: unknown) => typeof p === 'string').slice(0, CANVAS_MAX_RESOLVE)
+                            : [];
+                        let results: CanvasPathLink[];
+                        try {
+                            results = this.deps.resolvePastePaths
+                                ? await this.deps.resolvePastePaths(paths)
+                                : resolveCanvasPastePaths(this.deps.getNoteFolders(), paths);
+                        } catch (e) {
+                            console.error('[Canvas] resolveCanvasPastePaths failed:', e);
+                            results = paths.map(p => ({ path: p, link: null }));
+                        }
+                        post({ type: 'canvasPastePathsResolved', requestId: message.requestId, results });
+                        break;
+                    }
+
+                    case 'openLink':
+                    case 'openCanvasLinkInNewTab': {
+                        // D2: リンクカードは In-App リンクだけ（ほかの scheme は開かない — 中身はファイル・貼った clip から来る）。
+                        // 単体の画面にはタブが無いので、新しいタブで開く操作も同じ経路（navigateInAppLink）に渡す
+                        const href = typeof message.href === 'string' ? message.href : '';
+                        if (href.startsWith('fractal://')) {
+                            await vscode.commands.executeCommand('fractal.navigateInAppLink', href);
+                        }
+                        break;
+                    }
+
+                    case 'saveCanvasImage': {
+                        const requestId = message.requestId;
+                        // D5: 画像は .out 単体と同じ規則の images/ に置く（正典 saveCanvasImageFile — Notes と同じ）
+                        const result = saveCanvasImageFile(document.uri.fsPath, this.getImageDirPath(document), message.dataUrl, message.fileName);
+                        if ('src' in result) {
+                            post({ type: 'canvasImageSaved', requestId, src: result.src });
+                        } else {
+                            if (result.error === 'too-large') {
+                                vscode.window.showWarningMessage(msgOr('canvasImageTooLarge', 'The image is too large.'));
+                            } else if (result.error === 'write-failed') {
+                                vscode.window.showErrorMessage(`${msgOr('canvasImageSaveFailed', 'Could not save the image.')} ${result.detail || ''}`.trim());
+                            }
+                            console.warn('[Canvas] saveCanvasImage failed:', result.error);
+                            post({ type: 'canvasImageSaved', requestId, error: result.error });
+                        }
+                        break;
+                    }
+                }
+            })
+        );
+
+        // --- 文書の変更（エディタの外の編集・ほかの拡張・VS Code の undo / redo） ---
+        disposables.push(
+            vscode.workspace.onDidChangeTextDocument((e) => {
+                if (e.document.uri.toString() !== document.uri.toString()) { return; }
+                if (e.contentChanges.length === 0) { return; }
+                if (isApplyingOwnEdit) { return; }
+                const Reason = (vscode as unknown as { TextDocumentChangeReason?: { Undo: number; Redo: number } }).TextDocumentChangeReason;
+                const isUndo = !!Reason && e.reason === Reason.Undo;
+                const isRedo = !!Reason && e.reason === Reason.Redo;
+                if ((isUndo || isRedo) && webviewPanel.active) {
+                    // この canvas の画面からの undo / redo（Edit メニュー等）: 文書は元に書き直して保存し、canvas の履歴で動かす
+                    void this.restoreDocument(document, syncedText, setApplying).then(() => {
+                        if (!showingBroken) { post({ type: isUndo ? 'canvasUndo' : 'canvasRedo' }); }
+                    });
+                    return;
+                }
+                pushExternal();
+            })
+        );
+
+        // --- ディスクの変更（ほかのプロセス）。自分の保存の残響は台帳で捨てる（.out と同じ） ---
+        const fileWatcher = vscode.workspace.createFileSystemWatcher(
+            new vscode.RelativePattern(documentDir, path.basename(document.uri.fsPath))
+        );
+        disposables.push(fileWatcher);
+        disposables.push(fileWatcher.onDidChange((uri) => {
+            if (uri.toString() !== document.uri.toString()) { return; }
+            setTimeout(() => { void this.reconcileExternal(document, pushExternal, setApplying); }, 100);
+        }));
+
+        // タブに戻ったら、リンク先のタイトル・冒頭を引き直させる（D2: ファイルには持たない）
+        disposables.push(webviewPanel.onDidChangeViewState(() => {
+            if (webviewPanel.visible && !showingBroken) { post({ type: 'canvasRefreshLinks' }); }
+        }));
+
+        disposables.push(
+            vscode.workspace.onDidChangeConfiguration((e) => {
+                if (e.affectsConfiguration('fractal.language')) {
+                    const langConfig = vscode.workspace.getConfiguration('fractal');
+                    initLocale(langConfig.get<string>('language', 'default'), vscode.env.language);
+                }
+                if (e.affectsConfiguration('fractal.theme') || e.affectsConfiguration('fractal.language')) {
+                    updateWebview();
+                }
+            })
+        );
+
+        webviewPanel.onDidDispose(() => {
+            clearSelfWrites(document.uri.fsPath);
+            disposables.forEach(d => d.dispose());
+        });
+    }
+
+    private async applyEdit(document: vscode.TextDocument, text: string): Promise<void> {
+        // FR-LV-06: 自分が書く内容を台帳に記録（save 後の残響イベントを reconcileExternal が捨てる）
+        recordSelfWrite(document.uri.fsPath, text);
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), text);
+        await vscode.workspace.applyEdit(edit);
+    }
+
+    /**
+     * VS Code の undo / redo で戻された文書を text（最後に webview と揃えた中身 = disk と同じ）に書き直して保存する。
+     * 保存は disk を変えない（dirty を消すだけ — D6 の自動保存を保つ。D9: 古い中身で未知の version を上書きしない）
+     */
+    private async restoreDocument(document: vscode.TextDocument, text: string, setApplying: (b: boolean) => void): Promise<void> {
+        try {
+            const current = document.getText();
+            if (current !== text) {
+                setApplying(true);
+                try {
+                    recordSelfWrite(document.uri.fsPath, text);
+                    const edit = new vscode.WorkspaceEdit();
+                    edit.replace(document.uri, new vscode.Range(document.positionAt(0), document.positionAt(current.length)), text);
+                    await vscode.workspace.applyEdit(edit);
+                } finally {
+                    setApplying(false);
+                }
+            }
+            if (document.isDirty) { await document.save(); }
+        } catch (error) {
+            setApplying(false);
+            console.error('[Canvas] Error restoring the document after undo / redo:', error);
+        }
+    }
+
+    /** ディスクの中身が document と違えば取り込む（outlinerProvider.reconcileOutExternal と同じ流れ） */
+    private async reconcileExternal(
+        document: vscode.TextDocument,
+        pushExternal: () => void,
+        setApplying: (b: boolean) => void
+    ): Promise<void> {
+        try {
+            const bytes = await vscode.workspace.fs.readFile(document.uri);
+            const newContent = new TextDecoder().decode(bytes);
+            if (isRecentSelfWrite(document.uri.fsPath, newContent)) { return; }
+            const currentContent = document.getText();
+            if (newContent === currentContent) { return; }
+            setApplying(true);
+            try {
+                const edit = new vscode.WorkspaceEdit();
+                edit.replace(document.uri, new vscode.Range(document.positionAt(0), document.positionAt(currentContent.length)), newContent);
+                await vscode.workspace.applyEdit(edit);
+                recordSelfWrite(document.uri.fsPath, newContent);
+            } finally {
+                setApplying(false);
+            }
+            // ディスクと同じ内容なので save はディスクを変えない（dirty を消すだけ）
+            await document.save();
+            pushExternal();
+        } catch (error) {
+            setApplying(false);
+            console.error('[Canvas] Error reading file after external change:', error);
+        }
+    }
+
+    /** D5: 画像は .out 単体と同じ規則の images/ に置く（.canvas のフォルダ基準の相対パスを返す） */
+    private getImageDirPath(document: vscode.TextDocument): string {
+        return flatLayout.resolveImagesDir(document.uri.fsPath);
+    }
+}

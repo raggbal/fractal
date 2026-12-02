@@ -1,4 +1,5 @@
 {
+  "command.newCanvas.title": "New Canvas",
   "config.awsAccessKeyId.description": "用于 S3 同步和翻译（Amazon Translate）。访问密钥 ID 和秘密访问密钥留空时，使用 AWS CLI 的凭证（环境变量、~/.aws 中的配置文件、SSO）。",
   "config.awsAccessKeyId.title": "AWS 访问密钥 ID",
   "config.awsRegion.description": "例如 ap-northeast-1。留空：使用 AWS CLI 配置文件的区域，没有则为 us-east-1。S3 同步会自动跟随存储桶所在的区域。",
@@ -45,5 +46,6 @@
   "config.translateTerminology.description": "术语的 CSV 或 TMX 文件（绝对、~ 或相对于工作区），或 Amazon Translate 中已有的术语库名称。文件用“Fractal: Update Translate Terminology”上传（以文件名命名）。",
   "config.translateTerminology.title": "翻译术语库",
   "config.viewerHtmlAllowScripts.description": "在沙盒中运行文件查看器打开的 HTML 文件的脚本。脚本只能看到查看器嵌入页面的、HTML 旁边的图片、样式、字体和脚本，无法访问其他文件；fetch / XHR 被阻止。每个文件仍可用查看器的“Allow scripts”按钮切换。",
-  "config.viewerHtmlAllowScripts.title": "运行 HTML 文件中的脚本"
+  "config.viewerHtmlAllowScripts.title": "运行 HTML 文件中的脚本",
+  "customEditor.canvas.displayName": "Fractal Canvas"
 }

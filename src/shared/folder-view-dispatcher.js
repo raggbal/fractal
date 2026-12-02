@@ -5,7 +5,7 @@
  * notes-md-dispatcher の第 4 状態ではなく**並列の新設モジュール**（NFR-FLV-07 実装分離）。
  *
  * 排他マトリクス（design/system/folder-view.md §2 — 全セル）:
- *   showFolderView → outliner/md コンテナ hide + viewer hide + md sidepanel close + viewer sidepanel close
+ *   showFolderView → outliner/md コンテナ hide + viewer hide + canvas hide + md sidepanel close + viewer sidepanel close
  *   showOutliner / showMarkdown / showViewer → hideFolderView（各 dispatcher 冒頭の 1 行 hook）
  * stale 対策: hideFolderView は DOM を破棄する（viewer-dispatcher の hideViewer 同型）。
  *
@@ -90,6 +90,13 @@
                 window.__viewerDispatcher.hideViewer();
             }
         } catch (e) { /* viewer dispatcher 不在は正常 */ }
+        // ③' note 面 canvas 排他（spec 20261201-1713-canvas — hideCanvas = destroy で未送信の保存を flush）。
+        // 残すと canvas とフォルダビューが並び、canvas に落ちた paste がフォルダビューの受け口に届く（1 面ずつの前提が崩れる）
+        try {
+            if (window.__notesCanvasDispatcher && typeof window.__notesCanvasDispatcher.hideCanvas === 'function') {
+                window.__notesCanvasDispatcher.hideCanvas();
+            }
+        } catch (e) { /* canvas dispatcher 不在は正常 */ }
         // FR-FLV-33: 別 link への切替は旧 link の監視を止める（host へ closed 通知）
         if (shownLinkId && shownLinkId !== folderLinkId) { notifyClosed(shownLinkId); }
         shownLinkId = folderLinkId;

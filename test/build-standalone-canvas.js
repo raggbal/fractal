@@ -1,0 +1,161 @@
+/**
+ * Canvas スタンドアロンテスト用 HTML を生成するビルドスクリプト（spec 20261201-1713-canvas）
+ *
+ * 使用方法:
+ *   node test/build-standalone-canvas.js
+ *
+ * canvas-model.js（正典）+ canvas-render.js + canvas.js + canvas.css を読み込んで
+ * test/html/standalone-canvas.html に出力する。
+ *
+ * テスト API（window.__testApi）:
+ *   ready                       初期化済み
+ *   initCanvas(data, opts?)     data = 文字列（ファイルの中身）かオブジェクト。opts.messages / opts.imageBaseUri / opts.newCanvasDefaults
+ *                               （messages の既定は本物の ja の webviewMessages — src/i18n/locales/ja.ts）
+ *   getSaved()                  最後に saveCanvas で送られた JSON（parse 済み）/ 無ければ null
+ *   getSavedText()              同じく文字列
+ *   saves                       saveCanvas の全履歴（文字列）
+ *   messages                    host へ送られたメッセージ（{ type, ... }）
+ *   setLinkStubs(map)           url → { title, excerpt, kind } | { missing:true }（未登録は missing）
+ *   setPathStubs(map)           path → fractal://（未登録は null）
+ *   sendHostMessage(msg)        host → webview のメッセージを送る
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const read = (p) => fs.readFileSync(path.join(__dirname, p), 'utf-8');
+const outputPath = path.join(__dirname, 'html/standalone-canvas.html');
+
+const tokensCss = read('../src/webview/tokens.css');
+const frBaseCss = read('../src/webview/fr-base.css');
+const canvasCss = read('../src/webview/canvas.css');
+const paletteScript = read('../src/shared/notes-color-palette.js');
+const modelScript = read('../src/shared/canvas-model.js');
+const renderScript = read('../src/webview/canvas-render.js');
+const canvasScript = read('../src/webview/canvas.js');
+
+// i18n: 本番は host が locale の webviewMessages（src/i18n/locales/*.ts）を渡す。テストも本物の ja の表を渡す
+//（手書きの表だと、本番の表にキーが無くても通ってしまう）。TS のまま読む（out/ の build を待たない）
+function loadLocaleWebviewMessages(locale) {
+    const ts = require('typescript');
+    const vm = require('vm');
+    const src = read(`../src/i18n/locales/${locale}.ts`);
+    const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+    const mod = { exports: {} };
+    vm.runInNewContext(js, { module: mod, exports: mod.exports, require: () => ({}) });
+    return mod.exports.webviewMessages || {};
+}
+const jaMessages = loadLocaleWebviewMessages('ja');
+
+// --- テスト用 HostBridge（canvas 専用・明示メソッド集合 — Proxy は使わない） ---
+const testCanvasHostBridge = `
+(function() {
+    var api = window.__testApi = {
+        ready: false,
+        messages: [],
+        saves: [],
+        linkStubs: {},
+        pathStubs: {},
+        imageSeq: 0
+    };
+    function post(m) { api.messages.push(m); }
+    function deliver(m) {
+        setTimeout(function() { if (window.__hostMessageHandler) { window.__hostMessageHandler(m); } }, 0);
+    }
+    window.hostBridge = {
+        saveCanvas: function(json, baseHash) {
+            api.saves.push(json);
+            post({ type: 'saveCanvas', content: json, baseHash: baseHash });
+        },
+        resolveCanvasLinks: function(urls) {
+            post({ type: 'resolveCanvasLinks', urls: urls.slice() });
+            deliver({ type: 'canvasLinksResolved', results: urls.map(function(u) {
+                var s = api.linkStubs[u];
+                if (!s || s.missing) { return { url: u, title: '', excerpt: '', kind: (s && s.kind) || '', missing: true }; }
+                return { url: u, title: s.title || '', excerpt: s.excerpt || '', kind: s.kind || '', missing: false };
+            }) });
+        },
+        openLink: function(href) { post({ type: 'openLink', href: href }); },
+        openLinkInNewTab: function(href) { post({ type: 'openCanvasLinkInNewTab', href: href }); },
+        saveCanvasImage: function(requestId, dataUrl, fileName) {
+            post({ type: 'saveCanvasImage', requestId: requestId, dataUrl: dataUrl, fileName: fileName });
+            api.imageSeq++;
+            deliver({ type: 'canvasImageSaved', requestId: requestId, src: 'images/pasted-' + api.imageSeq + '.png' });
+        },
+        resolveCanvasPastePaths: function(requestId, paths) {
+            post({ type: 'resolveCanvasPastePaths', requestId: requestId, paths: paths.slice() });
+            deliver({ type: 'canvasPastePathsResolved', requestId: requestId, results: paths.map(function(p) {
+                return { path: p, link: api.pathStubs[p] || null };
+            }) });
+        },
+        setCanvasViewState: function(view) { post({ type: 'setCanvasViewState', view: view }); },
+        onMessage: function(handler) { window.__hostMessageHandler = handler; }
+    };
+    api.setLinkStubs = function(map) { api.linkStubs = map || {}; };
+    api.setPathStubs = function(map) { api.pathStubs = map || {}; };
+    api.sendHostMessage = function(m) { if (window.__hostMessageHandler) { window.__hostMessageHandler(m); } };
+    api.getSavedText = function() { return api.saves.length ? api.saves[api.saves.length - 1] : null; };
+    api.getSaved = function() { var t = api.getSavedText(); return t ? JSON.parse(t) : null; };
+})();
+`;
+
+const html = `<!DOCTYPE html>
+<html lang="ja" data-theme="github" data-fr-theme="auto">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Standalone Canvas Test</title>
+    <style>__TOKENS_CSS__</style>
+    <style>__FR_BASE_CSS__</style>
+    <style>__CANVAS_CSS__</style>
+    <style>html, body { margin: 0; height: 100%; overflow: hidden; } #canvasHost { position: absolute; inset: 0; }</style>
+</head>
+<body>
+    <div id="canvasHost"></div>
+    <script>__TEST_HOST_BRIDGE__</script>
+    <script>__PALETTE_SCRIPT__</script>
+    <script>__MODEL_SCRIPT__</script>
+    <script>__RENDER_SCRIPT__</script>
+    <script>__CANVAS_SCRIPT__</script>
+    <script>
+    window.__testApi.initCanvas = function(data, opts) {
+        opts = opts || {};
+        window.__testApi.ready = false;
+        FractalCanvas.destroy();
+        window.__testApi.messages = [];
+        window.__testApi.saves = [];
+        FractalCanvas.init({
+            container: document.getElementById('canvasHost'),
+            host: window.hostBridge,
+            content: data === undefined ? '' : data,
+            messages: opts.messages || __JA_MESSAGES__,
+            imageBaseUri: opts.imageBaseUri || 'https://canvas.test/base',
+            initialView: opts.initialView || { x: 0, y: 0, scale: 1 },
+            newCanvasDefaults: opts.newCanvasDefaults || null
+        });
+        window.__testApi.ready = true;
+    };
+    window.__testApi.getDoc = function() { return FractalCanvas.getDoc(); };
+    window.__testApi.getView = function() { return FractalCanvas.getView(); };
+    window.__testApi.flushSave = function() { FractalCanvas.flushSave(); };
+    window.__testApi.initCanvas('');
+    </script>
+</body>
+</html>`;
+
+// $ を含む JS が置換パターンとして解釈されないよう関数で置換する
+const safeReplace = (str, token, value) => str.replace(token, () => value);
+let result = html;
+result = safeReplace(result, '__TOKENS_CSS__', tokensCss);
+result = safeReplace(result, '__FR_BASE_CSS__', frBaseCss);
+result = safeReplace(result, '__CANVAS_CSS__', canvasCss);
+result = safeReplace(result, '__TEST_HOST_BRIDGE__', testCanvasHostBridge);
+result = safeReplace(result, '__PALETTE_SCRIPT__', paletteScript);
+result = safeReplace(result, '__MODEL_SCRIPT__', modelScript);
+result = safeReplace(result, '__RENDER_SCRIPT__', renderScript);
+result = safeReplace(result, '__CANVAS_SCRIPT__', canvasScript);
+result = safeReplace(result, '__JA_MESSAGES__', JSON.stringify(jaMessages).replace(/</g, '\\u003c'));
+fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+fs.writeFileSync(outputPath, result);
+
+console.log('Generated:', outputPath);

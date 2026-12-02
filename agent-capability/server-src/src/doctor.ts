@@ -6,7 +6,7 @@
  * 孤児と誤判定していた。ここでは
  *   - 孤児の判定は UI の Cleanup と同じ cleanup-core.scanSingleNoteCore をそのまま使う（判定が必ず一致する）
  *   - md のリンクは正典 markdown-link-parser で読む（空白・括弧入りのパス）
- *   - item の種類（ext: out / md / file / folder）ごとに実体を確かめる
+ *   - item の種類（ext: out / md / canvas / file / folder）ごとに実体を確かめる
  * に置き換え、足りなかった検査（親子の整合・宙ぶらりんの rootIds・.out をまたぐ pageId の重複・
  * outline.note の rootIds・subpage の再帰）を足した。
  */
@@ -15,7 +15,15 @@ import * as path from 'node:path';
 import { scanSingleNoteCore } from '../../../src/shared/cleanup-core';
 import { resolvePagesDir, resolveMdFilePath, resolveMdFilesDir } from '../../../src/shared/flat-layout';
 import { safeResolveUnderDir } from '../../../src/shared/path-safety';
+// @ts-ignore — CJS の素の JS（webview・host と共用）。canvas の読み方の正典（spec 20261201-1713-canvas）
+import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import { collectMdLinks } from './md';
+import { canvasPathOf } from './notes';
+
+const canvasModel = canvasModelCjs as {
+    parseCanvas(text: string): { ok: boolean; canvas: { version?: unknown } | null; readOnly: boolean; error?: string };
+    listImageSrcs(canvas: unknown): string[];
+};
 
 export type Level = 'ERROR' | 'WARN' | 'INFO';
 export interface Finding { level: Level; check: string; message: string; file?: string }
@@ -70,6 +78,10 @@ export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; f
                 if (!p || !isFile(p)) { add('ERROR', 'structure', `file item "${item.title}" (${id}) has no files/${item.filename ?? '(filename 無し)'} on disk`); }
             } else if (ext === 'folder') {
                 if (!item.folderPath || !isDir(item.folderPath)) { add('WARN', 'structure', `folder link "${item.title}" (${id}) points to a missing folder: ${item.folderPath ?? '(未設定)'}`); }
+            } else if (ext === 'canvas') {
+                // spec 20261201-1713-canvas: 実体は <note>/<id>.canvas（正典 NotesFileManager.getCanvasFilePath）。.out の枝に流さない
+                const p = canvasPathOf(noteDir, id);
+                if (!p || !isFile(p)) { add('ERROR', 'structure', `canvas item "${item.title}" (${id}) has no ${id}.canvas on disk`); }
             } else if (!isFile(path.join(noteDir, `${id}.out`))) {
                 add('ERROR', 'structure', `outliner item "${item.title}" (${id}) has no ${id}.out on disk`);
             }
@@ -171,6 +183,29 @@ export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; f
     }
     for (const [abs, owners] of assetOwners) {
         if (owners.length > 1) { add('WARN', 'ownership', `asset shared by ${owners.length} nodes (1:1 所有違反): ${path.relative(noteDir, abs)} ← ${owners.join(', ')}`); }
+    }
+
+    // ── .canvas ごと（spec 20261201-1713-canvas）: 登録・読めるか（正典 canvas-model）・画像の参照 ──
+    const canvasFiles = entries.filter((f) => f.endsWith('.canvas') && isFile(path.join(noteDir, f)));
+    for (const f of canvasFiles) {
+        const canvasAbs = path.join(noteDir, f);
+        const id = f.replace(/\.canvas$/, '');
+        if (structure && !(items[id] && items[id].type === 'file' && items[id].ext === 'canvas')) {
+            add('WARN', 'structure', `${f} exists on disk but is not registered in outline.note`);
+        }
+        let parsed: ReturnType<typeof canvasModel.parseCanvas>;
+        try { parsed = canvasModel.parseCanvas(fs.readFileSync(canvasAbs, 'utf8')); } catch { continue; }
+        if (!parsed.ok || !parsed.canvas) {
+            add('ERROR', 'refs', `${f} cannot be opened as a canvas (${parsed.error ?? 'invalid'}) — Fractal shows "cannot open" and never overwrites it`, canvasAbs);
+            continue;
+        }
+        if (parsed.readOnly) {
+            add('INFO', 'refs', `${f} has an unknown version (${JSON.stringify(parsed.canvas.version)}) — Fractal opens it read-only`, canvasAbs);
+        }
+        for (const src of canvasModel.listImageSrcs(parsed.canvas)) {
+            if (/^[a-z][a-z0-9+.-]*:/i.test(src)) { continue; }
+            if (!isFile(path.resolve(noteDir, src))) { add('ERROR', 'refs', `${f} references missing image: ${src}`, canvasAbs); }
+        }
     }
 
     // ── md の参照（page md / md item から subpage を再帰でたどる） ──

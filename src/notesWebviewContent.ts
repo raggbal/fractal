@@ -39,6 +39,8 @@ interface NotesInitData {
     /** 初期ファイルが .md（ext:'md' item）の場合の本文 + baseUri。
      *  jsonContent に md を入れると JSON.parse が落ちて空 outliner になるバグの是正。 */
     initialMd?: { content: string; documentBaseUri: string } | null;
+    /** spec 20261201-1713-canvas D3: 初期ファイルが .canvas の場合の中身（文字列のまま — 壊れていても canvas が「開けません」を出す） */
+    initialCanvas?: { content: string; imageBaseUri: string } | null;
 }
 
 export function getNotesWebviewContent(
@@ -155,6 +157,14 @@ export function getNotesWebviewContent(
         path.join(__dirname, 'shared', 'viewer-dispatcher.js'), 'utf8');
     const viewerSidePanelScript = fs.readFileSync(
         path.join(__dirname, 'webview', 'viewer-side-panel.js'), 'utf8');
+    // spec 20261201-1713-canvas D3: キャンバス（正典 canvas-model → 描画 → 本体 → Notes の面の切替）。
+    // notes-color-palette.js（下で先に読む）の後に読む。本番 inline はここ + ハーネス build-standalone-notes.js の両方に要登録
+    const canvasModelScript = fs.readFileSync(path.join(__dirname, 'shared', 'canvas-model.js'), 'utf8');
+    const canvasRenderScript = fs.readFileSync(path.join(__dirname, 'webview', 'canvas-render.js'), 'utf8');
+    const canvasScript = fs.readFileSync(path.join(__dirname, 'webview', 'canvas.js'), 'utf8');
+    const canvasCssPath = path.join(__dirname, 'webview', 'canvas.css');
+    const canvasCss = fs.existsSync(canvasCssPath) ? fs.readFileSync(canvasCssPath, 'utf8') : '';
+    const notesCanvasDispatcherScript = fs.readFileSync(path.join(__dirname, 'shared', 'notes-canvas-dispatcher.js'), 'utf8');
     // FR-HP: 最近開いたファイル履歴パネル
     const notesHistoryPanelScript = fs.readFileSync(
         path.join(__dirname, 'shared', 'notes-history-panel.js'), 'utf8');
@@ -231,6 +241,9 @@ export function getNotesWebviewContent(
     // 初期ファイルが .md の場合の本文（base64。空なら初期 md なし）
     const initialMdB64 = initData.initialMd
         ? Buffer.from(initData.initialMd.content, 'utf8').toString('base64') : '';
+    // 初期ファイルが .canvas の場合の中身（base64。空なら初期 canvas なし）
+    const initialCanvasB64 = initData.initialCanvas
+        ? Buffer.from(initData.initialCanvas.content, 'utf8').toString('base64') : '';
 
     // Side panel HTML (shared with all editors)
     const { generateSidePanelHtml, generateEditorBodyHtml } = require(path.join(__dirname, 'shared', 'editor-body-html.js'));
@@ -263,6 +276,7 @@ export function getNotesWebviewContent(
     <style>${editorStyles}</style>
     <style>${outlinerCss}</style>
     <style>${mindmapCss}</style>
+    <style>${canvasCss}</style>
     <link rel="stylesheet" href="${katexCssUri}">
     <style>${notesCss}</style>
     <style>:root { --image-max-width: ${typeof (config as any).imageMaxWidth === 'number' && (config as any).imageMaxWidth >= 100 ? (config as any).imageMaxWidth : 600}px; }</style>
@@ -329,6 +343,8 @@ export function getNotesWebviewContent(
             <div class="markdown-container" style="display:none">
                 ${markdownPaneHtml}
             </div>
+            <!-- spec 20261201-1713-canvas D3: キャンバスの面（notes-canvas-dispatcher.js が FractalCanvas を開く） -->
+            <div class="canvas-container" style="display:none"></div>
             <!-- sprint 20260724-042927 (FR-SPC-01): サイドパネルを .notes-main-wrapper 内に配置し、
                  タブ内領域（top=--notes-tab-bar-height, bottom=0）に収める。body 直下から移動。 -->
             ${sidePanelHtml}
@@ -391,6 +407,10 @@ export function getNotesWebviewContent(
     <script nonce="${nonce}">${outlinerScript}</script>
     <script nonce="${nonce}">${notesFilePanelScript}</script>
     <script nonce="${nonce}">${notesMdDispatcherScript}</script>
+    <script nonce="${nonce}">${canvasModelScript}</script>
+    <script nonce="${nonce}">${canvasRenderScript}</script>
+    <script nonce="${nonce}">${canvasScript}</script>
+    <script nonce="${nonce}">${notesCanvasDispatcherScript}</script>
     <style>${pdfViewerCss}</style>
     <script nonce="${nonce}">window.__viewerConfig = {
         // 2026-10-27: html viewer の script 既定（設定 fractal.viewerHtmlAllowScripts・既定 ON）
@@ -449,6 +469,21 @@ export function getNotesWebviewContent(
             bridge: window.notesMarkdownHostBridge,
         });
 
+        // ─── spec 20261201-1713-canvas D3: キャンバスの面（kind 'canvas'） ───
+        window.__notesCanvasDispatcher = window.__initNotesCanvasDispatcher({
+            bridge: window.notesHostBridge,
+        });
+        var __initialCanvasB64 = '${initialCanvasB64}';
+        if (__initialCanvasB64) {
+            try {
+                window.__notesCanvasDispatcher.showCanvas({
+                    content: decodeURIComponent(escape(atob(__initialCanvasB64))),
+                    filePath: ${JSON.stringify(initData.currentFilePath)},
+                    imageBaseUri: ${JSON.stringify(initData.initialCanvas ? initData.initialCanvas.imageBaseUri : '')},
+                });
+            } catch(e) { console.error('[Notes] initial canvas load failed:', e); }
+        }
+
         // 初期ファイルが .md（ツリー先頭が md item）→ outliner でなく md ペインで開く
         var __initialMdB64 = '${initialMdB64}';
         if (__initialMdB64) {
@@ -465,13 +500,16 @@ export function getNotesWebviewContent(
         // ─── sprint 20260723-233506: webview 内マルチタブ Tab Manager（FR-TAB-*） ───
         (function() {
             function activeKind() {
+                if (window.__notesCanvasDispatcher && window.__notesCanvasDispatcher.isCanvasShown()) return 'canvas';
                 var oc = document.querySelector('.outliner-container');
                 return (oc && oc.style.display !== 'none') ? 'out' : 'md';
             }
             window.__notesTabManager = window.__initNotesTabManager({
                 tabBarEl: document.getElementById('notesTabBar'),
                 getActiveMainScrollEl: function() {
-                    return activeKind() === 'out'
+                    var k = activeKind();
+                    if (k === 'canvas') return null;   // canvas の表示位置は canvas が持つ（D1）
+                    return k === 'out'
                         ? document.querySelector('.outliner-scroll-content')
                         : document.querySelector('.markdown-container .editor-wrapper');
                 },
@@ -485,7 +523,9 @@ export function getNotesWebviewContent(
                 },
                 // ★ flush 二段（NFR-TAB-03）: webview 側の debounce 未送信を destroy 前に即送信
                 flushActiveWebview: function() {
-                    if (activeKind() === 'out') {
+                    if (activeKind() === 'canvas') {
+                        window.__notesCanvasDispatcher.flushSave();
+                    } else if (activeKind() === 'out') {
                         if (window.Outliner && window.Outliner.flushSync) window.Outliner.flushSync();
                     } else {
                         var inst = window.__notesMdDispatcher && window.__notesMdDispatcher.getMdInstance
@@ -510,7 +550,7 @@ export function getNotesWebviewContent(
             });
             // 初期タブ（開いているファイル）を登録（FR-TP-04: title は host 解決の currentFileTitle）。
             // kind は初期ファイルが md なら 'md'（ツリー先頭 md item の初期表示バグ是正）
-            window.__notesTabManager.initFirstTab(${JSON.stringify(initData.currentFilePath)}, ${initData.initialMd ? "'md'" : "'out'"}, ${JSON.stringify(initData.currentFileTitle || '')} || undefined);
+            window.__notesTabManager.initFirstTab(${JSON.stringify(initData.currentFilePath)}, ${initData.initialCanvas ? "'canvas'" : `${initData.initialMd ? "'md'" : "'out'"}`}, ${JSON.stringify(initData.currentFileTitle || '')} || undefined);
             // host からの「webview 内タブで開く」指示（open new tab 置換・リンク cmd+click・FR-TAB-02）
             window.addEventListener('message', function(e) {
                 var m = e.data;
@@ -526,8 +566,8 @@ export function getNotesWebviewContent(
                 //   タブ再アクティブ化で「1つ前のページ」に戻る。
                 //   FR-TP-04: m.title（host 解決の Outliner title / md H1）を渡し tab 名を実 title に。
                 if (m.type === 'updateData' && m.fileChangeId !== undefined) {
-                    var fp = m.kind === 'md' ? m.filePath : m.outFileKey;
-                    if (fp) window.__notesTabManager.syncActiveFile(fp, m.kind === 'md' ? 'md' : 'out', m.title || undefined);
+                    var fp = (m.kind === 'md' || m.kind === 'canvas') ? m.filePath : m.outFileKey;
+                    if (fp) window.__notesTabManager.syncActiveFile(fp, m.kind === 'md' ? 'md' : (m.kind === 'canvas' ? 'canvas' : 'out'), m.title || undefined);
                 }
             });
         })();
@@ -546,7 +586,7 @@ export function getNotesWebviewContent(
                 // opts.noHistory = Back / Forward（host は記録しない — D3）
                 openFile: function(id, opts) {
                     if (window.__notesTabManager && typeof window.__notesTabManager.openInActiveTab === 'function') {
-                        var kind = /\\.out$/i.test(id) ? 'out' : 'md';
+                        var kind = /\\.out$/i.test(id) ? 'out' : (/\\.canvas$/i.test(id) ? 'canvas' : 'md');
                         window.__notesTabManager.openInActiveTab(id, kind, opts);
                     } else {
                         window.notesHostBridge.openFile(id, null, null, opts);
@@ -579,7 +619,7 @@ export function getNotesWebviewContent(
                     var activeId = window.__notesTabManager.getActiveId();
                     var active = tabs.filter(function(t) { return t.id === activeId; })[0];
                     if (active && active.filePath) {
-                        var id = active.filePath.replace(/^.*[\\/\\\\]/, '').replace(/\\.(md|out)$/i, '');
+                        var id = active.filePath.replace(/^.*[\\/\\\\]/, '').replace(/\\.(md|out|canvas)$/i, '');
                         var item = m.structure.items && m.structure.items[id];
                         if (item && item.title) {
                             window.__notesTabManager.updateActiveTabTitle(item.title);

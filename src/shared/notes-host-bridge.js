@@ -585,6 +585,37 @@
         createMarkdownFile: function(title, parentId, afterId) {
             api.postMessage({ type: 'notesCreateMarkdownFile', title: title, parentId: parentId || null, afterId: afterId || null });
         },
+        // ── spec 20261201-1713-canvas: キャンバス（notes-canvas-dispatcher.js が使う。filePath = 開いている canvas） ──
+        createCanvasFile: function(title, parentId, afterId) {
+            api.postMessage({ type: 'notesCreateCanvasFile', title: title, parentId: parentId || null, afterId: afterId || null });
+        },
+        // baseHash = webview が元にした中身の指紋（canvas-model.hashText）。host は今の中身と違えば書かずに読み直させる
+        saveCanvas: function(filePath, content, baseHash) {
+            api.postMessage({ type: 'notesSaveCanvas', filePath: filePath, content: content, baseHash: typeof baseHash === 'string' ? baseHash : null });
+        },
+        resolveCanvasLinks: function(filePath, urls) {
+            api.postMessage({ type: 'notesResolveCanvasLinks', filePath: filePath, urls: (urls || []).slice() });
+        },
+        // D7: ダブルクリック = 既存の openLink（fractal:// は In-App リンクの解決へ）。
+        // D2: リンクカードは In-App リンクだけ — 汎用の openLink はほかの scheme を OS で開くので fractal:// 以外は送らない
+        openCanvasLink: function(href) {
+            if (!/^fractal:\/\//.test(String(href || ''))) { return; }
+            api.postMessage({ type: 'openLink', href: href });
+        },
+        // D7: Cmd/Ctrl+クリック = webview 内の新しいタブ
+        openCanvasLinkInNewTab: function(href) {
+            api.postMessage({ type: 'notesOpenCanvasLinkInNewTab', href: href });
+        },
+        saveCanvasImage: function(filePath, requestId, dataUrl, fileName) {
+            api.postMessage({ type: 'notesSaveCanvasImage', filePath: filePath, requestId: requestId, dataUrl: dataUrl, fileName: fileName });
+        },
+        resolveCanvasPastePaths: function(filePath, requestId, paths) {
+            api.postMessage({ type: 'notesResolveCanvasPastePaths', filePath: filePath, requestId: requestId, paths: (paths || []).slice() });
+        },
+        // D8: 右クリック「リンクを置く」（選ぶのは host。置く位置は右クリックした所）
+        canvasPlaceLink: function(filePath, clientX, clientY) {
+            api.postMessage({ type: 'notesCanvasPlaceLink', filePath: filePath, clientX: clientX, clientY: clientY });
+        },
         deleteFile: function(filePath) {
             api.postMessage({ type: 'notesDeleteFile', filePath: filePath });
         },

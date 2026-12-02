@@ -12048,7 +12048,8 @@ var Outliner = (function() {
                 case 'updateData':
                     // ADR-008: kind === 'md' の updateData は notes webview の markdown
                     // dispatcher が処理する。outliner はノータッチ。
-                    if (msg.kind === 'md') {
+                    // spec 20261201-1713-canvas D3: kind === 'canvas' も notes-canvas-dispatcher.js が処理する（同上）
+                    if (msg.kind === 'md' || msg.kind === 'canvas') {
                         break;
                     }
                     // --- AC-6: 同じファイルの外部変更（基準付き）→ 画面の未送信の編集と 3-way で取り込む ---
@@ -13138,6 +13139,15 @@ var Outliner = (function() {
 
     // --- グローバルキーハンドラ ---
 
+    /**
+     * Notes で outliner の面を隠しているか（md / canvas / フォルダビューを出している間 — 各 dispatcher が display:none にする）。
+     * 隠れている間の document レベルのショートカット（検索・新規ノード）は不可視の outliner に効くだけなので受けない
+     */
+    function isOutlinerPaneHidden() {
+        var oc = document.querySelector('.outliner-container');
+        return !!(oc && oc.style.display === 'none');
+    }
+
     function setupKeyHandlers() {
         // 左サイドパネル S3 sync 中は全キー入力を swallow（sync-lock 中の編集を防ぐ）
         document.addEventListener('keydown', function(e) {
@@ -13205,12 +13215,15 @@ var Outliner = (function() {
             //   (サイドパネル MD エディタにフォーカスがある場合は editor.js 側に委譲)
             //   (Notes md メインペイン .markdown-container フォーカスも editor.js 側に委譲 —
             //    ここで先取りすると不可視の outliner 検索が開くだけで md 内検索が死ぬ)
+            //   (Notes canvas .canvas-container フォーカス・outliner の面を隠している間も同型 — 先取りすると不可視の
+            //    outliner 検索が開くだけで VS Code の検索にも届かない。spec 20261201-1713-canvas)
             if ((e.metaKey || e.ctrlKey) && !e.altKey) {
                 var ae = document.activeElement;
                 var inBox = !!(textSearchBox && ae && textSearchBox.contains(ae));
                 var inSidePanel = !!(ae && ae.closest && ae.closest('.side-panel-editor-root'));
                 var inMdPane = !!(ae && ae.closest && ae.closest('.markdown-container'));
-                if (!inBox && !inSidePanel && !inMdPane) {
+                var inCanvasPane = !!(ae && ae.closest && ae.closest('.canvas-container'));
+                if (!inBox && !inSidePanel && !inMdPane && !inCanvasPane && !isOutlinerPaneHidden()) {
                     if (!e.shiftKey && (e.key === 'f' || e.key === 'F')) {
                         e.preventDefault();
                         e.stopPropagation();
@@ -13267,8 +13280,9 @@ var Outliner = (function() {
                 }
                 return;
             }
-            // Ctrl/Cmd+N: 新規ノード
-            if ((e.metaKey || e.ctrlKey) && e.key === 'n') {
+            // Ctrl/Cmd+N: 新規ノード（outliner の面を隠している間 — Notes の md / canvas / フォルダビュー — は作らない。
+            // 作ると不可視の outliner に node が足され、focus も奪う）
+            if ((e.metaKey || e.ctrlKey) && e.key === 'n' && !isOutlinerPaneHidden()) {
                 e.preventDefault();
                 saveSnapshot();
                 var newNode = model.addNode(null, model.rootIds[model.rootIds.length - 1], '');

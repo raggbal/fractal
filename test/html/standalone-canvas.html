@@ -1,0 +1,3539 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="github" data-fr-theme="auto">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Standalone Canvas Test</title>
+    <style>/*
+ * Fractal Design Tokens — modern-2026
+ *
+ * 設計: docs/design/modern-2026.md（面の構成 §2・色 §3・コントラストの検証 §4・形 §5）
+ * 3 mode theme system (light / dark / auto) — data-fr-theme="light|dark|auto"
+ *
+ * Loaded BEFORE styles.css / outliner.css to provide --fr-* variables
+ * Compatible with VSCode webview (Chromium 114+) / Electron / Chrome / Safari 15.4+
+ *
+ * 書き方の決まり（§3.14）:
+ *   1. テーマの 3 ブロック（light / dark / auto + OS dark）は同じ key を持つ。dark と auto-dark は同じ値
+ *      （test/unit/design-tokens-modern.spec.ts の G1 が機械で確かめる）
+ *   2. 影もテーマのブロックに入れる（dark は影の濃さが違う）
+ *   3. 色の値は 16 進か rgb / rgba の直書き。color-mix() / light-dark() は使わない
+ *      （計算後の値の形が変わって rgb() を前提にした test が壊れる・Chromium 114 で動かない — §9 D5）
+ *   4. 部品の CSS は accent ramp（--fr-accent-*）を直接使わず、意味の token（--fr-color-primary 等）を使う
+ */
+
+/* Layer order: 後ろほど優先度が高い (CSS Cascade Layers).
+ * fr-legacy は既存 outliner.css / styles.css の `--outliner-bg` 等の fallback 定義用。
+ * fr-tokens で theme tokens が legacy を override する。 */
+@layer fr-legacy, fr-tokens, fr-base, fr-components, fr-chrome;
+
+@layer fr-tokens {
+    /* ═══════════════════════════════════════════════════════════════
+       Accent ramp — ブランド色の差し替え点（ここだけ書き換える。値は §4 の検証を通したもの）
+       青（OKLCH 259°）。紫（Quick 寄り）に差し替えるときの値は §3.1:
+         100 #EDEAFF / 200 #DCD6FF / 300 #C3B7FE / 400 #A992FF / 600 #7A46E7 / 700 #6638C4 / 800 #522E9E /
+         soft-dark #383051 / soft-hover-dark #46396B / rgb 122, 70, 231 / light-rgb 169, 146, 255
+       ═══════════════════════════════════════════════════════════════ */
+    :root {
+        --fr-accent-100: #E3EEFF;                 /* light: primary-soft / selection-bg */
+        --fr-accent-200: #C9DEFF;                 /* light: primary-soft-hover */
+        --fr-accent-300: #9EC4FF;                 /* dark : primary-strong-hover（soft-hover の上の文字） */
+        --fr-accent-400: #6EA6FE;                 /* dark : primary-strong / focus-ring */
+        --fr-accent-600: #0A68E6;                 /* 両方: primary（塗り・指標）/ light: focus-ring */
+        --fr-accent-700: #0256C3;                 /* 両方: primary-hover / light: primary-strong（文字） */
+        --fr-accent-800: #06469E;                 /* 両方: primary-active */
+        --fr-accent-soft-dark: #263651;           /* dark: primary-soft / selection-bg（= 500 #3D87F8 を 22% で #1F1F22 に重ねた値） */
+        --fr-accent-soft-hover-dark: #29426B;     /* dark: primary-soft-hover（= 500 を 34%。soft との段差 1.21:1 — 26% の #273A5A は 1.06:1 で見えなかった） */
+        --fr-accent-rgb: 10, 104, 230;            /* = 600。light の ::selection / focus の halo */
+        --fr-accent-light-rgb: 110, 166, 254;     /* = 400。dark の ::selection / focus の halo */
+    }
+
+    /* ═══════════════════════════════════════════════════════════════
+       Light tokens (default + auto fallback)
+       面: 本文 = 白、chrome（sidebar・タブ strip・md の Outline）= ニュートラルの薄い灰、境目は 1px の線
+       ═══════════════════════════════════════════════════════════════ */
+    :root,
+    :root[data-fr-theme="light"],
+    :root[data-fr-theme="auto"] {
+        color-scheme: light;
+
+        /* Surface */
+        --fr-color-bg-app:         #FFFFFF;   /* 本文（md・outliner・table・mindmap・file viewer・linkedfd・sidepanel） */
+        /* 左パネル（panel / chrome）は A5「ほんのり紫」（2026-11-07 採用）。ほかの案と戻し方は docs/design/modern-2026.md §13 */
+        --fr-color-bg-panel:       #F5F4FB;   /* サイドバー（note tree の panel・md の Outline） */
+        --fr-color-bg-chrome:      #F5F4FB;   /* notes のタブ strip（既定は sidebar と同じ値） */
+        --fr-color-bg-elevated:    #FFFFFF;   /* menu・popover・dialog・浮く toolbar */
+        --fr-color-bg-canvas:      #F2F2F4;   /* PDF / docx / pptx の紙面の後ろ */
+        --fr-color-bg-inverse:     #18181B;   /* toast */
+        --fr-color-overlay:        rgba(17, 17, 20, 0.32);   /* dialog の下の scrim */
+        --fr-color-overlay-strong: rgba(0, 0, 0, 0.70);      /* lightbox / 全画面 */
+
+        /* Fill — どの面の上でも同じ段差に見える半透明の塗り */
+        --fr-color-fill-subtle:    rgba(24, 24, 27, 0.04);   /* 入力欄の地・table の見出し行・kbd */
+        --fr-color-fill-hover:     rgba(24, 24, 27, 0.055);  /* hover */
+        --fr-color-fill-active:    rgba(24, 24, 27, 0.085);  /* 押下中・開いている項目（現在地）・無彩色の ON */
+
+        /* Line */
+        --fr-color-divider:        #E7E7EA;   /* 面の境目・区切り */
+        --fr-color-border:         #E2E2E6;   /* 部品の縁 */
+        --fr-color-border-strong:  #D1D1D6;   /* hover した縁・引用の左線 */
+        --fr-color-connector:      #8E8E96;   /* mindmap の枝（構造を表す線 3:1 以上） */
+
+        /* Text */
+        --fr-color-text-primary:   #18181B;
+        --fr-color-text-secondary: #52525B;
+        --fr-color-text-tertiary:  #64646C;
+        --fr-color-text-muted:     #A1A1AA;   /* 無効状態と飾りだけ（意味のある文字に使わない） */
+        --fr-color-text-inverse:   #FAFAFA;
+
+        /* Accent（意味の token） */
+        --fr-color-primary:            var(--fr-accent-600);
+        --fr-color-primary-hover:      var(--fr-accent-700);
+        --fr-color-primary-active:     var(--fr-accent-800);
+        --fr-color-primary-strong:     var(--fr-accent-700);   /* accent の文字と icon（link・tag・ON の icon） */
+        --fr-color-primary-soft:       var(--fr-accent-100);   /* tag の地・ON のボタンの地・選択の地 */
+        --fr-color-primary-soft-hover: var(--fr-accent-200);
+        --fr-color-primary-strong-hover: var(--fr-accent-700);   /* primary-soft-hover の上の文字（tag の hover・focus 行の上の tag） */
+        --fr-color-primary-fg:         #FFFFFF;
+        --fr-color-accent:             var(--fr-color-primary);        /* 廃止予定の alias */
+        --fr-color-accent-soft:        var(--fr-color-primary-soft);   /* 廃止予定の alias */
+
+        /* Selection / focus（ADRL-0115: outliner の node 選択の amber は outliner.css に置く） */
+        --fr-color-selection-bg:   var(--fr-color-primary-soft);
+        --fr-color-selection-bar:  var(--fr-color-primary);            /* 廃止予定の alias */
+        --fr-color-text-selection: rgba(var(--fr-accent-rgb), 0.20);   /* ::selection */
+        --fr-color-focus-ring:     var(--fr-accent-600);
+        --fr-color-focus-halo:     rgba(var(--fr-accent-rgb), 0.22);
+
+        /* Status */
+        --fr-color-success:        #16A34A;
+        --fr-color-success-text:   #11733A;
+        --fr-color-success-soft:   #DCFCE7;
+        --fr-color-warning:        #D97706;
+        --fr-color-warning-text:   #A14907;   /* A5 の開いている行（active/sidebar）の上でも 4.5:1（#A64B07 では 4.45） */
+        --fr-color-warning-soft:   #FEF3C7;
+        --fr-color-danger:         #C21D1D;   /* 同（#C81E1E では 4.42） */
+        --fr-color-danger-solid:   #C81E1E;
+        --fr-color-danger-soft:    #FEE2E2;
+        --fr-color-info:           var(--fr-color-primary-strong);
+        --fr-color-info-soft:      var(--fr-color-primary-soft);
+
+        /* Search */
+        --fr-color-search-hit:     rgba(255, 255, 0, 0.40);
+        --fr-color-search-current: rgba(255, 165, 0, 0.60);
+        /* 検索の結果から飛んだ先の 2 秒の flash（md の段落・outliner の行・note tree の行で同じ amber） */
+        --fr-color-jump-flash:        rgba(255, 200, 0, 0.25);   /* 段落・行 */
+        --fr-color-jump-flash-strong: rgba(255, 200, 0, 0.55);   /* 一致した語・tree の行の出だし */
+
+        /* MD content */
+        --fr-color-code-bg:        #F4F4F5;   /* inline code */
+        --fr-color-code-block-bg:  #F7F7F8;   /* code block（pre） */
+
+        /* Scrollbar */
+        --fr-color-scrollbar-thumb:       rgba(24, 24, 27, 0.18);
+        --fr-color-scrollbar-thumb-hover: rgba(24, 24, 27, 0.32);
+
+        /* Chip（table の multiselect）— 不透明な地 + 文字（4.5:1 以上。§3.11） */
+        --fr-chip-red-bg:    #FEE2E2;  --fr-chip-red-fg:    #B91C1C;
+        --fr-chip-orange-bg: #FFEDD5;  --fr-chip-orange-fg: #B93C0B;
+        --fr-chip-yellow-bg: #FEF3C7;  --fr-chip-yellow-fg: #8A5A00;
+        --fr-chip-green-bg:  #DCFCE7;  --fr-chip-green-fg:  #137A3A;
+        --fr-chip-blue-bg:   #E3EEFF;  --fr-chip-blue-fg:   #0256C3;
+        --fr-chip-purple-bg: #F3E8FF;  --fr-chip-purple-fg: #7E22CE;
+        --fr-chip-pink-bg:   #FCE7F3;  --fr-chip-pink-fg:   #BE185D;
+        --fr-chip-zinc-bg:   #F1F1F3;  --fr-chip-zinc-fg:   #52525B;
+
+        /* Elevation（浮く面は影 + 1px の border を組みにする） */
+        --fr-shadow-1: 0 1px 2px rgba(17, 17, 20, 0.06);
+        --fr-shadow-2: 0 1px 3px rgba(17, 17, 20, 0.06), 0 6px 16px rgba(17, 17, 20, 0.10);
+        --fr-shadow-3: 0 2px 6px rgba(17, 17, 20, 0.06), 0 12px 32px rgba(17, 17, 20, 0.14);
+        --fr-shadow-4: 0 4px 12px rgba(17, 17, 20, 0.08), 0 24px 64px rgba(17, 17, 20, 0.22);
+        --fr-shadow-focus: 0 0 0 3px var(--fr-color-focus-halo);
+
+        /* MD content legacy aliases */
+        --bg-color:          var(--fr-color-bg-app);
+        --text-color:        var(--fr-color-text-primary);
+        --heading-color:     var(--fr-color-text-primary);
+        --link-color:        var(--fr-color-primary-strong);
+        --code-bg:           var(--fr-color-code-bg);
+        --code-text:         var(--fr-color-text-primary);
+        --border-color:      var(--fr-color-border);
+        --blockquote-color:  var(--fr-color-text-secondary);
+        --blockquote-border: var(--fr-color-border-strong);
+        --sidebar-bg:        var(--fr-color-bg-panel);
+        --sidebar-border:    var(--fr-color-divider);
+        --toolbar-bg:        var(--fr-color-bg-app);
+        --selection-bg:      var(--fr-color-primary-soft);
+
+        /* outliner-* legacy aliases — outliner.css の `var(--outliner-*)` */
+        --outliner-bg:                  var(--fr-color-bg-app);
+        --outliner-fg:                  var(--fr-color-text-primary);
+        --outliner-text:                var(--fr-color-text-primary);
+        --outliner-border:              var(--fr-color-divider);
+        --outliner-hover:               var(--fr-color-fill-hover);
+        --outliner-hover-bg:            var(--fr-color-fill-hover);
+        --outliner-active:              var(--fr-color-selection-bg);
+        --outliner-focus-bg:            var(--fr-color-selection-bg);
+        --outliner-text-focus-bg:       transparent;
+        --outliner-subtext:             var(--fr-color-text-secondary);
+        --outliner-subtext-color:       var(--fr-color-text-secondary);
+        --outliner-placeholder:         var(--fr-color-text-tertiary);
+        --outliner-tag-color:           var(--fr-color-primary-strong);
+        --outliner-tag-bg:              var(--fr-color-primary-soft);
+        --outliner-tag-hover-bg:        var(--fr-color-primary-soft-hover);
+        --outliner-tag-hover-color:     var(--fr-color-primary-strong-hover);
+        --outliner-checkbox-accent:     var(--fr-color-primary);
+        --outliner-page-icon-color:     var(--fr-color-text-secondary);
+        --outliner-search-bg:           var(--fr-color-fill-subtle);
+        --outliner-search-border:       transparent;
+        --outliner-search-fg:           var(--fr-color-text-primary);
+        --outliner-code-bg:             var(--fr-color-code-bg);
+        --outliner-error-color:         var(--fr-color-danger);
+        --outliner-accent-fg:           var(--fr-color-primary-fg);
+        --outliner-scrollbar-thumb:        var(--fr-color-scrollbar-thumb);
+        --outliner-scrollbar-thumb-hover:  var(--fr-color-scrollbar-thumb-hover);
+    }
+
+    /* ═══════════════════════════════════════════════════════════════
+       Dark tokens (explicit dark) — VS Code Dark Modern と同じ並び
+       sidebar #18181B < 本文 #1F1F22 < 浮く面 #2A2A2E
+       ═══════════════════════════════════════════════════════════════ */
+    :root[data-fr-theme="dark"] {
+        color-scheme: dark;
+
+        --fr-color-bg-app:         #1F1F22;
+        --fr-color-bg-panel:       #18181B;
+        --fr-color-bg-chrome:      #18181B;
+        --fr-color-bg-elevated:    #2A2A2E;
+        --fr-color-bg-canvas:      #18181B;
+        --fr-color-bg-inverse:     #3A3A40;
+        --fr-color-overlay:        rgba(0, 0, 0, 0.56);
+        --fr-color-overlay-strong: rgba(0, 0, 0, 0.70);
+
+        --fr-color-fill-subtle:    rgba(255, 255, 255, 0.045);
+        --fr-color-fill-hover:     rgba(255, 255, 255, 0.06);
+        --fr-color-fill-active:    rgba(255, 255, 255, 0.095);
+
+        --fr-color-divider:        #2E2E33;
+        --fr-color-border:         #38383E;
+        --fr-color-border-strong:  #4A4A50;
+        --fr-color-connector:      #707079;
+
+        --fr-color-text-primary:   #EDEDEF;
+        --fr-color-text-secondary: #B4B4BC;
+        --fr-color-text-tertiary:  #9A9AA2;
+        --fr-color-text-muted:     #5F5F67;
+        --fr-color-text-inverse:   #FAFAFA;
+
+        --fr-color-primary:            var(--fr-accent-600);
+        --fr-color-primary-hover:      var(--fr-accent-700);
+        --fr-color-primary-active:     var(--fr-accent-800);
+        --fr-color-primary-strong:     var(--fr-accent-400);
+        --fr-color-primary-soft:       var(--fr-accent-soft-dark);
+        --fr-color-primary-soft-hover: var(--fr-accent-soft-hover-dark);
+        --fr-color-primary-strong-hover: var(--fr-accent-300);
+        --fr-color-primary-fg:         #FFFFFF;
+        --fr-color-accent:             var(--fr-color-primary);
+        --fr-color-accent-soft:        var(--fr-color-primary-soft);
+
+        --fr-color-selection-bg:   var(--fr-color-primary-soft);
+        --fr-color-selection-bar:  var(--fr-color-primary);
+        --fr-color-text-selection: rgba(var(--fr-accent-light-rgb), 0.32);
+        --fr-color-focus-ring:     var(--fr-accent-400);
+        --fr-color-focus-halo:     rgba(var(--fr-accent-light-rgb), 0.30);
+
+        --fr-color-success:        #22C55E;
+        --fr-color-success-text:   #4ADE80;
+        --fr-color-success-soft:   #1F3A2C;
+        --fr-color-warning:        #F59E0B;
+        --fr-color-warning-text:   #FBBF24;
+        --fr-color-warning-soft:   #41331E;
+        --fr-color-danger:         #F87171;
+        --fr-color-danger-solid:   #DC2626;
+        --fr-color-danger-soft:    #402527;
+        --fr-color-info:           var(--fr-color-primary-strong);
+        --fr-color-info-soft:      var(--fr-color-primary-soft);
+
+        --fr-color-search-hit:     rgba(255, 230, 0, 0.25);
+        --fr-color-search-current: rgba(255, 140, 0, 0.45);
+        --fr-color-jump-flash:        rgba(255, 200, 0, 0.25);
+        --fr-color-jump-flash-strong: rgba(255, 200, 0, 0.40);   /* .55 だと明るい文字が 3.41:1 */
+
+        --fr-color-code-bg:        #2C2C31;
+        --fr-color-code-block-bg:  #26262A;   /* 本文より一段明るい（inline code と同じ向き。GitHub dark の #161B22 > #0D1117 と同じ） */
+
+        --fr-color-scrollbar-thumb:       rgba(255, 255, 255, 0.18);
+        --fr-color-scrollbar-thumb-hover: rgba(255, 255, 255, 0.30);
+
+        --fr-chip-red-bg:    #492629;  --fr-chip-red-fg:    #FCA5A5;
+        --fr-chip-orange-bg: #4B3020;  --fr-chip-orange-fg: #FDBA74;
+        --fr-chip-yellow-bg: #483D1D;  --fr-chip-yellow-fg: #FDE047;
+        --fr-chip-green-bg:  #203D2D;  --fr-chip-green-fg:  #86EFAC;
+        --fr-chip-blue-bg:   #263651;  --fr-chip-blue-fg:   #9EC4FF;
+        --fr-chip-purple-bg: #3D2B51;  --fr-chip-purple-fg: #D8B4FE;
+        --fr-chip-pink-bg:   #48273A;  --fr-chip-pink-fg:   #F9A8D4;
+        --fr-chip-zinc-bg:   #39393D;  --fr-chip-zinc-fg:   #D4D4D8;
+
+        --fr-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.30);
+        --fr-shadow-2: 0 1px 3px rgba(0, 0, 0, 0.30), 0 6px 16px rgba(0, 0, 0, 0.40);
+        --fr-shadow-3: 0 2px 6px rgba(0, 0, 0, 0.30), 0 12px 32px rgba(0, 0, 0, 0.50);
+        --fr-shadow-4: 0 4px 12px rgba(0, 0, 0, 0.35), 0 24px 64px rgba(0, 0, 0, 0.60);
+        --fr-shadow-focus: 0 0 0 3px var(--fr-color-focus-halo);
+
+        --bg-color:          var(--fr-color-bg-app);
+        --text-color:        var(--fr-color-text-primary);
+        --heading-color:     var(--fr-color-text-primary);
+        --link-color:        var(--fr-color-primary-strong);
+        --code-bg:           var(--fr-color-code-bg);
+        --code-text:         var(--fr-color-text-primary);
+        --border-color:      var(--fr-color-border);
+        --blockquote-color:  var(--fr-color-text-secondary);
+        --blockquote-border: var(--fr-color-border-strong);
+        --sidebar-bg:        var(--fr-color-bg-panel);
+        --sidebar-border:    var(--fr-color-divider);
+        --toolbar-bg:        var(--fr-color-bg-app);
+        --selection-bg:      var(--fr-color-primary-soft);
+
+        --outliner-bg:                  var(--fr-color-bg-app);
+        --outliner-fg:                  var(--fr-color-text-primary);
+        --outliner-text:                var(--fr-color-text-primary);
+        --outliner-border:              var(--fr-color-divider);
+        --outliner-hover:               var(--fr-color-fill-hover);
+        --outliner-hover-bg:            var(--fr-color-fill-hover);
+        --outliner-active:              var(--fr-color-selection-bg);
+        --outliner-focus-bg:            var(--fr-color-selection-bg);
+        --outliner-text-focus-bg:       transparent;
+        --outliner-subtext:             var(--fr-color-text-secondary);
+        --outliner-subtext-color:       var(--fr-color-text-secondary);
+        --outliner-placeholder:         var(--fr-color-text-tertiary);
+        --outliner-tag-color:           var(--fr-color-primary-strong);
+        --outliner-tag-bg:              var(--fr-color-primary-soft);
+        --outliner-tag-hover-bg:        var(--fr-color-primary-soft-hover);
+        --outliner-tag-hover-color:     var(--fr-color-primary-strong-hover);
+        --outliner-checkbox-accent:     var(--fr-color-primary);
+        --outliner-page-icon-color:     var(--fr-color-text-secondary);
+        --outliner-search-bg:           var(--fr-color-fill-subtle);
+        --outliner-search-border:       transparent;
+        --outliner-search-fg:           var(--fr-color-text-primary);
+        --outliner-code-bg:             var(--fr-color-code-bg);
+        --outliner-error-color:         var(--fr-color-danger);
+        --outliner-accent-fg:           var(--fr-color-primary-fg);
+        --outliner-scrollbar-thumb:        var(--fr-color-scrollbar-thumb);
+        --outliner-scrollbar-thumb-hover:  var(--fr-color-scrollbar-thumb-hover);
+    }
+
+    /* ═══════════════════════════════════════════════════════════════
+       Auto: prefers-color-scheme dark → 採用（上の dark と同じ key・同じ値）
+       ═══════════════════════════════════════════════════════════════ */
+    @media (prefers-color-scheme: dark) {
+        :root[data-fr-theme="auto"] {
+            color-scheme: dark;
+
+            --fr-color-bg-app:         #1F1F22;
+            --fr-color-bg-panel:       #18181B;
+            --fr-color-bg-chrome:      #18181B;
+            --fr-color-bg-elevated:    #2A2A2E;
+            --fr-color-bg-canvas:      #18181B;
+            --fr-color-bg-inverse:     #3A3A40;
+            --fr-color-overlay:        rgba(0, 0, 0, 0.56);
+            --fr-color-overlay-strong: rgba(0, 0, 0, 0.70);
+
+            --fr-color-fill-subtle:    rgba(255, 255, 255, 0.045);
+            --fr-color-fill-hover:     rgba(255, 255, 255, 0.06);
+            --fr-color-fill-active:    rgba(255, 255, 255, 0.095);
+
+            --fr-color-divider:        #2E2E33;
+            --fr-color-border:         #38383E;
+            --fr-color-border-strong:  #4A4A50;
+            --fr-color-connector:      #707079;
+
+            --fr-color-text-primary:   #EDEDEF;
+            --fr-color-text-secondary: #B4B4BC;
+            --fr-color-text-tertiary:  #9A9AA2;
+            --fr-color-text-muted:     #5F5F67;
+            --fr-color-text-inverse:   #FAFAFA;
+
+            --fr-color-primary:            var(--fr-accent-600);
+            --fr-color-primary-hover:      var(--fr-accent-700);
+            --fr-color-primary-active:     var(--fr-accent-800);
+            --fr-color-primary-strong:     var(--fr-accent-400);
+            --fr-color-primary-soft:       var(--fr-accent-soft-dark);
+            --fr-color-primary-soft-hover: var(--fr-accent-soft-hover-dark);
+            --fr-color-primary-strong-hover: var(--fr-accent-300);
+            --fr-color-primary-fg:         #FFFFFF;
+            --fr-color-accent:             var(--fr-color-primary);
+            --fr-color-accent-soft:        var(--fr-color-primary-soft);
+
+            --fr-color-selection-bg:   var(--fr-color-primary-soft);
+            --fr-color-selection-bar:  var(--fr-color-primary);
+            --fr-color-text-selection: rgba(var(--fr-accent-light-rgb), 0.32);
+            --fr-color-focus-ring:     var(--fr-accent-400);
+            --fr-color-focus-halo:     rgba(var(--fr-accent-light-rgb), 0.30);
+
+            --fr-color-success:        #22C55E;
+            --fr-color-success-text:   #4ADE80;
+            --fr-color-success-soft:   #1F3A2C;
+            --fr-color-warning:        #F59E0B;
+            --fr-color-warning-text:   #FBBF24;
+            --fr-color-warning-soft:   #41331E;
+            --fr-color-danger:         #F87171;
+            --fr-color-danger-solid:   #DC2626;
+            --fr-color-danger-soft:    #402527;
+            --fr-color-info:           var(--fr-color-primary-strong);
+            --fr-color-info-soft:      var(--fr-color-primary-soft);
+
+            --fr-color-search-hit:     rgba(255, 230, 0, 0.25);
+            --fr-color-search-current: rgba(255, 140, 0, 0.45);
+            --fr-color-jump-flash:        rgba(255, 200, 0, 0.25);
+            --fr-color-jump-flash-strong: rgba(255, 200, 0, 0.40);
+
+            --fr-color-code-bg:        #2C2C31;
+            --fr-color-code-block-bg:  #26262A;
+
+            --fr-color-scrollbar-thumb:       rgba(255, 255, 255, 0.18);
+            --fr-color-scrollbar-thumb-hover: rgba(255, 255, 255, 0.30);
+
+            --fr-chip-red-bg:    #492629;  --fr-chip-red-fg:    #FCA5A5;
+            --fr-chip-orange-bg: #4B3020;  --fr-chip-orange-fg: #FDBA74;
+            --fr-chip-yellow-bg: #483D1D;  --fr-chip-yellow-fg: #FDE047;
+            --fr-chip-green-bg:  #203D2D;  --fr-chip-green-fg:  #86EFAC;
+            --fr-chip-blue-bg:   #263651;  --fr-chip-blue-fg:   #9EC4FF;
+            --fr-chip-purple-bg: #3D2B51;  --fr-chip-purple-fg: #D8B4FE;
+            --fr-chip-pink-bg:   #48273A;  --fr-chip-pink-fg:   #F9A8D4;
+            --fr-chip-zinc-bg:   #39393D;  --fr-chip-zinc-fg:   #D4D4D8;
+
+            --fr-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.30);
+            --fr-shadow-2: 0 1px 3px rgba(0, 0, 0, 0.30), 0 6px 16px rgba(0, 0, 0, 0.40);
+            --fr-shadow-3: 0 2px 6px rgba(0, 0, 0, 0.30), 0 12px 32px rgba(0, 0, 0, 0.50);
+            --fr-shadow-4: 0 4px 12px rgba(0, 0, 0, 0.35), 0 24px 64px rgba(0, 0, 0, 0.60);
+            --fr-shadow-focus: 0 0 0 3px var(--fr-color-focus-halo);
+
+            --bg-color:          var(--fr-color-bg-app);
+            --text-color:        var(--fr-color-text-primary);
+            --heading-color:     var(--fr-color-text-primary);
+            --link-color:        var(--fr-color-primary-strong);
+            --code-bg:           var(--fr-color-code-bg);
+            --code-text:         var(--fr-color-text-primary);
+            --border-color:      var(--fr-color-border);
+            --blockquote-color:  var(--fr-color-text-secondary);
+            --blockquote-border: var(--fr-color-border-strong);
+            --sidebar-bg:        var(--fr-color-bg-panel);
+            --sidebar-border:    var(--fr-color-divider);
+            --toolbar-bg:        var(--fr-color-bg-app);
+            --selection-bg:      var(--fr-color-primary-soft);
+
+            --outliner-bg:                  var(--fr-color-bg-app);
+            --outliner-fg:                  var(--fr-color-text-primary);
+            --outliner-text:                var(--fr-color-text-primary);
+            --outliner-border:              var(--fr-color-divider);
+            --outliner-hover:               var(--fr-color-fill-hover);
+            --outliner-hover-bg:            var(--fr-color-fill-hover);
+            --outliner-active:              var(--fr-color-selection-bg);
+            --outliner-focus-bg:            var(--fr-color-selection-bg);
+            --outliner-text-focus-bg:       transparent;
+            --outliner-subtext:             var(--fr-color-text-secondary);
+            --outliner-subtext-color:       var(--fr-color-text-secondary);
+            --outliner-placeholder:         var(--fr-color-text-tertiary);
+            --outliner-tag-color:           var(--fr-color-primary-strong);
+            --outliner-tag-bg:              var(--fr-color-primary-soft);
+            --outliner-tag-hover-bg:        var(--fr-color-primary-soft-hover);
+            --outliner-tag-hover-color:     var(--fr-color-primary-strong-hover);
+            --outliner-checkbox-accent:     var(--fr-color-primary);
+            --outliner-page-icon-color:     var(--fr-color-text-secondary);
+            --outliner-search-bg:           var(--fr-color-fill-subtle);
+            --outliner-search-border:       transparent;
+            --outliner-search-fg:           var(--fr-color-text-primary);
+            --outliner-code-bg:             var(--fr-color-code-bg);
+            --outliner-error-color:         var(--fr-color-danger);
+            --outliner-accent-fg:           var(--fr-color-primary-fg);
+            --outliner-scrollbar-thumb:        var(--fr-color-scrollbar-thumb);
+            --outliner-scrollbar-thumb-hover:  var(--fr-color-scrollbar-thumb-hover);
+        }
+    }
+
+    /* ═══════════════════════════════════════════════════════════════
+       Spacing / Radius / Typography / Motion / z-index（テーマに依らない尺度）
+       ═══════════════════════════════════════════════════════════════ */
+    :root {
+        --fr-space-0:  0px;
+        --fr-space-1:  2px;
+        --fr-space-2:  4px;
+        --fr-space-3:  6px;
+        --fr-space-4:  8px;
+        --fr-space-5:  10px;
+        --fr-space-6:  12px;
+        --fr-space-8:  16px;
+        --fr-space-10: 20px;
+        --fr-space-12: 24px;
+        --fr-space-16: 32px;
+
+        /* 入れ子は同心円にする: 外の角 = 中の角 + 内側の余白（menu: 10 = 6 + 4） */
+        --fr-radius-xs:    4px;   /* inline code・本文の tag・kbd */
+        --fr-radius-sm:    6px;   /* ボタン・入力欄・tree の行・menu の項目 */
+        --fr-radius-md:    8px;   /* code block・mindmap の node・カード */
+        --fr-radius-lg:   10px;   /* menu・popover・浮く toolbar・toast */
+        --fr-radius-xl:   14px;   /* dialog・command palette・shortcut の HUD */
+        --fr-radius-full: 9999px;
+
+        /* system UI を先に、和文は OS の UI 書体。system-ui は最後（Windows で和文が中国語の字形になるのを避ける） */
+        --fr-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN",
+                        "Yu Gothic UI", Meiryo, "Noto Sans JP", "Noto Sans", system-ui, sans-serif;
+        --fr-font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Cascadia Mono", "Liberation Mono", monospace;
+
+        /* UI（chrome）の文字。基準は --fr-text-base の 1 か所で変える */
+        --fr-text-2xs:  10px;   /* 件数の badge だけ */
+        --fr-text-xs:   11px;
+        --fr-text-sm:   12px;
+        --fr-text-base: 13px;
+        --fr-text-md:   14px;
+        --fr-text-lg:   16px;
+        --fr-text-xl:   20px;
+        --fr-text-2xl:  24px;
+
+        --fr-leading-tight: 1.25;
+        --fr-leading-base:  1.4;
+        --fr-leading-loose: 1.6;
+
+        --fr-weight-regular:  400;
+        --fr-weight-medium:   500;
+        --fr-weight-semibold: 600;
+        --fr-weight-bold:     700;
+
+        /* 動き: 閉じるときは即時。選択の切り替えに動きを付けない */
+        --fr-duration-fast: 80ms;    /* hover の色 */
+        --fr-duration-base: 140ms;   /* menu・popover が出るとき、chevron の回転 */
+        --fr-duration-slow: 200ms;   /* sidepanel の出入り */
+        --fr-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+        --fr-ease-exit:     cubic-bezier(0.4, 0, 1, 1);
+
+        --fr-z-base:    0;
+        --fr-z-sticky:  100;
+        --fr-z-popup:   400;
+        --fr-z-modal:   500;
+        --fr-z-toast:   600;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        :root {
+            --fr-duration-fast: 0ms;
+            --fr-duration-base: 0ms;
+            --fr-duration-slow: 0ms;
+        }
+    }
+}
+</style>
+    <style>/*
+ * Fractal Base Styles — modern-2026
+ *
+ * Loaded after tokens.css, before fr-components.css.
+ * Provides reset, scrollbar, focus, selection, body base.
+ * 設計: docs/design/modern-2026.md §5.6（動き）・§7.15（scrollbar と focus）
+ */
+
+@layer fr-base {
+    /* ───────── Reset ───────── */
+    *, *::before, *::after {
+        box-sizing: border-box;
+    }
+
+    /* native の checkbox・radio・range を accent の 1 色にそろえる（md の task / outliner の checkbox） */
+    :root {
+        accent-color: var(--fr-color-primary);
+    }
+
+    /* ───────── Scrollbar ─────────
+     * 標準の scrollbar-width / scrollbar-color（Chromium 121 以降はこちらが効く）と、
+     * 古い Chromium（VS Code 1.85 = Chromium 114）向けの ::-webkit-scrollbar を両方置く。
+     * thumb は 2px の透明な縁で中を 6px に見せる */
+    ::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+    }
+    ::-webkit-scrollbar-track {
+        background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+        background: var(--fr-color-scrollbar-thumb);
+        background-clip: padding-box;
+        border: 2px solid transparent;
+        border-radius: var(--fr-radius-full);
+    }
+    ::-webkit-scrollbar-thumb:hover {
+        background: var(--fr-color-scrollbar-thumb-hover);
+        background-clip: padding-box;
+    }
+    ::-webkit-scrollbar-corner {
+        background: transparent;
+    }
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--fr-color-scrollbar-thumb) transparent;
+    }
+
+    /* ───────── Focus ring (button/input/textarea/select のみ・キーボードのときだけ) ─────────
+     * 注意: contenteditable / outliner-text 等の text editing 領域には
+     * focus ring を当てない (ユーザー要望: カーソル入った時に強調しない)。
+     * 入力欄は縁 + 淡い halo、ボタンは 2px の outline */
+    input:focus-visible,
+    textarea:focus-visible,
+    select:focus-visible {
+        outline: none;
+        border-color: var(--fr-color-focus-ring);
+        box-shadow: var(--fr-shadow-focus);
+    }
+    button:focus-visible {
+        outline: 2px solid var(--fr-color-focus-ring);
+        outline-offset: 1px;
+        box-shadow: none;
+    }
+
+    /* ───────── Selection（文字の範囲選択 = 青。outliner の node 選択の amber とは別 — ADRL-0115） ───────── */
+    ::selection {
+        background: var(--fr-color-text-selection);
+        color: inherit;
+    }
+
+    /* ───────── Body base (typography hint — do not override existing styles.css size) ───────── */
+    /* body は styles.css 側で `font-size: var(--font-size)` (fractal.fontSize) を設定。
+       fr-base はそれを尊重し、color と font-family のみ補強。 */
+    body {
+        font-family: var(--fr-font-sans);
+        color: var(--fr-color-text-primary);
+        background-color: var(--fr-color-bg-app);
+    }
+
+    /* ───────── Smooth theme transition (BH-04 ちらつき対策) ───────── */
+    /* 切替時の bg / color / border 補間。layout を変える transition は入れない。
+       80ms（キーボードで tree を動かしたときに選択の色が遅れて見えないように） */
+    body,
+    .file-panel-item,
+    .file-panel-folder-header,
+    .file-panel-btn,
+    .file-panel-tab,
+    .file-panel-search-input,
+    .s3-action-btn,
+    .file-panel-context-menu,
+    .file-panel-context-item,
+    .outliner-search-input {
+        transition: background-color var(--fr-duration-fast) ease, border-color var(--fr-duration-fast) ease, color var(--fr-duration-fast) ease;
+    }
+}
+</style>
+    <style>/* =============================================
+ * Canvas（.canvas）— spec 20261201-1713-canvas
+ * 色は tokens.css の --fr-* を使う（VS Code のテーマの色は読まない）
+ * 文字: 本文 = text-primary、ラベル・説明 = text-secondary、種類・空の表示・読み込み中 = text-tertiary
+ *（text-muted は無効状態と飾り専用 — docs/design/modern-2026.md §3）
+ * ============================================= */
+
+.canvas-root {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    outline: none;
+    font-family: var(--fr-font-sans, system-ui, sans-serif);
+    color: var(--fr-color-text-primary, #18181b);
+    background: var(--fr-color-bg-canvas, #f6f7f9);
+    --canvas-inv-scale: 1;
+    --canvas-accent: var(--fr-color-primary, #3b82f6);
+}
+
+/* --- toolbar --- */
+.canvas-toolbar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.1));
+    background: var(--fr-color-bg-chrome, #fff);
+    z-index: 5;
+}
+.canvas-tool-btn {
+    min-width: 28px;
+    height: 28px;
+    padding: 0 6px;
+    border: none;
+    border-radius: var(--fr-radius-sm, 4px);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+.canvas-tool-btn:hover:not(:disabled) { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); }
+.canvas-tool-btn:disabled { opacity: 0.4; cursor: default; }
+.canvas-zoom-label { min-width: 52px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.canvas-tool-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--fr-color-divider, rgba(0, 0, 0, 0.12)); }
+
+.canvas-color-popover {
+    position: absolute;
+    top: 100%;
+    left: 8px;
+    display: grid;
+    grid-template-columns: repeat(10, 20px);
+    gap: 4px;
+    padding: 8px;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.1));
+    border-radius: var(--fr-radius-md, 6px);
+    background: var(--fr-color-bg-elevated, #fff);
+    box-shadow: var(--fr-shadow-2, 0 4px 12px rgba(0, 0, 0, 0.12));
+}
+.canvas-color-popover[hidden] { display: none; }
+.canvas-color-swatch {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid rgba(0, 0, 0, 0.15);
+    border-radius: 50%;
+    cursor: pointer;
+}
+
+/* --- banner / notice --- */
+.canvas-banner {
+    flex: 0 0 auto;
+    padding: 6px 12px;
+    font-size: 13px;
+    background: var(--fr-color-warning-soft, #fff7e0);
+    color: var(--fr-color-text-primary, #18181b);
+    border-bottom: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.1));
+}
+.canvas-banner[data-kind="error"] { background: var(--fr-color-danger-soft, #fde8e8); }
+.canvas-banner[hidden], .canvas-notice[hidden], .canvas-rubber[hidden] { display: none; }
+.canvas-notice {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    padding: 6px 12px;
+    border-radius: var(--fr-radius-md, 6px);
+    background: var(--fr-color-bg-inverse, #333);
+    color: var(--fr-color-text-inverse, #fafafa);
+    font-size: 12px;
+    z-index: 10;
+}
+
+/* --- viewport / world --- */
+.canvas-viewport {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    cursor: default;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    background-image: radial-gradient(var(--fr-color-border, rgba(0, 0, 0, 0.12)) 1px, transparent 1px);
+    background-size: 24px 24px;
+}
+.canvas-root--space .canvas-viewport { cursor: grab; }
+.canvas-root--panning .canvas-viewport { cursor: grabbing; }
+.canvas-world {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;
+    height: 0;
+    transform-origin: 0 0;
+}
+.canvas-items { position: absolute; left: 0; top: 0; }
+.canvas-edges {
+    position: absolute;
+    left: 0;
+    top: 0;
+    overflow: visible;
+    pointer-events: none;
+    z-index: 100000;
+}
+.canvas-overlay { position: absolute; left: 0; top: 0; z-index: 100001; pointer-events: none; }
+
+/* --- items --- */
+.canvas-item {
+    position: absolute;
+    box-sizing: border-box;
+    --canvas-item-color: #eab308;
+}
+.canvas-item-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    outline: none;
+    min-height: 1.2em;
+    font-size: 14px;
+    line-height: 1.4;
+}
+.canvas-item--editing .canvas-item-text { cursor: text; user-select: text; -webkit-user-select: text; }
+
+.canvas-item--sticky {
+    padding: 12px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--canvas-item-color) 32%, #fff);
+    color: #1f2328;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 4px 10px rgba(0, 0, 0, 0.06);
+    overflow: hidden;
+}
+.canvas-item--text { padding: 4px; overflow: hidden; }
+.canvas-item--text .canvas-item-text { font-size: 16px; }
+
+.canvas-item--shape { display: flex; align-items: center; justify-content: center; padding: 8px; }
+.canvas-shape-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.canvas-shape-path {
+    fill: color-mix(in srgb, var(--canvas-item-color) 22%, var(--fr-color-bg-elevated, #fff));
+    stroke: var(--canvas-item-color);
+    stroke-width: 2;
+}
+.canvas-item--shape .canvas-item-text { position: relative; text-align: center; max-width: 100%; }
+
+.canvas-item--frame {
+    border: 1.5px dashed var(--fr-color-border-strong, rgba(0, 0, 0, 0.3));
+    border-radius: var(--fr-radius-md, 6px);
+    background: rgba(127, 127, 127, 0.04);
+    pointer-events: none;
+}
+.canvas-frame-label {
+    position: absolute;
+    left: 0;
+    bottom: 100%;
+    margin-bottom: 4px;
+    padding: 0 2px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fr-color-text-secondary, #52525b);
+    white-space: nowrap;
+    pointer-events: auto;
+    cursor: default;
+}
+
+.canvas-item--image { overflow: hidden; border-radius: var(--fr-radius-sm, 4px); background: var(--fr-color-fill-subtle, rgba(0, 0, 0, 0.03)); }
+.canvas-image { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.canvas-image-missing { padding: 8px; font-size: 12px; color: var(--fr-color-text-tertiary, #64646c); }
+
+.canvas-item--link {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.12));
+    border-left: 4px solid var(--canvas-accent);
+    border-radius: var(--fr-radius-md, 6px);
+    background: var(--fr-color-bg-elevated, #fff);
+    box-shadow: var(--fr-shadow-1, 0 1px 3px rgba(0, 0, 0, 0.08));
+    overflow: hidden;
+    cursor: pointer;
+}
+.canvas-link-kind { font-size: 11px; color: var(--fr-color-text-tertiary, #64646c); text-transform: uppercase; letter-spacing: 0.04em; }
+.canvas-link-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.canvas-link-excerpt {
+    font-size: 12px;
+    color: var(--fr-color-text-secondary, #52525b);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.canvas-item--missing { border-left-color: var(--fr-color-danger, #ef4444); opacity: 0.8; }
+.canvas-item--missing .canvas-link-title { color: var(--fr-color-danger, #ef4444); }
+.canvas-item--pending .canvas-link-title { font-weight: 400; color: var(--fr-color-text-tertiary, #64646c); }
+
+.canvas-item--selected { outline: calc(2px * var(--canvas-inv-scale)) solid var(--canvas-accent); outline-offset: calc(2px * var(--canvas-inv-scale)); }
+.canvas-item--frame.canvas-item--selected { outline-style: solid; }
+.canvas-item--connect-target { outline: calc(3px * var(--canvas-inv-scale)) solid var(--fr-color-success, #22c55e); }
+
+/* --- selection handles --- */
+.canvas-selection-box { position: absolute; pointer-events: none; }
+.canvas-resize-handle, .canvas-connect-handle {
+    position: absolute;
+    width: calc(10px * var(--canvas-inv-scale));
+    height: calc(10px * var(--canvas-inv-scale));
+    box-sizing: border-box;
+    border: calc(1.5px * var(--canvas-inv-scale)) solid var(--canvas-accent);
+    background: #fff;
+    pointer-events: auto;
+    transform: translate(-50%, -50%);
+}
+.canvas-resize-handle--nw { left: 0; top: 0; cursor: nwse-resize; }
+.canvas-resize-handle--ne { left: 100%; top: 0; cursor: nesw-resize; }
+.canvas-resize-handle--sw { left: 0; top: 100%; cursor: nesw-resize; }
+.canvas-resize-handle--se { left: 100%; top: 100%; cursor: nwse-resize; }
+.canvas-connect-handle {
+    left: calc(100% + 16px * var(--canvas-inv-scale));
+    top: 50%;
+    width: calc(14px * var(--canvas-inv-scale));
+    height: calc(14px * var(--canvas-inv-scale));
+    border-radius: 50%;
+    background: var(--canvas-accent);
+    cursor: crosshair;
+}
+
+/* --- edges --- */
+.canvas-edge-line { fill: none; stroke: var(--fr-color-connector, #64748b); stroke-width: 2; }
+.canvas-edge-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
+.canvas-edge--selected .canvas-edge-line { stroke: var(--canvas-accent); stroke-width: 3; }
+.canvas-arrow-head { fill: context-stroke; }
+.canvas-edge-label {
+    font-size: 12px;
+    fill: var(--fr-color-text-primary, #18181b);
+    paint-order: stroke;
+    stroke: var(--fr-color-bg-canvas, #f6f7f9);
+    stroke-width: 4px;
+    pointer-events: none;
+}
+.canvas-edge-temp { fill: none; stroke: var(--canvas-accent); stroke-width: 2; stroke-dasharray: 6 4; }
+.canvas-edge-editor {
+    position: absolute;
+    z-index: 100002;
+    min-width: 40px;
+    padding: 2px 6px;
+    transform: translate(-50%, -50%);
+    border: 1px solid var(--canvas-accent);
+    border-radius: var(--fr-radius-sm, 4px);
+    background: var(--fr-color-bg-elevated, #fff);
+    font-size: 12px;
+    white-space: pre-wrap;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+/* --- rubber band --- */
+.canvas-rubber {
+    position: absolute;
+    border: 1px solid var(--canvas-accent);
+    background: rgba(59, 130, 246, 0.08);
+    pointer-events: none;
+    z-index: 3;
+}
+
+/* --- minimap --- */
+.canvas-minimap {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    width: 180px;
+    height: 120px;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.12));
+    border-radius: var(--fr-radius-md, 6px);
+    background: var(--fr-color-bg-elevated, rgba(255, 255, 255, 0.9));
+    box-shadow: var(--fr-shadow-1, 0 1px 3px rgba(0, 0, 0, 0.08));
+    overflow: hidden;
+    z-index: 4;
+}
+.canvas-minimap-canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+
+/* --- read-only --- */
+.canvas-root--readonly .canvas-connect-handle,
+.canvas-root--readonly .canvas-resize-handle { display: none; }
+</style>
+    <style>html, body { margin: 0; height: 100%; overflow: hidden; } #canvasHost { position: absolute; inset: 0; }</style>
+</head>
+<body>
+    <div id="canvasHost"></div>
+    <script>
+(function() {
+    var api = window.__testApi = {
+        ready: false,
+        messages: [],
+        saves: [],
+        linkStubs: {},
+        pathStubs: {},
+        imageSeq: 0
+    };
+    function post(m) { api.messages.push(m); }
+    function deliver(m) {
+        setTimeout(function() { if (window.__hostMessageHandler) { window.__hostMessageHandler(m); } }, 0);
+    }
+    window.hostBridge = {
+        saveCanvas: function(json, baseHash) {
+            api.saves.push(json);
+            post({ type: 'saveCanvas', content: json, baseHash: baseHash });
+        },
+        resolveCanvasLinks: function(urls) {
+            post({ type: 'resolveCanvasLinks', urls: urls.slice() });
+            deliver({ type: 'canvasLinksResolved', results: urls.map(function(u) {
+                var s = api.linkStubs[u];
+                if (!s || s.missing) { return { url: u, title: '', excerpt: '', kind: (s && s.kind) || '', missing: true }; }
+                return { url: u, title: s.title || '', excerpt: s.excerpt || '', kind: s.kind || '', missing: false };
+            }) });
+        },
+        openLink: function(href) { post({ type: 'openLink', href: href }); },
+        openLinkInNewTab: function(href) { post({ type: 'openCanvasLinkInNewTab', href: href }); },
+        saveCanvasImage: function(requestId, dataUrl, fileName) {
+            post({ type: 'saveCanvasImage', requestId: requestId, dataUrl: dataUrl, fileName: fileName });
+            api.imageSeq++;
+            deliver({ type: 'canvasImageSaved', requestId: requestId, src: 'images/pasted-' + api.imageSeq + '.png' });
+        },
+        resolveCanvasPastePaths: function(requestId, paths) {
+            post({ type: 'resolveCanvasPastePaths', requestId: requestId, paths: paths.slice() });
+            deliver({ type: 'canvasPastePathsResolved', requestId: requestId, results: paths.map(function(p) {
+                return { path: p, link: api.pathStubs[p] || null };
+            }) });
+        },
+        setCanvasViewState: function(view) { post({ type: 'setCanvasViewState', view: view }); },
+        onMessage: function(handler) { window.__hostMessageHandler = handler; }
+    };
+    api.setLinkStubs = function(map) { api.linkStubs = map || {}; };
+    api.setPathStubs = function(map) { api.pathStubs = map || {}; };
+    api.sendHostMessage = function(m) { if (window.__hostMessageHandler) { window.__hostMessageHandler(m); } };
+    api.getSavedText = function() { return api.saves.length ? api.saves[api.saves.length - 1] : null; };
+    api.getSaved = function() { var t = api.getSavedText(); return t ? JSON.parse(t) : null; };
+})();
+</script>
+    <script>'use strict';
+
+/**
+ * Notes ツリーアイテム用 固定 20 色パレット（Tailwind 500 レベル）
+ * Notes 左パネルの file/folder アイコン stroke 着色に使用
+ *
+ * 参照元:
+ *   - notes-file-panel.js: パレット UI 描画 + 色→CSS class マッピング
+ *   - notes-body-html.js: CSS 生成（stroke 色 + opacity）
+ *
+ * 色名は英語のみ（i18n 対象外、tooltip として表示）
+ *
+ * 注意: この配列の順序と hex 値は変更禁止 — 既存 outline.note に保存された
+ *       色名が不整合を起こす
+ */
+
+var NOTES_COLOR_PALETTE = [
+    { name: 'red',      hex: '#ef4444' },
+    { name: 'orange',   hex: '#f97316' },
+    { name: 'amber',    hex: '#f59e0b' },
+    { name: 'yellow',   hex: '#eab308' },
+    { name: 'lime',     hex: '#84cc16' },
+    { name: 'green',    hex: '#22c55e' },
+    { name: 'emerald',  hex: '#10b981' },
+    { name: 'teal',     hex: '#14b8a6' },
+    { name: 'cyan',     hex: '#06b6d4' },
+    { name: 'sky',      hex: '#0ea5e9' },
+    { name: 'blue',     hex: '#3b82f6' },
+    { name: 'indigo',   hex: '#6366f1' },
+    { name: 'violet',   hex: '#8b5cf6' },
+    { name: 'purple',   hex: '#a855f7' },
+    { name: 'fuchsia',  hex: '#d946ef' },
+    { name: 'pink',     hex: '#ec4899' },
+    { name: 'rose',     hex: '#f43f5e' },
+    { name: 'slate',    hex: '#64748b' },
+    { name: 'gray',     hex: '#6b7280' },
+    { name: 'zinc',     hex: '#71717a' },
+];
+
+// CommonJS + global 両対応（webview では window.NOTES_COLOR_PALETTE として使用）
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { NOTES_COLOR_PALETTE: NOTES_COLOR_PALETTE };
+}
+if (typeof window !== 'undefined') {
+    window.NOTES_COLOR_PALETTE = NOTES_COLOR_PALETTE;
+}
+</script>
+    <script>// canvas-model — キャンバス（.canvas）の正典モデル（spec 20261201-1713-canvas / ADR-0016）
+//
+// 🔴 canvas の item・edge を作る関数はここ 1 つに限る（L-20261109-new-out-node-format）。
+//    host（notes-file-manager / outlinerProvider 相当）・MCP・webview はすべてこのファイルを呼ぶ。
+//
+// 形（D1）:
+//   { version: 1, id, title, items: [{ id, type, x, y, w, h, text?, color?, shape?, link?, src? }],
+//     edges: [{ id, from, to, label?, color? }] }
+//   - 重なり順は items の並び順（後ろほど手前）
+//   - 表示位置（スクロール・ズーム）はファイルに入れない（webview の状態）
+//   - リンクカードは link（fractal://…）だけを持ち、タイトル・冒頭はファイルに持たない（D2）
+//   - 画像は src に相対パス（D5）
+//
+// 不変条件:
+//   - items・edges の id は 1 枚の中で一意（normalize で重複は振り直す）
+//   - edge の from / to は存在する item を指す（item を消すと指していた edge も消す）
+//   - 未知の version は読み取り専用（mutator / serialize が例外を投げる — D9）
+//
+// version を上げるときは UPGRADERS に「旧 version → 次の version」の関数を 1 つ足し、
+// CURRENT_VERSION を上げる（ADR-0016 Consequences）。
+
+(function () {
+    'use strict';
+
+    var CURRENT_VERSION = 1;
+    var ITEM_TYPES = ['sticky', 'text', 'shape', 'frame', 'image', 'link'];
+    var SHAPES = ['rect', 'ellipse', 'diamond'];
+
+    /** type ごとの既定の大きさ・色 */
+    var DEFAULTS = {
+        sticky: { w: 160, h: 120, color: 'yellow', text: '' },
+        text:   { w: 200, h: 40, text: '' },
+        shape:  { w: 160, h: 100, color: 'blue', shape: 'rect', text: '' },
+        frame:  { w: 480, h: 320, text: 'Frame' },
+        image:  { w: 240, h: 180, src: '' },
+        link:   { w: 260, h: 104, link: '' }
+    };
+
+    /** 書き出しのキー順（安定させる — diff を小さく保つ） */
+    var CANVAS_KEYS = ['version', 'id', 'title', 'items', 'edges'];
+    var ITEM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'link', 'src'];
+    var EDGE_KEYS = ['id', 'from', 'to', 'label', 'color'];
+
+    /** version → 次の version の形へ読み替える関数（いまは無い） */
+    var UPGRADERS = {
+        // 例: 1: function (c) { c.version = 2; ...; return c; }
+    };
+
+    var MIN_SIZE = 8;
+
+    // ── id ──
+
+    function randomId(prefix) {
+        var s = '';
+        try {
+            if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+                var a = new Uint8Array(8);
+                crypto.getRandomValues(a);
+                for (var i = 0; i < a.length; i++) { s += (a[i] % 36).toString(36); }
+            }
+        } catch (e) { s = ''; }
+        if (!s) { s = Math.random().toString(36).slice(2, 10); }
+        return (prefix || '') + Date.now().toString(36) + s;
+    }
+
+    /** canvas 内（items と edges の両方）で未使用の id を返す */
+    function uniqueId(canvas, prefix) {
+        var used = collectIds(canvas);
+        var id;
+        do { id = randomId(prefix); } while (used[id]);
+        return id;
+    }
+
+    function collectIds(canvas) {
+        var used = Object.create(null);
+        if (!canvas) { return used; }
+        (canvas.items || []).forEach(function (it) { used[it.id] = true; });
+        (canvas.edges || []).forEach(function (e) { used[e.id] = true; });
+        return used;
+    }
+
+    // ── 値の整え ──
+
+    function num(v, fallback) {
+        var n = typeof v === 'number' ? v : parseFloat(v);
+        return isFinite(n) ? n : fallback;
+    }
+
+    function str(v) {
+        return typeof v === 'string' ? v : (v === undefined || v === null ? '' : String(v));
+    }
+
+    // ── 作る ──
+
+    /** 空のキャンバス（D1） */
+    function createCanvas(opts) {
+        opts = opts || {};
+        return {
+            version: CURRENT_VERSION,
+            id: opts.id ? String(opts.id) : randomId('cv'),
+            title: str(opts.title),
+            items: [],
+            edges: []
+        };
+    }
+
+    /**
+     * item を 1 つ作る（canvas には入れない）。type ごとの既定値で欄を埋める。
+     * canvas を渡すとその中で一意な id を振る。
+     */
+    function createItem(type, props, canvas) {
+        if (ITEM_TYPES.indexOf(type) < 0) { throw new Error('canvas: unknown item type: ' + type); }
+        props = props || {};
+        var d = DEFAULTS[type];
+        var item = {
+            id: props.id ? String(props.id) : uniqueId(canvas, 'i'),
+            type: type,
+            x: num(props.x, 0),
+            y: num(props.y, 0),
+            w: Math.max(MIN_SIZE, num(props.w, d.w)),
+            h: Math.max(MIN_SIZE, num(props.h, d.h))
+        };
+        if (type === 'sticky' || type === 'text' || type === 'shape' || type === 'frame') {
+            item.text = props.text !== undefined ? str(props.text) : d.text;
+        }
+        if (type === 'sticky' || type === 'shape') {
+            item.color = props.color ? str(props.color) : d.color;
+        } else if (props.color) {
+            item.color = str(props.color);
+        }
+        if (type === 'shape') {
+            item.shape = SHAPES.indexOf(props.shape) >= 0 ? props.shape : d.shape;
+        }
+        if (type === 'link') { item.link = str(props.link); }
+        if (type === 'image') { item.src = str(props.src); }
+        return item;
+    }
+
+    function createEdge(from, to, props, canvas) {
+        props = props || {};
+        var e = { id: props.id ? String(props.id) : uniqueId(canvas, 'e'), from: String(from), to: String(to) };
+        if (props.label) { e.label = str(props.label); }
+        if (props.color) { e.color = str(props.color); }
+        return e;
+    }
+
+    // ── 読む ──
+
+    /**
+     * ファイルの中身（文字列）を読む。
+     * @param {object} [opts] { id, title } — 空のファイル・id の無い v1 の中身に使う既定値（呼ぶ側はファイル名を渡す。
+     *   In-App リンクの canvasId = ファイル名なので、中身の id もそれに揃える — D4）
+     * @returns {{ ok: boolean, canvas: object|null, readOnly: boolean, error?: string, isNew?: boolean }}
+     *   - 空文字 / 空白だけ: 新しい空のキャンバス（ok, isNew）
+     *   - JSON が壊れている / 形が違う: ok=false, readOnly=true, error='invalid-json'|'invalid-shape'
+     *   - 未知の version: ok=true, readOnly=true, error='unknown-version'（中身はそのまま返す）
+     */
+    function parseCanvas(text, opts) {
+        if (text === undefined || text === null || /^\s*$/.test(String(text))) {
+            return { ok: true, canvas: createCanvas(opts), readOnly: false, isNew: true };
+        }
+        var raw;
+        try {
+            raw = JSON.parse(String(text));
+        } catch (e) {
+            return { ok: false, canvas: null, readOnly: true, error: 'invalid-json' };
+        }
+        return fromObject(raw, opts);
+    }
+
+    /** オブジェクト（JSON.parse 済み）を読む。parseCanvas と同じ返り値（opts も同じ） */
+    function fromObject(raw, opts) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            return { ok: false, canvas: null, readOnly: true, error: 'invalid-shape' };
+        }
+        var v = raw.version;
+        if (typeof v !== 'number' || !isFinite(v) || Math.floor(v) !== v || v < 0) {
+            // version が無い JSON（Obsidian の JSON Canvas など）は開けない（ADR-0016）
+            return { ok: false, canvas: null, readOnly: true, error: 'invalid-shape' };
+        }
+        if (v > CURRENT_VERSION) {
+            return { ok: true, canvas: raw, readOnly: true, error: 'unknown-version' };
+        }
+        var c = upgradeCanvas(raw);
+        if (!c) {
+            return { ok: true, canvas: raw, readOnly: true, error: 'unknown-version' };
+        }
+        if (!Array.isArray(c.items) && c.items !== undefined) {
+            return { ok: false, canvas: null, readOnly: true, error: 'invalid-shape' };
+        }
+        if (!Array.isArray(c.edges) && c.edges !== undefined) {
+            return { ok: false, canvas: null, readOnly: true, error: 'invalid-shape' };
+        }
+        return { ok: true, canvas: normalizeCanvas(c, opts), readOnly: false };
+    }
+
+    /**
+     * 古い version を CURRENT_VERSION の形へ読み替える。読み替えられなければ null。
+     * （UPGRADERS[v] は v の形を v+1 の形にして返す）
+     */
+    function upgradeCanvas(raw) {
+        var c = raw;
+        var guard = 0;
+        while (c && c.version < CURRENT_VERSION) {
+            var up = UPGRADERS[c.version];
+            if (typeof up !== 'function' || guard++ > 100) { return null; }
+            c = up(c);
+        }
+        return c && c.version === CURRENT_VERSION ? c : null;
+    }
+
+    /**
+     * v1 の形に整える（欠けた欄の既定値・未知の type の除去・id の重複の振り直し・宙に浮いた edge の除去）。
+     * 新しいオブジェクトを返す（引数は書き換えない）。id が無ければ opts.id（ファイル名）、それも無ければ乱数。
+     */
+    function normalizeCanvas(raw, opts) {
+        var c = {
+            version: CURRENT_VERSION,
+            id: raw.id ? String(raw.id) : (opts && opts.id ? String(opts.id) : randomId('cv')),
+            title: str(raw.title),
+            items: [],
+            edges: []
+        };
+        var used = Object.create(null);
+        (Array.isArray(raw.items) ? raw.items : []).forEach(function (r) {
+            if (!r || typeof r !== 'object' || ITEM_TYPES.indexOf(r.type) < 0) { return; }
+            var props = {};
+            for (var k in r) { if (Object.prototype.hasOwnProperty.call(r, k)) { props[k] = r[k]; } }
+            if (!props.id || used[String(props.id)]) { props.id = null; }
+            var it = createItem(r.type, props, c);
+            while (used[it.id]) { it.id = randomId('i'); }
+            used[it.id] = true;
+            c.items.push(it);
+        });
+        (Array.isArray(raw.edges) ? raw.edges : []).forEach(function (r) {
+            if (!r || typeof r !== 'object') { return; }
+            var from = str(r.from), to = str(r.to);
+            if (!findItem(c, from) || !findItem(c, to) || from === to) { return; }
+            var e = createEdge(from, to, { id: (r.id && !used[String(r.id)]) ? r.id : null, label: r.label, color: r.color }, c);
+            while (used[e.id]) { e.id = randomId('e'); }
+            used[e.id] = true;
+            c.edges.push(e);
+        });
+        return c;
+    }
+
+    // ── 書き込みの可否 ──
+
+    function isWritable(canvas) {
+        return !!canvas && canvas.version === CURRENT_VERSION && Array.isArray(canvas.items) && Array.isArray(canvas.edges);
+    }
+
+    function assertWritable(canvas) {
+        if (!isWritable(canvas)) {
+            throw new Error('canvas: read-only (version ' + (canvas && canvas.version) + ')');
+        }
+    }
+
+    // ── 探す ──
+
+    function findItem(canvas, id) {
+        var items = canvas.items || [];
+        for (var i = 0; i < items.length; i++) { if (items[i].id === id) { return items[i]; } }
+        return null;
+    }
+
+    function findEdge(canvas, id) {
+        var edges = canvas.edges || [];
+        for (var i = 0; i < edges.length; i++) { if (edges[i].id === id) { return edges[i]; } }
+        return null;
+    }
+
+    function toSet(ids) {
+        var s = Object.create(null);
+        (Array.isArray(ids) ? ids : [ids]).forEach(function (id) { s[id] = true; });
+        return s;
+    }
+
+    // ── item の操作 ──
+
+    /** item を足す（props.index があればその位置へ、無ければ最前面）。足した item を返す */
+    function addItem(canvas, type, props) {
+        assertWritable(canvas);
+        var it = createItem(type, props, canvas);
+        if (findItem(canvas, it.id)) { it.id = uniqueId(canvas, 'i'); }
+        var idx = props && typeof props.index === 'number' ? Math.max(0, Math.min(canvas.items.length, props.index)) : canvas.items.length;
+        canvas.items.splice(idx, 0, it);
+        return it;
+    }
+
+    /** item の欄を変える（id / type は変えない）。変えた item を返す（無ければ null） */
+    function updateItem(canvas, id, patch) {
+        assertWritable(canvas);
+        var it = findItem(canvas, id);
+        if (!it || !patch) { return it; }
+        Object.keys(patch).forEach(function (k) {
+            if (k === 'id' || k === 'type') { return; }
+            var v = patch[k];
+            if (k === 'x' || k === 'y') { it[k] = num(v, it[k]); }
+            else if (k === 'w' || k === 'h') { it[k] = Math.max(MIN_SIZE, num(v, it[k])); }
+            else if (k === 'shape') { if (SHAPES.indexOf(v) >= 0 && it.type === 'shape') { it.shape = v; } }
+            else if (ITEM_KEYS.indexOf(k) >= 0) {
+                if (v === undefined || v === null) { delete it[k]; } else { it[k] = str(v); }
+            }
+        });
+        return it;
+    }
+
+    /** item を dx, dy だけ動かす */
+    function moveItems(canvas, ids, dx, dy) {
+        assertWritable(canvas);
+        var s = toSet(ids);
+        dx = num(dx, 0); dy = num(dy, 0);
+        canvas.items.forEach(function (it) {
+            if (s[it.id]) { it.x += dx; it.y += dy; }
+        });
+    }
+
+    /** item を消す。指していた edge も消す。消した edge の id を返す */
+    function removeItems(canvas, ids) {
+        assertWritable(canvas);
+        var s = toSet(ids);
+        canvas.items = canvas.items.filter(function (it) { return !s[it.id]; });
+        var removedEdges = [];
+        canvas.edges = canvas.edges.filter(function (e) {
+            if (s[e.from] || s[e.to]) { removedEdges.push(e.id); return false; }
+            return true;
+        });
+        return removedEdges;
+    }
+
+    /** 最前面へ（選んだものの相対順は保つ） */
+    function bringToFront(canvas, ids) {
+        assertWritable(canvas);
+        var s = toSet(ids);
+        var keep = [], picked = [];
+        canvas.items.forEach(function (it) { (s[it.id] ? picked : keep).push(it); });
+        canvas.items = keep.concat(picked);
+    }
+
+    /** 最背面へ */
+    function sendToBack(canvas, ids) {
+        assertWritable(canvas);
+        var s = toSet(ids);
+        var keep = [], picked = [];
+        canvas.items.forEach(function (it) { (s[it.id] ? picked : keep).push(it); });
+        canvas.items = picked.concat(keep);
+    }
+
+    // ── edge の操作 ──
+
+    /** edge を足す。from / to が無い・同じなら null */
+    function addEdge(canvas, from, to, props) {
+        assertWritable(canvas);
+        if (from === to || !findItem(canvas, from) || !findItem(canvas, to)) { return null; }
+        var e = createEdge(from, to, props, canvas);
+        if (findEdge(canvas, e.id) || findItem(canvas, e.id)) { e.id = uniqueId(canvas, 'e'); }
+        canvas.edges.push(e);
+        return e;
+    }
+
+    function updateEdge(canvas, id, patch) {
+        assertWritable(canvas);
+        var e = findEdge(canvas, id);
+        if (!e || !patch) { return e; }
+        ['label', 'color'].forEach(function (k) {
+            if (!(k in patch)) { return; }
+            var v = patch[k];
+            if (v === undefined || v === null || v === '') { delete e[k]; } else { e[k] = str(v); }
+        });
+        return e;
+    }
+
+    function removeEdges(canvas, ids) {
+        assertWritable(canvas);
+        var s = toSet(ids);
+        canvas.edges = canvas.edges.filter(function (e) { return !s[e.id]; });
+    }
+
+    // ── コピー・貼り付け ──
+
+    /** 選んだ item と、両端がその中にある edge を取り出す（深いコピー） */
+    function extractFragment(canvas, ids) {
+        var s = toSet(ids);
+        var items = canvas.items.filter(function (it) { return s[it.id]; }).map(clone);
+        var edges = canvas.edges.filter(function (e) { return s[e.from] && s[e.to]; }).map(clone);
+        return { items: items, edges: edges };
+    }
+
+    /**
+     * fragment を dx, dy ずらして貼る（id は振り直し、edge の from / to も付け替える）。
+     * 貼った item の id を返す。
+     */
+    function pasteFragment(canvas, fragment, dx, dy) {
+        assertWritable(canvas);
+        var map = Object.create(null);
+        var ids = [];
+        ((fragment && fragment.items) || []).forEach(function (r) {
+            if (!r || ITEM_TYPES.indexOf(r.type) < 0) { return; }
+            var props = clone(r);
+            props.id = null;
+            props.x = num(r.x, 0) + num(dx, 0);
+            props.y = num(r.y, 0) + num(dy, 0);
+            var it = addItem(canvas, r.type, props);
+            map[r.id] = it.id;
+            ids.push(it.id);
+        });
+        ((fragment && fragment.edges) || []).forEach(function (r) {
+            if (!r || !map[r.from] || !map[r.to]) { return; }
+            addEdge(canvas, map[r.from], map[r.to], { label: r.label, color: r.color });
+        });
+        return ids;
+    }
+
+    // ── 幾何 ──
+
+    /** rect（{x,y,w,h}・world 座標）に掛かる item の id。contain=true なら中に収まるものだけ */
+    function itemsInRect(canvas, rect, contain) {
+        var x1 = Math.min(rect.x, rect.x + rect.w), x2 = Math.max(rect.x, rect.x + rect.w);
+        var y1 = Math.min(rect.y, rect.y + rect.h), y2 = Math.max(rect.y, rect.y + rect.h);
+        var out = [];
+        canvas.items.forEach(function (it) {
+            var hit = contain
+                ? (it.x >= x1 && it.y >= y1 && it.x + it.w <= x2 && it.y + it.h <= y2)
+                : (it.x < x2 && it.x + it.w > x1 && it.y < y2 && it.y + it.h > y1);
+            if (hit) { out.push(it.id); }
+        });
+        return out;
+    }
+
+    /** item 全体の外接矩形。0 件なら null */
+    function getBounds(canvas, ids) {
+        var s = ids ? toSet(ids) : null;
+        var b = null;
+        (canvas.items || []).forEach(function (it) {
+            if (s && !s[it.id]) { return; }
+            if (!b) { b = { minX: it.x, minY: it.y, maxX: it.x + it.w, maxY: it.y + it.h }; return; }
+            b.minX = Math.min(b.minX, it.x); b.minY = Math.min(b.minY, it.y);
+            b.maxX = Math.max(b.maxX, it.x + it.w); b.maxY = Math.max(b.maxY, it.y + it.h);
+        });
+        return b;
+    }
+
+    // ── 書き出し ──
+
+    function ordered(obj, keys) {
+        var o = {};
+        keys.forEach(function (k) { if (obj[k] !== undefined) { o[k] = obj[k]; } });
+        return o;
+    }
+
+    /** 安定したキー順・2 スペースの JSON（末尾に改行）。未知の version は書き出さない */
+    function serializeCanvas(canvas) {
+        assertWritable(canvas);
+        var c = ordered(canvas, CANVAS_KEYS);
+        c.items = canvas.items.map(function (it) { return ordered(it, ITEM_KEYS); });
+        c.edges = canvas.edges.map(function (e) { return ordered(e, EDGE_KEYS); });
+        return JSON.stringify(c, null, 2) + '\n';
+    }
+
+    function clone(o) { return JSON.parse(JSON.stringify(o)); }
+
+    // ── host 向けの補助 ──
+
+    /**
+     * 検索する文字（タイトル・付箋 / テキスト / 図形 / フレームの文字・矢印のラベル）を、どこの文字かと一緒に並びの順で返す。
+     * [{ id, kind: 'title'|'item'|'edge', text }] — id は item / edge の id（タイトルは null）。
+     * 検索の結果から当たった item を選ぶため（host の searchFilesStreaming・CLI の fractal-search が同じ並びで使う）。
+     * 未知の version（読み取り専用）の中身も読む（形が今と違う欄は飛ばす）
+     */
+    function listSearchEntries(canvas) {
+        var out = [];
+        if (!canvas) { return out; }
+        if (canvas.title) { out.push({ id: null, kind: 'title', text: String(canvas.title) }); }
+        (Array.isArray(canvas.items) ? canvas.items : []).forEach(function (it) {
+            if (it && typeof it.text === 'string' && it.text) {
+                out.push({ id: it.id !== undefined && it.id !== null ? String(it.id) : null, kind: 'item', text: it.text });
+            }
+        });
+        (Array.isArray(canvas.edges) ? canvas.edges : []).forEach(function (e) {
+            if (e && typeof e.label === 'string' && e.label) {
+                out.push({ id: e.id !== undefined && e.id !== null ? String(e.id) : null, kind: 'edge', text: e.label });
+            }
+        });
+        return out;
+    }
+
+    /** 検索用の文字列（listSearchEntries の文字）を改行区切りで */
+    function extractSearchText(canvas) {
+        return listSearchEntries(canvas).map(function (e) { return e.text; }).join('\n');
+    }
+
+    /** リンクカードの link（重複なし・並び順） */
+    function listLinks(canvas) {
+        var seen = Object.create(null), out = [];
+        ((canvas && canvas.items) || []).forEach(function (it) {
+            if (it && it.type === 'link' && it.link && !seen[it.link]) { seen[it.link] = true; out.push(it.link); }
+        });
+        return out;
+    }
+
+    /** 画像の src（重複なし） */
+    function listImageSrcs(canvas) {
+        var seen = Object.create(null), out = [];
+        ((canvas && canvas.items) || []).forEach(function (it) {
+            if (it && it.type === 'image' && it.src && !seen[it.src]) { seen[it.src] = true; out.push(it.src); }
+        });
+        return out;
+    }
+
+    /**
+     * 読めない canvas（壊れた JSON）・未知の version の中身から、画像の src らしい文字列を拾う（重複なし）。
+     * JSON として読まずに `"src": "…"` を全部拾う — 多めに数える側（消しすぎない）。
+     * host が「ほかの canvas がまだ使っている画像」を数えるときに使う（D6: 開けない canvas の画像を消さない）。
+     */
+    function listImageSrcsLoose(text) {
+        var seen = Object.create(null), out = [];
+        var re = /"src"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+        var s = String(text || ''), m;
+        while ((m = re.exec(s)) !== null) {
+            var v;
+            try { v = JSON.parse('"' + m[1] + '"'); } catch (e) { v = m[1]; }
+            if (typeof v === 'string' && v && !seen[v]) { seen[v] = true; out.push(v); }
+        }
+        return out;
+    }
+
+    /**
+     * 中身の指紋（保存の楽観ロック — webview が「どの中身を元に編集したか」を host に伝える）。
+     * 改行は \n にそろえてから数える（VS Code の文書は改行を文書の形に直すため — JSON としては同じ中身）。
+     * cyrb53（53bit）。衝突は実用上起きない大きさ。
+     */
+    function hashText(text) {
+        var s = String(text === undefined || text === null ? '' : text).replace(/\r\n?/g, '\n');
+        var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+        for (var i = 0; i < s.length; i++) {
+            var ch = s.charCodeAt(i);
+            h1 = Math.imul(h1 ^ ch, 2654435761);
+            h2 = Math.imul(h2 ^ ch, 1597334677);
+        }
+        h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+        h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+        return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+    }
+
+    /** 画像の src を書き換える（map: 旧 src → 新 src）。書き換えた数を返す（移動・複製で名前が変わったとき） */
+    function rewriteImageSrcs(canvas, map) {
+        var n = 0;
+        ((canvas && canvas.items) || []).forEach(function (it) {
+            if (it && it.type === 'image' && it.src && Object.prototype.hasOwnProperty.call(map, it.src)) {
+                it.src = String(map[it.src]); n++;
+            }
+        });
+        return n;
+    }
+
+    var _api = {
+        CURRENT_VERSION: CURRENT_VERSION,
+        ITEM_TYPES: ITEM_TYPES.slice(),
+        SHAPES: SHAPES.slice(),
+        DEFAULTS: DEFAULTS,
+        UPGRADERS: UPGRADERS,
+        createCanvas: createCanvas,
+        createItem: createItem,
+        createEdge: createEdge,
+        parseCanvas: parseCanvas,
+        fromObject: fromObject,
+        upgradeCanvas: upgradeCanvas,
+        normalizeCanvas: normalizeCanvas,
+        isWritable: isWritable,
+        uniqueId: uniqueId,
+        findItem: findItem,
+        findEdge: findEdge,
+        addItem: addItem,
+        updateItem: updateItem,
+        moveItems: moveItems,
+        removeItems: removeItems,
+        bringToFront: bringToFront,
+        sendToBack: sendToBack,
+        addEdge: addEdge,
+        updateEdge: updateEdge,
+        removeEdges: removeEdges,
+        extractFragment: extractFragment,
+        pasteFragment: pasteFragment,
+        itemsInRect: itemsInRect,
+        getBounds: getBounds,
+        serializeCanvas: serializeCanvas,
+        clone: clone,
+        listSearchEntries: listSearchEntries,
+        extractSearchText: extractSearchText,
+        listLinks: listLinks,
+        listImageSrcs: listImageSrcs,
+        listImageSrcsLoose: listImageSrcsLoose,
+        hashText: hashText,
+        rewriteImageSrcs: rewriteImageSrcs
+    };
+
+    // CommonJS + global 両対応（webview では window.CanvasModel として使用）
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = _api;
+    }
+    if (typeof window !== 'undefined') {
+        window.CanvasModel = _api;
+    }
+})();
+</script>
+    <script>// canvas-render — キャンバスの DOM 描画（spec 20261201-1713-canvas）
+//
+// canvas.js（操作・状態）から呼ぶ。描画だけを受け持ち、モデルは書き換えない。
+//
+// 🔴 XSS: 付箋・テキスト・図形・フレームの文字、リンクカードのタイトル・冒頭、矢印のラベルは
+//    すべて textContent で入れる（innerHTML を使わない — AC-8）。色は検査した値だけを style に入れる。
+
+(function () {
+    'use strict';
+
+    var SVG_NS = 'http://www.w3.org/2000/svg';
+
+    var FALLBACK_PALETTE = [
+        { name: 'yellow', hex: '#eab308' }, { name: 'orange', hex: '#f97316' },
+        { name: 'red', hex: '#ef4444' }, { name: 'pink', hex: '#ec4899' },
+        { name: 'purple', hex: '#a855f7' }, { name: 'blue', hex: '#3b82f6' },
+        { name: 'cyan', hex: '#06b6d4' }, { name: 'green', hex: '#22c55e' },
+        { name: 'gray', hex: '#6b7280' }
+    ];
+
+    function palette() {
+        var p = (typeof window !== 'undefined' && window.NOTES_COLOR_PALETTE) || null;
+        return Array.isArray(p) && p.length ? p : FALLBACK_PALETTE;
+    }
+
+    /** 色名（パレット）か #rgb / #rrggbb を hex にする。それ以外は null（style に入れない） */
+    function colorHex(color) {
+        if (!color) { return null; }
+        var c = String(color);
+        if (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(c)) { return c; }
+        var p = palette();
+        for (var i = 0; i < p.length; i++) { if (p[i].name === c) { return p[i].hex; } }
+        return null;
+    }
+
+    function el(tag, cls) {
+        var e = document.createElement(tag);
+        if (cls) { e.className = cls; }
+        return e;
+    }
+
+    function svgEl(tag, attrs) {
+        var e = document.createElementNS(SVG_NS, tag);
+        if (attrs) { for (var k in attrs) { e.setAttribute(k, attrs[k]); } }
+        return e;
+    }
+
+    /**
+     * 画像の src（相対パス）を表示用の URL にする。スキーム付き・絶対パス・`..` で外へ出るものは表示しない
+     * （D5: src は note の中の相対パス。Notes の webview は home の下も読めるので、`../../Pictures/x.png` を通さない）
+     */
+    function resolveImageSrc(src, baseUri) {
+        if (!src) { return ''; }
+        var s = String(src);
+        if (/^[a-z][a-z0-9+.-]*:/i.test(s) || s.charAt(0) === '/' || s.charAt(0) === '\\') { return ''; }
+        if (s.split(/[\\/]/).some(function (seg) { return seg === '..'; })) { return ''; }
+        var rel = s.split('/').map(function (seg) { return encodeURIComponent(seg); }).join('/');
+        if (!baseUri) { return rel; }
+        return String(baseUri).replace(/\/+$/, '') + '/' + rel;
+    }
+
+    // ── item ──
+
+    function linkKindLabel(kind, msgs) {
+        if (kind === 'md') { return msgs.canvasLinkKindMd || 'Markdown'; }
+        if (kind === 'out') { return msgs.canvasLinkKindOut || 'Outliner'; }
+        if (kind === 'node') { return msgs.canvasLinkKindNode || 'Node'; }
+        if (kind === 'page') { return msgs.canvasLinkKindPage || 'Page'; }
+        if (kind === 'file') { return msgs.canvasLinkKindFile || 'File'; }
+        if (kind === 'canvas') { return msgs.canvasLinkKindCanvas || 'Canvas'; }
+        return msgs.canvasLinkKindLink || 'Link';
+    }
+
+    /** item の描画に効く値をまとめた文字列（変わっていなければ DOM を触らない） */
+    function itemSignature(it, ctx) {
+        var s = it.type + '|' + (it.text || '') + '|' + (it.color || '') + '|' + (it.shape || '') + '|' + (it.link || '') + '|' + (it.src || '');
+        if (it.type === 'link') {
+            var info = ctx.linkInfo[it.link];
+            s += '|' + (info ? JSON.stringify(info) : 'pending');
+        }
+        if (it.type === 'image') { s += '|' + (ctx.imageBaseUri || ''); }
+        return s;
+    }
+
+    function buildItemContent(node, it, ctx) {
+        while (node.firstChild) { node.removeChild(node.firstChild); }
+        var msgs = ctx.messages || {};
+        var hex = colorHex(it.color);
+        if (hex) { node.style.setProperty('--canvas-item-color', hex); }
+        else { node.style.removeProperty('--canvas-item-color'); }
+        node.classList.remove('canvas-item--missing', 'canvas-item--pending');
+
+        if (it.type === 'sticky' || it.type === 'text') {
+            var t = el('div', 'canvas-item-text');
+            t.textContent = it.text || '';
+            node.appendChild(t);
+        } else if (it.type === 'shape') {
+            var svg = svgEl('svg', { 'class': 'canvas-shape-svg', viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
+            var shapeEl;
+            if (it.shape === 'ellipse') { shapeEl = svgEl('ellipse', { cx: 50, cy: 50, rx: 49, ry: 49 }); }
+            else if (it.shape === 'diamond') { shapeEl = svgEl('polygon', { points: '50,1 99,50 50,99 1,50' }); }
+            else { shapeEl = svgEl('rect', { x: 1, y: 1, width: 98, height: 98, rx: 4, ry: 4 }); }
+            shapeEl.setAttribute('class', 'canvas-shape-path');
+            shapeEl.setAttribute('vector-effect', 'non-scaling-stroke');
+            svg.appendChild(shapeEl);
+            node.appendChild(svg);
+            var st = el('div', 'canvas-item-text');
+            st.textContent = it.text || '';
+            node.appendChild(st);
+        } else if (it.type === 'frame') {
+            var label = el('div', 'canvas-frame-label canvas-item-text');
+            label.textContent = it.text || '';
+            node.appendChild(label);
+        } else if (it.type === 'image') {
+            var url = resolveImageSrc(it.src, ctx.imageBaseUri);
+            if (url) {
+                var img = el('img', 'canvas-image');
+                img.setAttribute('draggable', 'false');
+                img.setAttribute('alt', '');
+                img.src = url;
+                node.appendChild(img);
+            } else {
+                var ph = el('div', 'canvas-image-missing');
+                ph.textContent = msgs.canvasImageMissing || 'Image not available';
+                node.appendChild(ph);
+            }
+        } else if (it.type === 'link') {
+            var info = ctx.linkInfo[it.link];
+            var kind = el('div', 'canvas-link-kind');
+            var title = el('div', 'canvas-link-title');
+            var excerpt = el('div', 'canvas-link-excerpt');
+            if (!info) {
+                node.classList.add('canvas-item--pending');
+                kind.textContent = linkKindLabel('', msgs);
+                title.textContent = it.link || '';
+            } else if (info.missing) {
+                node.classList.add('canvas-item--missing');
+                kind.textContent = linkKindLabel(info.kind, msgs);
+                title.textContent = msgs.canvasLinkNotFound || 'Not found';
+                excerpt.textContent = it.link || '';
+            } else {
+                kind.textContent = linkKindLabel(info.kind, msgs);
+                title.textContent = info.title || it.link || '';
+                excerpt.textContent = info.excerpt || '';
+            }
+            node.appendChild(kind);
+            node.appendChild(title);
+            node.appendChild(excerpt);
+        }
+    }
+
+    function placeItem(node, it, index) {
+        node.style.left = it.x + 'px';
+        node.style.top = it.y + 'px';
+        node.style.width = it.w + 'px';
+        node.style.height = it.h + 'px';
+        node.style.zIndex = String(index + 1);
+    }
+
+    /**
+     * items を描画する（id で既存の要素を使い回す）。
+     * @param {HTMLElement} layer .canvas-items
+     * @param {object} doc canvas
+     * @param {object} ctx { linkInfo, messages, imageBaseUri, selected: {id:true}, editingId }
+     * @param {object} cache { id: { el, sig } }（描画のあいだ保持）
+     */
+    function renderItems(layer, doc, ctx, cache) {
+        var seen = Object.create(null);
+        var items = doc.items || [];
+        for (var i = 0; i < items.length; i++) {
+            var it = items[i];
+            seen[it.id] = true;
+            var entry = cache[it.id];
+            if (!entry || entry.type !== it.type) {
+                if (entry && entry.el.parentNode) { entry.el.parentNode.removeChild(entry.el); }
+                var node = el('div', 'canvas-item canvas-item--' + it.type);
+                node.setAttribute('data-id', it.id);
+                node.setAttribute('data-type', it.type);
+                layer.appendChild(node);
+                entry = cache[it.id] = { el: node, sig: null, type: it.type };
+            }
+            if (it.type === 'shape') { entry.el.setAttribute('data-shape', it.shape || 'rect'); }
+            if (ctx.editingId !== it.id) {
+                var sig = itemSignature(it, ctx);
+                if (sig !== entry.sig) { buildItemContent(entry.el, it, ctx); entry.sig = sig; }
+            }
+            placeItem(entry.el, it, i);
+            entry.el.classList.toggle('canvas-item--selected', !!ctx.selected[it.id]);
+        }
+        Object.keys(cache).forEach(function (id) {
+            if (!seen[id]) {
+                var e = cache[id];
+                if (e.el.parentNode) { e.el.parentNode.removeChild(e.el); }
+                delete cache[id];
+            }
+        });
+    }
+
+    // ── edge ──
+
+    function center(it) { return { x: it.x + it.w / 2, y: it.y + it.h / 2 }; }
+
+    /** item の中心から (tx, ty) へ向かう線が item の外枠と交わる点 */
+    function clipToBox(it, tx, ty) {
+        var c = center(it);
+        var dx = tx - c.x, dy = ty - c.y;
+        if (dx === 0 && dy === 0) { return c; }
+        var sx = dx !== 0 ? (it.w / 2) / Math.abs(dx) : Infinity;
+        var sy = dy !== 0 ? (it.h / 2) / Math.abs(dy) : Infinity;
+        var s = Math.min(sx, sy);
+        if (s > 1) { s = 1; }
+        return { x: c.x + dx * s, y: c.y + dy * s };
+    }
+
+    function edgeEndpoints(a, b) {
+        var ca = center(a), cb = center(b);
+        var p1 = clipToBox(a, cb.x, cb.y);
+        var p2 = clipToBox(b, ca.x, ca.y);
+        return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+    }
+
+    /**
+     * edges を描画する（id で既存の要素を使い回す — ダブルクリックの間に要素を作り直すと
+     * dblclick の target が消えて「空いた所」に見えるため）。
+     * @param {SVGGElement} group
+     */
+    function renderEdges(group, doc, ctx) {
+        var cache = group.__canvasEdgeCache || (group.__canvasEdgeCache = Object.create(null));
+        var byId = Object.create(null);
+        (doc.items || []).forEach(function (it) { byId[it.id] = it; });
+        var seen = Object.create(null);
+        (doc.edges || []).forEach(function (e) {
+            var a = byId[e.from], b = byId[e.to];
+            if (!a || !b) { return; }
+            seen[e.id] = true;
+            var entry = cache[e.id];
+            if (!entry) {
+                var g = svgEl('g', { 'class': 'canvas-edge', 'data-edge-id': e.id });
+                var hit = svgEl('path', { 'class': 'canvas-edge-hit' });
+                var line = svgEl('path', { 'class': 'canvas-edge-line', 'marker-end': 'url(#canvas-arrow)' });
+                var t = svgEl('text', { 'class': 'canvas-edge-label', 'text-anchor': 'middle' });
+                g.appendChild(hit);
+                g.appendChild(line);
+                g.appendChild(t);
+                group.appendChild(g);
+                entry = cache[e.id] = { g: g, hit: hit, line: line, label: t };
+            }
+            var p = edgeEndpoints(a, b);
+            var d = 'M' + p.x1 + ',' + p.y1 + ' L' + p.x2 + ',' + p.y2;
+            entry.hit.setAttribute('d', d);
+            entry.line.setAttribute('d', d);
+            var hex = colorHex(e.color);
+            entry.line.style.stroke = hex || '';
+            entry.g.classList.toggle('canvas-edge--selected', !!ctx.selectedEdges[e.id]);
+            var showLabel = !!e.label && ctx.editingEdgeId !== e.id;
+            entry.label.textContent = showLabel ? e.label : '';
+            entry.label.setAttribute('x', String((p.x1 + p.x2) / 2));
+            entry.label.setAttribute('y', String((p.y1 + p.y2) / 2 - 6));
+        });
+        Object.keys(cache).forEach(function (id) {
+            if (!seen[id]) {
+                var en = cache[id];
+                if (en.g.parentNode) { en.g.parentNode.removeChild(en.g); }
+                delete cache[id];
+            }
+        });
+    }
+
+    function edgeMidpoint(doc, e) {
+        var a = null, b = null;
+        (doc.items || []).forEach(function (it) { if (it.id === e.from) { a = it; } if (it.id === e.to) { b = it; } });
+        if (!a || !b) { return null; }
+        var p = edgeEndpoints(a, b);
+        return { x: (p.x1 + p.x2) / 2, y: (p.y1 + p.y2) / 2 };
+    }
+
+    // ── 選択の枠・ハンドル ──
+
+    /**
+     * 選んだ item が 1 つならリサイズ（四隅）と矢印のハンドルを出す。
+     * ハンドルの大きさは画面上で一定（--canvas-inv-scale）。
+     */
+    function renderSelectionOverlay(overlay, doc, ctx) {
+        while (overlay.firstChild) { overlay.removeChild(overlay.firstChild); }
+        var ids = Object.keys(ctx.selected);
+        if (ids.length !== 1 || ctx.readOnly || ctx.editingId) { return; }
+        var it = null;
+        for (var i = 0; i < doc.items.length; i++) { if (doc.items[i].id === ids[0]) { it = doc.items[i]; break; } }
+        if (!it) { return; }
+        var box = el('div', 'canvas-selection-box');
+        box.style.left = it.x + 'px';
+        box.style.top = it.y + 'px';
+        box.style.width = it.w + 'px';
+        box.style.height = it.h + 'px';
+        ['nw', 'ne', 'sw', 'se'].forEach(function (dir) {
+            var h = el('div', 'canvas-resize-handle canvas-resize-handle--' + dir);
+            h.setAttribute('data-dir', dir);
+            box.appendChild(h);
+        });
+        var c = el('div', 'canvas-connect-handle');
+        c.setAttribute('data-id', it.id);
+        c.setAttribute('title', (ctx.messages && ctx.messages.canvasConnectHint) || 'Drag to connect');
+        box.appendChild(c);
+        overlay.appendChild(box);
+    }
+
+    // ── ミニマップ ──
+
+    /**
+     * ミニマップを描く。返り値は描画に使った変換（クリック位置 → world 座標に使う）
+     * @param {HTMLCanvasElement} cv
+     * @param {object} viewRect world 座標の見えている範囲 {x,y,w,h}
+     */
+    function renderMinimap(cv, doc, viewRect) {
+        var W = cv.width, H = cv.height;
+        var g = cv.getContext && cv.getContext('2d');
+        if (!g) { return null; }
+        g.clearRect(0, 0, W, H);
+        var minX = viewRect.x, minY = viewRect.y, maxX = viewRect.x + viewRect.w, maxY = viewRect.y + viewRect.h;
+        (doc.items || []).forEach(function (it) {
+            if (it.x < minX) { minX = it.x; }
+            if (it.y < minY) { minY = it.y; }
+            if (it.x + it.w > maxX) { maxX = it.x + it.w; }
+            if (it.y + it.h > maxY) { maxY = it.y + it.h; }
+        });
+        var pad = 20;
+        minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+        var s = Math.min(W / (maxX - minX), H / (maxY - minY));
+        var ox = (W - (maxX - minX) * s) / 2 - minX * s;
+        var oy = (H - (maxY - minY) * s) / 2 - minY * s;
+        (doc.items || []).forEach(function (it) {
+            var hex = colorHex(it.color);
+            g.fillStyle = it.type === 'frame' ? 'rgba(128,128,128,0.15)' : (hex || 'rgba(128,128,128,0.6)');
+            g.fillRect(it.x * s + ox, it.y * s + oy, Math.max(1, it.w * s), Math.max(1, it.h * s));
+        });
+        g.strokeStyle = 'rgba(59,130,246,0.9)';
+        g.lineWidth = 1.5;
+        g.strokeRect(viewRect.x * s + ox, viewRect.y * s + oy, viewRect.w * s, viewRect.h * s);
+        return { scale: s, ox: ox, oy: oy };
+    }
+
+    window.CanvasRender = {
+        SVG_NS: SVG_NS,
+        palette: palette,
+        colorHex: colorHex,
+        resolveImageSrc: resolveImageSrc,
+        renderItems: renderItems,
+        placeItem: placeItem,
+        renderEdges: renderEdges,
+        edgeMidpoint: edgeMidpoint,
+        renderSelectionOverlay: renderSelectionOverlay,
+        renderMinimap: renderMinimap,
+        svgEl: svgEl
+    };
+})();
+</script>
+    <script>// canvas — キャンバス（.canvas）の webview 本体（spec 20261201-1713-canvas）
+//
+// 依存: window.CanvasModel（src/shared/canvas-model.js — item / edge の正典）、
+//       window.CanvasRender（canvas-render.js）、window.NOTES_COLOR_PALETTE（任意）。
+//
+// 使い方: FractalCanvas.init({ container, host, content, messages, imageBaseUri, initialView, newCanvasDefaults })
+//   host（hostBridge）に期待するメソッド・受け取るメッセージは README 相当として下の HOST BRIDGE を参照。
+//
+// ── HOST BRIDGE（webview → host）──
+//   host.saveCanvas(jsonText, baseHash)               編集のたび（debounce 300ms）。readOnly では呼ばない。
+//                                                     baseHash = 元にした中身（最後に読んだ / 送った中身）の CanvasModel.hashText。
+//                                                     host はこれと今の中身が違えば書かずに読み直させる（楽観ロック — 外の変更を消さない）
+//   host.resolveCanvasLinks(urls[])                   リンクカードのタイトル・冒頭を引く
+//   host.openLink(url)                                ダブルクリック（既存 openLink — {type:'openLink', href}）。fractal:// だけ（D2）
+//   host.openLinkInNewTab(url)                        Cmd/Ctrl+クリック（無ければ openLink）。fractal:// だけ
+//   host.saveCanvasImage(requestId, dataUrl, fileName) 画像の貼り付け・D&D・ツールバー
+//   host.resolveCanvasPastePaths(requestId, paths[])  貼ったファイルパスを In-App リンクへ（D8）
+//   host.setCanvasViewState(view)                     表示位置（任意。ファイルには入れない — D1）
+//   host.onMessage(handler)                           host → webview の受け口
+// ── host → webview（handler に渡る msg.type）──
+//   'updateData'               { content }                   外の変更（自分が送った内容と同じなら無視）
+//   'canvasLinksResolved'      { results:[{url,title,excerpt,kind,missing}] }
+//   'canvasRefreshLinks'       {}                            リンク先が変わったかもしれない → 引き直す
+//   'canvasImageSaved'         { requestId, src } | { requestId, error }
+//   'canvasPastePathsResolved' { requestId, results:[{ path, link|null }] }
+//   'canvasInsertLinks'        { urls[], clientX?, clientY? }  ツリーの D&D・右クリック「リンクを置く」
+//   'canvasImageBaseUri'       { uri }
+//   'canvasUndo' / 'canvasRedo' {}                            host の undo / redo（VS Code の Edit メニュー等）→ canvas の undo / redo
+//
+// キー: canvas が処理したショートカット（undo / redo / 全選択 / ズーム / 削除・矢印）は外へ流さない（stopPropagation）。
+//   VS Code の webview は keydown を workbench に転送し、custom editor の 'undo' が TextDocument を戻す（二重の undo）。
+//   Notes では document の受け口（md editor の global shortcut 等）が隠れた面に効くのを防ぐ。
+
+(function () {
+    'use strict';
+
+    var M = window.CanvasModel;
+    var R = window.CanvasRender;
+
+    var MIN_SCALE = 0.1;
+    var MAX_SCALE = 4;
+    var SAVE_DEBOUNCE_MS = 300;
+    var UNDO_LIMIT = 200;
+    var DRAG_THRESHOLD = 3;
+    var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+    var CLIP_MARKER = 'fractal-canvas-clip:';
+    var IMAGE_MAX_SIDE = 480;
+    /** cut / paste のイベントが来ないとき（system clipboard を使えない環境）に中のクリップボードで続けるまでの時間 */
+    var CLIPBOARD_FALLBACK_MS = 120;
+    /** fallback で貼った後に遅れて来た同じ中身の paste を捨てる時間（VS Code の往復が fallback より遅いとき — 二重に貼らない） */
+    var LATE_PASTE_WINDOW_MS = 2000;
+    var IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
+    /** 編集中（付箋・ラベル）に Cmd / Ctrl と組み合わせても編集欄が持つキー（文字の undo・コピー・カーソル移動） */
+    var EDIT_OWNED_MOD_KEYS = { z: 1, y: 1, a: 1, c: 1, v: 1, x: 1, arrowleft: 1, arrowright: 1, arrowup: 1, arrowdown: 1, backspace: 1, delete: 1, home: 1, end: 1 };
+
+    var S = null; // 状態（init で作る）
+
+    function msg(key, fallback) {
+        return (S && S.messages && S.messages[key]) || fallback;
+    }
+
+    function el(tag, cls, attrs) {
+        var e = document.createElement(tag);
+        if (cls) { e.className = cls; }
+        if (attrs) { for (var k in attrs) { e.setAttribute(k, attrs[k]); } }
+        return e;
+    }
+
+    // ── DOM の組み立て ──
+
+    function buildDom(container) {
+        container.classList.add('canvas-root');
+        container.setAttribute('tabindex', '0');
+        while (container.firstChild) { container.removeChild(container.firstChild); }
+
+        var toolbar = el('div', 'canvas-toolbar', { role: 'toolbar' });
+        function btn(action, label, title, extra) {
+            var b = el('button', 'canvas-tool-btn', { type: 'button', 'data-canvas-action': action, title: title });
+            if (extra) { for (var k in extra) { b.setAttribute(k, extra[k]); } }
+            b.textContent = label;
+            toolbar.appendChild(b);
+            return b;
+        }
+        function sep() { toolbar.appendChild(el('span', 'canvas-tool-sep')); }
+        btn('add-sticky', '▢', msg('canvasAddSticky', 'Sticky note'), { 'data-edit': '1' });
+        btn('add-text', 'T', msg('canvasAddText', 'Text'), { 'data-edit': '1' });
+        btn('add-shape', '□', msg('canvasAddRect', 'Rectangle'), { 'data-shape': 'rect', 'data-edit': '1' });
+        btn('add-shape', '○', msg('canvasAddEllipse', 'Ellipse'), { 'data-shape': 'ellipse', 'data-edit': '1' });
+        btn('add-shape', '◇', msg('canvasAddDiamond', 'Diamond'), { 'data-shape': 'diamond', 'data-edit': '1' });
+        btn('add-frame', '⬚', msg('canvasAddFrame', 'Frame'), { 'data-edit': '1' });
+        btn('add-image', '🖼', msg('canvasAddImage', 'Image'), { 'data-edit': '1' });
+        sep();
+        var colorBtn = btn('color', '●', msg('canvasColor', 'Color'), { 'data-edit': '1' });
+        btn('front', '⤒', msg('canvasBringToFront', 'Bring to front'), { 'data-edit': '1' });
+        btn('back', '⤓', msg('canvasSendToBack', 'Send to back'), { 'data-edit': '1' });
+        btn('delete', '✕', msg('canvasDelete', 'Delete'), { 'data-edit': '1' });
+        sep();
+        btn('undo', '↶', msg('canvasUndo', 'Undo'), { 'data-edit': '1' });
+        btn('redo', '↷', msg('canvasRedo', 'Redo'), { 'data-edit': '1' });
+        sep();
+        btn('zoom-out', '−', msg('canvasZoomOut', 'Zoom out'));
+        var zoomLabel = btn('zoom-reset', '100%', msg('canvasZoomReset', 'Reset zoom'));
+        zoomLabel.classList.add('canvas-zoom-label');
+        btn('zoom-in', '+', msg('canvasZoomIn', 'Zoom in'));
+        btn('fit', '⤢', msg('canvasFit', 'Fit to screen'));
+
+        var palettePop = el('div', 'canvas-color-popover');
+        palettePop.hidden = true;
+        R.palette().forEach(function (p) {
+            var sw = el('button', 'canvas-color-swatch', { type: 'button', 'data-color': p.name, title: p.name });
+            sw.style.background = p.hex;
+            palettePop.appendChild(sw);
+        });
+        toolbar.appendChild(palettePop);
+
+        var fileInput = el('input', 'canvas-file-input', { type: 'file', accept: 'image/*', multiple: '' });
+        fileInput.hidden = true;
+        toolbar.appendChild(fileInput);
+
+        var banner = el('div', 'canvas-banner');
+        banner.hidden = true;
+        var notice = el('div', 'canvas-notice');
+        notice.hidden = true;
+
+        var viewport = el('div', 'canvas-viewport');
+        var world = el('div', 'canvas-world');
+        var itemsLayer = el('div', 'canvas-items');
+        var svg = R.svgEl('svg', { 'class': 'canvas-edges', width: '1', height: '1' });
+        var defs = R.svgEl('defs');
+        var marker = R.svgEl('marker', { id: 'canvas-arrow', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '8', markerHeight: '8', orient: 'auto-start-reverse' });
+        marker.appendChild(R.svgEl('path', { d: 'M0,0 L10,5 L0,10 z', 'class': 'canvas-arrow-head' }));
+        defs.appendChild(marker);
+        svg.appendChild(defs);
+        var edgesGroup = R.svgEl('g', { 'class': 'canvas-edges-group' });
+        svg.appendChild(edgesGroup);
+        var tempLine = R.svgEl('path', { 'class': 'canvas-edge-temp', d: '' });
+        svg.appendChild(tempLine);
+        var overlay = el('div', 'canvas-overlay');
+        world.appendChild(itemsLayer);
+        world.appendChild(svg);
+        world.appendChild(overlay);
+        viewport.appendChild(world);
+        var rubber = el('div', 'canvas-rubber');
+        rubber.hidden = true;
+        viewport.appendChild(rubber);
+
+        var minimap = el('div', 'canvas-minimap');
+        var miniCanvas = el('canvas', 'canvas-minimap-canvas', { width: '180', height: '120' });
+        minimap.appendChild(miniCanvas);
+
+        container.appendChild(toolbar);
+        container.appendChild(banner);
+        container.appendChild(viewport);
+        container.appendChild(minimap);
+        container.appendChild(notice);
+
+        return {
+            root: container, toolbar: toolbar, colorBtn: colorBtn, palettePop: palettePop, fileInput: fileInput,
+            zoomLabel: zoomLabel, banner: banner, notice: notice, viewport: viewport, world: world,
+            itemsLayer: itemsLayer, svg: svg, edgesGroup: edgesGroup, tempLine: tempLine, overlay: overlay,
+            rubber: rubber, minimap: minimap, miniCanvas: miniCanvas
+        };
+    }
+
+    // ── 読み込み ──
+
+    /** content（文字列 / オブジェクト）を読み、doc / readOnly / loadError を決める */
+    function load(content) {
+        var res;
+        // 空のファイル・id の無い中身はファイル名（host が渡す newCanvasDefaults）を id にする（In-App リンクの canvasId と揃える）
+        if (content !== null && typeof content === 'object') {
+            res = M.fromObject(content, S.newCanvasDefaults);
+        } else {
+            res = M.parseCanvas(content, S.newCanvasDefaults);
+        }
+        S.loadError = res.ok ? (res.error || null) : (res.error || 'invalid-json');
+        S.readOnly = !!res.readOnly;
+        S.doc = res.canvas && Array.isArray(res.canvas.items) ? res.canvas : (res.canvas ? { version: res.canvas.version, items: [], edges: [] } : { version: M.CURRENT_VERSION, items: [], edges: [] });
+        if (!Array.isArray(S.doc.edges)) { S.doc.edges = []; }
+        // 外から渡された内容（＝ファイルの今の中身）。同じ内容は送らない（echo 防止）
+        S.lastSentText = typeof content === 'string' ? content : null;
+        if (!S.readOnly && S.lastSentText === null) { S.lastSentText = M.serializeCanvas(S.doc); }
+        var keep = {};
+        Object.keys(S.selected).forEach(function (id) { if (M.findItem(S.doc, id)) { keep[id] = true; } });
+        S.selected = keep;
+        S.selectedEdges = {};
+        updateBanner();
+    }
+
+    function updateBanner() {
+        var b = S.dom.banner;
+        S.dom.root.classList.toggle('canvas-root--readonly', S.readOnly);
+        if (S.loadError === 'invalid-json' || S.loadError === 'invalid-shape') {
+            b.textContent = msg('canvasCannotOpen', 'This canvas cannot be opened.');
+            b.hidden = false;
+            b.setAttribute('data-kind', 'error');
+        } else if (S.loadError === 'unknown-version') {
+            b.textContent = msg('canvasReadOnlyVersion', 'This canvas was made by a newer version. It is shown read-only.');
+            b.hidden = false;
+            b.setAttribute('data-kind', 'readonly');
+        } else {
+            b.textContent = '';
+            b.hidden = true;
+            b.removeAttribute('data-kind');
+        }
+    }
+
+    // ── 描画 ──
+
+    function ctx() {
+        return {
+            linkInfo: S.linkInfo, messages: S.messages, imageBaseUri: S.imageBaseUri,
+            selected: S.selected, selectedEdges: S.selectedEdges, readOnly: S.readOnly,
+            editingId: S.editing && S.editing.kind === 'item' ? S.editing.id : null,
+            editingEdgeId: S.editing && S.editing.kind === 'edge' ? S.editing.id : null
+        };
+    }
+
+    function render() {
+        var c = ctx();
+        R.renderItems(S.dom.itemsLayer, S.doc, c, S.itemCache);
+        R.renderEdges(S.dom.edgesGroup, S.doc, c);
+        R.renderSelectionOverlay(S.dom.overlay, S.doc, c);
+        applyView();
+        updateToolbar();
+        requestLinkResolution();
+    }
+
+    /** 動かしている最中: 位置だけ反映（文字・色は触らない） */
+    function renderPositions(ids) {
+        for (var i = 0; i < S.doc.items.length; i++) {
+            var it = S.doc.items[i];
+            if (ids && !ids[it.id]) { continue; }
+            var entry = S.itemCache[it.id];
+            if (entry) { R.placeItem(entry.el, it, i); }
+        }
+        var c = ctx();
+        R.renderEdges(S.dom.edgesGroup, S.doc, c);
+        R.renderSelectionOverlay(S.dom.overlay, S.doc, c);
+        scheduleMinimap();
+    }
+
+    function renderSelectionClasses() {
+        Object.keys(S.itemCache).forEach(function (id) {
+            S.itemCache[id].el.classList.toggle('canvas-item--selected', !!S.selected[id]);
+        });
+        var c = ctx();
+        R.renderEdges(S.dom.edgesGroup, S.doc, c);
+        R.renderSelectionOverlay(S.dom.overlay, S.doc, c);
+        updateToolbar();
+    }
+
+    function applyView() {
+        var v = S.view;
+        S.dom.world.style.transform = 'translate(' + v.x + 'px,' + v.y + 'px) scale(' + v.scale + ')';
+        S.dom.root.style.setProperty('--canvas-inv-scale', String(1 / v.scale));
+        S.dom.zoomLabel.textContent = Math.round(v.scale * 100) + '%';
+        scheduleMinimap();
+        scheduleViewSave();
+    }
+
+    function updateToolbar() {
+        var tb = S.dom.toolbar;
+        var btns = tb.querySelectorAll('[data-edit]');
+        for (var i = 0; i < btns.length; i++) { btns[i].disabled = S.readOnly; }
+        var undoB = tb.querySelector('[data-canvas-action="undo"]');
+        var redoB = tb.querySelector('[data-canvas-action="redo"]');
+        if (undoB) { undoB.disabled = S.readOnly || !S.undo.length; }
+        if (redoB) { redoB.disabled = S.readOnly || !S.redo.length; }
+        var sel = selectedItems();
+        var colorable = sel.some(function (it) { return it.type === 'sticky' || it.type === 'shape'; });
+        S.dom.colorBtn.disabled = S.readOnly || !colorable;
+        var hasSel = sel.length > 0 || Object.keys(S.selectedEdges).length > 0;
+        ['front', 'back', 'delete'].forEach(function (a) {
+            var b = tb.querySelector('[data-canvas-action="' + a + '"]');
+            if (b) { b.disabled = S.readOnly || !hasSel; }
+        });
+        if (!colorable) { S.dom.palettePop.hidden = true; }
+    }
+
+    var _miniRaf = 0;
+    function scheduleMinimap() {
+        if (_miniRaf) { return; }
+        var raf = window.requestAnimationFrame || function (f) { return setTimeout(f, 16); };
+        _miniRaf = raf(function () {
+            _miniRaf = 0;
+            if (!S) { return; }
+            S.miniTransform = R.renderMinimap(S.dom.miniCanvas, S.doc, visibleWorldRect());
+        });
+    }
+
+    var _viewSaveTimer = 0;
+    function scheduleViewSave() {
+        if (!S.host || typeof S.host.setCanvasViewState !== 'function') { return; }
+        clearTimeout(_viewSaveTimer);
+        _viewSaveTimer = setTimeout(function () {
+            if (S) { S.host.setCanvasViewState({ x: S.view.x, y: S.view.y, scale: S.view.scale }); }
+        }, 300);
+    }
+
+    // ── 座標 ──
+
+    function viewportRect() { return S.dom.viewport.getBoundingClientRect(); }
+
+    function toWorld(clientX, clientY) {
+        var r = viewportRect();
+        return { x: (clientX - r.left - S.view.x) / S.view.scale, y: (clientY - r.top - S.view.y) / S.view.scale };
+    }
+
+    function visibleWorldRect() {
+        var r = viewportRect();
+        return { x: -S.view.x / S.view.scale, y: -S.view.y / S.view.scale, w: (r.width || 1) / S.view.scale, h: (r.height || 1) / S.view.scale };
+    }
+
+    function viewCenterWorld() {
+        var v = visibleWorldRect();
+        return { x: v.x + v.w / 2, y: v.y + v.h / 2 };
+    }
+
+    function clampScale(s) { return Math.max(MIN_SCALE, Math.min(MAX_SCALE, s)); }
+
+    /** 画面上の (sx, sy)（viewport 内の座標）を固定して倍率を変える */
+    function zoomAt(newScale, sx, sy) {
+        var s0 = S.view.scale;
+        var s1 = clampScale(newScale);
+        var wx = (sx - S.view.x) / s0, wy = (sy - S.view.y) / s0;
+        S.view.scale = s1;
+        S.view.x = sx - wx * s1;
+        S.view.y = sy - wy * s1;
+        applyView();
+    }
+
+    function zoomCenter(newScale) {
+        var r = viewportRect();
+        zoomAt(newScale, r.width / 2, r.height / 2);
+    }
+
+    function fitToScreen() {
+        var b = M.getBounds(S.doc);
+        var r = viewportRect();
+        if (!b || !r.width || !r.height) { S.view = { x: 0, y: 0, scale: 1 }; applyView(); return; }
+        var pad = 40;
+        var s = clampScale(Math.min(1, Math.min((r.width - pad * 2) / Math.max(1, b.maxX - b.minX), (r.height - pad * 2) / Math.max(1, b.maxY - b.minY))));
+        S.view.scale = s;
+        S.view.x = (r.width - (b.maxX - b.minX) * s) / 2 - b.minX * s;
+        S.view.y = (r.height - (b.maxY - b.minY) * s) / 2 - b.minY * s;
+        applyView();
+    }
+
+    function centerOn(wx, wy) {
+        var r = viewportRect();
+        S.view.x = r.width / 2 - wx * S.view.scale;
+        S.view.y = r.height / 2 - wy * S.view.scale;
+        applyView();
+    }
+
+    // ── 変更・undo / redo・保存 ──
+
+    function snapshot() { return M.serializeCanvas(S.doc); }
+
+    /** fn で doc を変える。変わったら undo に積み、描画し、保存を予約する */
+    function change(fn) {
+        if (S.readOnly) { return false; }
+        var before = snapshot();
+        var r = fn();
+        var after = snapshot();
+        if (before === after) { render(); return r; }
+        pushUndo(before);
+        render();
+        scheduleSave();
+        return r;
+    }
+
+    function pushUndo(before) {
+        S.undo.push(before);
+        if (S.undo.length > UNDO_LIMIT) { S.undo.shift(); }
+        S.redo = [];
+    }
+
+    function restore(text) {
+        var res = M.parseCanvas(text);
+        if (!res.ok || res.readOnly) { return; }
+        S.doc = res.canvas;
+        var keep = {};
+        Object.keys(S.selected).forEach(function (id) { if (M.findItem(S.doc, id)) { keep[id] = true; } });
+        S.selected = keep;
+        S.selectedEdges = {};
+    }
+
+    function undo() {
+        if (S.readOnly || !S.undo.length) { return; }
+        cancelEdit();
+        S.redo.push(snapshot());
+        restore(S.undo.pop());
+        render();
+        scheduleSave();
+    }
+
+    function redo() {
+        if (S.readOnly || !S.redo.length) { return; }
+        cancelEdit();
+        S.undo.push(snapshot());
+        restore(S.redo.pop());
+        render();
+        scheduleSave();
+    }
+
+    function scheduleSave() {
+        if (S.readOnly) { return; }
+        clearTimeout(S.saveTimer);
+        S.saveTimer = setTimeout(flushSave, SAVE_DEBOUNCE_MS);
+    }
+
+    function flushSave() {
+        if (!S) { return; }
+        clearTimeout(S.saveTimer);
+        S.saveTimer = 0;
+        if (S.readOnly || !M.isWritable(S.doc)) { return; }
+        var text = M.serializeCanvas(S.doc);
+        if (text === S.lastSentText) { return; }
+        // 元にした中身（最後に読んだ / 送った中身）の指紋も送る — host は今の中身と違えば書かない（外の変更を消さない）
+        var baseHash = typeof S.lastSentText === 'string' ? M.hashText(S.lastSentText) : null;
+        S.lastSentText = text;
+        if (S.host && typeof S.host.saveCanvas === 'function') { S.host.saveCanvas(text, baseHash); }
+    }
+
+    /**
+     * 編集中の文字を doc に入れて、今すぐ保存する（編集は続ける）。編集中に外へ渡すキー（Cmd+W 等）の前・
+     * window の blur・pagehide で呼ぶ（編集欄の blur を待たずに閉じられても、書いた文字を残す — D6）
+     */
+    function saveEditingTextNow() {
+        if (!S) { return; }
+        var ed = S.editing;
+        if (ed && !S.readOnly && M.isWritable(S.doc)) {
+            var text = editedText(ed.el);
+            var cur = ed.kind === 'item' ? M.findItem(S.doc, ed.id) : M.findEdge(S.doc, ed.id);
+            var prop = ed.kind === 'item' ? 'text' : 'label';
+            if (cur && (cur[prop] || '') !== text) {
+                var before = snapshot();
+                if (ed.kind === 'item') { M.updateItem(S.doc, ed.id, { text: text }); } else { M.updateEdge(S.doc, ed.id, { label: text }); }
+                if (snapshot() !== before) { pushUndo(before); }
+            }
+        }
+        flushSave();
+    }
+
+    // ── 選択 ──
+
+    function selectedIds() { return Object.keys(S.selected); }
+
+    function selectedItems() {
+        return S.doc.items.filter(function (it) { return S.selected[it.id]; });
+    }
+
+    function setSelection(ids, edgeIds) {
+        S.selected = {};
+        (ids || []).forEach(function (id) { S.selected[id] = true; });
+        S.selectedEdges = {};
+        (edgeIds || []).forEach(function (id) { S.selectedEdges[id] = true; });
+        renderSelectionClasses();
+    }
+
+    /** item の中心（world 座標）。位置の欄が数でなければ null（未知の version の中身など） */
+    function itemCenter(it) {
+        var x = Number(it && it.x), y = Number(it && it.y), w = Number(it && it.w), h = Number(it && it.h);
+        if (!isFinite(x) || !isFinite(y)) { return null; }
+        return { x: x + (isFinite(w) ? w : 0) / 2, y: y + (isFinite(h) ? h : 0) / 2 };
+    }
+
+    /**
+     * 検索の結果から開いたとき（Notes の notesJumpToNode → updateData の focusItemId）: item を選んで viewport の真ん中に出す。
+     * id が矢印なら矢印を選び、線の真ん中（ラベルを描く所 — CanvasRender.edgeMidpoint）を真ん中に出す。倍率は変えない。
+     * 見つからなければ何もしないで false
+     */
+    function focusItem(id) {
+        if (id === undefined || id === null || id === '') { return false; }
+        var key = String(id);
+        var center = null;
+        var it = M.findItem(S.doc, key);
+        if (it) {
+            if (S.editing) { commitEdit(); }
+            setSelection([key], []);
+            center = itemCenter(it);
+        } else {
+            var e = M.findEdge(S.doc, key);
+            if (!e) { return false; }
+            if (S.editing) { commitEdit(); }
+            setSelection([], [key]);
+            var mid = R.edgeMidpoint(S.doc, e);
+            center = mid && isFinite(mid.x) && isFinite(mid.y) ? mid : null;
+        }
+        if (center) { centerOn(center.x, center.y); }
+        // キー操作（Delete・矢印・Cmd+C）が選んだ item に効くように root へ（画面は動かさない）
+        try { S.dom.root.focus({ preventScroll: true }); } catch (err) { S.dom.root.focus(); }
+        return true;
+    }
+
+    // ── item を足す ──
+
+    function placeNewItem(type, props, world) {
+        props = props || {};
+        var d = M.DEFAULTS[type];
+        var w = props.w || d.w, h = props.h || d.h;
+        var c = world || viewCenterWorld();
+        props.x = Math.round(c.x - w / 2);
+        props.y = Math.round(c.y - h / 2);
+        var it = change(function () {
+            var created = M.addItem(S.doc, type, props);
+            if (type === 'frame') { M.sendToBack(S.doc, [created.id]); }
+            return created;
+        });
+        if (it) { setSelection([it.id]); }
+        return it;
+    }
+
+    function addLinkCards(urls, world) {
+        if (S.readOnly || !urls || !urls.length) { return []; }
+        var d = M.DEFAULTS.link;
+        var base = world || viewCenterWorld();
+        var gap = 20, cols = Math.min(3, urls.length);
+        var x0 = base.x - (cols * d.w + (cols - 1) * gap) / 2;
+        var ids = change(function () {
+            return urls.map(function (u, i) {
+                var it = M.addItem(S.doc, 'link', {
+                    link: u,
+                    x: Math.round(x0 + (i % 3) * (d.w + gap)),
+                    y: Math.round(base.y - d.h / 2 + Math.floor(i / 3) * (d.h + gap))
+                });
+                return it.id;
+            });
+        }) || [];
+        setSelection(ids);
+        return ids;
+    }
+
+    // ── リンクカードの解決 ──
+
+    var _linkReqQueued = false;
+    function requestLinkResolution() {
+        if (_linkReqQueued) { return; }
+        _linkReqQueued = true;
+        Promise.resolve().then(function () {
+            _linkReqQueued = false;
+            if (!S) { return; }
+            var need = M.listLinks(S.doc).filter(function (u) { return !S.linkInfo[u] && !S.linkPending[u]; });
+            if (!need.length || !S.host || typeof S.host.resolveCanvasLinks !== 'function') { return; }
+            need.forEach(function (u) { S.linkPending[u] = true; });
+            S.host.resolveCanvasLinks(need);
+        });
+    }
+
+    function onLinksResolved(results) {
+        (results || []).forEach(function (r) {
+            if (!r || !r.url) { return; }
+            delete S.linkPending[r.url];
+            S.linkInfo[r.url] = {
+                title: r.title ? String(r.title) : '',
+                excerpt: r.excerpt ? String(r.excerpt) : '',
+                kind: r.kind ? String(r.kind) : '',
+                missing: !!r.missing
+            };
+        });
+        render();
+    }
+
+    /**
+     * リンクカードの先を開く。fractal://（In-App リンク）だけを host に渡す（D2）。
+     * ファイルや貼った clip の link は何でも入り得る（file:///…/Tool.app など）— host の openExternal に流さない
+     */
+    function openLink(url, newTab) {
+        if (!url || !S.host || !FRACTAL_LINK_RE.test(String(url))) { return; }
+        if (newTab && typeof S.host.openLinkInNewTab === 'function') { S.host.openLinkInNewTab(url); return; }
+        if (typeof S.host.openLink === 'function') { S.host.openLink(url); }
+    }
+
+    // ── 文字の編集 ──
+
+    function textElOf(id) {
+        var entry = S.itemCache[id];
+        return entry ? entry.el.querySelector('.canvas-item-text') : null;
+    }
+
+    function startEdit(id) {
+        if (S.readOnly) { return; }
+        var it = M.findItem(S.doc, id);
+        if (!it || ['sticky', 'text', 'shape', 'frame'].indexOf(it.type) < 0) { return; }
+        cancelEdit();
+        var t = textElOf(id);
+        if (!t) { return; }
+        S.editing = { kind: 'item', id: id, el: t };
+        S.dom.overlay.textContent = '';
+        S.itemCache[id].el.classList.add('canvas-item--editing');
+        makeEditable(t);
+        placeCaretAtEnd(t);
+    }
+
+    function makeEditable(t) {
+        t.setAttribute('contenteditable', 'plaintext-only');
+        if (t.contentEditable !== 'plaintext-only') { t.setAttribute('contenteditable', 'true'); }
+        t.setAttribute('spellcheck', 'false');
+        t.addEventListener('blur', onEditBlur);
+        t.focus();
+    }
+
+    function placeCaretAtEnd(t) {
+        try {
+            var range = document.createRange();
+            range.selectNodeContents(t);
+            range.collapse(false);
+            var sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+        } catch (e) { /* noop */ }
+    }
+
+    function onEditBlur() { if (S) { commitEdit(); } }
+
+    /** 編集中の文字（プレーンテキスト）。末尾の 1 改行はブラウザが足すので落とす */
+    function editedText(t) {
+        var s = t.innerText !== undefined ? t.innerText : t.textContent;
+        return String(s || '').replace(/\r\n?/g, '\n').replace(/\n$/, '');
+    }
+
+    function endEditDom() {
+        var ed = S.editing;
+        S.editing = null;
+        if (!ed) { return null; }
+        ed.el.removeEventListener('blur', onEditBlur);
+        ed.el.removeAttribute('contenteditable');
+        if (ed.kind === 'item' && S.itemCache[ed.id]) {
+            S.itemCache[ed.id].el.classList.remove('canvas-item--editing');
+            S.itemCache[ed.id].sig = null; // 次の描画で textContent から作り直す
+        }
+        if (ed.kind === 'edge' && ed.el.parentNode) { ed.el.parentNode.removeChild(ed.el); }
+        return ed;
+    }
+
+    function commitEdit() {
+        if (!S.editing) { return; }
+        var ed = S.editing;
+        var text = editedText(ed.el);
+        endEditDom();
+        if (ed.kind === 'item') {
+            change(function () { M.updateItem(S.doc, ed.id, { text: text }); });
+        } else {
+            change(function () { M.updateEdge(S.doc, ed.id, { label: text }); });
+        }
+        // 別の面（ツリーなど）へ focus が移ったときは奪い返さない
+        var ae = document.activeElement;
+        if (!ae || ae === document.body || S.dom.root.contains(ae)) { S.dom.root.focus({ preventScroll: true }); }
+    }
+
+    function cancelEdit() {
+        if (!S.editing) { return; }
+        endEditDom();
+        render();
+    }
+
+    function startEdgeEdit(edgeId) {
+        if (S.readOnly) { return; }
+        var e = M.findEdge(S.doc, edgeId);
+        if (!e) { return; }
+        cancelEdit();
+        var mid = R.edgeMidpoint(S.doc, e);
+        if (!mid) { return; }
+        var box = el('div', 'canvas-edge-editor');
+        box.style.left = mid.x + 'px';
+        box.style.top = mid.y + 'px';
+        box.textContent = e.label || '';
+        S.dom.world.appendChild(box);
+        S.editing = { kind: 'edge', id: edgeId, el: box };
+        render();
+        makeEditable(box);
+        placeCaretAtEnd(box);
+    }
+
+    // ── 消す・並べ替え・色 ──
+
+    function deleteSelection() {
+        var ids = selectedIds(), eids = Object.keys(S.selectedEdges);
+        if (!ids.length && !eids.length) { return; }
+        change(function () {
+            if (eids.length) { M.removeEdges(S.doc, eids); }
+            if (ids.length) { M.removeItems(S.doc, ids); }
+        });
+        setSelection([]);
+    }
+
+    function setColor(color) {
+        var ids = selectedItems().filter(function (it) { return it.type === 'sticky' || it.type === 'shape'; }).map(function (it) { return it.id; });
+        if (!ids.length) { return; }
+        change(function () { ids.forEach(function (id) { M.updateItem(S.doc, id, { color: color }); }); });
+    }
+
+    // ── コピー・貼り付け ──
+
+    /** 選んだ item を中のクリップボードに写す（消さない — 切り取りの削除は cut イベントの後: onCut） */
+    function copySelection() {
+        var ids = selectedIds();
+        if (!ids.length) { return null; }
+        var frag = M.extractFragment(S.doc, ids);
+        S.clipboard = { fragment: frag, text: CLIP_MARKER + JSON.stringify(frag), pasteCount: 0 };
+        return S.clipboard;
+    }
+
+    function pasteInternal(fragment) {
+        if (S.readOnly || !fragment || !fragment.items || !fragment.items.length) { return; }
+        S.clipboard = S.clipboard || { fragment: fragment, pasteCount: 0 };
+        S.clipboard.pasteCount = (S.clipboard.pasteCount || 0) + 1;
+        var off = 20 * S.clipboard.pasteCount;
+        var ids = change(function () { return M.pasteFragment(S.doc, fragment, off, off); }) || [];
+        setSelection(ids);
+    }
+
+    var FRACTAL_LINK_RE = /^fractal:\/\/\S+$/;
+    /**
+     * Fractal の「In-App リンクをコピー」の形（`[タイトル](fractal://…)`）と `<fractal://…>` を URL だけにする。
+     * タイトルは捨てる（カードの表示は開くたびに元から引く — D2）。URL は encodeURIComponent 済みで空白を含まないので
+     * 最後の `)` までを URL とする（id に `(` `)` があっても切れない）
+     */
+    function linkLineToUrl(line) {
+        var m = /^\[[^\]]*\]\((fractal:\/\/\S+)\)$/.exec(line) || /^<(fractal:\/\/[^>\s]+)>$/.exec(line);
+        return m ? m[1] : line;
+    }
+    /** ファイルパスに見えるか（絶対パス / file:// / ~ / Windows のドライブ） */
+    function looksLikePath(line) {
+        return /^file:\/\//i.test(line) || /^\//.test(line) || /^~[\/\\]/.test(line) || /^[a-zA-Z]:[\\\/]/.test(line) || /^\\\\/.test(line);
+    }
+
+    /**
+     * 貼った文字を置く（D8）: 行ごとに fractal://（`[タイトル](fractal://…)` も）はそのままカード、パスは host で In-App リンクへ。
+     * それ以外（普通の文字・混ざった文字）は付箋 1 枚にする。
+     */
+    function pasteText(text, world) {
+        if (S.readOnly) { return; }
+        var raw = String(text || '');
+        if (raw.indexOf(CLIP_MARKER) === 0) {
+            try { pasteInternal(JSON.parse(raw.slice(CLIP_MARKER.length))); } catch (e) { /* noop */ }
+            return;
+        }
+        var lines = raw.split(/\r?\n/).map(function (l) { return linkLineToUrl(l.trim()); }).filter(function (l) { return l; });
+        if (!lines.length) { return; }
+        var allLinkish = lines.every(function (l) { return FRACTAL_LINK_RE.test(l) || looksLikePath(l); });
+        if (!allLinkish) {
+            placeNewItem('sticky', { text: raw.replace(/\r\n?/g, '\n').replace(/\n+$/, '') }, world);
+            return;
+        }
+        var paths = lines.filter(function (l) { return !FRACTAL_LINK_RE.test(l); });
+        if (!paths.length) { addLinkCards(lines, world); return; }
+        if (!S.host || typeof S.host.resolveCanvasPastePaths !== 'function') {
+            finishPaste(lines, {}, world);
+            return;
+        }
+        var reqId = 'p' + (++S.reqSeq);
+        S.pasteRequests[reqId] = { lines: lines, world: world || viewCenterWorld() };
+        S.host.resolveCanvasPastePaths(reqId, paths);
+    }
+
+    /** resolved: path → fractal://（無ければ付箋の文字に回す） */
+    function finishPaste(lines, resolved, world) {
+        var urls = [], rest = [];
+        lines.forEach(function (l) {
+            if (FRACTAL_LINK_RE.test(l)) { urls.push(l); }
+            else if (resolved[l]) { urls.push(resolved[l]); }
+            else { rest.push(l); }
+        });
+        var base = world || viewCenterWorld();
+        var ids = urls.length ? addLinkCards(urls, base) : [];
+        if (rest.length) {
+            var rows = Math.ceil(urls.length / 3);
+            var y = base.y + (urls.length ? rows * (M.DEFAULTS.link.h + 20) : 0);
+            var st = placeNewItem('sticky', { text: rest.join('\n') }, { x: base.x, y: y });
+            if (st) { ids.push(st.id); setSelection(ids); }
+        }
+    }
+
+    function onPastePathsResolved(m) {
+        var req = S.pasteRequests[m.requestId];
+        if (!req) { return; }
+        delete S.pasteRequests[m.requestId];
+        var map = {};
+        (m.results || []).forEach(function (r) {
+            if (r && r.path && typeof r.link === 'string' && FRACTAL_LINK_RE.test(r.link)) { map[r.path] = r.link; }
+        });
+        finishPaste(req.lines, map, req.world);
+    }
+
+    // ── 画像 ──
+
+    function handleImageFiles(files, world) {
+        if (S.readOnly) { return; }
+        var list = Array.prototype.filter.call(files || [], function (f) { return f && /^image\//.test(f.type || ''); });
+        var base = world || viewCenterWorld();
+        list.forEach(function (f, i) {
+            if (f.size > MAX_IMAGE_BYTES) {
+                showNotice(msg('canvasImageTooLarge', 'The image is too large.'));
+                return;
+            }
+            var reader = new FileReader();
+            reader.onload = function () {
+                var dataUrl = String(reader.result || '');
+                var img = new Image();
+                img.onload = function () { sendImage(dataUrl, f.name || '', img.naturalWidth, img.naturalHeight, { x: base.x + i * 24, y: base.y + i * 24 }); };
+                img.onerror = function () { sendImage(dataUrl, f.name || '', 0, 0, { x: base.x + i * 24, y: base.y + i * 24 }); };
+                img.src = dataUrl;
+            };
+            reader.readAsDataURL(f);
+        });
+    }
+
+    function sendImage(dataUrl, fileName, nw, nh, world) {
+        if (!S.host || typeof S.host.saveCanvasImage !== 'function') { return; }
+        var w = M.DEFAULTS.image.w, h = M.DEFAULTS.image.h;
+        if (nw > 0 && nh > 0) {
+            // 大きい画像は長い辺を IMAGE_MAX_SIDE に、小さすぎる画像は長い辺を 64 にする（縦横比は保つ）
+            var side = Math.max(nw, nh);
+            var k = side > IMAGE_MAX_SIDE ? IMAGE_MAX_SIDE / side : (side < 64 ? 64 / side : 1);
+            w = Math.max(8, Math.round(nw * k)); h = Math.max(8, Math.round(nh * k));
+        }
+        var reqId = 'img' + (++S.reqSeq);
+        S.imageRequests[reqId] = { world: world, w: w, h: h };
+        S.host.saveCanvasImage(reqId, dataUrl, fileName);
+    }
+
+    function onImageSaved(m) {
+        var req = S.imageRequests[m.requestId];
+        if (!req) { return; }
+        delete S.imageRequests[m.requestId];
+        if (!m.src || m.error) {
+            showNotice(msg('canvasImageSaveFailed', 'Could not save the image.'));
+            return;
+        }
+        placeNewItem('image', { src: String(m.src), w: req.w, h: req.h }, req.world);
+    }
+
+    var _noticeTimer = 0;
+    function showNotice(text) {
+        var n = S.dom.notice;
+        n.textContent = text;
+        n.hidden = false;
+        clearTimeout(_noticeTimer);
+        _noticeTimer = setTimeout(function () { n.hidden = true; }, 4000);
+    }
+
+    // ── ポインタ操作 ──
+
+    function itemElFrom(target) {
+        var n = target && target.closest ? target.closest('.canvas-item') : null;
+        return n && S.dom.itemsLayer.contains(n) ? n : null;
+    }
+
+    function onPointerDown(e) {
+        if (S.editing && S.editing.el.contains(e.target)) { return; }
+        if (S.editing) { commitEdit(); }
+        S.dom.palettePop.hidden = true;
+        S.dom.root.focus({ preventScroll: true });
+
+        if (e.button === 1 || (e.button === 0 && S.spaceDown)) {
+            e.preventDefault();
+            S.drag = { mode: 'pan', sx: e.clientX, sy: e.clientY, vx: S.view.x, vy: S.view.y };
+            S.dom.root.classList.add('canvas-root--panning');
+            capture(e);
+            return;
+        }
+        if (e.button !== 0) { return; }
+        var t = e.target;
+
+        var rh = t.closest && t.closest('.canvas-resize-handle');
+        if (rh && !S.readOnly) {
+            var rid = selectedIds()[0];
+            var rit = M.findItem(S.doc, rid);
+            if (rit) {
+                e.preventDefault();
+                S.drag = { mode: 'resize', dir: rh.getAttribute('data-dir'), id: rid, sx: e.clientX, sy: e.clientY,
+                    orig: { x: rit.x, y: rit.y, w: rit.w, h: rit.h }, before: snapshot() };
+                capture(e);
+                return;
+            }
+        }
+        var ch = t.closest && t.closest('.canvas-connect-handle');
+        if (ch && !S.readOnly) {
+            e.preventDefault();
+            S.drag = { mode: 'connect', from: ch.getAttribute('data-id') };
+            capture(e);
+            return;
+        }
+        var eg = t.closest && t.closest('.canvas-edge');
+        if (eg) {
+            var eid = eg.getAttribute('data-edge-id');
+            if (e.shiftKey) {
+                if (S.selectedEdges[eid]) { delete S.selectedEdges[eid]; } else { S.selectedEdges[eid] = true; }
+                renderSelectionClasses();
+            } else {
+                setSelection([], [eid]);
+            }
+            return;
+        }
+        var itemEl = itemElFrom(t);
+        if (itemEl) {
+            var id = itemEl.getAttribute('data-id');
+            var it = M.findItem(S.doc, id);
+            if (!it) { return; }
+            if ((e.metaKey || e.ctrlKey) && it.type === 'link') {
+                e.preventDefault();
+                openLink(it.link, true);
+                return;
+            }
+            if (e.shiftKey) {
+                if (S.selected[id]) { delete S.selected[id]; renderSelectionClasses(); return; }
+                S.selected[id] = true;
+                renderSelectionClasses();
+            } else if (!S.selected[id]) {
+                setSelection([id]);
+            } else if (Object.keys(S.selectedEdges).length) {
+                S.selectedEdges = {};
+                renderSelectionClasses();
+            }
+            e.preventDefault();
+            if (S.readOnly) { return; }
+            S.drag = { mode: 'move', sx: e.clientX, sy: e.clientY, started: false, ids: movingIds(), orig: {} };
+            S.drag.ids.forEach(function (mid) {
+                var m = M.findItem(S.doc, mid);
+                if (m) { S.drag.orig[mid] = { x: m.x, y: m.y }; }
+            });
+            capture(e);
+            return;
+        }
+        // 空いた所: 範囲選択
+        e.preventDefault();
+        var w = toWorld(e.clientX, e.clientY);
+        S.drag = { mode: 'rubber', sx: e.clientX, sy: e.clientY, wx: w.x, wy: w.y, additive: e.shiftKey,
+            base: e.shiftKey ? Object.assign({}, S.selected) : {} };
+        if (!e.shiftKey) { setSelection([]); }
+        capture(e);
+    }
+
+    /** 動かす item: 選んだもの + 選んだフレームの中に収まっているもの */
+    function movingIds() {
+        var set = Object.assign({}, S.selected);
+        selectedItems().forEach(function (f) {
+            if (f.type !== 'frame') { return; }
+            M.itemsInRect(S.doc, { x: f.x, y: f.y, w: f.w, h: f.h }, true).forEach(function (id) { set[id] = true; });
+        });
+        return Object.keys(set);
+    }
+
+    // setPointerCapture は使わない（capture すると click / dblclick の target が viewport に
+    // 付け替わり、item のダブルクリックが「空いた所」に見える）。move / up は window で受ける
+    function capture() { /* noop */ }
+
+    function onPointerMove(e) {
+        var d = S.drag;
+        if (!d) { return; }
+        if (d.mode === 'pan') {
+            S.view.x = d.vx + (e.clientX - d.sx);
+            S.view.y = d.vy + (e.clientY - d.sy);
+            applyView();
+        } else if (d.mode === 'move') {
+            var mdx = e.clientX - d.sx, mdy = e.clientY - d.sy;
+            if (!d.started) {
+                if (Math.abs(mdx) < DRAG_THRESHOLD && Math.abs(mdy) < DRAG_THRESHOLD) { return; }
+                d.started = true;
+                d.before = snapshot();
+            }
+            var dx = Math.round(mdx / S.view.scale), dy = Math.round(mdy / S.view.scale);
+            var moved = {};
+            d.ids.forEach(function (id) {
+                var o = d.orig[id];
+                if (o) { M.updateItem(S.doc, id, { x: o.x + dx, y: o.y + dy }); moved[id] = true; }
+            });
+            renderPositions(moved);
+        } else if (d.mode === 'resize') {
+            var rdx = (e.clientX - d.sx) / S.view.scale, rdy = (e.clientY - d.sy) / S.view.scale;
+            var o2 = d.orig, MIN = 20;
+            var x = o2.x, y = o2.y, w = o2.w, h = o2.h;
+            if (d.dir.indexOf('e') >= 0) { w = Math.max(MIN, o2.w + rdx); }
+            if (d.dir.indexOf('s') >= 0) { h = Math.max(MIN, o2.h + rdy); }
+            if (d.dir.indexOf('w') >= 0) { w = Math.max(MIN, o2.w - rdx); x = o2.x + o2.w - w; }
+            if (d.dir.indexOf('n') >= 0) { h = Math.max(MIN, o2.h - rdy); y = o2.y + o2.h - h; }
+            M.updateItem(S.doc, d.id, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
+            var one = {}; one[d.id] = true;
+            renderPositions(one);
+        } else if (d.mode === 'connect') {
+            var from = M.findItem(S.doc, d.from);
+            if (!from) { return; }
+            var p = toWorld(e.clientX, e.clientY);
+            S.dom.tempLine.setAttribute('d', 'M' + (from.x + from.w / 2) + ',' + (from.y + from.h / 2) + ' L' + p.x + ',' + p.y);
+            markConnectTarget(connectTargetAt(e.clientX, e.clientY, d.from));
+        } else if (d.mode === 'rubber') {
+            var r = viewportRect();
+            var x1 = Math.min(d.sx, e.clientX) - r.left, y1 = Math.min(d.sy, e.clientY) - r.top;
+            var rb = S.dom.rubber;
+            rb.hidden = false;
+            rb.style.left = x1 + 'px';
+            rb.style.top = y1 + 'px';
+            rb.style.width = Math.abs(e.clientX - d.sx) + 'px';
+            rb.style.height = Math.abs(e.clientY - d.sy) + 'px';
+            var w2 = toWorld(e.clientX, e.clientY);
+            var hit = M.itemsInRect(S.doc, { x: d.wx, y: d.wy, w: w2.x - d.wx, h: w2.y - d.wy }, false);
+            S.selected = Object.assign({}, d.base);
+            hit.forEach(function (id) { S.selected[id] = true; });
+            S.selectedEdges = {};
+            renderSelectionClasses();
+        }
+    }
+
+    function connectTargetAt(cx, cy, fromId) {
+        var list = document.elementsFromPoint ? document.elementsFromPoint(cx, cy) : [document.elementFromPoint(cx, cy)];
+        for (var i = 0; i < list.length; i++) {
+            var n = itemElFrom(list[i]);
+            if (n && n.getAttribute('data-id') !== fromId) { return n; }
+        }
+        return null;
+    }
+
+    function markConnectTarget(n) {
+        var prev = S.dom.itemsLayer.querySelectorAll('.canvas-item--connect-target');
+        for (var i = 0; i < prev.length; i++) { if (prev[i] !== n) { prev[i].classList.remove('canvas-item--connect-target'); } }
+        if (n) { n.classList.add('canvas-item--connect-target'); }
+    }
+
+    function onPointerUp(e) {
+        var d = S.drag;
+        S.drag = null;
+        S.dom.root.classList.remove('canvas-root--panning');
+        if (!d) { return; }
+        if (d.mode === 'move' && d.started) {
+            finishDirectChange(d.before);
+        } else if (d.mode === 'resize') {
+            finishDirectChange(d.before);
+        } else if (d.mode === 'connect') {
+            S.dom.tempLine.setAttribute('d', '');
+            var target = connectTargetAt(e.clientX, e.clientY, d.from);
+            markConnectTarget(null);
+            if (target) {
+                var to = target.getAttribute('data-id');
+                var edge = change(function () { return M.addEdge(S.doc, d.from, to); });
+                if (edge) { setSelection([], [edge.id]); }
+            }
+        } else if (d.mode === 'rubber') {
+            S.dom.rubber.hidden = true;
+            updateToolbar();
+        }
+    }
+
+    /** ドラッグ中に直接書き換えた doc を 1 回の undo にまとめる */
+    function finishDirectChange(before) {
+        if (!before) { return; }
+        var after = snapshot();
+        if (after !== before) { pushUndo(before); scheduleSave(); }
+        render();
+    }
+
+    function onDblClick(e) {
+        if (S.editing && S.editing.el.contains(e.target)) { return; }
+        var eg = e.target.closest && e.target.closest('.canvas-edge');
+        if (eg) { startEdgeEdit(eg.getAttribute('data-edge-id')); return; }
+        var itemEl = itemElFrom(e.target);
+        if (itemEl) {
+            var it = M.findItem(S.doc, itemEl.getAttribute('data-id'));
+            if (!it) { return; }
+            if (it.type === 'link') { openLink(it.link, false); return; }
+            startEdit(it.id);
+            return;
+        }
+        if (e.target.closest && (e.target.closest('.canvas-overlay .canvas-selection-box'))) { return; }
+        if (S.readOnly) { return; }
+        var w = toWorld(e.clientX, e.clientY);
+        var created = placeNewItem('sticky', {}, w);
+        if (created) { startEdit(created.id); }
+    }
+
+    function onWheel(e) {
+        e.preventDefault();
+        var r = viewportRect();
+        if (e.ctrlKey || e.metaKey) {
+            // Mac のピンチは ctrlKey 付きの wheel。deltaY に比例した連続的な係数にする（mindmap と同じ考え方）
+            var factor = Math.exp(-e.deltaY * 0.003);
+            factor = Math.max(0.8, Math.min(1.25, factor));
+            zoomAt(S.view.scale * factor, e.clientX - r.left, e.clientY - r.top);
+            return;
+        }
+        var dx = e.deltaX, dy = e.deltaY;
+        if (e.shiftKey && !dx) { dx = dy; dy = 0; }
+        S.view.x -= dx;
+        S.view.y -= dy;
+        applyView();
+    }
+
+    // ── キーボード ──
+
+    /** canvas が処理したキーは既定の動作も外の受け口（VS Code の webview の転送・Notes の document）も止める */
+    function consumeKey(e) {
+        e.preventDefault();
+        e.stopPropagation();
+    }
+
+    function onKeyDown(e) {
+        var mod = e.metaKey || e.ctrlKey;
+        if (S.editing) {
+            // IME の変換中（変換を確定する Enter・取り消す Escape）は編集を終えない（notes-file-panel.js の NFR-TKN-03 と同じ判定）
+            if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+            if (e.key === 'Escape' || (e.key === 'Enter' && (mod || S.editing.kind === 'edge'))) {
+                consumeKey(e);
+                commitEdit();
+                return;
+            }
+            // 文字の入力・カーソル移動・文字の undo / コピーは編集欄のもの（外の面・VS Code に渡さない）。
+            // それ以外のアプリのショートカット（Cmd+W・Cmd+Shift+P・Cmd+S・Ctrl+Tab・F1 など）は通す。
+            // mac の Ctrl+文字 は文字の編集（行頭へ・1 文字消す など）なので編集欄のもの
+            var appMod = IS_MAC ? e.metaKey : e.ctrlKey;
+            var key = String(e.key || '').toLowerCase();
+            var passToApp = (appMod && !EDIT_OWNED_MOD_KEYS[key]) || (e.ctrlKey && key === 'tab') || /^f\d{1,2}$/.test(key);
+            if (!passToApp) { e.stopPropagation(); return; }
+            // 閉じる・切り替えるショートカットでも書いた文字を残す（編集欄の blur を待たない）
+            saveEditingTextNow();
+            return;
+        }
+        var k = e.key;
+        if (k === ' ' && !mod) {
+            S.spaceDown = true;
+            S.dom.root.classList.add('canvas-root--space');
+            e.preventDefault();
+            return;
+        }
+        // undo / redo は canvas の履歴だけを動かす（VS Code に転送すると custom editor の 'undo' が TextDocument も戻す）
+        if (mod && (k === 'z' || k === 'Z')) { consumeKey(e); if (e.shiftKey) { redo(); } else { undo(); } return; }
+        if (mod && (k === 'y' || k === 'Y')) { consumeKey(e); redo(); return; }
+        if (mod && (k === 'a' || k === 'A')) { consumeKey(e); setSelection(S.doc.items.map(function (it) { return it.id; })); return; }
+        // コピー・切り取り・貼り付けは止めない（VS Code の Electron は keydown を止めて execCommand を返す — その往復が要る）
+        if (mod && (k === 'c' || k === 'C')) { copySelection(); return; }
+        if (mod && (k === 'x' || k === 'X')) {
+            // 消すのは cut イベント（system clipboard へ書いた後 — onCut）。VS Code は cut を往復の後に返すので、ここで消すと
+            // clipboard に何も書けない。cut イベントが来ない環境だけ、少し待ってから消す（中のクリップボードには写してある）
+            var clip = copySelection();
+            clearTimeout(S.cutFallbackTimer);
+            S.cutFallbackTimer = 0;
+            S.pendingCut = null;
+            if (clip && !S.readOnly) {
+                S.pendingCut = { clip: clip, deleted: false };
+                S.cutFallbackTimer = setTimeout(function () {
+                    if (!S) { return; }
+                    S.cutFallbackTimer = 0;
+                    if (S.pendingCut && S.pendingCut.clip === clip && !S.pendingCut.deleted) {
+                        S.pendingCut.deleted = true;   // 遅れて来た cut でも clipboard には書く（onCut）
+                        deleteSelection();
+                    }
+                }, CLIPBOARD_FALLBACK_MS);
+            }
+            return;
+        }
+        if (mod && (k === 'v' || k === 'V')) {
+            // paste イベントが来なかったとき（system clipboard を読めない環境）は中のクリップボードを貼る
+            clearTimeout(S.pasteFallbackTimer);
+            S.pasteFallbackTimer = setTimeout(function () {
+                if (!S) { return; }
+                S.pasteFallbackTimer = 0;
+                if (S.clipboard) {
+                    S.pasteFallbackAt = Date.now();
+                    pasteInternal(S.clipboard.fragment);
+                }
+            }, CLIPBOARD_FALLBACK_MS);
+            return;
+        }
+        // ズームは canvas の倍率だけ（VS Code に転送すると window 全体の拡大・縮小も起きる）
+        if (mod && (k === '0')) { consumeKey(e); zoomCenter(1); return; }
+        if (mod && (k === '=' || k === '+')) { consumeKey(e); zoomCenter(S.view.scale * 1.2); return; }
+        if (mod && k === '-') { consumeKey(e); zoomCenter(S.view.scale / 1.2); return; }
+        if (k === 'Delete' || k === 'Backspace') {
+            if (S.readOnly) { return; }
+            consumeKey(e);
+            deleteSelection();
+            return;
+        }
+        if (k === 'Escape') { setSelection([]); return; }
+        if (k === 'Enter') {
+            var ids = selectedIds();
+            if (ids.length === 1) { consumeKey(e); startEdit(ids[0]); }
+            return;
+        }
+        if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown') {
+            var sel = selectedIds();
+            if (!sel.length || S.readOnly) { return; }
+            consumeKey(e);
+            var step = e.shiftKey ? 10 : 1;
+            var dx = k === 'ArrowLeft' ? -step : k === 'ArrowRight' ? step : 0;
+            var dy = k === 'ArrowUp' ? -step : k === 'ArrowDown' ? step : 0;
+            change(function () { M.moveItems(S.doc, sel, dx, dy); });
+        }
+    }
+
+    function onKeyUp(e) {
+        if (e.key === ' ') {
+            S.spaceDown = false;
+            S.dom.root.classList.remove('canvas-root--space');
+        }
+    }
+
+    function onCopy(e) {
+        if (S.editing) { return; }
+        var clip = copySelection();
+        if (clip && e.clipboardData) {
+            e.clipboardData.setData('text/plain', clip.text);
+            e.preventDefault();
+        }
+    }
+
+    /**
+     * 切り取り: system clipboard へ書いてから消す（Cmd+X の keydown では消さない — VS Code の Electron は cut を往復の後に返す）。
+     * 往復が fallback より遅く、先に消していたら、そのとき写した中身を書く（消した分を失わない）。Edit メニューの Cut もここに来る
+     */
+    function onCut(e) {
+        if (S.editing) { return; }
+        clearTimeout(S.cutFallbackTimer);
+        S.cutFallbackTimer = 0;
+        var pending = S.pendingCut;
+        S.pendingCut = null;
+        var clip = copySelection();
+        var fromSelection = !!clip;
+        if (!clip && pending && pending.deleted) { clip = S.clipboard = pending.clip; }
+        if (clip && e.clipboardData) {
+            e.clipboardData.setData('text/plain', clip.text);
+            e.preventDefault();
+        }
+        if (fromSelection && !S.readOnly) { deleteSelection(); }
+    }
+
+    function onPaste(e) {
+        clearTimeout(S.pasteFallbackTimer);
+        S.pasteFallbackTimer = 0;
+        var fallbackAt = S.pasteFallbackAt;
+        S.pasteFallbackAt = 0;
+        if (S.editing) {
+            // contenteditable=true へ落ちた環境では HTML を入れない（プレーンテキストだけ）
+            if (S.editing.el.getAttribute('contenteditable') !== 'plaintext-only' && e.clipboardData) {
+                e.preventDefault();
+                document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+            }
+            return;
+        }
+        if (S.readOnly) { return; }
+        var cd = e.clipboardData;
+        if (!cd) { return; }
+        e.preventDefault();
+        var files = [];
+        if (cd.files && cd.files.length) { files = Array.prototype.slice.call(cd.files); }
+        else if (cd.items) {
+            Array.prototype.forEach.call(cd.items, function (item) {
+                if (item.kind === 'file') { var f = item.getAsFile(); if (f) { files.push(f); } }
+            });
+        }
+        var images = files.filter(function (f) { return /^image\//.test(f.type || ''); });
+        if (images.length) { handleImageFiles(images, null); return; }
+        var text = cd.getData('text/plain');
+        if (S.clipboard && text === S.clipboard.text) {
+            // fallback（keydown から 120ms 後）で同じ中身をもう貼った — 往復が遅れて届いた paste は捨てる（二重に貼らない）
+            if (fallbackAt && Date.now() - fallbackAt < LATE_PASTE_WINDOW_MS) { return; }
+            pasteInternal(S.clipboard.fragment);
+            return;
+        }
+        if (text) { pasteText(text, null); }
+    }
+
+    // ── D&D ──
+
+    function onDragOver(e) {
+        if (S.readOnly) { return; }
+        e.preventDefault();
+        if (e.dataTransfer) { e.dataTransfer.dropEffect = 'copy'; }
+    }
+
+    function onDrop(e) {
+        if (S.readOnly) { return; }
+        e.preventDefault();
+        var dt = e.dataTransfer;
+        if (!dt) { return; }
+        var w = toWorld(e.clientX, e.clientY);
+        if (typeof S.extractDropLinks === 'function') {
+            var custom = S.extractDropLinks(dt, e);
+            if (custom === true) { return; } // 呼び手が処理した（host への往復など）
+            if (Array.isArray(custom) && custom.length) { addLinkCards(custom, w); return; }
+        }
+        if (dt.files && dt.files.length) {
+            var imgs = Array.prototype.filter.call(dt.files, function (f) { return /^image\//.test(f.type || ''); });
+            if (imgs.length) { handleImageFiles(imgs, w); return; }
+        }
+        var text = dt.getData('text/uri-list') || dt.getData('text/plain');
+        if (text) { pasteText(text.split(/\r?\n/).filter(function (l) { return l.charAt(0) !== '#'; }).join('\n'), w); }
+    }
+
+    // ── ツールバー ──
+
+    function onToolbarClick(e) {
+        var swatch = e.target.closest && e.target.closest('.canvas-color-swatch');
+        if (swatch) {
+            setColor(swatch.getAttribute('data-color'));
+            S.dom.palettePop.hidden = true;
+            return;
+        }
+        var b = e.target.closest && e.target.closest('[data-canvas-action]');
+        if (!b || b.disabled) { return; }
+        var a = b.getAttribute('data-canvas-action');
+        if (S.editing) { commitEdit(); }
+        var n = S.doc.items.length % 5;
+        var c = viewCenterWorld();
+        var at = { x: c.x + n * 16, y: c.y + n * 16 };
+        if (a === 'add-sticky') { var st = placeNewItem('sticky', {}, at); if (st) { startEdit(st.id); } }
+        else if (a === 'add-text') { var tx = placeNewItem('text', {}, at); if (tx) { startEdit(tx.id); } }
+        else if (a === 'add-shape') { placeNewItem('shape', { shape: b.getAttribute('data-shape') || 'rect' }, at); }
+        else if (a === 'add-frame') { placeNewItem('frame', { text: msg('canvasFrameDefaultName', 'Frame') }, at); }
+        else if (a === 'add-image') { S.dom.fileInput.value = ''; S.dom.fileInput.click(); }
+        else if (a === 'color') { S.dom.palettePop.hidden = !S.dom.palettePop.hidden; }
+        else if (a === 'front') { var f = selectedIds(); change(function () { M.bringToFront(S.doc, f); }); }
+        else if (a === 'back') { var bk = selectedIds(); change(function () { M.sendToBack(S.doc, bk); }); }
+        else if (a === 'delete') { deleteSelection(); }
+        else if (a === 'undo') { undo(); }
+        else if (a === 'redo') { redo(); }
+        else if (a === 'zoom-in') { zoomCenter(S.view.scale * 1.2); }
+        else if (a === 'zoom-out') { zoomCenter(S.view.scale / 1.2); }
+        else if (a === 'zoom-reset') { zoomCenter(1); }
+        else if (a === 'fit') { fitToScreen(); }
+    }
+
+    // ── ミニマップ ──
+
+    function onMinimapPointer(e) {
+        if (e.type === 'pointerdown') { S.miniDrag = true; try { S.dom.miniCanvas.setPointerCapture(e.pointerId); } catch (err) { /* noop */ } }
+        if (!S.miniDrag || !S.miniTransform) { return; }
+        if (e.type === 'pointerup') { S.miniDrag = false; return; }
+        var r = S.dom.miniCanvas.getBoundingClientRect();
+        var k = S.dom.miniCanvas.width / (r.width || 1);
+        var px = (e.clientX - r.left) * k, py = (e.clientY - r.top) * k;
+        var t = S.miniTransform;
+        centerOn((px - t.ox) / t.scale, (py - t.oy) / t.scale);
+        e.preventDefault();
+    }
+
+    // ── host からのメッセージ ──
+
+    function onHostMessage(m) {
+        if (!m || !S) { return; }
+        switch (m.type) {
+            case 'updateData': {
+                var content = m.content;
+                if (typeof content === 'string' && content === S.lastSentText) { return; }
+                clearTimeout(S.saveTimer);
+                S.saveTimer = 0;
+                if (S.editing) { endEditDom(); }
+                // 動かしている途中（移動・リサイズ・矢印・範囲選択・パン）はやめる — 続けると古い doc の位置を新しい doc に書き、
+                // pointerup で古い snapshot を undo に積む（次の undo が外の変更を黙って戻す）
+                cancelInteraction();
+                load(content);
+                S.undo = [];
+                S.redo = [];
+                render();
+                break;
+            }
+            case 'canvasLinksResolved':
+                onLinksResolved(m.results);
+                break;
+            case 'canvasRefreshLinks':
+                S.linkInfo = {};
+                S.linkPending = {};
+                render();
+                break;
+            case 'canvasImageSaved':
+                onImageSaved(m);
+                break;
+            case 'canvasPastePathsResolved':
+                onPastePathsResolved(m);
+                break;
+            case 'canvasInsertLinks': {
+                var w = (typeof m.clientX === 'number' && typeof m.clientY === 'number') ? toWorld(m.clientX, m.clientY) : null;
+                addLinkCards((m.urls || []).filter(function (u) { return FRACTAL_LINK_RE.test(String(u)); }), w);
+                break;
+            }
+            case 'canvasImageBaseUri':
+                S.imageBaseUri = m.uri ? String(m.uri) : '';
+                render();
+                break;
+            // host の undo / redo（VS Code の Edit メニュー・custom editor の 'undo' を host が canvas の履歴へ回す）
+            case 'canvasUndo':
+                undo();
+                break;
+            case 'canvasRedo':
+                redo();
+                break;
+        }
+    }
+
+    /** ポインタ操作の途中の状態を捨てる（外の変更で doc を読み直すとき） */
+    function cancelInteraction() {
+        S.drag = null;
+        S.miniDrag = false;
+        if (S.dom.rubber) { S.dom.rubber.hidden = true; }
+        if (S.dom.tempLine) { S.dom.tempLine.setAttribute('d', ''); }
+        markConnectTarget(null);
+        S.dom.root.classList.remove('canvas-root--panning');
+    }
+
+    // ── init ──
+
+    function on(target, type, fn, opts) {
+        target.addEventListener(type, fn, opts);
+        S.listeners.push([target, type, fn, opts]);
+    }
+
+    function destroy() {
+        if (!S) { return; }
+        // 編集中の文字も保存する（タブを閉じる・ほかのファイルへ切り替える — 編集欄の blur を待たない）
+        if (S.editing) {
+            var ed = S.editing;
+            var text = editedText(ed.el);
+            endEditDom();
+            if (!S.readOnly && M.isWritable(S.doc)) {
+                if (ed.kind === 'item') { M.updateItem(S.doc, ed.id, { text: text }); } else { M.updateEdge(S.doc, ed.id, { label: text }); }
+            }
+        }
+        clearTimeout(S.cutFallbackTimer);
+        clearTimeout(S.pasteFallbackTimer);
+        flushSave();
+        S.listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); });
+        clearTimeout(S.saveTimer);
+        S = null;
+    }
+
+    /**
+     * @param {object} opts
+     *   container: HTMLElement / host: hostBridge / content: ファイルの中身（文字列 or オブジェクト）
+     *   messages: i18n / imageBaseUri: 画像の相対パスの基点 URL / initialView: {x,y,scale}
+     *   extractDropLinks(dataTransfer, event): D&D の独自 payload → fractal:// の配列（true なら処理済み）
+     *   newCanvasDefaults: { id, title } — 空のファイル・id の無い中身の既定値（id = ファイル名 = In-App リンクの canvasId）
+     */
+    function init(opts) {
+        if (S) { destroy(); }
+        opts = opts || {};
+        var container = opts.container || document.querySelector('.canvas-root') || document.body;
+        S = {
+            host: opts.host || window.hostBridge || null,
+            messages: opts.messages || window.__canvasMessages || {},
+            imageBaseUri: opts.imageBaseUri || window.__canvasImageBaseUri || '',
+            extractDropLinks: opts.extractDropLinks || null,
+            newCanvasDefaults: (opts.newCanvasDefaults && typeof opts.newCanvasDefaults === 'object') ? opts.newCanvasDefaults : null,
+            doc: null, readOnly: false, loadError: null,
+            view: { x: 0, y: 0, scale: 1 },
+            selected: {}, selectedEdges: {},
+            undo: [], redo: [],
+            itemCache: {}, linkInfo: {}, linkPending: {},
+            imageRequests: {}, pasteRequests: {}, reqSeq: 0,
+            editing: null, drag: null, clipboard: null, spaceDown: false,
+            saveTimer: 0, pasteFallbackTimer: 0, pasteFallbackAt: 0, cutFallbackTimer: 0, pendingCut: null, lastSentText: null,
+            listeners: [], miniTransform: null, miniDrag: false
+        };
+        S.dom = buildDom(container);
+        load(opts.content);
+
+        var vp = S.dom.viewport;
+        on(vp, 'pointerdown', onPointerDown);
+        on(window, 'pointermove', onPointerMove);
+        on(window, 'pointerup', onPointerUp);
+        on(window, 'pointercancel', onPointerUp);
+        on(vp, 'dblclick', onDblClick);
+        on(vp, 'wheel', onWheel, { passive: false });
+        on(vp, 'dragover', onDragOver);
+        on(vp, 'drop', onDrop);
+        on(vp, 'auxclick', function (e) { if (e.button === 1) { e.preventDefault(); } });
+        on(S.dom.root, 'keydown', onKeyDown);
+        on(S.dom.root, 'keyup', onKeyUp);
+        on(S.dom.root, 'copy', onCopy);
+        on(S.dom.root, 'cut', onCut);
+        on(S.dom.root, 'paste', onPaste);
+        on(S.dom.toolbar, 'click', onToolbarClick);
+        on(S.dom.fileInput, 'change', function () { handleImageFiles(S.dom.fileInput.files, null); });
+        on(S.dom.miniCanvas, 'pointerdown', onMinimapPointer);
+        on(S.dom.miniCanvas, 'pointermove', onMinimapPointer);
+        on(S.dom.miniCanvas, 'pointerup', onMinimapPointer);
+        // webview から focus が出た・閉じる: 編集中の文字ごと保存する（D6）
+        on(window, 'blur', function () { if (S) { S.spaceDown = false; saveEditingTextNow(); } });
+        on(window, 'pagehide', function () { if (S) { saveEditingTextNow(); } });
+        on(window, 'resize', function () { if (S) { scheduleMinimap(); } });
+
+        if (S.host && typeof S.host.onMessage === 'function') { S.host.onMessage(onHostMessage); }
+
+        render();
+        if (opts.initialView && typeof opts.initialView.scale === 'number') {
+            S.view = { x: Number(opts.initialView.x) || 0, y: Number(opts.initialView.y) || 0, scale: clampScale(opts.initialView.scale) };
+            applyView();
+        } else if (S.doc.items.length) {
+            fitToScreen();
+        }
+        return api;
+    }
+
+    var api = {
+        init: init,
+        destroy: destroy,
+        handleHostMessage: function (m) { onHostMessage(m); },
+        /** 現在の doc（深いコピー） */
+        getDoc: function () { return S ? M.clone(S.doc) : null; },
+        isReadOnly: function () { return !!(S && S.readOnly); },
+        getView: function () { return S ? { x: S.view.x, y: S.view.y, scale: S.view.scale } : null; },
+        setView: function (v) { if (!S) { return; } S.view = { x: Number(v.x) || 0, y: Number(v.y) || 0, scale: clampScale(Number(v.scale) || 1) }; applyView(); },
+        getSelection: function () { return S ? { items: selectedIds(), edges: Object.keys(S.selectedEdges) } : null; },
+        /** item（無ければ矢印）を選んで viewport の真ん中に出す（検索の結果から開いたとき）。見つからなければ false */
+        focusItem: function (id) { return S ? focusItem(id) : false; },
+        /** 画面座標にリンクカードを置く（D&D の受け口から使う） */
+        addLinksAt: function (urls, clientX, clientY) {
+            if (!S) { return []; }
+            var w = (typeof clientX === 'number' && typeof clientY === 'number') ? toWorld(clientX, clientY) : null;
+            return addLinkCards((urls || []).filter(function (u) { return FRACTAL_LINK_RE.test(String(u)); }), w);
+        },
+        flushSave: function () { if (S) { flushSave(); } },
+        undo: function () { if (S) { undo(); } },
+        redo: function () { if (S) { redo(); } }
+    };
+
+    window.FractalCanvas = api;
+})();
+</script>
+    <script>
+    window.__testApi.initCanvas = function(data, opts) {
+        opts = opts || {};
+        window.__testApi.ready = false;
+        FractalCanvas.destroy();
+        window.__testApi.messages = [];
+        window.__testApi.saves = [];
+        FractalCanvas.init({
+            container: document.getElementById('canvasHost'),
+            host: window.hostBridge,
+            content: data === undefined ? '' : data,
+            messages: opts.messages || {"folderLinkAdd":"フォルダをリンク","folderLinkRelink":"リンク先を再指定","folderLinkRemove":"リンクを解除","folderLinkBroken":"リンク先フォルダが見つかりません。再指定してください。","folderViewOpenFailed":"フォルダを読み取れません。","folderViewSearchPlaceholder":"名前で絞り込み...","folderViewRefresh":"再読み込み","notesShowHiddenFiles":"隠しファイルを表示","folderViewTruncated":"結果が多すぎます — クエリを絞ってください。","folderViewNoMatch":"一致するものがありません。","folderViewEmpty":"（空のフォルダ）","importFolderMenu":"フォルダを取り込む...","exportFolderMenu":"フォルダを書き出す...","importMdFilesMenu":".md ファイルを取り込む...","importFilesMenu":"ファイルを取り込む...","folderViewNewMarkdown":"新規 Markdown","folderViewNewFolder":"新規フォルダ","folderViewNoFolderDrop":"フォルダはここにドロップできません。","folderViewMoveInUnsupported":"ここへ移動できるのは md / file アイテムのみです。","sendToOutlinerMenu":"Outliner に送る","sendToLinkedfdMenu":"linkedfd に送る","sendToLinkedfdNoLinks":"リンクフォルダがありません。先にノートツリーから追加してください。","sendToOutlinerNoOutlines":"このノートにアウトライン（.out）がありません。先に作成してください。","batchDndFoldersSkipped":"{count} 件のフォルダをスキップしました — フォルダは「Outliner に送る」を使ってください。","batchDndOutSkipped":"{count} 件のアウトライン（.out）をスキップしました — .out はここへドロップできません。","batchDndCanvasSkipped":"{count} 件のキャンバス（.canvas）をスキップしました — キャンバスはここへドロップできません。","batchDndTreeFoldersSkipped":"{count} 件のフォルダをスキップしました — フォルダとフォルダリンクはここへドロップできません。","closeOutline":"アウトラインを閉じる","openOutline":"アウトラインを開く","openInTextEditor":"テキストエディタで開く","toggleSourceMode":"ソースモード切替","copyPath":"パスをコピー","bold":"太字 (Ctrl+B)","italic":"斜体 (Ctrl+I)","strikethrough":"取り消し線 (Ctrl+Shift+S)","heading1":"見出し1 (Ctrl+1)","heading2":"見出し2 (Ctrl+2)","heading3":"見出し3 (Ctrl+3)","heading4":"見出し4 (Ctrl+4)","heading5":"見出し5 (Ctrl+5)","heading6":"見出し6 (Ctrl+6)","unorderedList":"箇条書き (Ctrl+Shift+U)","orderedList":"番号付きリスト (Ctrl+Shift+O)","taskList":"タスクリスト (Ctrl+Shift+X)","blockquote":"引用 (Ctrl+Shift+Q)","inlineCode":"インラインコード (Ctrl+`)","textColor":"文字色","textColorNone":"なし","codeBlock":"コードブロック (Ctrl+Shift+K)","codeBlockWrap":"折り返し","insertLink":"リンク挿入","insertImage":"画像挿入 (Ctrl+Shift+I)","setImageDir":"画像ディレクトリ設定","setFileDir":"ファイルディレクトリ設定","insertTable":"テーブル挿入 (Ctrl+T)","horizontalRule":"水平線 (Ctrl+Shift+-)","mermaidBlock":"Mermaidダイアグラム","mathBlock":"数式ブロック","searchPlaceholder":"検索...","replacePlaceholder":"置換...","searchPrev":"前へ (Shift+Enter)","searchNext":"次へ (Enter)","toggleReplace":"置換を表示","closeSearch":"閉じる (Esc)","replace":"置換","replaceAll":"全置換","caseSensitive":"大文字小文字を区別","wholeWord":"単語単位","regex":"正規表現","addColLeft":"左に列を追加","addColRight":"右に列を追加","deleteCol":"列を削除","addRowAbove":"上に行を追加","addRowBelow":"下に行を追加","deleteRow":"行を削除","alignLeft":"左寄せ","alignCenter":"中央寄せ","alignRight":"右寄せ","tableToggleHeader":"ヘッダー行の表示/非表示","tableMergeCells":"セルを結合","tableUnmergeCells":"結合を解除","tableFilterRows":"行を絞り込み","words":"単語数","characters":"文字数","lines":"行数","linesCount":"行","livePreviewMode":"ライブプレビューモード","sourceMode":"ソースモード","relativePath":"相対パス","externalChangeToast":"ファイルが外部で変更されました。編集中は反映されません。エディタ外をクリックしてフォーカスを外すと反映されます。","undo":"元に戻す (Ctrl+Z)","redo":"やり直す (Ctrl+Shift+Z)","imageDirLabel":"画像保存先:","saveDirChoose":"フォルダを選ぶ…","saveDirReset":"デフォルトに戻す（images/ · files/）","recentFilesLabel":"最近開いたファイル","toggleRecent":"履歴パネルの開閉","notesHistoryBack":"戻る（最近開いたファイル）","notesHistoryForward":"進む（最近開いたファイル）","imageDirSourceFile":"by ファイル個別設定","imageDirSourceSettings":"by 設定","imageDirSourceDefault":"by デフォルト","fileDirLabel":"ファイル保存先:","fileDirSourceFile":"by ファイル個別設定","fileDirSourceSettings":"by 設定","fileDirSourceDefault":"by デフォルト","resourceAccessOutOfRange":"許可フォルダ外の画像があり表示できません。","resourceAccessOutOfRangeCount":"許可フォルダ外で表示できない画像が {count} 件あります（例: {sample}）。","resourceAccessOpenSettings":"許可フォルダを変更","commandPaletteFilter":"入力して絞り込み...","commandPalettePage":"ページ","commandPaletteInline":"インライン","commandPaletteHeadings":"見出し","commandPaletteLists":"リスト","commandPaletteBlocks":"ブロック","commandPaletteInsert":"挿入","addPage":"サブページ挿入 (Ctrl+N)","addPageAuto":"サブページ追加","addPageAtPath":"パス指定でサブページ追加","addPageAtPathTitle":"パスを入力 (.md)","confirmLinkName":"リンク名","actionPanelConfirm":"確定","actionPanelCancel":"キャンセル","outlinerNoItems":"アイテムがありません","outlinerAddHint":"Enterキーでアイテムを追加","outlinerFocusMode":"フォーカスモード: マッチノード＋子のみ","outlinerTreeMode":"ツリーモード: ルートまで表示","outlinerScope":"スコープ","outlinerSearchInScope":"スコープ内を検索","outlinerClearScope":"スコープ解除","outlinerTop":"TOP","outlinerRemovePage":"ページ解除","outlinerDeletePage":"ページ削除","outlinerOpenPage":"ページを開く","outlinerCopyPagePath":"md パスをコピー","outlinerCopyPath":"パスをコピー","outlinerDuplicate":"複製","mdCopyLinkPath":"パスをコピー","mdCopyFullPath":"コピー（ファイルリンクをフルパスで）","mdDuplicateLink":"複製","notesNewLinkFolder":"新規リンクフォルダ","notesAddFile":"ファイルを追加","notesDuplicateItem":"複製","outlinerMakePage":"ページ化","outlinerOpenFile":"ファイルを開く","outlinerRemoveFile":"ファイル添付を解除","outlinerCopyFilePath":"ファイルパスをコピー","outlinerCopyLlmsTxtMd":"llms.txt 風に配下の MD 構成をコピー","outlinerCopyLlmsTxtFile":"llms.txt 風に配下のファイル構成をコピー","outlinerCopyLlmsTxtBoth":"llms.txt 風に配下の MD + ファイル構成をコピー","outlinerExportBundle":"バンドルをエクスポート","outlinerAddToPinnedTags":"固定タグに追加","outlinerAddSibling":"兄弟ノードを追加","outlinerAddChild":"子ノードを追加","outlinerIndent":"インデント","outlinerDedent":"デインデント","outlinerRemoveCheckbox":"チェックボックス解除","outlinerAddCheckbox":"チェックボックス追加","taskModeOn":"タスクモードを有効化","taskModeOff":"タスクモードを無効化","taskFilterAllShown":"すべてのタスクを表示中 (クリックで処理中のみ表示)","taskFilterActiveShown":"処理中のみ表示中 (クリックで全て表示)","archiveCompleted":"完了タスクを Daily Notes へアーカイブ","archiveNoneFound":"アーカイブする完了タスクはありません","archiveNotSupported":"アーカイブは Notes モードでのみ利用可能です","taskScopePopupTitle":"タスク化する範囲","taskScopeTopOnly":"トップレベルのみ","taskScopeAll":"全てのノード","shortcutHudTitleMd":"Markdown ショートカット","shortcutHudTitleOutliner":"アウトライナー ショートカット","shortcutHudTitleMindmap":"マインドマップ ショートカット","shortcutHudTitleTable":"データベース ショートカット","shortcutCatEditing":"編集","shortcutCatNavigation":"ナビゲーション","shortcutCatSearch":"検索","shortcutCatTask":"タスク","shortcutCatOther":"その他","outlinerEditSubtext":"サブテキスト編集","outlinerAddSubtext":"サブテキスト追加","outlinerMoveUp":"上へ移動","outlinerMoveDown":"下へ移動","outlinerDelete":"削除","outlinerDeleteNode":"ノードを削除","copyInAppLink":"アプリ内リンクをコピー","overflowMenuTitle":"その他の操作","contextCut":"切り取り","contextCopy":"コピー","contextPaste":"貼り付け","contextRenameLink":"リンク名変更","promptRenameLink":"新しいリンク名を入力してください","outlineEmpty":"見出しがありません","notesTabNotes":"ノート","notesTabSearch":"検索","notesTabTools":"ツール","notesTabResults":"検索結果","notesNewFolder":"新規フォルダ","notesOpenInNewTab":"新しいタブで開く","outlinerOpenPageInNewTab":"ページを新しいタブで開く","outlinerOpenFileInNewTab":"ファイルを新しいタブで開く","tabOpenInStandalone":"スタンドアロンで開く","tabOpenInOsDefaultApp":"OS の既定アプリで開く","tabDuplicate":"タブを複製","tabCloseOthers":"他のタブを閉じる","tabCloseAria":"タブを閉じる","tabNewAria":"新しいタブ（現在のタブを複製）","tabUntitled":"無題","notesNewOutline":"新規アウトライン","notesNewMarkdownHere":"新規マークダウン","notesNewCanvas":"新規キャンバス","notesNewCanvasHere":"新規キャンバス","notesCanvasTitlePlaceholder":"キャンバスの名前...","canvasPlaceLink":"リンクを置く…","canvasAddSticky":"付箋","canvasAddText":"テキスト","canvasAddRect":"四角","canvasAddEllipse":"丸","canvasAddDiamond":"ひし形","canvasAddFrame":"フレーム","canvasAddImage":"画像","canvasColor":"色","canvasBringToFront":"最前面へ","canvasSendToBack":"最背面へ","canvasDelete":"削除","canvasUndo":"元に戻す","canvasRedo":"やり直す","canvasZoomOut":"縮小","canvasZoomReset":"100% に戻す","canvasZoomIn":"拡大","canvasFit":"画面に合わせる","canvasCannotOpen":"このキャンバスは開けません。","canvasReadOnlyVersion":"このキャンバスは新しい版で作られています。読み取り専用で開きました。","canvasImageTooLarge":"画像が大きすぎます（最大 20MB）。","canvasImageSaveFailed":"画像を保存できませんでした。","canvasFrameDefaultName":"フレーム","canvasLinkNotFound":"見つかりません","canvasLinkKindMd":"Markdown","canvasLinkKindOut":"アウトライン","canvasLinkKindNode":"ノード","canvasLinkKindPage":"ページ","canvasLinkKindFile":"ファイル","canvasLinkKindCanvas":"キャンバス","canvasLinkKindLink":"リンク","canvasImageMissing":"画像を表示できません","canvasConnectHint":"ドラッグしてつなぐ","canvasDropSkipped":"{count} 件をスキップしました — キャンバスに置けるのは Markdown・アウトライン・キャンバスだけです。","canvasReloadedExternal":"キャンバスが外で書き換えられたので読み直しました。直前の変更は保存していません。","notesFavorite":"☆ お気に入りに追加","notesUnfavorite":"★ お気に入りから外す","notesFavorites":"お気に入り","notesMoveOtherNote":"別のノートへ移動…","outlinerModeOutliner":"アウトライナーモード","outlinerModeDatabase":"データベースモード","outlinerModeMindmap":"マインドマップモード","outlinerSwitchMode":"{mode}に切り替え","outlinerSearchPlaceholder":"検索...（例: #タグ・キーワード・is:page）","outlinerClearSearch":"検索をクリア","copy":"コピー","copied":"コピーしました","expandCodeBlock":"全画面","imageDirLockedTitle":"画像ディレクトリは固定です（アウトライナーのページの規約）","fileDirLockedTitle":"ファイルディレクトリは固定です（アウトライナーのページの規約）","outlinerSetPageDir":"ページディレクトリ設定...","outlinerSetImageDir":"画像ディレクトリ設定...","outlinerSetFileDir":"ファイルディレクトリ設定...","outlinerPinnedTags":"ピン留めしたタグ","outlinerRevealInFinder":"Finder で表示","folderTransferExcluded":"{count} 件は移動先で扱えない種別のため除外しました。","notesAddOutliner":"アウトライナを追加 (.out)","notesToday":"今日","notesCollapsePanel":"パネルを折りたたむ","notesSearchPlaceholder":"検索...","notesMatchCase":"大文字小文字を区別","notesWholeWord":"単語単位","notesUseRegex":"正規表現","notesSearching":"検索中...","notesResults":"件","notesSearchExploreResults":"Notes Exploreの検索結果","notesSearchOutlinerResults":"Outlinerの検索結果","notesSearchMarkdownResults":"Markdownの検索結果","notesSearchFilesResults":"ファイルの検索結果","notesSearchCanvasResults":"キャンバスの検索結果","notesSearchReferencedBy":"参照元","notesRename":"名前変更","notesOpen":"開く","notesRevealInFinder":"Finder で表示","notesAttachTooLarge":"ファイルが大きすぎます（スキップ、最大 50MB） — VS Code エクスプローラから Shift+ドラッグ、または +file ボタンならサイズ上限なしで追加できます: ","notesDelete":"削除","notesDeleteFolder":"フォルダを削除","notesUntitled":"無題","notesS3Save":"保存","notesS3Sync":"S3 同期","notesS3RemoteDeleteUpload":"リモート削除＆アップロード","notesS3LocalDeleteDownload":"ローカル削除＆ダウンロード","notesS3Cancel":"キャンセル","notesS3Continue":"続行","notesS3CredSettings":"設定のアクセスキーを使います（{region}）","notesS3CredAwsCli":"AWS CLI の認証を使います（{region}）","notesS3CredInvalid":"設定のアクセスキー ID とシークレットアクセスキーは両方入れてください（両方空なら AWS CLI の認証を使います）。","notesCleanNotes":"ノート整理","notesCleanUnusedAllNotes":"全ノートの未参照ファイルをクリーンアップ","notesCleanUnusedAllNotesTooltip":"登録された全ノートをスキャンして未参照ファイルを検出","notesCleanUnusedCurrentNote":"自ノートの未参照ファイルをクリーンアップ","notesCleanUnusedCurrentNoteTooltip":"現在開いているノートをスキャンして未参照ファイルを検出","notesSetColor":"色を設定","notesColorNone":"なし","insertDrawioDiagram":"Drawio ダイアグラムを挿入","tableAddColumn":"列を追加","tableRemoveColumn":"列を削除","tableConfirmRemoveColumn":"列「{name}」を削除しますか?","tableSearchOrCreate":"検索 または 新規作成...","tableCreateOption":"+「{label}」を作成","tableColumnNameLabel":"列名","tableColumnTypeLabel":"列タイプ","tableColumnTypeText":"テキスト","tableColumnTypeMultiselect":"マルチセレクト","tableColumnTypeOutliner":"アウトライン","tableSearchPlaceholder":"検索...","themeMigrationNotice":"テーマ設定 '{old}' → '{new}' に自動移行しました。","viewerOpenInNewTab":"新しいタブで開く","viewerCopyPath":"パスをコピー","viewerCopyInAppLink":"アプリ内リンクをコピー","viewerExportFile":"エクスポート","viewerCopyInAppLinkFailed":"このファイルは note に属していないため、アプリ内リンクを作成できません。","viewerAllowScripts":"スクリプトを許可（このファイルのみ）","viewerOpenExternal":"OS で開く","viewerFind":"検索","viewerOpenInStandalone":"Open in Standalone","viewerZoomIn":"拡大","viewerZoomReset":"ズームをリセット","viewerZoomOut":"縮小","viewerFit":"フィット","viewerActualSize":"等倍","viewerProtectedFile":"パスワード保護されたファイルは表示できません","viewerTooLargeToRender":"ファイルが大きすぎて表示できません","viewerBinaryFile":"テキストとして表示できません","viewerLayoutApprox":"レイアウトは近似表示です","viewerUnsupportedChart":"グラフ（未対応）","viewerUnsupportedSmartArt":"SmartArt（未対応）","viewerUnsupportedImageFmt":"未対応の画像形式","viewerUnsupportedMath":"[数式]","viewerSheetHidden":"非表示シート","viewerVerticalTextApprox":"縦書き文書のため表示が原本と異なります","viewerDrawioPage":"ページ","viewerDrawioLayers":"レイヤー","viewerDrawioLoading":"図を準備中…","viewerDrawioRenderFailed":"この図を表示できませんでした","drawioOpenInViewer":"ビューアで開く","viewerExpand":"最大化","viewerClose":"閉じる"},
+            imageBaseUri: opts.imageBaseUri || 'https://canvas.test/base',
+            initialView: opts.initialView || { x: 0, y: 0, scale: 1 },
+            newCanvasDefaults: opts.newCanvasDefaults || null
+        });
+        window.__testApi.ready = true;
+    };
+    window.__testApi.getDoc = function() { return FractalCanvas.getDoc(); };
+    window.__testApi.getView = function() { return FractalCanvas.getView(); };
+    window.__testApi.flushSave = function() { FractalCanvas.flushSave(); };
+    window.__testApi.initCanvas('');
+    </script>
+</body>
+</html>

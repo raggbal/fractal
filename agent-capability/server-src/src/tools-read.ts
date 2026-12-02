@@ -6,7 +6,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolvePagesDir } from '../../../src/shared/flat-layout';
 import { extractFirstH1 } from '../../../src/shared/md-h1-utils';
-import { ToolError, findNoteRoot, hashOfFile, requireAbs } from './guard';
+// @ts-ignore — CJS の素の JS（webview・host と共用。module.exports = api）。canvas の読み方の正典（spec 20261201-1713-canvas）
+import canvasModelCjs from '../../../src/shared/canvas-model.js';
+import { ToolError, findNoteRoot, hashOfBuffer, hashOfFile, requireAbs } from './guard';
 import { MatchMode, firstLine, loadOut, nodeCandidate, nodeView, resolveNodeRef, textMatches, truncate } from './outdoc';
 import { TreeItem, buildTree, findMdOwner, flattenTree, readStructure } from './notes';
 import { collectMdLinks, scanHeadings } from './md';
@@ -18,6 +20,19 @@ export interface FolderEntry { path: string; sources?: unknown[] }
 export type Discover = () => Promise<FolderEntry[]>;
 
 const MAX_BODY = 400_000;
+
+/** canvas-model（正典）の使う部分の型。parseCanvas の返り値は canvas-model.js の parseCanvas の JSDoc のとおり */
+interface CanvasParse {
+    ok: boolean;
+    canvas: { version?: unknown; id?: unknown; title?: unknown; items?: unknown; edges?: unknown } | null;
+    readOnly: boolean;
+    error?: 'invalid-json' | 'invalid-shape' | 'unknown-version';
+    isNew?: boolean;
+}
+const canvasModel = canvasModelCjs as {
+    parseCanvas(text: string, opts?: { id?: string; title?: string }): CanvasParse;
+    listImageSrcs(canvas: unknown): string[];
+};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // fractal_get
@@ -82,7 +97,56 @@ export function toolGet(a: GetArgs): Json {
             hint: '本文は直接編集してよい。H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。添付・画像・subpage は fractal_attach / fractal_add（expectedHash に contentHash）。',
         };
     }
-    throw new ToolError('INVALID', `fractal_get は Notes フォルダ / outline.note / .out / .md を読みます: ${abs}`);
+
+    // ── .canvas → キャンバスの中身（spec 20261201-1713-canvas D1 / AC-9。MCP は読むだけ — カードを足す・変える口は無い） ──
+    if (abs.endsWith('.canvas')) {
+        return getCanvas(abs);
+    }
+    throw new ToolError('INVALID', `fractal_get は Notes フォルダ / outline.note / .out / .md / .canvas を読みます: ${abs}`);
+}
+
+/**
+ * canvas を正典 canvas-model.parseCanvas で読む（拡張機能・webview と同じ読み方 — L-20261027-mcp-mirror-drift）。
+ * 返す canvas は正典が整えた D1 の形（欠けた欄の既定値・id の重複の振り直し・宙に浮いた矢印の除去は正典の規則）。
+ * contentHash は読んだバイト列そのものの hash（読んでから hash を取るまでの間の変更を混ぜない）。
+ * - 空のファイル: 新しい空のキャンバスとして読む（id = ファイル名。Fractal で開くのと同じ — empty: true）
+ * - 未知の version（D9）: 中身をそのまま返し readOnly: true（Fractal も読み取り専用で開き、上書きしない）
+ * - 壊れた JSON・version の無い JSON（Obsidian の JSON Canvas など）: INVALID（Fractal でも「開けません」。上書きもしない）
+ */
+function getCanvas(abs: string): Json {
+    const buf = fs.readFileSync(abs);
+    const contentHash = hashOfBuffer(buf);
+    const parsed = canvasModel.parseCanvas(buf.toString('utf8'), { id: path.basename(abs, '.canvas') });
+    if (!parsed.ok || !parsed.canvas) {
+        const why = parsed.error === 'invalid-json' ? 'JSON として読めません' : 'Fractal のキャンバスの形（version を持つ JSON）ではありません';
+        throw new ToolError('INVALID', `キャンバスが ${why}（Fractal でも「開けません」と出て、上書きはしません）: ${abs}`,
+            { absPath: abs, contentHash, parseError: parsed.error ?? 'invalid-shape' });
+    }
+    const canvas = parsed.canvas;
+    const items = Array.isArray(canvas.items) ? canvas.items : [];
+    const edges = Array.isArray(canvas.edges) ? canvas.edges : [];
+    const dir = path.dirname(abs);
+    // 画像の src は canvas のフォルダからの相対パス（D5）。URL 形（data: 等）は解決しない
+    const images = canvasModel.listImageSrcs(canvas).map((src) => {
+        if (/^[a-z][a-z0-9+.-]*:/i.test(src)) { return { src }; }
+        const p = path.resolve(dir, src);
+        let exists = false;
+        try { exists = fs.statSync(p).isFile(); } catch { /* 無い */ }
+        return { src, absPath: p, exists };
+    });
+    return {
+        ok: true, kind: 'canvas', absPath: abs, noteDir: findNoteRoot(abs), contentHash,
+        title: typeof canvas.title === 'string' ? canvas.title : '',
+        readOnly: parsed.readOnly,
+        ...(parsed.error ? { parseError: parsed.error } : {}),
+        ...(parsed.isNew ? { empty: true } : {}),
+        itemCount: items.length, edgeCount: edges.length,
+        canvas,
+        images,
+        hint: 'キャンバスは MCP からは読むだけです（カード・矢印の追加や変更はしません。.canvas を直接書かない）。名前の変更・削除・複製・別の note への移動は fractal_tree（item にこの absPath か id）。'
+            + 'items の link（リンクカード）は In-App リンク: fractal://note/{note のフォルダ名}/md/{mdId}・/{outId}・/{outId}/{nodeId}・/{outId}/page/{pageId}・/canvas/{canvasId}・/file/{fileId}。'
+            + 'カードに出すタイトル・冒頭はファイルに持たず、Fractal が開くたびにリンク先から引きます。',
+    };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -201,7 +265,7 @@ export async function toolListNotes(a: ListNotesArgs, discover: Discover): Promi
         if (!s) { skipped.push({ path: e.path, reason: fs.existsSync(e.path) ? 'outline.note が無いか壊れています' : 'フォルダがありません' }); continue; }
         if (names.length && !names.some((n) => s.noteTitle.toLowerCase().includes(n) || path.basename(e.path).toLowerCase().includes(n))) { continue; }
         const flat = flattenTree(buildTree(s));
-        const counts: Record<string, number> = { out: 0, md: 0, file: 0, folder: 0, folderLink: 0 };
+        const counts: Record<string, number> = { out: 0, md: 0, canvas: 0, file: 0, folder: 0, folderLink: 0 };
         for (const it of flat) { counts[it.type] = (counts[it.type] || 0) + 1; }
         notes.push({
             noteDir: e.path, noteTitle: s.noteTitle, dirName: path.basename(e.path), outlineNotePath: s.outlineNotePath, contentHash: s.contentHash,
@@ -210,7 +274,7 @@ export async function toolListNotes(a: ListNotesArgs, discover: Discover): Promi
         });
     }
     return { ok: true, autoDiscovered: !explicit, count: notes.length, notes, ...(skipped.length ? { skipped } : {}),
-        ...(!includeItems ? { hint: 'items（.out / md / 添付 / フォルダ）は folders か noteName で絞るか includeItems: true で出ます' } : {}) };
+        ...(!includeItems ? { hint: 'items（.out / md / キャンバス / 添付 / フォルダ）は folders か noteName で絞るか includeItems: true で出ます' } : {}) };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

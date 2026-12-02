@@ -5,7 +5,7 @@
  * - 実行の前後で Notes フォルダを走査し、変わった / できた / ゴミ箱へ移したファイルを返す（JSON の changed / created / trashed）
  * - destructive な操作は、その操作で新たに孤児になった実体（cleanup-core の判定）をゴミ箱へ移す
  *   （UI の Cleanup と MCP の doctor が「孤児 0」で一致する状態を保つ — AC-2）
- * - dryRun は Notes フォルダの写し（md / .out / outline.note と HTML・CSS は中身ごと、画像・添付は空の同名ファイル）の上で
+ * - dryRun は Notes フォルダの写し（md / .out / .canvas / outline.note と HTML・CSS は中身ごと、画像・添付は空の同名ファイル）の上で
  *   同じ処理を走らせ、何が変わるかだけを返す（本物には触らない）
  */
 import * as fs from 'node:fs';
@@ -18,7 +18,9 @@ import { VIEWER_SIZE_LIMIT } from '../../../src/shared/viewer-target';
 import { ToolError, hashOfFile, serialized, withAtomicWrites } from './guard';
 import { moveToOsTrash, requireTrash, trashBackend } from './trash';
 
-const META_EXT = new Set(['.out', '.md', '.markdown', '.note', '.json']);
+// .canvas（spec 20261201-1713-canvas）も中身を持つ台帳の 1 つ: changed に中身の変化（rename の title など）を出し、
+// dryRun の写しにも中身ごと入れる（空にすると複製・移動が画像を運ばない別の結果になる）
+const META_EXT = new Set(['.out', '.md', '.markdown', '.note', '.json', '.canvas']);
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 const MAX_ENTRIES = 50_000;
 
@@ -109,7 +111,7 @@ function removeEmptyNewDirs(root: string, had: Set<string>): void {
 }
 
 /**
- * 写しに中身ごと入れるか。md / .out / outline.note / .json と、HTML・CSS（spec 20261119-1746 D5: 使われている HTML が
+ * 写しに中身ごと入れるか。md / .out / .canvas / outline.note / .json と、HTML・CSS（spec 20261119-1746 D5: 使われている HTML が
  * 参照する画像・ファイルは使用中 = cleanup-core が中を読む。空にすると dryRun の trashed / created が本番とずれる）。
  * HTML・CSS は共有の関数が中を読む大きさ（VIEWER_SIZE_LIMIT）まで（それより大きいものは本番でも読まれない）
  */

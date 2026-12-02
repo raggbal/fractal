@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { AnyMarkdownEditorProvider } from './editorProvider';
 import { OutlinerProvider } from './outlinerProvider';
+import { CanvasProvider } from './canvasProvider';
 import { NotesFolderProvider } from './notesFolderProvider';
 import { NotesEditorProvider } from './notesEditorProvider';
 import { registerFileViewer } from './fileViewerProvider';
@@ -22,6 +23,8 @@ interface FractalLinkParams {
     nodeId?: string;
     pageId?: string;
     mdFileId?: string;
+    fileId?: string;
+    canvasId?: string;
 }
 
 function parseFractalLink(url: string): FractalLinkParams | null {
@@ -117,6 +120,24 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.window.registerCustomEditorProvider(
             'fractal.outliner',
             outlinerProvider,
+            {
+                webviewOptions: {
+                    retainContextWhenHidden: true,
+                },
+                supportsMultipleEditorsPerDocument: false,
+            }
+        )
+    );
+
+    // Register the canvas provider for .canvas files（spec 20261201-1713-canvas D3）
+    // getNoteFolders は thunk（notesFolderProvider の宣言より後に、メッセージを受けたときに評価する）
+    const canvasProvider = new CanvasProvider(context, {
+        getNoteFolders: () => notesFolderProvider.getAllFolders(),
+    });
+    context.subscriptions.push(
+        vscode.window.registerCustomEditorProvider(
+            'fractal.canvas',
+            canvasProvider,
             {
                 webviewOptions: {
                     retainContextWhenHidden: true,
@@ -539,6 +560,58 @@ export function activate(context: vscode.ExtensionContext) {
             }, null, 2);
             await vscode.workspace.fs.writeFile(fileUri, Buffer.from(emptyData, 'utf8'));
             await vscode.commands.executeCommand('vscode.openWith', fileUri, 'fractal.outliner');
+        })
+    );
+
+    // New canvas file（spec 20261201-1713-canvas。fractal.newOutliner と同じ流れ）
+    context.subscriptions.push(
+        vscode.commands.registerCommand('fractal.newCanvas', async () => {
+            const name = await vscode.window.showInputBox({
+                prompt: 'Enter canvas file name (without .canvas extension)',
+                placeHolder: 'my-board',
+                validateInput: (value) => {
+                    if (!value || !value.trim()) { return 'File name is required'; }
+                    if (/[/\\:*?"<>|]/.test(value)) { return 'Invalid characters in file name'; }
+                    return null;
+                }
+            });
+            if (!name) { return; }
+
+            const folders = vscode.workspace.workspaceFolders;
+            let targetDir: vscode.Uri;
+            if (folders && folders.length > 0) {
+                targetDir = folders[0].uri;
+            } else {
+                const selected = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    title: 'Select folder for canvas file'
+                });
+                if (!selected || !selected[0]) { return; }
+                targetDir = selected[0];
+            }
+
+            const trimmed = name.trim();
+            const fileName = trimmed.endsWith('.canvas') ? trimmed : `${trimmed}.canvas`;
+            const fileUri = vscode.Uri.joinPath(targetDir, fileName);
+
+            try {
+                await vscode.workspace.fs.stat(fileUri);
+                vscode.window.showWarningMessage(`File "${fileName}" already exists.`);
+                return;
+            } catch {
+                // File doesn't exist — good
+            }
+
+            // 中身は正典（canvas-model）で作る（L-20261109-new-out-node-format）
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const CanvasModel = require('./shared/canvas-model');
+            const title = trimmed.replace(/\.canvas$/, '');
+            // id = ファイル名（In-App リンクの canvasId = ファイル名と揃える — D4。Notes の createCanvasFile と同じ）
+            const text: string = CanvasModel.serializeCanvas(CanvasModel.createCanvas({ id: title, title }));
+            await vscode.workspace.fs.writeFile(fileUri, Buffer.from(text, 'utf8'));
+            await vscode.commands.executeCommand('vscode.openWith', fileUri, 'fractal.canvas');
         })
     );
 

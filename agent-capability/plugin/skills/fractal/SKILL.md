@@ -1,6 +1,6 @@
 ---
 name: fractal
-description: Fractal（VS Code 拡張のノートアプリ。Notes フォルダ・Outliner の .out・outline.note・page md・画像 / 添付）を読む・探す・書くときの手順と規約。ユーザーが Fractal / フラクタル / ノート / アウトライナー / .out / outline.note / note の md・ページ・添付に触れたら使う。構造を変える操作は fractal MCP の tool で行い、md の本文だけは直接編集してよい。
+description: Fractal（VS Code 拡張のノートアプリ。Notes フォルダ・Outliner の .out・outline.note・page md・キャンバス .canvas・画像 / 添付）を読む・探す・書くときの手順と規約。ユーザーが Fractal / フラクタル / ノート / アウトライナー / .out / outline.note / note の md・ページ・キャンバス・添付に触れたら使う。構造を変える操作は fractal MCP の tool で行い、md の本文だけは直接編集してよい。
 ---
 
 # Fractal を操作する
@@ -15,13 +15,13 @@ Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）�
 |---|---|
 | Notes フォルダ・note を見つける | `fractal_list_folders` → `fractal_list_notes` |
 | タイトルや名前から対象を特定する | `fractal_resolve`（完全一致が既定） |
-| 中身を読む（.out のノード木・md の本文・H1・subpage・contentHash） | `fractal_get` |
-| 探す（本文・タグ・チェック状態・添付の中身） | `fractal_search` |
+| 中身を読む（.out のノード木・md の本文・H1・subpage・キャンバスの付箋や矢印・contentHash） | `fractal_get` |
+| 探す（本文・タグ・チェック状態・キャンバスの文字・添付の中身） | `fractal_search` |
 | 全体を 1 本の md で読む（要約・質問への回答用） | `fractal_summary` |
 | ノードを足す・page を取り込む・新しい .out / md・subpage | `fractal_add` |
 | ノードの本文・チェック・削除・移動・ページ化 / 解除・md との変換・別の .out / note への移動 | `fractal_modify` |
 | 画像・ファイルを添付する（node / md。HTML は参照する画像・ファイルごと） | `fractal_attach` |
-| ツリー（outline.note）の改名・削除・並べ替え・フォルダ・複製・別 note への移動 | `fractal_tree` |
+| ツリー（outline.note）の改名・削除・並べ替え・フォルダ・複製・別 note への移動（キャンバスも。画像ごと） | `fractal_tree` |
 | 整合性を確かめる（読むだけ） | `fractal_doctor` |
 | **md の本文を書き換える** | **自分の Read / Edit で直接**（下の「md の本文」） |
 
@@ -52,6 +52,7 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 ## してはいけないこと
 
 - `.out` と `outline.note` を直接書く（JSON の台帳。id・親子・登録・page の持ち主関係が壊れる）
+- `.canvas`（キャンバス）を直接書く。MCP からはキャンバスを読む・探す・ツリー操作（改名・削除・複製・移動）だけで、付箋・矢印・カードを足す・変える tool は無い。変えたいときはユーザーに Fractal の画面で操作してもらう
 - id（node / page / item）を自分で作る
 - 本文やタイトルの部分一致で勝手に対象を決める（`match: prefix | contains` を使うのは、ユーザーが曖昧な言い方を許したときだけ）
 - `images/` `files/` にファイルを直接置く・消す（HTML も。`fractal_attach` で添付する）

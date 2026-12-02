@@ -69,7 +69,7 @@
                 // FR-FLV-25。filePath 欄には folderLinkId が載る規約 = extra 非依存）は
                 // **呼び出し側の明示必須** — この導出に通すと 'md' に化けて bridge.openFile が
                 // md エディタで開く事故になる
-                kind: kind || (/\.out$/i.test(filePath || '') ? 'out' : 'md'),
+                kind: kind || kindOfPath(filePath),
                 title: title || basenameNoExt(filePath),
                 mainScrollTop: 0,
                 outlinerView: null,
@@ -84,10 +84,20 @@
             if (!tab || tab.kind !== 'file') return undefined;
             return { viewerKind: tab.viewerKind, viewerFileUri: tab.viewerFileUri, viewerEmbedAllow: tab.viewerEmbedAllow };
         }
+        /**
+         * 拡張子からタブの kind を導く（kind 推定サイト 3 か所の共通）。'out' | 'canvas' | 'md' の 3 値のみ。
+         * kind='file' / 'folder' は呼び出し側の明示必須（ここに通すと 'md' に化ける — makeTabState のコメント）
+         */
+        function kindOfPath(fp) {
+            var s = String(fp || '');
+            if (/\.out$/i.test(s)) return 'out';
+            if (/\.canvas$/i.test(s)) return 'canvas';   // spec 20261201-1713-canvas D3
+            return 'md';
+        }
         function basenameNoExt(fp) {
             if (!fp) return tmsg('tabUntitled', 'Untitled');
             var base = String(fp).replace(/^.*[\/\\]/, '');
-            return base.replace(/\.(md|out)$/i, '');
+            return base.replace(/\.(md|out|canvas)$/i, '');
         }
 
         // ── capture: 現アクティブタブの画面状態を Tab State に退避 ──
@@ -98,6 +108,8 @@
             //（getActiveMainScrollEl は 'out'/'md' 前提 — 再活性化は常に先頭から再表示 = 受容）
             // FR-FLV-25: folder タブも同様（状態非保持 = 受容 — folder-view.md §4）
             if (cur.kind === 'file' || cur.kind === 'folder') { return; }
+            // canvas の表示位置は canvas 自身が webview の状態に持つ（D1）。サイドパネルだけ退避する
+            if (cur.kind === 'canvas') { cur.sidePanel = captureSidePanel() || cur.sidePanel; return; }
             var el = getActiveMainScrollEl();
             cur.mainScrollTop = (el && typeof el.scrollTop === 'number') ? el.scrollTop : cur.mainScrollTop;
             if (cur.kind === 'out') {
@@ -200,7 +212,8 @@
             menu.style.left = ev.clientX + 'px';
             menu.style.top = ev.clientY + 'px';
             // FR-TB-01: standalone（fractal.editor の VS Code タブ）で開く。md のみ
-            if (tab.kind === 'md') {
+            // spec 20261201-1713-canvas D3: canvas も（host が fractal.canvas の custom editor で開く）
+            if (tab.kind === 'md' || tab.kind === 'canvas') {
                 addTabMenuItem(menu, tmsg('tabOpenInStandalone', 'Open in Standalone'), function() {
                     if (typeof bridge.openInVscodeTab === 'function') bridge.openInVscodeTab(tab.filePath);
                 });
@@ -466,7 +479,7 @@
             // kind 推定サイト 2/3（FR-FV-13）: 本経路は md/out 専用（file panel click / Recent 等）。
             // file タブが active でも md/out へ変換されるのは意図どおり（メインペインの実内容に同期）。
             // viewer（kind='file'）はこの経路を使わない — openInNewTab の明示 kind のみ
-            cur.kind = kind || (/\.out$/i.test(filePath) ? 'out' : 'md');
+            cur.kind = kind || kindOfPath(filePath);
             cur.title = basenameNoExt(filePath);
             cur.mainScrollTop = 0;         // 別ファイルに切替＝スクロールは先頭
             cur.outlinerView = null;
@@ -532,7 +545,7 @@
             // kind 推定サイト 3/3（FR-FV-13）: updateData は md/out の openFile 応答のみ（file タブは
             // bridge.openFile を呼ばないため file パスはここへ来ない）。file タブ active 中に md/out の
             // updateData が来た場合の md/out への変換は「メインペインの実内容への同期」で意図どおり
-            cur.kind = kind || (/\.out$/i.test(filePath) ? 'out' : 'md');
+            cur.kind = kind || kindOfPath(filePath);
             if (!title) { cur.title = basenameNoExt(filePath); }  // title 未提供時のみ basename フォールバック
             cur.mainScrollTop = 0;                    // 別ファイルに変わった → scroll は先頭
             cur.outlinerView = null;

@@ -9,7 +9,8 @@
 // 旧 page-md entry（legacy データ）は後方互換で読めるが型からは除外（描画は icon フォールバック、click は openFile で silent no-op）。
 // FR-RCT（sprint 20260822-051129）: folder = folder link（id = folderLinkId — 絶対パスを webview に出さない
 // ADRL-0071 規約）/ file = viewer 対象・外部起動 file（id = 絶対パス）。
-export type HistoryKind = 'note-md' | 'out' | 'folder' | 'file';
+// spec 20261201-1713-canvas: canvas = note の .canvas（id = 絶対パス）
+export type HistoryKind = 'note-md' | 'out' | 'folder' | 'file' | 'canvas';
 
 /**
  * spec 20261027-1142-recent-history-nav D2: 開いた場所。main = メインペイン（md / out / folder view / note 面 viewer /
@@ -20,7 +21,7 @@ export type HistoryPane = 'main' | 'side';
 
 export interface HistoryEntry {
     kind: HistoryKind;
-    /** note-md/out/file: filePath（絶対）。folder: folderLinkId。 */
+    /** note-md/out/file/canvas: filePath（絶対）。folder: folderLinkId。 */
     id: string;
     title: string;
     /** open 時刻（host が Date.now() で付与）。 */

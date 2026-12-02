@@ -11,7 +11,9 @@
  *  3. body は strip 後の残りを trim するだけ（一切の正規化をしない）。
  *
  * 単一真実の共有方式（whole-word.js / ADRL-0080 precedent）:
- *  - host ts: require('./search-ext-filter')（notes-file-manager.ts の 4 段ゲート）
+ *  - host ts: require('./search-ext-filter')（notes-file-manager.ts の段ごとのゲート。結果種 → 拡張子は
+ *    .out = 'out' / note md・page md = 'md' / 添付 = 実 extname / キャンバス = 'canvas'（spec 20261201-1713-canvas）。
+ *    webview の名前検索も同じ対応 — notes-file-panel.js renderExploreResults）
  *  - webview: 本番 inline（notesWebviewContent.ts）+ ハーネス（build-standalone-notes.js）で
  *    window.SearchExtFilter として notes-file-panel.js より前にロード
  *  - CLI: agent-capability/server-src/cli/fractal-search.mjs はゼロ install 配布のため

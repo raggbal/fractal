@@ -109,8 +109,9 @@ test.describe('webview Files セクション（FR-DS-05）', () => {
             return sections;
         }, FILE_RESULT);
 
-        // 4 セクション（Explore / Outliner / Markdown / Files）
-        expect(r.length).toBe(4);
+        // 5 セクション（Explore / Outliner / Markdown / Canvas / Files）。Canvas は spec 20261201-1713-canvas で追加
+        //（canvas の結果の振り分けは test/unit/canvas-file-ops.spec.ts の AC-7 検索パネル）
+        expect(r.length).toBe(5);
         const files = r.find((s) => s.title.indexOf('Files') !== -1);
         const outliner = r.find((s) => s.title.indexOf('Outliner') !== -1);
         const md = r.find((s) => s.title.indexOf('Markdown') !== -1);

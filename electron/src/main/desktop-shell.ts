@@ -22,7 +22,7 @@ import { AppStateStore, notesToReopen } from './app-state';
 import { AppWindow, WindowManager, type AppWindowDelegate, type SidebarUiState } from './app-window';
 import { createFileLogger, type FileLogger } from './log';
 import { buildMenu, type ListMenuEntry, type MenuActions, type NoteMenuEntry, type OpenNoteMenuEntry } from './menu';
-import { createOpener } from './opener';
+import { createOpener, noteItemForFile } from './opener';
 import { PanelHost, type PanelContainer, type PanelView } from './panel-host';
 import { PromptService } from './prompt-window';
 import { SettingsWindow, type SettingsWorkspace } from './settings-window';
@@ -1132,7 +1132,9 @@ export class DesktopShell implements AppWindowDelegate {
 
     /** A note folder from a second launch / the OS (dock drop, open-file). */
     async openRequested(paths: string[]): Promise<void> {
-        const dirs = uniqueResolved(paths.filter(isDir));
+        // a note's .out / .md / .canvas ("Open With" on the file) → that note, then the item in it
+        const items = paths.filter((p) => !isDir(p)).map((p) => noteItemForFile(p)).filter((x): x is { noteDir: string; link: string } => !!x);
+        const dirs = uniqueResolved([...paths.filter(isDir), ...items.map((x) => x.noteDir)]);
         if (!this.started) {
             this.o.requestedNotes.push(...dirs);
             return;
@@ -1143,6 +1145,14 @@ export class DesktopShell implements AppWindowDelegate {
         }
         for (const d of dirs) {
             await this.ext?.controller.openNotesFolder(d);
+        }
+        if (items.length) {
+            const registered = (await this.noteEntries()).map((n) => path.resolve(n.folderPath));
+            for (const it of items) {
+                if (registered.includes(path.resolve(it.noteDir))) {
+                    await this.command('fractal.navigateInAppLink', it.link);
+                }
+            }
         }
     }
 

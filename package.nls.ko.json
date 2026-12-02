@@ -1,4 +1,5 @@
 {
+  "command.newCanvas.title": "New Canvas",
   "config.awsAccessKeyId.description": "S3 동기화와 번역(Amazon Translate)에 사용합니다. 액세스 키 ID 와 비밀 액세스 키를 비우면 AWS CLI 자격 증명(환경 변수·~/.aws 의 프로필·SSO)을 사용합니다.",
   "config.awsAccessKeyId.title": "AWS 액세스 키 ID",
   "config.awsRegion.description": "예: ap-northeast-1. 비우면 AWS CLI 프로필의 리전, 그것도 없으면 us-east-1. S3 동기화는 버킷의 리전을 자동으로 따라갑니다.",
@@ -45,5 +46,6 @@
   "config.translateTerminology.description": "용어의 CSV 또는 TMX 파일(절대·~·작업 영역 기준 상대) 또는 Amazon Translate 에 이미 등록된 용어집 이름. 파일은 “Fractal: Update Translate Terminology” 로 업로드합니다(이름은 파일 이름으로 만듭니다).",
   "config.translateTerminology.title": "번역 용어집",
   "config.viewerHtmlAllowScripts.description": "파일 뷰어에서 연 HTML 의 스크립트를 격리된 틀 안에서 실행합니다. 스크립트가 볼 수 있는 것은 뷰어가 페이지에 넣는 HTML 옆의 이미지·스타일·글꼴·스크립트뿐입니다(다른 파일에는 접근하지 않고 fetch·XHR 은 막힙니다). 파일마다 뷰어의 “Allow scripts” 버튼으로 바꿀 수 있습니다.",
-  "config.viewerHtmlAllowScripts.title": "HTML 파일의 스크립트 실행"
+  "config.viewerHtmlAllowScripts.title": "HTML 파일의 스크립트 실행",
+  "customEditor.canvas.displayName": "Fractal Canvas"
 }

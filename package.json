@@ -228,6 +228,11 @@
         "category": "Fractal Note"
       },
       {
+        "command": "fractal.newCanvas",
+        "title": "%command.newCanvas.title%",
+        "category": "Fractal"
+      },
+      {
         "command": "fractal.cleanUnusedFilesInNote",
         "title": "Clean Unused Files in All Notes",
         "category": "Fractal Note"
@@ -268,6 +273,16 @@
         "selector": [
           {
             "filenamePattern": "*.out"
+          }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "fractal.canvas",
+        "displayName": "%customEditor.canvas.displayName%",
+        "selector": [
+          {
+            "filenamePattern": "*.canvas"
           }
         ],
         "priority": "default"
@@ -887,7 +902,7 @@
     "lint": "eslint src --ext ts",
     "package": "vsce package",
     "test:build": "node test/build-standalone.js",
-    "test:build:all": "node test/build-standalone.js && node test/build-standalone-outliner.js && node test/build-standalone-notes.js && node scripts/build-pdfjs-viewer.js && node scripts/build-viewer-modules.js && node test/build-standalone-viewer.js",
+    "test:build:all": "node test/build-standalone.js && node test/build-standalone-outliner.js && node test/build-standalone-notes.js && node scripts/build-pdfjs-viewer.js && node scripts/build-viewer-modules.js && node test/build-standalone-viewer.js && node test/build-standalone-canvas.js",
     "test:e2e": "npm run test:build && playwright test",
     "test:e2e:ui": "npm run test:build && playwright test --ui",
     "test:serve": "npx serve test/html -p 3000",

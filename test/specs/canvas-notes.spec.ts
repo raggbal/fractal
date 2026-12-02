@@ -1,0 +1,518 @@
+/**
+ * canvas-notes.spec.ts — Notes のツリー・タブでキャンバスを作る / 開く / 保存する（spec 20261201-1713-canvas D3 / D6 / D8）
+ *
+ * AC-5: Notes でツリーの新規からキャンバスを作るとツリーに出て、タブで開き、編集が .canvas に保存される。
+ *       ツリーの md・.out をキャンバスへ D&D するとリンクカードになる。
+ *
+ * ハーネス: test/build-standalone-notes.js → test/html/standalone-notes.html（本番と同じ notes-file-panel.js /
+ * notes-canvas-dispatcher.js / canvas.js / notes-tab-manager.js）。host は本物（Node 側の handleNotesMessage +
+ * NotesFileManager を一時フォルダの note に対して呼ぶ — mock は vscode だけ）。webview → host の message は
+ * テスト bridge が記録したものをそのまま host に渡し、host → webview は __testApi.emitHostMessage で返す。
+ */
+import { test, expect, Page } from '@playwright/test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+function loadHost(): any {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const Module = require('module'); const o = Module._load;
+    Module._load = function (r: string) {
+        if (r === 'vscode') { return { workspace: { getConfiguration: () => ({ get: () => undefined }), fs: { delete: async () => { throw new Error('no trash in test'); } } }, Uri: { file: (p: string) => ({ fsPath: p }), joinPath: () => ({}) }, commands: { executeCommand: () => {} }, window: { showErrorMessage: () => {}, showInformationMessage: () => {}, showWarningMessage: async () => undefined }, env: {}, ViewColumn: {}, EventEmitter: class {} }; }
+        // eslint-disable-next-line prefer-rest-params
+        return o.apply(this, arguments as any);
+    };
+    try {
+        return {
+            NotesFileManager: require('../../src/shared/notes-file-manager').NotesFileManager,
+            mh: require('../../src/shared/notes-message-handler'),
+        };
+    } finally { Module._load = o; }
+}
+const H = loadHost();
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const L = require('../../src/shared/inapp-link-utils.js');
+
+const dirs: string[] = [];
+test.afterAll(() => { for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* noop */ } } });
+
+/** 一時フォルダの note（.out 1 つ・md 1 つ）と、webview ⇄ 本物の host の往復 */
+async function boot(page: Page) {
+    const note = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-notes-')));
+    dirs.push(note);
+    const fm = new H.NotesFileManager(note);
+    fm.loadStructure();
+    const outPath: string = fm.createFile('計画', null, null);
+    const mdPath: string = fm.createMarkdownFile('メモ', null, null);
+    fs.writeFileSync(mdPath, '# メモ\n\n本文の最初の行\n');
+    fm.openFile(outPath);
+    const folderName = path.basename(note);
+
+    const fromHost: any[] = [];
+    const sender = { postMessage: (m: unknown) => { fromHost.push(JSON.parse(JSON.stringify(m))); } };
+    const platform: any = {
+        // D8: 右クリック「リンクを置く」の選択（本番は QuickPick）。テストは picks に入れたものを選んだことにする
+        picks: [] as string[],
+        pickCanvasLinks: async () => platform.picks.splice(0),
+        navigated: [] as string[],
+        navigateInAppLink: (href: string) => { platform.navigated.push(href); },
+        openExternalLink: () => { /* noop */ },
+        savePanelCollapsed: () => { /* noop */ },
+        saveLastOpenedFile: () => { /* noop */ },
+        mdMainClosed: () => { /* noop */ },
+        getAllNoteFolders: () => [note],
+        infos: [] as string[],
+        showInformationMessage: (m: string) => { platform.infos.push(m); },
+        // W10/W11: ツリーの clipboard → ツリー（本番 notesEditorProvider の pasteTreeClip の tree の枝と同じ呼び方）
+        pasteTreeClip: async (clip: any, target: any, senderRef: any) => {
+            const items = H.mh.normalizeTreeClipItems((clip || {}).items);
+            if (!items.length || !target || target.kind !== 'tree') { return; }
+            await H.mh.pasteTreeClipIntoTree(fm, senderRef, items, !(clip || {}).isCut,
+                typeof target.parentId === 'string' ? target.parentId : null, Number(target.index ?? 0),
+                { confirmLarge: async () => true, notifyLimitExceeded: () => { /* noop */ }, notifyOutcome: () => { /* noop */ } });
+        },
+    };
+
+    await page.goto('/standalone-notes.html');
+    await page.waitForFunction(() => (window as any).__testApi?.ready);
+    await page.evaluate(({ fileList, cur, structure, folderName }) => {
+        const api = (window as any).__testApi;
+        api.initNotesPanel(fileList, cur, structure, null, folderName);
+        api.initTabManager({ syncFromHost: true });
+        api.tabManager.initFirstTab(cur, 'out', '計画');
+    }, { fileList: fm.listFiles(), cur: outPath, structure: fm.getStructureForWebview(), folderName });
+    await page.evaluate(({ outPath, data, id }) => {
+        (window as any).__testApi.emitHostMessage({ type: 'updateData', kind: 'out', fileChangeId: id, outFileKey: outPath, data });
+    }, { outPath, data: JSON.parse(fs.readFileSync(outPath, 'utf8')), id: fm.getFileChangeId() });
+    await page.evaluate(() => { (window as any).__testApi.notesMessages.length = 0; });
+
+    /** webview が送った message を本物の host に渡し、host の返事を webview に返す（返事が無くなるまで） */
+    async function pump(): Promise<any[]> {
+        const handled: any[] = [];
+        for (let round = 0; round < 10; round++) {
+            const msgs: any[] = await page.evaluate(() => {
+                const api = (window as any).__testApi;
+                // タブの切り替え（tab manager の bridge.openFile）は __testApi.messages に notesOpenFile で積まれる
+                const tabOpens: any[] = [];
+                for (let i = api.messages.length - 1; i >= 0; i--) {
+                    if (api.messages[i] && api.messages[i].type === 'notesOpenFile') { tabOpens.unshift(api.messages.splice(i, 1)[0]); }
+                }
+                return api.notesMessages.splice(0).concat(tabOpens);
+            });
+            if (msgs.length === 0) { break; }
+            for (const m of msgs) {
+                // テスト bridge の openFile は {type:'openFile'} で記録する（本番 notes-host-bridge.js は notesOpenFile）
+                const msg = m.type === 'openFile' ? { type: 'notesOpenFile', filePath: m.filePath } : m;
+                handled.push(msg);
+                await H.mh.handleNotesMessage(msg, fm, sender, platform);
+            }
+            const out = fromHost.splice(0);
+            for (const r of out) {
+                await page.evaluate((x) => {
+                    const w = window as any;
+                    w.__testApi.emitHostMessage(x);
+                    // 本番 notes-host-bridge.js の onFileListChanged（window の message）の代わり — テスト bridge は handler を覚えるだけ
+                    if (x && x.type === 'notesFileListChanged' && typeof w.__notesFileListHandler === 'function') {
+                        w.__notesFileListHandler(x.fileList, x.currentFile, x.structure, x.noteFolderName);
+                    }
+                }, r);
+            }
+        }
+        return handled;
+    }
+    return { note, fm, outPath, mdPath, folderName, pump, platform };
+}
+
+/** ツリーの新規から canvas を作って開く（+canvas → 名前 → Enter → host）。作った canvas の台帳の項目を返す */
+async function createCanvasViaTree(page: Page, env: any, title: string): Promise<any> {
+    await page.locator('#filePanelAddCanvas').click();
+    const input = page.locator('#notesFileList .file-panel-item.is-canvas input.file-panel-rename-input');
+    await input.fill(title);
+    await input.press('Enter');
+    await env.pump();
+    await expect(page.locator('.canvas-container .canvas-root')).toBeVisible();
+    return env.fm.listFiles().find((f: any) => f.kind === 'canvas' && f.title === title);
+}
+
+/** host の今のツリーを webview に描き直させる（本番の notesFileListChanged と同じ） */
+async function refreshTree(page: Page, env: any) {
+    await page.evaluate(({ fileList, cur, structure, folderName }) => {
+        const w = window as any;
+        if (typeof w.__notesFileListHandler === 'function') { w.__notesFileListHandler(fileList, cur, structure, folderName); }
+    }, { fileList: env.fm.listFiles(), cur: env.fm.getCurrentFilePath(), structure: env.fm.getStructureForWebview(), folderName: env.folderName });
+}
+
+/** ツリーの行を canvas の上へ D&D（notes-file-panel.js の dragstart が積む dataTransfer をそのまま使う） */
+async function dragTreeRowToCanvas(page: Page, itemId: string, dx: number, dy: number) {
+    await page.evaluate(({ itemId, dx, dy }) => {
+        const src = document.querySelector(`#notesFileList [data-item-id="${itemId}"]`) as HTMLElement;
+        const vp = document.querySelector('.canvas-container .canvas-viewport') as HTMLElement;
+        const dt = new DataTransfer();
+        src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+        const r = vp.getBoundingClientRect();
+        const x = r.left + dx, y = r.top + dy;
+        vp.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        vp.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        vp.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        // 合成の DataTransfer は dropEffect が 'none' 固定（folder-view-dnd.spec TC-DCP-11 の注意）。drop が成立した dragend を
+        // 再現するため、dragend の dataTransfer だけ dropEffect:'copy' の形に差し替える（除外の通知の条件を満たす）
+        const end = new DragEvent('dragend', { bubbles: true });
+        Object.defineProperty(end, 'dataTransfer', { value: { dropEffect: 'copy', getData: () => '' } });
+        src.dispatchEvent(end);
+    }, { itemId, dx, dy });
+}
+
+test.describe('canvas in Notes', () => {
+    test('AC-5: ツリーの新規からキャンバスを作るとツリーに出てタブで開き、編集が .canvas に保存される', async ({ page }) => {
+        const env = await boot(page);
+
+        // 「+canvas」→ その場の新規行に名前を入れて Enter
+        await page.locator('#filePanelAddCanvas').click();
+        const input = page.locator('#notesFileList .file-panel-item.is-canvas input.file-panel-rename-input');
+        await expect(input).toBeVisible();
+        await input.fill('ボード');
+        await input.press('Enter');
+        const handled = await env.pump();
+        const create = handled.find((m) => m.type === 'notesCreateCanvasFile');
+        expect(create).toMatchObject({ title: 'ボード' });
+
+        // host: 台帳（ext:'canvas'）と D1 の形のファイル
+        const entry = env.fm.listFiles().find((f: any) => f.kind === 'canvas');
+        expect(entry).toBeTruthy();
+        const canvasPath: string = entry.filePath;
+        expect(path.dirname(canvasPath)).toBe(env.note);
+        const onDisk = JSON.parse(fs.readFileSync(canvasPath, 'utf8'));
+        expect(onDisk).toEqual({ version: 1, id: entry.id, title: 'ボード', items: [], edges: [] });
+        expect(env.fm.getStructure().items[entry.id]).toMatchObject({ type: 'file', ext: 'canvas', title: 'ボード' });
+
+        // ツリーに出る（canvas の行）・メインペインは canvas（outliner は隠れる）・タブは kind 'canvas'
+        const row = page.locator(`#notesFileList .file-panel-item.is-canvas[data-item-id="${entry.id}"]`);
+        await expect(row).toBeVisible();
+        await expect(row.locator('.file-panel-item-title')).toHaveText('ボード');
+        await expect(row).toHaveClass(/active/);
+        await expect(page.locator('.canvas-container .canvas-root')).toBeVisible();
+        await expect(page.locator('.outliner-container')).toBeHidden();
+        const tab = await page.evaluate(() => {
+            const tm = (window as any).__testApi.tabManager;
+            return tm.getTabs().find((t: any) => t.id === tm.getActiveId());
+        });
+        expect(tab).toMatchObject({ filePath: canvasPath, kind: 'canvas', title: 'ボード' });
+
+        // 編集: 付箋を置いて文字を書く → 保存（編集のたび。webview が 300ms まとめる）が .canvas に届く
+        await page.locator('.canvas-container [data-canvas-action="add-sticky"]').click();
+        await expect(page.locator('.canvas-item--editing .canvas-item-text')).toBeVisible();
+        await page.keyboard.type('最初の付箋');
+        await page.keyboard.press('Escape');
+        await expect.poll(async () => {
+            await env.pump();
+            const c = JSON.parse(fs.readFileSync(canvasPath, 'utf8'));
+            return c.items.map((it: any) => [it.type, it.text]);
+        }).toEqual([['sticky', '最初の付箋']]);
+        // 保存の宛先は開いた canvas（filePath 付き）。.out には書かない
+        const saves = handled.concat(await env.pump()).filter((m) => m.type === 'notesSaveCanvas');
+        for (const s of saves) { expect(s.filePath).toBe(canvasPath); }
+        expect(JSON.parse(fs.readFileSync(env.outPath, 'utf8')).title).toBe('計画');
+
+        // 別のファイル（.out）へ切り替えて戻っても、保存した中身で開き直す（タブ = 同じ canvas）
+        await page.locator(`#notesFileList [data-item-id="${path.basename(env.outPath, '.out')}"]`).click();
+        await env.pump();
+        await expect(page.locator('.outliner-container')).toBeVisible();
+        await expect(page.locator('.canvas-container')).toBeHidden();
+        await row.click();
+        await env.pump();
+        await expect(page.locator('.canvas-container .canvas-item .canvas-item-text')).toHaveText('最初の付箋');
+    });
+
+    test('AC-5: ツリーの md・.out をキャンバスへ D&D するとリンクカードになり、元のタイトル（md は冒頭も）が出る', async ({ page }) => {
+        const env = await boot(page);
+        await page.locator('#filePanelAddCanvas').click();
+        const input = page.locator('#notesFileList .file-panel-item.is-canvas input.file-panel-rename-input');
+        await input.fill('地図');
+        await input.press('Enter');
+        await env.pump();
+        const entry = env.fm.listFiles().find((f: any) => f.kind === 'canvas');
+        const canvasPath: string = entry.filePath;
+        await expect(page.locator('.canvas-container .canvas-root')).toBeVisible();
+
+        const mdId = path.basename(env.mdPath, '.md');
+        const outId = path.basename(env.outPath, '.out');
+        await dragTreeRowToCanvas(page, mdId, 200, 160);
+        await dragTreeRowToCanvas(page, outId, 520, 160);
+        await env.pump();   // リンクの解決（host が元から引く — D2）
+
+        const cards = page.locator('.canvas-container .canvas-item');
+        await expect(cards).toHaveCount(2);
+        const mdCard = cards.filter({ has: page.locator('.canvas-link-title', { hasText: 'メモ' }) });
+        await expect(mdCard).toHaveCount(1);
+        await expect(mdCard.locator('.canvas-link-excerpt')).toHaveText('本文の最初の行');
+        await expect(cards.filter({ has: page.locator('.canvas-link-title', { hasText: '計画' }) })).toHaveCount(1);
+
+        // 保存される link は fractal://（タイトル・冒頭はファイルに持たない — D2）
+        const mdLink = L.buildMdLink(env.folderName, mdId);
+        const outLink = L.buildOutLink(env.folderName, outId);
+        await expect.poll(async () => {
+            await env.pump();
+            const c = JSON.parse(fs.readFileSync(canvasPath, 'utf8'));
+            return c.items.filter((it: any) => it.type === 'link').map((it: any) => it.link).sort();
+        }).toEqual([mdLink, outLink].sort());
+        const c = JSON.parse(fs.readFileSync(canvasPath, 'utf8'));
+        for (const it of c.items) {
+            expect(Object.keys(it)).not.toContain('title');
+            expect(Object.keys(it)).not.toContain('excerpt');
+        }
+
+        // canvas の行もドラッグすると canvas のリンクを積む（ほかの canvas に置ける）。添付ファイルの行は積まない
+        const raw = await page.evaluate((id) => {
+            const src = document.querySelector(`#notesFileList [data-item-id="${id}"]`) as HTMLElement;
+            const dt = new DataTransfer();
+            src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+            const v = dt.getData('application/x-fractal-tree-links');
+            src.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+            return v;
+        }, entry.id);
+        expect(JSON.parse(raw).urls).toEqual([L.buildCanvasLink(env.folderName, entry.id)]);
+    });
+
+    test('AC-5: 右クリック「リンクを置く」で選んだ md がリンクカードになり、Cmd+クリックで新しいタブ・ダブルクリックで元を開く（D7 / D8）', async ({ page }) => {
+        const env = await boot(page);
+        await page.locator('#filePanelAddCanvas').click();
+        const input = page.locator('#notesFileList .file-panel-item.is-canvas input.file-panel-rename-input');
+        await input.fill('置き場');
+        await input.press('Enter');
+        await env.pump();
+        await expect(page.locator('.canvas-container .canvas-root')).toBeVisible();
+
+        const mdId = path.basename(env.mdPath, '.md');
+        const mdLink = L.buildMdLink(env.folderName, mdId);
+        env.platform.picks.push(mdLink);
+        const vp = page.locator('.canvas-container .canvas-viewport');
+        const box = (await vp.boundingBox())!;
+        await page.mouse.click(box.x + 260, box.y + 220, { button: 'right' });
+        const item = page.locator('.notes-canvas-context-menu [data-canvas-menu="place-link"]');
+        await expect(item).toBeVisible();
+        await item.click();
+        const handled = await env.pump();
+        expect(handled.find((m) => m.type === 'notesCanvasPlaceLink')).toBeTruthy();
+        const card = page.locator('.canvas-container .canvas-item');
+        await expect(card).toHaveCount(1);
+        await expect(card.locator('.canvas-link-title')).toHaveText('メモ');
+
+        // Cmd/Ctrl+クリック → 同じ note の md は webview 内の新しいタブ（host が実体を引いて openInWebviewTab）
+        const cb = (await card.boundingBox())!;
+        await page.keyboard.down(process.platform === 'darwin' ? 'Meta' : 'Control');
+        await page.mouse.click(cb.x + 30, cb.y + 30);
+        await page.keyboard.up(process.platform === 'darwin' ? 'Meta' : 'Control');
+        const h2 = await env.pump();
+        expect(h2.find((m) => m.type === 'notesOpenCanvasLinkInNewTab')).toMatchObject({ href: mdLink });
+        await expect.poll(async () => page.evaluate(() => (window as any).__testApi.tabManager.getTabs().map((t: any) => t.kind))).toEqual(['canvas', 'md']);
+        expect(handled.concat(h2).some((m) => m.type === 'notesOpenFile' && m.filePath === env.mdPath)).toBe(true);
+
+        // ダブルクリック → 既存の openLink（fractal:// は In-App リンクの解決へ）
+        await page.evaluate(() => {
+            const tm = (window as any).__testApi.tabManager;
+            tm.activateTab(tm.getTabs()[0].id);
+        });
+        await env.pump();
+        const card2 = page.locator('.canvas-container .canvas-item');
+        await expect(card2).toHaveCount(1);
+        const cb2 = (await card2.boundingBox())!;
+        await page.mouse.dblclick(cb2.x + 30, cb2.y + 30);
+        await env.pump();
+        expect(env.platform.navigated).toEqual([mdLink]);
+    });
+
+    test('AC-5: ツリーの複数選択（md + .out）を canvas へ D&D すると全部リンクカードになり、「外しました」の通知は出ない', async ({ page }) => {
+        const env = await boot(page);
+        await page.locator('#filePanelAddCanvas').click();
+        const input = page.locator('#notesFileList .file-panel-item.is-canvas input.file-panel-rename-input');
+        await input.fill('まとめ');
+        await input.press('Enter');
+        await env.pump();
+        await expect(page.locator('.canvas-container .canvas-root')).toBeVisible();
+        const mdId = path.basename(env.mdPath, '.md');
+        const outId = path.basename(env.outPath, '.out');
+        const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+        // cmd/ctrl+click = 開かずに選択に足す（FR-MSEL-03）
+        await page.locator(`#notesFileList [data-item-id="${mdId}"]`).click({ modifiers: [mod] });
+        await page.locator(`#notesFileList [data-item-id="${outId}"]`).click({ modifiers: [mod] });
+        await dragTreeRowToCanvas(page, mdId, 300, 200);
+        const handled = await env.pump();
+        await expect(page.locator('.canvas-container .canvas-item')).toHaveCount(2);
+        await expect(page.locator('.canvas-container .canvas-link-title', { hasText: '計画' })).toHaveCount(1);
+        await expect(page.locator('.canvas-container .canvas-link-title', { hasText: 'メモ' })).toHaveCount(1);
+        expect(handled.filter((m) => m.type === 'notifyError')).toEqual([]);
+
+        // 対: canvas を含む選択を canvas 以外（outliner）へ落とすと、canvas は外して 1 回だけ知らせる（黙って落とさない）
+        await page.locator(`#notesFileList [data-item-id="${outId}"]`).click();
+        await env.pump();
+        await expect(page.locator('.outliner-container')).toBeVisible();
+        const canvasId = env.fm.listFiles().find((f: any) => f.kind === 'canvas').id;
+        await page.locator(`#notesFileList [data-item-id="${mdId}"]`).click({ modifiers: [mod] });
+        await page.locator(`#notesFileList [data-item-id="${canvasId}"]`).click({ modifiers: [mod] });
+        const notified = await page.evaluate(({ mdId }) => {
+            const api = (window as any).__testApi;
+            api.notesMessages.length = 0;
+            const src = document.querySelector(`#notesFileList [data-item-id="${mdId}"]`) as HTMLElement;
+            const tree = document.querySelector('.outliner-tree') as HTMLElement;
+            const dt = new DataTransfer();
+            src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+            const r = tree.getBoundingClientRect();
+            tree.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 20, clientY: r.top + 20 }));
+            tree.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 20, clientY: r.top + 20 }));
+            const end = new DragEvent('dragend', { bubbles: true });
+            Object.defineProperty(end, 'dataTransfer', { value: { dropEffect: 'copy', getData: () => '' } });
+            src.dispatchEvent(end);
+            return api.notesMessages.filter((m: any) => m.type === 'notifyError').map((m: any) => m.message);
+        }, { mdId });
+        // 選択は .out（クリックで開いた行）+ md + canvas。通知は 1 回にまとめる（.out の分と canvas の分）
+        expect(notified).toHaveLength(1);
+        expect(notified[0]).toContain('1 canvas file(s) skipped — canvases cannot be dropped here.');
+    });
+
+    test('AC-5: フォルダビュー（linkedfd）を開くと canvas は隠れ（1 面ずつ）、編集中の付箋の文字も保存される', async ({ page }) => {
+        const env = await boot(page);
+        const entry = await createCanvasViaTree(page, env, '下書き');
+        await page.locator('.canvas-container [data-canvas-action="add-sticky"]').click();
+        await expect(page.locator('.canvas-item--editing .canvas-item-text')).toBeVisible();
+        await page.keyboard.type('書きかけ');   // Escape しないまま別の面へ
+        await page.evaluate(() => (window as any).__folderViewDispatcher.showFolderView('fl-x', 'Docs'));
+        await expect(page.locator('.canvas-container')).toBeHidden();
+        await expect(page.locator('#folderViewContainer')).toBeVisible();
+        expect(await page.evaluate(() => (window as any).__notesCanvasDispatcher.isCanvasShown())).toBe(false);
+        await expect.poll(async () => {
+            await env.pump();
+            return JSON.parse(fs.readFileSync(entry.filePath, 'utf8')).items.map((it: any) => it.text);
+        }).toEqual(['書きかけ']);
+    });
+
+    test('AC-5: ツリーで canvas を選んで Cmd+C → ツリーで Cmd+V すると canvas が複製される（webview の clipboard の経路 — L-20261105）', async ({ page }) => {
+        const env = await boot(page);
+        const entry = await createCanvasViaTree(page, env, '複製元');
+        const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+        await page.evaluate(() => navigator.clipboard.writeText('SENTINEL'));
+        await page.evaluate((id) => {
+            const el = document.querySelector(`.file-panel-item[data-item-id="${id}"]`) as HTMLElement;
+            el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            (document.getElementById('notesFileList') as HTMLElement).focus();
+        }, entry.id);
+        await page.keyboard.press(`${mod}+c`);
+        await page.waitForTimeout(250);
+        const clip = await page.evaluate(async () => {
+            const out: Record<string, string> = {};
+            for (const it of await navigator.clipboard.read()) {
+                for (const t of ['text/plain', 'text/html']) { if (it.types.includes(t)) { out[t] = await (await it.getType(t)).text(); } }
+            }
+            return out;
+        });
+        const m = (clip['text/html'] || '').match(/data-fractal-tree-clip="([^"]*)"/);
+        expect(m, 'canvas だけの選択で clipboard に何も書かれない（前の中身が残る）').not.toBeNull();
+        const meta = JSON.parse(decodeURIComponent(m![1]));
+        expect(meta.items.map((it: any) => [it.kind, it.id])).toEqual([['canvas', entry.id]]);
+
+        await page.evaluate((c) => {
+            (document.getElementById('notesFileList') as HTMLElement).focus();
+            const dt = new DataTransfer();
+            for (const k of Object.keys(c)) { dt.setData(k, c[k]); }
+            document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        }, clip);
+        const handled = await env.pump();
+        expect(handled.find((x) => x.type === 'pasteTreeClip')).toBeTruthy();
+        const canvases = env.fm.listFiles().filter((f: any) => f.kind === 'canvas');
+        expect(canvases.map((f: any) => f.title).sort()).toEqual(['複製元', '複製元-1']);
+        await expect(page.locator('#notesFileList .file-panel-item.is-canvas')).toHaveCount(2);
+    });
+
+    test('AC-5: ツリーの添付・フォルダを canvas へ落としても行の id の付箋にしない（何も置かず 1 回知らせる）。混ざった選択はリンクだけ置いて残りを知らせる', async ({ page }) => {
+        const env = await boot(page);
+        const attId = env.fm.registerTreeFile('資料.pdf', '資料.pdf', null, 0, Buffer.from('%PDF-1.4'));
+        await refreshTree(page, env);
+        await createCanvasViaTree(page, env, '置き場');
+        await expect(page.locator(`#notesFileList [data-item-id="${attId}"]`)).toBeVisible();
+        await page.evaluate(() => { (window as any).__testApi.notesMessages.length = 0; });
+        await dragTreeRowToCanvas(page, attId, 200, 160);
+        await page.waitForTimeout(400);
+        await expect(page.locator('.canvas-container .canvas-item')).toHaveCount(0);
+        let notes = await page.evaluate(() => (window as any).__testApi.notesMessages.filter((m: any) => m.type === 'notifyError').map((m: any) => m.message));
+        expect(notes).toEqual(['1 item(s) skipped — only Markdown, outline and canvas items can be placed on a canvas.']);
+
+        // md + 添付の複数選択: md はリンクカード、添付は外して知らせる（黙って落とさない）
+        const mdId = path.basename(env.mdPath, '.md');
+        const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+        // cmd/ctrl+click = 開かずに選択に足す（FR-MSEL-03）。前の drag で選ばれた行はそのまま（押すと外れる）
+        for (const id of [mdId, attId]) {
+            const row = page.locator(`#notesFileList [data-item-id="${id}"]`);
+            if (!(await row.evaluate((el) => el.classList.contains('file-panel-selected')))) { await row.click({ modifiers: [mod] }); }
+        }
+        await expect(page.locator('#notesFileList .file-panel-selected')).toHaveCount(2);
+        await page.evaluate(() => { (window as any).__testApi.notesMessages.length = 0; });
+        await dragTreeRowToCanvas(page, mdId, 300, 200);
+        const handled = await env.pump();   // リンクの解決（host が元から引く）。webview の通知（notifyError）もここで host へ渡る
+        await expect(page.locator('.canvas-container .canvas-item')).toHaveCount(1);
+        await expect(page.locator('.canvas-container .canvas-link-title')).toHaveText('メモ');
+        notes = handled.filter((m: any) => m.type === 'notifyError').map((m: any) => m.message);
+        expect(notes).toEqual(['1 item(s) skipped — only Markdown, outline and canvas items can be placed on a canvas.']);
+    });
+
+    test('AC-5: 付箋の文字の編集中の右クリックは既定のメニューのまま（「リンクを置く」を出さない）', async ({ page }) => {
+        const env = await boot(page);
+        await createCanvasViaTree(page, env, '右クリック');
+        await page.locator('.canvas-container [data-canvas-action="add-sticky"]').click();
+        const ed = page.locator('.canvas-item--editing .canvas-item-text');
+        await expect(ed).toBeVisible();
+        expect(await ed.getAttribute('contenteditable')).toBe('plaintext-only');
+        const b = (await ed.boundingBox())!;
+        await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2, { button: 'right' });
+        await page.waitForTimeout(150);
+        await expect(page.locator('.notes-canvas-context-menu')).toHaveCount(0);
+        // 編集していない所の右クリックは今までどおり
+        await page.keyboard.press('Escape');
+        const vp = (await page.locator('.canvas-container .canvas-viewport').boundingBox())!;
+        await page.mouse.click(vp.x + 40, vp.y + vp.height - 40, { button: 'right' });   // 右下はミニマップ
+        await expect(page.locator('.notes-canvas-context-menu [data-canvas-menu="place-link"]')).toBeVisible();
+    });
+
+    test('AC-5: canvas に focus があるときの Cmd+F / Cmd+N は隠れた outliner に効かない（検索欄を開かない・node を足さない・focus を取らない）', async ({ page }) => {
+        const env = await boot(page);
+        const nodesBefore = await page.evaluate(() => document.querySelectorAll('.outliner-container .outliner-node').length);
+        await createCanvasViaTree(page, env, '検索');
+        await page.locator('.canvas-container .canvas-root').focus();
+        const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+        await page.keyboard.press(`${mod}+f`);
+        await page.keyboard.press(`${mod}+n`);
+        await page.waitForTimeout(200);
+        const box = await page.evaluate(() => {
+            const b = document.querySelector('.outliner-search-replace-box') as HTMLElement | null;
+            return b ? b.style.display : 'none';
+        });
+        expect(box).toBe('none');
+        expect(await page.evaluate(() => document.querySelectorAll('.outliner-container .outliner-node').length)).toBe(nodesBefore);
+        expect(await page.evaluate(() => !!(document.activeElement && document.activeElement.closest('.canvas-container')))).toBe(true);
+    });
+
+    test('AC-5: 外で書き換えた canvas に、古い中身を元にした画面の編集が届いても外の変更を消さず、画面を外の中身で読み直す（D6 の楽観ロック）', async ({ page }) => {
+        const env = await boot(page);
+        const entry = await createCanvasViaTree(page, env, '共有');
+        // 外（MCP の rename・別の画面・同期）が書いた。webview にはまだ届いていない（watcher の前）
+        const ext = JSON.parse(fs.readFileSync(entry.filePath, 'utf8'));
+        ext.title = '外の名前';
+        ext.items = [{ id: 'x1', type: 'sticky', x: 0, y: 0, w: 160, h: 120, text: '外の付箋', color: 'yellow' }];
+        const extText = JSON.stringify(ext, null, 2) + '\n';
+        fs.writeFileSync(entry.filePath, extText);
+        // 画面は古い中身のまま編集する
+        await page.locator('.canvas-container [data-canvas-action="add-shape"][data-shape="rect"]').click();
+        await expect.poll(async () => {
+            await env.pump();
+            return env.platform.infos.length;
+        }).toBe(1);
+        expect(fs.readFileSync(entry.filePath, 'utf8')).toBe(extText);
+        await expect(page.locator('.canvas-container .canvas-item[data-id="x1"] .canvas-item-text')).toHaveText('外の付箋');
+        await expect(page.locator('.canvas-container .canvas-item')).toHaveCount(1);
+        // 読み直した後の編集は書ける
+        await page.locator('.canvas-container [data-canvas-action="add-shape"][data-shape="rect"]').click();
+        await expect.poll(async () => {
+            await env.pump();
+            return JSON.parse(fs.readFileSync(entry.filePath, 'utf8')).items.map((it: any) => it.type);
+        }).toEqual(['sticky', 'shape']);
+        expect(JSON.parse(fs.readFileSync(entry.filePath, 'utf8')).title).toBe('外の名前');
+    });
+});

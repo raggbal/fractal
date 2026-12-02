@@ -130,6 +130,13 @@ const sidePanelOverflowScript = fs.readFileSync(path.join(__dirname, '../src/web
 const notesHistoryPanelScript = fs.readFileSync(path.join(__dirname, '../src/shared/notes-history-panel.js'), 'utf-8');
 // sprint 20260723-233506: webview 内マルチタブ Tab Manager（本番 notesWebviewContent と同じ実体を inline）
 const notesTabManagerScript = fs.readFileSync(path.join(__dirname, '../src/shared/notes-tab-manager.js'), 'utf-8');
+// spec 20261201-1713-canvas D3: キャンバスの面（正典 canvas-model → 描画 → 本体 → Notes の面の切替）。
+// 本番 notesWebviewContent.ts と同じ実体・同じ順で inline（standalone build は src 変更だけでは反映されない）
+const canvasModelScript = fs.readFileSync(path.join(__dirname, '../src/shared/canvas-model.js'), 'utf-8');
+const canvasRenderScript = fs.readFileSync(path.join(__dirname, '../src/webview/canvas-render.js'), 'utf-8');
+const canvasScript = fs.readFileSync(path.join(__dirname, '../src/webview/canvas.js'), 'utf-8');
+const canvasCss = fs.readFileSync(path.join(__dirname, '../src/webview/canvas.css'), 'utf-8');
+const notesCanvasDispatcherScript = fs.readFileSync(path.join(__dirname, '../src/shared/notes-canvas-dispatcher.js'), 'utf-8');
 
 // サイドパネルHTML生成
 const { generateSidePanelHtml, generateEditorBodyHtml } = require(editorBodyHtmlPath);
@@ -553,6 +560,33 @@ const testNotesHostBridge = `
         onFileListChanged: function(handler) {
             window.__notesFileListHandler = handler;
         },
+        // spec 20261201-1713-canvas: キャンバスの口（本番 notes-host-bridge.js のミラー。type は本番の host message と同じ —
+        // spec が node 側の handleNotesMessage にそのまま渡して往復させられる）
+        createCanvasFile: function(title, parentId, afterId) {
+            window.__testApi.notesMessages.push({ type: 'notesCreateCanvasFile', title: title, parentId: parentId || null, afterId: afterId || null });
+        },
+        saveCanvas: function(filePath, content, baseHash) {
+            window.__testApi.notesMessages.push({ type: 'notesSaveCanvas', filePath: filePath, content: content, baseHash: typeof baseHash === 'string' ? baseHash : null });
+        },
+        resolveCanvasLinks: function(filePath, urls) {
+            window.__testApi.notesMessages.push({ type: 'notesResolveCanvasLinks', filePath: filePath, urls: (urls || []).slice() });
+        },
+        openCanvasLink: function(href) {
+            if (String(href || '').indexOf('fractal://') !== 0) { return; }   // 本番と同じ（D2: fractal:// だけ）
+            window.__testApi.notesMessages.push({ type: 'openLink', href: href });
+        },
+        openCanvasLinkInNewTab: function(href) {
+            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasLinkInNewTab', href: href });
+        },
+        saveCanvasImage: function(filePath, requestId, dataUrl, fileName) {
+            window.__testApi.notesMessages.push({ type: 'notesSaveCanvasImage', filePath: filePath, requestId: requestId, dataUrl: dataUrl, fileName: fileName });
+        },
+        resolveCanvasPastePaths: function(filePath, requestId, paths) {
+            window.__testApi.notesMessages.push({ type: 'notesResolveCanvasPastePaths', filePath: filePath, requestId: requestId, paths: (paths || []).slice() });
+        },
+        canvasPlaceLink: function(filePath, clientX, clientY) {
+            window.__testApi.notesMessages.push({ type: 'notesCanvasPlaceLink', filePath: filePath, clientX: clientX, clientY: clientY });
+        },
         s3Sync: function() {},
         s3RemoteDeleteAndUpload: function() {},
         s3LocalDeleteAndDownload: function() {},
@@ -582,6 +616,7 @@ const html = `<!DOCTYPE html>
     <style>${stylesContent}</style>
     <style>${outlinerCss}</style>
     <style>${notesCss}</style>
+    <style>${canvasCss}</style>
 </head>
 <body>
     <div class="notes-layout" data-note-folder-name="">
@@ -643,6 +678,8 @@ const html = `<!DOCTYPE html>
             <div class="markdown-container" style="display:none">
                 ${markdownPaneHtml}
             </div>
+            <!-- spec 20261201-1713-canvas D3: キャンバスの面（本番 notesWebviewContent.ts と同位置） -->
+            <div class="canvas-container" style="display:none"></div>
             <!-- sprint 20260724-042927 (FR-SPC-01): サイドパネルを .notes-main-wrapper 内に配置（本番と同位置） -->
             ${sidePanelHtml}
         </div>
@@ -747,6 +784,18 @@ const html = `<!DOCTYPE html>
     </script>
     <script>
     __NOTES_MD_DISPATCHER_SCRIPT__
+    </script>
+    <script>
+    __CANVAS_MODEL_SCRIPT__
+    </script>
+    <script>
+    __CANVAS_RENDER_SCRIPT__
+    </script>
+    <script>
+    __CANVAS_SCRIPT__
+    </script>
+    <script>
+    __NOTES_CANVAS_DISPATCHER_SCRIPT__
     </script>
     <style>__PDF_VIEWER_CSS2__</style>
     <script>
@@ -919,6 +968,14 @@ const html = `<!DOCTYPE html>
         },
         deliverUpdate: function(msg) { window.__hostMessageHandler(msg); },
     });
+    // spec 20261201-1713-canvas D3: 本番 notesWebviewContent と同じ canvas dispatcher（受け口は md dispatcher と同じく配列経由）
+    window.__testApi.canvasDispatcher = window.__initNotesCanvasDispatcher({
+        bridge: window.notesHostBridge,
+        subscribe: function(handler) {
+            window.__hostMessageHandlers = window.__hostMessageHandlers || [];
+            window.__hostMessageHandlers.push(handler);
+        },
+    });
     // FR-HP: 最近開いたファイル履歴パネル（test bridge は messages 記録）。
     // 履歴データは __testApi.loadHistory で注入可能。
     window.__testApi.initHistoryPanel = function(history, height, collapsed) {
@@ -946,10 +1003,27 @@ const html = `<!DOCTYPE html>
     };
     // sprint 20260723-233506: Tab Manager（webview 内マルチタブ）。E2E から driveできるよう __testApi に露出。
     // scroll owner は本番同様 kind で .outliner-scroll-content / .editor-wrapper を返す。
-    window.__testApi.initTabManager = function() {
+    window.__testApi.initTabManager = function(opts) {
         function activeKind() {
+            if (window.__notesCanvasDispatcher && window.__notesCanvasDispatcher.isCanvasShown()) return 'canvas';
             var oc = document.querySelector('.outliner-container');
             return (oc && oc.style.display !== 'none') ? 'out' : 'md';
+        }
+        // opts.syncFromHost: 本番 notesWebviewContent.ts の「updateData（fileChangeId あり）→ syncActiveFile」配線のミラー
+        // （既存 spec は自分で syncActiveFile を呼ぶので既定は off）
+        if (opts && opts.syncFromHost) {
+            window.__hostMessageHandlers = window.__hostMessageHandlers || [];
+            window.__hostMessageHandlers.push(function(m) {
+                if (!m || !window.__testApi.tabManager) return;
+                // host からの「webview 内タブで開く」（本番の openInWebviewTab の受け口のミラー）
+                if (m.type === 'openInWebviewTab' && m.filePath) {
+                    window.__testApi.tabManager.openInNewTab(m.filePath, m.kind || 'md', m.title || undefined, m.extra || undefined);
+                    return;
+                }
+                if (m.type !== 'updateData' || m.fileChangeId === undefined) return;
+                var fp = (m.kind === 'md' || m.kind === 'canvas') ? m.filePath : m.outFileKey;
+                if (fp) window.__testApi.tabManager.syncActiveFile(fp, m.kind === 'md' ? 'md' : (m.kind === 'canvas' ? 'canvas' : 'out'), m.title || undefined);
+            });
         }
         window.__testApi.tabManager = window.__initNotesTabManager({
             tabBarEl: document.getElementById('notesTabBar'),
@@ -1008,6 +1082,10 @@ result = safeReplace(result, '__SHORTCUT_LIST_SCRIPT__', shortcutListScript);
 result = safeReplace(result, '__SHORTCUT_HUD_SCRIPT__', shortcutHudScript);
 result = safeReplace(result, '__NOTES_FILE_PANEL_SCRIPT__', notesFilePanelScript);
 result = safeReplace(result, '__NOTES_MD_DISPATCHER_SCRIPT__', notesMdDispatcherScript);
+result = safeReplace(result, '__CANVAS_MODEL_SCRIPT__', canvasModelScript);
+result = safeReplace(result, '__CANVAS_RENDER_SCRIPT__', canvasRenderScript);
+result = safeReplace(result, '__CANVAS_SCRIPT__', canvasScript);
+result = safeReplace(result, '__NOTES_CANVAS_DISPATCHER_SCRIPT__', notesCanvasDispatcherScript);
 result = safeReplace(result, '__PDF_VIEWER_CSS2__', fs.existsSync(path.join(__dirname, '../media/pdfjs-viewer/pdf_viewer.css')) ? fs.readFileSync(path.join(__dirname, '../media/pdfjs-viewer/pdf_viewer.css'), 'utf-8') : '');
 result = safeReplace(result, '__FILE_VIEWER_SCRIPT2__', fileViewerScript2);
 result = safeReplace(result, '__VIEWER_DISPATCHER_SCRIPT__', viewerDispatcherScript);

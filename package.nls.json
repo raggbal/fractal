@@ -1,4 +1,5 @@
 {
+  "command.newCanvas.title": "New Canvas",
   "config.awsAccessKeyId.description": "For S3 sync and translation (Amazon Translate). Leave the access key ID and the secret access key empty to use your AWS CLI credentials (environment variables, the profile in ~/.aws, SSO).",
   "config.awsAccessKeyId.title": "AWS access key ID",
   "config.awsRegion.description": "For example ap-northeast-1. Empty: the region of your AWS CLI profile, or us-east-1. S3 sync follows the bucket's region by itself.",
@@ -45,5 +46,6 @@
   "config.translateTerminology.description": "A CSV or TMX file of your terms (absolute, ~, or relative to the workspace), or the name of a terminology already in Amazon Translate. Upload a file with \"Fractal: Update Translate Terminology\" (it is named after the file).",
   "config.translateTerminology.title": "Translation terminology",
   "config.viewerHtmlAllowScripts.description": "Run the scripts of HTML files opened in the file viewer, in a sandbox. The scripts can see the images, styles, fonts and scripts next to the HTML that the viewer embeds into the page, but no other files; fetch / XHR are blocked. Each file can still be switched with the viewer's \"Allow scripts\" button.",
-  "config.viewerHtmlAllowScripts.title": "Run scripts in HTML files"
+  "config.viewerHtmlAllowScripts.title": "Run scripts in HTML files",
+  "customEditor.canvas.displayName": "Fractal Canvas"
 }

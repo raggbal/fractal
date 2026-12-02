@@ -33961,9 +33961,10 @@ if (!window.__SKIP_EDITOR_AUTO_INIT__) {
      * @param {object[]} fileItems   tree-file payload の items（`{ id, seq? }`）
      * @param {object[]} [folderItems] tree-folder payload の items（`{ id, seq? }`。FR-FDP-01 / TASK-03 で追加）
      * @param {object[]} [outItems] `.out` の items（`{ id, filePath?, seq? }`。W10: ツリーの clipboard だけが使う。D&D は載せない）
-     * @returns {{kind:'md'|'file'|'folder'|'out', id:string, filePath:string|null}[]} seq 昇順（同値は md → file → folder → out → 配列順）
+     * @param {object[]} [canvasItems] canvas の items（`{ id, seq? }`。spec 20261201-1713-canvas: ツリーの clipboard だけが使う。D&D は載せない）
+     * @returns {{kind:'md'|'file'|'folder'|'out'|'canvas', id:string, filePath:string|null}[]} seq 昇順（同値は md → file → folder → out → canvas → 配列順）
      */
-    function mergeTreeItemsBySeq(mdItems, fileItems, folderItems, outItems) {
+    function mergeTreeItemsBySeq(mdItems, fileItems, folderItems, outItems, canvasItems) {
         var buf = [];
         var push = function (list, kind) {
             for (var i = 0; i < (list || []).length; i++) {
@@ -33980,6 +33981,7 @@ if (!window.__SKIP_EDITOR_AUTO_INIT__) {
         push(fileItems, 'file');
         push(folderItems, 'folder');   // FR-FDP-01（TASK-03）: 3 種目。未指定なら push が空扱いで従来と同一
         push(outItems, 'out');         // W10: 4 種目（ツリーの clipboard 専用）。未指定なら従来と同一
+        push(canvasItems, 'canvas');   // spec 20261201-1713-canvas: 5 種目（ツリーの clipboard 専用）。未指定なら従来と同一
         buf.sort(function (a, b) { return a.seq !== b.seq ? a.seq - b.seq : a.ord - b.ord; });
         var out = [];
         for (var j = 0; j < buf.length; j++) { out.push({ kind: buf[j].kind, id: buf[j].id, filePath: buf[j].filePath }); }
@@ -53437,7 +53439,8 @@ var Outliner = (function() {
                 case 'updateData':
                     // ADR-008: kind === 'md' の updateData は notes webview の markdown
                     // dispatcher が処理する。outliner はノータッチ。
-                    if (msg.kind === 'md') {
+                    // spec 20261201-1713-canvas D3: kind === 'canvas' も notes-canvas-dispatcher.js が処理する（同上）
+                    if (msg.kind === 'md' || msg.kind === 'canvas') {
                         break;
                     }
                     // --- AC-6: 同じファイルの外部変更（基準付き）→ 画面の未送信の編集と 3-way で取り込む ---
@@ -54527,6 +54530,15 @@ var Outliner = (function() {
 
     // --- グローバルキーハンドラ ---
 
+    /**
+     * Notes で outliner の面を隠しているか（md / canvas / フォルダビューを出している間 — 各 dispatcher が display:none にする）。
+     * 隠れている間の document レベルのショートカット（検索・新規ノード）は不可視の outliner に効くだけなので受けない
+     */
+    function isOutlinerPaneHidden() {
+        var oc = document.querySelector('.outliner-container');
+        return !!(oc && oc.style.display === 'none');
+    }
+
     function setupKeyHandlers() {
         // 左サイドパネル S3 sync 中は全キー入力を swallow（sync-lock 中の編集を防ぐ）
         document.addEventListener('keydown', function(e) {
@@ -54594,12 +54606,15 @@ var Outliner = (function() {
             //   (サイドパネル MD エディタにフォーカスがある場合は editor.js 側に委譲)
             //   (Notes md メインペイン .markdown-container フォーカスも editor.js 側に委譲 —
             //    ここで先取りすると不可視の outliner 検索が開くだけで md 内検索が死ぬ)
+            //   (Notes canvas .canvas-container フォーカス・outliner の面を隠している間も同型 — 先取りすると不可視の
+            //    outliner 検索が開くだけで VS Code の検索にも届かない。spec 20261201-1713-canvas)
             if ((e.metaKey || e.ctrlKey) && !e.altKey) {
                 var ae = document.activeElement;
                 var inBox = !!(textSearchBox && ae && textSearchBox.contains(ae));
                 var inSidePanel = !!(ae && ae.closest && ae.closest('.side-panel-editor-root'));
                 var inMdPane = !!(ae && ae.closest && ae.closest('.markdown-container'));
-                if (!inBox && !inSidePanel && !inMdPane) {
+                var inCanvasPane = !!(ae && ae.closest && ae.closest('.canvas-container'));
+                if (!inBox && !inSidePanel && !inMdPane && !inCanvasPane && !isOutlinerPaneHidden()) {
                     if (!e.shiftKey && (e.key === 'f' || e.key === 'F')) {
                         e.preventDefault();
                         e.stopPropagation();
@@ -54656,8 +54671,9 @@ var Outliner = (function() {
                 }
                 return;
             }
-            // Ctrl/Cmd+N: 新規ノード
-            if ((e.metaKey || e.ctrlKey) && e.key === 'n') {
+            // Ctrl/Cmd+N: 新規ノード（outliner の面を隠している間 — Notes の md / canvas / フォルダビュー — は作らない。
+            // 作ると不可視の outliner に node が足され、focus も奪う）
+            if ((e.metaKey || e.ctrlKey) && e.key === 'n' && !isOutlinerPaneHidden()) {
                 e.preventDefault();
                 saveSnapshot();
                 var newNode = model.addNode(null, model.rootIds[model.rootIds.length - 1], '');

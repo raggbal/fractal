@@ -75,6 +75,10 @@
         try {
             if (window.__folderViewDispatcher) { window.__folderViewDispatcher.hideFolderView(); }
         } catch { /* folder view 不在は正常 */ }
+        // canvas と排他（spec 20261201-1713-canvas D3 — destroy で canvas の未送信の保存を flush してから隠す）
+        try {
+            if (window.__notesCanvasDispatcher) { window.__notesCanvasDispatcher.hideCanvas(); }
+        } catch { /* canvas 不在は正常 */ }
         const container = ensureContainer();
         ensureToggleStyle();
         // 表示前に必ず再構築（stale 表示の構造的防止 — 前回の内容を持ち越さない）

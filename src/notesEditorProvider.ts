@@ -4,7 +4,7 @@ import * as path from 'path';
 import { extractFirstH1 } from './shared/md-h1-utils';
 import { NotesFileManager } from './shared/notes-file-manager';
 import {
-    handleNotesMessage, NotesSender, NotesPlatformActions,
+    handleNotesMessage, NotesSender, NotesPlatformActions, postCanvasExternalUpdate,
     treeFileImportIntoOut, treeFileAttachIntoMd, treeMdLinkIntoMd, treeFileAttachToMdEditor,
     outNodeAssetsAttachToMdItem, importMdFileLinkIntoOutFile, linkMdLinkIntoMdItem, importMdSubpageIntoOut,
     registerExternalDroppedFolder, buildExportNodesFromOutData, sendFolderViewList,
@@ -101,7 +101,7 @@ import { saveDroppedMdAsSubpage, saveDroppedMdAsSubpageFromPath, dataUrlToUtf8, 
  * vscode API に触らない純関数として export する（host 実コードを unit spec からそのまま検証するため）。
  */
 export type FileTabResolution =
-    | { kind: 'md' | 'out' }
+    | { kind: 'md' | 'out' | 'canvas' }
     | { kind: 'file'; viewerKind: string }
     | { degrade: 'not-viewer' | 'too-large' };
 
@@ -111,6 +111,8 @@ export function resolveWebviewTabKind(
     statSize?: number | null,
 ): FileTabResolution {
     if (kindHint !== 'file') {
+        // spec 20261201-1713-canvas D3: .canvas は canvas のタブ
+        if (/\.canvas$/i.test(filePath)) { return { kind: 'canvas' }; }
         return { kind: /\.out$/i.test(filePath) ? 'out' : 'md' };
     }
     const vk = isViewerTarget(path.basename(filePath));
@@ -358,6 +360,8 @@ export class NotesEditorProvider {
         // 初期ファイルが .md（ext:'md' item）の場合は outliner でなく md ペインで開く。
         // md 本文を jsonContent に入れると webview の JSON.parse が落ちて空 outliner になる（バグ）。
         let initialMdContent: string | null = null;
+        // spec 20261201-1713-canvas D3: 初期ファイルが canvas なら canvas の面で開く（jsonContent に入れると outliner が壊れる）
+        let initialCanvasContent: string | null = null;
         if (!needsMigration) {
             // .note構造をロード（自動マイグレーション含む）
             fileManager.loadStructure();
@@ -383,7 +387,7 @@ export class NotesEditorProvider {
                 const content = fileManager.openFile(fp);
                 if (content !== null) {
                     currentFilePath = fp;
-                    if (fp.endsWith('.md')) { initialMdContent = content; } else { jsonContent = content; }
+                    if (fp.endsWith('.md')) { initialMdContent = content; } else if (fp.endsWith('.canvas')) { initialCanvasContent = content; } else { jsonContent = content; }
                 } else {
                     reportOpenFailure(fp);
                 }
@@ -391,7 +395,7 @@ export class NotesEditorProvider {
                 const content = fileManager.openFile(fileList[0].filePath);
                 if (content !== null) {
                     currentFilePath = fileList[0].filePath;
-                    if (currentFilePath.endsWith('.md')) { initialMdContent = content; } else { jsonContent = content; }
+                    if (currentFilePath.endsWith('.md')) { initialMdContent = content; } else if (currentFilePath.endsWith('.canvas')) { initialCanvasContent = content; } else { jsonContent = content; }
                 } else {
                     reportOpenFailure(fileList[0].filePath);
                 }
@@ -481,6 +485,10 @@ export class NotesEditorProvider {
                     initialMd: (initialMdContent !== null && currentFilePath) ? {
                         content: initialMdContent,
                         documentBaseUri: panel.webview.asWebviewUri(vscode.Uri.file(path.dirname(currentFilePath))).toString(),
+                    } : null,
+                    initialCanvas: (initialCanvasContent !== null && currentFilePath) ? {
+                        content: initialCanvasContent,
+                        imageBaseUri: panel.webview.asWebviewUri(vscode.Uri.file(path.dirname(currentFilePath))).toString(),
                     } : null,
                 }
             );
@@ -912,6 +920,8 @@ export class NotesEditorProvider {
                     it.id, sidePanelFilePath ?? fileManager.getCurrentFilePath() ?? '', keepSource, asBlock);
                 case 'file': return treeFileAttachToMdEditor(fileManager, senderRef, it.id, sidePanelFilePath, keepSource);
                 case 'folder': return { ok: false, reason: 'kind_unsupported' };
+                // spec 20261201-1713-canvas（ADRL-0125）: canvas を md に落とす意味論は無い（理由付きで集計に数える）
+                case 'canvas': return { ok: false, reason: 'kind_unsupported' };
                 default: return assertNeverKind(it);
             }
         };
@@ -920,6 +930,7 @@ export class NotesEditorProvider {
                 case 'md': return await platform.notesImportMdIntoOut?.(it.id, outFileId, senderRef, targetNodeId ?? null, position ?? null, true);
                 case 'file': return await platform.notesImportTreeFileAtPosition?.(it.id, outFileId, targetNodeId, position, senderRef);
                 case 'folder': return { ok: false, reason: 'kind_unsupported' };
+                case 'canvas': return { ok: false, reason: 'kind_unsupported' };
                 default: return assertNeverKind(it);
             }
         };
@@ -1049,6 +1060,38 @@ export class NotesEditorProvider {
             navigateInAppLink: (href: string) => {
                 vscode.commands.executeCommand('fractal.navigateInAppLink', href);
             },
+            // ── spec 20261201-1713-canvas ──
+            // D10: canvas のリンクカード・パスの貼り付けは登録した全一覧の和集合で解決する
+            getAllNoteFolders: () => this.folderProvider?.getAllFolders() || [fileManager.getMainFolderPath()],
+            // 画像の相対パス（item.src）の基点 = canvas の dir（note フォルダ = localResourceRoots に入っている）
+            getCanvasImageBaseUri: (canvasFilePath: string): string => {
+                if (!canvasFilePath) { return ''; }
+                this.ensureResourceRootForFile(panel, canvasFilePath);
+                return panel.webview.asWebviewUri(vscode.Uri.file(path.dirname(canvasFilePath))).toString();
+            },
+            // D8: 右クリック「リンクを置く」— この note の md / .out / canvas から選ぶ（複数可）。開いている canvas 自身は出さない
+            pickCanvasLinks: async (): Promise<string[]> => {
+                // eslint-disable-next-line @typescript-eslint/no-var-requires
+                const inApp = require('./shared/inapp-link-utils');
+                const folderName = path.basename(fileManager.getMainFolderPath());
+                const cur = fileManager.getCurrentFilePath();
+                const kindLabel = (k: string | undefined) => k === 'md' ? 'Markdown' : k === 'canvas' ? 'Canvas' : 'Outliner';
+                const picks = fileManager.listFiles()
+                    .filter((f) => (f.kind === 'md' || f.kind === 'out' || f.kind === 'canvas') && f.filePath !== cur)
+                    .map((f) => ({
+                        label: f.title || f.id,
+                        description: kindLabel(f.kind),
+                        url: f.kind === 'md' ? inApp.buildMdLink(folderName, f.id)
+                            : f.kind === 'canvas' ? inApp.buildCanvasLink(folderName, f.id)
+                            : inApp.buildOutLink(folderName, f.id),
+                    }));
+                if (picks.length === 0) { return []; }
+                const chosen = await vscode.window.showQuickPick(picks, {
+                    canPickMany: true,
+                    placeHolder: t('canvasPlaceLinkPick'),
+                });
+                return (chosen || []).map((c) => String(c.url));
+            },
             requestInsertLink: async (text: string, sender: { postMessage(msg: unknown): void }) => {
                 const linkUrl = await vscode.window.showInputBox({
                     prompt: t('enterUrl'),
@@ -1069,7 +1112,8 @@ export class NotesEditorProvider {
             },
             openFileInEditor: (filePath: string) => {
                 const uri = vscode.Uri.file(filePath);
-                vscode.commands.executeCommand('vscode.openWith', uri, 'fractal.editor');
+                // spec 20261201-1713-canvas D3: .canvas は canvas の custom editor（タブの「Open in Standalone」）
+                vscode.commands.executeCommand('vscode.openWith', uri, /\.canvas$/i.test(filePath) ? 'fractal.canvas' : 'fractal.editor');
             },
             openPageInSidePanel: async (filePath: string, lineNumber?: number, query?: string, occurrence?: number) => {
                 if (!fs.existsSync(filePath)) {
@@ -2771,6 +2815,7 @@ export class NotesEditorProvider {
                         case 'md': return await platform.notesImportMdIntoOut?.(it.id, targetOutId, senderRef, null, null, true);
                         case 'file': return treeFileImportIntoOut(fileManager, senderRef, it.id, targetOutId);
                         case 'folder': return { ok: false, reason: 'kind_unsupported' };
+                        case 'canvas': return { ok: false, reason: 'kind_unsupported' };
                         default: return assertNeverKind(it);
                     }
                 }, platformBatchDeps);
@@ -2783,6 +2828,7 @@ export class NotesEditorProvider {
                         case 'md': return treeMdLinkIntoMd(fileManager, senderRef, it.id, targetMdId);
                         case 'file': return treeFileAttachIntoMd(fileManager, senderRef, it.id, targetMdId);
                         case 'folder': return { ok: false, reason: 'kind_unsupported' };
+                        case 'canvas': return { ok: false, reason: 'kind_unsupported' };
                         default: return assertNeverKind(it);
                     }
                 }, platformBatchDeps);
@@ -3478,11 +3524,18 @@ export class NotesEditorProvider {
                     const refreshCurrentFile = fileManager.getCurrentFilePath();
                     let refreshJsonContent = '{"version":1,"rootIds":[],"nodes":{}}';
                     let refreshInitialMd: { content: string; documentBaseUri: string } | null = null;
+                    let refreshInitialCanvas: { content: string; imageBaseUri: string } | null = null;
                     if (refreshCurrentFile) {
                         const refreshContent = fileManager.openFile(refreshCurrentFile);
                         if (refreshContent !== null) {
                             // 現ファイルが md の場合は md ペインで再表示（jsonContent に入れると空 outliner になる）
-                            if (refreshCurrentFile.endsWith('.md')) {
+                            if (refreshCurrentFile.endsWith('.canvas')) {
+                                // spec 20261201-1713-canvas: canvas は canvas の面で再表示
+                                refreshInitialCanvas = {
+                                    content: refreshContent,
+                                    imageBaseUri: panel.webview.asWebviewUri(vscode.Uri.file(path.dirname(refreshCurrentFile))).toString(),
+                                };
+                            } else if (refreshCurrentFile.endsWith('.md')) {
                                 refreshInitialMd = {
                                     content: refreshContent,
                                     documentBaseUri: panel.webview.asWebviewUri(vscode.Uri.file(path.dirname(refreshCurrentFile))).toString(),
@@ -3508,7 +3561,7 @@ export class NotesEditorProvider {
                             imageMaxWidth: refreshConfig.get<number>('imageMaxWidth', 400),
                             folderName: path.basename(folderPath),
                         },
-                        { jsonContent: refreshJsonContent, fileList: refreshFileList, currentFilePath: refreshCurrentFile, panelCollapsed: refreshPanelCollapsed, structure: fileManager.getStructure(), panelWidth: fileManager.getPanelWidth(), noteSidePanelWidth: fileManager.getSidePanelWidth(), noteSidePanelOutlineWidth: fileManager.getSidePanelOutlineWidth(), fileChangeId: fileManager.getFileChangeId(), initialMd: refreshInitialMd }
+                        { jsonContent: refreshJsonContent, fileList: refreshFileList, currentFilePath: refreshCurrentFile, panelCollapsed: refreshPanelCollapsed, structure: fileManager.getStructure(), panelWidth: fileManager.getPanelWidth(), noteSidePanelWidth: fileManager.getSidePanelWidth(), noteSidePanelOutlineWidth: fileManager.getSidePanelOutlineWidth(), fileChangeId: fileManager.getFileChangeId(), initialMd: refreshInitialMd, initialCanvas: refreshInitialCanvas }
                     );
                     sendTranslateLangFromConfig();
                 }
@@ -3587,6 +3640,32 @@ export class NotesEditorProvider {
         disposables.push(folderWatcher.onDidChange(onCurrentOutChanged));
 
         disposables.push(folderWatcher);
+
+        // --- spec 20261201-1713-canvas D6: *.canvas の外部変更検知（*.out と同じ）---
+        // 新しい / 消えた canvas はツリーを描き直す（syncStructureWithDisk が孤児を足す・欠損を外す）。
+        // 開いている canvas の変更は ledger（自分が最後に読んだ / 書いた中身）と比べ、違えば中身を webview へ
+        // （自分の保存のはね返りは捨てる。壊れた JSON もそのまま渡し、canvas が「開けません」を出す — 上書きしない）
+        const canvasWatcher = vscode.workspace.createFileSystemWatcher(
+            new vscode.RelativePattern(vscode.Uri.file(folderPath), '*.canvas')
+        );
+        const onCanvasChanged = (uri: vscode.Uri) => {
+            setTimeout(() => {
+                try {
+                    const r = fileManager.reconcileExternalCanvasChange(uri.fsPath);
+                    if (!r) { return; }
+                    if (fileManager.getCurrentFilePath() === uri.fsPath) {
+                        postCanvasExternalUpdate({ postMessage: (m: unknown) => panel.webview.postMessage(m) }, uri.fsPath, r.content);
+                    }
+                    if (r.titleChanged) { refreshFileListFromWatcher(); }
+                } catch {
+                    // 読み込みエラーは無視
+                }
+            }, 200);
+        };
+        disposables.push(canvasWatcher.onDidCreate((uri) => { refreshFileListFromWatcher(); onCanvasChanged(uri); }));
+        disposables.push(canvasWatcher.onDidDelete(refreshFileListFromWatcher));
+        disposables.push(canvasWatcher.onDidChange(onCanvasChanged));
+        disposables.push(canvasWatcher);
 
         // --- outline.note の外部変更検知 ---
         const noteFileWatcher = vscode.workspace.createFileSystemWatcher(
@@ -3837,7 +3916,13 @@ export class NotesEditorProvider {
                 fileList, structure, currentFile,
             });
 
-            if (currentFile && fs.existsSync(currentFile)) {
+            if (currentFile && fs.existsSync(currentFile) && /\.canvas$/i.test(currentFile)) {
+                // spec 20261201-1713-canvas: canvas の中身を outliner の model に流さない（lock 解除だけ）。
+                // canvas には外部変更として渡す（ledger と違えば読み直す）
+                panel.webview.postMessage({ type: 'sync-applied', data: null });
+                const r = fileManager.reconcileExternalCanvasChange(currentFile);
+                if (r) { postCanvasExternalUpdate({ postMessage: (m: unknown) => panel.webview.postMessage(m) }, currentFile, r.content); }
+            } else if (currentFile && fs.existsSync(currentFile)) {
                 const content = fs.readFileSync(currentFile, 'utf8');
                 try {
                     const data = JSON.parse(content);
@@ -3907,10 +3992,24 @@ export class NotesEditorProvider {
         }
     }
 
-    async navigateToLink(folderPath: string, params: { outFileId?: string; nodeId?: string; pageId?: string; mdFileId?: string; fileId?: string }): Promise<void> {
+    async navigateToLink(folderPath: string, params: { outFileId?: string; nodeId?: string; pageId?: string; mdFileId?: string; fileId?: string; canvasId?: string }): Promise<void> {
         const entry = this.openPanels.get(folderPath);
         if (!entry) return;
         entry.panel.reveal(vscode.ViewColumn.One);
+        if (params.canvasId) {
+            // spec 20261201-1713-canvas D4: canvas link。path は getCanvasFilePath（note 直下に clamp — 外は null）で解決し、
+            // 台帳に無い・実体が無いものは開かない。開くのは webview の notesOpenFile 経路（md link と同じ受け口）
+            const canvasPath = entry.fileManager.getCanvasFilePath(params.canvasId);
+            if (!canvasPath || !fs.existsSync(canvasPath) || !entry.fileManager.isRegisteredCanvasPath(canvasPath)) {
+                vscode.window.showWarningMessage('In-app link: canvas not found in this note');
+                return;
+            }
+            entry.postMessage({
+                type: 'notesNavigateInAppLink',
+                mdFilePath: canvasPath,
+            });
+            return;
+        }
         if (params.fileId) {
             // FR-FV-09 file link: path 解決は getTreeFilePath のみ（safeResolveUnderDir clamp 内蔵 —
             // 新分岐で path.join を直接書かない。不変条件 8 / generator_failures 2026-08-05）。

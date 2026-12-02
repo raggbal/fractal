@@ -173,6 +173,12 @@ export interface Messages {
   drawioFilenamePromptPlaceholder: string;
   // Theme migration (sprint 20260509-185557-minimal-settings-foundation)
   themeMigrationNotice: string;
+  // spec 20261201-1713-canvas: キャンバスの host の通知（t()）
+  canvasCannotOpen: string;
+  canvasImageTooLarge: string;
+  canvasImageSaveFailed: string;
+  canvasPlaceLinkPick: string;
+  canvasReloadedExternal: string;
 }
 
 export interface WebviewMessages {
@@ -211,6 +217,7 @@ export interface WebviewMessages {
   batchDndFoldersSkipped: string;
   // FR-MSEL-04 R3（TASK-45）: 複数選択から除外した .out の件数通知（note ツリー = webview が dragend で出す）
   batchDndOutSkipped: string;
+  batchDndCanvasSkipped?: string;   // spec 20261201-1713-canvas
   // W13: ツリーの複数選択 drag から外したフォルダ（folder link・仮想フォルダ）の件数通知（webview が dragend で出す）
   batchDndTreeFoldersSkipped: string;
   closeOutline: string;
@@ -332,6 +339,46 @@ export interface WebviewMessages {
   tabUntitled: string;
   notesNewOutline: string;
   notesNewMarkdownHere: string;
+  // spec 20261201-1713-canvas
+  notesNewCanvas?: string;
+  notesNewCanvasHere?: string;
+  notesCanvasTitlePlaceholder?: string;
+  canvasPlaceLink?: string;
+  // spec 20261201-1713-canvas: キャンバスの画面（canvas.js / canvas-render.js が window の i18n から読む）
+  canvasAddSticky: string;
+  canvasAddText: string;
+  canvasAddRect: string;
+  canvasAddEllipse: string;
+  canvasAddDiamond: string;
+  canvasAddFrame: string;
+  canvasAddImage: string;
+  canvasColor: string;
+  canvasBringToFront: string;
+  canvasSendToBack: string;
+  canvasDelete: string;
+  canvasUndo: string;
+  canvasRedo: string;
+  canvasZoomOut: string;
+  canvasZoomReset: string;
+  canvasZoomIn: string;
+  canvasFit: string;
+  canvasCannotOpen: string;
+  canvasReadOnlyVersion: string;
+  canvasImageTooLarge: string;
+  canvasImageSaveFailed: string;
+  canvasFrameDefaultName: string;
+  canvasLinkNotFound: string;
+  canvasLinkKindMd: string;
+  canvasLinkKindOut: string;
+  canvasLinkKindNode: string;
+  canvasLinkKindPage: string;
+  canvasLinkKindFile: string;
+  canvasLinkKindCanvas: string;
+  canvasLinkKindLink: string;
+  canvasImageMissing: string;
+  canvasConnectHint: string;
+  canvasDropSkipped: string;
+  canvasReloadedExternal: string;
   notesFavorite: string;
   notesUnfavorite: string;
   notesFavorites: string;
@@ -364,6 +411,7 @@ export interface WebviewMessages {
   notesSearchOutlinerResults: string;
   notesSearchMarkdownResults: string;
   notesSearchFilesResults: string;
+  notesSearchCanvasResults: string;   // spec 20261201-1713-canvas: 検索結果の Canvas セクション
   notesSearchReferencedBy: string;
   notesRename: string;
   notesOpen: string;

@@ -48,12 +48,14 @@
         var mdInstance = null;
 
         function showOutliner() {
+            if (window.__notesCanvasDispatcher) window.__notesCanvasDispatcher.hideCanvas();   // canvas と排他（spec 20261201-1713-canvas D3）
             if (window.__viewerDispatcher) window.__viewerDispatcher.hideViewer();   // viewer と排他（FR-FV-06 / sprint 20260815-075428）
             if (window.__folderViewDispatcher) window.__folderViewDispatcher.hideFolderView();   // folder view と排他（FR-FLV-10 / sprint 20260817-053313）
             if (markdownContainer) markdownContainer.style.display = 'none';
             if (outlinerContainer) outlinerContainer.style.display = '';
         }
         function showMarkdown() {
+            if (window.__notesCanvasDispatcher) window.__notesCanvasDispatcher.hideCanvas();   // canvas と排他（同上）
             if (window.__viewerDispatcher) window.__viewerDispatcher.hideViewer();   // viewer と排他（同上）
             if (window.__folderViewDispatcher) window.__folderViewDispatcher.hideFolderView();   // folder view と排他（同上）
             if (outlinerContainer) outlinerContainer.style.display = 'none';
@@ -101,6 +103,15 @@
 
         subscribe(function(msg) {
             if (!msg || msg.type !== 'updateData') return;
+            if (msg.kind === 'canvas') {
+                // spec 20261201-1713-canvas D3: canvas は notes-canvas-dispatcher.js が出す。外部変更（externalUpdate）は md に触らない。
+                // 開くときは md の EditorInstance だけ畳む（outliner は出さない — 出すと canvas の上に戻る）
+                if (!msg.externalUpdate && mdInstance) {
+                    try { mdInstance.destroy(); } catch(err) { console.error(err); }
+                    mdInstance = null;
+                }
+                return;
+            }
             if (msg.kind === 'md') {
                 // FR-LR-03: 外部編集（AI CLI 等）の反映は in-place。
                 // 破棄→再生成だとカーソル・スクロール・編集中テキストが消えるため、

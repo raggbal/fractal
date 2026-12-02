@@ -687,6 +687,14 @@ export interface TreeArgs {
     toNoteDir?: string; dryRun?: boolean; expectedHash?: string; targetExpectedHash?: string; match?: MatchMode;
 }
 
+/**
+ * 実体（ファイル）を持つ項目の種類 = delete がゴミ箱を使う・duplicate / move-to-note ができるもの。
+ * canvas（spec 20261201-1713-canvas）も正典（deleteFile / duplicateTreeItemEntity / moveFileItemToOtherNote）が
+ * 画像ごと扱う（複製・移動は画像も運び、同じ名前があれば空いた名前にして src を書き換える。リンクカードの先は運ばない）
+ */
+const ENTITY_TYPES: readonly TreeItem['type'][] = ['out', 'md', 'canvas', 'file'];
+const ENTITY_LABEL = '.out / md / canvas / 添付 file';
+
 function isFolderDescendant(st: NoteStructureView, ancestorId: string, targetId: string): boolean {
     const stack = [...(st.items[ancestorId]?.childIds || [])];
     while (stack.length) {
@@ -711,7 +719,7 @@ export async function toolTree(a: TreeArgs): Promise<Json> {
     // 先に対象を特定して、destructive かどうかを決める（ゴミ箱の要否）
     const st0 = readStructure(noteDir);
     const item0: TreeItem | null = a.item ? resolveTreeItem(st0, a.item, { match: a.match, what: 'item' }) : null;
-    const destructive = (a.op === 'delete' && !!item0 && ['out', 'md', 'file'].includes(item0.type)) || a.op === 'move-to-note';
+    const destructive = (a.op === 'delete' && !!item0 && ENTITY_TYPES.includes(item0.type)) || a.op === 'move-to-note';
     const roots = toNoteDir ? [noteDir, toNoteDir] : [noteDir];
 
     const out = await runWrite({ roots, dryRun: a.dryRun, destructive }, { noteDir, toNoteDir, itemAbs: item0?.absPath }, async (x, ctx) => {
@@ -726,7 +734,8 @@ export async function toolTree(a: TreeArgs): Promise<Json> {
                 if (it.type === 'folder') { fm.renameFolder(it.id, String(a.title)); }
                 else if (it.type === 'folderLink') { fm.setFolderLinkTitle(it.id, String(a.title)); }
                 else {
-                    // 正典 NotesFileManager.renameTitle: .out は title、md は先頭 H1、outline.note の title も同期
+                    // 正典 NotesFileManager.renameTitle: .out は title、md は先頭 H1、canvas は中身の title（壊れた / 未知の version は
+                    // 中身に触らず台帳だけ）、outline.note の title も同期
                     const abs = itemKind(x.noteDir, st.items[it.id]).absPath;
                     if (!abs || !fs.existsSync(abs)) { throw new ToolError('NOT_FOUND', `実体がありません: ${abs}`); }
                     fm.renameTitle(abs, String(a.title));
@@ -738,7 +747,8 @@ export async function toolTree(a: TreeArgs): Promise<Json> {
                 if (it.type === 'folder') { fm.deleteFolder(it.id); return { ...base, itemId: it.id, type: it.type, note: '仮想フォルダだけを消しました（中身は親の階層へ移ります）' }; }
                 if (it.type === 'folderLink') { fm.removeFolderLink(it.id); return { ...base, itemId: it.id, type: it.type, note: 'リンクだけを外しました（実フォルダには触っていません）' }; }
                 const abs = itemKind(x.noteDir, st.items[it.id]).absPath!;
-                // 正典 NotesFileManager.deleteFile / deleteTreeFile（ゴミ箱へ。.out は持っている page md も）
+                // 正典 NotesFileManager.deleteFile / deleteTreeFile（ゴミ箱へ。.out は持っている page md も、canvas はほかの項目が
+                // 使っていない画像も）
                 if (it.type === 'file') { await fm.deleteTreeFile(it.id); } else { await fm.deleteFile(abs); }
                 if (fs.existsSync(abs)) { throw new ToolError('FAILED', `削除できませんでした（ゴミ箱へ移せませんでした）: ${abs}`); }
                 void ctx;
@@ -763,8 +773,8 @@ export async function toolTree(a: TreeArgs): Promise<Json> {
             }
             case 'duplicate': {
                 const it = item!;
-                if (!['out', 'md', 'file'].includes(it.type)) { throw new ToolError('INVALID', 'duplicate できるのは .out / md / file の項目です'); }
-                // 正典 notes-ops-core.duplicateTreeItemEntity（UI の Duplicate と同じ。資産も複製して 1:1 所有）。
+                if (!ENTITY_TYPES.includes(it.type)) { throw new ToolError('INVALID', `duplicate できるのは ${ENTITY_LABEL} の項目です`); }
+                // 正典 notes-ops-core.duplicateTreeItemEntity（UI の Duplicate と同じ。資産も複製して 1:1 所有。canvas は画像を複製して src を書き換える）。
                 // HTML（ツリーの HTML・md の 📎・.out の node の添付）は参照先も複製され、その結果を返す（spec 20261119-1746 N20）
                 const carried: HtmlDone[] = [];
                 const newId = duplicateTreeItemEntity(fm, it.id, { htmlResults: carried });
@@ -774,9 +784,9 @@ export async function toolTree(a: TreeArgs): Promise<Json> {
             }
             case 'move-to-note': {
                 const it = item!;
-                if (!['out', 'md', 'file'].includes(it.type)) { throw new ToolError('INVALID', 'move-to-note できるのは .out / md / file の項目です'); }
+                if (!ENTITY_TYPES.includes(it.type)) { throw new ToolError('INVALID', `move-to-note できるのは ${ENTITY_LABEL} の項目です`); }
                 checkExpectedHash(path.join(x.toNoteDir!, 'outline.note'), a.targetExpectedHash, 'targetExpectedHash');
-                // 正典 NotesFileManager.moveFileItemToOtherNote（UI の Move to Other Note と同じ。page md・subpage・資産ごと。
+                // 正典 NotesFileManager.moveFileItemToOtherNote（UI の Move to Other Note と同じ。page md・subpage・資産ごと。canvas は画像ごと。
                 // HTML（ツリーの HTML・md の 📎・.out の node の添付）は参照先も — spec 20261119-1746 N18 / D10）
                 const htmlDone: HtmlDone[] = [];
                 const newId = fm.moveFileItemToOtherNote(it.id, x.toNoteDir!, { htmlResults: htmlDone });

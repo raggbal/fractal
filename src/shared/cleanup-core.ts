@@ -156,6 +156,35 @@ export function addNotesFilesToLiveSet(structure: any, mainFolderPath: string, l
     }
 }
 
+/**
+ * spec 20261201-1713-canvas D5: note 直下の .canvas の画像（item.src = canvas からの相対パス）を live 化する。
+ * これが無いと Clean Unused Files が canvas の画像を orphan-image として消す（canvas は .out / md のどちらの走査にも出ない）。
+ * 壊れた / 未知の version の canvas も読める範囲で数える（消しすぎない側）。
+ */
+export function addCanvasImagesToLiveSet(mainFolderPath: string, liveImages: Set<string>, liveFiles?: Set<string>): void {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const canvasModel = require('./canvas-model');
+    let entries: fs.Dirent[] = [];
+    try { entries = fs.readdirSync(mainFolderPath, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+        if (!e.isFile() || !e.name.endsWith('.canvas')) { continue; }
+        try {
+            const text = fs.readFileSync(path.join(mainFolderPath, e.name), 'utf8');
+            const parsed = canvasModel.parseCanvas(text);
+            const srcs: string[] = parsed.canvas ? (canvasModel.listImageSrcs(parsed.canvas) as string[]).slice() : [];
+            // 壊れた JSON・未知の version は中身の "src" を全部拾う（JSON として読めなくても使っている画像を消さない — D6 / D9）
+            if (!parsed.ok || parsed.readOnly) { srcs.push(...(canvasModel.listImageSrcsLoose(text) as string[])); }
+            for (const src of srcs) {
+                const safeAbs = safeResolveUnderDir(mainFolderPath, src);
+                // files/ の画像は画像と添付の両方の一覧に出る（下の orphan-file の判定でも使用中にする）
+                if (safeAbs) { liveImages.add(safeAbs); liveFiles?.add(safeAbs); }
+            }
+        } catch (err) {
+            console.warn('[Fractal] Failed to read .canvas for cleanup:', e.name, err);
+        }
+    }
+}
+
 export async function buildLiveSetPass1(
     outFiles: string[],
     mainFolderPath: string
@@ -166,6 +195,8 @@ export async function buildLiveSetPass1(
 
     // notes editor の .md (outline.note structure 経由) を liveMd に追加
     addNotesMdToLiveSet(mainFolderPath, liveMd);
+    // spec 20261201-1713-canvas D5: canvas の画像
+    addCanvasImagesToLiveSet(mainFolderPath, liveImages, liveFiles);
 
     for (const outPath of outFiles) {
         try {

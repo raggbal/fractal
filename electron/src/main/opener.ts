@@ -1,7 +1,7 @@
 /**
  * vscode.open / vscode.openWith (spec D6): what Notes can show opens in Notes, the rest with the OS.
  * - a note folder (has outline.note), or its outline.note → that note
- * - <note>/<id>.out / <note>/<id>.md that is an item of that note's outline.note → the item inside
+ * - <note>/<id>.out / <note>/<id>.md / <note>/<id>.canvas that is an item of that note's outline.note → the item inside
  *   its note (an In-App link through the extension's own fractal.navigateInAppLink when the note is in
  *   the active notes list; otherwise the note is just opened)
  * - viewType 'default' (= "open as text"), anything else local → the OS default app
@@ -37,9 +37,42 @@ function readItems(noteDir: string): Record<string, { ext?: string; type?: strin
     }
 }
 
-function noteLink(folderName: string, kind: 'out' | 'md', id: string): string {
+function noteLink(folderName: string, kind: 'out' | 'md' | 'canvas', id: string): string {
     const f = encodeURIComponent(folderName);
-    return kind === 'md' ? `fractal://note/${f}/md/${encodeURIComponent(id)}` : `fractal://note/${f}/${encodeURIComponent(id)}`;
+    if (kind === 'md') {
+        return `fractal://note/${f}/md/${encodeURIComponent(id)}`;
+    }
+    if (kind === 'canvas') {
+        // spec 20261201-1713-canvas D4
+        return `fractal://note/${f}/canvas/${encodeURIComponent(id)}`;
+    }
+    return `fractal://note/${f}/${encodeURIComponent(id)}`;
+}
+
+/** Is `ext` (outline.note item.ext) the kind of a <id>.<out|md|canvas> file? (.out items may omit ext) */
+function itemMatchesKind(ext: string | undefined, kind: 'out' | 'md' | 'canvas'): boolean {
+    if (kind === 'out') {
+        return !ext || ext === 'out';
+    }
+    return ext === kind;
+}
+
+/**
+ * <note>/<id>.out|md|canvas that is an item of that note's outline.note → the note folder and the item's In-App link.
+ * Shared by vscode.open (below) and the OS "open file" (desktop-shell openRequested).
+ */
+export function noteItemForFile(p: string): { noteDir: string; link: string } | undefined {
+    const dir = path.dirname(p);
+    const m = /^(.+)\.(out|md|canvas)$/i.exec(path.basename(p));
+    if (!m) {
+        return undefined;
+    }
+    const item = readItems(dir)?.[m[1]];
+    const kind = m[2].toLowerCase() as 'out' | 'md' | 'canvas';
+    if (!item || !itemMatchesKind(item.ext, kind)) {
+        return undefined;
+    }
+    return { noteDir: dir, link: noteLink(path.basename(dir), kind, m[1]) };
 }
 
 export function createOpener(d: OpenerDeps): OpenerAdapter {
@@ -67,15 +100,10 @@ export function createOpener(d: OpenerDeps): OpenerAdapter {
                         await d.executeCommand('fractal.openNotesFolder', dir);
                         return;
                     }
-                    const m = /^(.+)\.(out|md)$/i.exec(base);
-                    if (m) {
-                        const items = readItems(dir);
-                        const item = items?.[m[1]];
-                        const kind = m[2].toLowerCase() as 'out' | 'md';
-                        if (item && (kind === 'md' ? item.ext === 'md' : !item.ext || item.ext === 'out')) {
-                            await openInNote(dir, noteLink(path.basename(dir), kind, m[1]));
-                            return;
-                        }
+                    const hit = noteItemForFile(p);
+                    if (hit) {
+                        await openInNote(hit.noteDir, hit.link);
+                        return;
                     }
                 }
                 const err = await d.shell.openPath(p);

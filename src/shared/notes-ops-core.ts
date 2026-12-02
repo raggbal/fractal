@@ -489,7 +489,7 @@ export function transferOutNodesToOtherNoteCore(
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * FR-FTM-03 (sprint 20260818-183407): tree item（out/md/file）の Duplicate。
+ * FR-FTM-03 (sprint 20260818-183407): tree item（out/md/file/canvas）の Duplicate。
  * 実体複製は DuplicationCore（paste-asset-handler の duplicate*Entity — ADRL-0078・uniquify 正典）。
  * 台帳は元 item の直後に新 item を挿入（title は uniquify サフィックス追従 — 名前の発明なし）。
  * 複製後の 2 item は資産を一切共有しない（1:1 所有維持）。folder link / 実フォルダは対象外。
@@ -557,6 +557,21 @@ export function duplicateTreeItemEntity(fileManager: NotesFileManager, itemId: s
             insertAfterOriginal(r.newStem);
             fileManager.saveStructure();
             return r.newStem;
+        } else if (ext === 'canvas') {
+            // spec 20261201-1713-canvas D5: canvas は画像も複製して 1:1 所有（空いた名前にして src を書き換える）。
+            // 新 id = 空いた名前の stem（<id>-1 等 — .out の Duplicate と同じ見え方）
+            const srcAbs = fileManager.getCanvasFilePath(itemId);
+            if (!srcAbs || !fs.existsSync(srcAbs)) { return null; }
+            const newName = dup.generateUniqueFileNamePreserving(mainFolder, `${itemId}.canvas`) as string;
+            const newId = path.basename(newName, '.canvas');
+            if (structure.items[newId]) { return null; }
+            const title = titleWithSuffix(itemId, newId, item.title);
+            const r = fileManager.copyCanvasEntityTo(srcAbs, mainFolder, newId, { title });
+            if (!r) { return null; }
+            structure.items[newId] = { type: 'file', id: newId, title, ext: 'canvas' } as typeof item;
+            insertAfterOriginal(newId);
+            fileManager.saveStructure();
+            return newId;
         } else if (ext === 'folder') {
             return null; // folder link は対象外（メニュー非表示と同じ）
         } else {

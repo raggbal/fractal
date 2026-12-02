@@ -246,6 +246,7 @@ test.describe('TASK-04 — Notes tree file panel (notes-file-panel.js)', () => {
             'Move Other Note',
             'New Outline here',
             'New Markdown here',
+            'New Canvas here',   // ← spec 20261201-1713-canvas D3: 共通の新規にキャンバス（許可: test_update — 仕様変更起因）
             'New Subfolder',
             'New link folder',
             'Delete',

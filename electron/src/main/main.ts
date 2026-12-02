@@ -85,7 +85,8 @@ function run(): void {
         (desktop?.log ?? console).error('[main] unhandled rejection:', reason);
     });
 
-    // macOS: a folder dropped on the dock icon / "Open With" (before and after 'ready')
+    // macOS: a folder dropped on the dock icon / "Open With" (before and after 'ready').
+    // A note's .out / .md / .canvas opens that note and the item in it (desktop-shell openRequested)
     app.on('open-file', (e, p) => {
         e.preventDefault();
         if (desktop) {

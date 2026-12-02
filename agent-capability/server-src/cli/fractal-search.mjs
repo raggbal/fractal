@@ -2,7 +2,8 @@
 /**
  * fractal-search.mjs — Fractal の Notes フォルダを横断検索する
  *
- * 対応スコープ: outline(file単位) / node(.out内ノード) / page(<pageId>.md) / md(ルート直下.md)
+ * 対応スコープ: outline(file単位) / node(.out内ノード) / page(<pageId>.md) / md(ルート直下.md) / file(添付の中身) /
+ *              canvas(キャンバスの文字 — spec 20261201-1713-canvas)
  * 検索仕様は src/shared/notes-file-manager.ts の searchFilesStreaming() を踏襲。
  */
 
@@ -15,6 +16,9 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { extractDocTextMjs, pushNormalized } from './ooxml-extract.mjs';
 import h1Utils from '../../../out/shared/md-h1-utils.js';
+// spec 20261201-1713-canvas: canvas の読み方と検索する文字は正典 canvas-model（拡張機能・MCP の fractal_get と同じ関数。
+// ミラーを作らない — L-20261027-mcp-mirror-drift）。CJS（module.exports）なので default import
+import canvasModel from '../../../src/shared/canvas-model.js';
 
 // ── フラットレイアウトの pageDir 解決（新フラットレイアウト前提・legacy fallback なし = ユーザー決定 2026-07-26）──
 // フラット規約: page md = <folder>/<pageId>.md（直下）。hint（isFlatOut / 相対 / 絶対）尊重・無ければ直下。
@@ -136,7 +140,7 @@ function parseArgs(argv) {
         wholeWord: false,
         maxPerFile: 5,
         maxResults: 100,
-        scope: null,         // Set<'outline'|'node'|'page'|'md'|'file'> | null=all（file = 添付中身検索 FR-DS-06）
+        scope: null,         // Set<'outline'|'node'|'page'|'md'|'file'|'canvas'> | null=all（file = 添付中身検索 FR-DS-06 / canvas = キャンバスの文字）
         tags: [],            // --tag（複数 OR・#/@ プレフィックス省略可）
         checked: null,       // --checked true|false|none|any
         noteNames: [],       // --note-name（noteTitle/フォルダ名の部分一致で対象 note を絞る・複数 OR）
@@ -189,7 +193,7 @@ function parseArgs(argv) {
                 console.log('         --outline-name <s> (.out title 部分一致) --h1 <s> (md 先頭 H1 部分一致)');
                 console.log('         全フィルタ AND 合成: note → outliner → md(H1) → 行/ノード');
                 console.log('         （--tag / --checked / --outline-name / --h1 指定時は --query 省略可）');
-                console.log('Options: --regex --case-sensitive --whole-word --scope outline,node,page,md,file');
+                console.log('Options: --regex --case-sensitive --whole-word --scope outline,node,page,md,file,canvas');
                 console.log('         --max-per-file N --max-results N --json --summary --no-cache --cache-dir <p>');
                 process.exit(0);
                 break;
@@ -343,7 +347,10 @@ export function parseExtQuery(raw) {
     return { body: q.slice(m[0].length).trim(), exts };
 }
 
-/** 拡張子（. なし）が exts にマッチするか。exts == null は常に true（ミラー — 正典と同一規則） */
+/**
+ * 拡張子（. なし）が exts にマッチするか。exts == null は常に true（ミラー — 正典と同一規則）。
+ * 結果種 → 拡張子は拡張機能と同じ: node・outline = 'out' / page・md = 'md' / 添付 = 実 extname / canvas = 'canvas'
+ */
 function matchesExtMjs(ext, exts) {
     if (exts == null) return true;
     const e = String(ext == null ? '' : ext).toLowerCase();
@@ -536,6 +543,28 @@ function parseMdForSearch(absPath) {
     }
 }
 
+/**
+ * spec 20261201-1713-canvas: .canvas を検索用に読む（拡張機能の searchFilesStreaming の canvas の段と同じ正典を通す）。
+ * 読み方は canvas-model.parseCanvas、検索する文字（タイトル・付箋 / テキスト / 図形の文字・フレームの名前・矢印のラベル）は
+ * canvas-model.listSearchEntries（1 つの文字を改行で行に分ける）。壊れた JSON は null（結果に出さない）。未知の version（読み取り専用）も読む。
+ * Returns { title, lines: string[], ids: (string|null)[] } or null — ids[i] = lines[i] の item / 矢印の id（タイトルは null）。
+ */
+function parseCanvasForSearch(absPath) {
+    try {
+        const parsed = canvasModel.parseCanvas(fs.readFileSync(absPath, 'utf-8'));
+        if (!parsed || !parsed.canvas) return null;
+        const title = typeof parsed.canvas.title === 'string' && parsed.canvas.title ? parsed.canvas.title : null;
+        const lines = [];
+        const ids = [];
+        for (const entry of canvasModel.listSearchEntries(parsed.canvas)) {
+            for (const line of String(entry.text).split('\n')) { lines.push(line); ids.push(entry.id || null); }
+        }
+        return { title, lines, ids };
+    } catch {
+        return null;
+    }
+}
+
 // ─────────────── 添付中身検索（FR-DS-06: tree file item = ext:'file'） ───────────────
 
 const MAX_ATTACHMENT_SIZE = 50 * 1024 * 1024;  // FR-DS-07(d)・FR-TF-01 precedent
@@ -699,12 +728,13 @@ async function searchTreeFileAttachments(folder, regex, args, state, cache, note
 }
 
 async function searchFolder(folder, regex, args, state, cache) {
-    let outFiles, rootMds;
+    let outFiles, rootMds, canvasFiles;
     try {
         const entries = fs.readdirSync(folder);
         outFiles = entries.filter(f => f.endsWith('.out'));
         rootMds = entries.filter(f => f.endsWith('.md'));
-    } catch { outFiles = []; rootMds = []; }
+        canvasFiles = entries.filter(f => f.endsWith('.canvas'));   // spec 20261201-1713-canvas: <note>/<id>.canvas（note 直下）
+    } catch { outFiles = []; rootMds = []; canvasFiles = []; }
 
     // per-file summary counts
     const summary = {};
@@ -893,6 +923,43 @@ async function searchFolder(folder, regex, args, state, cache) {
         }
     }
 
+    // --- canvas（spec 20261201-1713-canvas。default scope 込み） ---
+    // 拡張機能の canvas の段と同じ: 正典 canvas-model の listSearchEntries を 1 行ずつ当てる（parseCanvasForSearch）。
+    // match.itemId = 当たった item / 矢印の id（fractal_get の canvas.items / edges の id。タイトルは null）。
+    // --query が要る。--h1 / --outline-name（md / outliner 向けの AND プレフィルタ）を指定したら対象外（添付と同じ）
+    if (regex && !args.h1 && !args.outlineName && (!args.scope || args.scope.has('canvas')) && matchesExtMjs('canvas', args.exts)) {
+        for (const cf of canvasFiles) {
+            if (state.results.length >= args.maxResults) break;
+            const canvasId = cf.replace(/\.canvas$/, '');
+            let hit = getCachedOrParse(cache, folder, cf, parseCanvasForSearch, { noCache: args.noCache });
+            // item の id を持たない前の形のキャッシュは読み直す（CACHE_VERSION は上げない — md / .out のキャッシュまで捨てない）
+            if (hit && !Array.isArray(hit.data.ids)) hit = getCachedOrParse(cache, folder, cf, parseCanvasForSearch, { noCache: true });
+            if (!hit) continue;   // 壊れた JSON（拡張機能も飛ばす）
+            if (hit.fromCache) state.stats.canvasCacheHit++; else state.stats.canvasCacheMiss++;
+            const matches = [];
+            for (let i = 0; i < hit.data.lines.length; i++) {
+                if (args.maxPerFile > 0 && matches.length >= args.maxPerFile) break;
+                const line = hit.data.lines[i];
+                if (!line) continue;
+                for (const m of findMatches(line, regex)) {
+                    matches.push({ field: 'text', lineNumber: i, line: line.substring(0, 200), start: m.start, end: m.end, itemId: hit.data.ids[i] || null });
+                    if (args.maxPerFile > 0 && matches.length >= args.maxPerFile) break;
+                }
+            }
+            if (matches.length > 0) {
+                state.results.push({
+                    folder,
+                    kind: 'canvas',
+                    canvasId,
+                    canvasTitle: hit.data.title || notesStructure?.items?.[canvasId]?.title || canvasId,
+                    canvasPath: path.join(folder, cf),   // fractal_get にそのまま渡せる絶対パス
+                    folderChain: folderChainMap.get(canvasId) || [],
+                    matches,
+                });
+            }
+        }
+    }
+
     // --- tree file attachments（第 5 段・FR-DS-06。default scope 込み） ---
     await searchTreeFileAttachments(folder, regex, args, state, cache, notesStructure);
 
@@ -952,9 +1019,11 @@ function renderText(results, outlineSummaries, args) {
         const byOutline = new Map();
         const looseMds = [];
         const fileHits = [];
+        const canvasHits = [];   // spec 20261201-1713-canvas
         for (const r of arr) {
             if (r.kind === 'md' || r.kind === 'md-h1') looseMds.push(r);
             else if (r.kind === 'file') fileHits.push(r);
+            else if (r.kind === 'canvas') canvasHits.push(r);
             else {
                 const k = r.outlineFile;
                 (byOutline.get(k) || byOutline.set(k, []).get(k)).push(r);
@@ -1003,6 +1072,15 @@ function renderText(results, outlineSummaries, args) {
                 lines.push(`     L${m.lineNumber + 1}: ${truncate(m.line, 90)}`);
             }
         }
+        for (const r of canvasHits) {
+            const chain = r.folderChain && r.folderChain.length > 0 ? r.folderChain.join(' > ') + ' > ' : '';
+            lines.push(`  🗺 ${chain}${r.canvasTitle}  [${path.basename(r.canvasPath)}]`);
+            const seen = new Set();
+            for (const m of r.matches) {
+                if (seen.has(m.lineNumber)) continue; seen.add(m.lineNumber);
+                lines.push(`     text: ${truncate(m.line, 90)}${m.itemId ? `  (${m.itemId})` : ''}`);
+            }
+        }
         for (const r of fileHits) {
             lines.push(`  📎 ${r.fileTitle}  [${r.fileName}]`);
             const seen = new Set();
@@ -1028,11 +1106,22 @@ function renderSummary(results, outlineSummaries) {
     const lines = [];
     const outlineCount = new Map();
     const mdCount = new Map();
+    // spec 20261201-1713-canvas: outline 以外の結果種は outlineFile を持たない。outline の枝に流すと
+    // path.basename(undefined) で落ちる（添付 file・--h1 の md-h1 も同じだった）ので、種類ごとに数える
+    const canvasCount = new Map();
+    const fileCount = new Map();
+    const hitsOf = (r) => (Array.isArray(r.matches) ? r.matches.length : 0);
     for (const r of results) {
         const folder = r.folder;
-        if (r.kind === 'md') {
+        if (r.kind === 'md' || r.kind === 'md-h1') {
             const key = `${folder} :: ${r.mdName}`;
-            mdCount.set(key, (mdCount.get(key) || 0) + r.matches.length);
+            mdCount.set(key, (mdCount.get(key) || 0) + hitsOf(r));
+        } else if (r.kind === 'canvas') {
+            const key = `${folder} :: ${r.canvasTitle} [${path.basename(r.canvasPath)}]`;
+            canvasCount.set(key, (canvasCount.get(key) || 0) + hitsOf(r));
+        } else if (r.kind === 'file') {
+            const key = `${folder} :: ${r.fileTitle} [${r.fileName}]`;
+            fileCount.set(key, (fileCount.get(key) || 0) + hitsOf(r));
         } else {
             const key = `${folder} :: ${r.outlineTitle} [${path.basename(r.outlineFile)}]`;
             const cur = outlineCount.get(key) || { nodes: 0, pages: 0 };
@@ -1047,6 +1136,16 @@ function renderSummary(results, outlineSummaries) {
         lines.push('');
         lines.push('loose md hits:');
         for (const [k, v] of mdCount) lines.push(`  ${k}  lines:${v}`);
+    }
+    if (canvasCount.size > 0) {
+        lines.push('');
+        lines.push('canvas hits:');
+        for (const [k, v] of canvasCount) lines.push(`  ${k}  lines:${v}`);
+    }
+    if (fileCount.size > 0) {
+        lines.push('');
+        lines.push('attachment hits:');
+        for (const [k, v] of fileCount) lines.push(`  ${k}  lines:${v}`);
     }
     return lines.join('\n');
 }
@@ -1348,7 +1447,7 @@ export async function main() {
     const state = {
         results: [],
         outlineSummaries: [],
-        stats: { outCacheHit: 0, outCacheMiss: 0, mdCacheHit: 0, mdCacheMiss: 0, fileCacheHit: 0, fileCacheMiss: 0 },
+        stats: { outCacheHit: 0, outCacheMiss: 0, mdCacheHit: 0, mdCacheMiss: 0, fileCacheHit: 0, fileCacheMiss: 0, canvasCacheHit: 0, canvasCacheMiss: 0 },
     };
     for (const f of folders) {
         if (!fs.existsSync(f)) {
@@ -1366,7 +1465,7 @@ export async function main() {
         console.log(JSON.stringify({
             query: args.query,
             folders,
-            scope: args.scope ? [...args.scope] : ['outline', 'node', 'page', 'md'],
+            scope: args.scope ? [...args.scope] : ['outline', 'node', 'page', 'md', 'canvas'],
             results: state.results,
             outlineSummaries: state.outlineSummaries,
             cache: { dir: cacheDir, enabled: !args.noCache, ...state.stats },

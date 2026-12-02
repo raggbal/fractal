@@ -16,6 +16,17 @@ A single bullet (row) in an Outliner tree. Properties: text, tags (#/@ parsed), 
 ### Page
 A `.md` file attached to a Node via the `@page` command. The Node shows a page icon; `Cmd+Enter` opens the Markdown editor. Identified by a UUID v4 (`pageId`).
 
+### Canvas（キャンバス）
+A `.canvas` file: a free-form board (like Miro) holding sticky notes, text, shapes (rect / ellipse / diamond), arrows with labels, frames, images and link cards. The third kind of document next to the Outliner (`.out`) and markdown. It opens from the Notes tree (an `outline.note` item with `ext: 'canvas'`, a Tab of kind `'canvas'`), as a VS Code custom editor (`fractal.canvas`, `*.canvas`) and in the desktop app (spec 20261201-1713-canvas).
+- **Format** — Fractal's own JSON (ADR-0016): `{ version: 1, id, title, items: [{ id, type, x, y, w, h, text?, color?, shape?, link?, src? }], edges: [{ id, from, to, label?, color? }] }`. The order of `items` is the stacking order. The scroll / zoom position is not saved in the file.
+- **Item** — one thing on the board: `sticky` / `text` / `shape` / `frame` (its `text` is the frame's name) / `image` / `link`. **Edge** — an arrow between two items; removing an item also removes the edges that point at it.
+- **Link card** — an item that points at a markdown, an Outliner, a node, a page or another canvas by its fractal:// link. Its title and excerpt are read from the target each time it is shown (never stored); when the target is gone the card stays and says "not found".
+- Images live in the note's `images/` (`src` is relative to the canvas) and travel with the canvas when it is moved or copied to another note; the documents behind link cards do not.
+- An unknown `version` opens read-only and is never overwritten; broken JSON shows "cannot open" and is not overwritten either.
+- The canonical model is `src/shared/canvas-model.js` (the host, the webview and the MCP server all go through it). The MCP server only reads canvases (`fractal_get`), searches them and does tree operations on them (rename / delete / duplicate / move to another note).
+
+_Avoid_: "JSON Canvas" (that is Obsidian's format — JSON without `version` is not opened), "Mindmap" for a canvas (Mindmap Mode is a view of an Outliner).
+
 ### Markdown Editor
 The Typora-like WYSIWYG editor for `.md` files. Has two launch modes:
 - **Single mode** — opened standalone as a VS Code custom editor for any `.md` file.
@@ -65,6 +76,12 @@ Right-click context menu feature on an Outliner Node. Exports the subtree as an 
 An internal URI scheme for cross-reference between Notes:
 - Node link: `fractal://note/{folder}/{outFileId}/{nodeId}`
 - Page link: `fractal://note/{folder}/{outFileId}/page/{pageId}`
+- Outliner link: `fractal://note/{folder}/{outFileId}`
+- Markdown link: `fractal://note/{folder}/md/{mdFileId}`
+- File link: `fractal://note/{folder}/file/{fileId}`
+- Canvas link: `fractal://note/{folder}/canvas/{canvasId}` (`canvasId` = the `.canvas` file name without the extension)
+
+`src/shared/inapp-link-utils.js` builds and parses them. The md / file / canvas links have the same 3-segment shape as a Node link (with the literal `md` / `file` / `canvas` where the `outFileId` goes), so they are parsed before the Node link. A link is resolved against all registered Notes folders.
 
 ### Cmd+L (AI Handoff)
 Selects text in the WYSIWYG editor, opens the underlying `.md` file in VS Code's native text editor with the exact lines selected. A second `Cmd+L` triggers the host IDE's AI chat (Cursor, VS Code Copilot, etc.). Fractal does not communicate with any AI service directly — it bridges to the IDE's native AI integration.

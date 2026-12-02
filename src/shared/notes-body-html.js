@@ -941,6 +941,7 @@ function generateNotesFilePanelHtml(options) {
                     <button class="file-panel-btn" id="filePanelAddFolder" title="${m('notesNewFolder', 'New Folder')}"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><line x1="12" y1="10" x2="12" y2="16"/><line x1="9" y1="13" x2="15" y2="13"/></svg></button>
                     <button class="file-panel-btn" id="filePanelAdd" title="${m('notesAddOutliner', 'Add outliner (.out)')}"><span class="file-panel-new-label">+out</span></button>
                     <button class="file-panel-btn" id="filePanelAddMarkdown" title="${m('notesNewMarkdown', 'New Markdown')}"><span class="file-panel-new-label">+md</span></button>
+                    <button class="file-panel-btn" id="filePanelAddCanvas" title="${m('notesNewCanvas', 'New Canvas')}"><span class="file-panel-new-label">+canvas</span></button>
                     <button class="file-panel-btn" id="filePanelAddFileEntity" title="${m('notesAddFile', 'Add File')}"><span class="file-panel-new-label">+file</span></button>
                     <button class="file-panel-btn" id="filePanelAddFolderLink" title="${m('folderLinkAdd', 'Link Folder')}"><span class="file-panel-new-label">+linkfd</span></button>
                     <span style="flex:1"></span>

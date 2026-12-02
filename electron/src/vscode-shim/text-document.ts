@@ -51,7 +51,7 @@ function languageIdFor(fileName: string): string {
     if (MARKDOWN_EXT.has(ext)) {
         return 'markdown';
     }
-    if (ext === '.json' || ext === '.out' || ext === '.note' || ext === '.fractal') {
+    if (ext === '.json' || ext === '.out' || ext === '.canvas' || ext === '.note' || ext === '.fractal') {
         return 'json';
     }
     return 'plaintext';

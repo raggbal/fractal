@@ -11,8 +11,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-/** 実在する最も近い祖先で realpath を取り、残りを足して正規化する（macOS の /var → /private/var 等を吸収）。 */
-function canonicalPath(p: string): string {
+/**
+ * 実在する最も近い祖先で realpath を取り、残りを足して正規化する（macOS の /var → /private/var 等を吸収）。
+ * canvas の貼ったパスの照合（notes-canvas-host の resolveCanvasPastePaths）も使う。
+ */
+export function canonicalPath(p: string): string {
     const abs = path.resolve(p);
     let head = abs;
     const tail: string[] = [];

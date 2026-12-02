@@ -1,4 +1,5 @@
 {
+  "command.newCanvas.title": "New Canvas",
   "config.awsAccessKeyId.description": "Para la sincronización con S3 y la traducción (Amazon Translate). Deje vacíos el ID de clave de acceso y la clave de acceso secreta para usar las credenciales de la AWS CLI (variables de entorno, el perfil de ~/.aws, SSO).",
   "config.awsAccessKeyId.title": "ID de clave de acceso de AWS",
   "config.awsRegion.description": "Por ejemplo ap-northeast-1. Vacío: la región de su perfil de la AWS CLI, o us-east-1. La sincronización con S3 sigue sola la región del bucket.",
@@ -45,5 +46,6 @@
   "config.translateTerminology.description": "Un archivo CSV o TMX con sus términos (absoluto, ~ o relativo al área de trabajo), o el nombre de una terminología que ya está en Amazon Translate. Suba un archivo con \"Fractal: Update Translate Terminology\" (toma el nombre del archivo).",
   "config.translateTerminology.title": "Terminología de traducción",
   "config.viewerHtmlAllowScripts.description": "Ejecuta los scripts de los archivos HTML abiertos en el visor, en un entorno aislado. Los scripts ven las imágenes, estilos, fuentes y scripts que están junto al HTML y que el visor incrusta en la página, pero ningún otro archivo; fetch / XHR bloqueados. Cada archivo se puede cambiar con el botón \"Allow scripts\" del visor.",
-  "config.viewerHtmlAllowScripts.title": "Ejecutar scripts de los archivos HTML"
+  "config.viewerHtmlAllowScripts.title": "Ejecutar scripts de los archivos HTML",
+  "customEditor.canvas.displayName": "Fractal Canvas"
 }

@@ -61,9 +61,10 @@
      * @param {object[]} fileItems   tree-file payload の items（`{ id, seq? }`）
      * @param {object[]} [folderItems] tree-folder payload の items（`{ id, seq? }`。FR-FDP-01 / TASK-03 で追加）
      * @param {object[]} [outItems] `.out` の items（`{ id, filePath?, seq? }`。W10: ツリーの clipboard だけが使う。D&D は載せない）
-     * @returns {{kind:'md'|'file'|'folder'|'out', id:string, filePath:string|null}[]} seq 昇順（同値は md → file → folder → out → 配列順）
+     * @param {object[]} [canvasItems] canvas の items（`{ id, seq? }`。spec 20261201-1713-canvas: ツリーの clipboard だけが使う。D&D は載せない）
+     * @returns {{kind:'md'|'file'|'folder'|'out'|'canvas', id:string, filePath:string|null}[]} seq 昇順（同値は md → file → folder → out → canvas → 配列順）
      */
-    function mergeTreeItemsBySeq(mdItems, fileItems, folderItems, outItems) {
+    function mergeTreeItemsBySeq(mdItems, fileItems, folderItems, outItems, canvasItems) {
         var buf = [];
         var push = function (list, kind) {
             for (var i = 0; i < (list || []).length; i++) {
@@ -80,6 +81,7 @@
         push(fileItems, 'file');
         push(folderItems, 'folder');   // FR-FDP-01（TASK-03）: 3 種目。未指定なら push が空扱いで従来と同一
         push(outItems, 'out');         // W10: 4 種目（ツリーの clipboard 専用）。未指定なら従来と同一
+        push(canvasItems, 'canvas');   // spec 20261201-1713-canvas: 5 種目（ツリーの clipboard 専用）。未指定なら従来と同一
         buf.sort(function (a, b) { return a.seq !== b.seq ? a.seq - b.seq : a.ord - b.ord; });
         var out = [];
         for (var j = 0; j < buf.length; j++) { out.push({ kind: buf[j].kind, id: buf[j].id, filePath: buf[j].filePath }); }

@@ -75,6 +75,11 @@ var notesFilePanel = (function() {
     // W13: 複数選択 drag から外れるフォルダ（folder link・仮想フォルダ）の件数。.out と同じ対配線
     //（dragstart で set / dragend で通知して clear）。ツリー内の受け手は自分でフォルダを扱うのでそこで clear する
     var dragExcludedFolder = 0;
+    // spec 20261201-1713-canvas: 複数選択 drag から外した canvas の件数（.out と同じ: dragstart で set / dragend で通知して clear）。
+    // 開いている canvas へ落としたときはリンクカードとして置かれるので数えない（notes-canvas-dispatcher.js が印を付ける）
+    var dragExcludedCanvas = 0;
+    // 開いている canvas へ落としたとき、リンクカードにできない行（添付・フォルダ）の件数（dragstart で set / dragend で通知して clear）
+    var dragExcludedForCanvas = 0;
     var dropIndicator = null;
     // bug-fix 2026-08-05: renderTree の全再構築が click 合成を殺すのを補う pointerup 保険の状態
     var _pointerDownItemId = null;
@@ -157,6 +162,8 @@ var notesFilePanel = (function() {
     // FR-TF-02 (sprint 20260809): tree に登録された添付ファイル (kind:'file') 識別用の専用アイコン (paperclip)。
     // .out (ICON_FILE) / .md (ICON_FILE_MD) と視覚的に区別し、is-attach class + 専用 marker class を持つ。
     var ICON_FILE_ATTACH = '<svg class="file-panel-item-icon file-panel-attach-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+    // spec 20261201-1713-canvas: キャンバス（.canvas）— 枠の中に付箋 2 枚と矢印（md の「枠 + M」/ .out の「枠 + 箇条書き」と同族）
+    var ICON_FILE_CANVAS = '<svg class="file-panel-item-icon file-panel-canvas-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="6.5" y="6.5" width="4.5" height="4.5" rx="0.5"/><rect x="13" y="13" width="4.5" height="4.5" rx="0.5"/><path d="M11 9h3.5a1 1 0 0 1 1 1v3"/></svg>';
     var ICON_FOLDER = '<svg class="file-panel-folder-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
     // FR-FLV: folder link 用アイコン（既存 ICON_FOLDER と同一 glyph・item 用 class）
     // FR-FLV-03 再オープン①: フォルダ形は通常 tree フォルダと識別不能 — 🔗 チェーンリンク（lucide link 風）に変更
@@ -478,7 +485,9 @@ var notesFilePanel = (function() {
     /** 行の kind を **file 記述子から**判定する純述語（createFileElement の closure を持たない Enter 経路でも使う）。 */
     function rowKindOf(f) {
         if (!f) { return 'out'; }
-        return f.kind || (/\.md$/i.test(f.filePath || '') ? 'md' : 'out');
+        if (f.kind) { return f.kind; }
+        if (/\.canvas$/i.test(f.filePath || '')) { return 'canvas'; }   // spec 20261201-1713-canvas
+        return /\.md$/i.test(f.filePath || '') ? 'md' : 'out';
     }
     function isFolderLinkRow(f) { return rowKindOf(f) === 'folder'; }
     function isAttachRow(f) { return rowKindOf(f) === 'file'; }
@@ -602,13 +611,15 @@ var notesFilePanel = (function() {
      * W10: ツリーの選択を clipboard に書く（cmd+c / cmd+x）。
      * - text/plain = 選択した項目のパス（外部アプリへの degrade）
      * - text/html  = `<div data-fractal-tree-clip="…">` に `{ v:1, items:[{kind,id,filePath?,seq}], isCut, copyId }`
-     *   （kind = 'md' | 'file' | 'out' | 'folder'(folder link)。並びは選択順 = 描画順。実体は載せず id だけ = host が台帳から解決）
+     *   （kind = 'md' | 'file' | 'out' | 'folder'(folder link) | 'canvas'。並びは選択順 = 描画順。実体は載せず id だけ = host が台帳から解決）
      * 🔴 cut はここでは何も消さない（Finder と同じく、貼った先で host が移動する）。移動か複製かの最終判定は host
      *    （linkedfd へ貼るものは常に複製）。
      */
     function writeTreeClipboard(isCut) {
         var byExt = treeSelectionByExt();
-        var items = window.__batchPayload.mergeTreeItemsBySeq(byExt.md, byExt.file, byExt.folder, byExt.out)
+        // spec 20261201-1713-canvas: canvas も載せる（host の Duplicate / 移動と同じ経路 — 載せないと canvas だけの選択で
+        // 何も書かず、次の cmd+v が前の clipboard を貼る）
+        var items = window.__batchPayload.mergeTreeItemsBySeq(byExt.md, byExt.file, byExt.folder, byExt.out, byExt.canvas)
             .map(function (it, i) { return { kind: it.kind, id: it.id, filePath: it.filePath || null, seq: i }; });
         if (items.length === 0) { return false; }
         var copyId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -780,22 +791,24 @@ var notesFilePanel = (function() {
         // FR-FLV-03: folder link（第 4 kind）。broken = リンク切れ表示（listFiles の派生フラグ）
         var isFolderLink = kind === 'folder';
         var isBrokenLink = isFolderLink && !!f.broken;
+        var isCanvas = kind === 'canvas';   // spec 20261201-1713-canvas D3
         var itemClass = 'file-panel-item' + (f.filePath === currentFile ? ' active' : '');
         // v11: color class 反映
-        var itemColor = getItemColor(f.id || f.filePath.replace(/^.*[/\\]/, '').replace(/\.(out|md)$/, ''));
+        var itemColor = getItemColor(f.id || f.filePath.replace(/^.*[/\\]/, '').replace(/\.(out|md|canvas)$/, ''));
         if (itemColor) {
             itemClass += ' notes-item-color-' + itemColor;
         }
         if (isMd) itemClass += ' is-md';
         if (isAttach) itemClass += ' is-attach';
         if (isFolderLink) itemClass += ' is-folder-link';
+        if (isCanvas) itemClass += ' is-canvas';
         if (isBrokenLink) itemClass += ' is-broken';
         item.className = itemClass;
         // FR-MSEL-03: 選択ハイライトの塗り直し（paintTreeSelection）が id で引けるようにする。
         // 既存の描画・D&D は itemType / filePath を使うのでこの dataset は選択専用の追加。
         if (f.id) { item.dataset.fileId = f.id; }
         item.dataset.filePath = f.filePath;
-        item.dataset.itemId = f.id || f.filePath.replace(/^.*[/\\]/, '').replace(/\.(out|md)$/, '');
+        item.dataset.itemId = f.id || f.filePath.replace(/^.*[/\\]/, '').replace(/\.(out|md|canvas)$/, '');
         item.dataset.itemType = 'file';
         item.dataset.fileExt = kind;
         if (parentId) item.dataset.parentId = parentId;
@@ -808,7 +821,7 @@ var notesFilePanel = (function() {
         var attachIcon = attachGlyph !== '📎'
             ? '<span class="file-panel-item-icon file-panel-glyph-icon" style="font-size:12px;line-height:1;">' + attachGlyph + '</span>'
             : ICON_FILE_ATTACH;
-        var icon = isFolderLink ? ICON_FOLDER_LINK : (isAttach ? attachIcon : (isMd ? ICON_FILE_MD : (kind === 'out' ? ICON_FILE_OUT : ICON_FILE)));
+        var icon = isFolderLink ? ICON_FOLDER_LINK : (isAttach ? attachIcon : (isMd ? ICON_FILE_MD : (isCanvas ? ICON_FILE_CANVAS : (kind === 'out' ? ICON_FILE_OUT : ICON_FILE))));
         item.innerHTML = icon + '<span class="file-panel-item-title">' + escapeHtml(f.title || 'Untitled') + '</span>';
 
         item.addEventListener('click', function(e) {
@@ -1143,6 +1156,11 @@ var notesFilePanel = (function() {
                 closeContextMenu();
                 promptNewMarkdownFile(fileParentId, fileId);
             });
+            // spec 20261201-1713-canvas D3: 同じ場所にキャンバスを新規作成
+            addContextItem(contextMenu, i18n.notesNewCanvasHere || 'New Canvas here', function() {
+                closeContextMenu();
+                promptNewCanvasFile(fileParentId, fileId);
+            });
             addContextItem(contextMenu, i18n.notesNewFolder || 'New Subfolder', function() {
                 closeContextMenu();
                 promptNewFolder(fileParentId, fileId);
@@ -1221,6 +1239,11 @@ var notesFilePanel = (function() {
                 closeContextMenu();
                 promptNewMarkdownFile(fileParentId, fileId);
             });
+            // spec 20261201-1713-canvas D3: 同じ場所にキャンバスを新規作成
+            addContextItem(contextMenu, i18n.notesNewCanvasHere || 'New Canvas here', function() {
+                closeContextMenu();
+                promptNewCanvasFile(fileParentId, fileId);
+            });
             addContextItem(contextMenu, i18n.notesNewFolder || 'New Subfolder', function() {
                 closeContextMenu();
                 promptNewFolder(fileParentId, fileId);
@@ -1262,6 +1285,11 @@ var notesFilePanel = (function() {
             closeContextMenu();
             promptNewMarkdownFile(fileParentId, fileId);
         });
+        // spec 20261201-1713-canvas D3: 同じ場所にキャンバスを新規作成
+        addContextItem(contextMenu, i18n.notesNewCanvasHere || 'New Canvas here', function() {
+            closeContextMenu();
+            promptNewCanvasFile(fileParentId, fileId);
+        });
         addContextItem(contextMenu, i18n.notesNewFolder || 'New Subfolder', function() {
             closeContextMenu();
             promptNewFolder(fileParentId, fileId);
@@ -1297,11 +1325,14 @@ var notesFilePanel = (function() {
         // clipboard は outliner.js:7054 / :7427 と同じ [title](link) markdown（title の [] を除去）。
         if (typeof window !== 'undefined' && window.InAppLinkUtils) {
             var isMdFileForLink = /\.md$/i.test(file.filePath);
-            var linkFileId = file.id || file.filePath.replace(/^.*[/\\]/, '').replace(/\.(out|md)$/i, '');
+            var isCanvasForLink = rowKindOf(file) === 'canvas';   // spec 20261201-1713-canvas D4
+            var linkFileId = file.id || file.filePath.replace(/^.*[/\\]/, '').replace(/\.(out|md|canvas)$/i, '');
             addContextItem(contextMenu, i18n.copyInAppLink || 'Copy In-App Link', function() {
                 closeContextMenu();
                 if (!noteFolderName) return;
-                var link = isMdFileForLink
+                var link = isCanvasForLink
+                    ? window.InAppLinkUtils.buildCanvasLink(noteFolderName, linkFileId)
+                    : isMdFileForLink
                     ? window.InAppLinkUtils.buildMdLink(noteFolderName, linkFileId)
                     : window.InAppLinkUtils.buildOutLink(noteFolderName, linkFileId);
                 var title = (file.title || 'Untitled').replace(/[\[\]]/g, '');
@@ -1357,6 +1388,11 @@ var notesFilePanel = (function() {
         addContextItem(contextMenu, i18n.notesNewMarkdownHere || 'New Markdown here', function() {
             closeContextMenu();
             promptNewMarkdownFile(folder.id);
+        });
+        // spec 20261201-1713-canvas D3: 同じ場所にキャンバスを新規作成
+        addContextItem(contextMenu, i18n.notesNewCanvasHere || 'New Canvas here', function() {
+            closeContextMenu();
+            promptNewCanvasFile(folder.id);
         });
         addContextItem(contextMenu, i18n.notesNewFolder || 'New Subfolder', function() {
             closeContextMenu();
@@ -1900,7 +1936,7 @@ var notesFilePanel = (function() {
      * @returns `{ md: [ids], file: [ids], out: [ids], folder: [ids] }`（すべて描画順）
      */
     function treeSelectionByExt() {
-        var res = { md: [], file: [], out: [], folder: [] };
+        var res = { md: [], file: [], out: [], folder: [], canvas: [] };
         for (var i = 0; i < treeSelection.length; i++) {
             var id = treeSelection[i];
             var el2 = listEl ? listEl.querySelector('[data-item-id="' + id + '"]') : null;
@@ -1912,6 +1948,7 @@ var notesFilePanel = (function() {
             else if (ext === 'file') { res.file.push({ id: id, seq: i }); }
             else if (ext === 'out') { res.out.push({ id: id, seq: i }); }   // ★ payload には載せない（R3）
             else if (ext === 'folder') { res.folder.push({ id: id, seq: i }); }   // FR-FDP-01 / DOM-SelectionSeqParity（TASK-03）: 他 3 種と対称に seq を持つ
+            else if (ext === 'canvas') { res.canvas.push({ id: id, seq: i }); }   // spec 20261201-1713-canvas: payload には載せない（.out と同じ）
         }
         return res;
     }
@@ -1972,6 +2009,7 @@ var notesFilePanel = (function() {
         // フォルダも同じく実際に動くので、フォルダの通知も出さない（W13）
         dragExcludedOut = 0;
         dragExcludedFolder = 0;
+        dragExcludedCanvas = 0;   // canvas もツリー内では実際に動く
         if (typeof bridge.moveItems === 'function') {
             bridge.moveItems(ids, parentId, indexRaw);
             return;
@@ -2170,6 +2208,33 @@ var notesFilePanel = (function() {
         return false;
     }
 
+    /** spec 20261201-1713-canvas D4: ツリーの 1 行（data-item-id / data-file-ext）の In-App リンク。md / .out / canvas 以外は null */
+    function inAppLinkOfRowEl(rowEl) {
+        if (!rowEl || !rowEl.dataset || !noteFolderName || !window.InAppLinkUtils) { return null; }
+        var id = rowEl.dataset.itemId;
+        var ext = rowEl.dataset.fileExt;
+        if (!id || rowEl.dataset.itemType !== 'file') { return null; }
+        if (ext === 'md') { return window.InAppLinkUtils.buildMdLink(noteFolderName, id); }
+        if (ext === 'out') { return window.InAppLinkUtils.buildOutLink(noteFolderName, id); }
+        if (ext === 'canvas') { return window.InAppLinkUtils.buildCanvasLink(noteFolderName, id); }
+        return null;
+    }
+
+    /** D8: drag した行（複数選択なら選択全体・選択順）の In-App リンク */
+    function treeDragInAppLinks(target, multi) {
+        var urls = [];
+        if (multi) {
+            for (var i = 0; i < treeSelection.length; i++) {
+                var rowEl = listEl ? listEl.querySelector('[data-item-id="' + CSS.escape(treeSelection[i]) + '"]') : null;
+                var u = inAppLinkOfRowEl(rowEl);
+                if (u && urls.indexOf(u) < 0) { urls.push(u); }
+            }
+            return urls;
+        }
+        var one = inAppLinkOfRowEl(target);
+        return one ? [one] : [];
+    }
+
     function setupDragSource(el) {
         el.addEventListener('dragstart', function(e) {
             var target = el.closest('[data-item-id]') || el;
@@ -2202,6 +2267,8 @@ var notesFilePanel = (function() {
             // W13: folder link・仮想フォルダもどの MIME にも積まない（md / outliner / linkedfd に落とす意味論が無い）。
             // 黙って外さず、drop が成立したら dragend で 1 回通知する（.out と同じ）
             dragExcludedFolder = multiSel ? multiSel.folder.length : 0;
+            dragExcludedCanvas = multiSel ? multiSel.canvas.length : 0;
+            window.__notesCanvasConsumedTreeDrop = false;   // one-shot（set = canvas の drop / clear = ここと dragend）
 
             if (multiSel && multiSel.md.length > 0) {
                 try {
@@ -2231,6 +2298,18 @@ var notesFilePanel = (function() {
                     e.dataTransfer.setData('application/x-fractal-tree-file', JSON.stringify({ id: dragItemId }));
                 } catch(err) { /* ignore */ }
             }
+            // spec 20261201-1713-canvas D8: md / .out / canvas の行は In-App リンクも積む（受け側 = 開いている canvas の
+            // notes-canvas-dispatcher.js extractDropLinks → リンクカード）。payload は fractal:// だけ（絶対パスを流さない）。
+            // 複数選択は選択全体の md / .out / canvas（選択順）。ほかの受け手は知らない MIME なので不干渉
+            var linkUrls = [];
+            try {
+                linkUrls = treeDragInAppLinks(target, multiSel ? true : false);
+                if (linkUrls.length > 0) {
+                    e.dataTransfer.setData('application/x-fractal-tree-links', JSON.stringify({ v: 1, urls: linkUrls }));
+                }
+            } catch(err) { /* ignore */ }
+            // canvas に落としたときリンクカードにできない行（添付・フォルダ）の数（dragend で 1 回知らせる — 黙って落とさない）
+            dragExcludedForCanvas = Math.max(0, (multiSel ? treeSelection.length : 1) - linkUrls.length);
             // ドラッグ中のスタイル
             setTimeout(function() { target.style.opacity = '0.4'; }, 0);
         });
@@ -2241,7 +2320,14 @@ var notesFilePanel = (function() {
             // FR-MSEL-04 R3（TASK-45）: 複数選択から除外した .out があり、drop が成立した（dropEffect !== 'none'）
             // ときだけ 1 回通知する。キャンセル（'none'）では通知しない（dragstart 時点では成否が分からない）。
             // W13: 外したフォルダ（folder link・仮想フォルダ）も同じ条件で数え、.out と合わせて**1 回の通知**にまとめる
-            if ((dragExcludedOut > 0 || dragExcludedFolder > 0) && e && e.dataTransfer && e.dataTransfer.dropEffect !== 'none'
+            // spec 20261201-1713-canvas D8: 開いている canvas に落とした = md / .out / canvas はリンクカードとして置かれた（外していない）
+            var droppedOnCanvas = !!window.__notesCanvasConsumedTreeDrop;
+            window.__notesCanvasConsumedTreeDrop = false;
+            if (droppedOnCanvas && dragExcludedForCanvas > 0 && bridge && typeof bridge.notifyError === 'function') {
+                var tplForCanvas = i18n.canvasDropSkipped || '{count} item(s) skipped — only Markdown, outline and canvas items can be placed on a canvas.';
+                bridge.notifyError(String(tplForCanvas).replace('{count}', String(dragExcludedForCanvas)));
+            }
+            if (!droppedOnCanvas && (dragExcludedOut > 0 || dragExcludedFolder > 0 || dragExcludedCanvas > 0) && e && e.dataTransfer && e.dataTransfer.dropEffect !== 'none'
                 && bridge && typeof bridge.notifyError === 'function') {
                 var skippedParts = [];
                 if (dragExcludedOut > 0) {
@@ -2252,10 +2338,16 @@ var notesFilePanel = (function() {
                     var tplFolder = i18n.batchDndTreeFoldersSkipped || '{count} folder(s) skipped — folders and folder links cannot be dropped here.';
                     skippedParts.push(String(tplFolder).replace('{count}', String(dragExcludedFolder)));
                 }
+                if (dragExcludedCanvas > 0) {
+                    var tplCanvas = i18n.batchDndCanvasSkipped || '{count} canvas file(s) skipped — canvases cannot be dropped here.';
+                    skippedParts.push(String(tplCanvas).replace('{count}', String(dragExcludedCanvas)));
+                }
                 bridge.notifyError(skippedParts.join(' '));
             }
             dragExcludedOut = 0;   // one-shot clear（set = dragstart と対）
             dragExcludedFolder = 0;   // one-shot clear（set = dragstart と対）
+            dragExcludedCanvas = 0;   // one-shot clear（set = dragstart と対）
+            dragExcludedForCanvas = 0;   // one-shot clear（set = dragstart と対）
             dragItemId = null;
             dragItemType = null;
             dragSourceFileExt = null;
@@ -3059,6 +3151,44 @@ var notesFilePanel = (function() {
         });
     }
 
+    // spec 20261201-1713-canvas D3: キャンバス新規作成プロンプト（md と同じ inline の新規行）
+    function promptNewCanvasFile(parentId, afterId) {
+        if (!bridge.createCanvasFile) {
+            // 古い host bridge への安全弁
+            return;
+        }
+        var inputRow = document.createElement('div');
+        inputRow.className = 'file-panel-item active is-canvas';
+        var iconWrap = document.createElement('span');
+        iconWrap.innerHTML = ICON_FILE_CANVAS;
+        inputRow.appendChild(iconWrap.firstChild);
+        var input = document.createElement('input');
+        input.className = 'file-panel-rename-input';
+        input.type = 'text';
+        input.value = '';
+        input.placeholder = i18n.notesCanvasTitlePlaceholder || 'Canvas title...';
+        inputRow.appendChild(input);
+
+        insertPromptRow(inputRow, parentId, afterId);
+        input.focus();
+
+        var done = false;
+        function finish() {
+            if (done) return;
+            done = true;
+            var val = input.value.trim();
+            if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow);
+            if (val) {
+                bridge.createCanvasFile(val, parentId || null, afterId || null);
+            }
+        }
+        input.addEventListener('blur', finish);
+        input.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { finish(); }
+            if (e.key === 'Escape') { done = true; if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow); }
+        });
+    }
+
     function promptNewFolder(parentId, afterId) {
         var inputRow = document.createElement('div');
         inputRow.className = 'file-panel-folder-header';
@@ -3183,18 +3313,22 @@ var notesFilePanel = (function() {
     var searchSectionMd = null;
     var searchSectionExplore = null;
     var searchSectionFiles = null;
+    var searchSectionCanvas = null;   // spec 20261201-1713-canvas: canvas の文字のヒット（fileType:'canvas'）
     var searchSectionOutBody = null;
     var searchSectionMdBody = null;
     var searchSectionExploreBody = null;
     var searchSectionFilesBody = null;
+    var searchSectionCanvasBody = null;
     var searchSectionOutTitle = null;
     var searchSectionMdTitle = null;
     var searchSectionExploreTitle = null;
     var searchSectionFilesTitle = null;
+    var searchSectionCanvasTitle = null;
     var searchCountOut = 0;
     var searchCountMd = 0;
     var searchCountExplore = 0;
     var searchCountFiles = 0;
+    var searchCountCanvas = 0;
     var searchJumpEl = null;
 
     /** 拡張子別アイコン（ツリーと同じ MarkdownLinkParser.fileIconGlyph）。汎用クリップ 📎 しかない種類は出さない */
@@ -3205,9 +3339,10 @@ var notesFilePanel = (function() {
     }
     /** md / .out の結果見出しの前にツリーと同じ種別アイコン（SVG は定数のみ — 外の文字列は入らない） */
     function prependSearchKindIcon(el, kind) {
-        var svg = kind === 'md' ? ICON_FILE_MD : (kind === 'out' ? ICON_FILE_OUT : '');
+        var svg = kind === 'md' ? ICON_FILE_MD : (kind === 'out' ? ICON_FILE_OUT : (kind === 'canvas' ? ICON_FILE_CANVAS : ''));
         if (!svg) return;
-        el.insertAdjacentHTML('afterbegin', svg.replace('class="file-panel-item-icon"', 'class="file-panel-search-file-icon"'));
+        // ツリー用の class を検索用に差し替える（canvas のアイコンは file-panel-canvas-icon も持つので、先頭の class だけを替える）
+        el.insertAdjacentHTML('afterbegin', svg.replace(/class="file-panel-item-icon(?=[ "])/, 'class="file-panel-search-file-icon'));
     }
     function prependSearchGlyph(el, glyph) {
         if (!glyph) return;
@@ -3224,6 +3359,7 @@ var notesFilePanel = (function() {
             { label: 'Notes', section: searchSectionExplore, count: searchCountExplore },
             { label: 'Outliner', section: searchSectionOut, count: searchCountOut },
             { label: 'Markdown', section: searchSectionMd, count: searchCountMd },
+            { label: 'Canvas', section: searchSectionCanvas, count: searchCountCanvas },
             { label: 'Files', section: searchSectionFiles, count: searchCountFiles },
         ];
         searchJumpEl.innerHTML = '';
@@ -3267,6 +3403,7 @@ var notesFilePanel = (function() {
         searchCountMd = 0;
         searchCountExplore = 0;
         searchCountFiles = 0;
+        searchCountCanvas = 0;
         if (searchResultsEl) {
             searchResultsEl.innerHTML = '';
             searchJumpEl = document.createElement('div');
@@ -3276,6 +3413,8 @@ var notesFilePanel = (function() {
             var exploreSec = buildSearchSection((i18n.notesSearchExploreResults || 'Notes Exploreの検索結果'));
             var outSec = buildSearchSection((i18n.notesSearchOutlinerResults || 'Outlinerの検索結果'));
             var mdSec = buildSearchSection((i18n.notesSearchMarkdownResults || 'Markdownの検索結果'));
+            // spec 20261201-1713-canvas: キャンバスの文字のヒット（fileType:'canvas'）。Markdown と Files の間
+            var canvasSec = buildSearchSection((i18n.notesSearchCanvasResults || 'Canvasの検索結果'));
             // FR-DS-05: 第 4 セクション（tree file 添付の中身ヒット — fileType:'file'）
             var filesSec = buildSearchSection((i18n.notesSearchFilesResults || 'Filesの検索結果'));
             searchSectionExplore = exploreSec.section;
@@ -3287,12 +3426,16 @@ var notesFilePanel = (function() {
             searchSectionMd = mdSec.section;
             searchSectionMdBody = mdSec.body;
             searchSectionMdTitle = mdSec.title;
+            searchSectionCanvas = canvasSec.section;
+            searchSectionCanvasBody = canvasSec.body;
+            searchSectionCanvasTitle = canvasSec.title;
             searchSectionFiles = filesSec.section;
             searchSectionFilesBody = filesSec.body;
             searchSectionFilesTitle = filesSec.title;
             searchResultsEl.appendChild(searchSectionExplore);
             searchResultsEl.appendChild(searchSectionOut);
             searchResultsEl.appendChild(searchSectionMd);
+            searchResultsEl.appendChild(searchSectionCanvas);
             searchResultsEl.appendChild(searchSectionFiles);
 
             // Render explore (file/folder name) results immediately (client-side).
@@ -3455,12 +3598,13 @@ var notesFilePanel = (function() {
         if (searchId !== currentSearchId) return;
         if (!searchResultsEl || !searchInputEl) return;
 
-        // 三値分岐（FR-DS-05）: 'md' / 'file'（添付中身ヒット）/ それ以外 = 'out'。
-        // 'file' を md/out に流すと誤セクション + クリック no-op になる（research 統合結論 #1）
+        // 四値分岐（FR-DS-05 + spec 20261201-1713-canvas）: 'md' / 'file'（添付中身ヒット）/ 'canvas'（キャンバスの文字）/
+        // それ以外 = 'out'。'file'・'canvas' を md/out に流すと誤セクション + クリック no-op になる（research 統合結論 #1）
         var isMd = fileResult.fileType === 'md';
         var isFile = fileResult.fileType === 'file';
-        var parentBody = isFile ? searchSectionFilesBody : (isMd ? searchSectionMdBody : searchSectionOutBody);
-        var parentSection = isFile ? searchSectionFiles : (isMd ? searchSectionMd : searchSectionOut);
+        var isCanvas = fileResult.fileType === 'canvas';
+        var parentBody = isFile ? searchSectionFilesBody : (isCanvas ? searchSectionCanvasBody : (isMd ? searchSectionMdBody : searchSectionOutBody));
+        var parentSection = isFile ? searchSectionFiles : (isCanvas ? searchSectionCanvas : (isMd ? searchSectionMd : searchSectionOut));
         if (!parentBody) return;
         parentSection.style.display = '';
 
@@ -3471,7 +3615,7 @@ var notesFilePanel = (function() {
         headerEl.className = 'file-panel-search-file-header' + (isMd ? ' is-md' : '');
         headerEl.textContent = fileResult.fileTitle + ' (' + fileResult.matches.length + ')';
         if (isFile) prependSearchGlyph(headerEl, searchFileGlyph(fileResult.fileId || fileResult.fileTitle));
-        else prependSearchKindIcon(headerEl, isMd ? 'md' : 'out');
+        else prependSearchKindIcon(headerEl, isCanvas ? 'canvas' : (isMd ? 'md' : 'out'));
         groupEl.appendChild(headerEl);
 
         var query = currentSearch().body;   // FR-SEF-01: ハイライトは本文クエリ（ext: 非混入）
@@ -3503,6 +3647,10 @@ var notesFilePanel = (function() {
                     }
                 } else if (fileResult.fileType === 'out' && match.nodeId && bridge.jumpToNode) {
                     bridge.jumpToNode(fileResult.fileId, match.nodeId);
+                } else if (isCanvas && bridge.jumpToNode) {
+                    // spec 20261201-1713-canvas: fileId = canvas の id。host の notesJumpToNode が台帳の ext で
+                    // canvas と見て main pane（今のタブ）に canvas を開く（.out の検索ヒットと同じ口）
+                    bridge.jumpToNode(fileResult.fileId, match.nodeId || null);
                 } else if (fileResult.fileType === 'md') {
                     if (fileResult.parentOutFileId && fileResult.pageId && bridge.jumpToMdPage) {
                         bridge.jumpToMdPage(fileResult.parentOutFileId, fileResult.pageId, match.lineNumber || 0, query, matchIdx);
@@ -3520,7 +3668,7 @@ var notesFilePanel = (function() {
             });
             groupEl.appendChild(matchEl);
             searchTotalCount++;
-            if (isFile) searchCountFiles++; else if (isMd) searchCountMd++; else searchCountOut++;
+            if (isFile) searchCountFiles++; else if (isCanvas) searchCountCanvas++; else if (isMd) searchCountMd++; else searchCountOut++;
         });
 
         // FR-DS-10: 逆参照（後追い notesSearchBacklinks）の後付け先マーカー
@@ -3531,8 +3679,10 @@ var notesFilePanel = (function() {
         var outBase = i18n.notesSearchOutlinerResults || 'Outlinerの検索結果';
         var mdBase = i18n.notesSearchMarkdownResults || 'Markdownの検索結果';
         var filesBase = i18n.notesSearchFilesResults || 'Filesの検索結果';
+        var canvasBase = i18n.notesSearchCanvasResults || 'Canvasの検索結果';
         if (searchSectionOutTitle) searchSectionOutTitle.textContent = outBase + ' (' + searchCountOut + ')';
         if (searchSectionMdTitle) searchSectionMdTitle.textContent = mdBase + ' (' + searchCountMd + ')';
+        if (searchSectionCanvasTitle) searchSectionCanvasTitle.textContent = canvasBase + ' (' + searchCountCanvas + ')';
         if (searchSectionFilesTitle) searchSectionFilesTitle.textContent = filesBase + ' (' + searchCountFiles + ')';
         updateSearchJumpNav();
     }
@@ -3911,6 +4061,7 @@ var notesFilePanel = (function() {
         }
         var addBtn = document.getElementById('filePanelAdd');
         var addMdBtn = document.getElementById('filePanelAddMarkdown');
+        var addCanvasBtn = document.getElementById('filePanelAddCanvas');   // spec 20261201-1713-canvas D3
         var addFolderBtn = document.getElementById('filePanelAddFolder');
         var collapseBtn = document.getElementById('filePanelCollapse');
 
@@ -3931,6 +4082,12 @@ var notesFilePanel = (function() {
         if (addMdBtn) {
             addMdBtn.addEventListener('click', function() {
                 promptNewMarkdownFile(null);
+            });
+        }
+
+        if (addCanvasBtn) {
+            addCanvasBtn.addEventListener('click', function() {
+                promptNewCanvasFile(null);
             });
         }
 
