@@ -12,7 +12,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { scanSingleNoteCore } from '../../../src/shared/cleanup-core';
+import { scanSingleNoteCore, unknownTreeItemsOfNote } from '../../../src/shared/cleanup-core';
+import { isKnownTreeFileExt } from '../../../src/shared/tree-item-kinds';
 import { resolvePagesDir, resolveMdFilePath, resolveMdFilesDir } from '../../../src/shared/flat-layout';
 import { safeResolveUnderDir } from '../../../src/shared/path-safety';
 // @ts-ignore — CJS の素の JS（webview・host と共用）。canvas の読み方の正典（spec 20261201-1713-canvas）
@@ -69,6 +70,12 @@ export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; f
                 continue;
             }
             if (item.type !== 'file') { add('WARN', 'structure', `unknown item type "${item.type}" (${id})`); continue; }
+            if (!isKnownTreeFileExt(item.ext)) {
+                // spec 20261201-1713-canvas AC-5（前方互換）: 新しい版の Fractal が足した種類。実体の場所が分からないので .out とみなさない
+                //（Fractal はこの項目を台帳から消さず、ツリーに出さない）
+                add('INFO', 'structure', `item "${item.title}" (${id}) has a kind this Fractal does not know (ext: ${JSON.stringify(item.ext)}) — made by a newer Fractal; kept as is (not shown in the tree)`);
+                continue;
+            }
             const ext = item.ext ?? 'out';
             if (ext === 'md') {
                 const p = resolveMdFilePath(noteDir, id);
@@ -229,6 +236,11 @@ export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; f
     }
 
     // ── orphans: UI の Cleanup と同じ判定（cleanup-core） ──
+    // AC-5: この版が知らない種類の項目がある note は Cleanup が候補を出さない（その種類が使う画像・添付が分からない — 消さない側）
+    const unknownKinds = unknownTreeItemsOfNote(noteDir);
+    if (unknownKinds.length > 0) {
+        add('INFO', 'orphans', `orphan scan skipped: the note has items of kinds this Fractal does not know (${unknownKinds.map((u) => u.ext ?? u.type).join(', ')}) — Clean Unused Files does not offer to delete anything in this note`);
+    }
     let orphans: { absPath: string; relPath: string; type: string }[] = [];
     try {
         orphans = (await scanSingleNoteCore(noteDir)).map((c) => ({ absPath: c.absPath, relPath: c.relPath, type: c.type }));

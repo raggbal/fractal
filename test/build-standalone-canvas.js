@@ -16,7 +16,7 @@
  *   saves                       saveCanvas の全履歴（文字列）
  *   messages                    host へ送られたメッセージ（{ type, ... }）
  *   setLinkStubs(map)           url → { title, excerpt, kind } | { missing:true }（未登録は missing）
- *   setPathStubs(map)           path → fractal://（未登録は null）
+ *   setPathStubs(map)           path → fractal://（未登録は null）| { imageSrc } | { imageError }（画像のファイルのパス — D8）
  *   sendHostMessage(msg)        host → webview のメッセージを送る
  */
 
@@ -85,7 +85,10 @@ const testCanvasHostBridge = `
         resolveCanvasPastePaths: function(requestId, paths) {
             post({ type: 'resolveCanvasPastePaths', requestId: requestId, paths: paths.slice() });
             deliver({ type: 'canvasPastePathsResolved', requestId: requestId, results: paths.map(function(p) {
-                return { path: p, link: api.pathStubs[p] || null };
+                var s = api.pathStubs[p];
+                // 文字 = In-App リンク / { imageSrc } / { imageError } = 画像のファイル（host が images/ へ写した結果）
+                if (s && typeof s === 'object') { return Object.assign({ path: p, link: null }, s); }
+                return { path: p, link: s || null };
             }) });
         },
         setCanvasViewState: function(view) { post({ type: 'setCanvasViewState', view: view }); },

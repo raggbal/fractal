@@ -172,9 +172,18 @@ var notesFilePanel = (function() {
 
     // ── ファイルマップ構築 ──
 
+    /**
+     * AC-5 前方互換（spec 20261201-1713-canvas）: この版のツリーが知っている項目の種類（outline.note の ext / listFiles の kind。
+     * 省略 = .out）。ほかは新しい版の Fractal が足した種類 — ツリー・お気に入り・Explore の検索に出さない・開かない
+     * （host も列挙しない — NotesFileManager.listFiles。台帳には残る）
+     */
+    var KNOWN_ITEM_KINDS = { out: true, md: true, file: true, folder: true, canvas: true };
+    function isKnownItemKind(kind) { return kind === undefined || kind === null || KNOWN_ITEM_KINDS.hasOwnProperty(kind); }
+
     function buildFileMap(files) {
         var map = {};
         files.forEach(function(f) {
+            if (!isKnownItemKind(rowKindOf(f))) { return; }   // AC-5: 知らない種類は出さない
             var id = f.id || f.filePath.replace(/^.*[/\\]/, '').replace(/\.out$/, '');
             map[id] = f;
         });
@@ -416,6 +425,7 @@ var notesFilePanel = (function() {
                 return;
             }
             fileList.forEach(function(f) {
+                if (!isKnownItemKind(rowKindOf(f))) { return; }   // AC-5: 知らない種類は出さない
                 listEl.appendChild(createFileElement(f, null));
             });
             return;
@@ -499,6 +509,7 @@ var notesFilePanel = (function() {
      */
     function openTreeRow(f) {
         if (!f) { return; }
+        if (!isKnownItemKind(rowKindOf(f))) { return; }   // AC-5: 知らない種類は開かない（.out として開いて上書きしない）
         if (isFolderLinkRow(f)) {
             if (f.broken) {
                 if (bridge.relinkFolderLink) { bridge.relinkFolderLink(f.id); }
@@ -3472,6 +3483,7 @@ var notesFilePanel = (function() {
                     matches.push({ id: id, type: 'folder', title: t });
                 }
             } else if (item.type === 'file') {
+                if (!isKnownItemKind(item.ext)) { return; }   // AC-5: 知らない種類はツリーに無いので出さない
                 var fileEntry = fileMap[id];
                 var title = (item.title) || (fileEntry && fileEntry.title) || '';
                 var fp = fileEntry ? fileEntry.filePath : null;

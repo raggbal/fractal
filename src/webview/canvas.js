@@ -14,7 +14,7 @@
 //   host.openLink(url)                                ダブルクリック（既存 openLink — {type:'openLink', href}）。fractal:// だけ（D2）
 //   host.openLinkInNewTab(url)                        Cmd/Ctrl+クリック（無ければ openLink）。fractal:// だけ
 //   host.saveCanvasImage(requestId, dataUrl, fileName) 画像の貼り付け・D&D・ツールバー
-//   host.resolveCanvasPastePaths(requestId, paths[])  貼ったファイルパスを In-App リンクへ（D8）
+//   host.resolveCanvasPastePaths(requestId, paths[])  貼った / 落としたファイルパスを In-App リンク・画像へ（D8）
 //   host.setCanvasViewState(view)                     表示位置（任意。ファイルには入れない — D1）
 //   host.onMessage(handler)                           host → webview の受け口
 // ── host → webview（handler に渡る msg.type）──
@@ -22,7 +22,9 @@
 //   'canvasLinksResolved'      { results:[{url,title,excerpt,kind,missing}] }
 //   'canvasRefreshLinks'       {}                            リンク先が変わったかもしれない → 引き直す
 //   'canvasImageSaved'         { requestId, src } | { requestId, error }
-//   'canvasPastePathsResolved' { requestId, results:[{ path, link|null }] }
+//   'canvasPastePathsResolved' { requestId, results:[{ path, link|null, imageSrc?, imageError? }] }
+//                              link = md・.out の In-App リンク / imageSrc = 画像のファイルを images/ へ写した先（item.src）/
+//                              imageError = 写せなかった（その行は置かずに知らせる）/ どれも無い = 文字の付箋
 //   'canvasInsertLinks'        { urls[], clientX?, clientY? }  ツリーの D&D・右クリック「リンクを置く」
 //   'canvasImageBaseUri'       { uri }
 //   'canvasUndo' / 'canvasRedo' {}                            host の undo / redo（VS Code の Edit メニュー等）→ canvas の undo / redo
@@ -47,8 +49,13 @@
     var IMAGE_MAX_SIDE = 480;
     /** cut / paste のイベントが来ないとき（system clipboard を使えない環境）に中のクリップボードで続けるまでの時間 */
     var CLIPBOARD_FALLBACK_MS = 120;
-    /** fallback で貼った後に遅れて来た同じ中身の paste を捨てる時間（VS Code の往復が fallback より遅いとき — 二重に貼らない） */
+    /**
+     * fallback で貼った後に遅れて来た paste を、その Cmd+V の往復の返事とみなす時間（VS Code の往復が fallback より遅いとき）。
+     * 同じ中身なら捨て（二重に貼らない）、別の中身（画像・別の文字）なら fallback の貼り付けを取り消してその中身を貼る（onPaste）
+     */
     var LATE_PASTE_WINDOW_MS = 2000;
+    /** 画像のファイルのパスを写した画像の元の大きさを読むのを待つ上限（過ぎたら既定の大きさで置く） */
+    var IMAGE_MEASURE_TIMEOUT_MS = 3000;
     var IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
     /** 編集中（付箋・ラベル）に Cmd / Ctrl と組み合わせても編集欄が持つキー（文字の undo・コピー・カーソル移動） */
     var EDIT_OWNED_MOD_KEYS = { z: 1, y: 1, a: 1, c: 1, v: 1, x: 1, arrowleft: 1, arrowright: 1, arrowup: 1, arrowdown: 1, backspace: 1, delete: 1, home: 1, end: 1 };
@@ -66,6 +73,43 @@
         return e;
     }
 
+    /**
+     * icon（Lucide の outline と同じ描き方: 24 の枠・線 2・丸い端。線の太さは CSS で 1.75 — docs/design/modern-2026.md §5.5）。
+     * [tag, attrs] の並び。canvas-icon-fill は「選んだもの」を薄く塗る（重なり順の icon で、動くのがどちらの四角かを示す）
+     */
+    var ICONS = {
+        // 重なり順: 2 枚の四角。塗った方（= 選んだもの）が手前 / 奥（⤒ ⤓ の上下の矢印は「上へ・下へ」に見えるので使わない）
+        front: [
+            ['path', { d: 'M10 14H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5' }],
+            ['rect', { x: '10', y: '10', width: '11', height: '11', rx: '2', 'class': 'canvas-icon-fill' }]
+        ],
+        back: [
+            ['path', { d: 'M10 14H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5h-2a2 2 0 0 0-2 2z', 'class': 'canvas-icon-fill canvas-icon-nostroke' }],
+            ['path', { d: 'M10 14H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5' }],
+            ['rect', { x: '10', y: '10', width: '11', height: '11', rx: '2' }]
+        ],
+        // 矢印の端: 始点（左）/ 終点（右）の矢じり・向きを反対に（Lucide arrow-left-right）
+        startArrow: [['path', { d: 'M4 12h16' }], ['path', { d: 'M9 7l-5 5 5 5' }]],
+        endArrow: [['path', { d: 'M4 12h16' }], ['path', { d: 'M15 7l5 5-5 5' }]],
+        reverse: [['path', { d: 'M8 3 4 7l4 4' }], ['path', { d: 'M4 7h16' }], ['path', { d: 'm16 21 4-4-4-4' }], ['path', { d: 'M20 17H4' }]],
+        // つなぐ先の候補（Lucide sticky-note / type / square / circle / diamond）
+        sticky: [['path', { d: 'M15.5 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z' }], ['path', { d: 'M15 3v4a2 2 0 0 0 2 2h4' }]],
+        text: [['path', { d: 'M4 7V4h16v3' }], ['path', { d: 'M9 20h6' }], ['path', { d: 'M12 4v16' }]],
+        rect: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }]],
+        ellipse: [['circle', { cx: '12', cy: '12', r: '10' }]],
+        diamond: [['path', { d: 'M2.7 10.3a2.41 2.41 0 0 0 0 3.41l7.59 7.59a2.41 2.41 0 0 0 3.41 0l7.59-7.59a2.41 2.41 0 0 0 0-3.41l-7.59-7.59a2.41 2.41 0 0 0-3.41 0Z' }]]
+    };
+
+    function iconEl(name) {
+        var svg = R.svgEl('svg', {
+            'class': 'canvas-icon canvas-icon--' + name, viewBox: '0 0 24 24', width: '16', height: '16', fill: 'none',
+            stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+            'aria-hidden': 'true', focusable: 'false'
+        });
+        (ICONS[name] || []).forEach(function (p) { svg.appendChild(R.svgEl(p[0], p[1])); });
+        return svg;
+    }
+
     // ── DOM の組み立て ──
 
     function buildDom(container) {
@@ -81,6 +125,14 @@
             toolbar.appendChild(b);
             return b;
         }
+        /** icon のボタン（名前は title と aria-label — 文字の glyph が無いので読み上げにも名前を渡す） */
+        function iconBtn(action, iconName, title, extra) {
+            var b = btn(action, '', title, extra);
+            b.classList.add('canvas-tool-btn--icon');
+            b.setAttribute('aria-label', title);
+            b.appendChild(iconEl(iconName));
+            return b;
+        }
         function sep() { toolbar.appendChild(el('span', 'canvas-tool-sep')); }
         btn('add-sticky', '▢', msg('canvasAddSticky', 'Sticky note'), { 'data-edit': '1' });
         btn('add-text', 'T', msg('canvasAddText', 'Text'), { 'data-edit': '1' });
@@ -91,9 +143,15 @@
         btn('add-image', '🖼', msg('canvasAddImage', 'Image'), { 'data-edit': '1' });
         sep();
         var colorBtn = btn('color', '●', msg('canvasColor', 'Color'), { 'data-edit': '1' });
-        btn('front', '⤒', msg('canvasBringToFront', 'Bring to front'), { 'data-edit': '1' });
-        btn('back', '⤓', msg('canvasSendToBack', 'Send to back'), { 'data-edit': '1' });
+        // 選んだ item の重なり順（選んでいない・もう一番手前 / 奥なら押せない — updateToolbar）
+        iconBtn('front', 'front', msg('canvasBringToFront', 'Bring to front'), { 'data-edit': '1' });
+        iconBtn('back', 'back', msg('canvasSendToBack', 'Send to back'), { 'data-edit': '1' });
         btn('delete', '✕', msg('canvasDelete', 'Delete'), { 'data-edit': '1' });
+        sep();
+        // 選んだ矢印の始点・終点の矢じり（押した状態 = aria-pressed）と向き（矢印を選んでいないと押せない）
+        iconBtn('edge-start-arrow', 'startArrow', msg('canvasEdgeStartArrow', 'Arrowhead at start'), { 'data-edit': '1', 'aria-pressed': 'false' });
+        iconBtn('edge-end-arrow', 'endArrow', msg('canvasEdgeEndArrow', 'Arrowhead at end'), { 'data-edit': '1', 'aria-pressed': 'false' });
+        iconBtn('edge-reverse', 'reverse', msg('canvasEdgeReverse', 'Reverse direction'), { 'data-edit': '1' });
         sep();
         btn('undo', '↶', msg('canvasUndo', 'Undo'), { 'data-edit': '1' });
         btn('redo', '↷', msg('canvasRedo', 'Redo'), { 'data-edit': '1' });
@@ -261,6 +319,8 @@
 
     function updateToolbar() {
         var tb = S.dom.toolbar;
+        // focus を持っていたボタンが押せなくなったら root へ戻す（下の終わり）
+        var focused = tb.contains(document.activeElement) ? document.activeElement : null;
         var btns = tb.querySelectorAll('[data-edit]');
         for (var i = 0; i < btns.length; i++) { btns[i].disabled = S.readOnly; }
         var undoB = tb.querySelector('[data-canvas-action="undo"]');
@@ -270,12 +330,30 @@
         var sel = selectedItems();
         var colorable = sel.some(function (it) { return it.type === 'sticky' || it.type === 'shape'; });
         S.dom.colorBtn.disabled = S.readOnly || !colorable;
-        var hasSel = sel.length > 0 || Object.keys(S.selectedEdges).length > 0;
-        ['front', 'back', 'delete'].forEach(function (a) {
-            var b = tb.querySelector('[data-canvas-action="' + a + '"]');
-            if (b) { b.disabled = S.readOnly || !hasSel; }
-        });
+        var ids = sel.map(function (it) { return it.id; });
+        var edges = selectedEdgeList();
+        // 重なり順は item だけ（矢印はいつも item の上）。もう一番手前 / 奥なら押しても何も変わらないので押せなくする
+        setToolDisabled('front', S.readOnly || !ids.length || M.isFrontmost(S.doc, ids));
+        setToolDisabled('back', S.readOnly || !ids.length || M.isBackmost(S.doc, ids));
+        setToolDisabled('delete', S.readOnly || (!ids.length && !edges.length));
+        // 矢印の端: 選んだ矢印が全部その端に矢じりを持つ = 押した状態（一部だけ = mixed）
+        ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse'].forEach(function (a) { setToolDisabled(a, S.readOnly || !edges.length); });
+        setToolPressed('edge-start-arrow', edgeEndPressed(edges, 'fromEnd'));
+        setToolPressed('edge-end-arrow', edgeEndPressed(edges, 'toEnd'));
         if (!colorable) { S.dom.palettePop.hidden = true; }
+        // 押したボタン（または focus のあったボタン）が押せなくなった（もう一番手前・消した・戻す履歴が無い・矢印の選択が外れた）:
+        // focus が body に落ちると Delete・Cmd+Z が canvas に届かないので root へ戻す（編集に入ったときは編集欄のまま）
+        if (focused && focused.disabled && !S.editing) { S.dom.root.focus({ preventScroll: true }); }
+    }
+
+    function toolBtn(action) { return S.dom.toolbar.querySelector('[data-canvas-action="' + action + '"]'); }
+    function setToolDisabled(action, disabled) { var b = toolBtn(action); if (b) { b.disabled = !!disabled; } }
+    function setToolPressed(action, state) { var b = toolBtn(action); if (b) { b.setAttribute('aria-pressed', state); } }
+
+    /** 選んだ矢印の key（fromEnd / toEnd）の端: 全部が矢じり 'true'・一部 'mixed'・無い 'false'（正典 CanvasModel.edgeEnds で読む） */
+    function edgeEndPressed(edges, key) {
+        var on = edges.filter(function (e) { return M.edgeEnds(e)[key] === 'arrow'; }).length;
+        return edges.length && on === edges.length ? 'true' : (on ? 'mixed' : 'false');
     }
 
     var _miniRaf = 0;
@@ -384,11 +462,15 @@
         var keep = {};
         Object.keys(S.selected).forEach(function (id) { if (M.findItem(S.doc, id)) { keep[id] = true; } });
         S.selected = keep;
-        S.selectedEdges = {};
+        // 残っている矢印は選んだまま（矢じりの付け外しを戻しても、ツールバーにその矢印の状態が出る）
+        var keepEdges = {};
+        Object.keys(S.selectedEdges).forEach(function (id) { if (M.findEdge(S.doc, id)) { keepEdges[id] = true; } });
+        S.selectedEdges = keepEdges;
     }
 
     function undo() {
         if (S.readOnly || !S.undo.length) { return; }
+        closeConnectMenu();
         cancelEdit();
         S.redo.push(snapshot());
         restore(S.undo.pop());
@@ -398,6 +480,7 @@
 
     function redo() {
         if (S.readOnly || !S.redo.length) { return; }
+        closeConnectMenu();
         cancelEdit();
         S.undo.push(snapshot());
         restore(S.redo.pop());
@@ -450,6 +533,11 @@
 
     function selectedItems() {
         return S.doc.items.filter(function (it) { return S.selected[it.id]; });
+    }
+
+    /** 選んだ矢印（doc.edges の並び順） */
+    function selectedEdgeList() {
+        return S.doc.edges.filter(function (e) { return S.selectedEdges[e.id]; });
     }
 
     function setSelection(ids, edgeIds) {
@@ -692,6 +780,25 @@
         change(function () { ids.forEach(function (id) { M.updateItem(S.doc, id, { color: color }); }); });
     }
 
+    // ── 矢印の端・向き ──
+
+    /** 選んだ矢印の key（fromEnd / toEnd）の矢じりを付け外しする。全部に付いていれば外し、それ以外は全部に付ける（1 回の undo） */
+    function toggleEdgeEnd(key) {
+        var edges = selectedEdgeList();
+        if (!edges.length) { return; }
+        var next = edgeEndPressed(edges, key) === 'true' ? 'none' : 'arrow';
+        change(function () {
+            edges.forEach(function (e) { var patch = {}; patch[key] = next; M.updateEdge(S.doc, e.id, patch); });
+        });
+    }
+
+    /** 選んだ矢印の向きを反対にする（from と to を入れ替える — 正典 CanvasModel.reverseEdges。1 回の undo） */
+    function reverseSelectedEdges() {
+        var ids = selectedEdgeList().map(function (e) { return e.id; });
+        if (!ids.length) { return; }
+        change(function () { M.reverseEdges(S.doc, ids); });
+    }
+
     // ── コピー・貼り付け ──
 
     /** 選んだ item を中のクリップボードに写す（消さない — 切り取りの削除は cut イベントの後: onCut） */
@@ -703,13 +810,58 @@
         return S.clipboard;
     }
 
+    /** 中のクリップボードの断片を貼る（1 回の undo）。貼った item の id を返す */
     function pasteInternal(fragment) {
-        if (S.readOnly || !fragment || !fragment.items || !fragment.items.length) { return; }
+        if (S.readOnly || !fragment || !fragment.items || !fragment.items.length) { return []; }
         S.clipboard = S.clipboard || { fragment: fragment, pasteCount: 0 };
         S.clipboard.pasteCount = (S.clipboard.pasteCount || 0) + 1;
         var off = 20 * S.clipboard.pasteCount;
         var ids = change(function () { return M.pasteFragment(S.doc, fragment, off, off); }) || [];
         setSelection(ids);
+        return ids;
+    }
+
+    /**
+     * Cmd+V の fallback（paste イベントが CLIPBOARD_FALLBACK_MS のうちに来なかった）: 中のクリップボードを貼り、その 1 歩を覚える
+     * （before = change が undo に積んだ貼る前の中身・after = 貼った直後の中身）。遅れて別の中身の paste が届いたら
+     * revertFallbackPaste で取り消す
+     */
+    function pasteFallback() {
+        var clip = S.clipboard;
+        var countBefore = clip.pasteCount || 0;
+        var ids = pasteInternal(clip.fragment);
+        if (!ids.length) { return; }
+        S.pasteFallback = {
+            at: Date.now(), ids: ids, clip: clip, pasteCountBefore: countBefore,
+            before: S.undo[S.undo.length - 1], after: snapshot()
+        };
+    }
+
+    /**
+     * fallback で貼った中のクリップボードを取り消す（遅れて届いた paste が別の中身だったとき — その中身を貼る前に呼ぶ。両方を残さない）。
+     * fallback の貼り付けが今も最後の 1 歩（undo の一番上が貼る前の中身・doc が貼った直後のまま）なら、その 1 歩を履歴ごと外す
+     * （redo にも積まない — 貼るつもりのなかった中身）。そうでなければ（その後に動かした・外の変更で読み直した など）、
+     * 貼った item のうち残っているものを消す（1 回の undo）
+     */
+    function revertFallbackPaste(fb) {
+        if (!fb || S.readOnly) { return; }
+        cancelInteraction();
+        if (S.undo.length && S.undo[S.undo.length - 1] === fb.before && snapshot() === fb.after) {
+            S.undo.pop();
+            S.redo = [];
+            restore(fb.before);
+            render();
+            scheduleSave();
+        } else {
+            var left = fb.ids.filter(function (id) { return !!M.findItem(S.doc, id); });
+            if (left.length) {
+                change(function () { M.removeItems(S.doc, left); });
+                setSelection(selectedIds().filter(function (id) { return !!M.findItem(S.doc, id); }),
+                    Object.keys(S.selectedEdges).filter(function (id) { return !!M.findEdge(S.doc, id); }));
+            }
+        }
+        // 次の Cmd+V のずらし幅も貼る前に戻す（同じクリップボードのまま）
+        if (S.clipboard === fb.clip) { fb.clip.pasteCount = fb.pasteCountBefore; }
     }
 
     var FRACTAL_LINK_RE = /^fractal:\/\/\S+$/;
@@ -728,8 +880,8 @@
     }
 
     /**
-     * 貼った文字を置く（D8）: 行ごとに fractal://（`[タイトル](fractal://…)` も）はそのままカード、パスは host で In-App リンクへ。
-     * それ以外（普通の文字・混ざった文字）は付箋 1 枚にする。
+     * 貼った文字を置く（D8）: 行ごとに fractal://（`[タイトル](fractal://…)` も）はそのままカード、パスは host で In-App リンク・
+     * 画像（images/ へ写す）へ。それ以外（普通の文字・混ざった文字）は付箋 1 枚にする。
      */
     function pasteText(text, world) {
         if (S.readOnly) { return; }
@@ -748,7 +900,7 @@
         var paths = lines.filter(function (l) { return !FRACTAL_LINK_RE.test(l); });
         if (!paths.length) { addLinkCards(lines, world); return; }
         if (!S.host || typeof S.host.resolveCanvasPastePaths !== 'function') {
-            finishPaste(lines, {}, world);
+            finishPaste(lines, lines.map(function (l) { return FRACTAL_LINK_RE.test(l) ? { link: l } : null; }), world);
             return;
         }
         var reqId = 'p' + (++S.reqSeq);
@@ -756,33 +908,121 @@
         S.host.resolveCanvasPastePaths(reqId, paths);
     }
 
-    /** resolved: path → fractal://（無ければ付箋の文字に回す） */
-    function finishPaste(lines, resolved, world) {
-        var urls = [], rest = [];
-        lines.forEach(function (l) {
-            if (FRACTAL_LINK_RE.test(l)) { urls.push(l); }
-            else if (resolved[l]) { urls.push(resolved[l]); }
-            else { rest.push(l); }
+    /**
+     * 貼った行を置く。results[j] = lines[j] の置き方: { link }（リンクカード）/ { image: { src, nw, nh } }（画像）/
+     * { skip: true }（写せなかった画像 — 置かない）/ null（文字の付箋に回す）。
+     * 並べ方: リンクカード（3 列）→ その下に画像（3 枚ずつの行）→ その下に残りの文字の付箋 1 枚。どれも base.x を真ん中に揃える
+     */
+    function finishPaste(lines, results, world) {
+        var urls = [], pics = [], rest = [];
+        lines.forEach(function (l, j) {
+            var r = results[j];
+            if (r && r.link) { urls.push(r.link); }
+            else if (r && r.image) { pics.push(r.image); }
+            else if (!(r && r.skip)) { rest.push(l); }
         });
         var base = world || viewCenterWorld();
+        var gap = 20;
+        var rows = Math.ceil(urls.length / 3);
         var ids = urls.length ? addLinkCards(urls, base) : [];
-        if (rest.length) {
-            var rows = Math.ceil(urls.length / 3);
-            var y = base.y + (urls.length ? rows * (M.DEFAULTS.link.h + 20) : 0);
-            var st = placeNewItem('sticky', { text: rest.join('\n') }, { x: base.x, y: y });
-            if (st) { ids.push(st.id); setSelection(ids); }
+        // 次の段の上端（リンクカードの下。リンクカードが無ければ null = 最初の段の真ん中を base.y に）
+        var top = urls.length ? base.y - M.DEFAULTS.link.h / 2 + rows * (M.DEFAULTS.link.h + gap) : null;
+        if (pics.length) {
+            var placed = addImageItems(pics, base, top);
+            ids = ids.concat(placed.ids);
+            top = placed.bottom + gap;
         }
+        if (rest.length) {
+            var y = pics.length ? top + M.DEFAULTS.sticky.h / 2 : base.y + (urls.length ? rows * (M.DEFAULTS.link.h + gap) : 0);
+            var st = placeNewItem('sticky', { text: rest.join('\n') }, { x: base.x, y: y });
+            if (st) { ids.push(st.id); }
+        }
+        if (ids.length) { setSelection(ids); }
     }
 
+    /**
+     * host の返事（貼ったパス → In-App リンク / 画像 — D8）。行と結果は path（host は受け取った文字のまま返す）で突き合わせる
+     * （同じパスが 2 行あれば、結果も届いた順に 1 つずつ）。画像は元の大きさを読んでから置く（画像の貼り付けと同じ大きさの決め方）
+     */
     function onPastePathsResolved(m) {
         var req = S.pasteRequests[m.requestId];
         if (!req) { return; }
         delete S.pasteRequests[m.requestId];
-        var map = {};
-        (m.results || []).forEach(function (r) {
-            if (r && r.path && typeof r.link === 'string' && FRACTAL_LINK_RE.test(r.link)) { map[r.path] = r.link; }
+        var byPath = Object.create(null);
+        (Array.isArray(m.results) ? m.results : []).forEach(function (r) {
+            if (r && typeof r.path === 'string') { (byPath[r.path] = byPath[r.path] || []).push(r); }
         });
-        finishPaste(req.lines, map, req.world);
+        var pics = [], tooLarge = false, failed = false;
+        var results = req.lines.map(function (l) {
+            if (FRACTAL_LINK_RE.test(l)) { return { link: l }; }
+            var r = byPath[l] && byPath[l].length ? byPath[l].shift() : null;
+            if (!r) { return null; }
+            if (typeof r.link === 'string' && FRACTAL_LINK_RE.test(r.link)) { return { link: r.link }; }
+            if (typeof r.imageSrc === 'string' && r.imageSrc) {
+                var p = { src: r.imageSrc, nw: 0, nh: 0 };
+                pics.push(p);
+                return { image: p };
+            }
+            if (r.imageError) {
+                // 写せなかった画像（大きすぎる・読めない・書けない・canvas が note に無い）は置かない — 画像の貼り付けと同じく知らせるだけ
+                if (r.imageError === 'too-large') { tooLarge = true; } else { failed = true; }
+                return { skip: true };
+            }
+            return null;
+        });
+        if (tooLarge) { showNotice(msg('canvasImageTooLarge', 'The image is too large.')); }
+        else if (failed) { showNotice(msg('canvasImageSaveFailed', 'Could not save the image.')); }
+        measureImages(pics, function () { finishPaste(req.lines, results, req.world); });
+    }
+
+    /**
+     * 写した画像の元の大きさ（p.nw / p.nh）を imageBaseUri + src から読み、読み終えたら done。読めない・IMAGE_MEASURE_TIMEOUT_MS を
+     * 過ぎたものは 0（既定の大きさ）。待つ間に canvas が閉じた・ほかの canvas に変わったら done を呼ばない（別の canvas に置かない）
+     */
+    function measureImages(pics, done) {
+        var st = S, left = pics.length, finished = false, timer = 0;
+        function finish() {
+            if (finished) { return; }
+            finished = true;
+            clearTimeout(timer);
+            if (S && S === st) { done(); }
+        }
+        if (!left) { finish(); return; }
+        timer = setTimeout(finish, IMAGE_MEASURE_TIMEOUT_MS);
+        pics.forEach(function (p) {
+            var url = R.resolveImageSrc(p.src, S.imageBaseUri);
+            if (!url) { if (--left === 0) { finish(); } return; }
+            var img = new Image();
+            img.onload = function () { p.nw = img.naturalWidth; p.nh = img.naturalHeight; if (--left === 0) { finish(); } };
+            img.onerror = function () { if (--left === 0) { finish(); } };
+            img.src = url;
+        });
+    }
+
+    /**
+     * 画像の item を並べて置く（1 回の undo）。pics: [{ src, nw, nh }]。3 枚ずつの行にし、行は base.x を真ん中に揃える。
+     * top = 最初の行の上端（null なら最初の行の真ん中を base.y に — 1 枚なら base が画像の真ん中）。@returns { ids, bottom }
+     */
+    function addImageItems(pics, base, top) {
+        var gap = 20, cols = 3;
+        var sized = pics.map(function (p) { var s = imageItemSize(p.nw, p.nh); return { src: p.src, w: s.w, h: s.h }; });
+        var rows = [];
+        for (var i = 0; i < sized.length; i += cols) { rows.push(sized.slice(i, i + cols)); }
+        var rowH = function (row) { return Math.max.apply(null, row.map(function (p) { return p.h; })); };
+        var y = (top === null || top === undefined) ? base.y - rowH(rows[0]) / 2 : top;
+        var ids = change(function () {
+            var out = [];
+            rows.forEach(function (row) {
+                var x = base.x - (row.reduce(function (a, p) { return a + p.w; }, 0) + gap * (row.length - 1)) / 2;
+                row.forEach(function (p) {
+                    out.push(M.addItem(S.doc, 'image', { src: p.src, w: p.w, h: p.h, x: Math.round(x), y: Math.round(y) }).id);
+                    x += p.w + gap;
+                });
+                y += rowH(row) + gap;
+            });
+            return out;
+        }) || [];
+        return { ids: ids, bottom: y - gap };
     }
 
     // ── 画像 ──
@@ -808,17 +1048,25 @@
         });
     }
 
-    function sendImage(dataUrl, fileName, nw, nh, world) {
-        if (!S.host || typeof S.host.saveCanvasImage !== 'function') { return; }
+    /**
+     * 画像の item の大きさ（元の大きさ nw × nh から）: 大きい画像は長い辺を IMAGE_MAX_SIDE に、小さすぎる画像は長い辺を 64 にする
+     * （縦横比は保つ）。元の大きさが分からなければ（0）既定の大きさ。貼った画像（data）と画像のファイルのパスの共通
+     */
+    function imageItemSize(nw, nh) {
         var w = M.DEFAULTS.image.w, h = M.DEFAULTS.image.h;
         if (nw > 0 && nh > 0) {
-            // 大きい画像は長い辺を IMAGE_MAX_SIDE に、小さすぎる画像は長い辺を 64 にする（縦横比は保つ）
             var side = Math.max(nw, nh);
             var k = side > IMAGE_MAX_SIDE ? IMAGE_MAX_SIDE / side : (side < 64 ? 64 / side : 1);
             w = Math.max(8, Math.round(nw * k)); h = Math.max(8, Math.round(nh * k));
         }
+        return { w: w, h: h };
+    }
+
+    function sendImage(dataUrl, fileName, nw, nh, world) {
+        if (!S.host || typeof S.host.saveCanvasImage !== 'function') { return; }
+        var size = imageItemSize(nw, nh);
         var reqId = 'img' + (++S.reqSeq);
-        S.imageRequests[reqId] = { world: world, w: w, h: h };
+        S.imageRequests[reqId] = { world: world, w: size.w, h: size.h };
         S.host.saveCanvasImage(reqId, dataUrl, fileName);
     }
 
@@ -840,6 +1088,134 @@
         n.hidden = false;
         clearTimeout(_noticeTimer);
         _noticeTimer = setTimeout(function () { n.hidden = true; }, 4000);
+    }
+
+    // ── つなぐ先の候補（矢印のハンドルを何もない所で離したとき — Miro / FigJam と同じ）──
+    //   選ぶとそこ（離した所が真ん中）に既定の大きさ・色（CanvasModel.DEFAULTS）で作り、元の item から矢印を引く（1 回の undo）。
+    //   Esc・外のクリック・ホイールでは何も作らない。読み取り専用ではハンドルが出ないので開かない
+
+    function connectChoices() {
+        return [
+            { kind: 'sticky', type: 'sticky', label: msg('canvasAddSticky', 'Sticky note') },
+            { kind: 'text', type: 'text', label: msg('canvasAddText', 'Text') },
+            { kind: 'rect', type: 'shape', shape: 'rect', label: msg('canvasAddRect', 'Rectangle') },
+            { kind: 'ellipse', type: 'shape', shape: 'ellipse', label: msg('canvasAddEllipse', 'Ellipse') },
+            { kind: 'diamond', type: 'shape', shape: 'diamond', label: msg('canvasAddDiamond', 'Diamond') }
+        ];
+    }
+
+    function inClientRect(r, x, y) { return !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }
+
+    /**
+     * 矢印のハンドルを (cx, cy) で離したときに候補を出すか: 動かした（ハンドルのクリックだけではない）・viewport の中
+     * （ツールバー・ミニマップの上ではない）・元の item の上ではない
+     */
+    function connectMenuAllowedAt(d, cx, cy) {
+        if (S.readOnly) { return false; }
+        if (!d.moved && Math.abs(cx - d.sx) < DRAG_THRESHOLD && Math.abs(cy - d.sy) < DRAG_THRESHOLD) { return false; }
+        var from = M.findItem(S.doc, d.from);
+        if (!from) { return false; }
+        if (!inClientRect(viewportRect(), cx, cy) || inClientRect(S.dom.minimap.getBoundingClientRect(), cx, cy)) { return false; }
+        var w = toWorld(cx, cy);
+        return !(w.x >= from.x && w.x <= from.x + from.w && w.y >= from.y && w.y <= from.y + from.h);
+    }
+
+    /** 仮の線（矢印を引いている途中・候補を出している間）: 元の item の中心から world の点 p へ */
+    function drawTempLine(from, p) {
+        S.dom.tempLine.setAttribute('d', 'M' + (from.x + from.w / 2) + ',' + (from.y + from.h / 2) + ' L' + p.x + ',' + p.y);
+    }
+
+    function openConnectMenu(fromId, clientX, clientY) {
+        closeConnectMenu(false);
+        var from = M.findItem(S.doc, fromId);
+        if (S.readOnly || !from) { S.dom.tempLine.setAttribute('d', ''); return; }
+        var world = toWorld(clientX, clientY);
+        drawTempLine(from, world);
+        var choices = connectChoices();
+        var menu = el('div', 'canvas-connect-menu', { role: 'menu', 'aria-label': msg('canvasConnectMenuLabel', 'Create and connect here') });
+        var items = choices.map(function (c, i) {
+            var b = el('button', 'canvas-connect-menu-item', { type: 'button', role: 'menuitem', tabindex: '-1', 'data-connect-kind': c.kind });
+            b.appendChild(iconEl(c.kind));
+            var label = el('span', 'canvas-connect-menu-label');
+            label.textContent = c.label;
+            b.appendChild(label);
+            b.addEventListener('click', function (ev) { ev.preventDefault(); chooseConnect(c); });
+            b.addEventListener('pointermove', function () { if (S && S.connectMenu && S.connectMenu.index !== i) { focusConnectMenuItem(i); } });
+            menu.appendChild(b);
+            return b;
+        });
+        S.dom.root.appendChild(menu);
+        S.connectMenu = { from: fromId, world: world, el: menu, items: items, choices: choices, index: 0 };
+        // 離した所の右下に出す（はみ出すなら左・上へ返す）
+        var rr = S.dom.root.getBoundingClientRect();
+        var gap = 8, mw = menu.offsetWidth, mh = menu.offsetHeight;
+        var x = clientX - rr.left + gap, y = clientY - rr.top + gap;
+        if (x + mw > rr.width - 4) { x = clientX - rr.left - gap - mw; }
+        if (y + mh > rr.height - 4) { y = clientY - rr.top - gap - mh; }
+        menu.style.left = Math.max(4, x) + 'px';
+        menu.style.top = Math.max(4, y) + 'px';
+        focusConnectMenuItem(0);
+    }
+
+    function focusConnectMenuItem(i) {
+        var m = S.connectMenu;
+        if (!m || !m.items[i]) { return; }
+        m.index = i;
+        m.items.forEach(function (b, j) { b.setAttribute('tabindex', j === i ? '0' : '-1'); });
+        try { m.items[i].focus({ preventScroll: true }); } catch (err) { m.items[i].focus(); }
+    }
+
+    /** 候補を閉じる（何も作らない）。restoreFocus !== false なら、候補にあった focus を root へ戻す */
+    function closeConnectMenu(restoreFocus) {
+        var m = S && S.connectMenu;
+        if (!m) { return; }
+        S.connectMenu = null;
+        var hadFocus = m.el.contains(document.activeElement);
+        if (m.el.parentNode) { m.el.parentNode.removeChild(m.el); }
+        S.dom.tempLine.setAttribute('d', '');
+        if (restoreFocus !== false && hadFocus) { S.dom.root.focus({ preventScroll: true }); }
+    }
+
+    /** 候補を選んだ: 離した所に作り、元の item から矢印を引く（1 回の change = 1 回の undo）。付箋・テキストは文字の編集に入る */
+    function chooseConnect(c) {
+        var m = S && S.connectMenu;
+        if (!m || !c) { return; }
+        closeConnectMenu(false);
+        var d = M.DEFAULTS[c.type];
+        var props = { x: Math.round(m.world.x - d.w / 2), y: Math.round(m.world.y - d.h / 2) };
+        if (c.shape) { props.shape = c.shape; }
+        var created = change(function () {
+            if (!M.findItem(S.doc, m.from)) { return null; }
+            var it = M.addItem(S.doc, c.type, props);
+            M.addEdge(S.doc, m.from, it.id);
+            return it;
+        });
+        if (!created) { S.dom.root.focus({ preventScroll: true }); return; }
+        setSelection([created.id]);
+        if (c.type === 'sticky' || c.type === 'text') { startEdit(created.id); } else { S.dom.root.focus({ preventScroll: true }); }
+    }
+
+    /**
+     * 候補が出ている間のキー。true = 候補が処理した（矢印・Tab・Home / End で選ぶ候補を動かす、Enter / Space で選ぶ、Esc で閉じる。
+     * ほかの文字・Delete などは候補が持つ — 選んでいる元の item を消さない）。false = 候補を閉じたので、いつもどおり処理する
+     * （Cmd / Ctrl のショートカット・Ctrl+Tab・F キー）
+     */
+    function onConnectMenuKey(e) {
+        var m = S.connectMenu;
+        if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return true; }
+        var k = e.key, n = m.items.length;
+        // 修飾キーだけ（Cmd+Z の Cmd を押したところ）では閉じない
+        if (k === 'Shift' || k === 'Control' || k === 'Alt' || k === 'Meta') { return true; }
+        var appMod = IS_MAC ? e.metaKey : e.ctrlKey;
+        if (appMod || (e.ctrlKey && k === 'Tab') || /^F\d{1,2}$/.test(k)) { closeConnectMenu(); return false; }
+        consumeKey(e);
+        if (k === 'ArrowDown' || k === 'ArrowRight' || (k === 'Tab' && !e.shiftKey)) { focusConnectMenuItem((m.index + 1) % n); }
+        else if (k === 'ArrowUp' || k === 'ArrowLeft' || k === 'Tab') { focusConnectMenuItem((m.index + n - 1) % n); }
+        else if (k === 'Home' || k === 'PageUp') { focusConnectMenuItem(0); }
+        else if (k === 'End' || k === 'PageDown') { focusConnectMenuItem(n - 1); }
+        else if (k === 'Enter' || k === ' ') { chooseConnect(m.choices[m.index]); }
+        else if (k === 'Escape') { closeConnectMenu(); }
+        return true;
     }
 
     // ── ポインタ操作 ──
@@ -880,7 +1256,7 @@
         var ch = t.closest && t.closest('.canvas-connect-handle');
         if (ch && !S.readOnly) {
             e.preventDefault();
-            S.drag = { mode: 'connect', from: ch.getAttribute('data-id') };
+            S.drag = { mode: 'connect', from: ch.getAttribute('data-id'), sx: e.clientX, sy: e.clientY, moved: false };
             capture(e);
             return;
         }
@@ -983,8 +1359,8 @@
         } else if (d.mode === 'connect') {
             var from = M.findItem(S.doc, d.from);
             if (!from) { return; }
-            var p = toWorld(e.clientX, e.clientY);
-            S.dom.tempLine.setAttribute('d', 'M' + (from.x + from.w / 2) + ',' + (from.y + from.h / 2) + ' L' + p.x + ',' + p.y);
+            if (Math.abs(e.clientX - d.sx) >= DRAG_THRESHOLD || Math.abs(e.clientY - d.sy) >= DRAG_THRESHOLD) { d.moved = true; }
+            drawTempLine(from, toWorld(e.clientX, e.clientY));
             markConnectTarget(connectTargetAt(e.clientX, e.clientY, d.from));
         } else if (d.mode === 'rubber') {
             var r = viewportRect();
@@ -1036,6 +1412,9 @@
                 var to = target.getAttribute('data-id');
                 var edge = change(function () { return M.addEdge(S.doc, d.from, to); });
                 if (edge) { setSelection([], [edge.id]); }
+            } else if (e.type === 'pointerup' && connectMenuAllowedAt(d, e.clientX, e.clientY)) {
+                // 何もない所で離した: そこに作るものの候補を出す（選ぶまで何も作らない。仮の線は出したまま）
+                openConnectMenu(d.from, e.clientX, e.clientY);
             }
         } else if (d.mode === 'rubber') {
             S.dom.rubber.hidden = true;
@@ -1072,6 +1451,8 @@
 
     function onWheel(e) {
         e.preventDefault();
+        // 動かすと候補の下の点がずれる — 何も作らずに閉じる
+        if (S.connectMenu) { closeConnectMenu(); }
         var r = viewportRect();
         if (e.ctrlKey || e.metaKey) {
             // Mac のピンチは ctrlKey 付きの wheel。deltaY に比例した連続的な係数にする（mindmap と同じ考え方）
@@ -1097,6 +1478,7 @@
 
     function onKeyDown(e) {
         var mod = e.metaKey || e.ctrlKey;
+        if (S.connectMenu && onConnectMenuKey(e)) { return; }
         if (S.editing) {
             // IME の変換中（変換を確定する Enter・取り消す Escape）は編集を終えない（notes-file-panel.js の NFR-TKN-03 と同じ判定）
             if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
@@ -1150,15 +1532,13 @@
             return;
         }
         if (mod && (k === 'v' || k === 'V')) {
-            // paste イベントが来なかったとき（system clipboard を読めない環境）は中のクリップボードを貼る
+            // paste イベントが来なかったとき（system clipboard を読めない環境）は中のクリップボードを貼る。
+            // 遅れて届いた paste が別の中身なら、onPaste がこの貼り付けを取り消してその中身を貼る（pasteFallback / revertFallbackPaste）
             clearTimeout(S.pasteFallbackTimer);
             S.pasteFallbackTimer = setTimeout(function () {
                 if (!S) { return; }
                 S.pasteFallbackTimer = 0;
-                if (S.clipboard) {
-                    S.pasteFallbackAt = Date.now();
-                    pasteInternal(S.clipboard.fragment);
-                }
+                if (S.clipboard) { pasteFallback(); }
             }, CLIPBOARD_FALLBACK_MS);
             return;
         }
@@ -1228,8 +1608,10 @@
     function onPaste(e) {
         clearTimeout(S.pasteFallbackTimer);
         S.pasteFallbackTimer = 0;
-        var fallbackAt = S.pasteFallbackAt;
-        S.pasteFallbackAt = 0;
+        // fallback（keydown から CLIPBOARD_FALLBACK_MS 後）で中のクリップボードをもう貼った後に、往復が遅れて届いた paste か
+        var fb = S.pasteFallback;
+        S.pasteFallback = null;
+        var late = !!fb && Date.now() - fb.at < LATE_PASTE_WINDOW_MS;
         if (S.editing) {
             // contenteditable=true へ落ちた環境では HTML を入れない（プレーンテキストだけ）
             if (S.editing.el.getAttribute('contenteditable') !== 'plaintext-only' && e.clipboardData) {
@@ -1250,15 +1632,25 @@
             });
         }
         var images = files.filter(function (f) { return /^image\//.test(f.type || ''); });
-        if (images.length) { handleImageFiles(images, null); return; }
+        if (images.length) {
+            // 遅れて届いた中身が画像: fallback で貼った中のクリップボードを取り消してから画像を置く（両方を残さない）
+            if (late) { revertFallbackPaste(fb); }
+            handleImageFiles(images, null);
+            return;
+        }
         var text = cd.getData('text/plain');
         if (S.clipboard && text === S.clipboard.text) {
-            // fallback（keydown から 120ms 後）で同じ中身をもう貼った — 往復が遅れて届いた paste は捨てる（二重に貼らない）
-            if (fallbackAt && Date.now() - fallbackAt < LATE_PASTE_WINDOW_MS) { return; }
+            // fallback で同じ中身をもう貼った — 往復が遅れて届いた paste は捨てる（二重に貼らない）
+            if (late) { return; }
             pasteInternal(S.clipboard.fragment);
             return;
         }
-        if (text) { pasteText(text, null); }
+        if (text) {
+            // 遅れて届いた中身が別の文字（別のクリップボード・パス・リンク）: fallback の貼り付けを取り消してからその中身を貼る
+            if (late) { revertFallbackPaste(fb); }
+            pasteText(text, null);
+        }
+        // 中身が空（system clipboard を読めなかった）: fallback で貼った中のクリップボードを残す
     }
 
     // ── D&D ──
@@ -1313,6 +1705,9 @@
         else if (a === 'front') { var f = selectedIds(); change(function () { M.bringToFront(S.doc, f); }); }
         else if (a === 'back') { var bk = selectedIds(); change(function () { M.sendToBack(S.doc, bk); }); }
         else if (a === 'delete') { deleteSelection(); }
+        else if (a === 'edge-start-arrow') { toggleEdgeEnd('fromEnd'); }
+        else if (a === 'edge-end-arrow') { toggleEdgeEnd('toEnd'); }
+        else if (a === 'edge-reverse') { reverseSelectedEdges(); }
         else if (a === 'undo') { undo(); }
         else if (a === 'redo') { redo(); }
         else if (a === 'zoom-in') { zoomCenter(S.view.scale * 1.2); }
@@ -1395,6 +1790,8 @@
         if (S.dom.rubber) { S.dom.rubber.hidden = true; }
         if (S.dom.tempLine) { S.dom.tempLine.setAttribute('d', ''); }
         markConnectTarget(null);
+        // つなぐ先の候補も閉じる（元の item が無くなっているかもしれない）
+        closeConnectMenu();
         S.dom.root.classList.remove('canvas-root--panning');
     }
 
@@ -1407,6 +1804,7 @@
 
     function destroy() {
         if (!S) { return; }
+        closeConnectMenu(false);
         // 編集中の文字も保存する（タブを閉じる・ほかのファイルへ切り替える — 編集欄の blur を待たない）
         if (S.editing) {
             var ed = S.editing;
@@ -1448,8 +1846,10 @@
             itemCache: {}, linkInfo: {}, linkPending: {},
             imageRequests: {}, pasteRequests: {}, reqSeq: 0,
             editing: null, drag: null, clipboard: null, spaceDown: false,
-            saveTimer: 0, pasteFallbackTimer: 0, pasteFallbackAt: 0, cutFallbackTimer: 0, pendingCut: null, lastSentText: null,
-            listeners: [], miniTransform: null, miniDrag: false
+            saveTimer: 0, pasteFallbackTimer: 0, cutFallbackTimer: 0, pendingCut: null, lastSentText: null,
+            pasteFallback: null,   // Cmd+V の fallback で貼った 1 歩（pasteFallback — 遅れて届いた paste で取り消す）
+            listeners: [], miniTransform: null, miniDrag: false,
+            connectMenu: null   // つなぐ先の候補（openConnectMenu）
         };
         S.dom = buildDom(container);
         load(opts.content);
@@ -1474,6 +1874,10 @@
         on(S.dom.miniCanvas, 'pointerdown', onMinimapPointer);
         on(S.dom.miniCanvas, 'pointermove', onMinimapPointer);
         on(S.dom.miniCanvas, 'pointerup', onMinimapPointer);
+        // つなぐ先の候補の外を押した: 何も作らずに閉じる（capture — 押した所のいつもの処理より先に）
+        on(window, 'pointerdown', function (e) {
+            if (S && S.connectMenu && !S.connectMenu.el.contains(e.target)) { closeConnectMenu(); }
+        }, true);
         // webview から focus が出た・閉じる: 編集中の文字ごと保存する（D6）
         on(window, 'blur', function () { if (S) { S.spaceDown = false; saveEditingTextNow(); } });
         on(window, 'pagehide', function () { if (S) { saveEditingTextNow(); } });

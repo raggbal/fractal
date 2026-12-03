@@ -57,6 +57,20 @@ export function isViewerTarget(filename: string): ViewerKind | null {
     return EXT_TO_KIND.get(ext) || null;
 }
 
+/**
+ * 画像のファイル名か（拡張子が EXT_TO_KIND の image 群 — 拡張子の表はここだけ。INV-5）。drawio の複合拡張子
+ * （`.drawio.png` / `.drawio.svg`）も、最後の拡張子が画像なら true（中身は画像。viewer の kind は isViewerTarget）。
+ * キャンバスの「画像のファイルのパスは画像として置く」（spec 20261201-1713-canvas D8・notes-canvas-host）が使う。
+ * @param filename ファイル名またはパス（basename の拡張子で判定・case-insensitive）
+ */
+export function isImageFileName(filename: string): boolean {
+    const name = String(filename || '');
+    const base = name.slice(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1);
+    const dot = base.lastIndexOf('.');
+    if (dot < 0) { return false; }
+    return EXT_TO_KIND.get(base.slice(dot).toLowerCase()) === 'image';
+}
+
 // kind → customEditor viewType（FR-FV-16。priority は per-viewType のため office/text/image を分離）
 const KIND_TO_VIEWTYPE: Record<ViewerKind, string> = {
     pdf: 'fractal.fileViewer',

@@ -695,6 +695,15 @@ export interface TreeArgs {
 const ENTITY_TYPES: readonly TreeItem['type'][] = ['out', 'md', 'canvas', 'file'];
 const ENTITY_LABEL = '.out / md / canvas / 添付 file';
 
+/**
+ * spec 20261201-1713-canvas AC-5（前方互換）: この版が知らない種類の項目（新しい版の Fractal が足した ext）は名前の変更・削除をしない
+ * （実体の場所が分からない — .out とみなすと実体を残したまま台帳だけ消す）。ツリーの中の移動（op: move）は台帳だけなのでできる
+ */
+function refuseUnknownKind(it: TreeItem, op: string): void {
+    if (it.type !== 'unknown') { return; }
+    throw new ToolError('INVALID', `「${it.title}」（${it.id}）はこの版の Fractal が知らない種類の項目です（新しい版の Fractal で作られた）。${op} はその版の Fractal でしてください（ツリーの中の移動 op: "move" はできます）`, { itemId: it.id, op });
+}
+
 function isFolderDescendant(st: NoteStructureView, ancestorId: string, targetId: string): boolean {
     const stack = [...(st.items[ancestorId]?.childIds || [])];
     while (stack.length) {
@@ -731,6 +740,7 @@ export async function toolTree(a: TreeArgs): Promise<Json> {
         switch (a.op) {
             case 'rename': {
                 const it = item!;
+                refuseUnknownKind(it, a.op);
                 if (it.type === 'folder') { fm.renameFolder(it.id, String(a.title)); }
                 else if (it.type === 'folderLink') { fm.setFolderLinkTitle(it.id, String(a.title)); }
                 else {
@@ -744,6 +754,7 @@ export async function toolTree(a: TreeArgs): Promise<Json> {
             }
             case 'delete': {
                 const it = item!;
+                refuseUnknownKind(it, a.op);
                 if (it.type === 'folder') { fm.deleteFolder(it.id); return { ...base, itemId: it.id, type: it.type, note: '仮想フォルダだけを消しました（中身は親の階層へ移ります）' }; }
                 if (it.type === 'folderLink') { fm.removeFolderLink(it.id); return { ...base, itemId: it.id, type: it.type, note: 'リンクだけを外しました（実フォルダには触っていません）' }; }
                 const abs = itemKind(x.noteDir, st.items[it.id]).absPath!;

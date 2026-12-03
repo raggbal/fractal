@@ -21,7 +21,7 @@ function assertD1Shape(json: string) {
         expect(['sticky', 'text', 'shape', 'frame', 'image', 'link']).toContain(it.type);
     }
     for (const e of c.edges) {
-        for (const k of Object.keys(e)) { expect(['id', 'from', 'to', 'label', 'color']).toContain(k); }
+        for (const k of Object.keys(e)) { expect(['id', 'from', 'to', 'label', 'color', 'fromEnd', 'toEnd']).toContain(k); }
     }
     return c;
 }
@@ -226,5 +226,102 @@ test.describe('canvas-model', () => {
         CM.itemsInRect(c, { x: 0, y: 0, w: 5000, h: 5000 }, false);
         expect(Date.now() - t0).toBeLessThan(100);
         expect(c.edges.every((e: any) => CM.findItem(c, e.from) && CM.findItem(c, e.to))).toBe(true);
+    });
+
+    test('AC-1: 矢印の両端（fromEnd / toEnd）は任意の欄 — 無ければ始点なし・終点に矢じり。読み書き・コピーで残り、知らない値は既定として読む（version は 1 のまま）', () => {
+        const raw = {
+            version: 1, id: 'c', title: '',
+            items: [
+                { id: 'a', type: 'sticky', x: 0, y: 0, w: 100, h: 100 },
+                { id: 'b', type: 'sticky', x: 300, y: 0, w: 100, h: 100 },
+            ],
+            edges: [
+                { id: 'e1', from: 'a', to: 'b' },                                   // 欄なし = 今までの形
+                { id: 'e2', from: 'a', to: 'b', fromEnd: 'arrow' },                 // 両端に矢じり
+                { id: 'e3', from: 'b', to: 'a', toEnd: 'none', label: 'L' },        // 矢じりなし
+                { id: 'e4', from: 'a', to: 'b', fromEnd: 'circle', toEnd: 42 },     // 知らない値 → 既定
+                { id: 'e5', from: 'a', to: 'b', fromEnd: 'none', toEnd: 'arrow' },  // 既定と同じ値は書かない
+            ],
+        };
+        const r = CM.parseCanvas(JSON.stringify(raw));
+        expect(r).toMatchObject({ ok: true, readOnly: false });
+        const c = r.canvas;
+        expect(c.version).toBe(1);
+        expect(c.edges).toEqual([
+            { id: 'e1', from: 'a', to: 'b' },
+            { id: 'e2', from: 'a', to: 'b', fromEnd: 'arrow' },
+            { id: 'e3', from: 'b', to: 'a', label: 'L', toEnd: 'none' },
+            { id: 'e4', from: 'a', to: 'b' },
+            { id: 'e5', from: 'a', to: 'b' },
+        ]);
+        expect(c.edges.map((e: any) => CM.edgeEnds(e))).toEqual([
+            { fromEnd: 'none', toEnd: 'arrow' },
+            { fromEnd: 'arrow', toEnd: 'arrow' },
+            { fromEnd: 'none', toEnd: 'none' },
+            { fromEnd: 'none', toEnd: 'arrow' },
+            { fromEnd: 'none', toEnd: 'arrow' },
+        ]);
+        expect(CM.edgeEnds({ fromEnd: 'circle', toEnd: null })).toEqual({ fromEnd: 'none', toEnd: 'arrow' });
+
+        // 書き出し: 欄の無い矢印は今までと同じ（今のファイルの中身は変わらない）。端の欄は label / color の後。読み直しても同じ文字列
+        const json = CM.serializeCanvas(c);
+        const out = assertD1Shape(json);
+        expect(Object.keys(out.edges[0])).toEqual(['id', 'from', 'to']);
+        expect(Object.keys(out.edges[2])).toEqual(['id', 'from', 'to', 'label', 'toEnd']);
+        expect(CM.serializeCanvas(CM.parseCanvas(json).canvas)).toBe(json);
+
+        // 変える: 既定と同じ値・知らない値・null は欄を消す（= 既定）
+        CM.updateEdge(c, 'e1', { fromEnd: 'arrow', toEnd: 'none' });
+        expect(CM.findEdge(c, 'e1')).toEqual({ id: 'e1', from: 'a', to: 'b', fromEnd: 'arrow', toEnd: 'none' });
+        CM.updateEdge(c, 'e1', { fromEnd: 'none', toEnd: 'bogus' });
+        expect(CM.findEdge(c, 'e1')).toEqual({ id: 'e1', from: 'a', to: 'b' });
+        CM.updateEdge(c, 'e2', { fromEnd: null, label: 'x' });
+        expect(CM.findEdge(c, 'e2')).toEqual({ id: 'e2', from: 'a', to: 'b', label: 'x' });
+        expect(CM.createEdge('a', 'b', { id: 'x', fromEnd: 'arrow', toEnd: 'arrow' })).toEqual({ id: 'x', from: 'a', to: 'b', fromEnd: 'arrow' });
+        expect(CM.addEdge(c, 'b', 'a', { toEnd: 'none' })).toMatchObject({ from: 'b', to: 'a', toEnd: 'none' });
+
+        // 向きを反対に: from / to を入れ替え、fromEnd / toEnd は「始点の側・終点の側」のまま（矢じりが反対の item へ移る）
+        CM.updateEdge(c, 'e2', { fromEnd: 'arrow', toEnd: 'none' });
+        expect(CM.reverseEdges(c, ['e3', 'e2', 'nope'])).toBe(2);
+        expect(CM.findEdge(c, 'e3')).toEqual({ id: 'e3', from: 'a', to: 'b', label: 'L', toEnd: 'none' });
+        expect(CM.findEdge(c, 'e2')).toEqual({ id: 'e2', from: 'b', to: 'a', label: 'x', fromEnd: 'arrow', toEnd: 'none' });
+
+        // コピー貼り付けでも残る
+        const frag = CM.extractFragment(c, ['a', 'b']);
+        const n0 = c.edges.length;
+        CM.pasteFragment(c, frag, 10, 10);
+        expect(c.edges.slice(n0).map((e: any) => CM.edgeEnds(e))).toEqual(frag.edges.map((e: any) => CM.edgeEnds(e)));
+        expect(c.edges.slice(n0).map((e: any) => [e.fromEnd, e.toEnd])).toEqual(frag.edges.map((e: any) => [e.fromEnd, e.toEnd]));
+        // version は上げない（任意の欄なので古い形のファイルもそのまま読める — ADR-0016）
+        expect(CM.CURRENT_VERSION).toBe(1);
+        expect(JSON.parse(CM.serializeCanvas(c)).version).toBe(1);
+    });
+
+    test('AC-1: 重なり順: 選んだ item がもう一番手前 / 奥か（isFrontmost / isBackmost — bringToFront / sendToBack で何も変わらないか）', () => {
+        const c = CM.createCanvas();
+        const [a, b, d] = ['a', 'b', 'd'].map((id) => CM.addItem(c, 'sticky', { id }));
+        const order = () => c.items.map((i: any) => i.id);
+        expect(order()).toEqual(['a', 'b', 'd']);
+        expect(CM.isFrontmost(c, [d.id])).toBe(true);
+        expect(CM.isFrontmost(c, [b.id, d.id])).toBe(true);
+        expect(CM.isFrontmost(c, [a.id, d.id])).toBe(false);
+        expect(CM.isFrontmost(c, [a.id])).toBe(false);
+        expect(CM.isBackmost(c, [a.id])).toBe(true);
+        expect(CM.isBackmost(c, [a.id, b.id])).toBe(true);
+        expect(CM.isBackmost(c, [b.id])).toBe(false);
+        // 無い id は数えない・空は「何も変わらない」
+        expect(CM.isFrontmost(c, [d.id, 'nope'])).toBe(true);
+        expect(CM.isBackmost(c, [])).toBe(true);
+        // 判定どおり: false のときだけ並びが変わる
+        for (const ids of [[a.id], [b.id], [d.id], [a.id, d.id], [b.id, d.id]]) {
+            const before = order().join();
+            const atFront = CM.isFrontmost(c, ids);
+            CM.bringToFront(c, ids);
+            expect(order().join() === before).toBe(atFront);
+            const before2 = order().join();
+            const atBack = CM.isBackmost(c, ids);
+            CM.sendToBack(c, ids);
+            expect(order().join() === before2).toBe(atBack);
+        }
     });
 });

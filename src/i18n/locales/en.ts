@@ -142,6 +142,9 @@ export const messages = {
   canvasImageSaveFailed: 'Could not save the image.',
   canvasPlaceLinkPick: 'Choose files to place on the canvas',
   canvasReloadedExternal: 'The canvas was changed outside this editor, so it was reloaded. Your last change was not saved.',
+  canvasNotSaved: 'Could not save the canvas. The last change is not on disk.',
+  canvasNotSavedMissing: 'This canvas is no longer in this note (it was deleted or moved), so the change was not saved.',
+  canvasRestoredByOtherApp: 'Another app removed a canvas from this note’s tree — probably an older Fractal (the desktop app or another editor) that does not support canvases. Fractal put it back. Update Fractal there to stop this.',
 };
 
 export const webviewMessages = {
@@ -400,6 +403,10 @@ export const webviewMessages = {
   canvasLinkKindLink: 'Link',
   canvasImageMissing: 'Image not available',
   canvasConnectHint: 'Drag to connect',
+  canvasConnectMenuLabel: 'Create and connect here',
+  canvasEdgeStartArrow: 'Arrowhead at start',
+  canvasEdgeEndArrow: 'Arrowhead at end',
+  canvasEdgeReverse: 'Reverse direction',
   canvasDropSkipped: '{count} item(s) skipped — only Markdown, outline and canvas items can be placed on a canvas.',
   canvasReloadedExternal: 'The canvas was changed outside this editor, so it was reloaded. Your last change was not saved.',
   notesFavorite: '☆ Add to Favorites',

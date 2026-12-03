@@ -219,25 +219,96 @@
         return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
     }
 
+    /** 同じ 2 つの item の間の矢印を曲線に分けるときの 1 段ぶんの膨らみ（world px。曲線の頂点が直線からおよそこれだけ離れる） */
+    var EDGE_LANE_STEP = 40;
+
+    /**
+     * 1 本の矢印の形（world 座標）。lane = 同じ 2 つの item の間の矢印の束の中の位置（edgeGeometries が決める）。
+     *  - lane 0: 中心どうしを結ぶ線を両方の枠で切った直線（1 本だけのときの今までの形）
+     *  - lane ≠ 0: 2 次ベジェ。制御点は中心どうしの中点から法線の向きへ 2 × lane × EDGE_LANE_STEP（頂点はその半分ほど）。
+     *    法線は id の小さい item → 大きい item の向きで決める（A→B と B→A は反対側に膨らみ、向きを入れ替えても形は同じ）。
+     *    端は中心から制御点へ向かう線が枠と交わる点 — 矢じり（SVG の marker の orient）は曲線の接線に沿う
+     * @returns {{ x1, y1, x2, y2, cx, cy, curved: boolean, mx, my }} (cx, cy) = 制御点（直線は端の中点）、(mx, my) = 線の真ん中（t = 0.5）
+     */
+    function edgeGeometry(a, b, lane) {
+        if (!lane) {
+            var p = edgeEndpoints(a, b);
+            var hx = (p.x1 + p.x2) / 2, hy = (p.y1 + p.y2) / 2;
+            return { x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, cx: hx, cy: hy, curved: false, mx: hx, my: hy };
+        }
+        var ca = center(a), cb = center(b);
+        var lo = String(a.id) <= String(b.id) ? ca : cb, hi = lo === ca ? cb : ca;
+        var dx = hi.x - lo.x, dy = hi.y - lo.y, len = Math.sqrt(dx * dx + dy * dy);
+        var nx = len > 1e-9 ? -dy / len : 0, ny = len > 1e-9 ? dx / len : -1;
+        var off = 2 * lane * EDGE_LANE_STEP;
+        var cx = (ca.x + cb.x) / 2 + nx * off, cy = (ca.y + cb.y) / 2 + ny * off;
+        var q1 = clipToBox(a, cx, cy), q2 = clipToBox(b, cx, cy);
+        return {
+            x1: q1.x, y1: q1.y, x2: q2.x, y2: q2.y, cx: cx, cy: cy, curved: true,
+            mx: 0.25 * q1.x + 0.5 * cx + 0.25 * q2.x, my: 0.25 * q1.y + 0.5 * cy + 0.25 * q2.y
+        };
+    }
+
+    /** 同じ 2 つの item を結ぶ矢印の鍵（向きは問わない） */
+    function pairKey(a, b) {
+        a = String(a); b = String(b);
+        return a < b ? a + '\u0000' + b : b + '\u0000' + a;
+    }
+
+    /**
+     * 描く矢印（両端の item があるもの）の形をまとめて決める。同じ 2 つの item の間の矢印（A→B と B→A・A→B が 2 本 …）は
+     * doc.edges の並びの順に lane を振る: n 本なら i − (n − 1) / 2（2 本 = ±0.5、3 本 = −1, 0, +1 — 真ん中は直線）。1 本なら直線。
+     * 線・当たり判定・ラベル（renderEdges）、ラベルの編集欄と検索から開いたときの真ん中（edgeMidpoint）、ミニマップは全部これを使う
+     * @returns {object} edge id → edgeGeometry の返り値
+     */
+    function edgeGeometries(doc) {
+        var byId = Object.create(null);
+        (doc.items || []).forEach(function (it) { byId[it.id] = it; });
+        var groups = Object.create(null);
+        (doc.edges || []).forEach(function (e) {
+            if (!byId[e.from] || !byId[e.to]) { return; }
+            var k = pairKey(e.from, e.to);
+            (groups[k] || (groups[k] = [])).push(e);
+        });
+        var out = Object.create(null);
+        Object.keys(groups).forEach(function (k) {
+            var g = groups[k], n = g.length;
+            g.forEach(function (e, i) { out[e.id] = edgeGeometry(byId[e.from], byId[e.to], n > 1 ? i - (n - 1) / 2 : 0); });
+        });
+        return out;
+    }
+
+    /** SVG の path の d（直線は M … L …、曲線は M … Q …） */
+    function edgePathD(geo) {
+        return geo.curved
+            ? 'M' + geo.x1 + ',' + geo.y1 + ' Q' + geo.cx + ',' + geo.cy + ' ' + geo.x2 + ',' + geo.y2
+            : 'M' + geo.x1 + ',' + geo.y1 + ' L' + geo.x2 + ',' + geo.y2;
+    }
+
+    function setMarker(node, attr, on) {
+        if (on) { node.setAttribute(attr, 'url(#canvas-arrow)'); } else { node.removeAttribute(attr); }
+    }
+
     /**
      * edges を描画する（id で既存の要素を使い回す — ダブルクリックの間に要素を作り直すと
      * dblclick の target が消えて「空いた所」に見えるため）。
+     * 矢じりは edge の fromEnd / toEnd（正典 CanvasModel.edgeEnds — 欄が無ければ終点だけ）。marker は orient="auto-start-reverse"
+     * なので始点の矢じりは from の item の側を向く
      * @param {SVGGElement} group
      */
     function renderEdges(group, doc, ctx) {
         var cache = group.__canvasEdgeCache || (group.__canvasEdgeCache = Object.create(null));
-        var byId = Object.create(null);
-        (doc.items || []).forEach(function (it) { byId[it.id] = it; });
+        var geoms = edgeGeometries(doc);
         var seen = Object.create(null);
         (doc.edges || []).forEach(function (e) {
-            var a = byId[e.from], b = byId[e.to];
-            if (!a || !b) { return; }
+            var geo = geoms[e.id];
+            if (!geo) { return; }
             seen[e.id] = true;
             var entry = cache[e.id];
             if (!entry) {
                 var g = svgEl('g', { 'class': 'canvas-edge', 'data-edge-id': e.id });
                 var hit = svgEl('path', { 'class': 'canvas-edge-hit' });
-                var line = svgEl('path', { 'class': 'canvas-edge-line', 'marker-end': 'url(#canvas-arrow)' });
+                var line = svgEl('path', { 'class': 'canvas-edge-line' });
                 var t = svgEl('text', { 'class': 'canvas-edge-label', 'text-anchor': 'middle' });
                 g.appendChild(hit);
                 g.appendChild(line);
@@ -245,17 +316,19 @@
                 group.appendChild(g);
                 entry = cache[e.id] = { g: g, hit: hit, line: line, label: t };
             }
-            var p = edgeEndpoints(a, b);
-            var d = 'M' + p.x1 + ',' + p.y1 + ' L' + p.x2 + ',' + p.y2;
+            var d = edgePathD(geo);
             entry.hit.setAttribute('d', d);
             entry.line.setAttribute('d', d);
+            var ends = window.CanvasModel.edgeEnds(e);
+            setMarker(entry.line, 'marker-start', ends.fromEnd === 'arrow');
+            setMarker(entry.line, 'marker-end', ends.toEnd === 'arrow');
             var hex = colorHex(e.color);
             entry.line.style.stroke = hex || '';
             entry.g.classList.toggle('canvas-edge--selected', !!ctx.selectedEdges[e.id]);
             var showLabel = !!e.label && ctx.editingEdgeId !== e.id;
             entry.label.textContent = showLabel ? e.label : '';
-            entry.label.setAttribute('x', String((p.x1 + p.x2) / 2));
-            entry.label.setAttribute('y', String((p.y1 + p.y2) / 2 - 6));
+            entry.label.setAttribute('x', String(geo.mx));
+            entry.label.setAttribute('y', String(geo.my - 6));
         });
         Object.keys(cache).forEach(function (id) {
             if (!seen[id]) {
@@ -266,12 +339,18 @@
         });
     }
 
+    /** 矢印の線の真ん中（ラベルを描く所 — 束になった矢印は曲線の上）。両端の item が無ければ null */
     function edgeMidpoint(doc, e) {
-        var a = null, b = null;
-        (doc.items || []).forEach(function (it) { if (it.id === e.from) { a = it; } if (it.id === e.to) { b = it; } });
-        if (!a || !b) { return null; }
-        var p = edgeEndpoints(a, b);
-        return { x: (p.x1 + p.x2) / 2, y: (p.y1 + p.y2) / 2 };
+        if (!e) { return null; }
+        var geo = edgeGeometries(doc)[e.id];
+        if (!geo) {
+            // doc.edges に無い edge（写し）: 両端があれば直線で
+            var a = null, b = null;
+            (doc.items || []).forEach(function (it) { if (it.id === e.from) { a = it; } if (it.id === e.to) { b = it; } });
+            if (!a || !b) { return null; }
+            geo = edgeGeometry(a, b, 0);
+        }
+        return { x: geo.mx, y: geo.my };
     }
 
     // ── 選択の枠・ハンドル ──
@@ -333,6 +412,19 @@
             g.fillStyle = it.type === 'frame' ? 'rgba(128,128,128,0.15)' : (hex || 'rgba(128,128,128,0.6)');
             g.fillRect(it.x * s + ox, it.y * s + oy, Math.max(1, it.w * s), Math.max(1, it.h * s));
         });
+        // 矢印（本体と同じ形 — 同じ 2 つの item の間の束は曲線）
+        var geoms = edgeGeometries(doc);
+        g.lineWidth = 1;
+        (doc.edges || []).forEach(function (e) {
+            var q = geoms[e.id];
+            if (!q) { return; }
+            g.strokeStyle = colorHex(e.color) || 'rgba(128,128,128,0.9)';
+            g.beginPath();
+            g.moveTo(q.x1 * s + ox, q.y1 * s + oy);
+            if (q.curved) { g.quadraticCurveTo(q.cx * s + ox, q.cy * s + oy, q.x2 * s + ox, q.y2 * s + oy); }
+            else { g.lineTo(q.x2 * s + ox, q.y2 * s + oy); }
+            g.stroke();
+        });
         g.strokeStyle = 'rgba(59,130,246,0.9)';
         g.lineWidth = 1.5;
         g.strokeRect(viewRect.x * s + ox, viewRect.y * s + oy, viewRect.w * s, viewRect.h * s);
@@ -347,6 +439,8 @@
         renderItems: renderItems,
         placeItem: placeItem,
         renderEdges: renderEdges,
+        edgeGeometries: edgeGeometries,
+        edgePathD: edgePathD,
         edgeMidpoint: edgeMidpoint,
         renderSelectionOverlay: renderSelectionOverlay,
         renderMinimap: renderMinimap,

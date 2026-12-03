@@ -159,6 +159,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
   - `ext: "md"` → **独立 md item**（Notes-md）。実体 `<note>/<id>.md`
   - `ext: "canvas"` → **キャンバス**。`id` = 拡張子を除いた `.canvas` ファイル名（実体 `<note>/<id>.canvas`。§6b）
   - `ext: "file"` → ツリーに置いた添付（実体 `<note>/files/<filename>`）/ `ext: "folder"` → note の外の実フォルダへのリンク（folderLink）
+  - それ以外の `ext`（新しい版の Fractal が足した種類）は **消さない・.out とみなさない**。Fractal は台帳に残してツリーに出さず、MCP は `type: "unknown"`（`fractal_tree` の rename / delete は断る。move はできる）。canvas を知らない古い版（1.4.2 など）は `ext: "canvas"` を台帳から外すので、同じ note を古い版で開かない
 - `noteTitle`（optional）= **Note 全体の表示名**。未設定ならフォルダ名で表示（本体 `resolveNoteLabel` / clipper / skills も同規約）
 - `type: "folder"` は仮想フォルダ（ディスク上のディレクトリではない）
 - `color` は Tailwind palette 名（`red`/`orange`/.../`zinc`）または undefined
@@ -290,7 +291,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 ```
 
 - `items[].type`: `sticky`（付箋・`color`）/ `text` / `shape`（`shape`: `rect` / `ellipse` / `diamond`）/ `frame`（`text` = フレームの名前）/ `image`（`src`）/ `link`（リンクカード・`link`）。座標は負でもよい。**並び順が重なり順**（後ろほど手前）
-- `edges`: 矢印。`from` / `to` は item の id（item を消すとそれを指す矢印も消える）。`label` 任意
+- `edges`: 矢印。`from` / `to` は item の id（item を消すとそれを指す矢印も消える）。`label` 任意。`fromEnd` / `toEnd`（任意・`"none"` / `"arrow"`）は始点（`from` の側）・終点（`to` の側）の矢じり — 無ければ始点なし・終点に矢じり（知らない値も同じ扱い）
 - id は 1 枚の中で一意。表示位置（スクロール・ズーム）はファイルに入れない（画面の状態）
 - `text` はプレーンテキスト（HTML として描かない）
 - **リンクカード**の `link` は In-App リンク（下の形）。カードに出すタイトル・冒頭はファイルに持たず、開くたびにリンク先から引く（先が無ければ「見つかりません」と出てカードは残る）

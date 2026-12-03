@@ -30,7 +30,10 @@ import { removeMdAnchorAndEcho } from './md-anchor-remove';
 import { linkedfdRootsOf, linkedfdRootOf, crossesLinkedfdBoundary } from './linkedfd-boundary';
 import { ExportOptions } from './md-export-core';
 import { t } from '../i18n/messages';
-import { resolveCanvasLinks, resolveCanvasPastePaths, resolveCanvasLinkTargetPath, saveCanvasImageFile } from './notes-canvas-host';
+import {
+    resolveCanvasLinks, resolveCanvasPastePaths, resolveCanvasLinkTargetPath, saveCanvasImageFile,
+    CanvasPasteImageTarget, CanvasPathLink,
+} from './notes-canvas-host';
 // spec 20261201-1713-canvas: canvas の正典（画像の src の一覧 — 中身だけ届いた D&D の件数）
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const canvasModelCjs = require('./canvas-model');
@@ -580,6 +583,25 @@ function sendFileListWithStructure(
 function tOr(key: string, fallback: string): string {
     const v = t(key as any);
     return v && v !== key ? v : fallback;
+}
+
+/**
+ * canvas の保存・画像の保存を受けなかったことを知らせる（console.warn だけにしない — 編集が黙って消えない）。
+ * webview は編集のたびに保存を送るので、同じ canvas・同じ理由は CANVAS_NOTICE_INTERVAL_MS に 1 回だけ知らせる
+ */
+const CANVAS_NOTICE_INTERVAL_MS = 15000;
+const canvasNoticeAt = new Map<string, number>();
+function notifyCanvasNotSaved(platform: NotesPlatformActions, filePath: string, reason: string): void {
+    const key = reason + '|' + filePath;
+    const now = Date.now();
+    const last = canvasNoticeAt.get(key);
+    if (last !== undefined && now - last < CANVAS_NOTICE_INTERVAL_MS) { return; }
+    if (canvasNoticeAt.size > 200) { canvasNoticeAt.clear(); }
+    canvasNoticeAt.set(key, now);
+    const text = reason === 'not_registered'
+        ? tOr('canvasNotSavedMissing', 'This canvas is no longer in this note (it was deleted or moved), so the change was not saved.')
+        : tOr('canvasNotSaved', 'Could not save the canvas. The last change is not on disk.');
+    platform.showErrorMessage?.(text + ' (' + path.basename(filePath) + ')');
 }
 
 /** canvas のパスか（拡張子だけ。台帳の検査は NotesFileManager.isRegisteredCanvasPath） */
@@ -1728,22 +1750,26 @@ export async function handleNotesMessage(
             const fp = String(message.filePath || '');
             const content = typeof message.content === 'string' ? message.content : '';
             const baseHash = typeof message.baseHash === 'string' ? message.baseHash : null;
+            // 台帳に無くても note の直下に実体があれば台帳に戻して書く（外 — canvas を知らない古い版の Fractal 等 — が台帳から
+            // 外しただけ。r.reregistered → ツリーを描き直す）
             const r = fileManager.saveCanvasFile(fp, content, { baseHash });
             if (!r.ok) {
                 console.warn('[NotesMessageHandler] notesSaveCanvas rejected:', r.reason, fp);
                 if (r.reason === 'disk_broken' || r.reason === 'disk_read_only') {
                     platform.showErrorMessage?.(tOr('canvasCannotOpen', 'This canvas cannot be opened') + ': ' + path.basename(fp));
-                }
-                if (r.reason === 'conflict' && typeof r.disk === 'string') {
+                } else if (r.reason === 'conflict' && typeof r.disk === 'string') {
                     // 楽観ロック: 外（MCP・別の画面・同期）が先に書いた中身を消さない。webview はその中身で読み直す
                     //（この保存の編集は残らないので知らせる）。開いている canvas が別のファイルへ移っていれば知らせるだけ
                     if (fileManager.getCurrentFilePath() === fp) { postCanvasExternalUpdate(sender, fp, r.disk); }
                     platform.showInformationMessage?.(tOr('canvasReloadedExternal', 'The canvas was changed outside this editor, so it was reloaded. Your last change was not saved.') + ' (' + path.basename(fp) + ')');
-                    if (r.titleChanged) { sendFileListWithStructure(fileManager, sender); }
+                } else {
+                    // 受けなかった（消した・移した canvas / 読めない中身 / 実体が消えた後の古い編集）— 編集が黙って消えないように知らせる
+                    notifyCanvasNotSaved(platform, fp, r.reason || 'unknown');
                 }
+                if (r.titleChanged || r.reregistered) { sendFileListWithStructure(fileManager, sender); }
                 break;
             }
-            if (r.titleChanged) { sendFileListWithStructure(fileManager, sender); }
+            if (r.titleChanged || r.reregistered) { sendFileListWithStructure(fileManager, sender); }
             break;
         }
 
@@ -1761,15 +1787,40 @@ export async function handleNotesMessage(
             break;
         }
 
-        // D8: 貼ったファイルパス（md・.out）を登録済みの note から引いて In-App リンクに（note に無いものは null = 文字の付箋）
+        // D8: 貼った / 落としたファイルパス — md・.out は登録済みの note から引いて In-App リンクに、画像のファイルはこの note の
+        // images/ へ写して item.src を返す（2026-12-03 追加。保存先は notesSaveCanvasImage と同じ — D5）。ほかは null = 文字の付箋
         case 'notesResolveCanvasPastePaths': {
+            const fp = String(message.filePath || '');
             const paths = (Array.isArray(message.paths) ? message.paths : []).map(String);
-            let results: unknown[] = [];
+            let restored = false;
+            let unregistered = false;
+            // 画像を写すのは開いている canvas の宛先だけ。台帳に無くても note の直下に実体があれば戻して続ける
+            //（notesSaveCanvasImage と同じ — ensureCanvasRegistered。画像の行が無ければ呼ばない = 台帳を触らない）
+            const images: CanvasPasteImageTarget | null = isCanvasFilePath(fp) ? {
+                canvasPath: fp,
+                imageDir: fileManager.getMdImagesDirPath(),
+                prepare: () => {
+                    const reg = fileManager.ensureCanvasRegistered(fp);
+                    restored = reg === 'restored';
+                    unregistered = !reg;
+                    return !!reg;
+                },
+            } : null;
+            let results: CanvasPathLink[] = [];
             try {
-                results = resolveCanvasPastePaths(canvasNoteFolders(fileManager, platform), paths);
+                results = resolveCanvasPastePaths(canvasNoteFolders(fileManager, platform), paths, images);
             } catch (e) {
                 console.error('[NotesMessageHandler] notesResolveCanvasPastePaths failed:', e);
                 results = paths.map((p: string) => ({ path: p, link: null }));
+            }
+            if (restored) { sendFileListWithStructure(fileManager, sender); }
+            // 写せなかった画像は webview が置かずに「保存できませんでした」を出す。理由は host が知らせる（notesSaveCanvasImage と同じ）
+            if (unregistered) { notifyCanvasNotSaved(platform, fp, 'not_registered'); }
+            if (results.some((r) => r.imageError === 'too-large')) {
+                platform.showErrorMessage?.(tOr('canvasImageTooLarge', 'The image is too large.'));
+            }
+            if (results.some((r) => r.imageError === 'read-failed' || r.imageError === 'write-failed')) {
+                platform.showErrorMessage?.(tOr('canvasImageSaveFailed', 'Could not save the image.'));
             }
             sender.postMessage({ type: 'canvasPastePathsResolved', filePath: message.filePath || null, requestId: message.requestId, results });
             break;
@@ -1778,10 +1829,15 @@ export async function handleNotesMessage(
         // D5: 画像の貼り付け・D&D・ツールバー → note の images/ に保存して item.src（canvas からの相対パス）を返す
         case 'notesSaveCanvasImage': {
             const fp = String(message.filePath || '');
-            if (!fileManager.isRegisteredCanvasPath(fp)) {
+            // 台帳に無くても note の直下に実体があれば台帳に戻して続ける（notesSaveCanvas と同じ — ensureCanvasRegistered）
+            const reg = fileManager.ensureCanvasRegistered(fp);
+            if (!reg) {
+                // webview は「画像を保存できませんでした」を出す。理由（canvas がもう note に無い）は host が知らせる
+                notifyCanvasNotSaved(platform, fp, 'not_registered');
                 sender.postMessage({ type: 'canvasImageSaved', filePath: fp, requestId: message.requestId, error: 'not-registered' });
                 break;
             }
+            if (reg === 'restored') { sendFileListWithStructure(fileManager, sender); }
             const r = saveCanvasImageFile(fp, fileManager.getMdImagesDirPath(), message.dataUrl, message.fileName);
             if ('src' in r) {
                 sender.postMessage({ type: 'canvasImageSaved', filePath: fp, requestId: message.requestId, src: r.src });

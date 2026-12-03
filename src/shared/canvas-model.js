@@ -5,11 +5,13 @@
 //
 // 形（D1）:
 //   { version: 1, id, title, items: [{ id, type, x, y, w, h, text?, color?, shape?, link?, src? }],
-//     edges: [{ id, from, to, label?, color? }] }
+//     edges: [{ id, from, to, label?, color?, fromEnd?, toEnd? }] }
 //   - 重なり順は items の並び順（後ろほど手前）
 //   - 表示位置（スクロール・ズーム）はファイルに入れない（webview の状態）
 //   - リンクカードは link（fractal://…）だけを持ち、タイトル・冒頭はファイルに持たない（D2）
 //   - 画像は src に相対パス（D5）
+//   - edge の fromEnd / toEnd は始点（from の側）・終点（to の側）の矢じり（'none' | 'arrow'）。任意の欄（version は 1 のまま —
+//     ADR-0016 Consequences）。無い = 最初の版の描き方（始点 'none'・終点 'arrow'）。既定と同じ値・知らない値は書かない（= 既定）
 //
 // 不変条件:
 //   - items・edges の id は 1 枚の中で一意（normalize で重複は振り直す）
@@ -39,7 +41,11 @@
     /** 書き出しのキー順（安定させる — diff を小さく保つ） */
     var CANVAS_KEYS = ['version', 'id', 'title', 'items', 'edges'];
     var ITEM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'link', 'src'];
-    var EDGE_KEYS = ['id', 'from', 'to', 'label', 'color'];
+    var EDGE_KEYS = ['id', 'from', 'to', 'label', 'color', 'fromEnd', 'toEnd'];
+
+    /** edge の端（fromEnd / toEnd）の形と、欄が無いときの形（= 最初の版の描き方: 終点だけ矢じり） */
+    var EDGE_ENDS = ['none', 'arrow'];
+    var EDGE_END_DEFAULTS = { fromEnd: 'none', toEnd: 'arrow' };
 
     /** version → 次の version の形へ読み替える関数（いまは無い） */
     var UPGRADERS = {
@@ -136,11 +142,30 @@
         return item;
     }
 
+    /**
+     * edge の端の欄（fromEnd / toEnd）に書く値。知っている値で既定と違うときだけその値、
+     * それ以外（既定と同じ・知らない値・無い）は undefined = 欄を書かない（読むときは既定 — 最初の版の描き方）
+     */
+    function edgeEndValue(key, v) {
+        return (EDGE_ENDS.indexOf(v) >= 0 && v !== EDGE_END_DEFAULTS[key]) ? v : undefined;
+    }
+
+    /** edge の両端の形 { fromEnd, toEnd }（欄が無い・知らない値なら既定）。描画とツールバーはこれで読む */
+    function edgeEnds(e) {
+        return {
+            fromEnd: e && EDGE_ENDS.indexOf(e.fromEnd) >= 0 ? e.fromEnd : EDGE_END_DEFAULTS.fromEnd,
+            toEnd: e && EDGE_ENDS.indexOf(e.toEnd) >= 0 ? e.toEnd : EDGE_END_DEFAULTS.toEnd
+        };
+    }
+
     function createEdge(from, to, props, canvas) {
         props = props || {};
         var e = { id: props.id ? String(props.id) : uniqueId(canvas, 'e'), from: String(from), to: String(to) };
         if (props.label) { e.label = str(props.label); }
         if (props.color) { e.color = str(props.color); }
+        var fromEnd = edgeEndValue('fromEnd', props.fromEnd), toEnd = edgeEndValue('toEnd', props.toEnd);
+        if (fromEnd) { e.fromEnd = fromEnd; }
+        if (toEnd) { e.toEnd = toEnd; }
         return e;
     }
 
@@ -236,7 +261,9 @@
             if (!r || typeof r !== 'object') { return; }
             var from = str(r.from), to = str(r.to);
             if (!findItem(c, from) || !findItem(c, to) || from === to) { return; }
-            var e = createEdge(from, to, { id: (r.id && !used[String(r.id)]) ? r.id : null, label: r.label, color: r.color }, c);
+            var e = createEdge(from, to, {
+                id: (r.id && !used[String(r.id)]) ? r.id : null, label: r.label, color: r.color, fromEnd: r.fromEnd, toEnd: r.toEnd
+            }, c);
             while (used[e.id]) { e.id = randomId('e'); }
             used[e.id] = true;
             c.edges.push(e);
@@ -347,6 +374,22 @@
         canvas.items = picked.concat(keep);
     }
 
+    /** 選んだ item（ids のうち在るもの）がもう一番手前に並んでいる = bringToFront しても何も変わらない（在るものが無いときも true） */
+    function isFrontmost(canvas, ids) {
+        var s = toSet(ids), items = (canvas && canvas.items) || [];
+        var k = items.filter(function (it) { return s[it.id]; }).length;
+        for (var i = items.length - k; i < items.length; i++) { if (!s[items[i].id]) { return false; } }
+        return true;
+    }
+
+    /** 選んだ item がもう一番奥に並んでいる = sendToBack しても何も変わらない */
+    function isBackmost(canvas, ids) {
+        var s = toSet(ids), items = (canvas && canvas.items) || [];
+        var k = items.filter(function (it) { return s[it.id]; }).length;
+        for (var i = 0; i < k; i++) { if (!s[items[i].id]) { return false; } }
+        return true;
+    }
+
     // ── edge の操作 ──
 
     /** edge を足す。from / to が無い・同じなら null */
@@ -359,6 +402,7 @@
         return e;
     }
 
+    /** edge の欄を変える（label / color / fromEnd / toEnd）。端は 'none' | 'arrow' — 既定と同じ値・知らない値・null は欄を消す（= 既定） */
     function updateEdge(canvas, id, patch) {
         assertWritable(canvas);
         var e = findEdge(canvas, id);
@@ -368,7 +412,29 @@
             var v = patch[k];
             if (v === undefined || v === null || v === '') { delete e[k]; } else { e[k] = str(v); }
         });
+        ['fromEnd', 'toEnd'].forEach(function (k) {
+            if (!(k in patch)) { return; }
+            var v = edgeEndValue(k, patch[k]);
+            if (v) { e[k] = v; } else { delete e[k]; }
+        });
         return e;
+    }
+
+    /**
+     * edge の向きを反対にする（from と to を入れ替える。fromEnd / toEnd は「始点の側・終点の側」のまま —
+     * 終点だけ矢じりの A→B は B→A になり、矢じりが A の側へ移る）。入れ替えた数を返す
+     */
+    function reverseEdges(canvas, ids) {
+        assertWritable(canvas);
+        var s = toSet(ids), n = 0;
+        canvas.edges.forEach(function (e) {
+            if (!s[e.id]) { return; }
+            var f = e.from;
+            e.from = e.to;
+            e.to = f;
+            n++;
+        });
+        return n;
     }
 
     function removeEdges(canvas, ids) {
@@ -407,7 +473,7 @@
         });
         ((fragment && fragment.edges) || []).forEach(function (r) {
             if (!r || !map[r.from] || !map[r.to]) { return; }
-            addEdge(canvas, map[r.from], map[r.to], { label: r.label, color: r.color });
+            addEdge(canvas, map[r.from], map[r.to], { label: r.label, color: r.color, fromEnd: r.fromEnd, toEnd: r.toEnd });
         });
         return ids;
     }
@@ -577,8 +643,14 @@
         removeItems: removeItems,
         bringToFront: bringToFront,
         sendToBack: sendToBack,
+        isFrontmost: isFrontmost,
+        isBackmost: isBackmost,
+        EDGE_ENDS: EDGE_ENDS.slice(),
+        EDGE_END_DEFAULTS: { fromEnd: EDGE_END_DEFAULTS.fromEnd, toEnd: EDGE_END_DEFAULTS.toEnd },
+        edgeEnds: edgeEnds,
         addEdge: addEdge,
         updateEdge: updateEdge,
+        reverseEdges: reverseEdges,
         removeEdges: removeEdges,
         extractFragment: extractFragment,
         pasteFragment: pasteFragment,

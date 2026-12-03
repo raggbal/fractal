@@ -125,6 +125,9 @@ export const messages = {
   canvasImageSaveFailed: '이미지를 저장할 수 없습니다.',
   canvasPlaceLinkPick: '캔버스에 놓을 파일을 선택하세요',
   canvasReloadedExternal: '캔버스가 이 편집기 밖에서 변경되어 다시 불러왔습니다. 마지막 변경은 저장되지 않았습니다.',
+  canvasNotSaved: '캔버스를 저장할 수 없습니다. 마지막 변경은 디스크에 없습니다.',
+  canvasNotSavedMissing: '이 캔버스는 더 이상 이 노트에 없습니다(삭제 또는 이동됨). 변경은 저장되지 않았습니다.',
+  canvasRestoredByOtherApp: '다른 앱이 이 노트의 트리에서 캔버스를 제거했습니다. 캔버스를 지원하지 않는 이전 버전의 Fractal(데스크톱 앱 또는 다른 편집기)로 보입니다. Fractal이 원래 위치로 되돌렸습니다. 그쪽의 Fractal을 업데이트하면 멈춥니다.',
 };
 
 export const webviewMessages = {
@@ -354,6 +357,10 @@ export const webviewMessages = {
   canvasLinkKindLink: '링크',
   canvasImageMissing: '이미지를 표시할 수 없음',
   canvasConnectHint: '드래그하여 연결',
+  canvasConnectMenuLabel: '여기에 만들어 연결',
+  canvasEdgeStartArrow: '시작점 화살표',
+  canvasEdgeEndArrow: '끝점 화살표',
+  canvasEdgeReverse: '화살표 방향 반대로',
   canvasDropSkipped: '{count}개 항목을 건너뛰었습니다 — 캔버스에는 Markdown·아웃라인·캔버스 항목만 놓을 수 있습니다.',
   canvasReloadedExternal: '캔버스가 이 편집기 밖에서 변경되어 다시 불러왔습니다. 마지막 변경은 저장되지 않았습니다.',
   notesFavorite: '☆ 즐겨찾기에 추가',

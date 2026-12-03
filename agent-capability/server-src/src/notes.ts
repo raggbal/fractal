@@ -14,12 +14,14 @@ import * as path from 'node:path';
 import { safeResolveUnderDir } from '../../../src/shared/path-safety';
 import { resolveMdFilesDir, resolveMdFilePath, resolvePagesDir } from '../../../src/shared/flat-layout';
 import { NotesFileManager } from '../../../src/shared/notes-file-manager';
+import { isKnownTreeFileExt } from '../../../src/shared/tree-item-kinds';
 import { ToolError, hashOfFile } from './guard';
 import { MatchMode, textMatches, truncate } from './outdoc';
 
 export interface TreeItem {
     id: string;
-    type: 'folder' | 'out' | 'md' | 'file' | 'folderLink' | 'canvas';
+    /** unknown = この版が知らない種類（新しい版の Fractal が足した ext — 実体の場所が分からない。spec 20261201-1713-canvas AC-5） */
+    type: 'folder' | 'out' | 'md' | 'file' | 'folderLink' | 'canvas' | 'unknown';
     title: string;
     /** 実体の絶対パス（folder = なし / folderLink = リンク先） */
     absPath?: string;
@@ -55,6 +57,8 @@ export function readStructure(noteDir: string): NoteStructureView {
 /** structure item の種類と実体パス */
 export function itemKind(noteDir: string, item: any): { type: TreeItem['type']; absPath?: string } {
     if (item.type === 'folder') { return { type: 'folder' }; }
+    // AC-5 前方互換: この版が知らない種類（新しい版の Fractal が足した ext・type）は .out とみなさない（<id>.out を実体にしない）
+    if (item.type !== 'file' || !isKnownTreeFileExt(item.ext)) { return { type: 'unknown' }; }
     const ext = item.ext ?? 'out';
     if (ext === 'md') { return { type: 'md', absPath: resolveMdFilePath(noteDir, item.id) }; }
     if (ext === 'file') {

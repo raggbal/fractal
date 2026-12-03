@@ -3598,6 +3598,14 @@ export class NotesEditorProvider {
                 });
             } catch { /* panel 破棄後等は無視 */ }
         });
+        // spec 20261201-1713-canvas: 外（canvas を知らない古い版の Fractal — 同じ note を開いた desktop app・別のエディタ）が
+        // 台帳から canvas を外した → NotesFileManager が元の場所へ戻した。理由を 1 回だけ知らせる（古い版は外し続ける）
+        let canvasRestoredNotified = false;
+        fileManager.setCanvasRestoredListener((titles) => {
+            if (canvasRestoredNotified) { return; }
+            canvasRestoredNotified = true;
+            void vscode.window.showWarningMessage(`${t('canvasRestoredByOtherApp')} (${titles.join(', ')})`);
+        });
         const watcherPattern = new vscode.RelativePattern(vscode.Uri.file(folderPath), '*.out');
         const folderWatcher = vscode.workspace.createFileSystemWatcher(watcherPattern);
 

@@ -179,6 +179,9 @@ export interface Messages {
   canvasImageSaveFailed: string;
   canvasPlaceLinkPick: string;
   canvasReloadedExternal: string;
+  canvasNotSaved: string;
+  canvasNotSavedMissing: string;
+  canvasRestoredByOtherApp: string;
 }
 
 export interface WebviewMessages {
@@ -377,6 +380,10 @@ export interface WebviewMessages {
   canvasLinkKindLink: string;
   canvasImageMissing: string;
   canvasConnectHint: string;
+  canvasConnectMenuLabel: string;   // 矢印のハンドルを何もない所で離したときの候補（付箋・テキスト・図形）の名前
+  canvasEdgeStartArrow: string;     // 選んだ矢印の始点の矢じり（切り替え）
+  canvasEdgeEndArrow: string;       // 選んだ矢印の終点の矢じり（切り替え）
+  canvasEdgeReverse: string;        // 選んだ矢印の向きを反対にする
   canvasDropSkipped: string;
   canvasReloadedExternal: string;
   notesFavorite: string;

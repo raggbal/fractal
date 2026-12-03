@@ -25,6 +25,7 @@
 .canvas-toolbar {
     position: relative;
     display: flex;
+    flex-wrap: wrap;   /* 狭い面（Notes の側のパネルを開いたとき）でも右のボタンが切れない — 折り返す */
     align-items: center;
     gap: 2px;
     flex: 0 0 auto;
@@ -46,7 +47,17 @@
     cursor: pointer;
 }
 .canvas-tool-btn:hover:not(:disabled) { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); }
-.canvas-tool-btn:disabled { opacity: 0.4; cursor: default; }
+/* 無効 = 不透明度 .3・hover なし（docs/design/modern-2026.md §6 の toolbar のボタン）— 選んでいないと押せないボタンが見て分かる */
+.canvas-tool-btn:disabled { opacity: 0.3; cursor: default; }
+/* 切り替え（矢印の始点・終点の矢じり）の ON = primary-soft + primary-strong。選んだ矢印の一部だけ ON = fill-active */
+.canvas-tool-btn[aria-pressed="true"] { background: var(--fr-color-primary-soft, #e3eeff); color: var(--fr-color-primary-strong, #0256c3); }
+.canvas-tool-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--fr-color-primary-soft-hover, #c9deff); }
+.canvas-tool-btn[aria-pressed="mixed"] { background: var(--fr-color-fill-active, rgba(0, 0, 0, 0.085)); }
+.canvas-tool-btn--icon { display: inline-flex; align-items: center; justify-content: center; }
+/* icon（Lucide の outline の描き方 — 線の太さは CSS で 1.75。§5.5） */
+.canvas-icon { display: block; flex: 0 0 auto; width: 16px; height: 16px; stroke-width: 1.75; pointer-events: none; }
+.canvas-icon .canvas-icon-fill { fill: currentColor; fill-opacity: 0.3; }
+.canvas-icon .canvas-icon-nostroke { stroke: none; }
 .canvas-zoom-label { min-width: 52px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .canvas-tool-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--fr-color-divider, rgba(0, 0, 0, 0.12)); }
 
@@ -279,6 +290,39 @@
     user-select: text;
     -webkit-user-select: text;
 }
+
+/* --- つなぐ先の候補（矢印のハンドルを何もない所で離したとき — §7.6 の menu の形） --- */
+.canvas-connect-menu {
+    position: absolute;
+    z-index: var(--fr-z-popup, 400);
+    display: flex;
+    flex-direction: column;
+    min-width: 180px;
+    padding: 4px;
+    box-sizing: border-box;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.1));
+    border-radius: var(--fr-radius-lg, 10px);
+    background: var(--fr-color-bg-elevated, #fff);
+    box-shadow: var(--fr-shadow-2, 0 4px 12px rgba(0, 0, 0, 0.12));
+}
+.canvas-connect-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 26px;
+    padding: 0 10px;
+    border: none;
+    border-radius: var(--fr-radius-sm, 6px);
+    background: transparent;
+    color: var(--fr-color-text-primary, #18181b);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+/* hover とキーボードで選んでいる候補は同じ fill-hover（focus は hover に付いて動く） */
+.canvas-connect-menu-item:hover, .canvas-connect-menu-item:focus { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); outline: none; }
+.canvas-connect-menu-item .canvas-icon { width: 14px; height: 14px; color: var(--fr-color-text-secondary, #52525b); }
 
 /* --- rubber band --- */
 .canvas-rubber {

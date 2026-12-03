@@ -125,6 +125,9 @@ export const messages = {
   canvasImageSaveFailed: 'No se pudo guardar la imagen.',
   canvasPlaceLinkPick: 'Elija los archivos que desea colocar en el lienzo',
   canvasReloadedExternal: 'El lienzo se modificó fuera de este editor y se volvió a cargar. Su último cambio no se guardó.',
+  canvasNotSaved: 'No se pudo guardar el lienzo. El último cambio no está en el disco.',
+  canvasNotSavedMissing: 'Este lienzo ya no está en esta nota (se eliminó o se movió), así que el cambio no se guardó.',
+  canvasRestoredByOtherApp: 'Otra aplicación quitó un lienzo del árbol de esta nota; probablemente una versión antigua de Fractal (la aplicación de escritorio u otro editor) que no admite lienzos. Fractal lo volvió a colocar. Actualice Fractal allí para evitarlo.',
 };
 
 export const webviewMessages = {
@@ -354,6 +357,10 @@ export const webviewMessages = {
   canvasLinkKindLink: 'Enlace',
   canvasImageMissing: 'Imagen no disponible',
   canvasConnectHint: 'Arrastre para conectar',
+  canvasConnectMenuLabel: 'Crear y conectar aquí',
+  canvasEdgeStartArrow: 'Punta de flecha al inicio',
+  canvasEdgeEndArrow: 'Punta de flecha al final',
+  canvasEdgeReverse: 'Invertir dirección',
   canvasDropSkipped: 'Se omitieron {count} elemento(s): en un lienzo solo se pueden colocar elementos de Markdown, esquema y lienzo.',
   canvasReloadedExternal: 'El lienzo se modificó fuera de este editor y se volvió a cargar. Su último cambio no se guardó.',
   notesFavorite: '☆ Añadir a favoritos',

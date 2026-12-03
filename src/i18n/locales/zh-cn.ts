@@ -125,6 +125,9 @@ export const messages = {
   canvasImageSaveFailed: '无法保存图片。',
   canvasPlaceLinkPick: '选择要放置到画布上的文件',
   canvasReloadedExternal: '画布已在此编辑器之外被修改，已重新加载。您最后的更改未保存。',
+  canvasNotSaved: '无法保存画布。最后的更改未写入磁盘。',
+  canvasNotSavedMissing: '此画布已不在此笔记中（已被删除或移动），更改未保存。',
+  canvasRestoredByOtherApp: '另一个应用从此笔记的树中移除了画布——可能是不支持画布的旧版 Fractal（桌面应用或其他编辑器）。Fractal 已将其放回原处。请在那里更新 Fractal 以避免此情况。',
 };
 
 export const webviewMessages = {
@@ -354,6 +357,10 @@ export const webviewMessages = {
   canvasLinkKindLink: '链接',
   canvasImageMissing: '图片不可用',
   canvasConnectHint: '拖动以连接',
+  canvasConnectMenuLabel: '在此创建并连接',
+  canvasEdgeStartArrow: '起点箭头',
+  canvasEdgeEndArrow: '终点箭头',
+  canvasEdgeReverse: '反转箭头方向',
   canvasDropSkipped: '已跳过 {count} 个项目 — 画布上只能放置 Markdown、大纲和画布项目。',
   canvasReloadedExternal: '画布已在此编辑器之外被修改，已重新加载。您最后的更改未保存。',
   notesFavorite: '☆ 添加到收藏',

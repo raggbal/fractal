@@ -142,6 +142,9 @@ export const messages = {
   canvasImageSaveFailed: '画像を保存できませんでした。',
   canvasPlaceLinkPick: 'キャンバスに置くファイルを選んでください',
   canvasReloadedExternal: 'キャンバスが外で書き換えられたので読み直しました。直前の変更は保存していません。',
+  canvasNotSaved: 'キャンバスを保存できませんでした。直前の変更はファイルに入っていません。',
+  canvasNotSavedMissing: 'このキャンバスはもうこの note にありません（消された・移された）。変更は保存していません。',
+  canvasRestoredByOtherApp: 'ほかのアプリがこの note のツリーからキャンバスを外しました（キャンバスに対応していない古い版の Fractal — デスクトップ版・別のエディタ — と思われます）。元の場所へ戻しました。そちらの Fractal を更新すると止まります。',
 };
 
 export const webviewMessages = {
@@ -400,6 +403,10 @@ export const webviewMessages = {
   canvasLinkKindLink: 'リンク',
   canvasImageMissing: '画像を表示できません',
   canvasConnectHint: 'ドラッグしてつなぐ',
+  canvasConnectMenuLabel: 'ここに作ってつなぐ',
+  canvasEdgeStartArrow: '始点の矢印',
+  canvasEdgeEndArrow: '終点の矢印',
+  canvasEdgeReverse: '矢印の向きを反対にする',
   canvasDropSkipped: '{count} 件をスキップしました — キャンバスに置けるのは Markdown・アウトライン・キャンバスだけです。',
   canvasReloadedExternal: 'キャンバスが外で書き換えられたので読み直しました。直前の変更は保存していません。',
   notesFavorite: '☆ お気に入りに追加',

@@ -125,6 +125,9 @@ export const messages = {
   canvasImageSaveFailed: 'Impossible d’enregistrer l’image.',
   canvasPlaceLinkPick: 'Choisissez les fichiers à placer sur le canevas',
   canvasReloadedExternal: 'Le canevas a été modifié en dehors de cet éditeur ; il a été rechargé. Votre dernière modification n’a pas été enregistrée.',
+  canvasNotSaved: 'Impossible d’enregistrer le canevas. La dernière modification n’est pas sur le disque.',
+  canvasNotSavedMissing: 'Ce canevas n’est plus dans cette note (supprimé ou déplacé) ; la modification n’a pas été enregistrée.',
+  canvasRestoredByOtherApp: 'Une autre application a retiré un canevas de l’arborescence de cette note — sans doute une ancienne version de Fractal (l’application de bureau ou un autre éditeur) qui ne prend pas en charge les canevas. Fractal l’a remis en place. Mettez Fractal à jour là-bas pour que cela cesse.',
 };
 
 export const webviewMessages = {
@@ -354,6 +357,10 @@ export const webviewMessages = {
   canvasLinkKindLink: 'Lien',
   canvasImageMissing: 'Image indisponible',
   canvasConnectHint: 'Faites glisser pour relier',
+  canvasConnectMenuLabel: 'Créer et relier ici',
+  canvasEdgeStartArrow: 'Pointe de flèche au début',
+  canvasEdgeEndArrow: 'Pointe de flèche à la fin',
+  canvasEdgeReverse: 'Inverser le sens',
   canvasDropSkipped: '{count} élément(s) ignoré(s) — seuls les éléments Markdown, plan et canevas peuvent être placés sur un canevas.',
   canvasReloadedExternal: 'Le canevas a été modifié en dehors de cet éditeur ; il a été rechargé. Votre dernière modification n’a pas été enregistrée.',
   notesFavorite: '☆ Ajouter aux favoris',

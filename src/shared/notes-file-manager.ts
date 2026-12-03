@@ -12,6 +12,8 @@ import { HistoryEntry, HistoryPane, historyPaneOf, pushHistoryEntry } from './hi
 import { extractFirstH1, parseAtxHeadingText, setFirstH1, writeFileIfChanged } from './md-h1-utils';
 import { DocExtractCache } from './doc-extract-cache';
 import { DocBacklinksResolver, BacklinkRef } from './doc-backlinks';
+// spec 20261201-1713-canvas AC-5（前方互換）: この版が知っている項目の種類の正典（知らない種類は消さない・出さない・開かない）
+import { isKnownTreeFileExt } from './tree-item-kinds';
 const mdLinkParser = require('./markdown-link-parser');
 // AC-6（spec 20261027-1700-mcp-full-ops D3）: 外部変更の 3-way マージの正典（webview と共有の UMD）
 const externalMerge = require('./external-merge');
@@ -21,6 +23,14 @@ const canvasModel = require('./canvas-model');
 /** spec 20261201-1713-canvas: canvas の中身を読む（壊れた JSON・version の無い JSON は ok:false。未知の version は readOnly） */
 export function parseCanvasText(text: string): { ok: boolean; canvas: { id?: string; title?: string; items?: unknown[]; edges?: unknown[] } | null; readOnly: boolean; error?: string } {
     return canvasModel.parseCanvas(text);
+}
+
+/** spec 20261201-1713-canvas: 台帳の項目の場所（親フォルダ・兄弟の並びの位置と前後の兄弟）。外が台帳から外した canvas を元の場所へ戻すのに使う */
+interface TreePlacement {
+    parentId: string | null;
+    index: number;
+    prevId: string | null;
+    nextId: string | null;
 }
 
 export interface NotesFileEntry {
@@ -244,6 +254,16 @@ export class NotesFileManager {
     private externalOutListener: ((ev: ExternalOutChange) => void) | null = null;
     /** AC-6: outline.note を外部の変更と合成して書いたときに tree を描き直させる口（provider が登録） */
     private structureMergedListener: (() => void) | null = null;
+    /**
+     * spec 20261201-1713-canvas（外が台帳から外した canvas — AC-5 / AC-7）: invalidateStructureCache の前の構造。
+     * canvas を知らない古い版の Fractal（同じ note を開いた desktop app・別のエディタ）は canvas の項目を台帳から消す。
+     * 読み直した台帳に無く、実体（<note>/<id>.canvas）が残っている canvas は、ここでの場所へ戻す（末尾に足さない）
+     */
+    private previousStructure: NoteStructure | null = null;
+    /** 同上: 実体が無い間に台帳から外れた canvas の、外れる前の場所（実体が戻ったとき・保存で台帳に戻すときに使う） */
+    private canvasPlacementMemo = new Map<string, { placement: TreePlacement | null; item: NoteTreeFile }>();
+    /** 同上: 外が台帳から外した canvas を戻したときの通知口（provider が登録。引数 = 戻した canvas の title） */
+    private canvasRestoredListener: ((titles: string[]) => void) | null = null;
 
     private static SAVE_DEBOUNCE_MS = 1000;
 
@@ -626,6 +646,8 @@ export class NotesFileManager {
      * 構造キャッシュを無効化する。外部変更検知時に呼び出す。
      */
     invalidateStructureCache(): void {
+        // spec 20261201-1713-canvas: 読み直しの前の構造を覚える（外が台帳から外した canvas を元の場所へ戻す — loadStructure）
+        if (this.structure) { this.previousStructure = this.structure; }
         this.structure = null;
     }
 
@@ -684,6 +706,7 @@ export class NotesFileManager {
         }
 
         let structure: NoteStructure;
+        let diskText: string | null = null;   // 読めた outline.note の中身（spec 20261201-1713-canvas: 書き合いを止める判定に使う）
 
         if (fs.existsSync(noteFilePath)) {
             try {
@@ -691,6 +714,7 @@ export class NotesFileManager {
                 structure = JSON.parse(content);
                 // AC-6: 読んだ中身を基準にする（このあとの saveStructure は disk がこれから変わっていれば合成する）
                 this.structureDiskBase = content;
+                diskText = content;
             } catch {
                 structure = { version: 1, rootIds: [], items: {} };
             }
@@ -744,11 +768,148 @@ export class NotesFileManager {
             console.error('[NotesFileManager] _notes_md migration error:', e);
         }
 
+        // spec 20261201-1713-canvas: 読み直す前の構造にあって、読んだ台帳に無い canvas（外 — canvas を知らない古い版の Fractal 等 —
+        // が台帳から外した。実体は残っている）は元の場所へ戻す（syncStructureWithDisk の孤児の扱い = 末尾 にしない）
+        const prev = this.previousStructure;
+        this.previousStructure = null;
+        const restored = prev && structure && structure.items && Array.isArray(structure.rootIds)
+            ? this.restoreDroppedCanvases(prev, structure) : [];
+
         // ディスク上の .out と同期
         this.syncStructureWithDisk(structure);
         this.structure = structure;
+        if (restored.length > 0) {
+            this.notifyCanvasRestored(structure, restored);
+            // 戻したもののほかに disk と違うところが無ければ書かない。書くと古い版がまた消し、その書き込みでこちらがまた戻す
+            // （outline.note の書き合いが続く）。戻したものは画面と保存の宛先には効き、次に構造を保存するときに一緒に書く
+            if (diskText !== null && this.sameAsDiskWithout(structure, restored, diskText)) {
+                console.warn('[NotesFileManager] canvas removed from outline.note by another writer — restored in memory:', restored.join(', '));
+                return structure;
+            }
+        }
         this.saveStructure();
         return structure;
+    }
+
+    /** 項目 id が structure のどこにあるか（rootIds / フォルダの childIds）。どこにも無ければ null */
+    private placementIn(structure: NoteStructure, id: string): TreePlacement | null {
+        const at = (list: string[], parentId: string | null): TreePlacement | null => {
+            const i = list.indexOf(id);
+            if (i === -1) { return null; }
+            return { parentId, index: i, prevId: i > 0 ? list[i - 1] : null, nextId: i + 1 < list.length ? list[i + 1] : null };
+        };
+        const root = at(Array.isArray(structure.rootIds) ? structure.rootIds : [], null);
+        if (root) { return root; }
+        for (const [fid, it] of Object.entries(structure.items || {})) {
+            if (it && it.type === 'folder' && Array.isArray(it.childIds)) {
+                const p = at(it.childIds, fid);
+                if (p) { return p; }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 項目 id を placement の場所へ入れる（前の兄弟の後ろ → 次の兄弟の前 → 同じ位置。親のフォルダが無い・場所が分からなければ rootIds の末尾 =
+     * 孤児と同じ）。structure.items[id] は呼ぶ側が入れておく
+     */
+    private insertAtPlacement(structure: NoteStructure, id: string, placement: TreePlacement | null): void {
+        // 二重に並べない（どこかに残っていれば外してから入れる）
+        structure.rootIds = structure.rootIds.filter((x) => x !== id);
+        for (const it of Object.values(structure.items)) {
+            if (it && it.type === 'folder' && Array.isArray(it.childIds) && it.childIds.indexOf(id) !== -1) {
+                it.childIds = it.childIds.filter((x) => x !== id);
+            }
+        }
+        let siblings = structure.rootIds;
+        if (placement && placement.parentId !== null) {
+            const folder = structure.items[placement.parentId];
+            if (folder && folder.type === 'folder' && Array.isArray(folder.childIds)) {
+                siblings = folder.childIds;
+            } else {
+                placement = null;   // 親のフォルダが無くなった → 末尾
+            }
+        }
+        let at = siblings.length;
+        if (placement) {
+            const p = placement.prevId !== null ? siblings.indexOf(placement.prevId) : -1;
+            const n = placement.nextId !== null ? siblings.indexOf(placement.nextId) : -1;
+            if (placement.prevId === null) { at = 0; }
+            else if (p !== -1) { at = p + 1; }
+            else if (n !== -1) { at = n; }
+            else { at = Math.max(0, Math.min(placement.index, siblings.length)); }
+        }
+        siblings.splice(at, 0, id);
+    }
+
+    /** canvas の実体（<note>/<id>.canvas）がファイルとしてあるか */
+    private canvasEntityExists(id: string): boolean {
+        const p = this.getCanvasFilePath(id);
+        if (!p) { return false; }
+        try { return fs.statSync(p).isFile(); } catch { return false; }
+    }
+
+    /**
+     * from（前の構造 / 合成する前の UI の構造）にある canvas のうち、to（読み直した / 合成した構造）に無いものを戻す。
+     * - 実体があれば from での場所へ戻す（title・color も from のまま）→ 戻した id を返す
+     * - 実体が無ければ戻さず、場所を覚える（実体が戻ってきたら — 孤児の走査・保存の ensureCanvasRegistered — そこへ戻す）
+     * 同じ id の別の項目が to にあれば触らない
+     */
+    private restoreDroppedCanvases(from: NoteStructure, to: NoteStructure): string[] {
+        const restored: string[] = [];
+        for (const [id, it] of Object.entries(from.items || {})) {
+            if (!it || it.type !== 'file' || it.ext !== 'canvas' || to.items[id]) { continue; }
+            const placement = this.placementIn(from, id);
+            const item: NoteTreeFile = { ...it };
+            if (!this.canvasEntityExists(id)) {
+                this.rememberCanvasPlacement(id, placement, item);
+                continue;
+            }
+            to.items[id] = item;
+            this.insertAtPlacement(to, id, placement);
+            this.canvasPlacementMemo.delete(id);
+            restored.push(id);
+        }
+        return restored;
+    }
+
+    private rememberCanvasPlacement(id: string, placement: TreePlacement | null, item: NoteTreeFile): void {
+        this.canvasPlacementMemo.delete(id);
+        this.canvasPlacementMemo.set(id, { placement, item: { ...item } });
+        // 覚えるのは直近のものだけ（note の canvas の数で頭打ちになるが、念のため上限を置く）
+        while (this.canvasPlacementMemo.size > 500) {
+            const oldest = this.canvasPlacementMemo.keys().next().value as string;
+            this.canvasPlacementMemo.delete(oldest);
+        }
+    }
+
+    /** structure から ids の項目を外した形が disk の中身と同じか（= 戻した canvas のほかに書くものが無い） */
+    private sameAsDiskWithout(structure: NoteStructure, ids: string[], diskText: string): boolean {
+        try {
+            const clone = JSON.parse(JSON.stringify(structure)) as NoteStructure;
+            for (const id of ids) { this.removeItemFromStructure(clone, id); }
+            return JSON.stringify(clone, null, 2) === diskText;
+        } catch {
+            return false;
+        }
+    }
+
+    /** 外が台帳から外した canvas を戻したことを provider に知らせる（呼び出し中の操作が終わってから） */
+    private notifyCanvasRestored(structure: NoteStructure, ids: string[]): void {
+        const listener = this.canvasRestoredListener;
+        if (!listener || ids.length === 0) { return; }
+        const titles = ids.map((id) => {
+            const it = structure.items[id];
+            return (it && it.title) || id;
+        });
+        setTimeout(() => {
+            try { listener(titles); } catch (e) { console.error('[NotesFileManager] canvasRestoredListener error:', e); }
+        }, 0);
+    }
+
+    /** spec 20261201-1713-canvas: 外が台帳から外した canvas を戻したときの通知口を登録する（provider が警告を出す） */
+    setCanvasRestoredListener(listener: ((titles: string[]) => void) | null): void {
+        this.canvasRestoredListener = listener;
     }
 
     /**
@@ -821,12 +982,22 @@ export class NotesFileManager {
             }
         }
 
-        // spec 20261201-1713-canvas: 孤児 .canvas → rootIds 末尾に ext:'canvas' で追加 / 登録済みはタイトル同期（.out と同じ）
+        // spec 20261201-1713-canvas: 孤児 .canvas → rootIds 末尾に ext:'canvas' で追加 / 登録済みはタイトル同期（.out と同じ）。
+        // 実体が無い間に台帳から外れた canvas（canvasPlacementMemo）は、外れる前の場所へ戻す（color も）
         for (const [id, title] of diskCanvasFiles) {
             const item = structure.items[id];
             if (!item) {
-                structure.items[id] = { type: 'file', id, title: title || 'Untitled', ext: 'canvas' };
-                structure.rootIds.push(id);
+                const memo = this.canvasPlacementMemo.get(id);
+                structure.items[id] = {
+                    type: 'file', id, title: title || memo?.item.title || 'Untitled', ext: 'canvas',
+                    ...(memo?.item.color ? { color: memo.item.color } : {}),
+                };
+                if (memo) {
+                    this.insertAtPlacement(structure, id, memo.placement);
+                    this.canvasPlacementMemo.delete(id);
+                } else {
+                    structure.rootIds.push(id);
+                }
             } else if (item.type === 'file' && item.ext === 'canvas' && title) {
                 item.title = title;
             }
@@ -850,14 +1021,20 @@ export class NotesFileManager {
                 const entityPath = this.resolveTreeFileEntity(item.filename);
                 if (!entityPath || !fs.existsSync(entityPath)) toRemove.push(id);
             } else if (ext === 'canvas') {
-                if (!diskCanvasFiles.has(id)) toRemove.push(id);
+                if (!diskCanvasFiles.has(id)) {
+                    // 実体が戻ってきたら同じ場所へ（同期の途中・tmp + rename で一時的に無いだけのことがある）
+                    this.rememberCanvasPlacement(id, this.placementIn(structure, id), item);
+                    toRemove.push(id);
+                }
             } else if (ext === 'folder') {
                 // FR-FLV-05: folder link は存在確認せず温存（file と真逆 — リンク切れでも列挙して
                 // 再指定させる。この分岐が無いと else の .out 確認に落ち loadStructure のたびに
                 // silent 消失 + re-save で S3 伝播する）。
-            } else {
+            } else if (ext === 'out') {
                 if (!diskOutFiles.has(id)) toRemove.push(id);
             }
+            // それ以外（この版が知らない ext — 新しい版の Fractal が足した種類）は消さない（AC-5 前方互換 — isKnownTreeFileExt）。
+            // 実体の場所が分からないので .out とみなさない（1.4.2 / 1.4.3-rc.6 は 'canvas' を .out とみなして消した）
         }
         for (const id of toRemove) {
             this.removeItemFromStructure(structure, id);
@@ -964,10 +1141,17 @@ export class NotesFileManager {
         if (!theirs || typeof theirs !== 'object' || !theirs.items) return null;
         try { base = JSON.parse(baseStr); } catch { base = { version: 1, rootIds: [], items: {} }; }
         const merged = externalMerge.mergeNoteStructure(base, this.structure, theirs) as NoteStructure;
+        // spec 20261201-1713-canvas: 外が台帳から外した canvas（canvas を知らない古い版の Fractal 等 — 実体は残っている）は
+        // 合成で落ちる（UI は変えていない = 外の削除が勝つ）。実体があれば UI の構造での場所へ戻す（保存が not_registered で黙って捨てられない）
+        const restored = this.restoreDroppedCanvases(this.structure, merged);
         const target = this.structure as unknown as Record<string, unknown>;
         for (const k of Object.keys(target)) { delete target[k]; }
         Object.assign(target, merged);
         console.log('[NotesFileManager] outline.note changed externally — merged UI change onto disk (AC-6)');
+        if (restored.length > 0) {
+            console.warn('[NotesFileManager] canvas removed from outline.note by another writer — restored:', restored.join(', '));
+            this.notifyCanvasRestored(this.structure, restored);
+        }
         // 合成結果を書いたあとは disk = 基準になり、外部書き込みの watcher イベントは「自分の書き込み」と
         // 区別できない。tree の描き直しはここから頼む（呼び出し中の操作が終わってから）
         const listener = this.structureMergedListener;
@@ -1570,6 +1754,8 @@ export class NotesFileManager {
                     broken: !NotesFileManager.isExistingDirectory(item.folderPath),
                 });
             }
+            // AC-5 前方互換: この版が知らない種類（isKnownTreeFileExt が false）は列挙しない = ツリーに出さない
+            //（台帳には残す — syncStructureWithDisk は消さない。新しい版で開けば元の場所にある）
             result.sort((a, b) => a.title.localeCompare(b.title));
             return result;
         } catch (e) {
@@ -1983,6 +2169,8 @@ export class NotesFileManager {
         if (item.ext === 'folder') { return null; }
         // spec 20261201-1713-canvas D5: canvas は画像を運ぶ専用経路（.out の page / closure 機構に載せない）
         if (item.ext === 'canvas') { return this._moveCanvasToOtherNote(itemId, item, dstFolderPath); }
+        // AC-5 前方互換: この版が知らない種類は動かさない（.out の経路に流すと実体を置いたまま台帳だけ動く）
+        if (!isKnownTreeFileExt(item.ext)) { return null; }
         const ext: 'out' | 'md' = item.ext === 'md' ? 'md' : 'out';
 
         const dstFm = new NotesFileManager(dstFolderPath);
@@ -2723,6 +2911,39 @@ export class NotesFileManager {
     }
 
     /**
+     * 保存・画像の保存の受け口（AC-5 / AC-7）: filePath が台帳の canvas か。台帳に無くても、この note の直下に実体
+     * （getCanvasFilePath(id)）があれば台帳に戻して続ける — 外（canvas を知らない古い版の Fractal 等）が台帳から外しただけで、
+     * canvas は消えていない（孤児の走査と同じ扱い。場所は外れる前に覚えた場所 → 無ければ末尾）。
+     * note の外・サブフォルダ・実体の無いもの（消した・移した canvas）・同じ id の別の種類の項目は戻さない。
+     * @returns 'registered'（もともと台帳にある）/ 'restored'（台帳に戻した — 呼ぶ側はツリーを描き直す）/ null（受けない）
+     */
+    ensureCanvasRegistered(filePath: string): 'registered' | 'restored' | null {
+        if (this.isRegisteredCanvasPath(filePath)) { return 'registered'; }
+        if (!filePath || !filePath.endsWith('.canvas')) { return null; }
+        const id = path.basename(filePath, '.canvas');
+        const p = this.getCanvasFilePath(id);
+        if (!p || path.resolve(filePath) !== p || !this.canvasEntityExists(id)) { return null; }
+        const structure = this.getStructure();
+        if (structure.items[id]) { return null; }
+        let title = '';
+        try {
+            const parsed = parseCanvasText(fs.readFileSync(p, 'utf8'));
+            if (parsed.canvas && typeof parsed.canvas.title === 'string') { title = parsed.canvas.title; }
+        } catch { /* 読めない — 名前は覚えた名前 / Untitled */ }
+        const memo = this.canvasPlacementMemo.get(id);
+        structure.items[id] = {
+            type: 'file', id, title: title || memo?.item.title || 'Untitled', ext: 'canvas',
+            ...(memo?.item.color ? { color: memo.item.color } : {}),
+        };
+        this.insertAtPlacement(structure, id, memo ? memo.placement : null);
+        this.canvasPlacementMemo.delete(id);
+        console.warn('[NotesFileManager] canvas was not in outline.note (removed by another writer?) — registered again:', p);
+        this.saveStructure();
+        this.notifyCanvasRestored(this.getStructure(), [id]);
+        return 'restored';
+    }
+
+    /**
      * spec 20261201-1713-canvas: 新しい canvas を作り、台帳に登録する（作る形は正典 canvas-model.createCanvas — L-20261109）。
      * id = ファイル名（= In-App リンクの canvasId）。afterId の直後 / 無ければ兄弟の先頭（createFile と同じ）。
      */
@@ -2759,26 +2980,30 @@ export class NotesFileManager {
      *   watcher がまだ取り込んでいない）か、webview が元にした中身（opts.baseHash = canvas-model.hashText）が ledger と違う
      *   （取り込み・名前の変更の後に届いた古い編集）なら書かない。reason 'conflict' と disk の中身を返し、ledger を disk に進める
      *   （呼ぶ側が webview を disk の中身で読み直させる）
+     * - 台帳に無くても note の直下に実体があれば台帳に戻して書く（ensureCanvasRegistered — 外が台帳から外しただけ。
+     *   reregistered: true を返すので呼ぶ側はツリーを描き直す）。実体も無ければ 'not_registered'（消した・移した canvas）
      */
-    saveCanvasFile(filePath: string, content: string, opts?: { baseHash?: string | null }): { ok: boolean; reason?: string; titleChanged: boolean; disk?: string } {
-        if (!this.isRegisteredCanvasPath(filePath)) { return { ok: false, reason: 'not_registered', titleChanged: false }; }
+    saveCanvasFile(filePath: string, content: string, opts?: { baseHash?: string | null }): { ok: boolean; reason?: string; titleChanged: boolean; disk?: string; reregistered?: boolean } {
+        const reg = this.ensureCanvasRegistered(filePath);
+        if (!reg) { return { ok: false, reason: 'not_registered', titleChanged: false }; }
+        const re = reg === 'restored' ? { reregistered: true } : {};
         const parsed = parseCanvasText(content);
         if (!parsed.ok || parsed.readOnly || !parsed.canvas || /^\s*$/.test(String(content))) {
-            return { ok: false, reason: 'invalid_content', titleChanged: false };
+            return { ok: false, reason: 'invalid_content', titleChanged: false, ...re };
         }
         const abs = path.resolve(filePath);
         let disk: string | null = null;
         try { disk = fs.readFileSync(abs, 'utf8'); } catch { /* 消えた — 書き直す */ }
         if (disk !== null && !/^\s*$/.test(disk)) {
             const onDisk = parseCanvasText(disk);
-            if (!onDisk.ok) { return { ok: false, reason: 'disk_broken', titleChanged: false }; }
-            if (onDisk.readOnly) { return { ok: false, reason: 'disk_read_only', titleChanged: false }; }
+            if (!onDisk.ok) { return { ok: false, reason: 'disk_broken', titleChanged: false, ...re }; }
+            if (onDisk.readOnly) { return { ok: false, reason: 'disk_read_only', titleChanged: false, ...re }; }
         }
         const base = this.canvasDiskBase.get(abs);
         const diskMoved = disk !== null && base !== undefined && disk !== base;
         const staleBase = !!opts?.baseHash && base !== undefined && canvasModel.hashText(base) !== opts.baseHash;
         if ((diskMoved || staleBase) && disk !== content) {
-            if (disk === null) { return { ok: false, reason: 'conflict', titleChanged: false }; }
+            if (disk === null) { return { ok: false, reason: 'conflict', titleChanged: false, ...re }; }
             this.canvasDiskBase.set(abs, disk);
             if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
                 this.lastJsonString = disk;
@@ -2787,7 +3012,7 @@ export class NotesFileManager {
             }
             const onDisk = parseCanvasText(disk);
             const titleChanged = onDisk.canvas ? this.syncCanvasTitleToTree(abs, onDisk.canvas.title) : false;
-            return { ok: false, reason: 'conflict', titleChanged, disk };
+            return { ok: false, reason: 'conflict', titleChanged, disk, ...re };
         }
         if (disk !== content) {
             fs.writeFileSync(abs, content, 'utf8');
@@ -2798,7 +3023,7 @@ export class NotesFileManager {
             this.outDiskBase = content;
             this.isDirty = false;
         }
-        return { ok: true, titleChanged: this.syncCanvasTitleToTree(abs, parsed.canvas.title) };
+        return { ok: true, titleChanged: this.syncCanvasTitleToTree(abs, parsed.canvas.title), ...re };
     }
 
     /** canvas の title を台帳へ（変化したら true）。空の title は触らない */
@@ -3371,6 +3596,10 @@ export class NotesFileManager {
             //   返さない（'' で caller が安全に中断。folder の open は folder view 専用経路）。
             return '';
         }
+        if (!isKnownTreeFileExt(ext)) {
+            // AC-5 前方互換: この版が知らない種類は開かない（fake の <id>.<ext> を outliner で開いて .out の形で上書きしない）
+            return '';
+        }
         return path.join(this.mainFolderPath, `${fileId}.${ext}`);
     }
 
@@ -3386,7 +3615,8 @@ export class NotesFileManager {
         for (const id of ids) {
             const item = structure.items[id];
             if (!item) continue;
-            if (item.type === 'file') return id;
+            // AC-5 前方互換: この版が知らない種類（ツリーに出さない・開かない）は飛ばす
+            if (item.type === 'file' && isKnownTreeFileExt(item.ext)) return id;
             if (item.type === 'folder') {
                 const found = this._findFirstFileInIds(structure, item.childIds);
                 if (found) return found;

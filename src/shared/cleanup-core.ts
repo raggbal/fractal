@@ -11,6 +11,8 @@ import { safeResolveUnderDir } from './path-safety';
 import { resolveMdFilesDir } from './flat-layout';
 import { collectHtmlAssetClosure, createHtmlWalkCache, isHtmlFileName } from './html-asset-transfer';
 import type { HtmlClosure, HtmlWalkCache } from './html-asset-transfer';
+import { listUnknownTreeItems } from './tree-item-kinds';
+import type { UnknownTreeItem } from './tree-item-kinds';
 const { extractMarkdownFileLinks } = require('./markdown-link-parser');
 
 export async function listOutFiles(mainFolderPath: string): Promise<string[]> {
@@ -516,9 +518,28 @@ export interface CleanupCandidateCore {
 }
 
 /**
+ * spec 20261201-1713-canvas AC-5（前方互換）: note の outline.note にある、この版が知らない種類の項目（新しい版の Fractal が足した
+ * ext・type）。その種類が使う画像・添付・md は分からないので、Clean Unused Files はその note の候補を出さない（消さない側 —
+ * 古い版の Clean Unused Files が canvas の画像を消すのと同じことを次の種類にしない）。outline.note が無い・読めなければ空
+ */
+export function unknownTreeItemsOfNote(mainFolderPath: string): UnknownTreeItem[] {
+    try {
+        return listUnknownTreeItems(JSON.parse(fs.readFileSync(path.join(mainFolderPath, 'outline.note'), 'utf8')));
+    } catch {
+        return [];
+    }
+}
+
+/**
  * 1 note の orphan 候補を返す (vscode 依存なし、unit テスト対象)
  */
 export async function scanSingleNoteCore(mainFolderPath: string): Promise<CleanupCandidateCore[]> {
+    const unknownKinds = unknownTreeItemsOfNote(mainFolderPath);
+    if (unknownKinds.length > 0) {
+        console.warn('[Fractal] Cleanup skipped: the note has items of kinds this version does not know (made by a newer Fractal):',
+            mainFolderPath, unknownKinds.map((u) => u.ext ?? u.type).join(', '));
+        return [];
+    }
     const outFiles = await listOutFiles(mainFolderPath);
     const { liveMd: liveMd0, liveImages: initialLiveImages, liveFiles: initialLiveFiles } = await buildLiveSetPass1(outFiles, mainFolderPath);
 

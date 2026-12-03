@@ -8,21 +8,22 @@ import * as flatLayout from './shared/flat-layout';
 // 正典（Notes の message handler と同じ関数 — L-20261027-mcp-mirror-drift。写しを持たない）
 import {
     resolveCanvasLinks, resolveCanvasPastePaths, saveCanvasImageFile,
-    CANVAS_MAX_RESOLVE, CanvasLinkInfo, CanvasPathLink,
+    CANVAS_MAX_RESOLVE, CanvasLinkInfo, CanvasPathLink, CanvasPasteImageTarget,
 } from './shared/notes-canvas-host';
 
 // 正典（src/shared の手書き JS）。extension.ts の parseFractalLink と同じく require で読む
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const CanvasModel = require('./shared/canvas-model');
 
-export type { CanvasLinkInfo, CanvasPathLink };
+export type { CanvasLinkInfo, CanvasPathLink, CanvasPasteImageTarget };
 
 export interface CanvasProviderDeps {
     /** 登録済みの Notes フォルダ（D10: In-App リンクは全一覧の和集合で解決） */
     getNoteFolders: () => string[];
     /** 差し替え（テスト等）。無ければ正典 notes-canvas-host の resolveCanvasLinks / resolveCanvasPastePaths */
     resolveLinks?: (urls: string[]) => CanvasLinkInfo[] | Promise<CanvasLinkInfo[]>;
-    resolvePastePaths?: (paths: string[]) => CanvasPathLink[] | Promise<CanvasPathLink[]>;
+    /** images = 画像のファイルのパスを写す先（この canvas の images/） */
+    resolvePastePaths?: (paths: string[], images: CanvasPasteImageTarget) => CanvasPathLink[] | Promise<CanvasPathLink[]>;
 }
 
 /** i18n の文言（webview の表のキー。足りなければ英語の既定） */
@@ -176,14 +177,23 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         const paths: string[] = Array.isArray(message.paths)
                             ? message.paths.filter((p: unknown) => typeof p === 'string').slice(0, CANVAS_MAX_RESOLVE)
                             : [];
+                        // D8（2026-12-03 追加）: 画像のファイルのパスは .out 単体と同じ規則の images/ へ写す（D5 — saveCanvasImage と同じ先）
+                        const images: CanvasPasteImageTarget = { canvasPath: document.uri.fsPath, imageDir: this.getImageDirPath(document) };
                         let results: CanvasPathLink[];
                         try {
                             results = this.deps.resolvePastePaths
-                                ? await this.deps.resolvePastePaths(paths)
-                                : resolveCanvasPastePaths(this.deps.getNoteFolders(), paths);
+                                ? await this.deps.resolvePastePaths(paths, images)
+                                : resolveCanvasPastePaths(this.deps.getNoteFolders(), paths, images);
                         } catch (e) {
                             console.error('[Canvas] resolveCanvasPastePaths failed:', e);
                             results = paths.map(p => ({ path: p, link: null }));
+                        }
+                        // 写せなかった画像は webview が置かずに知らせる。理由は host も出す（saveCanvasImage と同じ）
+                        if (results.some(r => r.imageError === 'too-large')) {
+                            vscode.window.showWarningMessage(msgOr('canvasImageTooLarge', 'The image is too large.'));
+                        }
+                        if (results.some(r => r.imageError === 'read-failed' || r.imageError === 'write-failed')) {
+                            vscode.window.showErrorMessage(msgOr('canvasImageSaveFailed', 'Could not save the image.'));
                         }
                         post({ type: 'canvasPastePathsResolved', requestId: message.requestId, results });
                         break;
