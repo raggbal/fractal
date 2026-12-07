@@ -23,6 +23,16 @@ import * as os from 'os';
 import * as path from 'path';
 import { NotesFileManager } from '../../src/shared/notes-file-manager';
 
+// spec 20261207-1323-cleanup-reference-safety D6: Move to Other Note の元の後始末は OS のゴミ箱へ移す（完全に消す API は使わない）。
+// vscode の無いこのプロセスでは、ゴミ箱の代わりにその場で消す実装を差し込む（消したかどうか = ファイルが無いか、で確かめられる）
+let prevTrashImpl: typeof NotesFileManager.trashImpl = null;
+test.beforeEach(() => {
+    prevTrashImpl = NotesFileManager.trashImpl;
+    NotesFileManager.trashImpl = async (abs: string, opts: { recursive: boolean }) => { fs.rmSync(abs, { recursive: opts.recursive, force: true }); };
+});
+test.afterEach(() => { NotesFileManager.trashImpl = prevTrashImpl; });
+
+
 function mkTmp(p: string): string { return fs.mkdtempSync(path.join(os.tmpdir(), p)); }
 
 /** src / dst の 2 note を同一 root 配下に用意（外部note のため兄弟配置可能） */
@@ -72,7 +82,7 @@ function addPageToOut(fm: NotesFileManager, srcDir: string, outId: string, pageI
     fs.writeFileSync(outPath, JSON.stringify(data, null, 2), 'utf8');
 }
 
-test('TC-OUT-01 (load-bearing) .out page md の md-link 先 B が再帰移動 + dst 内で解決', () => {
+test('TC-OUT-01 (load-bearing) .out page md の md-link 先 B が再帰移動 + dst 内で解決', async () => {
     const { src, dst, cleanup } = setupNotes();
     const fm = new NotesFileManager(src);
     // 別 md item B を先に作る（実 id を得る）
@@ -81,7 +91,7 @@ test('TC-OUT-01 (load-bearing) .out page md の md-link 先 B が再帰移動 + 
     const outId = makeOutWithPage(fm, src, 'p1');
     fs.writeFileSync(path.join(src, 'p1.md'), `[[b]](${bId}.md)`, 'utf8');
 
-    const newId = fm.moveFileItemToOtherNote(outId, dst);
+    const newId = await fm.moveFileItemToOtherNote(outId, dst);
     expect(newId).toBeTruthy();
 
     // dst に .out + p1.md + B の md が存在（.md 2 枚 = p1 + B）
@@ -102,7 +112,7 @@ test('TC-OUT-01 (load-bearing) .out page md の md-link 先 B が再帰移動 + 
     cleanup();
 });
 
-test('TC-OUT-02 多段 .out page md → B → C 全移動', () => {
+test('TC-OUT-02 多段 .out page md → B → C 全移動', async () => {
     const { src, dst, cleanup } = setupNotes();
     const fm = new NotesFileManager(src);
     const cId = makeMdItem(fm, 'C', '# c');
@@ -110,14 +120,14 @@ test('TC-OUT-02 多段 .out page md → B → C 全移動', () => {
     const outId = makeOutWithPage(fm, src, 'p1');
     fs.writeFileSync(path.join(src, 'p1.md'), `[[b]](${bId}.md)`, 'utf8');
 
-    fm.moveFileItemToOtherNote(outId, dst);
+    await fm.moveFileItemToOtherNote(outId, dst);
     // dst の .md が 3 枚（p1 + B + C）、src の .md が 0 枚
     expect(fs.readdirSync(dst).filter(f => f.endsWith('.md')).length).toBe(3);
     expect(fs.readdirSync(src).filter(f => f.endsWith('.md')).length).toBe(0);
     cleanup();
 });
 
-test('TC-OUT-03 循環 page md ↔ B で無限ループせず移動', () => {
+test('TC-OUT-03 循環 page md ↔ B で無限ループせず移動', async () => {
     const { src, dst, cleanup } = setupNotes();
     const fm = new NotesFileManager(src);
     const bId = makeMdItem(fm, 'B', 'placeholder');
@@ -125,14 +135,14 @@ test('TC-OUT-03 循環 page md ↔ B で無限ループせず移動', () => {
     fs.writeFileSync(path.join(src, 'p1.md'), `[[b]](${bId}.md)`, 'utf8');
     fs.writeFileSync(path.join(src, `${bId}.md`), '[[p]](p1.md)', 'utf8');
 
-    const newId = fm.moveFileItemToOtherNote(outId, dst);
+    const newId = await fm.moveFileItemToOtherNote(outId, dst);
     expect(newId).toBeTruthy();
     // 無限ループせず終了、dst .md 2 枚
     expect(fs.readdirSync(dst).filter(f => f.endsWith('.md')).length).toBe(2);
     cleanup();
 });
 
-test('TC-OUT-10 残留参照ありは copy-fallback（.out 版）', () => {
+test('TC-OUT-10 残留参照ありは copy-fallback（.out 版）', async () => {
     const { src, dst, cleanup } = setupNotes();
     const fm = new NotesFileManager(src);
     const bId = makeMdItem(fm, 'B', '# b');
@@ -144,7 +154,7 @@ test('TC-OUT-10 残留参照ありは copy-fallback（.out 版）', () => {
     // ★p1→B は subpage（`[[]]`）= 移動対象。closure follow で B が dst へ複製される。
     fs.writeFileSync(path.join(src, 'p1.md'), `[[b]](${bId}.md)`, 'utf8');
 
-    fm.moveFileItemToOtherNote(outId, dst);
+    await fm.moveFileItemToOtherNote(outId, dst);
     // B は dst に複製される
     expect(fs.existsSync(path.join(dst, `${bId}.md`))).toBe(true);
     // ★B は src にも残る（C がまだ参照 → copy-fallback）
@@ -156,21 +166,21 @@ test('TC-OUT-10 残留参照ありは copy-fallback（.out 版）', () => {
     cleanup();
 });
 
-test('TC-OUT-11 残留参照が .out 内 page md のみなら move', () => {
+test('TC-OUT-11 残留参照が .out 内 page md のみなら move', async () => {
     const { src, dst, cleanup } = setupNotes();
     const fm = new NotesFileManager(src);
     const bId = makeMdItem(fm, 'B', '# b');
     const outId = makeOutWithPage(fm, src, 'p1');
     fs.writeFileSync(path.join(src, 'p1.md'), `[[b]](${bId}.md)`, 'utf8');
 
-    fm.moveFileItemToOtherNote(outId, dst);
+    await fm.moveFileItemToOtherNote(outId, dst);
     // B を参照するのは p1（移動対象）のみ → B は src から消える（move）
     expect(fs.existsSync(path.join(src, `${bId}.md`))).toBe(false);
     expect(fs.existsSync(path.join(dst, `${bId}.md`))).toBe(true);
     cleanup();
 });
 
-test('TC-OUT-14 (load-bearing データロス) copy-fallback md の共有 image が src に残る', () => {
+test('TC-OUT-14 (load-bearing データロス) copy-fallback md の共有 image が src に残る', async () => {
     const { src, dst, cleanup } = setupNotes();
     const fm = new NotesFileManager(src);
     // 共有 image bimg.png を B だけが参照
@@ -184,7 +194,7 @@ test('TC-OUT-14 (load-bearing データロス) copy-fallback md の共有 image 
     // ★p1→B は subpage（移動対象）。closure follow で B と共有 image が dst へ複製される。
     fs.writeFileSync(path.join(src, 'p1.md'), `[[b]](${bId}.md)`, 'utf8');
 
-    fm.moveFileItemToOtherNote(outId, dst);
+    await fm.moveFileItemToOtherNote(outId, dst);
     // B は copy-fallback で src に残る
     expect(fs.existsSync(path.join(src, `${bId}.md`))).toBe(true);
     // ★load-bearing: B が参照する共有 bimg.png も src に残る。
@@ -196,7 +206,7 @@ test('TC-OUT-14 (load-bearing データロス) copy-fallback md の共有 image 
     cleanup();
 });
 
-test('TC-OUT-15 (multi-root) 2 page md（P1→P2 md-link）で P2 が closure 二重コピーされない', () => {
+test('TC-OUT-15 (multi-root) 2 page md（P1→P2 md-link）で P2 が closure 二重コピーされない', async () => {
     const { src, dst, cleanup } = setupNotes();
     const fm = new NotesFileManager(src);
     // 同一 .out に 2 つの page node P1(pageId=p1) / P2(pageId=p2)。両方が root（page md）。
@@ -206,7 +216,7 @@ test('TC-OUT-15 (multi-root) 2 page md（P1→P2 md-link）で P2 が closure �
     fs.writeFileSync(path.join(src, 'p1.md'), '[[p2]](p2.md)', 'utf8');
     fs.writeFileSync(path.join(src, 'p2.md'), '# p2', 'utf8');
 
-    const newId = fm.moveFileItemToOtherNote(outId, dst);
+    const newId = await fm.moveFileItemToOtherNote(outId, dst);
     expect(newId).toBeTruthy();
     expect(fs.existsSync(path.join(dst, `${newId}.out`))).toBe(true);
 
@@ -232,7 +242,7 @@ test('TC-OUT-15 (multi-root) 2 page md（P1→P2 md-link）で P2 が closure �
     cleanup();
 });
 
-test('TC-OUT-20 外部note リンクは移動せず相対書換・絶対禁止', () => {
+test('TC-OUT-20 外部note リンクは移動せず相対書換・絶対禁止', async () => {
     const { root, src, dst, cleanup } = setupNotes();
     // 兄弟 otherNote/X.md（自note外）
     const other = path.join(root, 'otherNote');
@@ -244,7 +254,7 @@ test('TC-OUT-20 外部note リンクは移動せず相対書換・絶対禁止',
     // [[b]] = 自note内 subpage（移動対象）、[x] = 外部note へのプレーン参照（移動されず相対書換のみ）。
     fs.writeFileSync(path.join(src, 'p1.md'), `[[b]](${bId}.md) [x](../otherNote/X.md)`, 'utf8');
 
-    const newId = fm.moveFileItemToOtherNote(outId, dst);
+    const newId = await fm.moveFileItemToOtherNote(outId, dst);
     expect(newId).toBeTruthy();
     // X は移動されず src(other) に残る
     expect(fs.existsSync(path.join(other, 'X.md'))).toBe(true);
@@ -260,7 +270,7 @@ test('TC-OUT-20 外部note リンクは移動せず相対書換・絶対禁止',
     cleanup();
 });
 
-test('TC-OUT-30 (load-bearing) 部分文字列リンク誤置換しない（.out 版）', () => {
+test('TC-OUT-30 (load-bearing) 部分文字列リンク誤置換しない（.out 版）', async () => {
     const { src, dst, cleanup } = setupNotes();
     const fm = new NotesFileManager(src);
     const bId = makeMdItem(fm, 'B', '# b body');
@@ -269,7 +279,7 @@ test('TC-OUT-30 (load-bearing) 部分文字列リンク誤置換しない（.out
     // 2 リンク（[[b]] と [[bb]]）。whole-link-target 書換なら別々に解決する
     fs.writeFileSync(path.join(src, 'p1.md'), `[[b]](${bId}.md) [[bb]](${bbId}.md)`, 'utf8');
 
-    const newId = fm.moveFileItemToOtherNote(outId, dst);
+    const newId = await fm.moveFileItemToOtherNote(outId, dst);
     expect(newId).toBeTruthy();
     const p1Body = fs.readFileSync(path.join(dst, 'p1.md'), 'utf8');
     const mb = p1Body.match(/\[\[b\]\]\(([^)]+)\)/);
@@ -282,7 +292,7 @@ test('TC-OUT-30 (load-bearing) 部分文字列リンク誤置換しない（.out
     cleanup();
 });
 
-test('TC-OUT-40 後方互換: md-link 無しの .out は従来どおり（TC-MV-01 と同結果）', () => {
+test('TC-OUT-40 後方互換: md-link 無しの .out は従来どおり（TC-MV-01 と同結果）', async () => {
     const { src, dst, cleanup } = setupNotes();
     const fm = new NotesFileManager(src);
     const outId = makeOutWithPage(fm, src, 'p1');
@@ -291,7 +301,7 @@ test('TC-OUT-40 後方互換: md-link 無しの .out は従来どおり（TC-MV-
     const dst2 = new NotesFileManager(dst);
     dst2.createFile('Existing', null); // dst に既存 item
 
-    const newId = fm.moveFileItemToOtherNote(outId, dst);
+    const newId = await fm.moveFileItemToOtherNote(outId, dst);
     expect(newId).toBeTruthy();
     // dst に .out + p1.md のみ（.md 1 枚）
     expect(fs.existsSync(path.join(dst, `${newId}.out`))).toBe(true);
@@ -305,7 +315,7 @@ test('TC-OUT-40 後方互換: md-link 無しの .out は従来どおり（TC-MV-
     cleanup();
 });
 
-test('TC-OUT-50 (load-bearing ゲート反転) プレーン参照 [ref](x.md) は複製・移動されず src に残る', () => {
+test('TC-OUT-50 (load-bearing ゲート反転) プレーン参照 [ref](x.md) は複製・移動されず src に残る', async () => {
     const { src, dst, cleanup } = setupNotes();
     const fm = new NotesFileManager(src);
     // B は「プレーン参照」でのみ p1 から参照される（他に参照元なし）。
@@ -314,7 +324,7 @@ test('TC-OUT-50 (load-bearing ゲート反転) プレーン参照 [ref](x.md) �
     // ★プレーンリンク（`[]`）= 参照。subpage（`[[]]`）ではないので closure follow されない。
     fs.writeFileSync(path.join(src, 'p1.md'), `[b](${bId}.md)`, 'utf8');
 
-    const newId = fm.moveFileItemToOtherNote(outId, dst);
+    const newId = await fm.moveFileItemToOtherNote(outId, dst);
     expect(newId).toBeTruthy();
 
     // ★ゲート反転の番人: プレーン参照先 B は複製・移動されない。

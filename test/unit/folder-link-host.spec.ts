@@ -353,7 +353,7 @@ test.describe('folder link CRUD bridge host 端（TASK-03）', () => {
         expect(JSON.stringify(showMsg)).not.toContain(newDir);
     });
 
-    test('TC-FLV-18: 危険サイト防御 — moveFileItemToOtherNote は folder を reject / getFilePathById は .out パスを返さない', () => {
+    test('TC-FLV-18: 危険サイト防御 — moveFileItemToOtherNote は folder を reject / getFilePathById は .out パスを返さない', async () => {
         const { NotesFileManager } = requireWithVscodeStub('../../src/shared/notes-file-manager');
         const noteDir = makeTmpNote();
         const dstNote = makeTmpNote();
@@ -362,7 +362,7 @@ test.describe('folder link CRUD bridge host 端（TASK-03）', () => {
         m.loadStructure();
         const id = m.registerFolderLink(linkDir);
         // #4: folder item を Move Other Note に流すと reject（.out 複製経路に落ちない）
-        expect(m.moveFileItemToOtherNote(id, dstNote)).toBeNull();
+        expect(await m.moveFileItemToOtherNote(id, dstNote)).toBeNull();
         expect(fs.existsSync(path.join(dstNote, `${id}.out`))).toBe(false);
         expect(readNoteJson(noteDir).items[id]).toBeTruthy(); // 元は無傷
         // #5: fileId→パス解決が `<id>.out` の fake パスを返さない

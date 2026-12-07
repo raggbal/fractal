@@ -48,6 +48,32 @@
 //   候補。クリックだけ = その向きに足す候補を青丸の横に出す（選ぶと Cmd+矢印と同じ置き方 — openDirectionMenu / placeInDirection）。
 // 浮くパネル（round2 D14）: 選んだものの上（上に余地が無ければ下）に、選んだものでできる操作だけを並べる（updateFloatPanel）。
 //   操作はヘッダーの toolbar・線のメニューと同じ関数。押しても focus は canvas のまま（続けて Delete・Cmd+Z・矢印が効く）。
+// 線（spec 20261207-1140-canvas-lines）: 線の端は item に付く（付く位置つき）か点（正典 CanvasModel）。
+//   - 青丸のドラッグは今のまま（item の上で離す = 中心どうしでつなぐ・何も無い所 = 候補）。候補に「線だけ」（先の空いた線 — D3）
+//   - ツールバーの「線」・L キー = 線を引くモード（setLineMode — どこからでもドラッグで引く。始点・終点が item の上なら付く —
+//     中心の近くは中心・ほかは離した所の割合 = CanvasModel.anchorAt。引いた線を選ぶ。Esc・L・ツールバーでやめる — D4）。
+//     線にならないもの（揺れの短い線・item から自分の中の点へ — degenerateLine）・ミニマップの上 / viewport の外で離したもの
+//     （inCanvasArea）は引かない。モードの間は端の丸を出さない（前の線の端から続けて引ける）
+//   - 線を 1 本選ぶと両端に丸（CanvasRender.renderSelectionOverlay）。丸のドラッグで付け直し（item の上で離す）・引きはがし
+//     （何も無い所で離す）— 1 回の undo（D5）。押した所から画面で EDGE_END_DRAG_THRESHOLD 離れるまでは変えない・元の item の
+//     すぐ外で離したら付いたまま・もう片方の端の item の上では変えない（edgeEndPreview）。点の端を持つ線は線ごとドラッグ・
+//     矢印キーで動かせ、範囲選択で全体が入ると選ぶ
+//   - 線の形（直線・折れ線・曲線）は浮くパネルと右クリックで選ぶ（D6）
+// レイヤー（spec 20261207-1141-canvas-layers — 形は正典 CanvasModel の「── レイヤー ──」）:
+//   - 右の一覧（ツールバーの「レイヤー」で開け閉め — renderLayersPanel）: 足す・名前を変える（ダブルクリック / F2 — その場の入力欄）・
+//     ドラッグで並べ替え（Alt+↑↓ でも。上ほど手前）・消す（中身は 1 つ奥へ — 1 枚だけなら消せない）・非表示・ロック。どれも 1 回の undo
+//   - 今選んでいるレイヤー（S.activeLayer — ファイルには入れない）: 新しく置くもの（この 1 歩で増えた item・線 — change の
+//     adoptNewIntoActiveLayer。どの置き方でも）はそこへ。そのレイヤーが非表示・ロックになったら（目・鍵・undo・外の変更）、行き先は表示で
+//     ロックの無いいちばん手前へ移る（activeLayerIndex）。一覧で非表示・ロックのレイヤーをわざわざ選んだとき（と、使えるレイヤーが 1 枚も
+//     無いとき）だけ、置くときに表示・ロック解除に戻して、したことを知らせる
+//   - 右クリック（item・線）と浮くパネルの「レイヤーへ移す」（レイヤーが 2 枚から。両端とも移す item に付いた線も一緒に）
+//   - 非表示: 描かない・当たらない（canvas-render）。ロック: 描くがポインタを受けない（canvas.css — 下の item・何も無い所に当たる）。
+//     どちらも選ぶ・動かす・つなぐのどれにも入らない（範囲選択・Cmd+A・Tab・Option+矢印・フレームと一緒に動かす・線の端 — canPick）。
+//     ロックの item が上に描かれている所では、作る・文字を書く・つなぐをしない（lockedCoverAt — 押して下のものを選ぶ・動かすのは
+//     そのまま）。選んでいたものは外す（pruneSelection）。検索から開いたもの（focusItem）が非表示のレイヤーにあれば表示に戻す（D4 —
+//     読み取り専用ではこの画面の中だけ: setViewLayerVisible）。item を消しても、付いていた非表示・ロックの線は点の端にして残し
+//     （deleteSelection）、写す（Cmd+C / X）ときは非表示・ロックの線を入れない（copySelection）
+//   - 重なり: レイヤーごとに z-index の帯（CanvasRender.LAYER_Z_BAND）— 線はレイヤーごとの svg（edgeGroups）
 
 (function () {
     'use strict';
@@ -60,6 +86,15 @@
     var SAVE_DEBOUNCE_MS = 300;
     var UNDO_LIMIT = 200;
     var DRAG_THRESHOLD = 3;
+    /**
+     * spec 20261207-1140-canvas-lines D5: 端の丸は、押した所（と元の端）から画面でこれだけ離れて初めて付け直し・引きはがしにする
+     * （丸は item の縁の上にあり、押しただけの揺れ・item を動かそうと掴んだ手元で付き方を変えない）
+     */
+    var EDGE_END_DRAG_THRESHOLD = 8;
+    /** D5: 端の丸を、元の端が付いていた item の箱のすぐ外（画面でこれだけ以内）で離したら、その item に付けたまま（縁に丸めた割合） */
+    var EDGE_END_STICK = 8;
+    /** D4 / D5: これより短い線（画面の px — 押して離したときの揺れの線・矢じりの粒）は引かない・付け替えない */
+    var MIN_LINE_PX = 6;
     var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
     /** ファイルのカードの実体 1 つの上限（round2 D9: ツリーの添付の取り込みと同じ 50MB — notes-file-panel.js の MAX_ATTACH_BYTES・host の CANVAS_MAX_FILE_BYTES） */
     var MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -105,34 +140,40 @@
      * （round2 D2: 中身は変えない）。複数を選んだら、選んだもの全部にできる操作だけ（floatPanelOpIds）
      */
     var FLOAT_OPS_BY_KIND = {
-        sticky: ['color', 'front', 'back', 'delete'],
-        shape: ['shape-rect', 'shape-ellipse', 'shape-diamond', 'color', 'front', 'back', 'delete'],
-        text: ['front', 'back', 'delete'],
-        image: ['front', 'back', 'delete'],
-        frame: ['rename', 'delete'],
-        link: ['open', 'open-tab', 'delete'],
-        file: ['open', 'delete'],
-        unknown: ['front', 'back', 'delete'],
-        edge: ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'delete']
+        sticky: ['color', 'front', 'back', 'layer', 'delete'],
+        shape: ['shape-rect', 'shape-ellipse', 'shape-diamond', 'color', 'front', 'back', 'layer', 'delete'],
+        text: ['front', 'back', 'layer', 'delete'],
+        image: ['front', 'back', 'layer', 'delete'],
+        frame: ['rename', 'layer', 'delete'],
+        link: ['open', 'open-tab', 'layer', 'delete'],
+        file: ['open', 'layer', 'delete'],
+        unknown: ['front', 'back', 'layer', 'delete'],
+        // spec 20261207-1140-canvas-lines D6: 線の形（直線・折れ線・曲線）も
+        edge: ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'layer', 'delete']
     };
-    /** パネルの並び（群の間に区切り）。選んだものでできる操作だけをこの順に出す */
+    /**
+     * パネルの並び（群の間に区切り）。選んだものでできる操作だけをこの順に出す。'layer' = レイヤーへ移す（spec 20261207-1141-canvas-layers
+     * D3 — どの種類にも。レイヤーが 2 枚からだけ出す — floatPanelOpIds）
+     */
     var FLOAT_GROUPS = [
         ['shape-rect', 'shape-ellipse', 'shape-diamond'],
         ['color'],
         ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse'],
-        ['edge-style', 'edge-width', 'edge-color'],
+        ['edge-route', 'edge-style', 'edge-width', 'edge-color'],
         ['edge-label'],
         ['rename'],
         ['open', 'open-tab'],
-        ['front', 'back'],
+        ['front', 'back', 'layer'],
         ['delete']
     ];
     /** 1 つだけを選んでいるときの操作（名前・開く・ラベルは 1 つのもの — 複数を選んだら出さない） */
     var FLOAT_SINGLE_OPS = { rename: 1, open: 1, 'open-tab': 1, 'edge-label': 1 };
     /** 中身を変えない操作（読み取り専用の canvas でも出す — リンクカード・ファイルのカードを開く） */
     var FLOAT_READONLY_OPS = { open: 1, 'open-tab': 1 };
-    /** 押すと選択肢（色・線の種類・太さ・線の色）を出すボタン */
-    var FLOAT_POPOVERS = { color: 1, 'edge-style': 1, 'edge-width': 1, 'edge-color': 1 };
+    /** 押すと選択肢（色・線の形・線の種類・太さ・線の色・移す先のレイヤー）を出すボタン */
+    var FLOAT_POPOVERS = { color: 1, 'edge-route': 1, 'edge-style': 1, 'edge-width': 1, 'edge-color': 1, layer: 1 };
+    /** 線の形（CanvasModel.EDGE_ROUTES）の icon（ICONS のキー — 浮くパネル・右クリックのメニュー） */
+    var ROUTE_ICONS = { straight: 'routeStraight', elbow: 'routeElbow', curve: 'routeCurve' };
     /** 選んだものとパネルの間（画面の px）。1 つの item を選んでいる = 上下の青丸（枠から 16px 外・半径 7px）を隠さない間 */
     var FLOAT_PANEL_GAP_HANDLES = 30;
     var FLOAT_PANEL_GAP = 10;
@@ -192,7 +233,25 @@
         // 新しいタブで開く（Lucide app-window）
         lineWidth: [['path', { d: 'M3 5h18', 'stroke-width': '1' }], ['path', { d: 'M3 12h18', 'stroke-width': '2' }], ['path', { d: 'M3 19h18', 'stroke-width': '3.5' }]],
         open: [['path', { d: 'M7 7h10v10' }], ['path', { d: 'M7 17 17 7' }]],
-        openTab: [['rect', { x: '2', y: '4', width: '20', height: '16', rx: '2' }], ['path', { d: 'M10 4v4' }], ['path', { d: 'M2 8h20' }], ['path', { d: 'M6 4v4' }]]
+        openTab: [['rect', { x: '2', y: '4', width: '20', height: '16', rx: '2' }], ['path', { d: 'M10 4v4' }], ['path', { d: 'M2 8h20' }], ['path', { d: 'M6 4v4' }]],
+        // spec 20261207-1140-canvas-lines: ツールバーの「線」（両端に点のある線）・候補の「線だけ」（先の空いた線）・線の形（直線・折れ線・曲線）
+        lineTool: [['circle', { cx: '5', cy: '19', r: '2' }], ['path', { d: 'm6.5 17.5 11-11' }], ['circle', { cx: '19', cy: '5', r: '2' }]],
+        line: [['path', { d: 'M4 20 15.5 8.5' }], ['circle', { cx: '18', cy: '6', r: '3' }]],
+        routeStraight: [['path', { d: 'M4 20 20 4' }]],
+        routeElbow: [['path', { d: 'M4 19h8V5h8' }]],
+        routeCurve: [['path', { d: 'M4 19c9 0 7-14 16-14' }]],
+        // spec 20261207-1141-canvas-layers: レイヤー（Lucide layers）・表示 / 非表示（eye / eye-off）・ロック（lock / lock-open）・足す（plus）・
+        // 閉じる（x）
+        layers: [['path', { d: 'M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z' }],
+            ['path', { d: 'm22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65' }], ['path', { d: 'm22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65' }]],
+        eye: [['path', { d: 'M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0' }], ['circle', { cx: '12', cy: '12', r: '3' }]],
+        eyeOff: [['path', { d: 'M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49' }],
+            ['path', { d: 'M14.084 14.158a3 3 0 0 1-4.242-4.242' }],
+            ['path', { d: 'M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143' }], ['path', { d: 'm2 2 20 20' }]],
+        lock: [['rect', { x: '3', y: '11', width: '18', height: '11', rx: '2', ry: '2' }], ['path', { d: 'M7 11V7a5 5 0 0 1 10 0v4' }]],
+        lockOpen: [['rect', { x: '3', y: '11', width: '18', height: '11', rx: '2', ry: '2' }], ['path', { d: 'M7 11V7a5 5 0 0 1 9.9-1' }]],
+        plus: [['path', { d: 'M5 12h14' }], ['path', { d: 'M12 5v14' }]],
+        close: [['path', { d: 'M18 6 6 18' }], ['path', { d: 'm6 6 12 12' }]]
     };
 
     function iconEl(name) {
@@ -237,6 +296,8 @@
         btn('add-frame', '⬚', msg('canvasAddFrame', 'Frame'), { 'data-edit': '1' });
         btn('add-image', '🖼', msg('canvasAddImage', 'Image'), { 'data-edit': '1' });
         btn('add-file', '📎', msg('canvasAddFile', 'File'), { 'data-edit': '1' });
+        // spec 20261207-1140-canvas-lines D4: 線を引くモード（L キーでも。押した状態 = aria-pressed）
+        iconBtn('line-tool', 'lineTool', msg('canvasLineTool', 'Line (L)'), { 'data-edit': '1', 'aria-pressed': 'false' });
         sep();
         var colorBtn = btn('color', '●', msg('canvasColor', 'Color'), { 'data-edit': '1' });
         // 選んだ item の重なり順（選んでいない・もう一番手前 / 奥なら押せない — updateToolbar）
@@ -254,6 +315,8 @@
         btn('undo', '↶', msg('canvasUndo', 'Undo'), { 'data-edit': '1' });
         btn('redo', '↷', msg('canvasRedo', 'Redo'), { 'data-edit': '1' });
         sep();
+        // spec 20261207-1141-canvas-layers D2: 右のレイヤーの一覧の開け閉め（押した状態 = 開いている。読み取り専用でも見られる）
+        iconBtn('layers', 'layers', msg('canvasLayers', 'Layers'), { 'aria-pressed': 'false' });
         btn('zoom-out', '−', msg('canvasZoomOut', 'Zoom out'));
         var zoomLabel = btn('zoom-reset', '100%', msg('canvasZoomReset', 'Reset zoom'));
         zoomLabel.classList.add('canvas-zoom-label');
@@ -305,16 +368,41 @@
         svg.appendChild(defs);
         var edgesGroup = R.svgEl('g', { 'class': 'canvas-edges-group' });
         svg.appendChild(edgesGroup);
+        // 仮の線はどのレイヤーの item よりも手前の svg に（spec 20261207-1141-canvas-layers — 線の svg はレイヤーごと: edgeGroups）
+        var guides = R.svgEl('svg', { 'class': 'canvas-guides', width: '1', height: '1' });
         var tempLine = R.svgEl('path', { 'class': 'canvas-edge-temp', d: '' });
-        svg.appendChild(tempLine);
+        guides.appendChild(tempLine);
         var overlay = el('div', 'canvas-overlay');
         world.appendChild(itemsLayer);
         world.appendChild(svg);
+        world.appendChild(guides);
         world.appendChild(overlay);
         viewport.appendChild(world);
         var rubber = el('div', 'canvas-rubber');
         rubber.hidden = true;
         viewport.appendChild(rubber);
+
+        // spec 20261207-1141-canvas-layers D2: 右のレイヤーの一覧（開け閉め — ツールバーの「レイヤー」・一覧の ×）。行は renderLayersPanel
+        var layersPanel = el('div', 'canvas-layers', { role: 'region', 'aria-label': msg('canvasLayers', 'Layers') });
+        layersPanel.hidden = true;
+        var layersHeader = el('div', 'canvas-layers-header');
+        var layersTitle = el('span', 'canvas-layers-title');
+        layersTitle.textContent = msg('canvasLayers', 'Layers');
+        layersHeader.appendChild(layersTitle);
+        [['add', 'plus', msg('canvasLayerAdd', 'Add layer')], ['close', 'close', msg('canvasLayersClose', 'Close the layer list')]].forEach(function (x) {
+            var hb = el('button', 'canvas-layers-btn canvas-layers-btn--' + x[0], { type: 'button', 'data-layer-action': x[0], title: x[2], 'aria-label': x[2] });
+            hb.appendChild(iconEl(x[1]));
+            layersHeader.appendChild(hb);
+        });
+        var layersList = el('ul', 'canvas-layers-list', { 'aria-label': msg('canvasLayers', 'Layers') });
+        var layersDrop = el('div', 'canvas-layers-drop');
+        layersDrop.hidden = true;
+        layersPanel.appendChild(layersHeader);
+        layersPanel.appendChild(layersList);
+        layersPanel.appendChild(layersDrop);
+        var body = el('div', 'canvas-body');
+        body.appendChild(viewport);
+        body.appendChild(layersPanel);
 
         var minimap = el('div', 'canvas-minimap');
         var miniCanvas = el('canvas', 'canvas-minimap-canvas', { width: '180', height: '120' });
@@ -333,15 +421,17 @@
         container.appendChild(toolbar);
         container.appendChild(floatPanel);
         container.appendChild(banner);
-        container.appendChild(viewport);
+        container.appendChild(body);
         container.appendChild(minimap);
         container.appendChild(notice);
 
         return {
             root: container, toolbar: toolbar, colorBtn: colorBtn, palettePop: palettePop, fileInput: fileInput, anyFileInput: anyFileInput,
             edgeStylePop: edgeStylePop, zoomLabel: zoomLabel, banner: banner, notice: notice, viewport: viewport, world: world,
-            itemsLayer: itemsLayer, svg: svg, edgesGroup: edgesGroup, tempLine: tempLine, overlay: overlay,
-            rubber: rubber, minimap: minimap, miniCanvas: miniCanvas, floatPanel: floatPanel, floatPop: floatPop
+            itemsLayer: itemsLayer, svg: svg, edgesGroup: edgesGroup, tempLine: tempLine, guides: guides, overlay: overlay,
+            rubber: rubber, minimap: minimap, miniCanvas: miniCanvas, floatPanel: floatPanel, floatPop: floatPop,
+            // レイヤー（spec 20261207-1141-canvas-layers）: 一覧・行の入れ物・並べ替えの線・線のレイヤーごとの svg（0 = buildDom の svg）
+            layersPanel: layersPanel, layersList: layersList, layersDrop: layersDrop, edgeLayers: [{ svg: svg, group: edgesGroup }]
         };
     }
 
@@ -360,6 +450,10 @@
         S.readOnly = !!res.readOnly;
         S.doc = res.canvas && Array.isArray(res.canvas.items) ? res.canvas : (res.canvas ? { version: res.canvas.version, items: [], edges: [] } : { version: M.CURRENT_VERSION, items: [], edges: [] });
         if (!Array.isArray(S.doc.edges)) { S.doc.edges = []; }
+        // spec 20261207-1141-canvas-layers D4: 読み取り専用のレイヤーの表示 / 非表示はこの画面の中だけ（読み直しても続ける。書ける canvas に
+        // なったら忘れる — ファイルの表示 / 非表示に従う）
+        S.viewLayersOwned = false;
+        if (S.readOnly) { applyViewVisibility(); } else { S.viewShown = {}; }
         // 外から渡された内容（＝ファイルの今の中身）。同じ内容は送らない（echo 防止）
         S.lastSentText = typeof content === 'string' ? content : null;
         if (!S.readOnly && S.lastSentText === null) { S.lastSentText = M.serializeCanvas(S.doc); }
@@ -367,6 +461,7 @@
         Object.keys(S.selected).forEach(function (id) { if (M.findItem(S.doc, id)) { keep[id] = true; } });
         S.selected = keep;
         S.selectedEdges = {};
+        if (S.readOnly) { setLineMode(false); }   // 読み取り専用では線を引かない（D4）
         updateBanner();
     }
 
@@ -395,31 +490,75 @@
             linkInfo: S.linkInfo, fileInfo: S.fileInfo, messages: S.messages, imageBaseUri: S.imageBaseUri,
             selected: S.selected, selectedEdges: S.selectedEdges, readOnly: S.readOnly,
             editingId: S.editing && S.editing.kind === 'item' ? S.editing.id : null,
-            editingEdgeId: S.editing && S.editing.kind === 'edge' ? S.editing.id : null
+            editingEdgeId: S.editing && S.editing.kind === 'edge' ? S.editing.id : null,
+            // 線を引くモード（spec 20261207-1140-canvas-lines D4）の間は線の端の丸を出さない（前の線の端から続けて引ける）
+            lineMode: !!S.lineMode
         };
     }
 
     function render() {
+        pruneSelection();   // 非表示・ロックのレイヤーへ移った・消えたものは選ばない（spec 20261207-1141-canvas-layers D4 / D5）
         var c = ctx();
         R.renderItems(S.dom.itemsLayer, S.doc, c, S.itemCache);
-        R.renderEdges(S.dom.edgesGroup, S.doc, c);
+        drawEdges(S.doc, c);
         R.renderSelectionOverlay(S.dom.overlay, S.doc, c);
+        applyLayerStacking();
+        renderLayersPanel();
         applyView();
         updateToolbar();
         requestLinkResolution();
         requestFileResolution();
     }
 
-    /** 動かしている最中: 位置だけ反映（文字・色は触らない） */
+    /** 線を描く（レイヤーごとの svg へ — spec 20261207-1141-canvas-layers D6。doc = 描く中身 — 端の丸を動かしている間は写し） */
+    function drawEdges(doc, c) {
+        R.renderEdges(edgeGroups(M.layerInfo(doc).list.length), doc, c || ctx());
+    }
+
+    /**
+     * 線のレイヤーごとの g（n 枚 — 0 = 一番奥 = buildDom の svg）。足りなければ svg を足し、多ければ外す（外した svg の線は次の
+     * renderEdges が残った g へ移す）。svg の z-index はそのレイヤーの帯の上（(k + 1) × LAYER_Z_BAND — 1 枚なら CSS の 100000 のまま）
+     */
+    function edgeGroups(n) {
+        var list = S.dom.edgeLayers;
+        while (list.length < n) {
+            var svg = R.svgEl('svg', { 'class': 'canvas-edges canvas-edges--layer', width: '1', height: '1' });
+            var g = R.svgEl('g', { 'class': 'canvas-edges-group' });
+            svg.appendChild(g);
+            S.dom.world.insertBefore(svg, S.dom.guides);
+            list.push({ svg: svg, group: g });
+        }
+        while (list.length > Math.max(1, n)) {
+            var x = list.pop();
+            if (x.svg.parentNode) { x.svg.parentNode.removeChild(x.svg); }
+        }
+        list.forEach(function (x, k) { x.svg.style.zIndex = n > 1 ? String((k + 1) * R.LAYER_Z_BAND) : ''; });
+        return list.map(function (x) { return x.group; });
+    }
+
+    /**
+     * レイヤーが 2 枚からは、仮の線・選択の枠・ラベルの編集欄をいちばん手前のレイヤーの帯より上へ（1 枚なら CSS の z-index のまま —
+     * 今までと同じ）
+     */
+    function applyLayerStacking() {
+        var n = M.layerInfo(S.doc).list.length;
+        var top = n > 1 ? n * R.LAYER_Z_BAND : 0;
+        S.dom.guides.style.zIndex = top ? String(top + 1) : '';
+        S.dom.overlay.style.zIndex = top ? String(top + 1) : '';
+        var ed = S.editing && S.editing.kind === 'edge' ? S.editing.el : null;
+        if (ed) { ed.style.zIndex = top ? String(top + 2) : ''; }
+    }
+
+    /** 動かしている最中: 位置だけ反映（文字・色は触らない。重なりは renderItems が決めたまま — entry.z） */
     function renderPositions(ids) {
         for (var i = 0; i < S.doc.items.length; i++) {
             var it = S.doc.items[i];
             if (ids && !ids[it.id]) { continue; }
             var entry = S.itemCache[it.id];
-            if (entry) { R.placeItem(entry.el, it, i); }
+            if (entry) { R.placeItem(entry.el, it, entry.z); }
         }
         var c = ctx();
-        R.renderEdges(S.dom.edgesGroup, S.doc, c);
+        drawEdges(S.doc, c);
         R.renderSelectionOverlay(S.dom.overlay, S.doc, c);
         scheduleMinimap();
     }
@@ -429,7 +568,7 @@
             S.itemCache[id].el.classList.toggle('canvas-item--selected', !!S.selected[id]);
         });
         var c = ctx();
-        R.renderEdges(S.dom.edgesGroup, S.doc, c);
+        drawEdges(S.doc, c);
         R.renderSelectionOverlay(S.dom.overlay, S.doc, c);
         updateToolbar();
         updateFloatPanel();
@@ -476,6 +615,7 @@
         }
         if (S.readOnly || !edges.length) { showEdgeStylePop(false); }
         if (!colorable) { S.dom.palettePop.hidden = true; }
+        setToolPressed('line-tool', S.lineMode ? 'true' : 'false');
         // 押したボタン（または focus のあったボタン）が押せなくなった（もう一番手前・消した・戻す履歴が無い・矢印の選択が外れた）:
         // focus が body に落ちると Delete・Cmd+Z が canvas に届かないので root へ戻す（編集に入ったときは編集欄のまま）
         if (focused && focused.disabled && !S.editing) { S.dom.root.focus({ preventScroll: true }); }
@@ -576,8 +716,28 @@
         zoomAt(newScale, r.width / 2, r.height / 2);
     }
 
+    /**
+     * item と、点の端を持つ線（item の外へ出る — spec 20261207-1140-canvas-lines）の外接矩形。非表示のレイヤーのものは入れない
+     * （spec 20261207-1141-canvas-layers — 見えているものに合わせる）。何も無ければ null
+     */
+    function contentBounds() {
+        var info = M.layerInfo(S.doc);
+        var b = M.getBounds(S.doc, S.doc.items.filter(function (it) { return !M.layerOf(info, it).hidden; }).map(function (it) { return it.id; }));
+        var geoms = null;
+        S.doc.edges.forEach(function (e) {
+            if (!M.edgeHasFreeEnd(e)) { return; }
+            if (!geoms) { geoms = R.edgeGeometries(S.doc); }
+            var eb = geoms[e.id] ? M.edgeBounds(geoms[e.id]) : null;
+            if (!eb) { return; }
+            if (!b) { b = { minX: eb.minX, minY: eb.minY, maxX: eb.maxX, maxY: eb.maxY }; return; }
+            b.minX = Math.min(b.minX, eb.minX); b.minY = Math.min(b.minY, eb.minY);
+            b.maxX = Math.max(b.maxX, eb.maxX); b.maxY = Math.max(b.maxY, eb.maxY);
+        });
+        return b;
+    }
+
     function fitToScreen() {
-        var b = M.getBounds(S.doc);
+        var b = contentBounds();
         var r = viewportRect();
         if (!b || !r.width || !r.height) { S.view = { x: 0, y: 0, scale: 1 }; applyView(); return; }
         var pad = 40;
@@ -599,17 +759,57 @@
 
     function snapshot() { return M.serializeCanvas(S.doc); }
 
-    /** fn で doc を変える。変わったら undo に積み、描画し、保存を予約する */
+    /**
+     * fn で doc を変える。変わったら undo に積み、描画し、保存を予約する。
+     * spec 20261207-1141-canvas-layers D3: この 1 歩で増えた item・線（置く・貼る・つなぐ・線を引く — どの置き方でも）は今選んでいる
+     * レイヤーへ入れる（同じ 1 回の undo — adoptNewIntoActiveLayer）
+     */
     function change(fn) {
         if (S.readOnly) { return false; }
         var before = snapshot();
+        var known = docIdSet();
         var r = fn();
+        adoptNewIntoActiveLayer(known);
         var after = snapshot();
         if (before === after) { render(); return r; }
         pushUndo(before);
         render();
         scheduleSave();
         return r;
+    }
+
+    /** 今の doc の item・線の id（change の前 — 増えたものを見分ける） */
+    function docIdSet() {
+        var s = Object.create(null);
+        S.doc.items.forEach(function (it) { if (it) { s[it.id] = true; } });
+        S.doc.edges.forEach(function (e) { if (e) { s[e.id] = true; } });
+        return s;
+    }
+
+    /**
+     * known に無い item・線（この 1 歩で増えたもの）を今選んでいるレイヤーへ（並びはそのまま — 足した所。spec 20261207-1141-canvas-layers
+     * D3）。そのレイヤーが非表示・ロック（一覧でわざわざ選んだとき・表示でロックの無いレイヤーが 1 枚も無いとき — activeLayerIndex）なら
+     * 表示・ロック解除に戻し、したことだけを知らせる（置いたものが見えない・選べないままにしない）。レイヤーが 1 枚（暗黙の既定の
+     * レイヤーも）なら、貼ったものが持ってきた layer を消すだけ（今までの形のまま — version も上げない）
+     */
+    function adoptNewIntoActiveLayer(known) {
+        var ids = [], eids = [];
+        S.doc.items.forEach(function (it) { if (it && !known[it.id]) { ids.push(it.id); } });
+        S.doc.edges.forEach(function (e) { if (e && !known[e.id]) { eids.push(e.id); } });
+        if (!ids.length && !eids.length) { return; }
+        var info = M.layerInfo(S.doc), ai = activeLayerIndex(info), ly = info.list[ai];
+        if (!ly.implicit && (ly.hidden || ly.locked)) {
+            M.setLayerVisible(S.doc, ly.id, true);
+            M.setLayerLocked(S.doc, ly.id, false);
+            S.activeLayerChosen = false;   // 使えるレイヤーになった（undo でまた非表示・ロックに戻ったら、行き先は選び直す — activeLayerIndex）
+            var nm = layerDisplayName(ly, ai);   // 名前は文字のまま（$ の置き換えをしない — 関数で渡す）。表示は textContent（showNotice）
+            var text = ly.hidden && ly.locked
+                ? msg('canvasLayerShownForNew', 'The layer “{name}” was shown and unlocked so that you can see what you placed.')
+                : (ly.hidden ? msg('canvasLayerShownOnlyForNew', 'The layer “{name}” was shown so that you can see what you placed.')
+                    : msg('canvasLayerUnlockedForNew', 'The layer “{name}” was unlocked so that you can select what you placed.'));
+            showNotice(text.replace('{name}', function () { return nm; }));
+        }
+        M.moveToLayer(S.doc, ids, eids, ly.id, { keepOrder: true });
     }
 
     function pushUndo(before) {
@@ -703,12 +903,135 @@
         return S.doc.edges.filter(function (e) { return S.selectedEdges[e.id]; });
     }
 
+    /** 選んだ線のうち点の端を持つもの（線ごと動かす・矢印キーで動かす — spec 20261207-1140-canvas-lines） */
+    function selectedFreeEdgeIds() {
+        return selectedEdgeList().filter(function (e) { return M.edgeHasFreeEnd(e); }).map(function (e) { return e.id; });
+    }
+
+    /** 選ぶ（非表示・ロックのレイヤーのものは選ばない — spec 20261207-1141-canvas-layers D4 / D5） */
     function setSelection(ids, edgeIds) {
+        var info = M.layerInfo(S.doc), items = idMap(S.doc.items), edges = idMap(S.doc.edges);
         S.selected = {};
-        (ids || []).forEach(function (id) { S.selected[id] = true; });
+        (ids || []).forEach(function (id) { var it = items[id]; if (!it || canPick(info, it)) { S.selected[id] = true; } });
         S.selectedEdges = {};
-        (edgeIds || []).forEach(function (id) { S.selectedEdges[id] = true; });
+        (edgeIds || []).forEach(function (id) { var e = edges[id]; if (!e || canPick(info, e)) { S.selectedEdges[id] = true; } });
         renderSelectionClasses();
+    }
+
+    /** id → item / 線（list の中で） */
+    function idMap(list) {
+        var m = Object.create(null);
+        (list || []).forEach(function (o) { if (o) { m[o.id] = o; } });
+        return m;
+    }
+
+    // ── レイヤー（spec 20261207-1141-canvas-layers）の状態 ──
+
+    /** obj（item / 線）を選べる・動かせる・つなげるか: そのレイヤーが表示でロックなし（D4 / D5。info = M.layerInfo(S.doc)） */
+    function canPick(info, obj) {
+        var l = M.layerOf(info, obj);
+        return !l.hidden && !l.locked;
+    }
+
+    /** 選べる item（canPick）を重なり順（レイヤーの順が先 — 正典 layerOrderedItems）で — Tab・Option+矢印 */
+    function pickableItems() {
+        var info = M.layerInfo(S.doc);
+        return M.layerOrderedItems(S.doc).filter(function (it) { return !!it && canPick(info, it); });
+    }
+
+    /** ids（item の id / isEdge なら線の id）のうち、選べるもの（canPick — 範囲選択・フレームと一緒に動かすもの） */
+    function pickableIds(ids, isEdge) {
+        if (!ids.length) { return ids; }
+        var info = M.layerInfo(S.doc), map = idMap(isEdge ? S.doc.edges : S.doc.items);
+        return ids.filter(function (id) { var o = map[id]; return !!o && canPick(info, o); });
+    }
+
+    /** 選んでいるもののうち、無くなった・非表示 / ロックのレイヤーにあるものを外す（render の前 — 一覧の操作・undo・外の変更の後も） */
+    function pruneSelection() {
+        var sel = Object.keys(S.selected), sele = Object.keys(S.selectedEdges);
+        if (!sel.length && !sele.length) { return; }
+        var info = M.layerInfo(S.doc), items = idMap(S.doc.items), edges = idMap(S.doc.edges);
+        sel.forEach(function (id) { var it = items[id]; if (!it || !canPick(info, it)) { delete S.selected[id]; } });
+        sele.forEach(function (id) { var e = edges[id]; if (!e || !canPick(info, e)) { delete S.selectedEdges[id]; } });
+    }
+
+    /**
+     * 今選んでいるレイヤーの info.list の位置（新しく置くものの行き先 — D3）。S.activeLayer が無い（初め・消した・undo で無くなった・
+     * 外の変更）とき、また選んだ後に非表示・ロックになった（目・鍵のボタン・undo・外の変更）ときは、表示でロックの無いいちばん手前の
+     * レイヤー（無ければいちばん手前）にして覚える — 隠した・ロックしたレイヤーへ、関係の無い置き方（ダブルクリック・貼り付けなど）で
+     * 置いて表示・ロック解除に戻さない。一覧で非表示・ロックのレイヤーをわざわざ選んだとき（S.activeLayerChosen）だけは、そのレイヤーの
+     * まま（置くときに表示・ロック解除に戻して知らせる — adoptNewIntoActiveLayer）
+     */
+    function activeLayerIndex(info) {
+        var i = S.activeLayer === null || S.activeLayer === undefined ? undefined : (S.activeLayer === '' ? (info.list[0].implicit ? 0 : undefined) : info.index[S.activeLayer]);
+        if (i !== undefined) {
+            var cur = info.list[i];
+            if (!cur.hidden && !cur.locked) { S.activeLayerChosen = false; }   // 使えるレイヤー（わざわざ選んだ印は要らない）
+            else if (!S.activeLayerChosen) { i = undefined; }
+        }
+        if (i === undefined) {
+            i = info.list.length - 1;
+            for (var k = info.list.length - 1; k >= 0; k--) { if (!info.list[k].hidden && !info.list[k].locked) { i = k; break; } }
+            S.activeLayer = info.list[i].id;
+            S.activeLayerChosen = false;
+        }
+        return i;
+    }
+
+    /** 線 e の which（'from' | 'to'）の端が付いている item の id（点の端・無い端は ''） */
+    function attachedId(e, which) {
+        var v = e && e[which];
+        return M.isPointEnd(e, which) || v === undefined || v === null || v === '' ? '' : String(v);
+    }
+
+    /**
+     * 画面の点 (cx, cy) に、layerIndex（当たったもののレイヤーの info.list の位置 — 何も無い所は -1）より手前のレイヤーのロックの item が
+     * 描かれていれば、その item（無ければ null）。ロックの item はポインタを受けない（canvas.css）ので、押した点はその下の item・線・
+     * 何も無い所に当たるが、見えているのはロックの item — 作る（ダブルクリックの付箋）・文字を書く・つなぐ（青丸・線を引く・端の丸）は
+     * そこで止める（spec 20261207-1141-canvas-layers D5。押して選ぶ・動かすのは下のもののまま — Figma と同じ）。箱で当たりを見る
+     * （フレームは名前のラベルだけ — 枠の中は透けて見え、いつも当たらない）。非表示のレイヤーのものは描かないので数えない
+     */
+    function lockedCoverAt(cx, cy, layerIndex) {
+        var info = M.layerInfo(S.doc);
+        if (!info.list.some(function (l, k) { return l.locked && !l.hidden && k > layerIndex; })) { return null; }
+        var w = toWorld(cx, cy);
+        for (var i = 0; i < S.doc.items.length; i++) {
+            var it = S.doc.items[i];
+            if (!it) { continue; }
+            var li = M.layerIndexOf(info, it), l = info.list[li];
+            if (!l.locked || l.hidden || li <= layerIndex) { continue; }
+            if (it.type === 'frame') {
+                var entry = S.itemCache[it.id], lab = entry ? entry.el.querySelector('.canvas-frame-label') : null;
+                var r = lab ? lab.getBoundingClientRect() : null;
+                if (r && r.width && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) { return it; }
+                continue;
+            }
+            if (w.x >= it.x && w.x <= it.x + it.w && w.y >= it.y && w.y <= it.y + it.h) { return it; }
+        }
+        return null;
+    }
+
+    /** 当たったもの（item / 線 — 無ければ null）のレイヤーの位置（lockedCoverAt の layerIndex — 何も無い所は -1） */
+    function hitLayerIndex(obj) {
+        return obj ? M.layerIndexOf(M.layerInfo(S.doc), obj) : -1;
+    }
+
+    /** 新しいレイヤーの名前（「レイヤー n」— n は今の枚数 + 1 から、同じ名前が無い数） */
+    function nextLayerName(info) {
+        var used = {};
+        info.list.forEach(function (l, i) { used[layerDisplayName(l, i)] = true; });
+        var n = info.list.length + 1;
+        while (used[defaultLayerName(n)]) { n++; }
+        return defaultLayerName(n);
+    }
+
+    function defaultLayerName(n) {
+        return msg('canvasLayerDefaultName', 'Layer {n}').replace('{n}', String(n));
+    }
+
+    /** 一覧・メニューに出すレイヤーの名前（名前が空なら「レイヤー n」— n = 奥からの順） */
+    function layerDisplayName(l, index) {
+        return l && l.name ? l.name : defaultLayerName(index + 1);
     }
 
     /** item の中心（world 座標）。位置の欄が数でなければ null（未知の version の中身など） */
@@ -728,15 +1051,22 @@
         var key = String(id);
         var center = null;
         var it = M.findItem(S.doc, key);
+        var e = it ? null : M.findEdge(S.doc, key);
+        if (!it && !e) { return false; }
+        if (S.editing) { commitEdit(); }
+        // spec 20261207-1141-canvas-layers D4: 非表示のレイヤーにあれば、そのレイヤーを表示に戻す（1 回の undo。読み取り専用 — 新しい版の
+        // canvas — ではファイルを変えずにこの画面の中だけ）。ロックのレイヤーのものは見える所に出すだけ（選ばない — D5）
+        var ly = M.layerOf(M.layerInfo(S.doc), it || e);
+        if (ly.hidden && !ly.implicit) {
+            if (S.readOnly) { setViewLayerVisible(ly, true); } else { change(function () { M.setLayerVisible(S.doc, ly.id, true); }); }
+            ly = M.layerOf(M.layerInfo(S.doc), it || e);
+        }
+        var pick = !ly.hidden && !ly.locked;
         if (it) {
-            if (S.editing) { commitEdit(); }
-            setSelection([key], []);
+            setSelection(pick ? [key] : [], []);
             center = itemCenter(it);
         } else {
-            var e = M.findEdge(S.doc, key);
-            if (!e) { return false; }
-            if (S.editing) { commitEdit(); }
-            setSelection([], [key]);
+            setSelection([], pick ? [key] : []);
             var mid = R.edgeMidpoint(S.doc, e);
             center = mid && isFinite(mid.x) && isFinite(mid.y) ? mid : null;
         }
@@ -963,14 +1293,35 @@
 
     // ── 消す・並べ替え・色 ──
 
+    /**
+     * 選んだものを消す（Delete・Cmd+X・浮くパネル — 1 回の undo）。spec 20261207-1141-canvas-layers D4 / D5: 消す item に付いた非表示・
+     * ロックのレイヤーの線は消さず、消す item に付いていた端をその場の点にして残す（見えない・選べない線を黙って消さない。ロックの線は
+     * 動かない — 正典 removeItems の keepEdgeIds。点の端なので version 3）。残した本数を知らせる
+     */
     function deleteSelection() {
         var ids = selectedIds(), eids = Object.keys(S.selectedEdges);
         if (!ids.length && !eids.length) { return; }
+        var kept = ids.length ? unpickableEdgesOn(ids) : [];
         change(function () {
             if (eids.length) { M.removeEdges(S.doc, eids); }
-            if (ids.length) { M.removeItems(S.doc, ids); }
+            if (ids.length) { M.removeItems(S.doc, ids, { keepEdgeIds: kept }); }
         });
         setSelection([]);
+        if (kept.length) {
+            showNotice(msg('canvasLayerEdgesKept', '{count} line(s) on hidden or locked layers were kept and detached from what you deleted.').replace('{count}', String(kept.length)));
+        }
+    }
+
+    /** ids（消す item）に付いた線のうち、非表示・ロックのレイヤーにあるもの（canPick でない — 選べない・見えない）の id */
+    function unpickableEdgesOn(ids) {
+        var s = Object.create(null), info = M.layerInfo(S.doc), out = [];
+        ids.forEach(function (id) { s[id] = true; });
+        S.doc.edges.forEach(function (e) {
+            if (!e || canPick(info, e)) { return; }
+            var f = attachedId(e, 'from'), t = attachedId(e, 'to');
+            if ((f && s[f]) || (t && s[t])) { out.push(e.id); }
+        });
+        return out;
     }
 
     function setColor(color) {
@@ -1047,6 +1398,27 @@
         change(function () { edges.forEach(function (e) { var p = {}; p[key] = value; M.updateEdge(S.doc, e.id, p); }); });
     }
 
+    /** 線の形の選択肢（spec 20261207-1140-canvas-lines D6 — 値の並びは正典 CanvasModel.EDGE_ROUTES） */
+    function edgeRouteChoices() {
+        var labels = {
+            straight: msg('canvasEdgeRouteStraight', 'Straight'), elbow: msg('canvasEdgeRouteElbow', 'Elbow'), curve: msg('canvasEdgeRouteCurve', 'Curved')
+        };
+        return M.EDGE_ROUTES.map(function (v) { return { value: v, label: labels[v] || v, icon: ROUTE_ICONS[v] }; });
+    }
+
+    /** 選んだ線の形が全部 value = 'true'・一部 'mixed'・無い 'false'（正典 CanvasModel.edgeRoute で読む — 知らない値は直線） */
+    function edgeRouteState(edges, value) {
+        var on = edges.filter(function (e) { return M.edgeRoute(e) === value; }).length;
+        return edges.length && on === edges.length ? 'true' : (on ? 'mixed' : 'false');
+    }
+
+    /** 選んだ線の形を変える（1 回の undo。折れ線・曲線は version 2 — 正典 updateEdge） */
+    function setEdgeRoute(value) {
+        var edges = selectedEdgeList();
+        if (!edges.length || M.EDGE_ROUTES.indexOf(value) < 0) { return; }
+        change(function () { edges.forEach(function (e) { M.updateEdge(S.doc, e.id, { route: value }); }); });
+    }
+
     /** 選んだ矢印の色（パレットの名前。null = 既定の色 — 欄を消す）。1 回の undo */
     function setEdgeColor(color) {
         var edges = selectedEdgeList();
@@ -1084,23 +1456,35 @@
 
     // ── コピー・貼り付け ──
 
-    /** 選んだ item を中のクリップボードに写す（消さない — 切り取りの削除は cut イベントの後: onCut） */
+    /**
+     * 選んだ item と線を中のクリップボードに写す（消さない — 切り取りの削除は cut イベントの後: onCut）。選んだ線の、写さない item に
+     * 付いた端はその場の点にする（spec 20261207-1140-canvas-lines — 正典 extractFragment）。両端とも選んだ item に付いた線のうち、
+     * 非表示・ロックのレイヤーの線は写さない（選べない・見えないものを貼り付けで今のレイヤーに出さない — spec 20261207-1141-canvas-layers D4 / D5）
+     */
     function copySelection() {
-        var ids = selectedIds();
-        if (!ids.length) { return null; }
-        var frag = M.extractFragment(S.doc, ids);
+        var ids = selectedIds(), eids = Object.keys(S.selectedEdges);
+        if (!ids.length && !eids.length) { return null; }
+        var frag = M.extractFragment(S.doc, ids, eids);
+        var info = M.layerInfo(S.doc), edgeById = idMap(S.doc.edges);
+        frag.edges = frag.edges.filter(function (fe) { var e = edgeById[fe.id]; return !!e && canPick(info, e); });
+        if (!frag.items.length && !frag.edges.length) { return null; }
         S.clipboard = { fragment: frag, text: CLIP_MARKER + JSON.stringify(frag), pasteCount: 0 };
         return S.clipboard;
     }
 
-    /** 中のクリップボードの断片を貼る（1 回の undo）。貼った item の id を返す */
-    function pasteInternal(fragment) {
-        if (S.readOnly || !fragment || !fragment.items || !fragment.items.length) { return []; }
+    /** 中のクリップボードの断片を貼る（1 回の undo）。貼った item の id を返す（out.edges に貼った線の id）。貼ったものを選ぶ */
+    function pasteInternal(fragment, out) {
+        var hasItems = !!(fragment && fragment.items && fragment.items.length), hasEdges = !!(fragment && fragment.edges && fragment.edges.length);
+        if (S.readOnly || (!hasItems && !hasEdges)) { return []; }
         S.clipboard = S.clipboard || { fragment: fragment, pasteCount: 0 };
         S.clipboard.pasteCount = (S.clipboard.pasteCount || 0) + 1;
         var off = 20 * S.clipboard.pasteCount;
-        var ids = change(function () { return M.pasteFragment(S.doc, fragment, off, off); }) || [];
-        setSelection(ids);
+        var pasted = {};
+        var ids = change(function () { return M.pasteFragment(S.doc, fragment, off, off, pasted); }) || [];
+        var eids = (pasted.edges || []).filter(function (id) { return !!M.findEdge(S.doc, id); });
+        if (out) { out.edges = eids; }
+        // 線だけを貼ったら線を選ぶ（item と一緒なら item — 今までどおり。点の端の線は item と一緒に動かせるよう一緒に選ぶ）
+        setSelection(ids, eids.filter(function (id) { return !ids.length || M.edgeHasFreeEnd(M.findEdge(S.doc, id)); }));
         return ids;
     }
 
@@ -1112,10 +1496,11 @@
     function pasteFallback() {
         var clip = S.clipboard;
         var countBefore = clip.pasteCount || 0;
-        var ids = pasteInternal(clip.fragment);
-        if (!ids.length) { return; }
+        var out = {};
+        var ids = pasteInternal(clip.fragment, out);
+        if (!ids.length && !(out.edges && out.edges.length)) { return; }
         S.pasteFallback = {
-            at: Date.now(), ids: ids, clip: clip, pasteCountBefore: countBefore,
+            at: Date.now(), ids: ids, edgeIds: out.edges || [], clip: clip, pasteCountBefore: countBefore,
             before: S.undo[S.undo.length - 1], after: snapshot()
         };
     }
@@ -1137,8 +1522,12 @@
             scheduleSave();
         } else {
             var left = fb.ids.filter(function (id) { return !!M.findItem(S.doc, id); });
-            if (left.length) {
-                change(function () { M.removeItems(S.doc, left); });
+            var leftEdges = (fb.edgeIds || []).filter(function (id) { return !!M.findEdge(S.doc, id); });
+            if (left.length || leftEdges.length) {
+                change(function () {
+                    if (leftEdges.length) { M.removeEdges(S.doc, leftEdges); }
+                    if (left.length) { M.removeItems(S.doc, left); }
+                });
                 setSelection(selectedIds().filter(function (id) { return !!M.findItem(S.doc, id); }),
                     Object.keys(S.selectedEdges).filter(function (id) { return !!M.findEdge(S.doc, id); }));
             }
@@ -1480,8 +1869,12 @@
     //   round2 D6:「リンクを置く…」「画像」「ファイル」も（選ぶ画面 — リンクのポップアップ・ファイルの選択 — の後に、同じ所に置いてつなぐ）。
     //   round2 D7 / D8: Cmd+矢印の候補も同じ（mode 'dir' — 元から dir の向きに PLACE_GAP あけて置く。mode 'drop' = 離した所が真ん中）
 
-    function connectChoices() {
-        return [
+    /**
+     * 候補。drop = 青丸を何も無い所で離したとき（mode 'drop'）: 最後に「線だけ」（離した所で先の空いた線 — spec 20261207-1140-canvas-lines
+     * D3）。Cmd+矢印・青丸のクリック（mode 'dir'）は離した所が無いので出さない
+     */
+    function connectChoices(drop) {
+        var list = [
             { kind: 'sticky', type: 'sticky', label: msg('canvasAddSticky', 'Sticky note') },
             { kind: 'text', type: 'text', label: msg('canvasAddText', 'Text') },
             { kind: 'rect', type: 'shape', shape: 'rect', label: msg('canvasAddRect', 'Rectangle') },
@@ -1491,20 +1884,31 @@
             { kind: 'image', label: msg('canvasAddImage', 'Image') },
             { kind: 'file', label: msg('canvasAddFile', 'File') }
         ];
+        if (drop) { list.push({ kind: 'line', label: msg('canvasLineOnly', 'Line only') }); }
+        return list;
     }
 
     function inClientRect(r, x, y) { return !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }
 
     /**
+     * 画面の点 (cx, cy) が、canvas を描いている所（viewport の中で、ミニマップの上ではない — ツールバー・ミニマップの下の world は
+     * 見えない）か。そこで離した青丸・線・端の丸だけが作る・変える（候補 — connectMenuAllowedAt・線を引く — finishLineDrag・
+     * 端の丸 — edgeEndPreview。spec 20261207-1140-canvas-lines）
+     */
+    function inCanvasArea(cx, cy) {
+        return inClientRect(viewportRect(), cx, cy) && !inClientRect(S.dom.minimap.getBoundingClientRect(), cx, cy);
+    }
+
+    /**
      * 矢印のハンドルを (cx, cy) で離したときに候補を出すか: 動かした（ハンドルのクリックだけではない）・viewport の中
-     * （ツールバー・ミニマップの上ではない）・元の item の上ではない
+     * （ツールバー・ミニマップの上ではない — inCanvasArea）・元の item の上ではない
      */
     function connectMenuAllowedAt(d, cx, cy) {
         if (S.readOnly) { return false; }
         if (!d.moved && Math.abs(cx - d.sx) < DRAG_THRESHOLD && Math.abs(cy - d.sy) < DRAG_THRESHOLD) { return false; }
         var from = M.findItem(S.doc, d.from);
         if (!from) { return false; }
-        if (!inClientRect(viewportRect(), cx, cy) || inClientRect(S.dom.minimap.getBoundingClientRect(), cx, cy)) { return false; }
+        if (!inCanvasArea(cx, cy)) { return false; }
         var w = toWorld(cx, cy);
         return !(w.x >= from.x && w.x <= from.x + from.w && w.y >= from.y && w.y <= from.y + from.h);
     }
@@ -1512,6 +1916,11 @@
     /** 仮の線（矢印を引いている途中・候補を出している間）: 元の item の中心から world の点 p へ */
     function drawTempLine(from, p) {
         S.dom.tempLine.setAttribute('d', 'M' + (from.x + from.w / 2) + ',' + (from.y + from.h / 2) + ' L' + p.x + ',' + p.y);
+    }
+
+    /** 仮の線（線を引くモードで引いている途中 — spec 20261207-1140-canvas-lines D4）: world の点 a から b へ */
+    function drawTempSegment(a, b) {
+        S.dom.tempLine.setAttribute('d', 'M' + a.x + ',' + a.y + ' L' + b.x + ',' + b.y);
     }
 
     /**
@@ -1527,7 +1936,7 @@
         if (S.readOnly || !from) { S.dom.tempLine.setAttribute('d', ''); return; }
         var world = toWorld(clientX, clientY);
         drawTempLine(from, world);
-        var choices = connectChoices();
+        var choices = connectChoices(!(opts && opts.dir));
         var menu = el('div', 'canvas-connect-menu', { role: 'menu', 'aria-label': msg('canvasConnectMenuLabel', 'Create and connect here') });
         var items = choices.map(function (c, i) {
             var b = el('button', 'canvas-connect-menu-item', { type: 'button', role: 'menuitem', tabindex: '-1', 'data-connect-kind': c.kind });
@@ -1688,6 +2097,7 @@
         if (!m || !c) { return; }
         var t = connectTarget(m);
         closeConnectMenu(false);
+        if (c.kind === 'line') { createDanglingLine(t); return; }
         if (c.kind === 'link') { openLinkPicker(t); return; }
         if (c.kind === 'image' || c.kind === 'file') { pickFilesFor(t, c.kind); return; }
         var props = {};
@@ -1732,6 +2142,20 @@
     }
 
     /**
+     * 候補の「線だけ」（spec 20261207-1140-canvas-lines D3）: 元の item（中心 — 青丸のドラッグと同じ付き方）から、離した所（t.world）で
+     * 先の空いた線を引く（1 回の undo）。引いた線を選ぶ。元が無くなっていれば何もしない
+     */
+    function createDanglingLine(t) {
+        var edge = change(function () {
+            if (!M.findItem(S.doc, t.from)) { return null; }
+            return M.addEdge(S.doc, t.from, null, { toPoint: { x: Math.round(t.world.x), y: Math.round(t.world.y) } });
+        });
+        if (edge) { setSelection([], [edge.id]); }
+        S.dom.root.focus({ preventScroll: true });
+        return edge;
+    }
+
+    /**
      * round2 D8: 元の item（from）から dir（{dx,dy} — それぞれ -1 / 0 / 1）の向きに PLACE_GAP あけた w × h の置き場所（左上）。
      * 向きの無い軸は元の真ん中に揃える。ほかの item（フレームは中に置くものなので除く）に重なれば、重なったものの向こうへ PLACE_GAP あけて
      * さらに先へ（何度でも — 置き場所が空くまで。100 回で打ち切る）
@@ -1739,8 +2163,11 @@
     function placeInDirection(from, dir, w, h) {
         var x = dir.dx > 0 ? from.x + from.w + PLACE_GAP : (dir.dx < 0 ? from.x - PLACE_GAP - w : from.x + (from.w - w) / 2);
         var y = dir.dy > 0 ? from.y + from.h + PLACE_GAP : (dir.dy < 0 ? from.y - PLACE_GAP - h : from.y + (from.h - h) / 2);
+        // 見えている item だけをよける（非表示のレイヤーのもの — 画面では空いている所 — には重ねてよい。spec 20261207-1141-canvas-layers）
+        var info = M.layerInfo(S.doc);
+        var shown = S.doc.items.filter(function (it) { return !M.layerOf(info, it).hidden; });
         for (var n = 0; n < 100; n++) {
-            var hits = S.doc.items.filter(function (it) {
+            var hits = shown.filter(function (it) {
                 return it.type !== 'frame' && it.x < x + w && it.x + it.w > x && it.y < y + h && it.y + it.h > y;
             });
             if (!hits.length) { break; }
@@ -2152,8 +2579,16 @@
                 label: msg('canvasEdgeEndArrow', 'Arrowhead at end'), action: function () { toggleEdgeEnd('toEnd'); } },
             { id: 'edge-reverse', icon: 'reverse', label: msg('canvasEdgeReverse', 'Reverse direction'), action: reverseSelectedEdges },
             { sep: true },
-            { header: msg('canvasEdgeLineStyle', 'Line style') }
+            // spec 20261207-1140-canvas-lines D6: 線の形（直線・折れ線・曲線）
+            { header: msg('canvasEdgeRoute', 'Line shape') }
         ];
+        edgeRouteChoices().forEach(function (o) {
+            entries.push({
+                id: 'edge-route-' + o.value, role: 'menuitemradio', checked: edgeRouteState(edges, o.value), icon: o.icon,
+                label: o.label, action: function () { setEdgeRoute(o.value); }
+            });
+        });
+        entries.push({ header: msg('canvasEdgeLineStyle', 'Line style') });
         edgeStrokeChoices().forEach(function (o) {
             if (o.key === 'width' && o.value === M.EDGE_WIDTHS[0]) { entries.push({ header: msg('canvasEdgeWidth', 'Width') }); }
             entries.push({
@@ -2171,19 +2606,80 @@
                 label: p.name, action: function () { setEdgeColor(p.name); }
             });
         });
-        entries.push({ sep: true }, { header: msg('canvasColor', 'Color') }, { row: colors, label: msg('canvasColor', 'Color') }, { sep: true },
+        entries.push({ sep: true }, { header: msg('canvasColor', 'Color') }, { row: colors, label: msg('canvasColor', 'Color') });
+        // spec 20261207-1141-canvas-layers D3: レイヤーへ移す（レイヤーが 2 枚から）
+        layerMenuEntries(selectedItems(), edges).forEach(function (en) { entries.push(en); });
+        entries.push({ sep: true },
             { id: 'edge-edit-label', icon: 'label', label: msg('canvasEdgeEditLabel', 'Edit label'), action: function () { startEdgeEdit(edgeId); } },
             { id: 'edge-delete', icon: 'trash', danger: true, label: msg('canvasDelete', 'Delete'), action: deleteSelectedEdges });
         openContextMenu('edge', msg('canvasEdgeMenuLabel', 'Arrow'), entries, clientX, clientY);
     }
 
-    /** 何も無い所・item の右クリック（round2 D5）:「リンクを置く…」（選ぶとその点に置くポップアップ） */
-    function openCanvasMenu(clientX, clientY) {
+    /**
+     * 何も無い所・item の右クリック（round2 D5）:「リンクを置く…」（選ぶとその点に置くポップアップ）。itemId（右クリックした item）が
+     * あり、レイヤーが 2 枚からは、その item を選び（選んでいるものの 1 つなら選んだまま）「レイヤーへ移す」も出す（spec
+     * 20261207-1141-canvas-layers D3 — 選んだもの全部に効く。レイヤーが 1 枚なら今までどおり選ばない）
+     */
+    function openCanvasMenu(clientX, clientY, itemId) {
         var world = toWorld(clientX, clientY);
-        openContextMenu('canvas', msg('canvasMenuLabel', 'Canvas'), [
+        var entries = [
             { id: 'place-link', icon: 'link', label: msg('canvasPlaceLink', 'Place link…'),
                 action: function () { openLinkPicker({ mode: 'point', world: world, clientX: clientX, clientY: clientY }); } }
-        ], clientX, clientY);
+        ];
+        var kind = 'canvas';
+        if (itemId && M.findItem(S.doc, itemId) && M.layerInfo(S.doc).list.length > 1) {
+            if (!S.selected[itemId]) { setSelection([itemId], []); }
+            layerMenuEntries(selectedItems(), selectedEdgeList()).forEach(function (en) { entries.push(en); });
+            kind = 'item';
+        }
+        openContextMenu(kind, msg('canvasMenuLabel', 'Canvas'), entries, clientX, clientY);
+    }
+
+    // ── レイヤーへ移す（spec 20261207-1141-canvas-layers D3 — 右クリック・浮くパネル）──
+
+    /**
+     * 移す先の選択肢（上ほど手前 — 一覧と同じ並び）: { id, label, pressed }。pressed = 選んだもの（items・edges）が全部そのレイヤー 'true'・
+     * 一部 'mixed'・無い 'false'
+     */
+    function layerChoices(items, edges) {
+        var info = M.layerInfo(S.doc), objs = items.concat(edges), out = [];
+        for (var i = info.list.length - 1; i >= 0; i--) {
+            var l = info.list[i];
+            out.push({ id: l.id, label: layerDisplayName(l, i), pressed: pressedState(objs, function (o) { return M.layerIndexOf(info, o) === i; }) });
+        }
+        return out;
+    }
+
+    /** 右クリックのメニューの「レイヤーへ移す」の項目（区切り・見出し・レイヤーごとの radio）。レイヤーが 1 枚なら無し */
+    function layerMenuEntries(items, edges) {
+        if (M.layerInfo(S.doc).list.length < 2 || (!items.length && !edges.length)) { return []; }
+        var out = [{ sep: true }, { header: msg('canvasMoveToLayer', 'Move to layer') }];
+        layerChoices(items, edges).forEach(function (o, k) {
+            out.push({ id: 'layer-move-' + k, role: 'menuitemradio', checked: o.pressed, icon: 'layers', label: o.label,
+                action: function () { moveSelectionToLayer(o.id); } });
+        });
+        return out;
+    }
+
+    /**
+     * 選んだ item・線をレイヤーへ移す（1 回の undo。item は移した先の一番手前へ・フレームは一番奥へ・もうそのレイヤーにあるものは
+     * そのまま — 正典 moveToLayer）。両端とも移す item に付いた線も一緒に移す（範囲選択・Cmd+A は付いた線を選ばない — コピーの
+     * extractFragment と同じ決まり。非表示・ロックのレイヤーの線は動かさない）。非表示・ロックのレイヤーへ移したものは選ばない
+     * （render の pruneSelection）
+     */
+    function moveSelectionToLayer(layerId) {
+        var ids = selectedIds(), eids = Object.keys(S.selectedEdges);
+        if (S.readOnly || (!ids.length && !eids.length) || typeof layerId !== 'string') { return; }
+        var moving = Object.create(null), picked = Object.create(null), info = M.layerInfo(S.doc);
+        ids.forEach(function (id) { moving[id] = true; });
+        eids.forEach(function (id) { picked[id] = true; });
+        S.doc.edges.forEach(function (e) {
+            if (!e || picked[e.id] || !canPick(info, e)) { return; }
+            var f = attachedId(e, 'from'), t = attachedId(e, 'to');
+            if (f && t && moving[f] && moving[t]) { eids.push(e.id); }
+        });
+        change(function () { M.moveToLayer(S.doc, ids, eids, layerId); });
+        renderSelectionClasses();
     }
 
     /**
@@ -2202,7 +2698,9 @@
         showEdgeStylePop(false);
         var eg = t && t.closest ? t.closest('.canvas-edge') : null;
         if (eg) { openEdgeMenu(eg.getAttribute('data-edge-id'), e.clientX, e.clientY); return; }
-        openCanvasMenu(e.clientX, e.clientY);
+        // item の右クリック（ロックのレイヤーの item はポインタを受けない — 下の item・何も無い所になる）
+        var itemEl = itemElFrom(t);
+        openCanvasMenu(e.clientX, e.clientY, itemEl ? itemEl.getAttribute('data-id') : null);
     }
 
     /** 出ている候補・メニュー・ポップアップを全部閉じる（何も作らない — undo / redo・外の変更・ホイール） */
@@ -2232,7 +2730,7 @@
         var d = S.drag;
         if (!d) { return false; }
         if (d.mode === 'move') { return !!d.started; }      // 押しただけ（クリック）では隠さない
-        if (d.mode === 'connect') { return !!d.moved; }     // 青丸のクリック（D13）も同じ
+        if (d.mode === 'connect' || d.mode === 'line' || d.mode === 'edge-end') { return !!d.moved; }   // 青丸のクリック（D13）・線を引く・端の丸も同じ
         return d.mode !== 'pan';                            // 大きさの変更・範囲選択
     }
 
@@ -2250,11 +2748,13 @@
         if (edges.length) { kinds.push('edge'); }
         if (!kinds.length) { return []; }
         var single = items.length + edges.length === 1;
+        var layered = M.layerInfo(S.doc).list.length > 1;
         var out = [];
         FLOAT_GROUPS.forEach(function (g) {
             g.forEach(function (id) {
                 if (FLOAT_SINGLE_OPS[id] && !single) { return; }
                 if (S.readOnly && !FLOAT_READONLY_OPS[id]) { return; }
+                if (id === 'layer' && !layered) { return; }   // レイヤーへ移す = レイヤーが 2 枚から（spec 20261207-1141-canvas-layers D3）
                 if (kinds.every(function (k) { return FLOAT_OPS_BY_KIND[k].indexOf(id) >= 0; })) { out.push(id); }
             });
         });
@@ -2298,6 +2798,11 @@
                 v.icon = 'endArrow'; v.label = msg('canvasEdgeEndArrow', 'Arrowhead at end'); v.pressed = edgeEndPressed(edges, 'toEnd');
                 break;
             case 'edge-reverse': v.icon = 'reverse'; v.label = msg('canvasEdgeReverse', 'Reverse direction'); break;
+            case 'edge-route':
+                // 今の形の icon（選んだ線が混ざっていれば最初の線の形 — 選ぶと選択肢に押した状態が出る）
+                v.icon = ROUTE_ICONS[edges[0] ? M.edgeRoute(edges[0]) : 'straight'] || 'routeStraight';
+                v.label = msg('canvasEdgeRoute', 'Line shape'); v.popover = true;
+                break;
             case 'edge-style': v.icon = 'lineStyle'; v.label = msg('canvasEdgeLineStyle', 'Line style'); v.popover = true; break;
             case 'edge-width': v.icon = 'lineWidth'; v.label = msg('canvasEdgeWidth', 'Width'); v.popover = true; break;
             case 'edge-color':
@@ -2305,6 +2810,8 @@
                 v.swatch = (edges[0] && R.colorHex(edges[0].color)) || '';   // '' = 既定の色（線の色の丸）
                 break;
             case 'edge-label': v.icon = 'label'; v.label = msg('canvasEdgeEditLabel', 'Edit label'); break;
+            // spec 20261207-1141-canvas-layers D3: レイヤーへ移す（選択肢 = レイヤーの名前 — floatPopChoices）
+            case 'layer': v.icon = 'layers'; v.label = msg('canvasMoveToLayer', 'Move to layer'); v.popover = true; break;
         }
         return v;
     }
@@ -2319,7 +2826,7 @@
         // 選んだもの・操作・状態が変わったときだけ作り直す（パン・ズームは位置だけ）
         var sig = (S.readOnly ? 'r' : 'w') + '#' + items.map(function (it) { return it.id; }).join(',') + '#' +
             edges.map(function (e) { return e.id; }).join(',') + '#' +
-            views.map(function (v) { return [v.id, v.pressed || '', v.disabled ? 1 : 0, v.swatch || ''].join(':'); }).join('|');
+            views.map(function (v) { return [v.id, v.pressed || '', v.disabled ? 1 : 0, v.swatch || '', v.icon || ''].join(':'); }).join('|');
         if (sig !== S.floatSig) { buildFloatPanel(views, sig); }
         S.dom.floatPanel.hidden = false;
         if (!positionFloatPanel(items, edges)) { hideFloatPanel(); }
@@ -2433,6 +2940,9 @@
             edges.forEach(function (e) {
                 var g = geoms[e.id];
                 if (!g) { return; }
+                // 線の形の全体（折れ線の曲がる所・曲線の膨らみも — spec 20261207-1140-canvas-lines D6）
+                var eb = M.edgeBounds(g);
+                if (eb) { add(eb.minX, eb.minY); add(eb.maxX, eb.maxY); }
                 add(g.x1, g.y1);
                 add(g.x2, g.y2);
                 add(g.mx, g.my);
@@ -2532,13 +3042,15 @@
         }
     }
 
-    /** 選択肢を選んだ: 色（付箋・図形）・線の色・線の種類・太さ（線のメニュー・ヘッダーの toolbar と同じ関数。1 回の undo） */
+    /** 選択肢を選んだ: 色（付箋・図形）・線の色・線の形・線の種類・太さ（線のメニュー・ヘッダーの toolbar と同じ関数。1 回の undo） */
     function applyFloatPopValue(op, value) {
         if (floatPanelOpIds(selectedItems(), selectedEdgeList()).indexOf(op) < 0) { return; }
         if (op === 'color') { setColor(value); }
         else if (op === 'edge-color') { setEdgeColor(value || null); }
+        else if (op === 'edge-route') { setEdgeRoute(value); }
         else if (op === 'edge-style') { setEdgeStroke('style', value); }
         else if (op === 'edge-width') { setEdgeStroke('width', value); }
+        else if (op === 'layer') { moveSelectionToLayer(value); }
     }
 
     /**
@@ -2565,6 +3077,13 @@
             return [{ value: '', label: msg('canvasEdgeColorDefault', 'Default color'), swatch: '', pressed: edgeColorState(edges, null) }]
                 .concat(R.palette().map(function (p) { return { value: p.name, label: p.name, swatch: p.hex, pressed: edgeColorState(edges, p.name) }; }));
         }
+        if (op === 'edge-route') {
+            return edgeRouteChoices().map(function (o) { return { value: o.value, label: o.label, icon: o.icon, pressed: edgeRouteState(edges, o.value) }; });
+        }
+        if (op === 'layer') {
+            // 移す先のレイヤー（上ほど手前 — 一覧と同じ並び）。名前は文字のまま（text — textContent）
+            return layerChoices(items, edges).map(function (o) { return { value: o.id, label: o.label, text: o.label, pressed: o.pressed }; });
+        }
         var key = op === 'edge-style' ? 'style' : 'width';
         return edgeStrokeChoices().filter(function (o) { return o.key === key; }).map(function (o) {
             return { value: o.value, label: o.label, preview: [o.key, o.value], pressed: edgeStrokeState(edges, o.key, o.value) };
@@ -2580,16 +3099,25 @@
             return;
         }
         var pop = S.dom.floatPop;
-        pop.className = 'canvas-float-pop ' + (op === 'edge-style' || op === 'edge-width' ? 'canvas-float-pop--strokes' : 'canvas-float-pop--colors');
+        pop.className = 'canvas-float-pop ' + (op === 'layer' ? 'canvas-float-pop--layers'
+            : (op === 'edge-style' || op === 'edge-width' || op === 'edge-route' ? 'canvas-float-pop--strokes' : 'canvas-float-pop--colors'));
         pop.setAttribute('aria-label', trigger.getAttribute('aria-label') || '');
         pop.setAttribute('data-float-pop', op);
         floatPopChoices(op).forEach(function (c) {
             var swatch = c.swatch !== undefined;
-            var b = el('button', 'canvas-float-option' + (swatch ? ' canvas-float-swatch' + (c.swatch ? '' : ' canvas-float-swatch--default') : ''), {
+            var b = el('button', 'canvas-float-option' + (swatch ? ' canvas-float-swatch' + (c.swatch ? '' : ' canvas-float-swatch--default') : '') +
+                (c.text !== undefined ? ' canvas-float-option--text' : ''), {
                 type: 'button', tabindex: '-1', 'data-float-value': c.value, title: c.label, 'aria-label': c.label, 'aria-pressed': c.pressed
             });
             if (swatch && c.swatch) { b.style.background = c.swatch; }
             if (c.preview) { b.appendChild(strokePreview(c.preview[0], c.preview[1])); }
+            if (c.icon) { b.appendChild(iconEl(c.icon)); }   // 線の形（spec 20261207-1140-canvas-lines D6）
+            if (c.text !== undefined) {
+                // レイヤーの名前（spec 20261207-1141-canvas-layers D3 — ファイルの中身から来る文字なので textContent）
+                var tx = el('span', 'canvas-float-option-text');
+                tx.textContent = c.text;
+                b.appendChild(tx);
+            }
             pop.appendChild(b);
         });
         S.floatPop = { op: op };
@@ -2697,6 +3225,423 @@
         if (!inPop) { setFloatRoving(next); }
     }
 
+    // ── レイヤーの一覧（spec 20261207-1141-canvas-layers D2）──
+    //   右に開け閉めする一覧（上ほど手前）。行 = 非表示・ロックの切り替え・名前（押す = 今選んでいるレイヤー・ダブルクリック / F2 = 名前を
+    //   変える・ドラッグ = 並べ替え）・消す。変える操作はどれも 1 回の undo（layerOp — 暗黙の既定のレイヤーは先に 1 枚にする）。
+    //   押しても focus は動かさない（浮くパネルと同じ — 続けて Delete・Cmd+Z が canvas に効く）。キーボードでは Tab で入り、↑↓ で行を
+    //   動き、Alt+↑↓ で並べ替え、Delete で消し、F2 で名前、Esc で canvas に戻る（onLayersPanelKey）。名前は文字のまま（textContent）
+
+    /** 一覧を開く / 閉じる（一覧に focus があって閉じたら、ツールバーの「レイヤー」へ戻す） */
+    function setLayersPanelOpen(open) {
+        if (!S) { return; }
+        open = !!open;
+        if (open === !!S.layersOpen) { return; }
+        if (!open && S.layerRename) { commitLayerRename(); }
+        if (!open) { endLayerDrag(); }
+        var hadFocus = S.dom.layersPanel.contains(document.activeElement);
+        S.layersOpen = open;
+        renderLayersPanel();
+        scheduleMinimap();
+        updateFloatPanel();
+        if (hadFocus && !open) {
+            var tb = toolBtn('layers');
+            (tb || S.dom.root).focus({ preventScroll: true });
+        }
+    }
+
+    /**
+     * 一覧を今の中身に合わせる（render のたび）。行の形（レイヤー・名前・非表示・ロック・読み取り専用）が変わったときだけ作り直し、
+     * 今選んでいるレイヤーだけが変わったときは印だけ変える（ダブルクリックの間に行を作り直さない）。名前を書いている間は作り直さない。
+     * 作り直す前に一覧の中にあった focus は、同じレイヤーの同じボタンへ（消したレイヤーなら同じ位置の行へ）
+     */
+    function renderLayersPanel() {
+        var lp = S.dom.layersPanel;
+        lp.hidden = !S.layersOpen;
+        S.dom.root.classList.toggle('canvas-root--layers-open', !!S.layersOpen);
+        setToolPressed('layers', S.layersOpen ? 'true' : 'false');
+        var addB = lp.querySelector('[data-layer-action="add"]');
+        if (addB) { addB.disabled = !!S.readOnly; }   // 読み取り専用では足せない（表示 / 非表示の切り替えだけ）
+        if (!S.layersOpen || S.layerRename) { return; }
+        var info = M.layerInfo(S.doc), ai = activeLayerIndex(info);
+        var sig = JSON.stringify([S.readOnly, info.list.map(function (l, i) { return [l.id, layerDisplayName(l, i), l.hidden, l.locked]; })]);
+        var list = S.dom.layersList;
+        if (sig !== S.layersSig) {
+            var ae = document.activeElement, keep = null;
+            if (ae && list.contains(ae)) {
+                var fr = ae.closest('.canvas-layer-row');
+                keep = { id: fr ? fr.getAttribute('data-layer-id') : null, pos: fr ? Array.prototype.indexOf.call(list.children, fr) : 0,
+                    action: ae.getAttribute('data-layer-action') || 'select' };
+            }
+            S.layersSig = sig;
+            while (list.firstChild) { list.removeChild(list.firstChild); }
+            for (var i = info.list.length - 1; i >= 0; i--) { list.appendChild(buildLayerRow(info.list[i], i, info.list.length)); }
+            if (keep) { restoreLayerFocus(keep); }
+        }
+        Array.prototype.forEach.call(list.children, function (row) {
+            var on = Number(row.getAttribute('data-layer-index')) === ai;
+            row.classList.toggle('canvas-layer-row--active', on);
+            var nb = row.querySelector('.canvas-layer-name');
+            if (nb) { if (on) { nb.setAttribute('aria-current', 'true'); } else { nb.removeAttribute('aria-current'); } }
+        });
+    }
+
+    /** 1 枚の行（i = 奥からの位置・n = 枚数）。ボタンの名前は i18n、レイヤーの名前は textContent */
+    function buildLayerRow(l, i, n) {
+        var ro = S.readOnly;
+        var row = el('li', 'canvas-layer-row' + (l.hidden ? ' canvas-layer-row--hidden' : '') + (l.locked ? ' canvas-layer-row--locked' : ''), {
+            'data-layer-id': l.id, 'data-layer-index': String(i)
+        });
+        function rowBtn(action, cls, label, icon, pressed) {
+            var b = el('button', 'canvas-layers-btn ' + cls, { type: 'button', 'data-layer-action': action, title: label, 'aria-label': label });
+            if (pressed !== undefined) { b.setAttribute('aria-pressed', pressed ? 'true' : 'false'); }
+            b.appendChild(iconEl(icon));
+            // 読み取り専用でも表示 / 非表示だけは切り替えられる（この画面の中だけ — ファイルは変えない: setViewLayerVisible。D4）
+            b.disabled = ro && !(action === 'visible' && !l.implicit);
+            return b;
+        }
+        row.appendChild(rowBtn('visible', 'canvas-layer-visible', msg('canvasLayerHide', 'Hide'), l.hidden ? 'eyeOff' : 'eye', l.hidden));
+        row.appendChild(rowBtn('lock', 'canvas-layer-lock', msg('canvasLayerLock', 'Lock'), l.locked ? 'lock' : 'lockOpen', l.locked));
+        var name = el('button', 'canvas-layer-name', {
+            type: 'button', 'data-layer-action': 'select',
+            title: msg('canvasLayerRowHint', 'Click to place new items on this layer, double-click to rename, drag to reorder')
+        });
+        name.textContent = layerDisplayName(l, i);
+        name.disabled = ro;
+        row.appendChild(name);
+        var del = rowBtn('delete', 'canvas-layer-delete', msg('canvasLayerDelete', 'Delete layer'), 'trash');
+        del.disabled = ro || n < 2;   // 1 枚だけのレイヤーは消せない
+        row.appendChild(del);
+        return row;
+    }
+
+    /** 作り直した一覧で focus を戻す（同じレイヤーの同じボタン・無ければ同じ位置の行の名前） */
+    function restoreLayerFocus(keep) {
+        var rows = S.dom.layersList.children;
+        if (!rows.length) { S.dom.root.focus({ preventScroll: true }); return; }
+        var row = null;
+        for (var i = 0; i < rows.length; i++) { if (rows[i].getAttribute('data-layer-id') === keep.id) { row = rows[i]; break; } }
+        if (!row) { row = rows[Math.max(0, Math.min(rows.length - 1, keep.pos))]; }
+        var b = row.querySelector('[data-layer-action="' + keep.action + '"]');
+        if (!b || b.disabled) { b = row.querySelector('.canvas-layer-name'); }
+        if (b) { b.focus({ preventScroll: true }); }
+    }
+
+    function layerRowEl(id) {
+        var rows = S.dom.layersList.children;
+        for (var i = 0; i < rows.length; i++) { if (rows[i].getAttribute('data-layer-id') === id) { return rows[i]; } }
+        return null;
+    }
+
+    /** id のレイヤー（layerInfo の list の 1 枚 — '' = 暗黙の既定のレイヤー / 一番奥）と位置。無ければ null */
+    function infoLayer(info, id) {
+        var i = id === '' ? 0 : info.index[id];
+        return i === undefined ? null : { layer: info.list[i], index: i };
+    }
+
+    /**
+     * レイヤーを変える操作（1 回の undo）: 暗黙の既定のレイヤーを先に 1 枚にしてから fn（そのとき今選んでいるレイヤーが暗黙の既定の
+     * レイヤーなら、その 1 枚にする）。読み取り専用では何もしない（null）
+     */
+    function layerOp(fn) {
+        if (S.readOnly) { return null; }
+        if (S.editing) { commitEdit(); }
+        return change(function () {
+            var implicit = M.layerInfo(S.doc).list[0].implicit;
+            M.ensureLayers(S.doc, defaultLayerName(1));
+            if (implicit && (S.activeLayer === '' || S.activeLayer === null)) { S.activeLayer = S.doc.layers[0].id; }
+            return fn();
+        });
+    }
+
+    /**
+     * 今選んでいるレイヤーにする（新しく置くものの行き先 — D3。ファイルは変えない）。非表示・ロックのレイヤーをわざわざ選んだら、そのまま
+     * にする（置くときに表示・ロック解除に戻して知らせる — activeLayerIndex / adoptNewIntoActiveLayer）
+     */
+    function setActiveLayer(id) {
+        var x = infoLayer(M.layerInfo(S.doc), id);
+        if (!x) { return; }
+        S.activeLayer = x.layer.id;
+        S.activeLayerChosen = !!(x.layer.hidden || x.layer.locked);
+        renderLayersPanel();
+    }
+
+    /** レイヤーを足す（今選んでいるレイヤーのすぐ手前に「レイヤー n」— 足したレイヤーを選ぶ） */
+    function addLayerFromPanel() {
+        var info = M.layerInfo(S.doc);
+        var name = nextLayerName(info), above = info.list[activeLayerIndex(info)].id;
+        layerOp(function () {
+            var l = M.addLayer(S.doc, { name: name, above: above, defaultName: defaultLayerName(1) });
+            S.activeLayer = l.id;
+            return l;
+        });
+    }
+
+    /**
+     * 表示 / 非表示を切り替える（1 回の undo）。今選んでいるレイヤーを非表示にしたら、新しく置くものの行き先は表示でロックの無い
+     * いちばん手前のレイヤーへ移る（activeLayerIndex — 隠したレイヤーを関係の無い置き方で表示に戻さない）。
+     * 読み取り専用（新しい版の canvas）では、ファイルを変えずにこの画面の中だけで切り替える（setViewLayerVisible — D4）
+     */
+    function toggleLayerVisible(id) {
+        var x = infoLayer(M.layerInfo(S.doc), id);
+        if (!x) { return; }
+        if (S.readOnly) { setViewLayerVisible(x.layer, x.layer.hidden); return; }
+        if (S.activeLayer === x.layer.id) { S.activeLayerChosen = false; }
+        layerOp(function () { M.setLayerVisible(S.doc, id, x.layer.hidden); });
+    }
+
+    /** ロックを切り替える（1 回の undo）。今選んでいるレイヤーをロックしたら、行き先は表示でロックの無いいちばん手前へ（toggleLayerVisible と同じ） */
+    function toggleLayerLocked(id) {
+        var x = infoLayer(M.layerInfo(S.doc), id);
+        if (!x) { return; }
+        if (S.activeLayer === x.layer.id) { S.activeLayerChosen = false; }
+        layerOp(function () { M.setLayerLocked(S.doc, id, !x.layer.locked); });
+    }
+
+    /**
+     * 読み取り専用（新しい版の canvas — 書けない）のレイヤーの表示 / 非表示を、ファイルを変えずにこの画面の中だけで変える（D4: 一覧の目・
+     * 検索から開いたもの）。S.viewShown に覚え、読み直しても続ける（applyViewVisibility）
+     */
+    function setViewLayerVisible(l, visible) {
+        if (!S.readOnly || !l || l.implicit) { return; }
+        S.viewShown[l.id] = !!visible;
+        applyViewVisibility();
+        render();
+    }
+
+    /**
+     * 読み取り専用の中身の layers に、この画面の中だけの表示 / 非表示（S.viewShown）を当てる。中身（呼び手が渡したオブジェクトのことも
+     * ある）は書き換えない — layers の配列と 1 枚ずつを写してから変える（書けない canvas なので保存されない）
+     */
+    function applyViewVisibility() {
+        var ls = S.doc && Array.isArray(S.doc.layers) ? S.doc.layers : null;
+        if (!S.readOnly || !ls || !Object.keys(S.viewShown).length) { return; }
+        if (!S.viewLayersOwned) {
+            S.doc = Object.assign({}, S.doc, { layers: ls.map(function (l) { return l && typeof l === 'object' && !Array.isArray(l) ? Object.assign({}, l) : l; }) });
+            S.viewLayersOwned = true;
+        }
+        S.doc.layers.forEach(function (l) {
+            if (l && typeof l === 'object' && typeof l.id === 'string' && Object.prototype.hasOwnProperty.call(S.viewShown, l.id)) { l.visible = S.viewShown[l.id]; }
+        });
+    }
+
+    /**
+     * レイヤーを消す（中身は 1 つ奥のレイヤーへ — 正典 removeLayer。1 枚だけなら消さない）。今選んでいたら中身の行き先を選ぶ。
+     * 消したら true（消せないときは何もしない — キーは外へ通す: onLayersPanelKey）
+     */
+    function deleteLayer(id) {
+        var info = M.layerInfo(S.doc);
+        if (S.readOnly || info.list.length < 2 || !infoLayer(info, id)) { return false; }
+        layerOp(function () {
+            var t = M.removeLayer(S.doc, id);
+            if (t && M.layerInfo(S.doc).index[S.activeLayer] === undefined) { S.activeLayer = t.id; S.activeLayerChosen = false; }
+            return t;
+        });
+        return true;
+    }
+
+    /**
+     * 1 つ手前（delta = +1）/ 奥（-1）へ（Alt+↑↓）。focus は動かしたレイヤーの名前のまま（作り直した行 — renderLayersPanel）。
+     * 動かしたら true（いちばん上 / 下で動かせないときは何もしない — キーは外へ通す）
+     */
+    function moveLayerBy(id, delta) {
+        var info = M.layerInfo(S.doc), x = infoLayer(info, id);
+        if (S.readOnly || !x) { return false; }
+        var to = x.index + delta;
+        if (to < 0 || to >= info.list.length) { return false; }
+        layerOp(function () { M.moveLayer(S.doc, id, to); });
+        return true;
+    }
+
+    /** ドラッグで落とした所（gap = 一覧の行の間の位置 — 0 = いちばん上の行の上、n = いちばん下の行の下）へ並べ替える */
+    function moveLayerToGap(id, gap) {
+        var info = M.layerInfo(S.doc), x = infoLayer(info, id), n = info.list.length;
+        if (!x) { return; }
+        var cur = n - 1 - x.index;
+        var pos = gap > cur ? gap - 1 : gap;
+        var to = n - 1 - pos;
+        if (to !== x.index) { layerOp(function () { M.moveLayer(S.doc, id, to); }); }
+    }
+
+    // 名前を変える（その場の入力欄 — Enter で決める・Esc でやめる・外へ focus が出たら決める。IME の変換中は何もしない）
+
+    function isLayerNameInput(t) { return !!(t && t.classList && t.classList.contains('canvas-layer-name-input')); }
+
+    /** 名前を書き始める（その場の入力欄）。書き始めたら true（読み取り専用・書いている途中・無いレイヤーなら何もしない） */
+    function startLayerRename(id) {
+        if (S.readOnly || S.layerRename) { return false; }
+        var info = M.layerInfo(S.doc), x = infoLayer(info, id), row = layerRowEl(id);
+        if (!x || !row) { return false; }
+        if (S.editing) { commitEdit(); }
+        var nameBtn = row.querySelector('.canvas-layer-name');
+        var input = el('input', 'canvas-layer-name-input', {
+            type: 'text', 'aria-label': msg('canvasLayerName', 'Layer name'), spellcheck: 'false', autocomplete: 'off'
+        });
+        input.value = layerDisplayName(x.layer, x.index);
+        if (nameBtn) { nameBtn.hidden = true; }
+        row.insertBefore(input, nameBtn ? nameBtn.nextSibling : null);
+        S.layerRename = { id: id, input: input, original: input.value };
+        input.addEventListener('blur', onLayerRenameBlur);
+        input.focus({ preventScroll: true });
+        input.select();
+        return true;
+    }
+
+    function onLayerRenameBlur() { if (S && S.layerRename) { commitLayerRename(); } }
+
+    /** 名前を決める（前後の空白は除く。空・同じ名前なら変えない）。入力欄に focus があったら、そのレイヤーの名前のボタンへ */
+    function commitLayerRename() {
+        var r = S.layerRename;
+        if (!r) { return; }
+        endLayerRename(r);
+        var name = String(r.input.value || '').trim();
+        if (name && name !== r.original) { layerOp(function () { M.renameLayer(S.doc, r.id, name); }); } else { renderLayersPanel(); }
+    }
+
+    function cancelLayerRename() {
+        var r = S.layerRename;
+        if (!r) { return; }
+        endLayerRename(r);
+        renderLayersPanel();
+    }
+
+    function endLayerRename(r) {
+        S.layerRename = null;
+        r.input.removeEventListener('blur', onLayerRenameBlur);
+        S.layersSig = null;   // 行を作り直す（入力欄を外す — focus は renderLayersPanel が同じ行の名前へ戻す）
+    }
+
+    // 押す・ダブルクリック・キー
+
+    function onLayersPanelClick(e) {
+        if (!S) { return; }
+        if (S.suppressLayerClick) { S.suppressLayerClick = false; return; }
+        var b = e.target && e.target.closest ? e.target.closest('[data-layer-action]') : null;
+        if (!b || b.disabled || !S.dom.layersPanel.contains(b)) { return; }
+        var a = b.getAttribute('data-layer-action');
+        var row = b.closest('.canvas-layer-row'), id = row ? row.getAttribute('data-layer-id') : null;
+        var viaKey = e.detail === 0;
+        // 名前を書いている間に別のボタンを押した（押しても focus が動かないので入力欄の blur は来ない）: 先に名前を決める
+        if (S.layerRename) { commitLayerRename(); }
+        if (a === 'close') { setLayersPanelOpen(false); if (!viaKey) { settleFocusAfterFloatOp(); } return; }
+        if (a === 'add') { addLayerFromPanel(); }
+        else if (a === 'select') { setActiveLayer(id); }
+        else if (a === 'visible') { toggleLayerVisible(id); }
+        else if (a === 'lock') { toggleLayerLocked(id); }
+        else if (a === 'delete') { deleteLayer(id); }
+        if (!viaKey) { settleFocusAfterFloatOp(); }   // マウス: focus は canvas のまま（外にあれば root へ）
+    }
+
+    function onLayersPanelDblClick(e) {
+        var nb = e.target && e.target.closest ? e.target.closest('.canvas-layer-name') : null;
+        var row = nb ? nb.closest('.canvas-layer-row') : null;
+        if (row) { e.preventDefault(); startLayerRename(row.getAttribute('data-layer-id')); }
+    }
+
+    /**
+     * 一覧の中のキー。名前の入力欄: Enter で決める・Esc でやめる、文字の入力・カーソル移動・文字の undo / コピーは入力欄のもの（canvas にも
+     * 外にも流さない）、アプリのショートカット（Cmd+W・Ctrl+Tab・F1 など）は名前を決めてから外へ通す。IME の変換中は入力欄のもの
+     * （L-20261202-ime-composition-ends-edit）。ボタンの上: Enter / Space = 押す、↑↓ = 隣の行、Alt+↑↓ = 並べ替え（↑ = 手前）、
+     * ←→ = 行の中のボタン、Delete = そのレイヤーを消す、F2 = 名前を変える、Esc = canvas へ。Cmd / Ctrl の付くキーは canvas の
+     * undo / redo・外のショートカットのまま（onKeyDown）。ほかのキーは処理しない（外へ通す — L-20261202-key-routing-across-panes）
+     */
+    function onLayersPanelKey(e) {
+        if (!S) { return; }
+        var t = e.target, k = e.key, r = S.layerRename;
+        if (r && t === r.input) {
+            // 修飾キーだけ（Cmd+A の Cmd を押したところ）・IME の変換中は入力欄のもの（決めない・外へ流さない）
+            if (e.isComposing || e.keyCode === 229 || k === 'Shift' || k === 'Control' || k === 'Alt' || k === 'Meta') { e.stopPropagation(); return; }
+            if (k === 'Enter') { consumeKey(e); commitLayerRename(); return; }
+            if (k === 'Escape') { consumeKey(e); cancelLayerRename(); return; }
+            var appMod = IS_MAC ? e.metaKey : e.ctrlKey, key = String(k || '').toLowerCase();
+            var passToApp = (appMod && !EDIT_OWNED_MOD_KEYS[key]) || (e.ctrlKey && key === 'tab') || /^f\d{1,2}$/.test(key);
+            if (!passToApp) { e.stopPropagation(); return; }
+            commitLayerRename();   // 閉じる・切り替えるショートカットの前に、書いた名前を残す
+            return;
+        }
+        if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey) { return; }
+        var row = t && t.closest ? t.closest('.canvas-layer-row') : null;
+        var id = row ? row.getAttribute('data-layer-id') : null;
+        if (k === 'Escape') { consumeKey(e); S.dom.root.focus({ preventScroll: true }); return; }
+        if (k === 'Enter' || k === ' ') { e.stopPropagation(); return; }   // ボタンの押下のまま（canvas の「文字を書く」・パンにしない）
+        // 次のキーは、した（名前を書き始めた・消した・並べ替えた・focus が動いた）ときだけ止める。できないとき（読み取り専用・1 枚だけの
+        // Delete・いちばん上 / 下の行の ↑↓ / Alt+↑↓・ヘッダーのボタンの ↑↓・ボタンが 1 つの行の ←→）は何もしない — キーは外へ通す
+        // （L-20261202-key-routing-across-panes）
+        if (k === 'F2' && row && !e.altKey && !e.shiftKey) { if (startLayerRename(id)) { consumeKey(e); } return; }
+        if ((k === 'Delete' || k === 'Backspace') && row && !e.altKey && !e.shiftKey) { if (deleteLayer(id)) { consumeKey(e); } return; }
+        if ((k === 'ArrowUp' || k === 'ArrowDown') && !e.shiftKey) {
+            if (!row) { return; }
+            if (e.altKey) { if (moveLayerBy(id, k === 'ArrowUp' ? 1 : -1)) { consumeKey(e); } return; }
+            var next = k === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
+            var action = t.getAttribute('data-layer-action') || 'select';
+            var nb = next ? (next.querySelector('[data-layer-action="' + action + '"]:not(:disabled)') || next.querySelector('.canvas-layer-name')) : null;
+            if (focusLayerButton(nb)) { consumeKey(e); }
+            return;
+        }
+        if ((k === 'ArrowLeft' || k === 'ArrowRight') && !e.altKey && !e.shiftKey) {
+            var box = row || t.closest('.canvas-layers-header');
+            var bs = box ? Array.prototype.filter.call(box.querySelectorAll('button'), function (x) { return !x.disabled && !x.hidden; }) : [];
+            var j = bs.indexOf(t);
+            var to = bs.length && j >= 0 ? bs[(j + (k === 'ArrowRight' ? 1 : -1) + bs.length) % bs.length] : null;
+            if (to && to !== t && focusLayerButton(to)) { consumeKey(e); }
+        }
+    }
+
+    /** 一覧のボタンへ focus を移す（押せないボタンには移らない）。移ったら true */
+    function focusLayerButton(b) {
+        if (!b || b.disabled) { return false; }
+        b.focus({ preventScroll: true });
+        return document.activeElement === b;
+    }
+
+    // 並べ替えのドラッグ（行の名前を押して上下へ — 落とす所に線。DRAG_THRESHOLD 動くまではクリック）
+
+    function onLayersPanelPointerDown(e) {
+        if (!S || e.button !== 0 || S.readOnly || S.layerRename) { return; }
+        var nb = e.target && e.target.closest ? e.target.closest('.canvas-layer-name') : null;
+        var row = nb ? nb.closest('.canvas-layer-row') : null;
+        if (!row || S.dom.layersList.children.length < 2) { return; }
+        S.layerDrag = { id: row.getAttribute('data-layer-id'), sy: e.clientY, moved: false, gap: null };
+    }
+
+    function onLayerDragMove(e) {
+        var d = S && S.layerDrag;
+        if (!d) { return; }
+        if (!d.moved) {
+            if (Math.abs(e.clientY - d.sy) < DRAG_THRESHOLD) { return; }
+            d.moved = true;
+            S.dom.layersPanel.classList.add('canvas-layers--dragging');
+        }
+        var rows = S.dom.layersList.children, pr = S.dom.layersPanel.getBoundingClientRect();
+        var gap = rows.length, y = null;
+        for (var i = 0; i < rows.length; i++) {
+            var rr = rows[i].getBoundingClientRect();
+            if (e.clientY < rr.top + rr.height / 2) { gap = i; y = rr.top; break; }
+        }
+        if (y === null && rows.length) { y = rows[rows.length - 1].getBoundingClientRect().bottom; }
+        d.gap = gap;
+        var line = S.dom.layersDrop;
+        line.style.top = Math.round((y || 0) - pr.top) + 'px';
+        line.hidden = false;
+    }
+
+    function onLayerDragUp(e) {
+        var d = S && S.layerDrag;
+        if (!d) { return; }
+        endLayerDrag();
+        if (!d.moved || e.type !== 'pointerup' || d.gap === null) { return; }
+        // 離した後の click を「選ぶ」にしない（click が一覧の外に出たときは次の task で忘れる）
+        S.suppressLayerClick = true;
+        setTimeout(function () { if (S) { S.suppressLayerClick = false; } }, 0);
+        moveLayerToGap(d.id, d.gap);
+    }
+
+    function endLayerDrag() {
+        if (!S || !S.dom) { return; }
+        S.layerDrag = null;
+        if (S.dom.layersDrop) { S.dom.layersDrop.hidden = true; }
+        if (S.dom.layersPanel) { S.dom.layersPanel.classList.remove('canvas-layers--dragging'); }
+    }
+
     // ── ポインタ操作 ──
 
     function itemElFrom(target) {
@@ -2720,6 +3665,27 @@
         }
         if (e.button !== 0) { return; }
         var t = e.target;
+
+        // spec 20261207-1140-canvas-lines D5: 選んだ線の端の丸 — 付け直し・引きはがし。線を引くモードの間は丸を出さない（押しても
+        // 下の線を引く — 前の線の端から続けて引ける）。押した時の線の端（画面の位置）を覚える — そこへ戻して離したら変えない
+        var ehd = !S.lineMode && t.closest && t.closest('.canvas-edge-handle');
+        var hid = ehd ? ehd.getAttribute('data-edge-id') : null;
+        if (ehd && !S.readOnly && M.findEdge(S.doc, hid)) {
+            e.preventDefault();
+            var hwhich = ehd.getAttribute('data-end') === 'from' ? 'from' : 'to';
+            var hgeo = R.edgeGeometries(S.doc)[hid];
+            var hend = hgeo ? toClient(hwhich === 'from' ? { x: hgeo.x1, y: hgeo.y1 } : { x: hgeo.x2, y: hgeo.y2 }) : { x: e.clientX, y: e.clientY };
+            S.drag = { mode: 'edge-end', id: hid, which: hwhich, sx: e.clientX, sy: e.clientY, ex: hend.x, ey: hend.y, moved: false };
+            capture(e);
+            return;
+        }
+        // D4: 線を引くモード — どこから押しても線を引き始める（item の上なら付く）
+        if (S.lineMode && !S.readOnly) {
+            e.preventDefault();
+            S.drag = { mode: 'line', sx: e.clientX, sy: e.clientY, moved: false, start: lineEndAt(e.clientX, e.clientY, null) };
+            capture(e);
+            return;
+        }
 
         var rh = t.closest && t.closest('.canvas-resize-handle');
         if (rh && !S.readOnly) {
@@ -2748,11 +3714,23 @@
         var eg = t.closest && t.closest('.canvas-edge');
         if (eg) {
             var eid = eg.getAttribute('data-edge-id');
+            var collapse = null;
             if (e.shiftKey) {
                 if (S.selectedEdges[eid]) { delete S.selectedEdges[eid]; } else { S.selectedEdges[eid] = true; }
                 renderSelectionClasses();
-            } else {
+                if (!S.selectedEdges[eid]) { return; }
+            } else if (!S.selectedEdges[eid]) {
                 setSelection([], [eid]);
+            } else {
+                collapse = eid;   // 選んでいる線を押した: 動かさずに離したら、その線だけを選ぶ（今までどおり）
+            }
+            // spec 20261207-1140-canvas-lines: 点の端を持つ線は線ごと動かせる（一緒に選んだ item も）。動かすものが無ければ今までどおり
+            if (!S.readOnly && (selectedFreeEdgeIds().length || selectedIds().length)) {
+                e.preventDefault();
+                startMoveDrag(e, { clickEdge: collapse });
+                capture(e);
+            } else if (collapse) {
+                setSelection([], [collapse]);
             }
             return;
         }
@@ -2773,36 +3751,150 @@
             } else if (!S.selected[id]) {
                 setSelection([id]);
             } else if (Object.keys(S.selectedEdges).length) {
-                S.selectedEdges = {};
+                // 両端とも item に付いた線の選択は外す（今までどおり）。点の端を持つ線は選んだまま（一緒に動かす — spec 20261207-1140-canvas-lines）
+                var keepFree = {};
+                selectedFreeEdgeIds().forEach(function (fid) { keepFree[fid] = true; });
+                S.selectedEdges = keepFree;
                 renderSelectionClasses();
             }
             e.preventDefault();
             if (S.readOnly) { return; }
-            S.drag = { mode: 'move', sx: e.clientX, sy: e.clientY, started: false, ids: movingIds(), orig: {} };
-            S.drag.ids.forEach(function (mid) {
-                var m = M.findItem(S.doc, mid);
-                if (m) { S.drag.orig[mid] = { x: m.x, y: m.y }; }
-            });
+            startMoveDrag(e, null);
             capture(e);
             return;
         }
-        // 空いた所: 範囲選択
+        // 空いた所: 範囲選択（点の端を持つ線も、全体が入れば選ぶ — spec 20261207-1140-canvas-lines）
         e.preventDefault();
         var w = toWorld(e.clientX, e.clientY);
+        var baseEdges = {};
+        if (e.shiftKey) { selectedFreeEdgeIds().forEach(function (bid) { baseEdges[bid] = true; }); }
         S.drag = { mode: 'rubber', sx: e.clientX, sy: e.clientY, wx: w.x, wy: w.y, additive: e.shiftKey,
-            base: e.shiftKey ? Object.assign({}, S.selected) : {} };
+            base: e.shiftKey ? Object.assign({}, S.selected) : {}, baseEdges: baseEdges, geoms: null };
         if (!e.shiftKey) { setSelection([]); } else { updateFloatPanel(); }   // 範囲選択の間は浮くパネルを隠す（round2 D14）
         capture(e);
     }
 
     /** 動かす item: 選んだもの + 選んだフレームの中に収まっているもの */
+    /**
+     * 動かす item: 選んだもの + 選んだフレームの中に収まっているもの（非表示・ロックのレイヤーのものはフレームと一緒にも動かさない —
+     * spec 20261207-1141-canvas-layers D4 / D5）
+     */
     function movingIds() {
         var set = Object.assign({}, S.selected);
         selectedItems().forEach(function (f) {
             if (f.type !== 'frame') { return; }
-            M.itemsInRect(S.doc, { x: f.x, y: f.y, w: f.w, h: f.h }, true).forEach(function (id) { set[id] = true; });
+            pickableIds(M.itemsInRect(S.doc, { x: f.x, y: f.y, w: f.w, h: f.h }, true), false).forEach(function (id) { set[id] = true; });
         });
         return Object.keys(set);
+    }
+
+    /**
+     * 動かす線（spec 20261207-1140-canvas-lines）: 選んだ線のうち点の端を持つもの + 選んだフレームの中に全体が収まっている自由な線
+     * （非表示・ロックのレイヤーの線は入れない — movingIds と同じ）。動くのは点の端だけ（付いた端は item に付いたまま — item と一緒に動く）
+     */
+    function movingEdgeIds() {
+        var set = {};
+        selectedFreeEdgeIds().forEach(function (id) { set[id] = true; });
+        var frames = selectedItems().filter(function (f) { return f.type === 'frame'; });
+        if (frames.length) {
+            var geoms = R.edgeGeometries(S.doc);
+            frames.forEach(function (f) {
+                pickableIds(M.freeEdgesInRect(S.doc, { x: f.x, y: f.y, w: f.w, h: f.h }, geoms), true).forEach(function (id) { set[id] = true; });
+            });
+        }
+        return Object.keys(set);
+    }
+
+    /** 動かす drag を始める（item は押した時の位置から・線の点の端は動かした分だけ。1 回の undo は動かし終えたとき — finishDirectChange） */
+    function startMoveDrag(e, extra) {
+        S.drag = Object.assign({
+            mode: 'move', sx: e.clientX, sy: e.clientY, started: false, ids: movingIds(), edgeIds: movingEdgeIds(), orig: {}, applied: { dx: 0, dy: 0 }
+        }, extra || {});
+        S.drag.ids.forEach(function (mid) {
+            var m = M.findItem(S.doc, mid);
+            if (m) { S.drag.orig[mid] = { x: m.x, y: m.y }; }
+        });
+    }
+
+    /**
+     * 線を引くモード・端の丸の、画面の点 (cx, cy) の線の端（spec 20261207-1140-canvas-lines D2 / D4 / D5）: item の上なら付く端
+     * （中心の近くは中心・ほかは離した所の割合 — 正典 CanvasModel.anchorAt）、無ければその場の点。exceptId（もう片方の端の item）の上は
+     * 点（自分へのループは作らない — 呼ぶ側が「線にならない」として引かない・変えない: degenerateLine）。stickId（端の丸の、元の端が
+     * 付いていた item）の箱のすぐ外（画面で EDGE_END_STICK 以内）で、ほかの item の上でもなければ、その item に付く（割合は縁に丸める —
+     * 縁に沿って動かした端が、縁の内か外かで付いたり外れたりしない）。el = 付く item の要素（印を付ける）
+     */
+    function lineEndAt(cx, cy, exceptId, stickId) {
+        var w = toWorld(cx, cy);
+        var n = connectTargetAt(cx, cy, null);
+        var it = n ? M.findItem(S.doc, n.getAttribute('data-id')) : null;
+        if (it && it.id !== exceptId) { return { item: it.id, anchor: M.anchorAt(it, w.x, w.y), point: null, el: n }; }
+        if (!it && stickId && stickId !== exceptId) {
+            var st = M.findItem(S.doc, stickId), pad = EDGE_END_STICK / S.view.scale;
+            // 非表示・ロックのレイヤーの item には付けたままにしない（線はそこへ付け直せない — spec 20261207-1141-canvas-layers D5）。上に
+            // ロックの item が描かれている所でも付けない（見えているのはロックの item — connectTargetAt と同じ）
+            if (st && canPick(M.layerInfo(S.doc), st) && w.x >= st.x - pad && w.x <= st.x + st.w + pad && w.y >= st.y - pad && w.y <= st.y + st.h + pad &&
+                !lockedCoverAt(cx, cy, hitLayerIndex(st))) {
+                return { item: st.id, anchor: M.anchorAt(st, w.x, w.y), point: null, el: S.itemCache[st.id] ? S.itemCache[st.id].el : null };
+            }
+        }
+        return { item: null, anchor: null, point: { x: Math.round(w.x), y: Math.round(w.y) }, el: null };
+    }
+
+    /** 形（正典 CanvasModel.edgePathPoints — 曲線は 16 に分ける）の長さ（world） */
+    function lineLength(geo) {
+        var pts = M.edgePathPoints(geo, 16), len = 0;
+        for (var i = 0; i + 1 < pts.length; i++) { len += Math.sqrt(Math.pow(pts[i + 1].x - pts[i].x, 2) + Math.pow(pts[i + 1].y - pts[i].y, 2)); }
+        return len;
+    }
+
+    /**
+     * 線にならない線か（spec 20261207-1140-canvas-lines D4 / D5 — 線を引くモードで引かない・端の丸で付け替えない。押して離しただけの
+     * クリックとして扱う）: 形が無い・長さが画面で MIN_LINE_PX 未満（揺れの線・矢じりの粒）・片方の端が付いた item の箱の中にもう片方の
+     * 点の端がある（item から自分の中の点への線 — 中心向きなら長さ 0 になり、矢じりだけが item の上に残る。もう片方の端の item の上で
+     * 離した端もこれ — 自分へのループは作らない）。e = doc の中の item を指す線（doc に入っていなくてもよい）
+     */
+    function degenerateLine(doc, e) {
+        var geo = M.edgeGeometry(doc, e);
+        if (!geo || lineLength(geo) < MIN_LINE_PX / S.view.scale) { return true; }
+        return pointEndInsideOther(doc, e, 'from') || pointEndInsideOther(doc, e, 'to');
+    }
+
+    /** 線 e の which の端が点で、もう片方の端が付いた item の箱の中（縁を含む）にあるか */
+    function pointEndInsideOther(doc, e, which) {
+        if (!M.isPointEnd(e, which)) { return false; }
+        var oid = e[which === 'from' ? 'to' : 'from'];
+        var it = oid !== undefined && oid !== null && oid !== '' ? M.findItem(doc, String(oid)) : null;
+        var p = e[which + 'Point'];
+        return !!it && p.x >= it.x && p.x <= it.x + it.w && p.y >= it.y && p.y <= it.y + it.h;
+    }
+
+    /** 線の端の world の基準の点（付く位置・中心・点 — 仮の線の始まり） */
+    function lineEndRef(end) {
+        if (end.point) { return end.point; }
+        var it = M.findItem(S.doc, end.item);
+        if (!it) { return { x: 0, y: 0 }; }
+        return end.anchor ? { x: it.x + end.anchor.x * it.w, y: it.y + end.anchor.y * it.h } : { x: it.x + it.w / 2, y: it.y + it.h / 2 };
+    }
+
+    /**
+     * 端の丸のドラッグ（D5）: 今の点 (cx, cy) で離したときの線を、doc を変えずに写しで作る（離すまでの見た目・離したときの付け替え）。
+     * 次のときは変えない（change: false — 元の端のまま）: viewport の外・ミニマップの上（inCanvasArea）・押した所か元の端から画面で
+     * EDGE_END_DRAG_THRESHOLD 未満（押しただけの揺れ — 丸は item の縁の上にある）・線にならない（もう片方の端の item の上・その箱の中の
+     * 点・短すぎる — degenerateLine）。元の端が付いていた item のすぐ外で離したら、その item に付いたまま（lineEndAt の stickId）
+     * @returns {{ doc, end, change } | null} doc = 線だけ写して付け替えた中身（変えないときは S.doc）・end = lineEndAt の返り値
+     */
+    function edgeEndPreview(d, cx, cy) {
+        var e = M.findEdge(S.doc, d.id);
+        if (!e) { return null; }
+        var keep = { doc: S.doc, end: null, change: false };
+        var near = function (x, y) { return Math.sqrt((cx - x) * (cx - x) + (cy - y) * (cy - y)) < EDGE_END_DRAG_THRESHOLD; };
+        if (!inCanvasArea(cx, cy) || near(d.sx, d.sy) || near(d.ex, d.ey)) { return keep; }
+        var idOf = function (w) { var v = e[w]; return M.isPointEnd(e, w) || v === undefined || v === null || v === '' ? null : String(v); };
+        var end = lineEndAt(cx, cy, idOf(d.which === 'from' ? 'to' : 'from'), idOf(d.which));
+        var tmp = { version: S.doc.version, id: S.doc.id, items: S.doc.items, edges: S.doc.edges.map(function (x) { return x.id === d.id ? M.clone(x) : x; }), layers: S.doc.layers };
+        var ne = M.setEdgeEnd(tmp, d.id, d.which, end.item ? { item: end.item, anchor: end.anchor } : { point: end.point });
+        if (!ne || degenerateLine(tmp, ne)) { return keep; }
+        return { doc: tmp, end: end, change: true };
     }
 
     // setPointerCapture は使わない（capture すると click / dblclick の target が viewport に
@@ -2830,6 +3922,11 @@
                 var o = d.orig[id];
                 if (o) { M.updateItem(S.doc, id, { x: o.x + dx, y: o.y + dy }); moved[id] = true; }
             });
+            // 線の点の端（spec 20261207-1140-canvas-lines: 線ごと動かす）— 前に動かした分との差だけ
+            if (d.edgeIds && d.edgeIds.length && (dx !== d.applied.dx || dy !== d.applied.dy)) {
+                M.moveEdges(S.doc, d.edgeIds, dx - d.applied.dx, dy - d.applied.dy);
+                d.applied = { dx: dx, dy: dy };
+            }
             renderPositions(moved);
         } else if (d.mode === 'resize') {
             var rdx = (e.clientX - d.sx) / S.view.scale, rdy = (e.clientY - d.sy) / S.view.scale;
@@ -2850,7 +3947,33 @@
                 updateFloatPanel();   // 矢印を引いている間は浮くパネルを隠す（round2 D14）
             }
             drawTempLine(from, toWorld(e.clientX, e.clientY));
-            markConnectTarget(connectTargetAt(e.clientX, e.clientY, d.from));
+            // ミニマップの下・viewport の外の item（見えない）には印を付けない・つながない（inCanvasArea — 線を引く・端の丸と同じ）
+            markConnectTarget(inCanvasArea(e.clientX, e.clientY) ? connectTargetAt(e.clientX, e.clientY, d.from) : null);
+        } else if (d.mode === 'line' || d.mode === 'edge-end') {
+            // spec 20261207-1140-canvas-lines D4 / D5: 線を引く・端の丸を動かす（離す所の item に印 — その item に付く）。端の丸は押した所から
+            // 画面で EDGE_END_DRAG_THRESHOLD 離れるまでは何もしない（押しただけの揺れ・縁の上の丸を掴んだ手元で付き方を変えない）
+            if (!d.moved) {
+                var ddx = e.clientX - d.sx, ddy = e.clientY - d.sy;
+                if (d.mode === 'edge-end' ? Math.sqrt(ddx * ddx + ddy * ddy) < EDGE_END_DRAG_THRESHOLD
+                    : (Math.abs(ddx) < DRAG_THRESHOLD && Math.abs(ddy) < DRAG_THRESHOLD)) { return; }
+                d.moved = true;
+                updateFloatPanel();   // 引いている間は浮くパネルを隠す（round2 D14）
+            }
+            if (d.mode === 'line') {
+                // viewport の外・ミニマップの上では引かない（離しても作らない — finishLineDrag）: 仮の線と印を消す
+                if (!inCanvasArea(e.clientX, e.clientY)) { S.dom.tempLine.setAttribute('d', ''); markConnectTarget(null); return; }
+                var en = lineEndAt(e.clientX, e.clientY, d.start.item);
+                drawTempSegment(lineEndRef(d.start), toWorld(e.clientX, e.clientY));
+                markConnectTarget(en.el);
+            } else {
+                // 離したときの形（変えないときは今の形 — edgeEndPreview）
+                var pv = edgeEndPreview(d, e.clientX, e.clientY);
+                if (!pv) { return; }
+                var pc = ctx();
+                drawEdges(pv.doc, pc);
+                R.renderSelectionOverlay(S.dom.overlay, pv.doc, pc);
+                markConnectTarget(pv.change ? pv.end.el : null);
+            }
         } else if (d.mode === 'rubber') {
             var r = viewportRect();
             var x1 = Math.min(d.sx, e.clientX) - r.left, y1 = Math.min(d.sy, e.clientY) - r.top;
@@ -2861,19 +3984,33 @@
             rb.style.width = Math.abs(e.clientX - d.sx) + 'px';
             rb.style.height = Math.abs(e.clientY - d.sy) + 'px';
             var w2 = toWorld(e.clientX, e.clientY);
-            var hit = M.itemsInRect(S.doc, { x: d.wx, y: d.wy, w: w2.x - d.wx, h: w2.y - d.wy }, false);
+            var rect = { x: d.wx, y: d.wy, w: w2.x - d.wx, h: w2.y - d.wy };
+            // 非表示・ロックのレイヤーのものは入れない（spec 20261207-1141-canvas-layers D4 / D5 — pickableIds）
+            var hit = pickableIds(M.itemsInRect(S.doc, rect, false), false);
             S.selected = Object.assign({}, d.base);
             hit.forEach(function (id) { S.selected[id] = true; });
-            S.selectedEdges = {};
+            // 点の端を持つ線は全体が入ると選ぶ（両端とも item に付いた線は今までどおり選ばない）。形は範囲選択の間変わらない — 1 度だけ求める
+            // （見えている線の形 — 非表示のレイヤーの線は形が無いので入らない）
+            if (!d.geoms) { d.geoms = R.edgeGeometries(S.doc); }
+            S.selectedEdges = Object.assign({}, d.baseEdges || {});
+            pickableIds(M.freeEdgesInRect(S.doc, rect, d.geoms), true).forEach(function (id) { S.selectedEdges[id] = true; });
             renderSelectionClasses();
         }
     }
 
+    /**
+     * 画面の点 (cx, cy) でつなぐ先の item の要素（青丸・線を引く・端の丸 — 印もこれに付ける）。fromId の item は飛ばす。無ければ null。
+     * 非表示・ロックのレイヤーの item はつなぐ先にしない。その上にロックの item が描かれている所（ロックの item はポインタを受けないので
+     * 下の item に当たる）もつながない — 見えているのはロックの item（線の端は点になる。spec 20261207-1141-canvas-layers D5 — lockedCoverAt）
+     */
     function connectTargetAt(cx, cy, fromId) {
         var list = document.elementsFromPoint ? document.elementsFromPoint(cx, cy) : [document.elementFromPoint(cx, cy)];
         for (var i = 0; i < list.length; i++) {
             var n = itemElFrom(list[i]);
-            if (n && n.getAttribute('data-id') !== fromId) { return n; }
+            // 非表示・ロックのレイヤーの item（ポインタも受けないが、念のため印でも見る）
+            if (n && n.getAttribute('data-id') !== fromId && !n.classList.contains('canvas-item--locked') && !n.classList.contains('canvas-item--hidden')) {
+                return lockedCoverAt(cx, cy, hitLayerIndex(M.findItem(S.doc, n.getAttribute('data-id')))) ? null : n;
+            }
         }
         return null;
     }
@@ -2891,6 +4028,12 @@
         if (!d) { return; }
         if (d.mode === 'move' && d.started) {
             finishDirectChange(d.before);
+        } else if (d.mode === 'move' && d.clickEdge) {
+            setSelection([], [d.clickEdge]);   // 選んでいる線を押して動かさずに離した: その線だけを選ぶ（今までのクリック）
+        } else if (d.mode === 'line') {
+            finishLineDrag(d, e);
+        } else if (d.mode === 'edge-end') {
+            finishEdgeEndDrag(d, e);
         } else if (d.mode === 'resize') {
             finishDirectChange(d.before);
         } else if (d.mode === 'connect') {
@@ -2904,7 +4047,7 @@
                     openDirectionMenu(d.from, HANDLE_DIRS[d.side], null, { rect: d.handleRect, side: d.side });
                 }
             } else {
-                var target = connectTargetAt(e.clientX, e.clientY, d.from);
+                var target = inCanvasArea(e.clientX, e.clientY) ? connectTargetAt(e.clientX, e.clientY, d.from) : null;
                 if (target) {
                     var to = target.getAttribute('data-id');
                     var edge = change(function () { return M.addEdge(S.doc, d.from, to); });
@@ -2921,6 +4064,58 @@
         updateFloatPanel();   // ドラッグ・範囲選択の後に浮くパネルを戻す（round2 D14）
     }
 
+    /**
+     * 線を引くモードで離した（spec 20261207-1140-canvas-lines D4）: 押した所から離した所へ線を引く（1 回の undo）。始点・終点が item の
+     * 上なら付く（lineEndAt）。動かしていない（クリック）・pointercancel・viewport の外 / ミニマップの上で離した（inCanvasArea — 見えない
+     * 所に端を作らない）・線にならない（短すぎる揺れの線・item から自分の箱の中の点へ — degenerateLine。クリックと同じ）ときは引かない。
+     * 引いた線を選ぶ（モードは続く）
+     */
+    function finishLineDrag(d, e) {
+        S.dom.tempLine.setAttribute('d', '');
+        markConnectTarget(null);
+        if (!d.moved || e.type !== 'pointerup' || !inCanvasArea(e.clientX, e.clientY)) { return; }
+        var st = d.start, en = lineEndAt(e.clientX, e.clientY, st.item);
+        var props = { fromAnchor: st.anchor, fromPoint: st.point, toAnchor: en.anchor, toPoint: en.point };
+        if (degenerateLine(S.doc, M.createEdge(st.item, en.item, props))) { return; }
+        var edge = change(function () { return M.addEdge(S.doc, st.item, en.item, props); });
+        if (edge) { setSelection([], [edge.id]); }
+    }
+
+    /**
+     * 端の丸を離した（D5）: item の上なら付け直し（離した所の割合 — 中心の近くは中心）、何も無い所なら引きはがし（その場の点）。
+     * 1 回の undo。線は選んだまま。変えないとき（押しただけ・元の所・外・もう片方の端の item の上など — edgeEndPreview の change: false）は
+     * 描き直すだけ
+     */
+    function finishEdgeEndDrag(d, e) {
+        markConnectTarget(null);
+        if (!d.moved || e.type !== 'pointerup') { render(); return; }
+        var pv = edgeEndPreview(d, e.clientX, e.clientY);
+        if (!pv || !pv.change) { render(); return; }
+        change(function () {
+            return M.setEdgeEnd(S.doc, d.id, d.which, pv.end.item ? { item: pv.end.item, anchor: pv.end.anchor } : { point: pv.end.point });
+        });
+    }
+
+    /**
+     * 線を引くモード（spec 20261207-1140-canvas-lines D4 — ツールバーの「線」・L キー）を切り替える。読み取り専用では入らない。
+     * やめるときに引いている途中の線は捨てる。モードの間は選んだ線の端の丸を出さない（入る・やめるときに出し直す — ctx().lineMode）
+     */
+    function setLineMode(on) {
+        if (!S) { return; }
+        on = !!on && !S.readOnly;
+        if (!!S.lineMode === on) { return; }
+        S.lineMode = on;
+        if (S.dom && S.dom.root) { S.dom.root.classList.toggle('canvas-root--line-mode', on); }
+        if (S.drag && (S.drag.mode === 'line' || (on && S.drag.mode === 'edge-end'))) {
+            S.drag = null;
+            S.dom.tempLine.setAttribute('d', '');
+            markConnectTarget(null);
+            drawEdges(S.doc);
+        }
+        if (S.dom && S.dom.overlay && S.doc) { R.renderSelectionOverlay(S.dom.overlay, S.doc, ctx()); }
+        if (S.dom && S.dom.toolbar) { setToolPressed('line-tool', on ? 'true' : 'false'); }
+    }
+
     /** ドラッグ中に直接書き換えた doc を 1 回の undo にまとめる */
     function finishDirectChange(before) {
         if (!before) { return; }
@@ -2932,8 +4127,12 @@
     function onDblClick(e) {
         if (S.editing && S.editing.el.contains(e.target)) { return; }
         var eg = e.target.closest && e.target.closest('.canvas-edge');
+        var itemEl = eg ? null : itemElFrom(e.target);
+        // spec 20261207-1141-canvas-layers D5: 当たったもの（ロックの item の下の item・線・何も無い所）の上にロックの item が描かれて
+        // いれば何もしない — 見えているのはロックの item（文字を書かない・付箋を作らない。隠れた所に文字を打たせない）
+        var hitObj = eg ? M.findEdge(S.doc, eg.getAttribute('data-edge-id')) : (itemEl ? M.findItem(S.doc, itemEl.getAttribute('data-id')) : null);
+        if (lockedCoverAt(e.clientX, e.clientY, hitLayerIndex(hitObj))) { return; }
         if (eg) { startEdgeEdit(eg.getAttribute('data-edge-id')); return; }
-        var itemEl = itemElFrom(e.target);
         if (itemEl) {
             var it = M.findItem(S.doc, itemEl.getAttribute('data-id'));
             if (!it) { return; }
@@ -2943,7 +4142,8 @@
             return;
         }
         if (e.target.closest && (e.target.closest('.canvas-overlay .canvas-selection-box'))) { return; }
-        if (S.readOnly) { return; }
+        // 線を引くモードの何も無い所・線の端の丸のダブルクリックは付箋を作らない（spec 20261207-1140-canvas-lines D4）
+        if (S.readOnly || S.lineMode || (e.target.closest && e.target.closest('.canvas-edge-handle'))) { return; }
         var w = toWorld(e.clientX, e.clientY);
         var created = placeNewItem('sticky', {}, w);
         if (created) { startEdit(created.id); }
@@ -2990,6 +4190,11 @@
         // 浮くパネルの選択肢（色・線の種類など — マウスで開いて focus は canvas のまま）: Esc は選択肢だけを閉じる（選んだものは
         // 外さない — round2 D14。パネルの中に focus があるときの Esc は onFloatPanelKey）
         if (S.floatPop && e.key === 'Escape' && !S.editing && !(e.isComposing || e.keyCode === 229)) { consumeKey(e); closeFloatPop(false); return; }
+        // レイヤーの一覧の中のキー（spec 20261207-1141-canvas-layers — 一覧が処理したキーは onLayersPanelKey が止める）: 残りのうち canvas が
+        // 受けるのは undo / redo だけ（Delete・矢印・L・Space などを選んだ item に効かせない）。ほかは外へ通す（L-20261202-key-routing-across-panes）
+        if (S.dom.layersPanel.contains(e.target)) {
+            if (e.isComposing || e.keyCode === 229 || !(mod && !e.altKey && /^[zZyY]$/.test(e.key))) { return; }
+        }
         if (S.editing) {
             // IME の変換中（変換を確定する Enter・取り消す Escape）は編集を終えない（notes-file-panel.js の NFR-TKN-03 と同じ判定）
             if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
@@ -3021,7 +4226,14 @@
         // undo / redo は canvas の履歴だけを動かす（VS Code に転送すると custom editor の 'undo' が TextDocument も戻す）
         if (mod && (k === 'z' || k === 'Z')) { consumeKey(e); if (e.shiftKey) { redo(); } else { undo(); } return; }
         if (mod && (k === 'y' || k === 'Y')) { consumeKey(e); redo(); return; }
-        if (mod && (k === 'a' || k === 'A')) { consumeKey(e); setSelection(S.doc.items.map(function (it) { return it.id; })); return; }
+        if (mod && (k === 'a' || k === 'A')) {
+            consumeKey(e);
+            // 点の端を持つ線も（一緒に動かす・コピーする — spec 20261207-1140-canvas-lines）。非表示・ロックのレイヤーのものは
+            // setSelection が外す（spec 20261207-1141-canvas-layers D4 / D5）
+            setSelection(S.doc.items.map(function (it) { return it.id; }),
+                S.doc.edges.filter(function (ed) { return M.edgeHasFreeEnd(ed); }).map(function (ed) { return ed.id; }));
+            return;
+        }
         // コピー・切り取り・貼り付けは止めない（VS Code の Electron は keydown を止めて execCommand を返す — その往復が要る）
         if (mod && (k === 'c' || k === 'C')) { copySelection(); return; }
         if (mod && (k === 'x' || k === 'X')) {
@@ -3065,7 +4277,25 @@
             deleteSelection();
             return;
         }
+        // 線を引いている途中・端の丸を動かしている途中（spec 20261207-1140-canvas-lines D4 / D5）の Esc: その線をやめる（何も変えない）
+        if (k === 'Escape' && S.drag && (S.drag.mode === 'line' || S.drag.mode === 'edge-end')) {
+            consumeKey(e);
+            S.drag = null;
+            S.dom.tempLine.setAttribute('d', '');
+            markConnectTarget(null);
+            render();
+            return;
+        }
+        // 線を引くモード（D4）: Esc でやめる（選んでいる線は選んだまま）
+        if (k === 'Escape' && S.lineMode) { consumeKey(e); setLineMode(false); return; }
         if (k === 'Escape') { setSelection([]); return; }
+        // L キー = 線を引くモードの入り・切り（canvas が処理したときだけ止める — L-20261202-key-routing-across-panes。読み取り専用では通す）
+        if ((k === 'l' || k === 'L') && !mod && !e.altKey && !e.shiftKey) {
+            if (S.readOnly) { return; }
+            consumeKey(e);
+            if (!e.repeat) { setLineMode(!S.lineMode); }
+            return;
+        }
         if (k === 'Enter') {
             var ids = selectedIds();
             var eids = Object.keys(S.selectedEdges);
@@ -3077,7 +4307,8 @@
         // Tab / Shift+Tab（round2 D7）: 次 / 前の item を選ぶ。キャンバスの面（root）に focus があるときだけ（ツールバーのボタンの間の
         // Tab はそのまま）。item が無ければ処理しない — focus の移動に任せる
         if (k === 'Tab' && !mod && !e.altKey) {
-            if (!S.doc.items.length || e.target !== S.dom.root) { return; }
+            // 選べる item（非表示・ロックのレイヤーのものは数えない — spec 20261207-1141-canvas-layers）が無ければ処理しない
+            if (!pickableItems().length || e.target !== S.dom.root) { return; }
             consumeKey(e);
             selectNextItem(e.shiftKey ? -1 : 1);
             return;
@@ -3095,7 +4326,8 @@
             }
             if (mod) { return; }   // mac の Ctrl+矢印・Windows の Win+矢印は OS・アプリのもの
             var sel = selectedIds();
-            if (!sel.length || S.readOnly) { return; }
+            // 点の端を持つ線も動かす（spec 20261207-1140-canvas-lines）。両端とも item に付いた線だけなら今までどおり外へ通す
+            if ((!sel.length && !selectedFreeEdgeIds().length) || S.readOnly) { return; }
             consumeKey(e);
             // round2 D7: 10px（Shift で 50px）。押し続けは 1 回の undo。選んだフレームの中の item も一緒に（moveByKey）
             var step = e.shiftKey ? KEY_STEP_SHIFT : KEY_STEP;
@@ -3110,21 +4342,23 @@
      * 決めたものだけ（動いたフレームに入った item を巻き込まない — ポインタの移動も押した時に決める）
      */
     function moveByKey(sel, dx, dy, key, repeat) {
-        var sig = sel.slice().sort().join('\u0000');
+        var sig = sel.slice().sort().join('\u0000') + '\u0001' + Object.keys(S.selectedEdges).sort().join('\u0000');
         var km = S.keyMove;
         if (repeat && km && km.key === key && km.sig === sig && S.undo.length && S.undo[S.undo.length - 1] === km.top) {
             M.moveItems(S.doc, km.ids, dx, dy);
+            if (km.edgeIds.length) { M.moveEdges(S.doc, km.edgeIds, dx, dy); }
             render();
             scheduleSave();
             return;
         }
-        var ids = movingIds();
+        var ids = movingIds(), edgeIds = movingEdgeIds();
         var before = snapshot();
         M.moveItems(S.doc, ids, dx, dy);
+        if (edgeIds.length) { M.moveEdges(S.doc, edgeIds, dx, dy); }   // 線の点の端（付いた端は item と一緒に）
         pushUndo(before);
         render();
         scheduleSave();
-        S.keyMove = { key: key, sig: sig, top: before, ids: ids };
+        S.keyMove = { key: key, sig: sig, top: before, ids: ids, edgeIds: edgeIds };
     }
 
     /**
@@ -3144,7 +4378,7 @@
      * のうち、向きの距離 + 横のずれ × 2 がいちばん小さいもの）。見える所まで画面を動かす。その向きに item が無ければ処理しない（false）
      */
     function selectInDirection(k) {
-        var items = S.doc.items;
+        var items = pickableItems();   // 非表示・ロックのレイヤーのものは選ばない（spec 20261207-1141-canvas-layers D4 / D5）
         if (!items.length) { return false; }
         var d = ARROW_DIRS[k];
         var sel = selectedIds();
@@ -3166,9 +4400,12 @@
         return true;
     }
 
-    /** Tab / Shift+Tab（round2 D7）: items の並び（重なり順）の次 / 前の item を選ぶ（選んでいなければ最初 / 最後）。見える所まで画面を動かす */
+    /**
+     * Tab / Shift+Tab（round2 D7）: 重なり順（レイヤーの順が先 — spec 20261207-1141-canvas-layers D6）の次 / 前の item を選ぶ（選んで
+     * いなければ最初 / 最後）。非表示・ロックのレイヤーのものは飛ばす（D4 / D5）。見える所まで画面を動かす
+     */
     function selectNextItem(step) {
-        var items = S.doc.items, n = items.length;
+        var items = pickableItems(), n = items.length;
         if (!n) { return; }
         var idx = -1;
         items.forEach(function (it, i) { if (S.selected[it.id] && (idx < 0 || (step > 0 ? i > idx : i < idx))) { idx = i; } });
@@ -3190,8 +4427,14 @@
     /** 「リンクを置く」の検索欄・チェックの中の clipboard（文字のコピー・切り取り・貼り付け）は検索欄のもの — canvas の操作にしない */
     function inLinkPicker(e) { return !!(S.linkPicker && e && e.target && S.linkPicker.el.contains(e.target)); }
 
+    /**
+     * clipboard のイベントが canvas の操作でないか: 「リンクを置く」の中・レイヤーの一覧の中（名前の入力欄の文字のコピー・貼り付け —
+     * spec 20261207-1141-canvas-layers。ボタンの上のコピーも canvas のものを写さない）
+     */
+    function inOwnField(e) { return inLinkPicker(e) || !!(e && e.target && S.dom.layersPanel.contains(e.target)); }
+
     function onCopy(e) {
-        if (S.editing || inLinkPicker(e)) { return; }
+        if (S.editing || inOwnField(e)) { return; }
         var clip = copySelection();
         if (clip && e.clipboardData) {
             e.clipboardData.setData('text/plain', clip.text);
@@ -3204,7 +4447,7 @@
      * 往復が fallback より遅く、先に消していたら、そのとき写した中身を書く（消した分を失わない）。Edit メニューの Cut もここに来る
      */
     function onCut(e) {
-        if (S.editing || inLinkPicker(e)) { return; }
+        if (S.editing || inOwnField(e)) { return; }
         clearTimeout(S.cutFallbackTimer);
         S.cutFallbackTimer = 0;
         var pending = S.pendingCut;
@@ -3220,7 +4463,7 @@
     }
 
     function onPaste(e) {
-        if (inLinkPicker(e)) { return; }
+        if (inOwnField(e)) { return; }
         clearTimeout(S.pasteFallbackTimer);
         S.pasteFallbackTimer = 0;
         // fallback（keydown から CLIPBOARD_FALLBACK_MS 後）で中のクリップボードをもう貼った後に、往復が遅れて届いた paste か
@@ -3336,6 +4579,12 @@
         if (!b || b.disabled) { return; }
         var a = b.getAttribute('data-canvas-action');
         if (S.editing) { commitEdit(); }
+        // spec 20261207-1140-canvas-lines D4: 「線」= 線を引くモードの入り・切り（focus は canvas へ — 続けて L・Esc が効く）。
+        // ものを足すボタンを押したらモードをやめる（置いたものを続けて動かせる）
+        if (a === 'line-tool') { setLineMode(!S.lineMode); S.dom.root.focus({ preventScroll: true }); return; }
+        // spec 20261207-1141-canvas-layers D2: レイヤーの一覧の開け閉め（focus は押したボタンのまま — キーボードで続けて一覧へ Tab で入れる）
+        if (a === 'layers') { setLayersPanelOpen(!S.layersOpen); return; }
+        if (/^add-/.test(a)) { setLineMode(false); }
         var n = S.doc.items.length % 5;
         var c = viewCenterWorld();
         var at = { x: c.x + n * 16, y: c.y + n * 16 };
@@ -3447,6 +4696,9 @@
         // つなぐ先の候補・メニュー・ポップアップも閉じる（元の item・線が無くなっているかもしれない）
         closePopups();
         S.dom.root.classList.remove('canvas-root--panning');
+        // レイヤーの一覧の並べ替え・名前の入力もやめる（そのレイヤーが無くなっているかもしれない — spec 20261207-1141-canvas-layers）
+        endLayerDrag();
+        if (S.layerRename) { cancelLayerRename(); }
     }
 
     // ── init ──
@@ -3461,6 +4713,8 @@
         closeConnectMenu(false);
         closeContextMenu(false);
         closeLinkPicker(false);
+        // 書いているレイヤーの名前も残す（spec 20261207-1141-canvas-layers — 入力欄の blur を待たない。下の flushSave で送る）
+        if (S.layerRename && !S.readOnly) { commitLayerRename(); }
         // 編集中の文字も保存する（タブを閉じる・ほかのファイルへ切り替える — 編集欄の blur を待たない）
         if (S.editing) {
             var ed = S.editing;
@@ -3514,9 +4768,20 @@
             pendingPick: null,   // つなぐ候補の「画像」「ファイル」で開いたファイルの選択（pickFilesFor — round2 D6）
             keyMove: null,       // 矢印キーで動かした最後の 1 歩（押し続けを 1 回の undo に — moveByKey）
             arrowsDown: {}, arrowRepeatAt: {},   // 押している矢印キーと最後の押し続けの repeat の時刻（Cmd+2 つの矢印 = 斜め — round2 D7）
+            lineMode: false,     // 線を引くモード（ツールバーの「線」・L キー — spec 20261207-1140-canvas-lines D4。setLineMode）
             floatSig: null,      // 浮くパネルの今の中身（選んだもの・操作・状態 — 変わったときだけ作り直す。round2 D14）
             floatPop: null,      // 浮くパネルの出ている選択肢 { op }（色・線の種類・太さ・線の色）
             floatRoving: null,   // 浮くパネルの Tab の止まる操作（roving tabindex）
+            // spec 20261207-1141-canvas-layers（どれもファイルには入れない）
+            activeLayer: null,   // 今選んでいるレイヤーの id（'' = 暗黙の既定のレイヤー。null = まだ決めていない — activeLayerIndex）
+            activeLayerChosen: false,   // 非表示・ロックのレイヤーを一覧でわざわざ選んだ（置くときに表示・ロック解除に戻す — activeLayerIndex）
+            viewShown: {},       // 読み取り専用のレイヤーのこの画面の中だけの表示 / 非表示（id → visible — setViewLayerVisible）
+            viewLayersOwned: false,   // 読み取り専用の中身の layers を写したか（applyViewVisibility — 呼び手のオブジェクトを書き換えない）
+            layersOpen: false,   // 右のレイヤーの一覧を開いているか（setLayersPanelOpen）
+            layersSig: null,     // 一覧の今の中身（変わったときだけ行を作り直す — renderLayersPanel）
+            layerRename: null,   // 名前を書いている行 { id, input }（startLayerRename）
+            layerDrag: null,     // 一覧の行を並べ替えているドラッグ { id, sy, moved, gap }（onLayersPanelPointerDown）
+            suppressLayerClick: false,   // 並べ替えのドラッグを離した直後の click を「選ぶ」にしない
             resizeObserver: null // viewport の大きさが変わったら浮くパネルを置き直す（Notes の側のパネルの開け閉め）
         };
         S.dom = buildDom(container);
@@ -3555,6 +4820,18 @@
         on(fp, 'keydown', onFloatPanelKey);
         on(fp, 'wheel', onWheel, { passive: false });
         on(fp, 'contextmenu', function (e) { e.preventDefault(); e.stopPropagation(); });
+        // spec 20261207-1141-canvas-layers D2: レイヤーの一覧。押しても focus は動かさない（名前の入力欄を除く — 浮くパネルと同じ）。
+        // 既定の右クリックのメニューは名前の入力欄だけ（文字のコピー・貼り付け）
+        var lp = S.dom.layersPanel;
+        on(lp, 'mousedown', function (e) { if (!isLayerNameInput(e.target)) { e.preventDefault(); } });
+        on(lp, 'click', onLayersPanelClick);
+        on(lp, 'dblclick', onLayersPanelDblClick);
+        on(lp, 'keydown', onLayersPanelKey);
+        on(lp, 'pointerdown', onLayersPanelPointerDown);
+        on(lp, 'contextmenu', function (e) { if (!isLayerNameInput(e.target)) { e.preventDefault(); } e.stopPropagation(); });
+        on(window, 'pointermove', onLayerDragMove);
+        on(window, 'pointerup', onLayerDragUp);
+        on(window, 'pointercancel', onLayerDragUp);
         // つなぐ先の候補の外を押した: 何も作らずに閉じる（capture — 押した所のいつもの処理より先に）
         on(window, 'pointerdown', function (e) {
             if (S && S.connectMenu && !S.connectMenu.el.contains(e.target)) { closeConnectMenu(); }
@@ -3575,11 +4852,15 @@
 
         if (S.host && typeof S.host.onMessage === 'function') { S.host.onMessage(onHostMessage); }
 
+        // レイヤーが 2 枚からの canvas・1 枚でも非表示かロックのレイヤーの canvas は一覧を開いて始める（非表示・ロックのレイヤーがある
+        // こと — 見えない・選べない理由 — が見える。spec 20261207-1141-canvas-layers D2）
+        var startLayers = M.layerInfo(S.doc).list;
+        S.layersOpen = startLayers.length > 1 || startLayers.some(function (l) { return !l.implicit && (l.hidden || l.locked); });
         render();
         if (opts.initialView && typeof opts.initialView.scale === 'number') {
             S.view = { x: Number(opts.initialView.x) || 0, y: Number(opts.initialView.y) || 0, scale: clampScale(opts.initialView.scale) };
             applyView();
-        } else if (S.doc.items.length) {
+        } else if (S.doc.items.length || S.doc.edges.length) {   // 線だけの canvas も（自由な線 — spec 20261207-1140-canvas-lines）
             fitToScreen();
         }
         return api;
@@ -3595,6 +4876,8 @@
         getView: function () { return S ? { x: S.view.x, y: S.view.y, scale: S.view.scale } : null; },
         setView: function (v) { if (!S) { return; } S.view = { x: Number(v.x) || 0, y: Number(v.y) || 0, scale: clampScale(Number(v.scale) || 1) }; applyView(); },
         getSelection: function () { return S ? { items: selectedIds(), edges: Object.keys(S.selectedEdges) } : null; },
+        /** レイヤーの画面の状態（spec 20261207-1141-canvas-layers — ファイルに入れないもの）: { active: 今選んでいるレイヤーの id, open: 一覧を開いているか } */
+        getLayerState: function () { return S ? { active: S.doc ? M.layerInfo(S.doc).list[activeLayerIndex(M.layerInfo(S.doc))].id : null, open: !!S.layersOpen } : null; },
         /** item（無ければ矢印）を選んで viewport の真ん中に出す（検索の結果から開いたとき）。見つからなければ false */
         focusItem: function (id) { return S ? focusItem(id) : false; },
         /** 画面座標にリンクカードを置く（D&D の受け口から使う） */

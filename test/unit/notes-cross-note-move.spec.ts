@@ -13,6 +13,16 @@ import * as os from 'os';
 import * as path from 'path';
 import { NotesFileManager } from '../../src/shared/notes-file-manager';
 
+// spec 20261207-1323-cleanup-reference-safety D6: Move to Other Note の元の後始末は OS のゴミ箱へ移す（完全に消す API は使わない）。
+// vscode の無いこのプロセスでは、ゴミ箱の代わりにその場で消す実装を差し込む（消したかどうか = ファイルが無いか、で確かめられる）
+let prevTrashImpl: typeof NotesFileManager.trashImpl = null;
+test.beforeEach(() => {
+    prevTrashImpl = NotesFileManager.trashImpl;
+    NotesFileManager.trashImpl = async (abs: string, opts: { recursive: boolean }) => { fs.rmSync(abs, { recursive: opts.recursive, force: true }); };
+});
+test.afterEach(() => { NotesFileManager.trashImpl = prevTrashImpl; });
+
+
 test.describe('NotesFileManager — cross-note move', () => {
     let srcDir: string;
     let dstDir: string;
@@ -28,7 +38,7 @@ test.describe('NotesFileManager — cross-note move', () => {
     });
 
     // TC-MV-01: .out + page md を dst へ移動（notes-flat-storage: md=Note 直下、per-id フォルダなし）
-    test('TC-MV-01 .out 本体 + page md を dst へ移動、src から消える', () => {
+    test('TC-MV-01 .out 本体 + page md を dst へ移動、src から消える', async () => {
         const src = new NotesFileManager(srcDir);
         const outPath = src.createFile('Doc A', null);
         const id = path.basename(outPath, '.out');
@@ -38,7 +48,7 @@ test.describe('NotesFileManager — cross-note move', () => {
         const dst = new NotesFileManager(dstDir);
         dst.createFile('Existing', null); // dst に既存 item
 
-        const newId = src.moveFileItemToOtherNote(id, dstDir);
+        const newId = await src.moveFileItemToOtherNote(id, dstDir);
         expect(newId).toBeTruthy();
 
         // dst に .out 本体が存在
@@ -54,7 +64,7 @@ test.describe('NotesFileManager — cross-note move', () => {
     });
 
     // TC-MV-02: .md + 参照 image/file を移動（notes-flat-storage: md=Note 直下、images/files=共有）
-    test('TC-MV-02 .md 本体 + 参照 images/files を dst へ移動', () => {
+    test('TC-MV-02 .md 本体 + 参照 images/files を dst へ移動', async () => {
         const src = new NotesFileManager(srcDir);
         const mdPath = src.createMarkdownFile('Note MD', null);
         const id = path.basename(mdPath, '.md');
@@ -71,7 +81,7 @@ test.describe('NotesFileManager — cross-note move', () => {
         const dst = new NotesFileManager(dstDir);
         dst.createFile('Existing', null);
 
-        const newId = src.moveFileItemToOtherNote(id, dstDir);
+        const newId = await src.moveFileItemToOtherNote(id, dstDir);
         expect(newId).toBeTruthy();
 
         // dst に md + 参照アセットが移動（flat: Note 直下 md + 共有 images/files）
@@ -89,7 +99,7 @@ test.describe('NotesFileManager — cross-note move', () => {
     });
 
     // TC-FS-40: 共有アセットが残留 item に参照されていれば移動時に削除しない（データロス防止）
-    test('TC-FS-40 移動する md と残留 md が同名共有アセットを参照 → 移動後も残留側のアセットが残る', () => {
+    test('TC-FS-40 移動する md と残留 md が同名共有アセットを参照 → 移動後も残留側のアセットが残る', async () => {
         const src = new NotesFileManager(srcDir);
         // 移動対象 md と、src に残る別 md の両方が shared.png を参照
         const movingMd = src.createMarkdownFile('Moving', null);
@@ -103,7 +113,7 @@ test.describe('NotesFileManager — cross-note move', () => {
         fs.writeFileSync(stayingMd, '![](images/shared.png)\n', 'utf8');
 
         const dst = new NotesFileManager(dstDir);
-        const newId = src.moveFileItemToOtherNote(movingId, dstDir);
+        const newId = await src.moveFileItemToOtherNote(movingId, dstDir);
         expect(newId).toBeTruthy();
 
         // dst にはコピーされる
@@ -113,7 +123,7 @@ test.describe('NotesFileManager — cross-note move', () => {
     });
 
     // TC-FS-40b: 残留参照が無ければ従来どおり src から削除される
-    test('TC-FS-40b 残留参照が無い共有アセットは移動後 src から削除される', () => {
+    test('TC-FS-40b 残留参照が無い共有アセットは移動後 src から削除される', async () => {
         const src = new NotesFileManager(srcDir);
         const movingMd = src.createMarkdownFile('Moving', null);
         const movingId = path.basename(movingMd, '.md');
@@ -123,7 +133,7 @@ test.describe('NotesFileManager — cross-note move', () => {
         fs.writeFileSync(movingMd, '![](images/only.png)\n', 'utf8');
 
         const dst = new NotesFileManager(dstDir);
-        const newId = src.moveFileItemToOtherNote(movingId, dstDir);
+        const newId = await src.moveFileItemToOtherNote(movingId, dstDir);
         expect(newId).toBeTruthy();
         expect(fs.existsSync(path.join(dstDir, 'images', 'only.png'))).toBe(true);
         // 誰も参照していないので src からは消える
@@ -131,7 +141,7 @@ test.describe('NotesFileManager — cross-note move', () => {
     });
 
     // TC-MV-03: id 衝突時の採番
-    test('TC-MV-03 dst に同 id が存在する場合は採番し直す', () => {
+    test('TC-MV-03 dst に同 id が存在する場合は採番し直す', async () => {
         const src = new NotesFileManager(srcDir);
         const outPath = src.createFile('Doc', null);
         const id = path.basename(outPath, '.out');
@@ -146,7 +156,7 @@ test.describe('NotesFileManager — cross-note move', () => {
         // 実ファイルも置く
         fs.writeFileSync(path.join(dstDir, `${id}.out`), '{"title":"collision","rootIds":[],"nodes":{}}', 'utf8');
 
-        const newId = src.moveFileItemToOtherNote(id, dstDir);
+        const newId = await src.moveFileItemToOtherNote(id, dstDir);
         expect(newId).toBeTruthy();
         expect(newId).not.toBe(id); // 採番し直された
         // 衝突元は保持され、新 id が別に存在
@@ -158,13 +168,13 @@ test.describe('NotesFileManager — cross-note move', () => {
     });
 
     // folder item は対象外 (file のみ)
-    test('TC-MV-03b folder item は移動対象外 (null を返す)', () => {
+    test('TC-MV-03b folder item は移動対象外 (null を返す)', async () => {
         const src = new NotesFileManager(srcDir);
         src.createFolder('Folder1', null);
         const folderId = Object.keys(src.getStructure().items).find(
             k => src.getStructure().items[k].type === 'folder'
         )!;
-        const r = src.moveFileItemToOtherNote(folderId, dstDir);
+        const r = await src.moveFileItemToOtherNote(folderId, dstDir);
         expect(r).toBeNull();
     });
 });

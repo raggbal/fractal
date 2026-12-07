@@ -415,12 +415,14 @@ test.describe('fractal_tree move-to-note の HTML（N18 / D10）', () => {
         expectNoSecrets(dst.dir);
         expect(r.html).toEqual([{ name: 'report.html', copied: 4, outside: [src.secret], missing: [], failed: [], truncated: false }]);
         expect(r.htmlWarning).toBe('report.html が参照している 1 件は移動元の note の images/・files/ の外にあるため運んでいません（URL はそのまま）。');
-        // 元: 動かした HTML と、それだけが使っていた画像・CSS は消える（移動先へのコピーを確かめてから消す move の正典 —
-        // ゴミ箱ではないので trashed ではなく removed に出る）。other.html も使う shared.png は残る（D5）
+        // 元: 動かした HTML と、それだけが使っていた画像・CSS は消える（移動先へのコピーを確かめてから消す move の正典）。
+        // spec 20261207-1323-cleanup-reference-safety D6 / D7: 元の後始末も OS のゴミ箱へ移すので trashed に出る（完全には消さない —
+        // 今までは removed に出ていた）。other.html も使う shared.png は残る（D5）
         for (const p of ['files/report.html', 'images/chart.png', 'images/bg.png', 'files/style.css']) {
             expect(fs.existsSync(path.join(src.dir, p)), `${p} が元に残った`).toBe(false);
-            expect(r.removed).toContain(path.join(src.dir, p));
+            expect(r.trashed).toContain(path.join(src.dir, p));
         }
+        expect(r.removed ?? [], '元の後始末で完全に消したものがある').toEqual([]);
         expect(fs.readFileSync(path.join(src.dir, 'images', 'shared.png'), 'utf8')).toBe('PNG-shared');
         expect(fs.readFileSync(src.secret, 'utf8')).toBe('SECRET-MV');
         await expectNoOrphans(c, src.dir);

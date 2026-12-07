@@ -386,7 +386,9 @@ test.describe('R2-AC-7 MCP: ファイルのカード', () => {
         const mv = await c.ok('fractal_tree', { noteDir: m.dir, op: 'move-to-note', item: m.id, toNoteDir: dst });
         expect(readJson(mv.absPath).items.find((it: any) => it.type === 'file').src).toBe('files/notes.md');
         expect(fs.readFileSync(path.join(dst, 'files', 'notes.md'), 'utf8')).toBe('# 置いた md\n');
-        expect(JSON.stringify(mv.trashed || [])).not.toContain('notes.md');
+        // 移動先の notes.md を孤児としてゴミ箱へ移さない（元の notes.md は移動先へ写したあと元の後始末でゴミ箱へ — spec 20261207-1323 D6）
+        expect(mv.trashed || []).not.toContain(path.join(dst, 'files', 'notes.md'));
+        expect(mv.trashed || []).toContain(path.join(m.dir, 'files', 'notes.md'));
         expect((await c.ok('fractal_doctor', { noteDir: dst })).cleanup.orphans).toEqual([]);
     });
 });

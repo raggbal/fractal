@@ -19,6 +19,26 @@
         }
     });
 
+    // spec 20261207-1323-cleanup-reference-safety D6: Clean Unused Files が数える前・消す前に、保存待ちの編集（outliner・md・canvas・
+    // サイドパネルの md — どれも debounce で host へ送る）をすぐ送り、送り終えたことを返す（host はこの返事のあとで disk を数える）。
+    // 送るのは今の画面の編集だけ（stale は host が fileChangeId で捨てる）。どれかが失敗しても返事は返す（host は待ちすぎない）
+    window.addEventListener('message', function(e) {
+        var m = e.data;
+        if (!m || m.type !== 'notesFlushPendingSaves') { return; }
+        try {
+            if (window.__notesCanvasDispatcher && window.__notesCanvasDispatcher.isCanvasShown && window.__notesCanvasDispatcher.isCanvasShown()) {
+                window.__notesCanvasDispatcher.flushSave();
+            }
+        } catch (err) { console.error('[notesFlushPendingSaves] canvas', err); }
+        try { if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); } } catch (err) { console.error('[notesFlushPendingSaves] outliner', err); }
+        try {
+            var inst = window.__notesMdDispatcher && window.__notesMdDispatcher.getMdInstance ? window.__notesMdDispatcher.getMdInstance() : null;
+            if (inst && typeof inst.flushPendingSync === 'function') { inst.flushPendingSync(); }
+        } catch (err) { console.error('[notesFlushPendingSaves] md', err); }
+        try { if (window.Outliner && window.Outliner.flushSidePanelSync) { window.Outliner.flushSidePanelSync(); } } catch (err) { console.error('[notesFlushPendingSaves] side panel', err); }
+        api.postMessage({ type: 'notesPendingSavesFlushed', requestId: m.requestId });
+    });
+
     // 共通メソッド（サイドパネル・画像・リンク・フォーカス等）
     var shared = window.__createSidePanelBridgeMethods(postFn);
 

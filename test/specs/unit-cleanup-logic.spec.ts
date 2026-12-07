@@ -67,27 +67,39 @@ test.describe('v7 Cleanup Logic - Static Verification', () => {
     });
 
     test('DOD-24: src/ has no immediate delete APIs (unlinkSync, rmSync, rmdirSync)', () => {
-        const cmd = `grep -rn 'unlinkSync\\|rmSync\\|rmdirSync' "${projectRoot}/src/" --include='*.ts' --include='*.js' | grep -v 'test/' | grep -v 'paste-asset-handler.ts' | grep -v 'notes-s3-sync.ts' | grep -v 'notes-asset-mover.ts' | grep -v 'drop-stream.ts' | grep -v 'notes-file-manager.ts' | grep -v 'flat-migrate.ts' || true`;
+        const cmd = `grep -rn 'unlinkSync\\|rmSync\\|rmdirSync' "${projectRoot}/src/" --include='*.ts' --include='*.js' | grep -v 'test/' | grep -v 'paste-asset-handler.ts' | grep -v 'notes-s3-sync.ts' | grep -v 'drop-stream.ts' | grep -v 'notes-file-manager.ts' | grep -v 'flat-migrate.ts' || true`;
         const output = execSync(cmd, { encoding: 'utf-8' }).trim();
 
         // 例外 (DOD-24 除外リスト):
         // - paste-asset-handler.ts: cross-outliner cut-paste の move semantics (実害ゼロ)
-        // - notes-s3-sync.ts: S3 同期処理、リモートから再取得できる即時削除セマンティクス
-        // - notes-asset-mover.ts: cross-note move の src cleanup (move semantics)。共有アセットは
-        //     collectSurvivingAssetRefs で残留参照を確認してからのみ削除 = データロス防止済み
-        //     (sprint 20260707-124018-notes-flat-storage TASK-09/10, ADRL-notes-flat-storage)
+        // - notes-s3-sync.ts: S3 同期処理、リモートから再取得できる即時削除セマンティクス（S3 の同期は別の spec）
         // - drop-stream.ts: ストリーミング D&D の中断時 temp ファイル削除 (ユーザーデータでない)
         // - notes-file-manager.ts: (a) 空 legacy pages/ dir の rmdirSync (remaining.length===0 ガード),
         //     (b) copy-error 時に「作成した dst コピー」のみ rollback rmSync (src ユーザーデータは消さない)。
-        //     いずれもユーザーデータの unrecoverable 削除ではない。cross-note move の src 削除は
-        //     notes-asset-mover.cleanupMovedAssets に集約済み (残留参照ガード + move semantics)。
+        //     いずれもユーザーデータの unrecoverable 削除ではない。
         // - flat-migrate.ts: (a) executePlan rollback 時の逆順 rmSync (自分で作った dst コピーのみ復元用),
         //     (b) FR-MG-08 cleanupOldDirs: 移行成功後の旧 per-outliner サブフォルダ削除。呼び出し側が
         //     backup 成功 (FR-MG-07, note フォルダ全体を外部コピー) を確認した後にのみ実行 = recoverable。
         //     4 ガード (isFlatOut / !==noteDir / startsWith(noteDir+sep) / isDir) で noteDir 自身・外・親を
         //     絶対に消さない (全消し事故防止)。unrecoverable なユーザーデータ損失ではない
-        //     (sprint 20260721-215959, ADRL-0002)。
-        expect(output).toBe('');
+        //     (sprint 20260721-215959, ADRL-0002)。canvas が指す旧フォルダの中のファイルは先に救う（spec 20261207-1323 D8）
+        // spec 20261207-1323-cleanup-reference-safety D6: notes-asset-mover.ts（Move to Other Note の元の後始末）は除外リストから外した。
+        //   後始末は正典 census で数えて OS のゴミ箱へ移すだけ（完全に消す API を使わない）。ここで捕まえる
+        // ユーザーの文書・画像・添付ではないもの（一時フォルダ・キャッシュ・Fractal の設定の sidecar）は行ごとに許す（理由つき）。
+        // ファイルごとの除外にしない（同じファイルにユーザーのファイルを消す行が足されたら落ちるように）
+        const ALLOWED: Array<{ file: RegExp; line: RegExp; why: string }> = [
+            { file: /\/(notesEditorProvider|outlinerProvider)\.ts$|\/shared\/notes-message-handler\.ts$/, line: /rmSync\(mat\.tmpBase,/, why: 'D&D したフォルダを OS の一時フォルダに写した場所（materializeDroppedFolder）' },
+            { file: /\/editorProvider\.ts$/, line: /unlinkSync\(sidecar\)/, why: '空になった .fractal.json（md の保存先の設定の sidecar）' },
+            { file: /\/shared\/doc-extract-cache\.ts$/, line: /rmSync\(cachePath,/, why: '添付の本文の抽出キャッシュ（globalStorage）' },
+            { file: /\/shared\/folderview-state\.ts$/, line: /unlinkSync\(p\)/, why: 'フォルダビューの開閉・表示の状態の sidecar' },
+            { file: /\/shared\/notes-registry\.ts$/, line: /unlinkSync\(tmp\)/, why: 'レジストリを書くときの一時ファイル' },
+            { file: /\/shared\/pdf-export-host\.ts$/, line: /rmSync/, why: 'PDF 書き出しの一時ファイル・一時フォルダ' },
+        ];
+        const offending = output.split('\n').filter((l) => l.trim()).filter((l) => {
+            const file = l.slice(0, l.indexOf(':'));
+            return !ALLOWED.some((a) => a.file.test(file) && a.line.test(l));
+        });
+        expect(offending, 'ユーザーの文書・画像・添付を完全に消す API（ゴミ箱へ移すこと — spec 20261207-1323 D6）').toEqual([]);
     });
 });
 
@@ -276,6 +288,8 @@ test.describe('FR-7 All Notes Cleanup Mode (v7.2)', () => {
      * Helper: setup a note with .out, alive md, orphan md, alive image, orphan image
      * 実際の保存形式: node.images は outDir 基準の相対パス
      * (notesEditorProvider.ts:298 の path.relative(outDir, destPath) に準拠)
+     * spec 20261207-1323-cleanup-reference-safety D4 / D5: 今の置き方（flat — page md は note 直下・画像は images/）と台帳（outline.note）を
+     * 持つ note にする（台帳の無い note・移行していない pages/ の note は Clean Unused Files が候補を出さない）
      */
     function setupNote(mainFolderPath: string, opts: {
         outFileName: string;
@@ -287,22 +301,25 @@ test.describe('FR-7 All Notes Cleanup Mode (v7.2)', () => {
         const outFile = path.join(mainFolderPath, opts.outFileName);
         const outData = {
             title: 'Test',
-            pageDir: './pages',
+            pageDir: '.',
             nodes: {
-                // images は outDir 基準 → 'pages/images/xxx.png' (not './images/xxx.png')
-                a: { text: 'Node A', pageId: opts.aliveMdId, images: [`pages/images/${opts.aliveImageName}`] }
+                // images は outDir 基準 → 'images/xxx.png'
+                a: { text: 'Node A', pageId: opts.aliveMdId, images: [`images/${opts.aliveImageName}`] }
             }
         };
         fs.writeFileSync(outFile, JSON.stringify(outData, null, 2), 'utf8');
+        const outId = opts.outFileName.replace(/\.out$/, '');
+        fs.writeFileSync(path.join(mainFolderPath, 'outline.note'), JSON.stringify({
+            version: 1, rootIds: [outId], items: { [outId]: { type: 'file', id: outId, title: 'Test' } },
+        }), 'utf8');
 
-        const pagesDir = path.join(mainFolderPath, 'pages');
-        const imagesDir = path.join(pagesDir, 'images');
+        const imagesDir = path.join(mainFolderPath, 'images');
         fs.mkdirSync(imagesDir, { recursive: true });
 
         // alive md
-        fs.writeFileSync(path.join(pagesDir, `${opts.aliveMdId}.md`), 'alive page\n', 'utf8');
+        fs.writeFileSync(path.join(mainFolderPath, `${opts.aliveMdId}.md`), 'alive page\n', 'utf8');
         // orphan md (not referenced by any node.pageId)
-        fs.writeFileSync(path.join(pagesDir, opts.orphanMdName), 'orphan page\n', 'utf8');
+        fs.writeFileSync(path.join(mainFolderPath, opts.orphanMdName), 'orphan page\n', 'utf8');
         // alive image
         fs.writeFileSync(path.join(imagesDir, opts.aliveImageName), 'alive img', 'utf8');
         // orphan image
@@ -362,16 +379,17 @@ test.describe('FR-7 All Notes Cleanup Mode (v7.2)', () => {
             aliveImageName: 'live1.png',
             orphanImageName: 'unused1.png'
         });
-        // note2 は orphan なし
+        // note2 は orphan なし（flat の置き方 + 台帳 — spec 20261207-1323 D4 / D5）
         const outFile2 = path.join(note2, 'clean.out');
         fs.writeFileSync(outFile2, JSON.stringify({
             title: 'Clean',
-            pageDir: './pages',
+            pageDir: '.',
             nodes: { x: { text: 'x', pageId: 'xp1' } }
         }, null, 2), 'utf8');
-        const pagesDir2 = path.join(note2, 'pages');
-        fs.mkdirSync(pagesDir2);
-        fs.writeFileSync(path.join(pagesDir2, 'xp1.md'), 'alive', 'utf8');
+        fs.writeFileSync(path.join(note2, 'outline.note'), JSON.stringify({
+            version: 1, rootIds: ['clean'], items: { clean: { type: 'file', id: 'clean', title: 'Clean' } },
+        }), 'utf8');
+        fs.writeFileSync(path.join(note2, 'xp1.md'), 'alive', 'utf8');
 
         // Execute
         const grouped = await buildAllNotesCleanupGrouped([note1, note2]);
@@ -576,16 +594,25 @@ test.describe('v8 File Attachment Cleanup', () => {
         expect(liveFilesPass2.has(path.join(filesDir, 'unused.txt'))).toBe(false);
     });
 
+    /** spec 20261207-1323 D4: 台帳（outline.note）の無い note は Clean Unused Files が候補を出さない — 台帳を置く */
+    function writeLedger(dir: string, outIds: string[]): void {
+        const items: Record<string, unknown> = {};
+        for (const id of outIds) { items[id] = { type: 'file', id, title: id }; }
+        fs.writeFileSync(path.join(dir, 'outline.note'), JSON.stringify({ version: 1, rootIds: outIds, items }), 'utf8');
+    }
+
     test('DOD-20: Orphan files detected when not referenced', async () => {
         // Setup
         const outFile = path.join(tmpDir, 'test.out');
         const outData = {
             title: 'Test',
+            pageDir: '.',   // flat の置き方（ヒントの無い .out は移行の画面と同じく古い置き方とみなす — spec 20261207-1323 D5）
             nodes: {
                 a: { text: 'Node A', filePath: 'files/alive.pdf' }
             }
         };
         fs.writeFileSync(outFile, JSON.stringify(outData, null, 2), 'utf8');
+        writeLedger(tmpDir, ['test']);
 
         const filesDir = path.join(tmpDir, 'files');
         fs.mkdirSync(filesDir);
@@ -607,33 +634,28 @@ test.describe('v8 File Attachment Cleanup', () => {
     });
 
     test('DOD-20 (extended): File links in MD + node.filePath both tracked', async () => {
-        // Setup: combined scenario
+        // Setup: combined scenario（flat の置き方 + 台帳 — spec 20261207-1323 D4 / D5）
         const outFile = path.join(tmpDir, 'test.out');
         const outData = {
             title: 'Test',
-            pageDir: './pages',
+            pageDir: '.',
             nodes: {
                 a: { text: 'Node A', pageId: 'p1', filePath: 'files/attached.pdf' }
             }
         };
         fs.writeFileSync(outFile, JSON.stringify(outData, null, 2), 'utf8');
+        writeLedger(tmpDir, ['test']);
 
-        const pagesDir = path.join(tmpDir, 'pages');
         const filesDir = path.join(tmpDir, 'files');
-        fs.mkdirSync(pagesDir);
         fs.mkdirSync(filesDir);
 
-        // MD with file link (safe relative path without ..)
+        // MD with file link（page md は note 直下・添付は共有の files/）
         fs.writeFileSync(
-            path.join(pagesDir, 'p1.md'),
+            path.join(tmpDir, 'p1.md'),
             'Content: [📎 linked.xlsx](files/linked.xlsx)',
             'utf8'
         );
-
-        // Also create files/linked.xlsx inside pages for the MD link to resolve
-        const pageFilesDir = path.join(pagesDir, 'files');
-        fs.mkdirSync(pageFilesDir);
-        fs.writeFileSync(path.join(pageFilesDir, 'linked.xlsx'), 'linked from md', 'utf8');
+        fs.writeFileSync(path.join(filesDir, 'linked.xlsx'), 'linked from md', 'utf8');
 
         // Physical files at root level
         fs.writeFileSync(path.join(filesDir, 'attached.pdf'), 'attached', 'utf8');
@@ -701,8 +723,8 @@ test.describe('Notes Editor MD Cleanup (v0.207.92)', () => {
         };
         fs.writeFileSync(noteFile, JSON.stringify(structure, null, 2), 'utf8');
 
-        const mdRoot = path.join(tmpDir, '_notes_md');
-        fs.mkdirSync(mdRoot);
+        // flat の置き方（md 項目は note 直下 — spec 20261207-1323 D5: 移行していない _notes_md の note は候補を出さない）
+        const mdRoot = tmpDir;
         fs.writeFileSync(path.join(mdRoot, 'f1.md'), '# alive', 'utf8');
         fs.writeFileSync(path.join(mdRoot, 'orphan-1.md'), '# orphan 1', 'utf8');
         fs.writeFileSync(path.join(mdRoot, 'orphan-2.md'), '# orphan 2', 'utf8');
@@ -727,7 +749,8 @@ test.describe('Notes Editor MD Cleanup (v0.207.92)', () => {
         };
         fs.writeFileSync(noteFile, JSON.stringify(structure, null, 2), 'utf8');
 
-        const mdRoot = path.join(tmpDir, '_notes_md');
+        // flat の置き方（md 項目は note 直下・画像は共有の images/ — spec 20261207-1323 D5）
+        const mdRoot = tmpDir;
         const imagesDir = path.join(mdRoot, 'images');
         fs.mkdirSync(imagesDir, { recursive: true });
 
@@ -759,7 +782,8 @@ test.describe('Notes Editor MD Cleanup (v0.207.92)', () => {
         };
         fs.writeFileSync(noteFile, JSON.stringify(structure, null, 2), 'utf8');
 
-        const mdRoot = path.join(tmpDir, '_notes_md');
+        // flat の置き方（md 項目は note 直下・添付は共有の files/ — spec 20261207-1323 D5）
+        const mdRoot = tmpDir;
         const filesDir = path.join(mdRoot, 'files');
         fs.mkdirSync(filesDir, { recursive: true });
 
@@ -779,8 +803,9 @@ test.describe('Notes Editor MD Cleanup (v0.207.92)', () => {
         expect(orphanFiles.some(c => c.relPath.endsWith('doc.pdf'))).toBe(false);
     });
 
-    test('outline.note が無い古い note でも従来通り動作する (regression guard)', async () => {
-        // outline.note なし、.out ベースの旧 note 構造
+    test('outline.note が無い古い note は例外を出さず、候補を出さない（理由 ledger-missing — spec 20261207-1323 D4）', async () => {
+        // outline.note なし、.out ベースの旧 note 構造。台帳が無いと、note 直下の md のどれが Fractal のページかが分からない
+        // （登録した既存のフォルダの README.md などを「未使用」にしない — CEN-11 / CU-01）。開くと台帳ができる
         const outFile = path.join(tmpDir, 'test.out');
         fs.writeFileSync(outFile, JSON.stringify({
             title: 'Old',
@@ -794,10 +819,10 @@ test.describe('Notes Editor MD Cleanup (v0.207.92)', () => {
         fs.writeFileSync(path.join(pagesDir, 'orphan.md'), 'orphan', 'utf8');
 
         const candidates = await scanSingleNoteCore(tmpDir);
-
-        const orphanMd = candidates.filter(c => c.type === 'orphan-md');
-        expect(orphanMd.length).toBe(1);
-        expect(orphanMd[0].relPath).toContain('orphan.md');
+        expect(candidates).toEqual([]);
+        const { scanNoteCleanup } = await import('../../src/shared/cleanup-core');
+        const scan = await scanNoteCleanup(tmpDir);
+        expect(scan.skipped.map((s) => s.kind)).toContain('ledger-missing');
     });
 
     test('壊れた outline.note でも例外を出さず .out ベースの判定は維持される', async () => {

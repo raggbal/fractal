@@ -94,8 +94,8 @@ test.describe('canvas-model', () => {
     });
 
     test('AC-1: 未知の version は読み取り専用で、書き込み（変更・書き出し）を拒む。壊れた JSON は開かない', () => {
-        // version 2 は round2 D2 で知っている version になった — この版より新しい 3 で確かめる
-        const future = JSON.stringify({ version: 3, id: 'x', title: '', items: [{ id: 'a', type: 'sticky', x: 0, y: 0, w: 1, h: 1 }], edges: [] });
+        // version 2 は round2 D2、3 は spec 20261207-1140-canvas-lines D1（点の端の線）で知っている version になった — この版より新しい 4 で確かめる
+        const future = JSON.stringify({ version: 4, id: 'x', title: '', items: [{ id: 'a', type: 'sticky', x: 0, y: 0, w: 1, h: 1 }], edges: [] });
         const r = CM.parseCanvas(future);
         expect(r.ok).toBe(true);
         expect(r.readOnly).toBe(true);
@@ -240,7 +240,8 @@ test.describe('canvas-model', () => {
                 { id: 'e1', from: 'a', to: 'b' },                                   // 欄なし = 今までの形
                 { id: 'e2', from: 'a', to: 'b', fromEnd: 'arrow' },                 // 両端に矢じり
                 { id: 'e3', from: 'b', to: 'a', toEnd: 'none', label: 'L' },        // 矢じりなし
-                { id: 'e4', from: 'a', to: 'b', fromEnd: 'circle', toEnd: 42 },     // 知らない値 → 既定
+                // 知らない値（fromEnd: 'circle' など）は spec 20261207-1140-canvas-lines D1（2026-12-07 改め）で「既定に直して捨てる」から
+                // 「残して既定で描く（version 3）」に変わった — test/unit/canvas-model.spec.ts の LN-AC-1 で確かめる
                 { id: 'e5', from: 'a', to: 'b', fromEnd: 'none', toEnd: 'arrow' },  // 既定と同じ値は書かない
             ],
         };
@@ -252,14 +253,12 @@ test.describe('canvas-model', () => {
             { id: 'e1', from: 'a', to: 'b' },
             { id: 'e2', from: 'a', to: 'b', fromEnd: 'arrow' },
             { id: 'e3', from: 'b', to: 'a', label: 'L', toEnd: 'none' },
-            { id: 'e4', from: 'a', to: 'b' },
             { id: 'e5', from: 'a', to: 'b' },
         ]);
         expect(c.edges.map((e: any) => CM.edgeEnds(e))).toEqual([
             { fromEnd: 'none', toEnd: 'arrow' },
             { fromEnd: 'arrow', toEnd: 'arrow' },
             { fromEnd: 'none', toEnd: 'none' },
-            { fromEnd: 'none', toEnd: 'arrow' },
             { fromEnd: 'none', toEnd: 'arrow' },
         ]);
         expect(CM.edgeEnds({ fromEnd: 'circle', toEnd: null })).toEqual({ fromEnd: 'none', toEnd: 'arrow' });
@@ -332,7 +331,8 @@ test.describe('canvas-model round2', () => {
     const versionOf = (c: any) => JSON.parse(CM.serializeCanvas(c)).version;
 
     test('R2-AC-1: file の item・線の style / width を使うと version 2 で書かれ、使わなければ version 1 のまま。一度 2 になったら使うのをやめても 2', () => {
-        expect(CM.CURRENT_VERSION).toBe(2);
+        // 3 = spec 20261207-1140-canvas-lines D1（点の端の線・rc.9 が既定に直す知らない値）— 3 の決まりは LN-AC-1
+        expect(CM.CURRENT_VERSION).toBe(3);
         expect(CM.BASE_VERSION).toBe(1);
         // 使わない: 今までの種類・欄（端の矢じり・色・ラベル・既定と同じ線）だけなら version 1
         const c = CM.createCanvas({ id: 'c', title: 't' });
@@ -398,11 +398,13 @@ test.describe('canvas-model round2', () => {
         expect(oldWithFile.canvas.items[0]).toMatchObject({ type: 'file', src: 'files/a.txt', name: 'a.txt' });
         // version 2 の中身（新しい種類・欄なし）は 2 のまま書く（下げない）
         expect(versionOf(CM.parseCanvas(JSON.stringify({ version: 2, id: 'v', items: [], edges: [] })).canvas)).toBe(2);
-        // 読み取り専用はこの版より新しい version（3 以上）だけ
+        // 読み取り専用はこの版より新しい version（4 以上 — 3 は spec 20261207-1140-canvas-lines D1 で知っている version）だけ
         expect(CM.parseCanvas(JSON.stringify({ version: 2, items: [], edges: [] }))).toMatchObject({ ok: true, readOnly: false });
-        expect(CM.parseCanvas(JSON.stringify({ version: 3, items: [], edges: [] }))).toMatchObject({ ok: true, readOnly: true, error: 'unknown-version' });
+        expect(CM.parseCanvas(JSON.stringify({ version: 3, items: [], edges: [] }))).toMatchObject({ ok: true, readOnly: false });
+        expect(CM.parseCanvas(JSON.stringify({ version: 4, items: [], edges: [] }))).toMatchObject({ ok: true, readOnly: true, error: 'unknown-version' });
         expect(CM.isWritable({ version: 2, items: [], edges: [] })).toBe(true);
-        expect(CM.isWritable({ version: 3, items: [], edges: [] })).toBe(false);
+        expect(CM.isWritable({ version: 3, items: [], edges: [] })).toBe(true);
+        expect(CM.isWritable({ version: 4, items: [], edges: [] })).toBe(false);
         expect(CM.isWritable({ version: 1.5, items: [], edges: [] })).toBe(false);
     });
 
@@ -558,5 +560,713 @@ test.describe('canvas-model round2', () => {
         CM.addItem(k, 'file', { src: 'files/a.pdf' });
         expect(CM.listUnknownSrcsLoose(k)).toEqual([]);
         expect(CM.listUnknownSrcsLoose(null)).toEqual([]);
+    });
+});
+
+// spec 20261207-1140-canvas-lines D1 / D2 / D6 / D7 / D8（線の端 = item + 付く位置 か 点・線の形・version 2 / 3・知らない値を残す）
+test.describe('canvas-model lines', () => {
+    const versionOf = (c: any) => JSON.parse(CM.serializeCanvas(c)).version;
+    const box = (id: string, x: number, y: number, w = 100, h = 100) => ({ id, type: 'shape', x, y, w, h, text: '', color: 'blue', shape: 'rect' });
+
+    test('LN-AC-1: 今の from / to の canvas はそのまま読めて同じ文字列で書き出す（version 1 のまま）。付く位置・route を使うと 2、点の端を使うと 3。付く位置は 0〜1 に丸めて中心は書かない', () => {
+        // 今の形（from / to だけ）: 読んで書いても同じ文字列・version 1
+        const old = {
+            version: 1, id: 'c', title: '',
+            items: [box('a', 0, 0), box('b', 300, 0)],
+            edges: [{ id: 'e1', from: 'a', to: 'b', label: 'L' }, { id: 'e2', from: 'b', to: 'a', toEnd: 'none' }],
+        };
+        const text = JSON.stringify(old, null, 2) + '\n';
+        const r = CM.parseCanvas(text);
+        expect(r).toMatchObject({ ok: true, readOnly: false });
+        expect(CM.serializeCanvas(r.canvas)).toBe(text);
+        expect(r.canvas.version).toBe(1);
+
+        // 付く位置（D1）: { x, y } は箱の中の割合。0〜1 に丸め、中心（0.5, 0.5 — 欄が無いのと同じ描き方）は書かない → version 3（rc.9 では読み取り専用 — D1 2026-12-07 改め）。
+        // item = 持ち主の item（D1 2026-12-07 追記 — rc.9 の向きの反対を読み直しで直す。渡した item は今の端に書き直す）
+        const c = CM.createCanvas({ id: 'c' });
+        CM.addItem(c, 'shape', { id: 'a', x: 0, y: 0, w: 100, h: 100 });
+        CM.addItem(c, 'shape', { id: 'b', x: 300, y: 0, w: 100, h: 100 });
+        const e = CM.addEdge(c, 'a', 'b', { fromAnchor: { x: 1.4, y: -0.2, item: 'zz' }, toAnchor: { x: 0.5, y: 0.5 } });
+        expect(e).toEqual({ id: e.id, from: 'a', fromAnchor: { x: 1, y: 0, item: 'a' }, to: 'b' });
+        expect(c.version).toBe(3);
+        expect(versionOf(c)).toBe(3);
+        // 書き出しのキーの順: 端ごと（from・付く位置・点 → to …）、その後ろに今までの欄
+        expect(Object.keys(JSON.parse(CM.serializeCanvas(c)).edges[0])).toEqual(['id', 'from', 'fromAnchor', 'to']);
+
+        // route（D6）: 'elbow' / 'curve' は 2・'straight'（既定）は書かない・知らない値は updateEdge では書かない
+        const d = CM.createCanvas({ id: 'd' });
+        CM.addItem(d, 'sticky', { id: 'a' });
+        CM.addItem(d, 'sticky', { id: 'b', x: 300 });
+        const de = CM.addEdge(d, 'a', 'b', { route: 'straight' });
+        expect(de).toEqual({ id: de.id, from: 'a', to: 'b' });
+        expect(versionOf(d)).toBe(1);
+        CM.updateEdge(d, de.id, { route: 'zigzag' });
+        expect(CM.findEdge(d, de.id)).not.toHaveProperty('route');
+        expect(versionOf(d)).toBe(1);
+        CM.updateEdge(d, de.id, { route: 'elbow' });
+        expect(CM.findEdge(d, de.id).route).toBe('elbow');
+        expect(CM.edgeRoute(CM.findEdge(d, de.id))).toBe('elbow');
+        expect(versionOf(d)).toBe(2);
+        CM.updateEdge(d, de.id, { route: 'straight' });   // 既定へ戻しても version は 2 のまま（下げない）
+        expect(CM.findEdge(d, de.id)).toEqual({ id: de.id, from: 'a', to: 'b' });
+        expect(versionOf(d)).toBe(2);
+        expect(CM.EDGE_ROUTES).toEqual(['straight', 'elbow', 'curve']);
+
+        // 点の端（片方でも）→ version 3（rc.9 の normalizeCanvas は端の item が無い線を捨てる — rc.9 では読み取り専用）
+        const p = CM.createCanvas({ id: 'p' });
+        CM.addItem(p, 'sticky', { id: 'a' });
+        const dangling = CM.addEdge(p, 'a', null, { toPoint: { x: 400, y: '120' } });
+        expect(dangling).toEqual({ id: dangling.id, from: 'a', toPoint: { x: 400, y: 120 } });
+        expect(p.version).toBe(3);
+        const free = CM.addEdge(p, null, '', { fromPoint: { x: 0, y: 300 }, toPoint: { x: 200, y: 300 }, label: '自由' });
+        expect(free).toEqual({ id: free.id, fromPoint: { x: 0, y: 300 }, toPoint: { x: 200, y: 300 }, label: '自由' });
+        expect(CM.edgeHasFreeEnd(free)).toBe(true);
+        expect(CM.edgeHasFreeEnd(CM.addEdge(p, 'a', null, { toPoint: { x: 1, y: 1 } }))).toBe(true);
+        // 点の無い点の端・無い item・自分へのループは作らない
+        expect(CM.addEdge(p, 'a', null, {})).toBeNull();
+        expect(CM.addEdge(p, null, 'a', { fromPoint: { x: 'x', y: 0 } })).toBeNull();
+        expect(CM.addEdge(p, 'nope', null, { toPoint: { x: 0, y: 0 } })).toBeNull();
+        expect(CM.addEdge(p, 'a', 'a', {})).toBeNull();
+        // 点の端には付く位置を書かない
+        expect(CM.addEdge(p, null, 'a', { fromPoint: { x: 9, y: 9 }, fromAnchor: { x: 0, y: 0 } })).not.toHaveProperty('fromAnchor');
+        const out = JSON.parse(CM.serializeCanvas(p));
+        expect(out.version).toBe(3);
+        expect(Object.keys(out.edges[1])).toEqual(['id', 'fromPoint', 'toPoint', 'label']);
+
+        // 読み込み: 点の端は残り（指す item が無くても点があれば点）、どちらも無い端・同じ item の両端は捨てる（今までどおり）。
+        // 付く位置は 0〜1 に丸め、中心は書かず、点の端の付く位置・付く端の点は捨てる
+        const raw = {
+            version: 3, id: 'r', items: [box('a', 0, 0), box('b', 300, 0)],
+            edges: [
+                { id: 'k1', from: 'a', toPoint: { x: 500, y: 50 } },
+                { id: 'k2', from: 'gone', fromPoint: { x: 10, y: 20 }, to: 'b', toAnchor: { x: 0.5, y: 0.5 } },
+                { id: 'k3', from: 'a', to: 'gone' },
+                { id: 'k4', fromPoint: { x: 1 }, to: 'b' },
+                { id: 'k5', from: 'a', to: 'a' },
+                { id: 'k6', from: 'a', fromAnchor: { x: 2, y: 0.25 }, fromPoint: { x: 1, y: 1 }, toPoint: { x: 3, y: 4 }, toAnchor: { x: 0, y: 0 } },
+            ],
+        };
+        const rr = CM.parseCanvas(JSON.stringify(raw));
+        expect(rr).toMatchObject({ ok: true, readOnly: false });
+        expect(rr.canvas.edges).toEqual([
+            { id: 'k1', from: 'a', toPoint: { x: 500, y: 50 } },
+            { id: 'k2', fromPoint: { x: 10, y: 20 }, to: 'b' },
+            { id: 'k6', from: 'a', fromAnchor: { x: 1, y: 0.25, item: 'a' }, toPoint: { x: 3, y: 4 } },
+        ]);
+        expect(rr.canvas.version).toBe(3);
+        expect(CM.serializeCanvas(CM.parseCanvas(CM.serializeCanvas(rr.canvas)).canvas)).toBe(CM.serializeCanvas(rr.canvas));
+        // 点の端を持たない version 3 の中身も 3 のまま（下げない）
+        expect(versionOf(CM.parseCanvas(JSON.stringify({ version: 3, id: 'v', items: [], edges: [] })).canvas)).toBe(3);
+    });
+
+    test('LN-AC-1: item を消すと付いていた線は消え（今までどおり）、片方だけ付いていた線（もう片方が点）は消した側の端をその場の点にして残す（D8）', () => {
+        const c = CM.parseCanvas(JSON.stringify({
+            version: 3, id: 'c', items: [box('a', 0, 0), box('b', 300, 0), box('d', 0, 300)],
+            edges: [
+                { id: 'ab', from: 'a', to: 'b' },                                          // 両端とも item — a を消すと消える
+                { id: 'ap', from: 'a', toPoint: { x: 50, y: 250 } },                       // a の中心から下へ — a の下の縁 (50, 100) が点に
+                { id: 'pa', fromPoint: { x: 400, y: 50 }, to: 'a', toAnchor: { x: 1, y: 0.25 } },   // 付く位置 (100, 25) が点に
+                { id: 'ae', from: 'a', to: 'b', route: 'elbow' },
+                { id: 'dp', from: 'd', toPoint: { x: 500, y: 500 } },                      // 消さない item の線は変わらない
+                { id: 'ad', from: 'a', to: 'd' },
+            ],
+        })).canvas;
+        const removed = CM.removeItems(c, ['a']);
+        expect(removed.sort()).toEqual(['ab', 'ad', 'ae']);
+        expect(c.edges).toEqual([
+            { id: 'ap', fromPoint: { x: 50, y: 100 }, toPoint: { x: 50, y: 250 } },
+            { id: 'pa', fromPoint: { x: 400, y: 50 }, toPoint: { x: 100, y: 25 } },
+            { id: 'dp', from: 'd', toPoint: { x: 500, y: 500 } },
+        ]);
+        // 両端とも消す item に付いた線は消える。点になった線は両端とも点（線ごと動かせる）
+        const dpEnd = CM.edgeGeometries(c).dp;   // d の中心 (50, 350) から (500, 500) へ向かう線が d の右の縁と交わる点
+        expect([dpEnd.x1, dpEnd.y1]).toEqual([100, 350 + 150 * (50 / 450)]);
+        expect(CM.removeItems(c, ['b', 'd'])).toEqual([]);
+        expect(c.edges.map((e: any) => e.id)).toEqual(['ap', 'pa', 'dp']);
+        expect(c.edges[2]).toEqual({ id: 'dp', fromPoint: { x: dpEnd.x1, y: dpEnd.y1 }, toPoint: { x: 500, y: 500 } });
+        expect(versionOf(c)).toBe(3);
+        // 折れ線・曲線の端も、描いている端の位置が点になる（形を決める関数が同じ）
+        const k = CM.parseCanvas(JSON.stringify({
+            version: 3, id: 'k', items: [box('a', 0, 0)],
+            edges: [{ id: 'el', from: 'a', toPoint: { x: 400, y: 300 }, route: 'elbow' }, { id: 'cu', from: 'a', toPoint: { x: 50, y: -300 }, route: 'curve' }],
+        })).canvas;
+        const g = CM.edgeGeometries(k);
+        const ends = [[g.el.x1, g.el.y1], [g.cu.x1, g.cu.y1]];
+        CM.removeItems(k, ['a']);
+        expect(k.edges.map((e: any) => [e.fromPoint.x, e.fromPoint.y])).toEqual(ends);
+        expect(ends).toEqual([[100, 50], [50, 0]]);   // 右の辺の真ん中・上の辺の真ん中
+    });
+
+    test('LN-AC-1: 線のコピー貼り付け（点の端もずらす・選んだ線の、取り出さない item に付いた端は点になる）・端の付け替え・線ごと動かす・向きの反対（付く位置・点も入れ替え）。自分へのループは作らない', () => {
+        const c = CM.parseCanvas(JSON.stringify({
+            version: 3, id: 'c', items: [box('a', 0, 0), box('b', 300, 0)],
+            edges: [
+                { id: 'ab', from: 'a', fromAnchor: { x: 1, y: 0.25 }, to: 'b', route: 'elbow', style: 'dashed' },
+                { id: 'fr', fromPoint: { x: 0, y: 300 }, toPoint: { x: 200, y: 300 }, label: '自由', toEnd: 'none' },
+                { id: 'ap', from: 'a', toPoint: { x: 50, y: 250 } },
+            ],
+        })).canvas;
+        // 今までどおり: item だけを選ぶと、両端がその中の線だけ
+        expect(CM.extractFragment(c, ['a', 'b']).edges.map((e: any) => e.id)).toEqual(['ab']);
+        expect(CM.extractFragment(c, ['a']).edges).toEqual([]);
+        // 選んだ線: 自由な線はそのまま、取り出さない item（b）に付いていた端はその場の点に
+        const frag = CM.extractFragment(c, ['a'], ['fr', 'ab', 'ap']);
+        const g = CM.edgeGeometries(c);
+        expect(frag.edges).toEqual([
+            { id: 'ab', from: 'a', fromAnchor: { x: 1, y: 0.25, item: 'a' }, toPoint: { x: g.ab.x2, y: g.ab.y2 }, route: 'elbow', style: 'dashed' },
+            { id: 'fr', fromPoint: { x: 0, y: 300 }, toPoint: { x: 200, y: 300 }, label: '自由', toEnd: 'none' },
+            { id: 'ap', from: 'a', toPoint: { x: 50, y: 250 } },
+        ]);
+        // 貼る: item の id は振り直し・付いた端は貼った item へ・点は item と同じだけずらす。out.edges に貼った線
+        const out: any = {};
+        const ids = CM.pasteFragment(c, frag, 20, 10, out);
+        expect(ids).toHaveLength(1);
+        expect(out.edges).toHaveLength(3);
+        const pasted = out.edges.map((id: string) => CM.findEdge(c, id));
+        // 付く位置の持ち主は貼った item に書き直す
+        expect(pasted[0]).toMatchObject({ from: ids[0], fromAnchor: { x: 1, y: 0.25, item: ids[0] }, toPoint: { x: g.ab.x2 + 20, y: g.ab.y2 + 10 }, route: 'elbow', style: 'dashed' });
+        expect(pasted[1]).toMatchObject({ fromPoint: { x: 20, y: 310 }, toPoint: { x: 220, y: 310 }, label: '自由', toEnd: 'none' });
+        expect(pasted[2]).toMatchObject({ from: ids[0], toPoint: { x: 70, y: 260 } });
+        // 線だけの断片も貼れる（別のキャンバスへ）。付いていた item が断片に無い端は、点があれば点・無ければその線は貼らない
+        const other = CM.createCanvas({ id: 'o' });
+        const o2: any = {};
+        expect(CM.pasteFragment(other, { items: [], edges: [frag.edges[1], { id: 'x', from: 'missing', to: 'missing2' }, { id: 'y', from: 'missing', fromPoint: { x: 5, y: 5 }, toPoint: { x: 9, y: 9 } }] }, 0, 0, o2)).toEqual([]);
+        expect(o2.edges).toHaveLength(2);
+        expect(other.edges.map((e: any) => [e.fromPoint, e.toPoint])).toEqual([[{ x: 0, y: 300 }, { x: 200, y: 300 }], [{ x: 5, y: 5 }, { x: 9, y: 9 }]]);
+        expect(versionOf(other)).toBe(3);
+
+        // 端の付け替え（D5）: item へ（付く位置つき・中心は書かない）・点へ・もう片方と同じ item は付けない（null — 変えない）
+        expect(CM.setEdgeEnd(c, 'fr', 'to', { item: 'b', anchor: { x: 0, y: 0.5 } })).toMatchObject({ fromPoint: { x: 0, y: 300 }, to: 'b', toAnchor: { x: 0, y: 0.5, item: 'b' } });
+        expect(CM.findEdge(c, 'fr')).not.toHaveProperty('toPoint');
+        expect(CM.setEdgeEnd(c, 'fr', 'to', { item: 'b', anchor: { x: 0.5, y: 0.5 } })).not.toHaveProperty('toAnchor');
+        expect(CM.setEdgeEnd(c, 'fr', 'from', { item: 'b' })).toBeNull();                 // to も b — 自分へのループは作らない
+        expect(CM.findEdge(c, 'fr')).toMatchObject({ fromPoint: { x: 0, y: 300 }, to: 'b' });
+        expect(CM.setEdgeEnd(c, 'fr', 'from', { item: 'nope' })).toBeNull();
+        expect(CM.setEdgeEnd(c, 'fr', 'from', { point: { x: 'a', y: 1 } })).toBeNull();
+        expect(CM.setEdgeEnd(c, 'ab', 'to', { point: { x: 700, y: 80 } })).toEqual({ id: 'ab', from: 'a', fromAnchor: { x: 1, y: 0.25, item: 'a' }, toPoint: { x: 700, y: 80 }, route: 'elbow', style: 'dashed' });
+        expect(CM.setEdgeEnd(c, 'ab', 'to', { item: 'b' })).toEqual({ id: 'ab', from: 'a', fromAnchor: { x: 1, y: 0.25, item: 'a' }, to: 'b', route: 'elbow', style: 'dashed' });
+
+        // 線ごと動かす: 点の端だけが動き、付いた端は item に付いたまま
+        CM.setEdgeEnd(c, 'fr', 'to', { point: { x: 200, y: 300 } });
+        expect(CM.moveEdges(c, ['fr', 'ap', 'ab'], 5, -5)).toBe(3);
+        expect(CM.findEdge(c, 'fr')).toMatchObject({ fromPoint: { x: 5, y: 295 }, toPoint: { x: 205, y: 295 } });
+        expect(CM.findEdge(c, 'ap')).toMatchObject({ from: 'a', toPoint: { x: 55, y: 245 } });
+        expect(CM.findEdge(c, 'ab')).toMatchObject({ from: 'a', to: 'b' });
+
+        // 向きの反対: 付く位置・点も端と一緒に入れ替わる（矢じりの欄は始点・終点のまま。持ち主の item も付く位置と一緒）
+        CM.reverseEdges(c, ['ab', 'ap']);
+        expect(CM.findEdge(c, 'ab')).toEqual({ id: 'ab', from: 'b', to: 'a', toAnchor: { x: 1, y: 0.25, item: 'a' }, route: 'elbow', style: 'dashed' });
+        expect(CM.findEdge(c, 'ap')).toEqual({ id: 'ap', fromPoint: { x: 55, y: 245 }, to: 'a' });
+    });
+
+    test('LN-AC-1: 知っている欄の知らない値（図形の shape・線の fromEnd / toEnd / style / width / route・形の違う付く位置）は読み・書き出し・コピー貼り付けで残り、描くときは既定。rc.9 が既定に直す値を持つ canvas は version 3', () => {
+        const raw = {
+            version: 1, id: 'c', title: '',
+            items: [{ ...box('a', 0, 0), shape: 'hexagon' }, box('b', 300, 0)],
+            edges: [
+                { id: 'e1', from: 'a', to: 'b', fromEnd: 'circle', toEnd: 42, style: 'wavy', width: { px: 3 } },
+                { id: 'e2', from: 'b', to: 'a', route: 'orthogonal-smart', fromAnchor: 'top' },
+            ],
+        };
+        const c = CM.parseCanvas(JSON.stringify(raw)).canvas;
+        expect(c.items[0].shape).toBe('hexagon');
+        expect(c.edges).toEqual([
+            { id: 'e1', from: 'a', to: 'b', fromEnd: 'circle', toEnd: 42, style: 'wavy', width: { px: 3 } },
+            { id: 'e2', from: 'b', fromAnchor: 'top', to: 'a', route: 'orthogonal-smart' },
+        ]);
+        // 描くときは既定（矢じり = 終点だけ・実線・ふつう・直線・中心）
+        expect(CM.edgeEnds(c.edges[0])).toEqual({ fromEnd: 'none', toEnd: 'arrow' });
+        expect(CM.edgeStroke(c.edges[0])).toEqual({ style: 'solid', width: 'normal' });
+        expect(CM.edgeRoute(c.edges[1])).toBe('straight');
+        const g2 = CM.edgeGeometry(c, c.edges[1]);   // 知らない route・付く位置 = 直線・中心（中心どうしを結ぶ向きで縁を切る — 今までの形）
+        expect(g2.kind).toBe('line');
+        expect([g2.x1, g2.y1, g2.x2, g2.y2]).toEqual([300, 50, 100, 50]);
+        // 同じ 2 つの間の束（中心どうしの直線 2 本）としてずらす — 知らない付く位置も中心と同じ
+        const g = CM.edgeGeometries(c);
+        expect([g.e1.kind, g.e2.kind]).toEqual(['quad', 'quad']);
+        // rc.9 は shape・fromEnd / toEnd・style / width の知らない値を既定に直して捨てる → version 3（rc.9 では読み取り専用）
+        expect(c.version).toBe(3);
+        const json = CM.serializeCanvas(c);
+        expect(JSON.parse(json).items[0].shape).toBe('hexagon');
+        expect(JSON.parse(json).edges).toEqual(c.edges);
+        expect(CM.serializeCanvas(CM.parseCanvas(json).canvas)).toBe(json);
+        // route・付く位置の知らない値だけ（rc.9 は知らない欄として残す）なら上げない
+        const r2 = CM.parseCanvas(JSON.stringify({ version: 1, id: 'r', items: [box('a', 0, 0), box('b', 300, 0)], edges: [{ id: 'e', from: 'a', to: 'b', route: 'spline', toAnchor: [0, 1] }] })).canvas;
+        expect(r2.edges[0]).toEqual({ id: 'e', from: 'a', to: 'b', toAnchor: [0, 1], route: 'spline' });
+        expect(versionOf(r2)).toBe(1);
+        // 付く位置の知らない欄（新しい版が足した欄 — 例: offset）は、中心（0.5, 0.5）でも捨てない（中心でないものと同じ — 描くときは中心）。
+        // x・y・item だけの中心は今までどおり書かない（欄が無いのと同じ描き方）
+        const r3 = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'r3', items: [box('a', 0, 0), box('b', 300, 0)],
+            edges: [
+                { id: 'e1', from: 'a', fromAnchor: { x: 0.5, y: 0.5, offset: 12 }, to: 'b', toAnchor: { x: 0.3, y: 0.5, offset: 12 } },
+                { id: 'e2', from: 'a', fromAnchor: { x: 0.5, y: 0.5, item: 'a' }, to: 'b' },
+            ],
+        })).canvas;
+        expect(r3.edges).toEqual([
+            { id: 'e1', from: 'a', fromAnchor: { x: 0.5, y: 0.5, offset: 12, item: 'a' }, to: 'b', toAnchor: { x: 0.3, y: 0.5, offset: 12, item: 'b' } },
+            { id: 'e2', from: 'a', to: 'b' },
+        ]);
+        expect(CM.serializeCanvas(CM.parseCanvas(CM.serializeCanvas(r3)).canvas)).toBe(CM.serializeCanvas(r3));
+        const g3 = CM.edgeGeometry(r3, r3.edges[0]);   // 中心の付く位置 = 中心向き（縁で切る）
+        expect([g3.x1, g3.y1]).toEqual([100, 50]);
+        // コピー貼り付けでも残る
+        const other = CM.createCanvas({ id: 'o' });
+        CM.pasteFragment(other, CM.extractFragment(c, ['a', 'b']), 0, 0);
+        expect(other.items[0].shape).toBe('hexagon');
+        expect(other.edges.map((e: any) => [e.fromEnd, e.toEnd, e.style, e.width, e.route, e.fromAnchor])).toEqual([
+            ['circle', 42, 'wavy', { px: 3 }, undefined, undefined], [undefined, undefined, undefined, undefined, 'orthogonal-smart', 'top'],
+        ]);
+        expect(versionOf(other)).toBe(3);
+        // この版が書く値（作る・変える）は知っている値だけ（今までどおり）
+        expect(CM.addItem(other, 'shape', { shape: 'hexagon' }).shape).toBe('rect');
+        CM.updateEdge(other, other.edges[0].id, { style: 'dotted' });
+        expect(other.edges[0].style).toBe('dotted');
+        // 知らない値の中の src も「使っている」に数える（Clean Unused Files が消さない）
+        const s = CM.parseCanvas(JSON.stringify({ version: 2, id: 's', items: [{ ...box('a', 0, 0), shape: { kind: 'icon', src: 'images/icon.svg' } }, box('b', 300, 0)], edges: [{ id: 'e', from: 'a', to: 'b', route: { kind: 'manual', marker: { src: 'images/m.svg' } } }] })).canvas;
+        expect(CM.listUnknownSrcsLoose(s).sort()).toEqual(['images/icon.svg', 'images/m.svg']);
+    });
+
+    test('LN-AC-1: 線の形 — 付く位置は大きさを変えても同じ割合の場所・中心の近く（幅・高さの 20% 以内）は中心に吸い付く・折れ線は軸に沿って曲がる・曲線・束のずらしは付く位置が同じときだけ', () => {
+        const c = CM.createCanvas({ id: 'c' });
+        const a = CM.addItem(c, 'shape', { id: 'a', x: 0, y: 0, w: 100, h: 100 });
+        const b = CM.addItem(c, 'shape', { id: 'b', x: 400, y: 200, w: 200, h: 100 });
+        // anchorAt（D2）: 離した点の割合。中心から 20% 以内は中心（null）
+        expect(CM.anchorAt(b, 590, 225)).toEqual({ x: 0.95, y: 0.25 });
+        expect(CM.anchorAt(b, 540, 260)).toBeNull();      // (0.7, 0.6) — 中心に吸い付く
+        expect(CM.anchorAt(b, 541, 250)).toEqual({ x: 0.705, y: 0.5 });
+        expect(CM.anchorAt(b, 1000, -50)).toEqual({ x: 1, y: 0 });   // 箱の外は縁に丸める
+        expect(CM.CENTER_SNAP).toBe(0.2);
+        // 付く位置の端は、その点で終わる。大きさを変えても同じ割合の場所
+        const e = CM.addEdge(c, 'a', 'b', { toAnchor: CM.anchorAt(b, 590, 225) });
+        let g = CM.edgeGeometries(c)[e.id];
+        expect([g.x2, g.y2]).toEqual([590, 225]);
+        expect([g.x1, g.y1]).toEqual([100, 50 + 175 * (50 / 540)]);   // a は中心 → 付く位置の点 (590, 225) へ向かう線を a の縁で切る
+        CM.updateItem(c, 'b', { x: 400, y: 200, w: 400, h: 300 });
+        g = CM.edgeGeometries(c)[e.id];
+        expect([g.x2, g.y2]).toEqual([400 + 0.95 * 400, 200 + 0.25 * 300]);
+        // 折れ線: どの線分も横か縦（軸に沿う）・1〜2 回曲がる・端は付く位置 / 縁の真ん中
+        CM.updateEdge(c, e.id, { route: 'elbow' });
+        g = CM.edgeGeometries(c)[e.id];
+        expect(g.kind).toBe('poly');
+        for (let i = 0; i + 1 < g.pts.length; i++) {
+            const p = g.pts[i], q = g.pts[i + 1];
+            expect(p.x === q.x || p.y === q.y, JSON.stringify(g.pts)).toBe(true);
+        }
+        expect(g.pts.length - 2).toBeGreaterThanOrEqual(1);
+        expect(g.pts.length - 2).toBeLessThanOrEqual(2);
+        expect(g.pts[0]).toEqual({ x: 100, y: 50 });                     // a は中心 → b へ向かう辺（右）の真ん中から
+        expect(g.pts[g.pts.length - 1]).toEqual({ x: 780, y: 275 });     // b の付く位置
+        // 並んだ 2 つ: 曲がらない（まっすぐ）。斜め: Z の形（2 回）
+        const z = CM.createCanvas({ id: 'z' });
+        CM.addItem(z, 'sticky', { id: 'p', x: 0, y: 0, w: 100, h: 100 });
+        CM.addItem(z, 'sticky', { id: 'q', x: 300, y: 0, w: 100, h: 100 });
+        CM.addItem(z, 'sticky', { id: 'r', x: 300, y: 300, w: 100, h: 100 });
+        const pq = CM.addEdge(z, 'p', 'q', { route: 'elbow' }), pr = CM.addEdge(z, 'p', 'r', { route: 'elbow' });
+        const gz = CM.edgeGeometries(z);
+        expect(gz[pq.id].pts).toEqual([{ x: 100, y: 50 }, { x: 300, y: 50 }]);
+        expect(gz[pr.id].pts).toEqual([{ x: 100, y: 50 }, { x: 200, y: 50 }, { x: 200, y: 350 }, { x: 300, y: 350 }]);
+        expect([gz[pr.id].mx, gz[pr.id].my]).toEqual([200, 200]);        // 長さの真ん中
+        // 付く位置が反対の側でも、箱を通らずに回る（引き返さない）
+        const back = CM.addEdge(z, 'p', 'q', { fromAnchor: { x: 0, y: 0.5 }, toAnchor: { x: 1, y: 0.5 }, route: 'elbow' });
+        const gb = CM.edgeGeometries(z)[back.id];
+        for (let i = 0; i + 1 < gb.pts.length; i++) { const p = gb.pts[i], q = gb.pts[i + 1]; expect(p.x === q.x || p.y === q.y).toBe(true); }
+        const inside = (pt: any, it: any) => pt.x > it.x + 1 && pt.x < it.x + it.w - 1 && pt.y > it.y + 1 && pt.y < it.y + it.h - 1;
+        for (const pt of CM.edgePathPoints(gb)) { expect(inside(pt, { x: 0, y: 0, w: 100, h: 100 }) || inside(pt, { x: 300, y: 0, w: 100, h: 100 })).toBe(false); }
+        expect(gb.pts[0]).toEqual({ x: 0, y: 50 });
+        expect(gb.pts[1].x).toBeLessThan(0);                             // 左へ出てから回る
+        // 曲線: 3 次ベジェ。端は折れ線と同じ辺から、その向きへ制御点
+        CM.updateEdge(z, pr.id, { route: 'curve' });
+        const gc = CM.edgeGeometries(z)[pr.id];
+        expect(gc.kind).toBe('cubic');
+        expect([gc.x1, gc.y1, gc.x2, gc.y2]).toEqual([100, 50, 300, 350]);
+        expect(gc.c1y).toBe(50);
+        expect(gc.c1x).toBeGreaterThan(100);
+        expect(gc.c2x).toBeLessThan(300);
+        // 束のずらし（D7）: 同じ 2 つを同じ付く位置（両方とも中心も）で結ぶ線。付く位置が違う・点の端の線はずらさない
+        const k = CM.createCanvas({ id: 'k' });
+        CM.addItem(k, 'sticky', { id: 'p', x: 0, y: 0, w: 100, h: 100 });
+        CM.addItem(k, 'sticky', { id: 'q', x: 400, y: 0, w: 100, h: 100 });
+        const k1 = CM.addEdge(k, 'p', 'q'), k2 = CM.addEdge(k, 'q', 'p');
+        const k3 = CM.addEdge(k, 'p', 'q', { fromAnchor: { x: 1, y: 0 } });
+        const k4 = CM.addEdge(k, 'p', 'q', { fromAnchor: { x: 1, y: 0 } });
+        const k6 = CM.addEdge(k, 'p', null, { toPoint: { x: 450, y: 50 } });
+        const gk = CM.edgeGeometries(k);
+        expect([k1, k2, k3, k4, k6].map((x: any) => gk[x.id].kind)).toEqual(['quad', 'quad', 'quad', 'quad', 'line']);
+        expect(gk[k1.id].cy).toBeCloseTo(-gk[k2.id].cy + 100, 6);       // 反対側に膨らむ
+        expect([gk[k3.id].x1, gk[k3.id].y1]).toEqual([100, 0]);          // 付く位置の端はその点（束でも）
+        // 折れ線・曲線も束にしてずらす（D7 — 重なると下の線をクリックでも右クリックでも選べない）。A→B と B→A の折れ線は、id の小さい
+        // item から求めた形を反対側へ 20 ずつ平行に（付く位置の無い端は辺に沿って）。直角のまま
+        const w = CM.createCanvas({ id: 'w' });
+        CM.addItem(w, 'shape', { id: 'A', x: 100, y: 100, w: 160, h: 100 });
+        CM.addItem(w, 'shape', { id: 'B', x: 500, y: 400, w: 160, h: 100 });
+        const w1 = CM.addEdge(w, 'A', 'B', { route: 'elbow' }), w2 = CM.addEdge(w, 'B', 'A', { route: 'elbow' });
+        expect(CM.edgeGeometry(w, w1).pts).toEqual([{ x: 180, y: 200 }, { x: 180, y: 300 }, { x: 580, y: 300 }, { x: 580, y: 400 }]);   // 1 本なら今の形
+        let gw = CM.edgeGeometries(w);
+        expect(gw[w1.id].pts).toEqual([{ x: 200, y: 200 }, { x: 200, y: 280 }, { x: 600, y: 280 }, { x: 600, y: 400 }]);
+        expect(gw[w2.id].pts).toEqual([{ x: 560, y: 400 }, { x: 560, y: 320 }, { x: 160, y: 320 }, { x: 160, y: 200 }]);
+        expect([gw[w1.id].mx, gw[w1.id].my]).not.toEqual([gw[w2.id].mx, gw[w2.id].my]);   // ラベル・クリックの真ん中も別
+        // 向きを入れ替えても同じ形（w1 を反対にすると、同じ向きの 2 本 — それぞれの所は変わらない）
+        CM.reverseEdges(w, [w1.id]);
+        gw = CM.edgeGeometries(w);
+        expect(gw[w1.id].pts).toEqual([{ x: 600, y: 400 }, { x: 600, y: 280 }, { x: 200, y: 280 }, { x: 200, y: 200 }]);
+        // 曲線: 同じ向きの 2 本も分かれる（真ん中が 40 離れる — 直線の束と同じ離れ）
+        CM.updateEdge(w, w1.id, { route: 'curve' });
+        CM.updateEdge(w, w2.id, { route: 'curve' });
+        gw = CM.edgeGeometries(w);
+        expect([gw[w1.id].kind, gw[w2.id].kind]).toEqual(['cubic', 'cubic']);
+        expect(Math.hypot(gw[w1.id].mx - gw[w2.id].mx, gw[w1.id].my - gw[w2.id].my)).toBeCloseTo(40, 6);
+        // 形の違う線も同じ束（並んだ 2 つの間の直線と曲がらない折れ線は同じ所を通る）
+        const m = CM.createCanvas({ id: 'm' });
+        CM.addItem(m, 'sticky', { id: 'p', x: 0, y: 0, w: 100, h: 100 });
+        CM.addItem(m, 'sticky', { id: 'q', x: 300, y: 0, w: 100, h: 100 });
+        const m1 = CM.addEdge(m, 'p', 'q'), m2 = CM.addEdge(m, 'q', 'p', { route: 'elbow' });
+        const gm = CM.edgeGeometries(m);
+        expect(gm[m1.id].kind).toBe('quad');
+        expect(gm[m2.id].pts).toEqual([{ x: 300, y: 70 }, { x: 100, y: 70 }]);
+        // 付く位置の端は束でもその点（端の近くで段を付けて平行な線へ）
+        const n = CM.createCanvas({ id: 'n' });
+        CM.addItem(n, 'sticky', { id: 'p', x: 0, y: 0, w: 100, h: 100 });
+        CM.addItem(n, 'sticky', { id: 'q', x: 300, y: 0, w: 100, h: 100 });
+        const n1 = CM.addEdge(n, 'p', 'q', { fromAnchor: { x: 1, y: 0 }, route: 'elbow' }), n2 = CM.addEdge(n, 'p', 'q', { fromAnchor: { x: 1, y: 0 }, route: 'elbow' });
+        const gn = CM.edgeGeometries(n);
+        expect(gn[n1.id].pts).toEqual([{ x: 100, y: 0 }, { x: 110, y: 0 }, { x: 110, y: -20 }, { x: 220, y: -20 }, { x: 220, y: 30 }, { x: 300, y: 30 }]);
+        expect(gn[n2.id].pts).toEqual([{ x: 100, y: 0 }, { x: 110, y: 0 }, { x: 110, y: 20 }, { x: 180, y: 20 }, { x: 180, y: 70 }, { x: 300, y: 70 }]);
+        // 1 本だけなら直線・doc.edges に無い線の写しも同じ形（edgeGeometry）
+        expect(CM.edgeGeometry(k, { id: 'x', from: 'p', to: 'q' })).toMatchObject({ kind: 'line', x1: 100, y1: 50, x2: 400, y2: 50 });
+        expect(CM.edgeGeometry(k, { id: 'x', from: 'p' })).toBeNull();
+        // 外接矩形・範囲に収まる自由な線（範囲選択）— 両端とも item に付いた線は選ばない
+        expect(CM.edgeBounds(gz[pq.id])).toEqual({ minX: 100, minY: 50, maxX: 300, maxY: 50 });
+        const f1 = CM.addEdge(k, null, null, { fromPoint: { x: 0, y: 200 }, toPoint: { x: 100, y: 300 } });
+        expect(CM.freeEdgesInRect(k, { x: -10, y: 190, w: 120, h: 120 })).toEqual([f1.id]);
+        expect(CM.freeEdgesInRect(k, { x: -10, y: 190, w: 100, h: 120 })).toEqual([]);   // 全体が入らない
+        expect(CM.freeEdgesInRect(k, { x: -10, y: -10, w: 1000, h: 400 }).sort()).toEqual([k6.id, f1.id].sort());
+    });
+
+    test('LN-AC-1: 2000 本の線（自由な線・付く位置・折れ線・曲線を混ぜる）でも形・消す・書き出し・範囲選択・貼り付けが 100ms 以内に返る（目安）', () => {
+        const c = CM.createCanvas();
+        for (let i = 0; i < 1000; i++) { CM.addItem(c, 'sticky', { x: (i % 40) * 200, y: Math.floor(i / 40) * 150, text: 'n' + i }); }
+        for (let i = 0; i < 2000; i++) {
+            const a = c.items[i % 1000].id, b = c.items[(i + 1) % 1000].id;
+            if (i % 4 === 0) { CM.addEdge(c, a, b); }
+            else if (i % 4 === 1) { CM.addEdge(c, a, b, { route: 'elbow', toAnchor: { x: 0, y: 0.3 } }); }
+            else if (i % 4 === 2) { CM.addEdge(c, a, null, { toPoint: { x: i, y: -i }, route: 'curve' }); }
+            else { CM.addEdge(c, null, null, { fromPoint: { x: i, y: 0 }, toPoint: { x: i, y: 500 } }); }
+        }
+        expect(c.edges.length).toBe(2000);
+        const t0 = Date.now();
+        const g = CM.edgeGeometries(c);
+        CM.freeEdgesInRect(c, { x: 0, y: 0, w: 4000, h: 4000 }, g);
+        CM.removeItems(c, c.items.slice(0, 100).map((i: any) => i.id));
+        CM.moveEdges(c, c.edges.map((e: any) => e.id), 3, 3);
+        CM.serializeCanvas(c);
+        const frag = CM.extractFragment(c, c.items.slice(0, 50).map((i: any) => i.id), c.edges.slice(0, 200).map((e: any) => e.id));
+        CM.pasteFragment(c, frag, 10, 10);
+        expect(Date.now() - t0).toBeLessThan(100);
+        expect(Object.keys(g).length).toBe(2000);
+        // 不変条件: どの線も両端がある（付く端は在る item・点の端は点）
+        const byId = new Set(c.items.map((i: any) => i.id));
+        for (const e of c.edges) {
+            for (const w of ['from', 'to']) { expect(e[w] ? byId.has(e[w]) : (e[w + 'Point'] && typeof e[w + 'Point'].x === 'number')).toBeTruthy(); }
+        }
+    });
+});
+
+// spec 20261207-1141-canvas-layers D1 / D2 / D3 / D6（layers [{ id, name, visible, locked }]・item / 線の layer・既定のレイヤー・
+// 知らない id・消す・並べ替え・移す・重なり順・version 2）
+test.describe('canvas-model layers', () => {
+    const versionOf = (c: any) => JSON.parse(CM.serializeCanvas(c)).version;
+    const box = (id: string, x: number, y: number, extra: Record<string, unknown> = {}) => ({ id, type: 'shape', x, y, w: 100, h: 100, text: '', color: 'blue', shape: 'rect', ...extra });
+    const layer = (id: string, name: string, extra: Record<string, unknown> = {}) => ({ id, name, visible: true, locked: false, ...extra });
+    const layerIds = (c: any) => c.items.map((it: any) => [it.id, it.layer === undefined ? '-' : it.layer]);
+
+    test('LY-AC-1: layers と item・線の layer を読み書きでき（version 2・layers は edges の後ろ・1 枚の欄は id / name / visible / locked の順）、知らない layer id は一番奥の既定のレイヤー扱いで書き換えずに残る', () => {
+        const raw = {
+            version: 1, id: 'c', title: 'T',
+            items: [box('a', 0, 0), box('b', 200, 0, { layer: 'L2' }), box('u', 400, 0, { layer: 'gone' }), box('n', 600, 0, { layer: 7 })],
+            edges: [{ id: 'e1', from: 'a', to: 'b', layer: 'L2' }, { id: 'e2', from: 'b', to: 'u', layer: 'nope' }],
+            layers: [layer('L1', '背景'), { locked: true, name: '前', visible: false, id: 'L2', color: 'red' }],
+        };
+        const r = CM.parseCanvas(JSON.stringify(raw));
+        expect(r).toMatchObject({ ok: true, readOnly: false });
+        const c = r.canvas;
+        expect(c.version).toBe(2);
+        // 1 枚の欄は決まった順に（知らない欄 color は後ろに残る）
+        expect(c.layers).toEqual([layer('L1', '背景'), { id: 'L2', name: '前', visible: false, locked: true, color: 'red' }]);
+        expect(Object.keys(c.layers[1])).toEqual(['id', 'name', 'visible', 'locked', 'color']);
+        // 読む形: 並び = 奥から手前、visible === false = 非表示、locked === true = ロック
+        const info = CM.layerInfo(c);
+        expect(info.list.map((l: any) => [l.id, l.name, l.hidden, l.locked, l.implicit])).toEqual([['L1', '背景', false, false, false], ['L2', '前', true, true, false]]);
+        // layer の無いもの・知らない id（文字でない値も）は一番奥（0）。知らない id は書き換えずに残る
+        expect(c.items.map((it: any) => CM.layerIndexOf(info, it))).toEqual([0, 1, 0, 0]);
+        expect(c.edges.map((e: any) => CM.layerIndexOf(info, e))).toEqual([1, 0]);
+        const out = JSON.parse(CM.serializeCanvas(c));
+        expect(Object.keys(out)).toEqual(['version', 'id', 'title', 'items', 'edges', 'layers']);
+        expect(out.items.map((it: any) => it.layer)).toEqual([undefined, 'gone', 7, 'L2']);   // レイヤーの順に並べ直す（b は手前のレイヤー）
+        expect(out.edges.map((e: any) => e.layer)).toEqual(['L2', 'nope']);
+        // 書いたものを読んで書いても同じ文字列
+        const text = CM.serializeCanvas(c);
+        expect(CM.serializeCanvas(CM.parseCanvas(text).canvas)).toBe(text);
+
+        // 整える: オブジェクトでない 1 枚は捨て、id の無い・前と同じ 1 枚は振り直す（名前・欄は残す）、visible / locked が無ければ既定を書く、
+        // 知らない値は残す（描くときは既定 — 表示・ロックなし）。使える 1 枚が無ければ欄ごと消す（= 暗黙の既定のレイヤー）
+        const messy = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'm', items: [], edges: [],
+            layers: ['x', null, { id: 'A', name: 'a' }, { id: 'A', name: 'dup' }, { name: 'noid', visible: 'maybe', locked: 'yes' }],
+        })).canvas;
+        expect(messy.layers.map((l: any) => l.name)).toEqual(['a', 'dup', 'noid']);
+        expect(messy.layers[0]).toEqual({ id: 'A', name: 'a', visible: true, locked: false });
+        expect(new Set(messy.layers.map((l: any) => l.id)).size).toBe(3);
+        expect(messy.layers[2]).toMatchObject({ visible: 'maybe', locked: 'yes' });
+        expect(CM.layerInfo(messy).list.map((l: any) => [l.hidden, l.locked])).toEqual([[false, false], [false, false], [false, false]]);
+        expect(CM.parseCanvas(JSON.stringify({ version: 1, id: 'e', items: [], edges: [], layers: [] })).canvas).not.toHaveProperty('layers');
+        // 配列でない layers は知らない値として残す（レイヤーは暗黙の 1 枚）
+        const odd = CM.parseCanvas(JSON.stringify({ version: 1, id: 'o', items: [], edges: [], layers: { a: 1 } })).canvas;
+        expect(odd.layers).toEqual({ a: 1 });
+        expect(CM.layerInfo(odd).list).toEqual([{ id: '', name: '', hidden: false, locked: false, implicit: true }]);
+        // layers が無い canvas はレイヤーを使わない今までの形のまま（version 1・欄を書かない）
+        const plain = CM.createCanvas({ id: 'p' });
+        CM.addItem(plain, 'sticky', { id: 's' });
+        expect(CM.layerInfo(plain).list).toEqual([{ id: '', name: '', hidden: false, locked: false, implicit: true }]);
+        expect(versionOf(plain)).toBe(1);
+        expect(CM.serializeCanvas(plain)).not.toContain('layer');
+    });
+
+    test('LY-AC-1: レイヤーが 1 枚だけ（暗黙の既定のレイヤーも）なら消せない。消すと中身は 1 つ奥のレイヤーへ（一番奥なら 1 つ手前 — 新しい一番奥）、一番奥の中身は layer を持たない。知らない id のものは書き換えない', () => {
+        // 暗黙の既定のレイヤー: layers が無い → 消せない
+        const solo = CM.createCanvas({ id: 's' });
+        expect(CM.removeLayer(solo, '')).toBeNull();
+        // 足すと暗黙の既定のレイヤーが 1 枚になる（名前 = defaultName）。above のすぐ手前・無ければ一番手前
+        const top = CM.addLayer(solo, { name: '上', defaultName: 'レイヤー 1' });
+        expect(solo.layers.map((l: any) => l.name)).toEqual(['レイヤー 1', '上']);
+        const mid = CM.addLayer(solo, { name: '間', above: '' });   // '' = 既定のレイヤー（一番奥）のすぐ手前
+        expect(solo.layers.map((l: any) => l.name)).toEqual(['レイヤー 1', '間', '上']);
+        expect(solo.version).toBe(2);
+        expect(CM.removeLayer(solo, 'no-such')).toBeNull();
+        CM.removeLayer(solo, mid.id);
+        CM.removeLayer(solo, top.id);
+        expect(solo.layers.map((l: any) => l.name)).toEqual(['レイヤー 1']);
+        expect(CM.removeLayer(solo, solo.layers[0].id)).toBeNull();   // 最後の 1 枚
+        expect(solo.layers).toHaveLength(1);
+
+        const c = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'c',
+            items: [box('a', 0, 0), box('b', 0, 0, { layer: 'L2' }), box('c', 0, 0, { layer: 'L3' }), box('u', 0, 0, { layer: 'gone' })],
+            edges: [{ id: 'e2', from: 'a', to: 'b', layer: 'L2' }, { id: 'e3', from: 'b', to: 'c', layer: 'L3' }],
+            layers: [layer('L1', '1'), layer('L2', '2'), layer('L3', '3')],
+        })).canvas;
+        // 真ん中（L2）を消す → 中身は 1 つ奥の L1（一番奥 — layer を消す）
+        expect(CM.removeLayer(c, 'L2').id).toBe('L1');
+        expect(layerIds(c)).toEqual([['a', '-'], ['b', '-'], ['c', 'L3'], ['u', 'gone']]);
+        expect(c.edges.map((e: any) => e.layer)).toEqual([undefined, 'L3']);
+        // 一番奥（L1）を消す → 中身は 1 つ手前の L3（新しい一番奥 — layer の無いものはそのまま L3 に入り、L3 の中身の layer も消す）
+        expect(CM.removeLayer(c, 'L1').id).toBe('L3');
+        expect(c.layers.map((l: any) => l.id)).toEqual(['L3']);
+        expect(layerIds(c)).toEqual([['a', '-'], ['b', '-'], ['c', '-'], ['u', 'gone']]);
+        expect(c.edges.map((e: any) => e.layer)).toEqual([undefined, undefined]);
+        expect(CM.removeLayer(c, 'L3')).toBeNull();
+        // 1 枚だけになっても layers は残す（名前・表示・ロックを持つ）。version は下げない
+        expect(versionOf(c)).toBe(2);
+    });
+
+    test('LY-AC-1: 並べ替え（一番奥が変わると、それまでの既定のレイヤーの中身に id を書き・新しい一番奥の中身の layer を消す — 中身はレイヤーと一緒に動く）・名前・表示・ロック・レイヤーへ移す（item は移した先の一番手前・線の並びは変えない）', () => {
+        const c = CM.parseCanvas(JSON.stringify({
+            version: 1, id: 'c',
+            items: [box('a', 0, 0), box('b', 0, 0, { layer: 'L2' }), box('u', 0, 0, { layer: 'gone' }), box('d', 0, 0)],
+            edges: [{ id: 'e1', from: 'a', to: 'b' }, { id: 'e2', from: 'b', to: 'd', layer: 'L2' }],
+            layers: [layer('L1', '1'), layer('L2', '2')],
+        })).canvas;
+        expect(CM.moveLayer(c, 'L2', 0)).toBe(true);   // L2 を一番奥へ
+        expect(c.layers.map((l: any) => l.id)).toEqual(['L2', 'L1']);
+        expect(layerIds(c)).toEqual([['a', 'L1'], ['b', '-'], ['u', 'gone'], ['d', 'L1']]);
+        expect(c.edges.map((e: any) => e.layer)).toEqual(['L1', undefined]);
+        expect(CM.moveLayer(c, 'L2', 0)).toBe(false);   // 同じ所
+        expect(CM.moveLayer(c, 'zz', 1)).toBe(false);
+        // 名前・表示・ロック
+        expect(CM.renameLayer(c, 'L1', '前面').name).toBe('前面');
+        CM.setLayerVisible(c, 'L1', false);
+        CM.setLayerLocked(c, 'L2', true);
+        expect(CM.layerInfo(c).list.map((l: any) => [l.name, l.hidden, l.locked])).toEqual([['2', false, true], ['前面', true, false]]);
+        expect(CM.setLayerVisible(c, 'zz', false)).toBeNull();
+        // レイヤーへ移す: item は移した先のレイヤーの一番手前（並びの後ろ）、線の並びは変えない。一番奥へは layer を消す
+        expect(CM.moveToLayer(c, ['a'], ['e1'], 'L2')).toBe(2);
+        expect(layerIds(c)).toEqual([['b', '-'], ['u', 'gone'], ['d', 'L1'], ['a', '-']]);
+        expect(c.edges.map((e: any) => [e.id, e.layer])).toEqual([['e1', undefined], ['e2', undefined]]);
+        CM.moveToLayer(c, ['b'], [], 'L1');
+        expect(layerIds(c)).toEqual([['u', 'gone'], ['d', 'L1'], ['a', '-'], ['b', 'L1']]);
+        expect(CM.moveToLayer(c, ['b'], [], 'zz')).toBe(0);   // 無いレイヤー — 変えない
+        // keepOrder: 並びはそのまま（新しく置いたものを今選んでいるレイヤーへ — webview）
+        CM.moveToLayer(c, ['u'], [], 'L1', { keepOrder: true });
+        expect(layerIds(c)[0]).toEqual(['u', 'L1']);
+        // 読み取り専用（この版より新しい version）は変えない
+        const ro = CM.parseCanvas(JSON.stringify({ version: 99, id: 'r', items: [], edges: [], layers: [layer('X', 'x')] })).canvas;
+        expect(() => CM.addLayer(ro, { name: 'y' })).toThrow();
+        expect(() => CM.moveToLayer(ro, [], [], 'X')).toThrow();
+        expect(CM.layerInfo(ro).list.map((l: any) => l.id)).toEqual(['X']);
+    });
+
+    test('LY-AC-1: 重なり順はレイヤーの順が先・同じレイヤーの中は items の並び。最前面へ・最背面へはレイヤーの中で効き、もう一番手前 / 奥かもレイヤーごと。書き出しは items をレイヤーの順に並べる。非表示のレイヤーの線は描く形に入れず束にも数えない', () => {
+        const c = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'c',
+            items: [box('t1', 0, 0, { layer: 'T' }), box('b1', 0, 0), box('t2', 0, 0, { layer: 'T' }), box('b2', 0, 0)],
+            edges: [],
+            layers: [layer('B', '奥'), layer('T', '手前')],
+        })).canvas;
+        const order = (x: any) => CM.layerOrderedItems(x).map((it: any) => it.id);
+        expect(order(c)).toEqual(['b1', 'b2', 't1', 't2']);
+        // b2 はレイヤー B の一番手前・t2 はレイヤー T の一番手前（並び全体の最後ではなくても）
+        expect(CM.isFrontmost(c, ['b2'])).toBe(true);
+        expect(CM.isFrontmost(c, ['b1'])).toBe(false);
+        expect(CM.isFrontmost(c, ['b2', 't2'])).toBe(true);
+        expect(CM.isBackmost(c, ['b1', 't1'])).toBe(true);
+        expect(CM.isBackmost(c, ['t2'])).toBe(false);
+        // 並び全体では手前に別のレイヤーのものがあっても、そのレイヤーの中で一番手前 / 奥なら「もう一番手前 / 奥」
+        expect(CM.isFrontmost(c, ['t2'])).toBe(true);    // 並びの後ろに b2（奥のレイヤー）があっても
+        expect(CM.isBackmost(c, ['b1'])).toBe(true);     // 並びの前に t1（手前のレイヤー）があっても
+        expect(CM.isFrontmost(c, ['t1'])).toBe(false);
+        CM.bringToFront(c, ['b1']);   // b1 はレイヤー B の中で一番手前（レイヤー T の下のまま）
+        expect(order(c)).toEqual(['b2', 'b1', 't1', 't2']);
+        CM.sendToBack(c, ['t2']);
+        expect(order(c)).toEqual(['b2', 'b1', 't2', 't1']);
+        // 書き出しはこの順（layers を知らない版が items の並びで描いても同じ重なり）。canvas の並びもそろう
+        expect(JSON.parse(CM.serializeCanvas(c)).items.map((it: any) => it.id)).toEqual(['b2', 'b1', 't2', 't1']);
+        expect(c.items.map((it: any) => it.id)).toEqual(['b2', 'b1', 't2', 't1']);
+
+        // 線: 非表示のレイヤーの線は描く形（visibleOnly）に無く、同じ 2 つの間の束にも数えない（見えている線は真っ直ぐ）
+        const g = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'g', items: [box('a', 0, 0), box('b', 300, 0)],
+            edges: [{ id: 'show', from: 'a', to: 'b' }, { id: 'hide', from: 'b', to: 'a', layer: 'H' }],
+            layers: [layer('B', 'b'), layer('H', 'h', { visible: false })],
+        })).canvas;
+        const all = CM.edgeGeometries(g), vis = CM.edgeGeometries(g, { visibleOnly: true });
+        expect(Object.keys(all).sort()).toEqual(['hide', 'show']);
+        expect(all.show.curved).toBe(true);   // 全部なら束（2 本 — 曲線に分かれる）
+        expect(Object.keys(vis)).toEqual(['show']);
+        expect(vis.show).toMatchObject({ kind: 'line', curved: false });
+    });
+
+    test('LY-AC-1: レイヤー（layers・layer）を使った canvas は version 2。点の端・付く位置・rc.9 の知らない値があれば 3（線の種類 + 付く位置も 3）。使うのをやめても下げない', () => {
+        const c = CM.createCanvas({ id: 'c' });
+        CM.addItem(c, 'shape', { id: 'a' });
+        CM.addItem(c, 'shape', { id: 'b', x: 300 });
+        expect(versionOf(c)).toBe(1);
+        const l = CM.addLayer(c, { name: '上', defaultName: '下' });
+        expect(c.version).toBe(2);
+        CM.moveToLayer(c, ['a'], [], l.id);
+        expect(versionOf(c)).toBe(2);
+        // item の layer だけ（layers の無い canvas の写しなど）も 2（rc.8 までは知らない欄を捨てる — 2 なら読み取り専用）
+        const only = CM.parseCanvas(JSON.stringify({ version: 1, id: 'o', items: [box('a', 0, 0, { layer: 'X' })], edges: [] })).canvas;
+        expect(only.version).toBe(2);
+        const onlyEdge = CM.parseCanvas(JSON.stringify({ version: 1, id: 'p', items: [box('a', 0, 0), box('b', 300, 0)], edges: [{ id: 'e', from: 'a', to: 'b', layer: 'X' }] })).canvas;
+        expect(onlyEdge.version).toBe(2);
+        // 付く位置は 3（線の種類・太さ・route・layer の 2 より先に決まる）
+        const e = CM.addEdge(c, 'a', 'b', { style: 'dashed' });
+        CM.moveToLayer(c, [], [e.id], l.id);
+        expect(versionOf(c)).toBe(2);
+        CM.setEdgeEnd(c, e.id, 'to', { item: 'b', anchor: { x: 0, y: 0.25 } });
+        expect(versionOf(c)).toBe(3);
+        const anchoredDashed = CM.parseCanvas(JSON.stringify({ version: 1, id: 'q', items: [box('a', 0, 0), box('b', 300, 0)], edges: [{ id: 'e', from: 'a', to: 'b', style: 'dashed', fromAnchor: { x: 1, y: 0.25 } }] })).canvas;
+        expect(anchoredDashed.version).toBe(3);
+        // レイヤーをやめても（最後の 1 枚に戻しても）version は下げない
+        CM.removeLayer(c, l.id);
+        expect(versionOf(c)).toBe(3);
+    });
+
+    test('LY-AC-1: item を消すとき、keepEdgeIds の線（webview が渡す非表示・ロックのレイヤーの線）は消さず、消した item に付いていた端（両端とも消すなら両端）を画面に描く形の端の点にして残す（version 3）。ほかの付いていた線は今までどおり消える', () => {
+        const mk = () => CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'k', items: [box('a', 0, 0), box('b', 300, 0), box('c', 0, 300)],
+            edges: [
+                { id: 'vis', from: 'a', to: 'b' },                                 // 見えている線（今までどおり消える）
+                { id: 'lock', from: 'a', to: 'b', layer: 'K' },                    // ロックの線（見えている — vis と束: 曲線の端）
+                { id: 'hid', from: 'b', to: 'a', layer: 'H', label: 'secret' },    // 非表示の線（描かない — 束にしない形の端）
+                { id: 'other', from: 'b', to: 'c', layer: 'H' },                   // 消す item に付いていない（そのまま）
+            ],
+            layers: [layer('B', 'b'), layer('H', 'h', { visible: false }), layer('K', 'k', { locked: true })],
+        })).canvas;
+        const c = mk();
+        const drawn = CM.edgeGeometries(c, { visibleOnly: true });
+        expect(drawn.lock.curved).toBe(true);
+        expect(drawn).not.toHaveProperty('hid');
+        expect(CM.removeItems(c, ['a'], { keepEdgeIds: ['lock', 'hid'] })).toEqual(['vis']);
+        expect(c.edges.map((e: any) => e.id)).toEqual(['lock', 'hid', 'other']);
+        expect(CM.findEdge(c, 'lock')).toEqual({ id: 'lock', to: 'b', layer: 'K', fromPoint: { x: drawn.lock.x1, y: drawn.lock.y1 } });
+        expect(CM.findEdge(c, 'hid')).toEqual({ id: 'hid', from: 'b', label: 'secret', layer: 'H', toPoint: { x: 100, y: 50 } });
+        expect(CM.findEdge(c, 'other')).toMatchObject({ from: 'b', to: 'c', layer: 'H' });
+        expect(c.version).toBe(3);   // 点の端（D8 と同じ — rc.9 では読み取り専用）
+        // 両端とも消す item なら両端とも点
+        const both = mk();
+        expect(CM.removeItems(both, ['a', 'b'], { keepEdgeIds: ['hid'] }).sort()).toEqual(['lock', 'other', 'vis']);
+        expect(both.edges).toEqual([{ id: 'hid', label: 'secret', layer: 'H', fromPoint: { x: 300, y: 50 }, toPoint: { x: 100, y: 50 } }]);
+        // keepEdgeIds が無ければ今までどおり（付いていた線は全部消える・version は変えない）
+        const plain = mk();
+        expect(CM.removeItems(plain, ['a']).sort()).toEqual(['hid', 'lock', 'vis']);
+        expect(plain.version).toBe(2);
+    });
+
+    test('LY-AC-1: 写す線の、写さない item に付いた端は画面に描く形の端の点にする（非表示のレイヤーの線は束に数えない — 画面の 1 本の直線のまま）', () => {
+        const g = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'f', items: [box('a', 0, 0), box('b', 300, 0)],
+            edges: [{ id: 'v', from: 'a', to: 'b' }, { id: 'h', from: 'a', to: 'b', layer: 'H' }],
+            layers: [layer('B', 'b'), layer('H', 'h', { visible: false })],
+        })).canvas;
+        expect(CM.edgeGeometries(g).v.curved).toBe(true);   // 全部数えると束（曲線）
+        expect(CM.edgeGeometries(g, { visibleOnly: true }).v).toMatchObject({ kind: 'line', x2: 300, y2: 50 });
+        expect(CM.extractFragment(g, ['a'], ['v']).edges).toEqual([{ id: 'v', from: 'a', toPoint: { x: 300, y: 50 } }]);
+        // 描かない線（非表示のレイヤー — webview は選ばせない）を写すときも束にしない形
+        expect(CM.extractFragment(g, ['a'], ['h']).edges).toEqual([{ id: 'h', from: 'a', layer: 'H', toPoint: { x: 300, y: 50 } }]);
+    });
+
+    test('LY-AC-1: レイヤーへ移す — もうそのレイヤーにあるものは触らない（1 つも変わらなければ 0 で、並びも変えない）。描くレイヤーが変わった item だけ移した先の一番手前へ、フレームは一番奥へ', () => {
+        const c = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'm',
+            items: [box('a', 0, 0), box('b', 50, 50), box('s', 500, 0, { layer: 'F' }), { id: 'f', type: 'frame', x: 0, y: 0, w: 300, h: 300, text: 'F' }, box('t', 600, 0, { layer: 'F' }),
+                box('u', 0, 0, { layer: 'gone' }), box('v', 0, 0)],
+            edges: [{ id: 'e', from: 'a', to: 'b' }],
+            layers: [layer('B', '奥'), layer('F', '前')],
+        })).canvas;
+        const order = () => CM.layerOrderedItems(c).map((it: any) => it.id + ':' + (it.layer === undefined ? '-' : it.layer));
+        const text = CM.serializeCanvas(c);
+        // もう奥にある a・線 e を奥へ: 何も変えない（a は奥の中で一番手前に上がらない）
+        expect(CM.moveToLayer(c, ['a'], ['e'], 'B')).toBe(0);
+        expect(CM.serializeCanvas(c)).toBe(text);
+        // 一部がもう前にある: 変わった b だけが前の一番手前へ（もう前にある s は上がらない）
+        expect(CM.moveToLayer(c, ['b', 's'], [], 'F')).toBe(1);
+        expect(order()).toEqual(['a:-', 'f:-', 'u:gone', 'v:-', 's:F', 't:F', 'b:F']);
+        // フレームは移した先の一番奥（中の item に枠の地と破線をかぶせない）
+        expect(CM.moveToLayer(c, ['f'], [], 'F')).toBe(1);
+        expect(order()).toEqual(['a:-', 'u:gone', 'v:-', 'f:F', 's:F', 't:F', 'b:F']);
+        // 知らない id の u を奥へ: 欄は変える（そのレイヤーに入れた）が、描くレイヤーは同じなので並びは変えない（v の下のまま）
+        expect(CM.moveToLayer(c, ['u'], [], 'B')).toBe(1);
+        expect(order()).toEqual(['a:-', 'u:-', 'v:-', 'f:F', 's:F', 't:F', 'b:F']);
+    });
+
+    test('LY-AC-1: 読むとき、数の id のレイヤーは同じ文字の id にし（item・線の同じ数の layer も — 所属を失わない）、null・\'\' の layer は欄ごと消す（無いのと同じ）。並べ替えで一番奥が変わっても一番奥の中身（layer の無いもの）はそのレイヤーと一緒に動く。知らない id・形の違う値は書き換えず、いつも一番奥に描く', () => {
+        const c = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'n',
+            items: [box('x', 0, 0), box('y', 0, 0, { layer: null }), box('z', 0, 0, { layer: '' }), box('w', 0, 0, { layer: 1 }), box('q', 0, 0, { layer: 7 }),
+                box('g', 0, 0, { layer: 'gone' }), box('m', 0, 0, { layer: 2 })],
+            edges: [{ id: 'e1', from: 'x', to: 'w', layer: 2 }, { id: 'e2', from: 'x', to: 'y', layer: null }],
+            layers: [{ id: 1, name: 'base' }, { id: 2, name: 'mid' }, { id: 'T', name: 'top', visible: false }],
+        })).canvas;
+        const lay = (o: any) => (o.layer === undefined ? '-' : o.layer);
+        expect(c.layers.map((l: any) => l.id)).toEqual(['1', '2', 'T']);
+        expect(c.items.map((it: any) => [it.id, lay(it)])).toEqual([['x', '-'], ['y', '-'], ['z', '-'], ['w', '1'], ['q', 7], ['g', 'gone'], ['m', '2']]);
+        expect(c.edges.map((e: any) => [e.id, lay(e)])).toEqual([['e1', '2'], ['e2', '-']]);
+        const where = (id: string) => { const info = CM.layerInfo(c); return info.list[CM.layerIndexOf(info, CM.findItem(c, id))].name; };
+        expect(['x', 'y', 'z', 'w', 'q', 'g', 'm'].map(where)).toEqual(['base', 'base', 'base', 'base', 'base', 'base', 'mid']);
+        const text = CM.serializeCanvas(c);
+        expect(CM.serializeCanvas(CM.parseCanvas(text).canvas)).toBe(text);
+        // 非表示の top を一番奥へ: base の中身（layer の無いもの・base の id のもの）は base と一緒に動く（非表示の top へ移らない）。
+        // 知らない id（gone）・形の違う値（7）は書き換えない — いつも一番奥のレイヤー（今は top）に描く
+        expect(CM.moveLayer(c, 'T', 0)).toBe(true);
+        expect(['x', 'y', 'z', 'w', 'm'].map(where)).toEqual(['base', 'base', 'base', 'base', 'mid']);
+        expect([CM.findItem(c, 'q').layer, CM.findItem(c, 'g').layer]).toEqual([7, 'gone']);
+        expect([where('q'), where('g')]).toEqual(['top', 'top']);
+        // 動いている最中の null・''（貼った写しなど — 読み直していないもの）も「無い」と同じに扱う
+        const live = CM.parseCanvas(JSON.stringify({ version: 2, id: 'l', items: [box('p', 0, 0), box('r', 0, 0)], edges: [], layers: [layer('A', 'a'), layer('Z', 'z')] })).canvas;
+        CM.findItem(live, 'p').layer = null;
+        CM.findItem(live, 'r').layer = '';
+        CM.moveLayer(live, 'Z', 0);
+        expect([CM.findItem(live, 'p').layer, CM.findItem(live, 'r').layer]).toEqual(['A', 'A']);
     });
 });

@@ -117,7 +117,8 @@ const board = () => ({
     edges: [{ id: 'e1', from: 's', to: 'p' }, { id: 'e2', from: 'p', to: 't' }],
 });
 const ORDER = ['s', 'p', 't', 'i', 'u', 'f', 'l', 'd'];
-const EDGE_OPS = ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'delete'];
+// 'edge-route'（線の形 — 直線・折れ線・曲線）は spec 20261207-1140-canvas-lines D6 で足した（切り替えは canvas-lines.spec.ts の LN-AC-5）
+const EDGE_OPS = ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'delete'];
 
 test.describe('浮くパネル（round2 D14）', () => {
     test('R2-AC-10: 選ぶと選んだものの上に浮くパネルが出て、付箋・図形・テキスト・画像・フレーム・リンクカード・ファイルのカード・線・混ざった複数でそれぞれできる操作だけが並ぶ（名前は aria-label と tooltip）', async ({ page }) => {
@@ -177,7 +178,7 @@ test.describe('浮くパネル（round2 D14）', () => {
         await clickItem(page, 'd');
         expect(await panelLabels(page)).toEqual(['開く', '削除']);
         await clickEdge(page, 'e1');
-        expect(await panelLabels(page)).toEqual(['始点の矢印', '終点の矢印', '矢印の向きを反対にする', '線の種類', '太さ', '色', 'ラベルを編集', '削除']);
+        expect(await panelLabels(page)).toEqual(['始点の矢印', '終点の矢印', '矢印の向きを反対にする', '線の形', '線の種類', '太さ', '色', 'ラベルを編集', '削除']);
         await expect(opBtn(page, 'edge-start-arrow')).toHaveAttribute('aria-pressed', 'false');
         await expect(opBtn(page, 'edge-end-arrow')).toHaveAttribute('aria-pressed', 'true');
         await expect(p.locator('.canvas-float-sep')).toHaveCount(3);

@@ -183,6 +183,47 @@ export interface Messages {
   canvasNotSaved: string;
   canvasNotSavedMissing: string;
   canvasRestoredByOtherApp: string;
+  // spec 20261207-1323-cleanup-reference-safety: Clean Unused Files（notesCleanupCommand — {name} {count} {notes} {size} {index} {total} {kinds}）
+  cleanupNoNotes: string;
+  cleanupProgressTitle: string;
+  cleanupProgressNote: string;
+  cleanupNothingFound: string;
+  cleanupNothingFoundSomeSkipped: string;
+  cleanupSkippedSummary: string;
+  cleanupSkippedHeader: string;
+  cleanupSkippedItem: string;
+  cleanupQuickPickTitle: string;
+  cleanupQuickPickPlaceholder: string;
+  cleanupSelectAll: string;
+  cleanupDeselectAll: string;
+  cleanupDone: string;
+  cleanupKept: string;
+  cleanupFailed: string;
+  cleanupReasonNoteMissing: string;
+  cleanupReasonLedgerMissing: string;
+  cleanupReasonLedgerUnreadable: string;
+  cleanupReasonLedgerKept: string;
+  cleanupReasonUnknownKind: string;
+  cleanupReasonLegacyLayout: string;
+  cleanupReasonMigrationCheckFailed: string;
+  cleanupReasonOutUnreadable: string;
+  cleanupReasonCanvasUnreadable: string;
+  cleanupReasonMdUnreadable: string;
+  cleanupReasonHtmlUnreadable: string;
+  cleanupReasonFolderUnreadable: string;
+  cleanupReasonUnsavedEditor: string;
+  // spec 20261207-1323-cleanup-reference-safety: 移動・削除の後始末（shared/cleanup-reasons — {reasons} {names} {name}）
+  cleanupReasonFolderTooLarge: string;
+  /** {name} = 作り直した台帳の印（outline.note.rebuilt-…）。開いたときに outline.note が空・無かった note（spec 20261207-1323 CEN-02 / CU-01） */
+  cleanupReasonLedgerRebuilt: string;
+  /** ほかの登録した note からの参照を集められなかった（登録簿を読めない） */
+  cleanupReasonOtherNotesUnreadable: string;
+  moveKeptUnchecked: string;
+  deleteKeptUnchecked: string;
+  folderViewMoveKeptUnchecked: string;
+  sourceTrashFailed: string;
+  moveSubjectKept: string;
+  deleteSubjectKept: string;
 }
 
 export interface WebviewMessages {
@@ -418,6 +459,32 @@ export interface WebviewMessages {
   canvasRenameFrame: string;
   canvasOpen: string;
   canvasOpenInNewTab: string;
+  // spec 20261207-1140-canvas-lines: ツールバーの「線」（L キー）・候補の「線だけ」・線の形（直線・折れ線・曲線）・線の端の丸の tooltip
+  canvasLineTool: string;
+  canvasLineOnly: string;
+  canvasEdgeRoute: string;
+  canvasEdgeRouteStraight: string;
+  canvasEdgeRouteElbow: string;
+  canvasEdgeRouteCurve: string;
+  canvasEdgeEndHint: string;
+  // spec 20261207-1141-canvas-layers: 右のレイヤーの一覧（足す・閉じる・非表示・ロック・消す・名前）・レイヤーへ移す・知らせ
+  // （canvasLayerDefaultName は n のプレースあり、canvasLayerShownForNew / ShownOnlyForNew / UnlockedForNew は name のプレースあり —
+  // 置くときに表示・ロック解除の両方 / 表示だけ / ロック解除だけをしたとき。canvasLayerEdgesKept は count のプレースあり — item を
+  // 消したときに残した非表示・ロックのレイヤーの線の本数）
+  canvasLayers: string;
+  canvasLayersClose: string;
+  canvasLayerAdd: string;
+  canvasLayerHide: string;
+  canvasLayerLock: string;
+  canvasLayerDelete: string;
+  canvasLayerName: string;
+  canvasLayerRowHint: string;
+  canvasLayerDefaultName: string;
+  canvasMoveToLayer: string;
+  canvasLayerShownForNew: string;
+  canvasLayerShownOnlyForNew: string;
+  canvasLayerUnlockedForNew: string;
+  canvasLayerEdgesKept: string;
   notesFavorite: string;
   notesUnfavorite: string;
   notesFavorites: string;

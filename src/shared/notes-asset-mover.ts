@@ -1,33 +1,235 @@
 /**
- * notes-asset-mover — cross-note move の「移動元アセット削除」を安全に行うヘルパ。
+ * notes-asset-mover — 項目を動かす・消すときの、元に残るものの後始末（どれを消し、どれを残すか）。
  *
- * sprint 20260707-124018-notes-flat-storage (reviewer iter1 TASK-09/10):
- *   共有フラットレイアウト（images/・files/ を Note 内の全 item で共有）では、
- *   ある item を別 Note へ移動して「移動元の共有アセットを削除」する際、
- *   残留 item がそのアセットをまだ参照していると削除でデータロスになる。
+ * spec 20261207-1323-cleanup-reference-safety（D1 / D4 / D6 / D7）:
+ *   - 「まだ使われているか」は正典 note-references の census で数える（Clean Unused Files と同じ数え方 — 写さない）。
+ *     note は collectNoteReferences、linkedfd は collectFolderReferences。動かす・消す項目そのもの（subjects）と、一緒に出ていく
+ *     文書（md・HTML・CSS・canvas・.out の候補）は参照元にしない。出ていく文書でも、残るものが指していれば残す（残す文書の参照も
+ *     数え直す — 収まるまで繰り返す）
+ *   - ほかの登録した note からの参照（In-App リンク・../<note>/… のパス）も Clean Unused Files と同じに数える（cleanupSources が
+ *     消す直前に crossNoteCensusOptions で集める — 拡張機能・Electron・MCP が起動時に置いた登録簿の口。RN-4 / CU-12）
+ *   - 数えきれない（読めない台帳・.out・canvas・md・HTML、知らない種類の項目、古い置き方、大きすぎるフォルダ、ほかの note を
+ *     集められない）ときは何も消さない（D4）
+ *   - 実体が note（linkedfd）の外にある候補（images/・files/ が共有のフォルダへの symlink など）と symlink そのものは消さない（D5 / GEN-2）
+ *   - 消すのは OS のゴミ箱だけ（呼ぶ側が渡す trash — NotesFileManager.moveToTrash・vscode の useTrash）。ゴミ箱へ移せなければ消さずに
+ *     残し、呼ぶ側が知らせる（完全に消す API は使わない — D6。DOD-24 の除外からこのファイルを外した）
+ *   - 消すのは呼ぶ側が渡した候補（その項目が持っていて、移動先に写したもの・一緒に消すもの）だけ。リンクの先（In-App リンク・
+ *     canvas のリンクカード）は候補にしない（L-20261124-nav-links-are-not-assets）
  *
- * このモジュールは:
- *   1. 削除前に「src Note の残留 item（他 .out の node.images/filePath + 他 .md 本文）が
- *      同じアセットを参照していないか」を走査し、参照ありなら削除をスキップする。
- *      spec 20261119-1746-html-asset-import D5: files/ の HTML（とそれがリンクする HTML・CSS）の参照も数える。
- *   2. アセット参照判定を basename の部分文字列一致でなく、md リンク/相対パスの
- *      完全一致で行う（`a.png` が `banana.png` に誤マッチしない）。
- *
- * DOD-24（src/ の即時 delete API 禁止）の allowlist に paste-asset-handler.ts と同じ
- * 「move semantics」理由で加える（このファイルは move の src cleanup 専用）。削除は
- * cross-note move の一部であり、コピー検証済みの元ファイルを消す move セマンティクス。
+ * 下の collectSurvivingAssetRefs / hasSurvivingRef / collectSurvivingMdLinkRefs は古い数え方（basename・md と .out の一部の書き方だけ）。
+ * 削除の判定にはもう使わない（古いテストの counterfactual のために残す — 新しく使わない）。
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import { extractAllAssetRefs, normalizeMdLinkKeys } from './paste-asset-handler';
 import { collectHtmlRefsUnion, listAllFilesSync } from './cleanup-core';
-import { isHtmlFileName } from './html-asset-transfer';
+import { isHtmlFileName, isCssFileName } from './html-asset-transfer';
+import { collectNoteReferences, collectFolderReferences, crossNoteCensusOptions } from './note-references';
+import type { CensusOptions, CensusProblem, NoteReferenceCensus } from './note-references';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const mdLinkParser = require('./markdown-link-parser');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const canvasModel = require('./canvas-model');
 
 const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.bmp', '.ico']);
+
+// ── spec 20261207-1323: 正典 census で決める後始末 ─────────────────────────────
+
+/** 後始末の候補（その項目が持っていたもの。treeId = 台帳の md 項目なら、その id — 出ていくなら台帳でも数えない） */
+export interface SourceCleanupCandidate {
+    absPath: string;
+    treeId?: string;
+}
+
+export interface SourceCleanupInput {
+    /** note のフォルダ（kind 'folder' なら linkedfd の root） */
+    root: string;
+    kind: 'note' | 'folder';
+    /** 動かす・消す項目そのもの（ここでは消さない。参照元にしない） */
+    subjects: Iterable<string>;
+    /** 動かす・消す項目の台帳の id（台帳の項目として数えない） */
+    subjectTreeIds?: Iterable<string>;
+    /** その項目が持っていたもの（どこからも使われていなければ消す） */
+    candidates: Iterable<SourceCleanupCandidate>;
+    /**
+     * census に足すもの（ほかの note からの In-App リンク・パス・切り取り中の node の参照 — Clean Unused Files と同じ口）。
+     * cleanupSources は、省略すると（kind 'note'）登録した note から集める（crossNoteCensusOptions — D1 / D3）
+     */
+    census?: Pick<CensusOptions, 'externalInAppLinks' | 'extraRefs'>;
+}
+
+/**
+ * referenced = まだ使われている / unchecked = 数えきれなかった / outside = 実体が note（linkedfd）の外（symlink の先 — 共有のフォルダの
+ * 本物を消さない。D5 / GEN-2）か、候補そのものが symlink（Clean Unused Files も候補にしない場所）
+ */
+export type SourceCleanupKeepReason = 'referenced' | 'unchecked' | 'outside';
+
+export interface SourceCleanupPlan {
+    /** 消してよい（どこからも使われていない）候補 */
+    remove: SourceCleanupCandidate[];
+    /** 残す候補（referenced = まだ使われている / unchecked = 数えきれなかった） */
+    keep: Array<{ absPath: string; reason: SourceCleanupKeepReason; treeId?: string }>;
+    /** 数えきれなかった理由（空でなければ remove は空 — D4） */
+    problems: CensusProblem[];
+}
+
+/** 参照元として読む文書か（出ていく候補のうち、残るかどうかを収まるまで決め直すもの） */
+function isSourceDoc(p: string): boolean {
+    const lower = p.toLowerCase();
+    return lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.canvas') || lower.endsWith('.out')
+        || isHtmlFileName(p) || isCssFileName(p);
+}
+
+/** 何かあるか（ファイル・フォルダ・リンク切れの symlink — lstat） */
+function lexists(p: string): boolean {
+    try { fs.lstatSync(p); return true; } catch { return false; }
+}
+
+/**
+ * spec 20261207-1323 D5 / GEN-2: 消してはいけない場所か — 候補そのものが symlink、または実体（入っているフォルダの realpath）が root の
+ * realpath の外（images/・files/ が共有のフォルダへの symlink など。ゴミ箱へ移すと note の外の本物が消える）。Clean Unused Files が
+ * 見ない範囲（note-references の walkManaged — symlink には降りない）と同じ
+ */
+function isOutsideRoot(p: string, rootReal: string | null): boolean {
+    try { if (fs.lstatSync(p).isSymbolicLink()) { return true; } } catch { return false; }
+    if (!rootReal) { return true; }
+    let dirReal: string;
+    try { dirReal = fs.realpathSync.native(path.dirname(p)); } catch { return true; }
+    const rel = path.relative(rootReal, dirReal);
+    return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+}
+
+/**
+ * どの候補を消してよいかを決める（読むだけ）。出ていく文書（候補の md・HTML・CSS・canvas・.out）は参照元にしないが、残るものが
+ * 指していれば残し、その文書の参照も数え直す（収まるまで — 1 回ごとに census を作り直す）。数えきれなければ全部残す（D4）
+ */
+export function planSourceCleanup(input: SourceCleanupInput): SourceCleanupPlan {
+    const subjects = Array.from(input.subjects, (p) => path.resolve(p));
+    const subjectIds = Array.from(input.subjectTreeIds ?? [], String);
+    const seen = new Set<string>();
+    const candidates: SourceCleanupCandidate[] = [];
+    for (const c of input.candidates) {
+        if (!c || typeof c.absPath !== 'string' || !c.absPath) { continue; }
+        const abs = path.resolve(c.absPath);
+        if (seen.has(abs) || subjects.includes(abs)) { continue; }
+        seen.add(abs);
+        candidates.push({ absPath: abs, ...(c.treeId ? { treeId: c.treeId } : {}) });
+    }
+    if (candidates.length === 0) { return { remove: [], keep: [], problems: [] }; }
+    const leaving = new Set(candidates.filter((c) => isSourceDoc(c.absPath)).map((c) => c.absPath));
+    const treeIdOf = new Map(candidates.filter((c) => c.treeId).map((c) => [c.absPath, c.treeId as string]));
+    const count = (): NoteReferenceCensus => {
+        const excludeSources = [...subjects, ...leaving];
+        if (input.kind === 'folder') {
+            return collectFolderReferences(input.root, { excludeSources, extraRefs: input.census?.extraRefs });
+        }
+        const excludeTreeIds = [...subjectIds, ...Array.from(leaving, (p) => treeIdOf.get(p)).filter((x): x is string => !!x)];
+        // 残るもの（どこからも使われていない md・HTML も — この操作では消さない）の参照も数える（readUnreferenced）
+        return collectNoteReferences(input.root, { ...(input.census ?? {}), excludeSources, excludeTreeIds, readUnreferenced: true });
+    };
+    let census = count();
+    // 出ていく文書のうち、残るものが指すものは残す（その参照も数える）。文書の数で必ず終わる
+    for (let guard = 0; census.problems.length === 0 && guard <= candidates.length; guard++) {
+        const stay = Array.from(leaving).filter((p) => census.isReferencedSameFile(p));
+        if (stay.length === 0) { break; }
+        for (const p of stay) { leaving.delete(p); }
+        census = count();
+    }
+    if (census.problems.length > 0) {
+        return { remove: [], keep: candidates.map((c) => ({ absPath: c.absPath, reason: 'unchecked' as const, ...(c.treeId ? { treeId: c.treeId } : {}) })), problems: census.problems };
+    }
+    const remove: SourceCleanupCandidate[] = [];
+    const keep: SourceCleanupPlan['keep'] = [];
+    let rootReal: string | null = null;
+    try { rootReal = fs.realpathSync.native(path.resolve(input.root)); } catch { rootReal = null; }
+    for (const c of candidates) {
+        if (!lexists(c.absPath)) { continue; }
+        if (isOutsideRoot(c.absPath, rootReal)) { keep.push({ absPath: c.absPath, reason: 'outside', ...(c.treeId ? { treeId: c.treeId } : {}) }); continue; }
+        if (census.isReferencedSameFile(c.absPath)) { keep.push({ absPath: c.absPath, reason: 'referenced', ...(c.treeId ? { treeId: c.treeId } : {}) }); continue; }
+        remove.push(c);
+    }
+    return { remove, keep, problems: [] };
+}
+
+/** ゴミ箱へ移す（無ければ何もしない。移せなかったものは failed — 消さずに残る） */
+export async function trashPaths(
+    paths: Iterable<string>,
+    trash: (absPath: string) => Promise<void>,
+): Promise<{ trashed: string[]; failed: Array<{ absPath: string; error: string }> }> {
+    const trashed: string[] = [];
+    const failed: Array<{ absPath: string; error: string }> = [];
+    for (const p of paths) {
+        if (!lexists(p)) { continue; }
+        try {
+            await trash(p);
+        } catch (e) {
+            failed.push({ absPath: p, error: String((e as Error)?.message || e) });
+            continue;
+        }
+        if (lexists(p)) { failed.push({ absPath: p, error: 'still exists after moving to the trash' }); } else { trashed.push(p); }
+    }
+    return { trashed, failed };
+}
+
+/** 後始末の結果（呼ぶ側が知らせる・MCP が返す） */
+export interface SourceCleanupReport {
+    /** ゴミ箱へ移したもの（項目そのものを含む） */
+    trashed: string[];
+    /** 残したもの（まだ使われている・数えきれなかった） */
+    kept: Array<{ absPath: string; reason: SourceCleanupKeepReason }>;
+    /** ゴミ箱へ移せなかったので残したもの */
+    failed: Array<{ absPath: string; error: string }>;
+    /** 数えきれなかった理由（D4 — 候補は全部残した） */
+    problems: CensusProblem[];
+    /** 項目そのものをゴミ箱へ移せなかった（移動は複製になった・削除はされていない） */
+    subjectKept: boolean;
+}
+
+export function emptyCleanupReport(): SourceCleanupReport {
+    return { trashed: [], kept: [], failed: [], problems: [], subjectKept: false };
+}
+
+/**
+ * 後始末をまとめて行う: 項目そのもの（subjects）をゴミ箱へ → 残った参照を数え直して、使われていない候補だけをゴミ箱へ。
+ * 項目そのものを移せなければ候補には触らない（項目がまだ候補を使っている）。消す直前に数える（D6 — 項目を移したあと）
+ */
+export async function cleanupSources(
+    input: SourceCleanupInput,
+    trash: (absPath: string) => Promise<void>,
+    report: SourceCleanupReport = emptyCleanupReport(),
+): Promise<SourceCleanupReport> {
+    const subjects = Array.from(input.subjects, (p) => path.resolve(p));
+    const s = await trashPaths(subjects, trash);
+    report.trashed.push(...s.trashed);
+    report.failed.push(...s.failed);
+    if (s.failed.length > 0) {
+        report.subjectKept = true;
+        return report;
+    }
+    const candidates = Array.from(input.candidates).filter((c) => c && typeof c.absPath === 'string' && c.absPath);
+    if (candidates.length === 0) { return report; }
+    // ほかの登録した note からの参照（In-App リンク・../<note>/… のパス）も Clean Unused Files と同じに数える（D1 / D3 — 消す直前に集める）。
+    // 集められなければ数えきれない（候補は全部残す — D4）
+    let census = input.census;
+    if (!census && input.kind === 'note') {
+        try {
+            census = await crossNoteCensusOptions(input.root);
+        } catch (e) {
+            report.problems.push({ kind: 'other-notes-unreadable', path: path.resolve(input.root), detail: String((e as Error)?.message || e) });
+            for (const c of candidates) { if (lexists(c.absPath)) { report.kept.push({ absPath: path.resolve(c.absPath), reason: 'unchecked' }); } }
+            return report;
+        }
+    }
+    const plan = planSourceCleanup({ ...input, subjects, candidates, census });
+    report.kept.push(...plan.keep.map((k) => ({ absPath: k.absPath, reason: k.reason })));
+    report.problems.push(...plan.problems);
+    const r = await trashPaths(plan.remove.map((c) => c.absPath), trash);
+    report.trashed.push(...r.trashed);
+    report.failed.push(...r.failed);
+    return report;
+}
+
+// ── 古い数え方（削除の判定には使わない — 上の正典を使う） ─────────────────────────
 
 /**
  * spec 20261119-1746 data-safety F3c: macOS・Windows の既定のファイルシステムは名前の大文字小文字（macOS は Unicode の正規化も）を
@@ -233,40 +435,6 @@ export function collectSurvivingMdLinkRefs(mainFolderPath: string, excludeIds: S
         }
     }
     return refs;
-}
-
-/**
- * cross-note move の src cleanup: 収集した削除候補のうち、残留 item がまだ参照する
- * 共有アセット（images/・files/ 配下）は削除をスキップする。それ以外（page md 本体・
- * per-id フォルダ・非参照アセット）は削除する。
- *
- * @param mainFolderPath 移動元 Note フォルダ
- * @param movedIds       移動した item の id（残留参照走査の除外対象。移動元/移動後 id 両方入れる）
- * @param deleteCandidates 削除候補 {absPath, recursive, isSharedAsset}
- * @returns 実際に削除したパスのリスト
- */
-export function cleanupMovedAssets(
-    mainFolderPath: string,
-    movedIds: Set<string>,
-    deleteCandidates: { absPath: string; recursive: boolean; isSharedAsset: boolean }[],
-    opts?: SurvivingRefOpts
-): string[] {
-    const surviving = collectSurvivingAssetRefs(mainFolderPath, movedIds, opts);
-    const deleted: string[] = [];
-    for (const c of deleteCandidates) {
-        if (!fs.existsSync(c.absPath)) { continue; }
-        if (c.isSharedAsset) {
-            const base = path.basename(c.absPath);
-            if (hasSurvivingRef(surviving, base)) {
-                // 残留 item がまだ参照 → 削除しない（データロス防止）
-                continue;
-            }
-        }
-        // move semantics の即時削除（DOD-24 allowlist 対象。コピー検証済みの元を消す）
-        fs.rmSync(c.absPath, { recursive: c.recursive, force: true });
-        deleted.push(c.absPath);
-    }
-    return deleted;
 }
 
 export const __testHelpers = { refBasenames, extractMdLinkUrls, IMG_EXTS };

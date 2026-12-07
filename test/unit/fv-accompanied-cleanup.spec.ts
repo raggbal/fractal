@@ -318,7 +318,7 @@ test('TC-ACD-06 経路網羅: MoveIntoMd（note md 宛て / fv→fv）は削除�
     }
 });
 
-test('TC-ACD-07 trash fallback 合成（MoveIntoMd 経路へ移設）: trash throw + deleteFile で資産も削除される', async () => {
+test('TC-ACD-07 trash fallback 合成（MoveIntoMd 経路へ移設）: trash throw + deleteFile で md 本体は消える。随伴資産は完全に消さず残して知らせる（spec 20261207-1323 D6）', async () => {
     const { mod, m, id, root, destDir, sender, targetMd } = hostSetup();
     mkFvAssetSet(root);
     const errors: string[] = [];
@@ -332,11 +332,15 @@ test('TC-ACD-07 trash fallback 合成（MoveIntoMd 経路へ移設）: trash thr
     };
     expect(await mod.folderViewMoveIntoMd(m, id, 'main.md', targetMd, deps as any, sender as any)).toBe(true);
     expect(fs.existsSync(path.join(destDir, 'main.md'))).toBe(true);
-    for (const rel of ['main.md', 'sub.md', 'images/pic.png', 'files/a.pdf']) {
-        expect(fs.existsSync(path.join(root, rel)), `${rel} が fallback で消えていない`).toBe(false);
+    // 動かした md 本体（移動先に写しを確かめた）は ADRL-FVR-2 どおりゴミ箱が無い環境では完全に消える（移動が複製にならない）
+    expect(fs.existsSync(path.join(root, 'main.md')), 'main.md が fallback で消えていない').toBe(false);
+    // spec 20261207-1323-cleanup-reference-safety D6: 一緒に運んだ資産（サブページ・画像・添付）は完全に消さない（ゴミ箱へ移せなければ
+    // 残して知らせる — 残る参照の数え違いで消すと戻せない。CV-1 はこの経路で同じフォルダの canvas の画像を完全に消していた）
+    for (const rel of ['sub.md', 'images/pic.png', 'files/a.pdf']) {
+        expect(fs.existsSync(path.join(root, rel)), `${rel} を完全に消した`).toBe(true);
     }
-    expect(deleted.length).toBeGreaterThanOrEqual(4);
-    expect(errors.length).toBe(0);
+    expect(deleted).toEqual([path.join(root, 'main.md')]);
+    expect(errors.length, 'ゴミ箱へ移せなかった資産を知らせる').toBe(1);
 });
 
 test('TC-ACD-08 画像 copy 失敗の検知（QUAL-1 — データロス経路の封鎖）: dest images 書込不能 → copyFailed 記録 + source 完全不触', async () => {

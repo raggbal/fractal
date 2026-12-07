@@ -109,14 +109,14 @@ function imageSrcs(canvas: any): string[] {
 }
 
 test.describe('AC-7 host: canvas のファイル操作', () => {
-    test('AC-7: 別の note へ移動すると画像も運び、同じ名前があれば空いた名前にして src を書き換える。元の canvas と画像は消える', () => {
+    test('AC-7: 別の note へ移動すると画像も運び、同じ名前があれば空いた名前にして src を書き換える。元の canvas と画像は消える', async () => {
         const src = setupNoteWithCanvas('canvas-mv-src-');
         const dst = tmp('canvas-mv-dst-');
         // 移動先にもう a.png がある（中身は別物）— 上書きしない
         put(path.join(dst, 'images', 'a.png'), PNG_OTHER);
         new NotesFileManager(dst).loadStructure();
 
-        const newId = src.fm.moveFileItemToOtherNote(src.id, dst);
+        const newId = await src.fm.moveFileItemToOtherNote(src.id, dst);
         expect(newId).toBeTruthy();
 
         // 移動先: canvas（台帳は ext:'canvas'・先頭）と画像
@@ -146,7 +146,7 @@ test.describe('AC-7 host: canvas のファイル操作', () => {
         expect(src.fm.getStructure().items[src.id]).toBeUndefined();
     });
 
-    test('AC-7: 移動しても、元の note のほかの item（md・ほかの canvas）が使う画像は元に残す', () => {
+    test('AC-7: 移動しても、元の note のほかの item（md・ほかの canvas）が使う画像は元に残す', async () => {
         const src = setupNoteWithCanvas('canvas-mv-keep-');
         // ほかの canvas が b.png を、md が a.png を使っている
         const other = src.fm.createCanvasFile('別のボード', null, null);
@@ -157,7 +157,7 @@ test.describe('AC-7 host: canvas のファイル操作', () => {
         fs.writeFileSync(mdPath, '# メモ\n\n![](images/a.png)\n');
         const dst = tmp('canvas-mv-keep-dst-');
 
-        const newId = src.fm.moveFileItemToOtherNote(src.id, dst);
+        const newId = await src.fm.moveFileItemToOtherNote(src.id, dst);
         expect(newId).toBeTruthy();
         expect(fs.existsSync(path.join(dst, 'images', 'a.png'))).toBe(true);
         expect(fs.existsSync(path.join(dst, 'images', 'b.png'))).toBe(true);
@@ -361,21 +361,42 @@ test.describe('AC-7 host: canvas のファイル操作', () => {
         const fm = new NotesFileManager(src.note);
         fm.loadStructure();
 
-        // Clean Unused Files: 壊れた / 未知の version の canvas の画像は使用中（files/ の画像は orphan-file でもない）
-        const cands = await scanSingleNoteCore(src.note);
+        // Clean Unused Files（spec 20261207-1323-cleanup-reference-safety D4）: 壊れた（書きかけかもしれない — 中の参照が欠けているかも
+        // しれない）canvas がある note は、候補を 1 つも出さない（理由 canvas-unreadable）
+        const scanBroken = await H.cleanup.scanNoteCleanup(src.note);
+        expect(scanBroken.candidates).toEqual([]);
+        expect(scanBroken.skipped.map((s: any) => s.kind)).toContain('canvas-unreadable');
+        // 壊れた canvas を外した写し: 未知の version の canvas の画像（"src" 以外の欄の中も）と、読める canvas が使う files/ の画像は
+        // 使用中（files/ の画像は orphan-file でもない）。使っていないものは候補
+        const copy = tmp('canvas-broken-share-copy-');
+        fs.cpSync(src.note, copy, { recursive: true });
+        fs.unlinkSync(path.join(copy, 'broken.canvas'));
+        fs.unlinkSync(path.join(copy, 'broken2.canvas'));
+        const cands = await scanSingleNoteCore(copy);
         const orphans = cands.filter((c: any) => c.type === 'orphan-image').map((c: any) => path.basename(c.absPath));
         expect(orphans).not.toContain('shared.png');
         expect(orphans).not.toContain('future.png');
         const orphanFiles = cands.filter((c: any) => c.type === 'orphan-file').map((c: any) => path.basename(c.absPath));
         expect(orphanFiles).not.toContain('pic.png');
-        expect(orphanFiles).not.toContain('pic2.png');
         expect(orphanFiles).toContain('unused.bin');
 
-        // A を消しても shared.png は残る（B が使う）。A だけが使う b.png はゴミ箱へ
-        await fm.deleteFile(src.fp);
+        // A を消しても shared.png は残る（B が使う）。spec 20261207-1323-cleanup-reference-safety D4（CV-2 の直し方 (4)）: 壊れた canvas が
+        // ある note では、A だけが使う b.png も残す（壊れた canvas の中の参照が欠けているかもしれない — 数えきれない）。canvas 本体はゴミ箱へ
+        const report = await fm.deleteFile(src.fp);
+        expect(fs.existsSync(src.fp)).toBe(false);
         expect(fs.existsSync(path.join(src.note, 'images', 'shared.png'))).toBe(true);
-        expect(fs.existsSync(path.join(src.note, 'images', 'b.png'))).toBe(false);
+        expect(fs.existsSync(path.join(src.note, 'images', 'b.png'))).toBe(true);
         expect(fs.existsSync(path.join(src.note, 'images', 'future.png'))).toBe(true);
+        expect(report.problems.map((p: any) => p.kind)).toContain('canvas-unreadable');
+        // 壊れた canvas を外した写しで A を消すと、A だけが使う画像（b.png と、写しでは A だけが使う shared.png）はゴミ箱へ、
+        // 未知の version の canvas が（"src" 以外の欄の中で）使う future.png は残る
+        const fmCopy = new NotesFileManager(copy);
+        fmCopy.loadStructure();
+        const r2 = await fmCopy.deleteFile(path.join(copy, path.basename(src.fp)));
+        expect(r2.problems).toEqual([]);
+        expect(fs.existsSync(path.join(copy, 'images', 'b.png'))).toBe(false);
+        expect(fs.existsSync(path.join(copy, 'images', 'shared.png'))).toBe(false);
+        expect(fs.existsSync(path.join(copy, 'images', 'future.png')), '未知の version の canvas が使う画像').toBe(true);
     });
 
     test('AC-7: canvas を消しても、canvas の画像の src が指すツリーの添付（files/）は消さない', async () => {
@@ -395,13 +416,13 @@ test.describe('AC-7 host: canvas のファイル操作', () => {
         expect(fs.existsSync(path.join(src.note, 'images', 'a.png'))).toBe(false);
     });
 
-    test('AC-7: 壊れた JSON・未知の version の canvas は別の note へ移動しない（元も画像もそのまま。複製は許す）', () => {
+    test('AC-7: 壊れた JSON・未知の version の canvas は別の note へ移動しない（元も画像もそのまま。複製は許す）', async () => {
         const src = setupNoteWithCanvas('canvas-mv-broken-');
         const dst = tmp('canvas-mv-broken-dst-');
         new NotesFileManager(dst).loadStructure();
         const brokenText = '{ "version": 1, "items": [ {"id":"i1","type":"image","src":"images/a.png"} ';
         fs.writeFileSync(src.fp, brokenText);
-        expect(src.fm.moveFileItemToOtherNote(src.id, dst)).toBeNull();
+        expect(await src.fm.moveFileItemToOtherNote(src.id, dst)).toBeNull();
         expect(fs.readFileSync(src.fp, 'utf8')).toBe(brokenText);
         expect(fs.existsSync(path.join(src.note, 'images', 'a.png'))).toBe(true);
         expect(src.fm.getStructure().items[src.id]).toBeTruthy();
@@ -409,7 +430,7 @@ test.describe('AC-7 host: canvas のファイル操作', () => {
 
         const futureText = JSON.stringify({ version: 99, id: src.id, items: [{ id: 'h', type: 'hologram', media: { src: 'images/b.png' } }] });
         fs.writeFileSync(src.fp, futureText);
-        expect(src.fm.moveFileItemToOtherNote(src.id, dst)).toBeNull();
+        expect(await src.fm.moveFileItemToOtherNote(src.id, dst)).toBeNull();
         expect(fs.readFileSync(src.fp, 'utf8')).toBe(futureText);
         expect(fs.existsSync(path.join(src.note, 'images', 'b.png'))).toBe(true);
 
@@ -1020,7 +1041,7 @@ function addOtherCanvas(fm: NotesFileManagerT, title: string, srcs: string[]): s
 }
 
 test.describe('R2-AC-7 host: ファイルのカードのある canvas の移動・複製・削除・Clean Unused Files', () => {
-    test('R2-AC-7: 別の note へ移動するとファイルの実体も files/ へ運び（同じ名前は空いた名前にして src を書き換える）、元の canvas と、ほかで使っていない実体だけが消える', () => {
+    test('R2-AC-7: 別の note へ移動するとファイルの実体も files/ へ運び（同じ名前は空いた名前にして src を書き換える）、元の canvas と、ほかで使っていない実体だけが消える', async () => {
         const src = setupNoteWithFileCards('r2-mv-src-');
         // 元の note のほかの canvas が data.xlsx を使う（移動しても元に残す）
         addOtherCanvas(src.fm, 'ほかのボード', ['files/data.xlsx']);
@@ -1028,7 +1049,7 @@ test.describe('R2-AC-7 host: ファイルのカードのある canvas の移動�
         put(path.join(dst, 'files', '報告書.pdf'), PDF_OTHER);   // 移動先に同じ名前の別のファイル — 上書きしない
         new NotesFileManager(dst).loadStructure();
 
-        const newId = src.fm.moveFileItemToOtherNote(src.id, dst);
+        const newId = await src.fm.moveFileItemToOtherNote(src.id, dst);
         expect(newId).toBeTruthy();
         const moved = readCanvas(path.join(dst, `${newId}.canvas`));
         expect(moved.version).toBe(2);
@@ -1124,7 +1145,7 @@ test.describe('R2-AC-7 host: ファイルのカードのある canvas の移動�
         expect(new NotesFileManager(src.note).loadStructure().items[attId]).toMatchObject({ type: 'file', ext: 'file', filename: 'att.pdf' });
     });
 
-    test('R2-AC-7: Clean Unused Files はファイルのカードの実体を使用中と数える（壊れた JSON・新しい version の canvas のものも）。`..` の src は数えない', async () => {
+    test('R2-AC-7: Clean Unused Files はファイルのカードの実体を使用中と数える（壊れた JSON の canvas がある note は候補を出さない・新しい version の canvas のものも数える）', async () => {
         const src = setupNoteWithFileCards('r2-cleanup-');
         put(path.join(src.note, 'files', 'unused.pdf'), PDF_OTHER);
         put(path.join(src.note, 'files', 'broken-used.pdf'), PDF_OTHER);
@@ -1135,9 +1156,17 @@ test.describe('R2-AC-7 host: ファイルのカードのある canvas の移動�
         addOtherCanvas(src.fm, '変な src', ['files/../files/dotdot.pdf']);
         new NotesFileManager(src.note).loadStructure();
 
+        // spec 20261207-1323-cleanup-reference-safety D4: 壊れた（書きかけかもしれない）canvas がある note は候補を 1 つも出さない
+        const scanBroken = await H.cleanup.scanNoteCleanup(src.note);
+        expect(scanBroken.candidates).toEqual([]);
+        expect(scanBroken.skipped.map((s: any) => s.kind)).toContain('canvas-unreadable');
+
+        // 壊れた canvas を消した後: 新しい version の canvas のカードの実体は使用中。`..` の src は Fractal が開かない・運ばないが、
+        // 消すかどうかは多めに数える側（spec 20261207-1323 D2 / D4 — note の中を指すので残す）
+        fs.unlinkSync(path.join(src.note, 'broken.canvas'));
         const cands = await scanSingleNoteCore(src.note);
         const orphanFiles = cands.filter((x: any) => x.type === 'orphan-file').map((x: any) => path.basename(x.absPath)).sort();
-        expect(orphanFiles).toEqual(['dotdot.pdf', 'unused.pdf']);
+        expect(orphanFiles).toEqual(['broken-used.pdf', 'unused.pdf']);
         const orphanImages = cands.filter((x: any) => x.type === 'orphan-image').map((x: any) => path.basename(x.absPath));
         expect(orphanImages).not.toContain('a.png');
     });
@@ -1170,12 +1199,12 @@ test.describe('R2-AC-7 host: ファイルのカードのある canvas の移動�
         fs.writeFileSync(outPath, JSON.stringify(out, null, 2));
         const dst = tmp('r2-cleanup-unknown-dst-');
         new NotesFileManager(dst).loadStructure();
-        expect(src.fm.moveFileItemToOtherNote(path.basename(outPath, '.out'), dst)).toBeTruthy();
+        expect(await src.fm.moveFileItemToOtherNote(path.basename(outPath, '.out'), dst)).toBeTruthy();
         expect(fs.readFileSync(path.join(dst, 'files', 'clip.mp4'), 'utf8')).toBe('MP4');
         expect(fs.readFileSync(path.join(src.note, 'files', 'clip.mp4'), 'utf8')).toBe('MP4');
     });
 
-    test('R2-AC-7: この版が知らない種類の item が指す実体も、別の note への移動・複製で同じ名前のまま運ぶ。名前が変わるとき（同じ note の Duplicate・移動先に同じ名前）は src を書き換えられないので断り、何も作らない', () => {
+    test('R2-AC-7: この版が知らない種類の item が指す実体も、別の note への移動・複製で同じ名前のまま運ぶ。名前が変わるとき（同じ note の Duplicate・移動先に同じ名前）は src を書き換えられないので断り、何も作らない', async () => {
         const src = setupNoteWithFileCards('r2-unknown-carry-');
         put(path.join(src.note, 'files', 'clip.mp4'), 'MP4');
         put(path.join(src.note, 'images', 'h.webp'), 'WEBP');
@@ -1195,7 +1224,7 @@ test.describe('R2-AC-7 host: ファイルのカードのある canvas の移動�
         new NotesFileManager(dst1).loadStructure();
         const dst1Before = listing(dst1);
         expect(src.fm.copyCanvasToOtherNote(src.id, dst1)).toBeFalsy();
-        expect(src.fm.moveFileItemToOtherNote(src.id, dst1)).toBeFalsy();
+        expect(await src.fm.moveFileItemToOtherNote(src.id, dst1)).toBeFalsy();
         expect(listing(dst1)).toEqual(dst1Before);
         expect(fs.readFileSync(path.join(dst1, 'files', 'clip.mp4'), 'utf8')).toBe('OTHER');
         expect(listing(src.note)).toEqual(before);
@@ -1203,7 +1232,7 @@ test.describe('R2-AC-7 host: ファイルのカードのある canvas の移動�
         // 空いていれば同じ名前で運ぶ（移動 — 元の実体はほかで使っていないので消える）。知らない item の中身はそのまま
         const dst2 = tmp('r2-unknown-dst2-');
         new NotesFileManager(dst2).loadStructure();
-        const newId = src.fm.moveFileItemToOtherNote(src.id, dst2);
+        const newId = await src.fm.moveFileItemToOtherNote(src.id, dst2);
         expect(newId).toBeTruthy();
         const moved = readCanvas(path.join(dst2, `${newId}.canvas`));
         expect(moved.items.find((it: any) => it.id === 'v1')).toEqual({ id: 'v1', type: 'video', x: 0, y: 500, w: 160, h: 90, src: 'files/clip.mp4' });

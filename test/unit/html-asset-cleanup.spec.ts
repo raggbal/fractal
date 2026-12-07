@@ -319,23 +319,33 @@ test.describe('AC-7 Move to Other Note cleanup counts HTML references (notes-ass
         for (const n of ['leave.html', 'only-leave.png', 'leave.css', 'leave-bg.png']) { expect(linked.has(n), n).toBe(true); }
     });
 
-    test('AC-7 cleanupMovedAssets deletes what only the moved item used and keeps what a remaining HTML uses', () => {
+    // spec 20261207-1323-cleanup-reference-safety D1 / D6: 後始末は正典 census で決め（notes-asset-mover.planSourceCleanup）、OS のゴミ箱へ
+    // 移す（cleanupSources — 完全に消す cleanupMovedAssets は無くした）。files/ の HTML は台帳に無くても残るものとして参照を数える
+    test('AC-7 cleanupSources deletes (to the trash) what only the moved item used and keeps what a remaining HTML uses', async () => {
         const note = mkNote();
+        put(path.join(note, 'outline.note'), JSON.stringify({ version: 1, rootIds: ['moving'], items: { moving: { type: 'file', id: 'moving', title: 'Moving', ext: 'md' } } }));
         put(path.join(note, 'moving.md'), '# Moving\n![s](images/shared.png)\n![o](images/only-moving.png)\n');
         put(path.join(note, 'images', 'shared.png'), 'S');
         put(path.join(note, 'images', 'only-moving.png'), 'O');
         put(path.join(note, 'files', 'stay.html'), '<img src="../images/shared.png">');
-        const deleted: string[] = mover.cleanupMovedAssets(note, new Set(['moving']), [
-            { absPath: path.join(note, 'moving.md'), recursive: false, isSharedAsset: false },
-            { absPath: path.join(note, 'images', 'shared.png'), recursive: false, isSharedAsset: true },
-            { absPath: path.join(note, 'images', 'only-moving.png'), recursive: false, isSharedAsset: true },
-        ]);
-        expect(deleted.map((p) => path.basename(p)).sort()).toEqual(['moving.md', 'only-moving.png']);
-        expectHtmlIntact(path.join(note, 'files', 'stay.html'), deleted, 1);
+        const trashed: string[] = [];
+        const report = await mover.cleanupSources(
+            { root: note, kind: 'note', subjects: [path.join(note, 'moving.md')], subjectTreeIds: ['moving'], candidates: [
+                { absPath: path.join(note, 'images', 'shared.png') },
+                { absPath: path.join(note, 'images', 'only-moving.png') },
+            ] },
+            async (p: string) => { trashed.push(p); fs.rmSync(p, { force: true }); },
+        );
+        expect(trashed.map((p) => path.basename(p)).sort()).toEqual(['moving.md', 'only-moving.png']);
+        expect(report.trashed.map((p: string) => path.basename(p)).sort()).toEqual(['moving.md', 'only-moving.png']);
+        expect(report.kept.map((k: { absPath: string }) => path.basename(k.absPath))).toEqual(['shared.png']);
+        expectHtmlIntact(path.join(note, 'files', 'stay.html'), trashed, 1);
     });
 
-    test('AC-7 Move to Other Note of an md keeps the source image a remaining HTML still uses (moveFileItemToOtherNote)', () => {
+    test('AC-7 Move to Other Note of an md keeps the source image a remaining HTML still uses (moveFileItemToOtherNote)', async () => {
         const { NotesFileManager } = requireWithVscodeStub('../../src/shared/notes-file-manager');
+        // spec 20261207-1323 D6: 元の後始末は OS のゴミ箱へ（この module instance のゴミ箱の代わり — その場で消す）
+        NotesFileManager.trashImpl = async (abs: string, o: { recursive: boolean }) => { fs.rmSync(abs, { recursive: o.recursive, force: true }); };
         const srcNote = mkNote();
         const dstNote = mkNote();
         const src = new NotesFileManager(srcNote);
@@ -351,7 +361,7 @@ test.describe('AC-7 Move to Other Note cleanup counts HTML references (notes-ass
         s.rootIds.push('stay');
         src.saveStructure();
 
-        const newId = src.moveFileItemToOtherNote(mdId, dstNote);
+        const newId = await src.moveFileItemToOtherNote(mdId, dstNote);
         expect(newId).toBeTruthy();
         expect(fs.existsSync(path.join(dstNote, 'images', 'shared.png')), '移動先に画像が無い').toBe(true);
         expect(fs.existsSync(path.join(srcNote, 'images', 'only-moving.png')), '動かした md だけが使う画像は元から消える').toBe(false);

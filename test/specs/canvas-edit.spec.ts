@@ -560,8 +560,9 @@ test.describe('canvas edit', () => {
         await expect(menu).toBeVisible();
         await expect(menu).toHaveAttribute('role', 'menu');
         await expect(menu).toHaveAttribute('aria-label', 'ここに作ってつなぐ');
-        await expect(menu.locator('[role="menuitem"]')).toHaveText(['付箋', 'テキスト', '四角', '丸', 'ひし形', 'リンクを置く…', '画像', 'ファイル']);
-        await expect(menu.locator('[role="menuitem"] svg.canvas-icon')).toHaveCount(8);
+        // 最後の「線だけ」は spec 20261207-1140-canvas-lines D3（先の空いた線 — canvas-lines.spec.ts の LN-AC-2）
+        await expect(menu.locator('[role="menuitem"]')).toHaveText(['付箋', 'テキスト', '四角', '丸', 'ひし形', 'リンクを置く…', '画像', 'ファイル', '線だけ']);
+        await expect(menu.locator('[role="menuitem"] svg.canvas-icon')).toHaveCount(9);
         await expect(menu.locator('[role="menuitem"]').first()).toBeFocused();
         expect(await temp.getAttribute('d')).toMatch(/^M/);
         // 離した所のすぐ右下に出る
@@ -659,11 +660,11 @@ test.describe('canvas edit', () => {
         await dragConnect(page, 'a', { x: 400, y: 420 });
         await expect(items.nth(0)).toBeFocused();
         await page.keyboard.press('End');
-        await expect(items.nth(7)).toBeFocused();
+        await expect(items.nth(8)).toBeFocused();   // 末尾は「線だけ」（spec 20261207-1140-canvas-lines D3 — 9 つ目）
         await page.keyboard.press('ArrowDown');   // 末尾から先頭へ回る
         await expect(items.nth(0)).toBeFocused();
         await page.keyboard.press('ArrowUp');
-        await expect(items.nth(7)).toBeFocused();
+        await expect(items.nth(8)).toBeFocused();
         await page.keyboard.press('Home');
         await expect(items.nth(0)).toBeFocused();
         await page.keyboard.press('Tab');
@@ -681,9 +682,9 @@ test.describe('canvas edit', () => {
         await expect(menu).toBeVisible();
         await page.waitForTimeout(400);
         expect((await saved(page)).items.map((i: any) => i.id)).toEqual(['a', 'b']);
-        // Space で選ぶ（ひし形 — 末尾の「ファイル」から 3 つ上）
+        // Space で選ぶ（ひし形 — 末尾の「線だけ」から 4 つ上）
         await page.keyboard.press('End');
-        for (let i = 0; i < 3; i++) { await page.keyboard.press('ArrowUp'); }
+        for (let i = 0; i < 4; i++) { await page.keyboard.press('ArrowUp'); }
         await expect(menu.locator('[data-connect-kind="diamond"]')).toBeFocused();
         await page.keyboard.press(' ');
         await expect(menu).toHaveCount(0);

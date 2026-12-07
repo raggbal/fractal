@@ -24,7 +24,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { isFlatOut } from './flat-layout';
+import { safeResolveUnderDir } from './path-safety';
 import { applyLinkUrlRewrites, extractAllAssetRefs, promoteMdLinksToSubpage, isUnderNoteDir, normalizeMdLinkKeys } from './paste-asset-handler';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const canvasModel = require('./canvas-model');
 
 export type MoveKind = 'page' | 'image' | 'file';
 export type ExecKind = 'copy' | 'rename';
@@ -846,15 +849,20 @@ export function summarizePlan(plan: MigrationPlan): { pages: number; images: num
  *   あっても旧フォルダを削除してよい（消しても失うもの無し）。呼び出し側が unresolved リストを通知に使う。
  *   ★ 旧ガード（unresolved で削除中止）は撤廃。ただし noteDir 自身ガードは独立に維持（全消し事故防止）。
  */
-export function cleanupOldDirs(plan: MigrationPlan): { removed: string[]; errors: string[]; skipped: boolean } {
+export function cleanupOldDirs(plan: MigrationPlan): { removed: string[]; errors: string[]; skipped: boolean; rescued: string[] } {
     const removed: string[] = [];
     const errors: string[] = [];
     // ★FR-MG-11 改訂: unresolved は真の元々壊れのみ（FR-MG-12 の横断探索後）→ 削除を止めない（skipped は常に false）。
     const noteAbs = path.resolve(plan.noteDir);
+    const notesMd = path.join(noteAbs, '_notes_md');
+    // spec 20261207-1323 D8（CV-6）: 移行は canvas を扱わないので、消す旧フォルダの中を canvas が指していれば先に救う
+    // （note 直下の images/・files/ へ写して src を書き換える。書き換えられなければ、その旧フォルダは消さない）
+    const rescue = rescueCanvasRefsFromOldDirs(noteAbs, [...plan.oldDirs, notesMd]);
     for (const dir of plan.oldDirs) {
         const abs = path.resolve(dir);
         // 最終防波堤: noteDir 自身・外・親は絶対に消さない（planMigration のガードと二重）。
         if (abs === noteAbs || !abs.startsWith(noteAbs + path.sep)) { continue; }
+        if (rescue.keep.has(abs)) { errors.push(`${abs}: kept (a canvas still uses files in it)`); continue; }
         try {
             fs.rmSync(abs, { recursive: true, force: true });
             removed.push(abs);
@@ -863,8 +871,9 @@ export function cleanupOldDirs(plan: MigrationPlan): { removed: string[]; errors
         }
     }
     // _notes_md は oldDirs とは別扱い: 未移行 md が残っていなければ（画像/添付の空 subdir だけなら）削除。
-    const notesMd = path.join(noteAbs, '_notes_md');
-    if (isDir(notesMd)) {
+    if (isDir(notesMd) && rescue.keep.has(path.resolve(notesMd))) {
+        errors.push(`${notesMd}: kept (a canvas still uses files in it)`);
+    } else if (isDir(notesMd)) {
         try {
             const hasUnmigratedMd = walkHasMd(notesMd);
             if (!hasUnmigratedMd) {
@@ -875,7 +884,136 @@ export function cleanupOldDirs(plan: MigrationPlan): { removed: string[]; errors
             errors.push(`${notesMd}: ${String((e as Error).message || e)}`);
         }
     }
-    return { removed, errors, skipped: false };
+    return { removed, errors, skipped: false, rescued: rescue.rescued };
+}
+
+/** JSON の中の文字の値を全部（欄の名前・深さに関係なく） */
+function jsonStrings(v: unknown, out: string[], depth = 0): void {
+    if (out.length >= 200000 || depth > 64) { return; }
+    if (typeof v === 'string') { out.push(v); return; }
+    if (Array.isArray(v)) { for (const x of v) { jsonStrings(x, out, depth + 1); } return; }
+    if (v && typeof v === 'object') { for (const x of Object.values(v as Record<string, unknown>)) { jsonStrings(x, out, depth + 1); } }
+}
+
+/**
+ * spec 20261207-1323-cleanup-reference-safety D8（CV-6）: 移行は canvas を持ち主として扱わない（canvas の画像・ファイルのカードを
+ * 運ばない — 移行していない note へ canvas を写した版（rc.9）は _notes_md/images に画像を置いた）。cleanupOldDirs が消す旧フォルダ
+ * （dirs）の中のファイルを note 直下の canvas が指していれば、そのファイルを note 直下の images/（画像）・files/（ファイルのカード）へ
+ * 名前をよけて写し、canvas の src を書き換える（canvas の正典 rewriteImageSrcs / rewriteFileSrcs）。書き換えられない参照（壊れた・
+ * 新しい version の canvas・知らない種類の項目や欄が指す）・写せなかった・canvas を書けなかった旧フォルダは keep（消さない）。
+ * 読めない canvas があれば旧フォルダを全部 keep（中身が分からない）。
+ * 同じ型（同型の経路）: ツリーの添付（台帳の ext 'file' の項目）も移行は運ばない。移行していない note へ動かした・落とした添付の実体は
+ * _notes_md/files にある（正典 resolveMdFilesDir）。それも note 直下の files/ へ写し（同じ名前があれば名前をよけて台帳の filename を
+ * 書き換える）、台帳を読めなければ _notes_md を消さない
+ */
+export function rescueCanvasRefsFromOldDirs(noteDir: string, dirs: string[]): { keep: Set<string>; rescued: string[] } {
+    const keep = new Set<string>();
+    const rescued: string[] = [];
+    const noteAbs = path.resolve(noteDir);
+    const roots = Array.from(new Set(dirs.map((d) => path.resolve(d)))).filter((d) => d !== noteAbs && d.startsWith(noteAbs + path.sep) && isDir(d));
+    if (roots.length === 0) { return { keep, rescued }; }
+    const dirOf = (abs: string): string | null => roots.find((d) => abs === d || abs.startsWith(d + path.sep)) ?? null;
+    let names: string[] = [];
+    try { names = fs.readdirSync(noteAbs); } catch { for (const d of roots) { keep.add(d); } return { keep, rescued }; }
+    const uniqImage = makeUniquifier(path.join(noteAbs, 'images'));
+    const uniqFile = makeUniquifier(path.join(noteAbs, 'files'));
+    for (const name of names) {
+        if (!name.toLowerCase().endsWith('.canvas')) { continue; }
+        const canvasAbs = path.join(noteAbs, name);
+        if (!isFile(canvasAbs)) { continue; }
+        let text: string;
+        try { text = fs.readFileSync(canvasAbs, 'utf8'); } catch { for (const d of roots) { keep.add(d); } continue; }
+        let raw: unknown;
+        try { raw = JSON.parse(text); } catch { raw = undefined; }
+        const strs: string[] = [];
+        if (raw === undefined) { strs.push(...(canvasModel.listImageSrcsLoose(text) as string[])); } else { jsonStrings(raw, strs); }
+        const hits = new Map<string, string>(); // canvas の中の文字 → それが指す旧フォルダ
+        for (const v of strs) {
+            if (!v || v.length > 1024 || /[\r\n]/.test(v) || /^[a-z][a-z0-9+.-]*:/i.test(v) || path.isAbsolute(v)) { continue; }
+            const abs = path.resolve(noteAbs, v);
+            const d = dirOf(abs);
+            if (d && isFile(abs)) { hits.set(v, d); }
+        }
+        if (hits.size === 0) { continue; }
+        const parsed = canvasModel.parseCanvas(text);
+        if (!parsed.ok || parsed.readOnly || !parsed.canvas) { for (const d of hits.values()) { keep.add(d); } continue; }
+        const imageSrcs = new Set(canvasModel.listImageSrcs(parsed.canvas) as string[]);
+        const fileSrcs = new Set(canvasModel.listFileSrcs(parsed.canvas) as string[]);
+        const imgMap: Record<string, string> = {};
+        const fileMap: Record<string, string> = {};
+        const copied: string[] = [];
+        for (const [src, d] of hits) {
+            const asImage = imageSrcs.has(src);
+            if (!asImage && !fileSrcs.has(src)) { keep.add(d); continue; } // 知らない項目・欄 — 書き換えられない
+            const sub = asImage ? 'images' : 'files';
+            const newName = (asImage ? uniqImage : uniqFile)(path.basename(src.replace(/\\/g, '/')));
+            const to = path.join(noteAbs, sub, newName);
+            try {
+                fs.mkdirSync(path.dirname(to), { recursive: true });
+                fs.copyFileSync(path.resolve(noteAbs, src), to, fs.constants.COPYFILE_EXCL);
+            } catch {
+                keep.add(d);
+                continue;
+            }
+            copied.push(to);
+            (asImage ? imgMap : fileMap)[src] = `${sub}/${newName}`;
+        }
+        if (copied.length === 0) { continue; }
+        canvasModel.rewriteImageSrcs(parsed.canvas, imgMap);
+        canvasModel.rewriteFileSrcs(parsed.canvas, fileMap);
+        try {
+            fs.writeFileSync(canvasAbs, canvasModel.serializeCanvas(parsed.canvas), 'utf8');
+            rescued.push(...copied);
+        } catch {
+            // canvas を書けなかった: 旧フォルダは消さない（写しは名前をよけた別のファイルなので残っても害は無い）
+            for (const d of hits.values()) { keep.add(d); }
+        }
+    }
+    rescueTreeFilesFromOldDirs(noteAbs, dirOf, uniqFile, keep, rescued);
+    return { keep, rescued };
+}
+
+/** rescueCanvasRefsFromOldDirs の続き: ツリーの添付（台帳の ext 'file'）の実体が _notes_md/files にあれば note 直下の files/ へ写す */
+function rescueTreeFilesFromOldDirs(
+    noteAbs: string,
+    dirOf: (abs: string) => string | null,
+    uniqFile: (desired: string) => string,
+    keep: Set<string>,
+    rescued: string[],
+): void {
+    const legacyFiles = path.join(noteAbs, '_notes_md', 'files');
+    const legacyRoot = dirOf(legacyFiles);
+    if (!legacyRoot || !isDir(legacyFiles)) { return; }
+    const ledgerPath = path.join(noteAbs, 'outline.note');
+    let st: any;
+    try { st = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')); } catch { st = null; }
+    if (!st || typeof st !== 'object' || !st.items || typeof st.items !== 'object') {
+        if (fs.existsSync(ledgerPath)) { keep.add(legacyRoot); } // 台帳を読めない — どの添付の実体か分からない
+        return;
+    }
+    let changed = false;
+    const copied: string[] = [];
+    for (const it of Object.values(st.items as Record<string, any>)) {
+        if (!it || it.type !== 'file' || it.ext !== 'file' || typeof it.filename !== 'string' || !it.filename) { continue; }
+        const from = safeResolveUnderDir(legacyFiles, it.filename);
+        if (!from || !isFile(from)) { continue; }
+        const same = path.join(noteAbs, 'files', it.filename);
+        const name = fs.existsSync(same) ? uniqFile(path.basename(it.filename)) : it.filename;
+        const to = path.join(noteAbs, 'files', name);
+        try {
+            fs.mkdirSync(path.dirname(to), { recursive: true });
+            fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+        } catch {
+            keep.add(legacyRoot);
+            continue;
+        }
+        copied.push(to);
+        if (name !== it.filename) { it.filename = name; changed = true; }
+    }
+    if (changed) {
+        try { fs.writeFileSync(ledgerPath, JSON.stringify(st, null, 2), 'utf8'); } catch { keep.add(legacyRoot); return; }
+    }
+    rescued.push(...copied);
 }
 
 /** _notes_md 配下（再帰）に .md が 1 つでも残っているか（残っていれば削除しない = 保守的）。 */

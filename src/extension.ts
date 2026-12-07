@@ -8,6 +8,7 @@ import { NotesEditorProvider } from './notesEditorProvider';
 import { registerFileViewer } from './fileViewerProvider';
 import { initLocale, t } from './i18n/messages';
 import { runNotesCleanup } from './notesCleanupCommand';
+import { setRegisteredNotesProvider } from './shared/note-references';
 import { importTerminology } from './shared/aws-translate';
 import { readAwsSettings, awsErrorMessage } from './shared/aws-settings';
 import { parseTerminologySetting } from './shared/translate-terminology';
@@ -283,6 +284,9 @@ export function activate(context: vscode.ExtensionContext) {
     const notesEditorProvider = new NotesEditorProvider(context);
     // FR-NT-03 / FR-MV-01: editor provider が Notes Folder ツリーを更新・列挙できるよう配線
     notesEditorProvider.setFolderProvider(notesFolderProvider);
+    // spec 20261207-1323-cleanup-reference-safety D1 / D3: 削除・移動の後始末（NotesFileManager → notes-asset-mover.cleanupSources）も、
+    // ほかの登録した note からの In-App リンク・パスを Clean Unused Files と同じに数える（登録したすべての一覧の note — D10 の和集合）
+    setRegisteredNotesProvider(() => notesFolderProvider.getAllFolders());
 
     // FR-PDF-01/05/07: md → PDF エクスポート（design/system.md §5）。
     // 3 provider の getActivePanelForPdf を thunk で deps 注入し、対象解決→HTML 回収
@@ -716,10 +720,15 @@ export function activate(context: vscode.ExtensionContext) {
     );
 
     // Clean unused files in Note (全 note 一気モード)
+    // spec 20261207-1323-cleanup-reference-safety: 登録した全 note（すべての一覧）の In-App リンク・パスを数え（RN-4 / CU-12）、
+    // 数える前・消す前に開いている Notes パネルの保存待ちの編集を書き出す（D6）
     context.subscriptions.push(
         vscode.commands.registerCommand('fractal.cleanUnusedFilesInNote', async () => {
-            const folders = notesFolderProvider.getFolders();
-            await runNotesCleanup({ mainFolderPaths: folders });
+            await runNotesCleanup({
+                mainFolderPaths: notesFolderProvider.getFolders(),
+                allNoteFolders: notesFolderProvider.getAllFolders(),
+                flushPendingSaves: () => notesEditorProvider.flushPendingSaves(),
+            });
         })
     );
 
@@ -731,7 +740,11 @@ export function activate(context: vscode.ExtensionContext) {
                 vscode.window.showWarningMessage('No active Notes editor found. Open a note first.');
                 return;
             }
-            await runNotesCleanup({ mainFolderPaths: [activeMainFolderPath] });
+            await runNotesCleanup({
+                mainFolderPaths: [activeMainFolderPath],
+                allNoteFolders: notesFolderProvider.getAllFolders(),
+                flushPendingSaves: () => notesEditorProvider.flushPendingSaves(),
+            });
         })
     );
 }

@@ -4,7 +4,10 @@
  * - 1 本ずつ（serialized）・tmp + rename（withAtomicWrites）で実行する
  * - 実行の前後で Notes フォルダを走査し、変わった / できた / ゴミ箱へ移したファイルを返す（JSON の changed / created / trashed）
  * - destructive な操作は、その操作で新たに孤児になった実体（cleanup-core の判定）をゴミ箱へ移す
- *   （UI の Cleanup と MCP の doctor が「孤児 0」で一致する状態を保つ — AC-2）
+ *   （UI の Cleanup と MCP の doctor が「孤児 0」で一致する状態を保つ — AC-2）。spec 20261207-1323-cleanup-reference-safety（CU-05 / D7）:
+ *   消すのは、操作が書き換える前に ctx.release で申告した「消す・外す項目が持っていた物」のうち、操作の後で孤児になったものだけ
+ *   （同じ時にほかの所 — UI の保存・同期 — で増えた孤児は消さない）。前後どちらかの走査が数えきれなければ何も消さず、理由を返す
+ *   （autoTrashSkipped）
  * - dryRun は Notes フォルダの写し（md / .out / .canvas / outline.note と HTML・CSS は中身ごと、画像・添付は空の同名ファイル）の上で
  *   同じ処理を走らせ、何が変わるかだけを返す（本物には触らない）
  */
@@ -12,7 +15,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { NotesFileManager } from '../../../src/shared/notes-file-manager';
-import { scanSingleNoteCore } from '../../../src/shared/cleanup-core';
+import { scanNoteCleanup } from '../../../src/shared/cleanup-core';
+import { collectReferencesFrom, crossNoteCensusOptions, setCrossNotePathView } from '../../../src/shared/note-references';
+import type { NoteReferenceCensus, CensusOptions } from '../../../src/shared/note-references';
+
+// spec 20261207-1323-cleanup-reference-safety D1 / D3 / D7: 登録した note の一覧の口（server.mjs が fractal_list_folders と同じ登録簿で置く）。
+// 後始末（orphanPaths・NotesFileManager の削除・移動 — notes-asset-mover.cleanupSources）と doctor が、ほかの note からの In-App リンク・
+// ../<note>/… のパスを UI の Clean Unused Files と同じに数える
+export { setRegisteredNotesProvider } from '../../../src/shared/note-references';
 import { isCssFileName, isHtmlFileName } from '../../../src/shared/html-asset-transfer';
 import { VIEWER_SIZE_LIMIT } from '../../../src/shared/viewer-target';
 import { ToolError, hashOfFile, serialized, withAtomicWrites } from './guard';
@@ -73,12 +83,39 @@ function diff(a: Snapshot, b: Snapshot, trashed: Set<string>): Changes {
     return { changed: changed.sort(byPath), created: created.sort(byPath), removed: removed.sort() };
 }
 
-async function orphanPaths(root: string): Promise<Set<string>> {
+/**
+ * 孤児（cleanup-core の正典 scanNoteCleanup。ほかの登録した note からの参照も数える — UI の Clean Unused Files と同じ）。数えきれない note
+ * （読めない台帳・.out・canvas・md、古い置き方、ほかの note を読めない など — spec 20261207-1323-cleanup-reference-safety D4）と、
+ * 走査そのものの失敗は null（呼ぶ側は自動のゴミ箱移動をやめる = fail closed。空の Set を返すと、操作の後の孤児が全部「新しい孤児」に
+ * 見えて消える — CEN-02 / CU-01 / CU-05）
+ */
+async function orphanPaths(root: string): Promise<{ set: Set<string> | null; reasons: string[] }> {
     try {
-        return new Set((await scanSingleNoteCore(root)).map((c) => path.resolve(c.absPath)));
-    } catch {
-        return new Set();
+        // ほかの登録した note からの参照（UI の Clean Unused Files と同じ — D1 / D3）。集められなければ数えきれない（fail closed）
+        let cross: Pick<CensusOptions, 'externalInAppLinks' | 'extraRefs'>;
+        try {
+            cross = await crossNoteCensusOptions(root);
+        } catch (e) {
+            return { set: null, reasons: [`other-notes-unreadable: ${String((e as Error)?.message || e)}`] };
+        }
+        const scan = await scanNoteCleanup(root, cross);
+        if (scan.skipped.length > 0) {
+            return { set: null, reasons: scan.skipped.map((p) => `${p.kind}: ${path.relative(root, p.path) || '.'}${p.detail ? ` (${p.detail})` : ''}`) };
+        }
+        return { set: new Set(scan.candidates.map((c) => path.resolve(c.absPath))), reasons: [] };
+    } catch (e) {
+        return { set: null, reasons: [`scan-failed: ${String((e as Error)?.message || e)}`] };
     }
+}
+
+/** ctx.release で申告された「消す・外す項目が持っていた物」（note の work パスごと。exact は畳んだ絶対パス） */
+interface Claims { censuses: NoteReferenceCensus[]; exact: Set<string> }
+
+/** macOS・Windows は名前の大文字小文字・NFC / NFD を区別しない（正典 note-references の referenceKey と同じ畳み方） */
+const FOLD_NAMES = process.platform === 'darwin' || process.platform === 'win32';
+function foldPath(p: string): string {
+    const r = path.resolve(p);
+    return FOLD_NAMES ? r.normalize('NFC').toLowerCase() : r;
 }
 
 export interface WriteCtx {
@@ -87,6 +124,14 @@ export interface WriteCtx {
     trash(absPath: string): Promise<void>;
     /** 引数のパス（本物）→ 実際に操作するパス（dryRun では写し） */
     p(absPath: string): string;
+    /**
+     * spec 20261207-1323 CU-05: この操作で消す・外す項目が持っている物を、書き換える前に申告する（noteDir は操作するパス）。
+     * sources = 項目のファイル（md・.out・canvas・HTML）・outNodes = 消す .out の node・refs = 項目が直に指すファイル。transitive（既定）は
+     * そこからたどれるもの（page md の画像・サブページ・HTML の参照先 — 正典 collectReferencesFrom。リンクの先は入れない）も。
+     * transitive: false は refs だけ（別の note へ運んだもの — 運ばなかった物は消さない）。destructive の後始末は、申告した物のうち
+     * 操作の後で孤児になったものだけをゴミ箱へ移す（申告の無い note では何も消さない）
+     */
+    release(noteDir: string, what: { sources?: string[]; refs?: string[]; outNodes?: Array<{ outPath: string; node: unknown }>; transitive?: boolean }): void;
 }
 
 export interface WriteOutcome<T> {
@@ -94,6 +139,8 @@ export interface WriteOutcome<T> {
     changes: Changes;
     trashed: string[];
     dryRun: boolean;
+    /** 数えきれなかったので、新しい孤児をゴミ箱へ移さなかった note と理由（spec 20261207-1323 D4 — 黙って省かない） */
+    autoTrashSkipped: Array<{ noteDir: string; reasons: string[] }>;
 }
 
 /** 失敗の後片付け: この操作で作られて空になった images/ files/ を消す（前からあった dir は残す） */
@@ -178,6 +225,8 @@ export function runWrite<A, T>(
         const roots = [...new Set(opts.roots.map((r) => path.resolve(r)))];
         const dryRun = !!opts.dryRun;
         const trashedReal = new Set<string>();
+        const claims = new Map<string, Claims>();
+        const autoTrashSkipped: Array<{ noteDir: string; reasons: string[] }> = [];
         let toReal: (p: string) => string = (p) => p;
         let toWork: (p: string) => string = (p) => p;
         let workRoots = roots;
@@ -199,9 +248,19 @@ export function runWrite<A, T>(
                 if (dryRun) { fs.rmSync(absPath, { recursive: true, force: true }); } else { await moveToOsTrash(absPath); }
                 trashedReal.add(path.resolve(toReal(absPath)));
             },
+            release: (noteDir, what) => {
+                const root = path.resolve(noteDir);
+                const c = claims.get(root) ?? { censuses: [], exact: new Set<string>() };
+                claims.set(root, c);
+                for (const r of what.refs ?? []) { c.exact.add(foldPath(r)); }
+                if (what.transitive === false) { return; }
+                c.censuses.push(collectReferencesFrom(root, { sources: what.sources, refs: what.refs, outNodes: what.outNodes }));
+            },
         };
         const prevTrash = NotesFileManager.trashImpl;
         NotesFileManager.trashImpl = async (absPath) => { await ctx.trash(absPath); };
+        // dryRun: ほかの note からの参照は本物の登録簿・本物の note から集め、写しのパスに直して数える（写しの note は登録簿に無い）
+        const prevView = dryRun ? setCrossNotePathView({ toReal, toWork }) : null;
         try {
             const before = snapshot(workRoots);
             const subsBefore = workRoots.map(existingSubs);
@@ -209,10 +268,22 @@ export function runWrite<A, T>(
             const run = async () => {
                 const r = await fn(mapDeep(args, toWork) as A, ctx);
                 if (opts.destructive) {
-                    // この操作で新たに孤児になった実体（page md / 画像 / 添付 / subpage）をゴミ箱へ（既存の孤児は触らない）
+                    // この操作で新たに孤児になった実体（page md / 画像 / 添付 / subpage）のうち、消した・外した項目が持っていた物だけを
+                    // ゴミ箱へ（既存の孤児・ほかの所で増えた孤児は触らない — CU-05）。前後どちらかの走査が数えきれなかった note では
+                    // 何も消さず、理由を返す（fail closed — spec 20261207-1323 D4）
                     for (let i = 0; i < workRoots.length; i++) {
-                        const after = await orphanPaths(workRoots[i]);
-                        for (const p of after) { if (!orphansBefore[i].has(p)) { await ctx.trash(p); } }
+                        const c = claims.get(workRoots[i]);
+                        if (!c) { continue; }
+                        const before = orphansBefore[i];
+                        const after = before.set ? await orphanPaths(workRoots[i]) : before;
+                        if (!before.set || !after.set) {
+                            autoTrashSkipped.push({ noteDir: toReal(workRoots[i]), reasons: after.reasons.length ? after.reasons : before.reasons });
+                            continue;
+                        }
+                        for (const p of after.set) {
+                            if (before.set.has(p)) { continue; }
+                            if (c.exact.has(foldPath(p)) || c.censuses.some((x) => x.isReferencedSameFile(p))) { await ctx.trash(p); }
+                        }
                     }
                 }
                 return r;
@@ -245,9 +316,11 @@ export function runWrite<A, T>(
                 changes,
                 trashed: [...trashedReal].sort(),
                 dryRun,
+                autoTrashSkipped,
             };
         } finally {
             NotesFileManager.trashImpl = prevTrash;
+            if (dryRun) { setCrossNotePathView(prevView); }
             if (sandboxBase) { try { fs.rmSync(sandboxBase, { recursive: true, force: true }); } catch { /* 片付け失敗は無視 */ } }
         }
     });

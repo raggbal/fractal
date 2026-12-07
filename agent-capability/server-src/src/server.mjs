@@ -25,6 +25,7 @@ import { main as summaryMain } from '../cli/fractal-summary.mjs';
 import { ToolError } from './guard.ts';
 import { toolGet, toolResolve, toolListNotes, toolDoctor, resolveSummaryNode } from './tools-read.ts';
 import { toolAdd, toolModify, toolAttach, toolTree } from './tools-write.ts';
+import { setRegisteredNotesProvider } from './runtime.ts';
 // データモデルの説明の原本は skill の参照 md（1 か所）。fractal_structure はこれを bundle に埋め込んで返す
 import STRUCTURE_MD from '../../plugin/skills/fractal/references/structure.md';
 
@@ -93,6 +94,21 @@ async function discoverFolders() {
 
 const folderArgs = (a) => (a.folders?.length ? a.folders.flatMap((f) => ['--folder', f]) : ['--auto']);
 
+/**
+ * spec 20261207-1323-cleanup-reference-safety D1 / D3 / D7: 登録した note の一覧（後始末・doctor が、ほかの note からの参照を UI の
+ * Clean Unused Files と同じに数える）。fractal_list_folders と同じ登録簿を子プロセスで読むので、続けて呼ぶときは使い回す（REGISTRY_TTL_MS）。
+ * 読めなければ throw（後始末は何も消さず理由を返す — fail closed）
+ */
+const REGISTRY_TTL_MS = 30_000;
+let registryCache = null;
+async function registeredNoteFolders() {
+    if (registryCache && Date.now() - registryCache.at < REGISTRY_TTL_MS) { return registryCache.folders; }
+    const out = await cliText('search', ['--list-folders', '--json']);
+    const folders = (JSON.parse(out).folders || []).map((f) => f && f.path).filter((p) => typeof p === 'string' && p);
+    registryCache = { at: Date.now(), folders };
+    return folders;
+}
+
 /** [key, flag, kind] の表から CLI 引数を組み立てる。kind: 'value' | 'bool' | 'list' */
 function flags(a, spec) {
     const out = [];
@@ -109,6 +125,7 @@ function flags(a, spec) {
 // ─── tools ─────────────────────────────────────────
 
 async function startServer() {
+    setRegisteredNotesProvider(registeredNoteFolders);
     const server = new McpServer(
         { name: 'fractal', version: '2.0.0' },
         {
@@ -324,7 +341,7 @@ async function startServer() {
     reg('fractal_tree', {
         description: [
             'note のツリー（outline.note: .out / md / キャンバス canvas / 添付 file / 仮想フォルダ / folderLink）を操作する。item は項目の id / タイトル（既定は完全一致・曖昧なら AMBIGUOUS で候補）/ 絶対パス。op:',
-            'rename（title に変える。.out は title、md は先頭 H1、canvas は中身の title も一緒に変わる）/ delete（.out は持っている page md ごと、md / 添付はその実体を、canvas はほかの項目が使っていない画像・ファイルのカードの実体ごと OS のゴミ箱へ。仮想フォルダは中身を親へ移して消す。folderLink はリンクだけ外す）/',
+            'rename（title に変える。.out は title、md は先頭 H1、canvas は中身の title も一緒に変わる）/ delete（.out は持っている page md（ほかが使っていないもの）ごと、md / 添付はその実体を、canvas はほかの項目が使っていない画像・ファイルのカードの実体ごと OS のゴミ箱へ。ほかの登録した note が In-App リンク・../ のパスで使っているもの、note の外の実体（images/・files/ の symlink の先 — sourceKeptOutside）は消さない。note のどこかが読めないときは項目だけ消して画像・page は残し、理由を返す（autoTrashSkipped / sourceUncheckedReasons）。仮想フォルダは中身を親へ移して消す。folderLink はリンクだけ外す）/',
             'move（parentFolder（"root" か仮想フォルダ）と after（この項目の直後）/ position（first / last・既定 last）でツリーの中を移動）/ create-folder（title の仮想フォルダを作る。既定 = 先頭）/',
             'duplicate（.out / md / canvas / 添付を資産ごと複製して直後に置く）/ move-to-note（toNoteDir の別の note へ、page md・subpage・資産ごと移す）。canvas の複製・移動は画像・ファイルのカードの実体も運び、同じ名前があれば空いた名前にして src を書き換える（リンクカードの先の文書は運ばない）。',
             '削除・移動は dryRun で確かめられる。返り値 JSON: { op, itemId, type, title, absPath, noteDir, changed: [{ absPath, contentHash }], created, trashed }（duplicate / move-to-note は新しい itemId / absPath）。duplicate / move-to-note で HTML を運んだときは html: [{ name, copied, outside, missing, failed, truncated }]。運ばなかった参照があれば htmlWarning（ユーザーに伝える）。',

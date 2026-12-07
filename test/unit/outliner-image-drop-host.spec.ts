@@ -275,7 +275,11 @@ test.describe('OID-AC-3 正典: 上下の画像は files/・上の画像は imag
         // 別の note へ移す（MCP の fractal_tree move-to-note も同じ正典。移動先で新しく孤児になったものはゴミ箱へ移される）
         const dst = tmp('oidh-clean-dst-');
         new NotesFileManager(dst).loadStructure();
-        const newId = fm.moveFileItemToOtherNote(path.basename(outPath, '.out'), dst);
+        // spec 20261207-1323 D6: 元の後始末は OS のゴミ箱へ（このプロセスではその場で消す実装を差し込む）
+        const prevTrash = NotesFileManager.trashImpl;
+        NotesFileManager.trashImpl = async (abs: string, o: { recursive: boolean }) => { fs.rmSync(abs, { recursive: o.recursive, force: true }); };
+        let newId: string | null;
+        try { newId = await fm.moveFileItemToOtherNote(path.basename(outPath, '.out'), dst); } finally { NotesFileManager.trashImpl = prevTrash; }
         expect(newId).toBeTruthy();
         const moved = JSON.parse(fs.readFileSync(path.join(dst, `${newId}.out`), 'utf8'));
         const movedPaths = Object.values(moved.nodes).map((n: any) => n.filePath).filter(Boolean) as string[];

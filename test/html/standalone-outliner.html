@@ -54879,6 +54879,12 @@ var Outliner = (function() {
                 syncToHostImmediate();
             }
         },
+        // spec 20261207-1323-cleanup-reference-safety D6: サイドパネルの md の保存待ちの編集をすぐ host へ送る（Clean Unused Files の前）
+        flushSidePanelSync: function() {
+            if (sidePanelInstance && typeof sidePanelInstance.flushPendingSync === 'function') {
+                sidePanelInstance.flushPendingSync();
+            }
+        },
         resetSearchAndScope: function() {
             if (searchInput) searchInput.value = '';
             currentSearchResult = null;

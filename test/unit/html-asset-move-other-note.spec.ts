@@ -14,6 +14,16 @@ import * as os from 'os';
 import * as path from 'path';
 import { NotesFileManager, HtmlCarryResult } from '../../src/shared/notes-file-manager';
 
+// spec 20261207-1323-cleanup-reference-safety D6: Move to Other Note の元の後始末は OS のゴミ箱へ移す（完全に消す API は使わない）。
+// vscode の無いこのプロセスでは、ゴミ箱の代わりにその場で消す実装を差し込む（消したかどうか = ファイルが無いか、で確かめられる）
+let prevTrashImpl: typeof NotesFileManager.trashImpl = null;
+test.beforeEach(() => {
+    prevTrashImpl = NotesFileManager.trashImpl;
+    NotesFileManager.trashImpl = async (abs: string, opts: { recursive: boolean }) => { fs.rmSync(abs, { recursive: opts.recursive, force: true }); };
+});
+test.afterEach(() => { NotesFileManager.trashImpl = prevTrashImpl; });
+
+
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const refsLib = require('../../src/shared/html-asset-refs');
 
@@ -104,7 +114,7 @@ test.afterAll(() => {
 });
 
 test.describe('HTML の Move to Other Note・別の note へのコピー（NotesFileManager）', () => {
-    test('AC-5 tree HTML item: Move to Other Note carries its images and files, the destination HTML resolves, and unused source assets are removed', () => {
+    test('AC-5 tree HTML item: Move to Other Note carries its images and files, the destination HTML resolves, and unused source assets are removed', async () => {
         const src = tmp('hmo-src-');
         const dst = tmp('hmo-dst-');
         const { fm, id } = setupTreeHtml(src);
@@ -115,7 +125,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         put(path.join(dst, 'images', 'a.png'), 'OTHER');
 
         const results: HtmlCarryResult[] = [];
-        const newId = fm.moveFileItemToOtherNote(id, dst, { htmlResults: results }) as string;
+        const newId = await fm.moveFileItemToOtherNote(id, dst, { htmlResults: results }) as string;
         expect(newId).toBeTruthy();
 
         const dstFm = new NotesFileManager(dst);
@@ -145,7 +155,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         expect(results[0].result.failed).toEqual([]);
     });
 
-    test('AC-5 tree HTML item: an HTML that something else still links stays in the source with all its assets', () => {
+    test('AC-5 tree HTML item: an HTML that something else still links stays in the source with all its assets', async () => {
         const src = tmp('hmo-keep-src-');
         const dst = tmp('hmo-keep-dst-');
         const { fm, id } = setupTreeHtml(src);
@@ -153,7 +163,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         const keepMd = fm.createMarkdownFile('Keep', null);
         fs.writeFileSync(keepMd, '# Keep\n\n[📎 site](files/site.html)\n', 'utf8');
 
-        const newId = fm.moveFileItemToOtherNote(id, dst) as string;
+        const newId = await fm.moveFileItemToOtherNote(id, dst) as string;
         expect(newId).toBeTruthy();
         expectHtmlResolvesUnder(new NotesFileManager(dst).getTreeFilePath(newId) as string, dst);
 
@@ -163,14 +173,14 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         expectHtmlResolvesUnder(srcHtml, src);
     });
 
-    test('AC-5 tree HTML item: an image another HTML tree item uses stays in the source', () => {
+    test('AC-5 tree HTML item: an image another HTML tree item uses stays in the source', async () => {
         const src = tmp('hmo-html2-src-');
         const dst = tmp('hmo-html2-dst-');
         const { fm, id } = setupTreeHtml(src);
         // 元に残る別の HTML 項目も shared.png を使う（md は使わない）
         fm.registerTreeFile('other.html', 'Other', null, 1, Buffer.from('<img src="../images/shared.png">', 'utf8'));
 
-        const newId = fm.moveFileItemToOtherNote(id, dst) as string;
+        const newId = await fm.moveFileItemToOtherNote(id, dst) as string;
         expect(newId).toBeTruthy();
         expectHtmlResolvesUnder(new NotesFileManager(dst).getTreeFilePath(newId) as string, dst);
 
@@ -180,7 +190,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         expectHtmlResolvesUnder(path.join(src, 'files', 'other.html'), src);
     });
 
-    test('AC-5 tree HTML item: an asset that is another tree file item is never deleted from the source', () => {
+    test('AC-5 tree HTML item: an asset that is another tree file item is never deleted from the source', async () => {
         const src = tmp('hmo-item-src-');
         const dst = tmp('hmo-item-dst-');
         const { fm, id } = setupTreeHtml(src);
@@ -190,14 +200,14 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         s.rootIds.push('docitem');
         fm.saveStructure();
 
-        const newId = fm.moveFileItemToOtherNote(id, dst) as string;
+        const newId = await fm.moveFileItemToOtherNote(id, dst) as string;
         expect(newId).toBeTruthy();
         expect(fs.existsSync(path.join(dst, 'files', 'doc.pdf'))).toBe(true);
         expect(read(path.join(src, 'files', 'doc.pdf'))).toBe('PDF');
         expect(fs.existsSync(fm.getTreeFilePath('docitem') as string)).toBe(true);
     });
 
-    test('AC-5 md Move to Other Note carries an attached HTML and its assets with the same names; the destination HTML resolves', () => {
+    test('AC-5 md Move to Other Note carries an attached HTML and its assets with the same names; the destination HTML resolves', async () => {
         const src = tmp('hmo-md-src-');
         const dst = tmp('hmo-md-dst-');
         put(path.join(src, 'images', 'm.png'), 'M');
@@ -214,7 +224,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         fs.writeFileSync(keepMd, '# Keep\n\n![](images/m2.png)\n', 'utf8');
 
         const results: HtmlCarryResult[] = [];
-        const newId = fm.moveFileItemToOtherNote(mdId, dst, { htmlResults: results }) as string;
+        const newId = await fm.moveFileItemToOtherNote(mdId, dst, { htmlResults: results }) as string;
         expect(newId).toBeTruthy();
 
         // md の 📎 が移動先の HTML に解決し、その HTML（と CSS）の参照も移動先で解決する
@@ -334,7 +344,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         expect(results.length).toBe(1);
     });
 
-    test('AC-10 .out Move to Other Note carries node attachments, node images and an HTML attachment\'s assets; they resolve from the destination .out', () => {
+    test('AC-10 .out Move to Other Note carries node attachments, node images and an HTML attachment\'s assets; they resolve from the destination .out', async () => {
         const src = tmp('hmo-out-src-');
         const dst = tmp('hmo-out-dst-');
         put(path.join(src, 'files', 'report.pdf'), 'REPORT');
@@ -359,7 +369,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         fs.writeFileSync(keepMd, '# Keep\n\n![](images/shared.png)\n', 'utf8');
 
         const results: HtmlCarryResult[] = [];
-        const newId = fm.moveFileItemToOtherNote(id, dst, { htmlResults: results }) as string;
+        const newId = await fm.moveFileItemToOtherNote(id, dst, { htmlResults: results }) as string;
         expect(newId).toBeTruthy();
 
         // 移動先の .out の node の添付・画像が .out の場所から解決する
@@ -391,7 +401,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         expect(results.map((r) => r.name)).toEqual(['page.html']);
     });
 
-    test('AC-5 AC-10 a file at the note root that an HTML or a node points to is never deleted from the source (only images/ and files/ are cleaned)', () => {
+    test('AC-5 AC-10 a file at the note root that an HTML or a node points to is never deleted from the source (only images/ and files/ are cleaned)', async () => {
         // tree の HTML 項目: note の中なので運ぶ（dst の files/ へ）が、元の note の直下のファイルは消さない
         {
             const src = tmp('hmo-root-tree-src-');
@@ -399,7 +409,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
             put(path.join(src, 'readme.txt'), 'README');
             const fm = new NotesFileManager(src);
             const id = fm.registerTreeFile('r.html', 'R', null, 0, Buffer.from('<a href="../readme.txt">r</a>', 'utf8'));
-            const newId = fm.moveFileItemToOtherNote(id, dst) as string;
+            const newId = await fm.moveFileItemToOtherNote(id, dst) as string;
             const dstHtml = new NotesFileManager(dst).getTreeFilePath(newId) as string;
             expect(expectHtmlResolvesUnder(dstHtml, dst)).toEqual([path.join(dst, 'files', 'readme.txt')]);
             expect(read(path.join(src, 'readme.txt'))).toBe('README');
@@ -416,7 +426,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
             const mdPath = fm.createMarkdownFile('Doc', null);
             fs.writeFileSync(mdPath, '# Doc\n\n[📎 p](files/p.html)\n', 'utf8');
             const results: HtmlCarryResult[] = [];
-            const newMdId = fm.moveFileItemToOtherNote(path.basename(mdPath, '.md'), dst, { htmlResults: results }) as string;
+            const newMdId = await fm.moveFileItemToOtherNote(path.basename(mdPath, '.md'), dst, { htmlResults: results }) as string;
             expect(newMdId).toBeTruthy();
             const link = read(path.join(dst, `${newMdId}.md`)).match(/\[📎 p\]\(([^)]+)\)/);
             expect(expectHtmlResolvesUnder(path.resolve(dst, link![1]), dst)).toEqual([path.join(dst, 'files', 'readme.txt')]);
@@ -431,13 +441,13 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
             put(path.join(src, 'readme.txt'), 'README');
             const fm = new NotesFileManager(src);
             const { id } = makeOut(fm, 'Doc', [{ id: 'r1', filePath: 'readme.txt' }]);
-            expect(fm.moveFileItemToOtherNote(id, dst)).toBeTruthy();
+            expect(await fm.moveFileItemToOtherNote(id, dst)).toBeTruthy();
             expect(read(path.join(src, 'readme.txt'))).toBe('README');
             expect(fs.existsSync(path.join(dst, 'readme.txt'))).toBe(false);
         }
     });
 
-    test('AC-10 .out Move to Other Note keeps node attachments another .out or a tree item still uses', () => {
+    test('AC-10 .out Move to Other Note keeps node attachments another .out or a tree item still uses', async () => {
         const src = tmp('hmo-out-keep-src-');
         const dst = tmp('hmo-out-keep-dst-');
         put(path.join(src, 'files', 'common.pdf'), 'COMMON');
@@ -457,7 +467,7 @@ test.describe('HTML の Move to Other Note・別の note へのコピー（Notes
         s.rootIds.push('manualitem');
         fm.saveStructure();
 
-        const newId = fm.moveFileItemToOtherNote(id, dst) as string;
+        const newId = await fm.moveFileItemToOtherNote(id, dst) as string;
         expect(newId).toBeTruthy();
         for (const f of ['files/common.pdf', 'files/manual.pdf', 'images/only.png']) {
             expect(fs.existsSync(path.join(dst, f)), `dst ${f}`).toBe(true);
@@ -505,7 +515,7 @@ function setupDstOwnFiles(dst: string): Map<string, string> {
 }
 
 test.describe('Move to Other Note never overwrites what the destination already has (spec 20261119-1746 data-safety F1・F3c・F4)', () => {
-    test('AC-10 .out Move to Other Note gives node attachments, node images and the HTML attachment\'s references names the destination does not use; the destination\'s own files stay byte-identical and the moved .out resolves to the copies', () => {
+    test('AC-10 .out Move to Other Note gives node attachments, node images and the HTML attachment\'s references names the destination does not use; the destination\'s own files stay byte-identical and the moved .out resolves to the copies', async () => {
         const src = tmp('hmo-ow-out-src-');
         const dst = tmp('hmo-ow-out-dst-');
         put(path.join(src, 'files', 'report.pdf'), 'SRC-REPORT');
@@ -523,7 +533,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         const own = setupDstOwnFiles(dst);
 
         const results: HtmlCarryResult[] = [];
-        const newId = fm.moveFileItemToOtherNote(id, dst, { htmlResults: results }) as string;
+        const newId = await fm.moveFileItemToOtherNote(id, dst, { htmlResults: results }) as string;
         expect(newId).toBeTruthy();
 
         // 移動先の自分のファイルは 1 バイトも変わらず、自分の項目もそのまま
@@ -556,7 +566,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         expect(results[0].result.failed).toEqual([]);
     });
 
-    test('AC-5 md Move to Other Note gives an attached HTML and its references names the destination does not use; the moved md links the copies and the destination\'s own files stay byte-identical', () => {
+    test('AC-5 md Move to Other Note gives an attached HTML and its references names the destination does not use; the moved md links the copies and the destination\'s own files stay byte-identical', async () => {
         const src = tmp('hmo-ow-md-src-');
         const dst = tmp('hmo-ow-md-dst-');
         put(path.join(src, 'images', 'logo.png'), 'SRC-LOGO');
@@ -572,7 +582,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         own.set('files/my page.html', '<p>DST my page</p>');
 
         const results: HtmlCarryResult[] = [];
-        const newId = fm.moveFileItemToOtherNote(path.basename(mdPath, '.md'), dst, { htmlResults: results }) as string;
+        const newId = await fm.moveFileItemToOtherNote(path.basename(mdPath, '.md'), dst, { htmlResults: results }) as string;
         expect(newId).toBeTruthy();
 
         for (const [rel, bytes] of own) { expect(read(path.join(dst, rel)), rel).toBe(bytes); }
@@ -591,7 +601,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         }
     });
 
-    test('AC-10 a copy failure in Move to Other Note keeps every file the destination already had and removes only what the move created', () => {
+    test('AC-10 a copy failure in Move to Other Note keeps every file the destination already had and removes only what the move created', async () => {
         const src = tmp('hmo-fail-src-');
         const dst = tmp('hmo-fail-dst-');
         put(path.join(src, 'images', 'pic.png'), 'SRC-PIC');
@@ -615,7 +625,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         const before = snapshotTree(dst);
         const srcBefore = snapshotTree(src);
 
-        expect(fm.moveFileItemToOtherNote(id, dst)).toBeNull();
+        expect(await fm.moveFileItemToOtherNote(id, dst)).toBeNull();
 
         // 前からあったものは消えない（上書きされた images/logo.png も）。この移動で作ったもの（.out・page md・pic-1.png）は残らない
         expect(Array.from(snapshotTree(dst).keys()).sort()).toEqual(Array.from(before.keys()).sort());
@@ -628,7 +638,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         expect(new NotesFileManager(src).getStructure().items[id]).toBeTruthy();
     });
 
-    test('AC-5 tree HTML item: when a reference cannot be copied, Move to Other Note keeps the source HTML, its assets and its tree item (a copy) and reports the failure', () => {
+    test('AC-5 tree HTML item: when a reference cannot be copied, Move to Other Note keeps the source HTML, its assets and its tree item (a copy) and reports the failure', async () => {
         const src = tmp('hmo-part-tree-src-');
         const dst = tmp('hmo-part-tree-dst-');
         put(path.join(src, 'images', 'photo.png'), 'PHOTO');
@@ -638,7 +648,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         put(path.join(dst, 'images'), 'BLOCK');
 
         const results: HtmlCarryResult[] = [];
-        const newId = fm.moveFileItemToOtherNote(id, dst, { htmlResults: results }) as string;
+        const newId = await fm.moveFileItemToOtherNote(id, dst, { htmlResults: results }) as string;
         expect(newId).toBeTruthy();
         expect(results.length).toBe(1);
         expect(results[0].result.failed).toEqual([path.join(src, 'images', 'photo.png')]);
@@ -651,7 +661,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         expectHtmlResolvesUnder(path.join(src, 'files', 'page.html'), src);
     });
 
-    test('AC-5 md Move to Other Note moves the md but keeps an attached HTML and its assets in the source when one of its references cannot be copied', () => {
+    test('AC-5 md Move to Other Note moves the md but keeps an attached HTML and its assets in the source when one of its references cannot be copied', async () => {
         const src = tmp('hmo-part-md-src-');
         const dst = tmp('hmo-part-md-dst-');
         put(path.join(src, 'images', 'photo.png'), 'PHOTO');
@@ -662,7 +672,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         put(path.join(dst, 'images'), 'BLOCK');
 
         const results: HtmlCarryResult[] = [];
-        const newId = fm.moveFileItemToOtherNote(path.basename(mdPath, '.md'), dst, { htmlResults: results }) as string;
+        const newId = await fm.moveFileItemToOtherNote(path.basename(mdPath, '.md'), dst, { htmlResults: results }) as string;
         expect(newId).toBeTruthy();
         expect(results.map((r) => r.name)).toEqual(['page.html']);
         expect(results[0].result.failed).toEqual([path.join(src, 'images', 'photo.png')]);
@@ -675,7 +685,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         expect(read(path.join(src, 'images', 'photo.png'))).toBe('PHOTO');
     });
 
-    test('AC-5 an HTML whose links go deeper than the transfer limit (truncated) stays in the source with everything it links: tree HTML item and md 📎 HTML', () => {
+    test('AC-5 an HTML whose links go deeper than the transfer limit (truncated) stays in the source with everything it links: tree HTML item and md 📎 HTML', async () => {
         // FOLDER_IMPORT_MAX_DEPTH（20）段を超える <a href> の鎖（p0 → p1 → … → p22）
         const chain = (note: string): void => {
             for (let i = 1; i <= 22; i++) { put(path.join(note, 'files', `p${i}.html`), `<a href="p${i + 1}.html">next</a>`); }
@@ -690,7 +700,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
             const fm = new NotesFileManager(src);
             const id = fm.registerTreeFile('p0.html', 'P0', null, 0, Buffer.from('<a href="p1.html">next</a>', 'utf8'));
             const results: HtmlCarryResult[] = [];
-            expect(fm.moveFileItemToOtherNote(id, dst, { htmlResults: results })).toBeTruthy();
+            expect(await fm.moveFileItemToOtherNote(id, dst, { htmlResults: results })).toBeTruthy();
             expect(results[0].result.truncated).toBe(true);
             expect(new NotesFileManager(src).getStructure().items[id]).toBeTruthy();
             allKept(src);
@@ -704,7 +714,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
             const mdPath = fm.createMarkdownFile('Doc', null);
             fs.writeFileSync(mdPath, '# Doc\n\n[📎 p0](files/p0.html)\n', 'utf8');
             const results: HtmlCarryResult[] = [];
-            expect(fm.moveFileItemToOtherNote(path.basename(mdPath, '.md'), dst, { htmlResults: results })).toBeTruthy();
+            expect(await fm.moveFileItemToOtherNote(path.basename(mdPath, '.md'), dst, { htmlResults: results })).toBeTruthy();
             expect(results.map((r) => r.name)).toEqual(['p0.html']);
             expect(results[0].result.truncated).toBe(true);
             expect(fs.existsSync(mdPath)).toBe(false);
@@ -712,7 +722,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
         }
     });
 
-    test('AC-10 .out Move to Other Note keeps a node image that a remaining md links as images/my%20pic.png, <images/my pic.png> or with a title (macOS / Windows: also in another letter case)', () => {
+    test('AC-10 .out Move to Other Note keeps a node image that a remaining md links as images/my%20pic.png, <images/my pic.png> or with a title (macOS / Windows: also in another letter case)', async () => {
         const folds = process.platform === 'darwin' || process.platform === 'win32';
         const cases: Array<{ md: string | null; kept: boolean }> = [
             { md: null, kept: false }, // 対照: 残る md が無ければ消える
@@ -728,7 +738,7 @@ test.describe('Move to Other Note never overwrites what the destination already 
             const fm = new NotesFileManager(src);
             const { id } = makeOut(fm, 'Doc', [{ id: 'n1', images: ['images/my pic.png'] }]);
             if (c.md) { fs.writeFileSync(fm.createMarkdownFile('Keep', null), `# Keep\n\n${c.md}\n`, 'utf8'); }
-            const newId = fm.moveFileItemToOtherNote(id, dst) as string;
+            const newId = await fm.moveFileItemToOtherNote(id, dst) as string;
             expect(newId, String(c.md)).toBeTruthy();
             expect(read(path.join(dst, 'images', 'my pic.png')), String(c.md)).toBe('PIC');
             expect(fs.existsSync(path.join(src, 'images', 'my pic.png')), String(c.md)).toBe(c.kept);

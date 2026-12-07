@@ -328,11 +328,13 @@ test.describe('AC-1 監査のバグが再現しない', () => {
         ]);
         await expectClean(c, dir, 'B-10 誤検出なし');
 
-        // 空白入りの名前の subpage は UI の Cleanup（cleanup-core の md リンク regex）が孤児と見てしまう → doctor は WARN で知らせる
+        // 空白入りの名前の subpage も UI の Cleanup（正典 note-references — spec 20261207-1323 CEN-01 / CU-02）は使用中と数える →
+        // doctor も孤児にも WARN にも出さない（前は cleanup-core の md リンク regex が空白で切れて孤児と見ていた）
         fs.writeFileSync(path.join(dir, 'sub space.md'), '# 空白\n');
         fs.appendFileSync(path.join(dir, 'doc.md'), '\n[[空白]](sub space.md)\n');
         const warn = await c.ok('fractal_doctor', { noteDir: dir });
-        expect(warn.findings.filter((x: any) => x.level === 'WARN').map((x: any) => x.message).join('\n')).toContain('sub space.md is linked from a page / md but Fractal\'s Cleanup treats it as unreferenced');
+        expect(warn.findings.filter((x: any) => x.level === 'WARN').map((x: any) => x.message).join('\n')).not.toContain('sub space.md');
+        expect(warn.cleanup.orphans.map((o: any) => o.relPath)).not.toContain('sub space.md');
         fs.unlinkSync(path.join(dir, 'sub space.md'));
         fs.writeFileSync(path.join(dir, 'doc.md'), '# Doc\n\n[[サブ]](sub-page.md)\n');
 

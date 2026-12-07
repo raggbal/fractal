@@ -26,6 +26,16 @@ import * as os from 'os';
 import * as path from 'path';
 import { NotesFileManager } from '../../src/shared/notes-file-manager';
 
+// spec 20261207-1323-cleanup-reference-safety D6: Move to Other Note の元の後始末は OS のゴミ箱へ移す（完全に消す API は使わない）。
+// vscode の無いこのプロセスでは、ゴミ箱の代わりにその場で消す実装を差し込む（消したかどうか = ファイルが無いか、で確かめられる）
+let prevTrashImpl: typeof NotesFileManager.trashImpl = null;
+test.beforeEach(() => {
+    prevTrashImpl = NotesFileManager.trashImpl;
+    NotesFileManager.trashImpl = async (abs: string, opts: { recursive: boolean }) => { fs.rmSync(abs, { recursive: opts.recursive, force: true }); };
+});
+test.afterEach(() => { NotesFileManager.trashImpl = prevTrashImpl; });
+
+
 function mkNote(): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), 'notetree-file-test-'));
 }
@@ -270,7 +280,7 @@ test.describe('NotesFileManager tree file item（ext:file）台帳', () => {
         expect(mdEntry).toBeDefined();
     });
 
-    test('TC-TF-16: moveFileItemToOtherNote の file 分岐 — dst copy + src エントリ除去 / 参照有無で src 実体温存・削除', () => {
+    test('TC-TF-16: moveFileItemToOtherNote の file 分岐 — dst copy + src エントリ除去 / 参照有無で src 実体温存・削除', async () => {
         // ── case A: 他参照なし → src 実体削除 ──
         {
             const src = track(mkNote());
@@ -280,7 +290,7 @@ test.describe('NotesFileManager tree file item（ext:file）台帳', () => {
             const srcEntity = srcFm.getTreeFilePath(id) as string;
             fs.writeFileSync(srcEntity, 'PDFDATA');
 
-            const newId = srcFm.moveFileItemToOtherNote(id, dst);
+            const newId = await srcFm.moveFileItemToOtherNote(id, dst);
             expect(newId).not.toBeNull();
 
             // dst に実体 + 構造 file item
@@ -310,7 +320,7 @@ test.describe('NotesFileManager tree file item（ext:file）台帳', () => {
             // src note 内の別 md が files/report.pdf を参照（📎 リンク）
             fs.writeFileSync(path.join(src, 'other.md'), '# other\n\n[report](files/report.pdf)\n', 'utf8');
 
-            const newId = srcFm.moveFileItemToOtherNote(id, dst);
+            const newId = await srcFm.moveFileItemToOtherNote(id, dst);
             expect(newId).not.toBeNull();
 
             // src 構造エントリは除去されるが、実体は残留参照ありで温存
@@ -324,14 +334,14 @@ test.describe('NotesFileManager tree file item（ext:file）台帳', () => {
         }
     });
 
-    test('TC-TF-17: file item を渡しても md/out 分岐に流れない（明示 3 値化）→ dst に実体ありで登録', () => {
+    test('TC-TF-17: file item を渡しても md/out 分岐に流れない（明示 3 値化）→ dst に実体ありで登録', async () => {
         const src = track(mkNote());
         const dst = track(mkNote());
         const srcFm = new NotesFileManager(src);
         const id = srcFm.registerTreeFile('doc.bin', 'doc.bin', null, 0);
         fs.writeFileSync(srcFm.getTreeFilePath(id) as string, 'BINDATA');
 
-        const newId = srcFm.moveFileItemToOtherNote(id, dst) as string;
+        const newId = await srcFm.moveFileItemToOtherNote(id, dst) as string;
         expect(newId).not.toBeNull();
 
         const dstFm = new NotesFileManager(dst);

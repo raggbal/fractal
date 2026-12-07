@@ -2,6 +2,10 @@
  * cleanup-core.ts
  *
  * Core cleanup logic without VSCode dependencies (for unit testing)
+ *
+ * spec 20261207-1323-cleanup-reference-safety D1: Clean Unused Files の「使っているか」は正典 note-references
+ * （collectNoteReferences）だけで数える（scanNoteCleanup / scanSingleNoteCore）。下の listOutFiles〜buildMdLinkClosureLive は
+ * 古い数え方（Pass1 / Pass2）で、スキャンはもう使わない（古いテストの counterfactual のために残す — 新しく使わない）。
  */
 
 import * as fs from 'fs';
@@ -13,6 +17,8 @@ import { collectHtmlAssetClosure, createHtmlWalkCache, isHtmlFileName } from './
 import type { HtmlClosure, HtmlWalkCache } from './html-asset-transfer';
 import { listUnknownTreeItems } from './tree-item-kinds';
 import type { UnknownTreeItem } from './tree-item-kinds';
+import { collectNoteReferences } from './note-references';
+import type { CensusOptions, CensusProblem, ExcludedPath } from './note-references';
 const { extractMarkdownFileLinks } = require('./markdown-link-parser');
 
 export async function listOutFiles(mainFolderPath: string): Promise<string[]> {
@@ -455,8 +461,9 @@ export interface HtmlRefsUnionOpts {
 /**
  * spec 20261119-1746-html-asset-import D5（paths.md R1〜R4）: HTML（起点）がたどる実体の和集合。
  *
- * 「使っているか」を数える 3 か所（Clean Notes = scanSingleNoteCore・Move to Other Note の後始末 = notes-asset-mover・
- * linkedfd の移動の後始末 = fv-residual-refs）がこの 1 本を使う。たどるのは正典 collectHtmlAssetClosure
+ * 古い数え方（Pass1 / Pass2・notes-asset-mover の古いスキャナ・fv-residual-refs）が使う。spec 20261207-1323 D1 から、Clean Unused Files と
+ * 削除の経路（Move to Other Note・canvas の削除・linkedfd の移動・MCP）は正典 note-references で数える（HTML は collectHtmlAssetClosure を
+ * 直に呼ぶ — 同じ集合）。たどるのは正典 collectHtmlAssetClosure
  * （転送が運ぶのと同じ集合 — リンク先の HTML・CSS とその参照先を含む。中を読めない HTML・CSS の参照先は数えない — 転送も運ばない）。
  * - containment: HTML のフォルダ + rootDir（note・linkedfd の root）。外は数えない（候補にもならない）
  * - 返すのは 3 つの形: 字面のパス（起点の字面から path.resolve）・実体（realpathSync.native = ディスク上の大文字小文字）・
@@ -536,108 +543,51 @@ export function unknownTreeItemsOfNote(mainFolderPath: string): UnknownTreeItem[
     }
 }
 
+/** 1 note の Clean Unused Files の結果 */
+export interface NoteCleanupScan {
+    noteDir: string;
+    /** 消してよい候補（どこからも参照されていない、Fractal が管理する場所のファイル） */
+    candidates: CleanupCandidateCore[];
+    /** 候補を出さなかった理由（空でなければ candidates は空 — 読めない・数えきれない note は消さない側。D4） */
+    skipped: CensusProblem[];
+    /** 候補の一覧に入れなかった場所（隠しフォルダ・入れ子の note・symlink・ユーザーのフォルダ — D5） */
+    excluded: ExcludedPath[];
+}
+
+const CANDIDATE_TYPE_ORDER: Record<CleanupCandidateCore['type'], number> = { 'orphan-md': 0, 'orphan-image': 1, 'orphan-file': 2 };
+
 /**
- * 1 note の orphan 候補を返す (vscode 依存なし、unit テスト対象)
+ * spec 20261207-1323-cleanup-reference-safety: 1 note の候補（正典 collectNoteReferences で数える — D1）。
+ * 候補は Fractal が管理する場所（note 直下の md・images/ の画像・files/）のうち、どこからも参照されていないもの（D5）。
+ * 読めない・数えきれない note（problems）は候補を出さず、理由を skipped に返す（D4）。読むだけ（vscode 依存なし）。
  */
-export async function scanSingleNoteCore(mainFolderPath: string): Promise<CleanupCandidateCore[]> {
-    const unknownKinds = unknownTreeItemsOfNote(mainFolderPath);
-    if (unknownKinds.length > 0) {
-        console.warn('[Fractal] Cleanup skipped: the note has items of kinds this version does not know (made by a newer Fractal):',
-            mainFolderPath, unknownKinds.map((u) => u.ext ?? u.type).join(', '));
-        return [];
+export async function scanNoteCleanup(mainFolderPath: string, opts?: CensusOptions): Promise<NoteCleanupScan> {
+    const census = collectNoteReferences(mainFolderPath, opts);
+    if (census.problems.length > 0) {
+        return { noteDir: mainFolderPath, candidates: [], skipped: census.problems, excluded: census.excluded };
     }
-    const outFiles = await listOutFiles(mainFolderPath);
-    const { liveMd: liveMd0, liveImages: initialLiveImages, liveFiles: initialLiveFiles } = await buildLiveSetPass1(outFiles, mainFolderPath);
-
-    // FR-TF-07: outline.note に登録された tree 添付ファイル（ext==='file'）を live 化する。
-    // node/md から未参照でも tree 登録されていれば生存扱い（addNotesMdToLiveSet の file 版）。
-    // Pass2 は initialLiveFiles を copy して起点にするため、Pass2 の前に足せば最終 liveFiles に残る。
-    const noteFilePath = path.join(mainFolderPath, 'outline.note');
-    if (fs.existsSync(noteFilePath)) {
-        try {
-            const structure = JSON.parse(fs.readFileSync(noteFilePath, 'utf8'));
-            addNotesFilesToLiveSet(structure, mainFolderPath, initialLiveFiles);
-        } catch (e) {
-            console.warn('[Fractal] Failed to parse outline.note for file live-set:', noteFilePath, e);
-        }
+    const candidates: CleanupCandidateCore[] = [];
+    for (const f of census.managedFiles) {
+        if (census.isReferenced(f.absPath)) { continue; }
+        let st: fs.Stats;
+        try { st = fs.statSync(f.absPath); } catch { continue; }
+        if (!st.isFile()) { continue; }
+        candidates.push({ absPath: f.absPath, relPath: f.relPath, type: f.type, sizeBytes: st.size });
     }
+    candidates.sort((a, b) => (CANDIDATE_TYPE_ORDER[a.type] - CANDIDATE_TYPE_ORDER[b.type]) || (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+    return { noteDir: mainFolderPath, candidates, skipped: [], excluded: census.excluded };
+}
 
-    // md→md リンク推移閉包で live を拡張してから Pass2 を回す。
-    // 順序が load-bearing: Pass2（画像/添付）は liveMd を起点に md 本文を読むため、
-    // 先に md-liveness を確定させないと、推移的に live 化した md の画像/添付が守られない（TC-CM-06）。
-    let liveMd = await buildMdLinkClosureLive(liveMd0, mainFolderPath);
-
-    let liveImages = await buildPass2LiveImages(liveMd, initialLiveImages, mainFolderPath);
-    let liveFiles = await buildPass2LiveFiles(liveMd, initialLiveFiles, mainFolderPath);
-
-    // spec 20261119-1746-html-asset-import D5（paths.md R1 / R4）: 使用中の HTML（liveFiles の HTML = tree の file item・
-    // node.filePath・使用中の md の 📎）と、それがリンクする HTML・CSS の参照先も使用中。たどれた実体は liveImages・liveFiles の
-    // 両方に足す（files/ の画像・drawio は両方の一覧に出る）。HTML がリンクする md が増えたら md の closure と Pass2 をやり直す
-    // （その md の 📎 の HTML がまた増えうるので、起点にしていない HTML が無くなるまで。HTML は 1 回ずつ起点にするので終わる）。
-    // 上限なし: 上限で切ると「使っていない」側に倒れ、既定で全部選ばれた削除候補に出る。note の中に閉じるので note のファイル数で頭打ち
-    // spec 20261119-1746（regressions F6 / data-safety F5）: 1 回のスキャンで読み・stat は 1 回（cache は書き込みをしないこの scan の中だけ）。
-    // paths には実体（native の大文字小文字）とそれを note の字面に戻した形も入る（候補 = note の字面 + readdir の名前と当たる）
-    const htmlDone = new Set<string>();
-    const htmlCache = createHtmlWalkCache();
-    const noteLex = path.resolve(mainFolderPath);
-    for (;;) {
-        const roots = Array.from(liveFiles).filter((p) => isHtmlFileName(p) && !htmlDone.has(path.resolve(p)));
-        if (roots.length === 0) { break; }
-        const { paths } = collectHtmlRefsUnion(roots, mainFolderPath, { done: htmlDone, maxFiles: Infinity, maxDepth: Infinity, cache: htmlCache });
-        // md の closure は note の字面の形だけで回す（実体の形は同じ md の重複 — 候補の一覧も note の字面）
-        const reachedMd = Array.from(paths).filter((p) => /\.md$/i.test(p) && !liveMd.has(p) && isSameOrUnder(p, noteLex));
-        for (const p of paths) { liveImages.add(p); liveFiles.add(p); }
-        if (reachedMd.length > 0) {
-            liveMd = await buildMdLinkClosureLive(new Set([...liveMd, ...reachedMd]), mainFolderPath);
-            liveImages = await buildPass2LiveImages(liveMd, liveImages, mainFolderPath);
-            liveFiles = await buildPass2LiveFiles(liveMd, liveFiles, mainFolderPath);
-        }
+/**
+ * 1 note の orphan 候補を返す (vscode 依存なし、unit テスト対象)。scanNoteCleanup の candidates（候補を出さない note は []）
+ */
+export async function scanSingleNoteCore(mainFolderPath: string, opts?: CensusOptions): Promise<CleanupCandidateCore[]> {
+    const scan = await scanNoteCleanup(mainFolderPath, opts);
+    if (scan.skipped.length > 0) {
+        console.warn('[Fractal] Cleanup skipped (nothing is offered for deletion in this note):', mainFolderPath,
+            scan.skipped.map((p) => `${p.kind}: ${p.path}${p.detail ? ` (${p.detail})` : ''}`).join('; '));
     }
-
-    // listAllMd・listAllImages は note の下を全部たどる（files/ の中も）。添付として使っている実体（liveFiles = node.filePath の 📎・
-    // ツリーの添付・md の 📎・canvas のファイルのカード）は、拡張子が md・画像でも md・画像の孤児にしない（消しすぎない側 —
-    // spec 20261207-0013 D2 の上下に落とした画像の 📎・20261207-0011 D10 の .md のファイルのカード）
-    const allMd = await listAllMd(mainFolderPath);
-    const orphanMd = allMd.filter(p => !liveMd.has(p) && !liveFiles.has(p));
-
-    const allImages = await listAllImages(mainFolderPath);
-    const orphanImages = allImages.filter(p => !liveImages.has(p) && !liveFiles.has(p));
-
-    const allFiles = await listAllFiles(mainFolderPath);
-    const orphanFiles = allFiles.filter(p => !liveFiles.has(p));
-
-    const result: CleanupCandidateCore[] = [];
-    for (const p of orphanMd) {
-        try {
-            result.push({
-                absPath: p,
-                relPath: path.relative(mainFolderPath, p),
-                type: 'orphan-md',
-                sizeBytes: fs.statSync(p).size
-            });
-        } catch { /* skip */ }
-    }
-    for (const p of orphanImages) {
-        try {
-            result.push({
-                absPath: p,
-                relPath: path.relative(mainFolderPath, p),
-                type: 'orphan-image',
-                sizeBytes: fs.statSync(p).size
-            });
-        } catch { /* skip */ }
-    }
-    for (const p of orphanFiles) {
-        try {
-            result.push({
-                absPath: p,
-                relPath: path.relative(mainFolderPath, p),
-                type: 'orphan-file',
-                sizeBytes: fs.statSync(p).size
-            });
-        } catch { /* skip */ }
-    }
-    return result;
+    return scan.candidates;
 }
 
 /**
@@ -660,3 +610,11 @@ export async function buildAllNotesCleanupGrouped(
     }
     return result;
 }
+
+// spec 20261207-1323 D1: 呼ぶ側（Clean Unused Files のコマンド・MCP）が正典の census を同じ入口から使えるように
+export {
+    collectNoteReferences, collectInAppLinksFromNotes, collectCrossNoteReferences, collectCrossNoteReferencesAsync, crossNoteCensusOptions, referenceKey,
+} from './note-references';
+export type {
+    NoteReferenceCensus, CensusOptions, CensusProblem, CensusProblemKind, ExcludedPath, ExcludedKind, CrossNoteReferences, CrossNoteOptions,
+} from './note-references';

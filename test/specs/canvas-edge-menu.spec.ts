@@ -81,9 +81,11 @@ test.describe('canvas の線のメニュー（round2）', () => {
         await expect(menuItem(page, 'edge-start-arrow')).toHaveAttribute('aria-checked', 'false');
         await expect(menuItem(page, 'edge-end-arrow')).toHaveAttribute('aria-checked', 'true');
         await expect(menuItem(page, 'edge-reverse')).toHaveText('矢印の向きを反対にする');
-        await expect(m.locator('.canvas-context-menu-header')).toHaveText(['線の種類', '太さ', '色']);
+        // spec 20261207-1140-canvas-lines D6 で「線の形」（直線・折れ線・曲線）が線の種類の前に入った（切り替えは canvas-lines.spec.ts の LN-AC-5）
+        await expect(m.locator('.canvas-context-menu-header')).toHaveText(['線の形', '線の種類', '太さ', '色']);
         const radios = m.locator('.canvas-context-menu-item[role="menuitemradio"]:not(.canvas-context-menu-swatch)');
-        await expect(radios).toHaveText(['実線', '破線', '点線', '細い', 'ふつう', '太い']);
+        await expect(radios).toHaveText(['直線', '折れ線', '曲線', '実線', '破線', '点線', '細い', 'ふつう', '太い']);
+        await expect(menuItem(page, 'edge-route-straight')).toHaveAttribute('aria-checked', 'true');
         await expect(menuItem(page, 'edge-style-solid')).toHaveAttribute('aria-checked', 'true');
         await expect(menuItem(page, 'edge-width-normal')).toHaveAttribute('aria-checked', 'true');
         await expect(menuItem(page, 'edge-color-default')).toHaveAttribute('aria-checked', 'true');

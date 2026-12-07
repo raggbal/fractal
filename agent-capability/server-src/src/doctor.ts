@@ -4,7 +4,8 @@
  * 監査 B-10: 旧 fractal-doctor.mjs は独自の orphan 判定・独自の link regex（空白で切れる）を持っていて、
  * tree の file item / folder link を「.out が無い」と誤検出し、tree 添付や md からリンクされた subpage を
  * 孤児と誤判定していた。ここでは
- *   - 孤児の判定は UI の Cleanup と同じ cleanup-core.scanSingleNoteCore をそのまま使う（判定が必ず一致する）
+ *   - 孤児の判定は UI の Cleanup と同じ cleanup-core.scanNoteCleanup（正典 note-references）をそのまま使う（判定が必ず一致する。
+ *     候補を出さない note はその理由を INFO で出す — spec 20261207-1323-cleanup-reference-safety）
  *   - md のリンクは正典 markdown-link-parser で読む（空白・括弧入りのパス）
  *   - item の種類（ext: out / md / canvas / file / folder）ごとに実体を確かめる
  * に置き換え、足りなかった検査（親子の整合・宙ぶらりんの rootIds・.out をまたぐ pageId の重複・
@@ -12,7 +13,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { scanSingleNoteCore, unknownTreeItemsOfNote } from '../../../src/shared/cleanup-core';
+import { scanNoteCleanup } from '../../../src/shared/cleanup-core';
+import { crossNoteCensusOptions } from '../../../src/shared/note-references';
 import { isKnownTreeFileExt } from '../../../src/shared/tree-item-kinds';
 import { resolvePagesDir, resolveMdFilePath, resolveMdFilesDir } from '../../../src/shared/flat-layout';
 import { safeResolveUnderDir } from '../../../src/shared/path-safety';
@@ -251,23 +253,29 @@ export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; f
         }
     }
 
-    // ── orphans: UI の Cleanup と同じ判定（cleanup-core） ──
-    // AC-5: この版が知らない種類の項目がある note は Cleanup が候補を出さない（その種類が使う画像・添付が分からない — 消さない側）
-    const unknownKinds = unknownTreeItemsOfNote(noteDir);
-    if (unknownKinds.length > 0) {
-        add('INFO', 'orphans', `orphan scan skipped: the note has items of kinds this Fractal does not know (${unknownKinds.map((u) => u.ext ?? u.type).join(', ')}) — Clean Unused Files does not offer to delete anything in this note`);
-    }
+    // ── orphans: UI の Cleanup と同じ判定（cleanup-core の scanNoteCleanup = 正典 note-references — spec 20261207-1323 D1） ──
+    // 数えきれない note（知らない種類の項目 = AC-5・読めない台帳 / .out / canvas / md / HTML・古い置き方 — D4 / D5）は
+    // Cleanup が候補を出さない。その理由を出す
     let orphans: { absPath: string; relPath: string; type: string }[] = [];
     try {
-        orphans = (await scanSingleNoteCore(noteDir)).map((c) => ({ absPath: c.absPath, relPath: c.relPath, type: c.type }));
+        // ほかの登録した note からの In-App リンク・パスも、UI の Clean Unused Files と同じに数える（集められなければ走査の失敗 — WARN）
+        const scan = await scanNoteCleanup(noteDir, await crossNoteCensusOptions(noteDir));
+        for (const p of scan.skipped) {
+            const where = path.relative(noteDir, p.path) || '.';
+            const what = p.kind === 'unknown-tree-kind'
+                ? `the note has items of kinds this Fractal does not know (${p.detail ?? ''})`
+                : `${p.kind}: ${where}${p.detail ? ` (${p.detail})` : ''}`;
+            add('INFO', 'orphans', `orphan scan skipped: ${what} — Clean Unused Files does not offer to delete anything in this note`, p.path);
+        }
+        orphans = scan.candidates.map((c) => ({ absPath: c.absPath, relPath: c.relPath, type: c.type }));
     } catch (e: any) {
         add('WARN', 'orphans', `cleanup-core scan failed: ${e?.message || e}`);
     }
     for (const o of orphans) {
-        // md からリンクされているのに Cleanup が孤児と見るもの（cleanup-core の md リンクの regex は空白入りのパスを読めない）は
+        // md からリンクされているのに Cleanup が孤児と見るもの（doctor のたどり方と Cleanup の数え方が食い違った — 起きないはずの番人）は
         // Clean Unused Files で消されてしまうので WARN で知らせる
         if (o.type === 'orphan-md' && visited.has(path.resolve(o.absPath))) {
-            add('WARN', 'orphans', `${o.relPath} is linked from a page / md but Fractal's Cleanup treats it as unreferenced (リンクのパスに空白など) — Clean Unused Files would delete it. ファイル名から空白を除いてリンクを直すと安全です`, o.absPath);
+            add('WARN', 'orphans', `${o.relPath} is linked from a page / md but Fractal's Cleanup treats it as unreferenced — Clean Unused Files would delete it. 不具合として報告してください`, o.absPath);
             continue;
         }
         add('INFO', 'orphans', `unreferenced (${o.type}): ${o.relPath}`, o.absPath);

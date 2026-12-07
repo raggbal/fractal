@@ -101,7 +101,12 @@ test('TC-FS-22 Single Outliner 複数 .out 共存で誤爆しない (BH-01)', as
     writeFlatOut(dir, 'beta.out', [
         { pageId: 'b1', body: '# b1' }, { pageId: 'b2', body: '# b2' },
     ]);
-    // no outline.note (Single Outliner mode). All 4 page md live.
+    // 2 つの .out を台帳に載せる（spec 20261207-1323 D4: outline.note の無い note は Clean Unused Files が候補を出さない —
+    // 開くと台帳ができる）。All 4 page md live.
+    fs.writeFileSync(path.join(dir, 'outline.note'), JSON.stringify({
+        rootIds: ['alpha', 'beta'],
+        items: { alpha: { type: 'file', id: 'alpha', title: 'alpha' }, beta: { type: 'file', id: 'beta', title: 'beta' } },
+    }));
     const orphans = await scanSingleNoteCore(dir);
     expect(orphans.length).toBe(0);
 

@@ -41,6 +41,8 @@ import {
 import { NoteStructureView, TreeItem, buildTree, flattenTree, itemKind, parentFolderOf, readStructure, resolveTreeItem } from './notes';
 import { MdPosition, insertBlock } from './md';
 import { WriteOutcome, dryRunNote, runWrite } from './runtime';
+import { emptyCleanupReport } from '../../../src/shared/notes-asset-mover';
+import type { SourceCleanupReport } from '../../../src/shared/notes-asset-mover';
 
 type Json = Record<string, unknown>;
 
@@ -55,8 +57,28 @@ function finish<T extends Json>(out: WriteOutcome<T>, destructive = false): Json
         created: out.changes.created,
         trashed: out.trashed,
         ...(out.changes.removed.length ? { removed: out.changes.removed } : {}),
+        // spec 20261207-1323 D4 / D7: 数えきれなかったので、新しい孤児をゴミ箱へ移さなかった note と理由（黙って省かない）
+        ...(out.autoTrashSkipped.length ? { autoTrashSkipped: out.autoTrashSkipped } : {}),
         ...(out.dryRun ? dryRunNote(destructive) : {}),
     };
+}
+
+/**
+ * spec 20261207-1323 D7: 正典の後始末（NotesFileManager の削除・Move to Other Note）が残したもの・ゴミ箱へ移せなかったもの・
+ * 数えきれなかった理由を JSON に（何を消し、何を残したかを返す — 消したものは trashed）
+ */
+function cleanupView(report: SourceCleanupReport): Json {
+    // パスは操作したパス（dryRun の写しのパスは runWrite が本物へ戻す — mapDeep）
+    const out: Json = {};
+    const kept = report.kept.filter((k) => k.reason === 'unchecked');
+    if (kept.length) { out.sourceKeptUnchecked = kept.map((k) => k.absPath); }
+    // 実体が note の外（images/・files/ が共有のフォルダへの symlink など）なので消さなかったもの（D5 / GEN-2）
+    const outside = report.kept.filter((k) => k.reason === 'outside');
+    if (outside.length) { out.sourceKeptOutside = outside.map((k) => k.absPath); }
+    if (report.failed.length) { out.sourceTrashFailed = report.failed.map((f) => ({ absPath: f.absPath, error: f.error })); }
+    if (report.problems.length) { out.sourceUncheckedReasons = report.problems.map((p) => ({ kind: p.kind, absPath: p.path, ...(p.detail ? { detail: p.detail } : {}) })); }
+    if (report.subjectKept) { out.sourceKept = true; }
+    return out;
 }
 
 /**
@@ -412,7 +434,7 @@ export async function toolModify(a: ModifyArgs): Promise<Json> {
     const destructive = a.op === 'delete' || a.op === 'unpage' || crossNote;
     const roots = toRoot ? [root, toRoot] : [root];
 
-    const out = await runWrite({ roots, dryRun: a.dryRun, destructive }, { outPath, toOut, root, toRoot }, async (x) => {
+    const out = await runWrite({ roots, dryRun: a.dryRun, destructive }, { outPath, toOut, root, toRoot }, async (x, ctx) => {
         const lock = checkExpectedHash(x.outPath, a.expectedHash);
         const doc = loadOut(x.outPath);
         const model = doc.model;
@@ -440,6 +462,9 @@ export async function toolModify(a: ModifyArgs): Promise<Json> {
             }
             case 'delete': {
                 const removedNodeIds = [tid!, ...model.getDescendantIds(tid!)];
+                // spec 20261207-1323 CU-05: 消す node（子孫も）が持っていた物（画像・添付・page md とその先）を、書き換える前に申告する
+                // （後始末はそのうち孤児になったものだけをゴミ箱へ）
+                ctx.release(x.root, { outNodes: removedNodeIds.map((id) => ({ outPath: x.outPath, node: model.nodes[id] })) });
                 model.removeNode(tid!);
                 saveOut(doc);
                 return { ...base, removedNodeIds };
@@ -470,6 +495,8 @@ export async function toolModify(a: ModifyArgs): Promise<Json> {
                     if (!r) { throw new ToolError('FAILED', '移動できませんでした'); }
                     newRootId = r.newRootIds[0];
                     pageIdMap = r.pageIdMap;
+                    // spec 20261207-1323 CU-05: 移動先へ写した物だけを申告する（transitive: false — 写さなかった物は孤児になっても消さない）
+                    ctx.release(x.root, { refs: r.srcAssetCandidates, transitive: false });
                 }
                 // 移動先での位置（既定 = ルートの先頭 = UI の D&D と同じ。moveTo / position で変えられる）
                 if ((a.moveTo !== undefined && a.moveTo !== 'root') || (a.position !== undefined && a.position !== 'first')) {
@@ -499,6 +526,8 @@ export async function toolModify(a: ModifyArgs): Promise<Json> {
             case 'unpage': {
                 if (!node!.isPage || !node!.pageId) { throw new ToolError('INVALID', 'このノードはページではありません'); }
                 const pageMdPath = pagePathOf(doc, node!.pageId);
+                // spec 20261207-1323 CU-05: 外す page md（とその画像・サブページ）を申告する（孤児になったものだけゴミ箱へ）
+                ctx.release(x.root, { refs: [pageMdPath] });
                 const pageId = model.removePage(tid!);
                 saveOut(doc);
                 // page md は孤児になる → runWrite（destructive）がゴミ箱へ移す
@@ -605,7 +634,7 @@ export async function toolAttach(a: AttachArgs): Promise<Json> {
     if (images.length && files.length) { throw new ToolError('INVALID', '.out への images と files は 1 回にどちらか一方にしてください'); }
     if (a.append && !a.target) { throw new ToolError('INVALID', 'append には target が必要です'); }
     const destructive = !!(a.append && a.replace);
-    const out = await runWrite({ roots: [root], destructive }, { outPath, root }, (x) => {
+    const out = await runWrite({ roots: [root], destructive }, { outPath, root }, (x, ctx) => {
         const lock = checkExpectedHash(x.outPath, a.expectedHash);
         const doc = loadOut(x.outPath);
         const model = doc.model;
@@ -640,6 +669,8 @@ export async function toolAttach(a: AttachArgs): Promise<Json> {
             if (n.filePath && !a.replace) { throw new ToolError('INVALID', `このノードにはもう添付（${n.filePath}）があります。置き換えるなら replace: true（古い添付はゴミ箱へ）`); }
             const r = saveFile(files[0]);
             const prev = n.filePath;
+            // spec 20261207-1323 CU-05: 置き換える古い添付（HTML ならその参照先も）を申告する（孤児になったものだけゴミ箱へ）
+            if (prev && a.replace) { ctx.release(x.root, { refs: [path.resolve(doc.noteDir, prev)] }); }
             n.filePath = r.filePath;
             if (!n.text) { model.updateText(tid, r.title); }
             saveOut(doc);
@@ -758,12 +789,15 @@ export async function toolTree(a: TreeArgs): Promise<Json> {
                 if (it.type === 'folder') { fm.deleteFolder(it.id); return { ...base, itemId: it.id, type: it.type, note: '仮想フォルダだけを消しました（中身は親の階層へ移ります）' }; }
                 if (it.type === 'folderLink') { fm.removeFolderLink(it.id); return { ...base, itemId: it.id, type: it.type, note: 'リンクだけを外しました（実フォルダには触っていません）' }; }
                 const abs = itemKind(x.noteDir, st.items[it.id]).absPath!;
+                // spec 20261207-1323 CU-05: 消す項目が持っていた物（md の画像・添付・サブページ、.out の page と node の画像・添付、
+                // canvas の画像・カード、添付の HTML の参照先）を、消す前に申告する（後始末はそのうち孤児になったものだけゴミ箱へ）
+                ctx.release(x.noteDir, it.type === 'file' ? { refs: [abs] } : { sources: [abs] });
                 // 正典 NotesFileManager.deleteFile / deleteTreeFile（ゴミ箱へ。.out は持っている page md も、canvas はほかの項目が
-                // 使っていない画像も）
-                if (it.type === 'file') { await fm.deleteTreeFile(it.id); } else { await fm.deleteFile(abs); }
+                // 使っていない画像も — 正典 census で数えてから）
+                let report: SourceCleanupReport = emptyCleanupReport();
+                if (it.type === 'file') { await fm.deleteTreeFile(it.id); } else { report = await fm.deleteFile(abs); }
                 if (fs.existsSync(abs)) { throw new ToolError('FAILED', `削除できませんでした（ゴミ箱へ移せませんでした）: ${abs}`); }
-                void ctx;
-                return { ...base, itemId: it.id, type: it.type, absPath: abs };
+                return { ...base, itemId: it.id, type: it.type, absPath: abs, ...cleanupView(report) };
             }
             case 'move': {
                 const it = item!;
@@ -800,10 +834,14 @@ export async function toolTree(a: TreeArgs): Promise<Json> {
                 // 正典 NotesFileManager.moveFileItemToOtherNote（UI の Move to Other Note と同じ。page md・subpage・資産ごと。canvas は画像ごと。
                 // HTML（ツリーの HTML・md の 📎・.out の node の添付）は参照先も — spec 20261119-1746 N18 / D10）
                 const htmlDone: HtmlDone[] = [];
-                const newId = fm.moveFileItemToOtherNote(it.id, x.toNoteDir!, { htmlResults: htmlDone });
+                // spec 20261207-1323 D1 / D4 / D7: 元の後始末は正典（census で数え、使われていない写した物だけゴミ箱へ。数えきれなければ
+                // 残す）。ここでは申告しない（runWrite の新しい孤児の後始末は、移動では写さなかった物まで消しうる）
+                const report = emptyCleanupReport();
+                const newId = await fm.moveFileItemToOtherNote(it.id, x.toNoteDir!, { htmlResults: htmlDone, report });
                 if (!newId) { throw new ToolError('FAILED', '別の note へ移動できませんでした'); }
                 return withHtmlWarning({
                     ...base, previousItemId: it.id, toNoteDir: x.toNoteDir, ...itemView(x.toNoteDir!, newId), ...htmlList(htmlDone),
+                    ...cleanupView(report),
                 }, htmlDone, 'move');
             }
         }

@@ -50,3 +50,29 @@ export function listUnknownTreeItems(structure: unknown): UnknownTreeItem[] {
     }
     return out;
 }
+
+/**
+ * spec 20261207-1323-cleanup-reference-safety D4（CEN-02）: 開いたときに読めなかった outline.note（同期の書きかけ・競合の印など）を、
+ * NotesFileManager.loadStructure が空の構造で作り直す前に残す名前（note の直下の `outline.note.unreadable-<時刻>`）。
+ * これがある間、Clean Unused Files・MCP の後始末はその note で何も消さない（台帳から消えた md 項目・添付を「未使用」にしない）。
+ * 中身を確かめて outline.note に戻すか、このファイルを消すと元に戻る
+ */
+export const UNREADABLE_LEDGER_PREFIX = 'outline.note.unreadable-';
+
+/** 名前が残した読めない台帳か */
+export function isUnreadableLedgerCopy(name: string): boolean {
+    return typeof name === 'string' && name.startsWith(UNREADABLE_LEDGER_PREFIX);
+}
+
+/**
+ * 同じ（CEN-02 / CU-01 の続き）: 開いたときに outline.note が空（同期・別のウィンドウの書きかけを読んだ — 中身は残せない）か無かった
+ * のに、note 直下の md や files/ の添付があった note を、loadStructure が .out・canvas だけの台帳で作り直したときに残す印
+ * （`outline.note.rebuilt-<時刻>`。中身は作り直したときの md・添付の名前の一覧）。md 項目・ツリーの添付が台帳から外れたかもしれないので、
+ * これがある間も Clean Unused Files・MCP の後始末はその note で何も消さない。確かめてこのファイルを消すと元に戻る
+ */
+export const REBUILT_LEDGER_PREFIX = 'outline.note.rebuilt-';
+
+/** 名前が作り直した台帳の印か */
+export function isRebuiltLedgerMarker(name: string): boolean {
+    return typeof name === 'string' && name.startsWith(REBUILT_LEDGER_PREFIX);
+}

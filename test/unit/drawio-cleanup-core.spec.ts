@@ -40,17 +40,26 @@ test.describe('NT-17 drawio coexist (TC-16 / TC-17)', () => {
     // 構造: tmpDir/{ test.out, pages/{p1.md, files/foo.drawio.svg} }
     // pages/files/ 配下に drawio asset を置くことで safeResolveUnderDir(pagesDir, 'files/x') が成功する
     // → buildPass2LiveImages / buildPass2LiveFiles が relative paths を解決できる
+    //
+    // spec 20261207-1323-cleanup-reference-safety D4 / D5: scanSingleNoteCore（Clean Unused Files）は台帳（outline.note）の無い note・
+    // 移行していない pages/ の note では候補を出さないので、scanSingleNoteCore を通す TC は今の置き方（flat: page md は note 直下・
+    // 添付は共有の files/）の note で確かめる。TASK-09（古い数え方の部品を直接呼ぶ TC）は元の置き方のまま
+    function flatNote(pageBody: string): string {
+        fs.writeFileSync(path.join(tmpDir, 'test.out'), JSON.stringify({
+            title: 'Test', pageDir: '.', nodes: { a: { text: 'Node A', pageId: 'p1' } },
+        }, null, 2), 'utf8');
+        fs.writeFileSync(path.join(tmpDir, 'outline.note'), JSON.stringify({
+            version: 1, rootIds: ['test'], items: { test: { type: 'file', id: 'test', title: 'Test' } },
+        }), 'utf8');
+        fs.writeFileSync(path.join(tmpDir, 'p1.md'), pageBody, 'utf8');
+        const filesDir = path.join(tmpDir, 'files');
+        fs.mkdirSync(filesDir, { recursive: true });
+        return filesDir;
+    }
 
     test('TC-16: ![](files/foo.drawio.svg) で参照される drawio.svg は orphan として検出されない', async () => {
-        const outFile = path.join(tmpDir, 'test.out');
-        writeOut(outFile, 'p1');
-        const pagesDir = path.join(tmpDir, 'pages');
-        fs.mkdirSync(pagesDir);
         // alive md が drawio.svg を ![]() で参照
-        fs.writeFileSync(path.join(pagesDir, 'p1.md'), '# Hello\n\n![](files/foo.drawio.svg)\n', 'utf8');
-
-        const filesDir = path.join(pagesDir, 'files');
-        fs.mkdirSync(filesDir);
+        const filesDir = flatNote('# Hello\n\n![](files/foo.drawio.svg)\n');
         fs.writeFileSync(path.join(filesDir, 'foo.drawio.svg'), '<svg/>', 'utf8');
 
         const candidates = await scanSingleNoteCore(tmpDir);
@@ -61,15 +70,8 @@ test.describe('NT-17 drawio coexist (TC-16 / TC-17)', () => {
     });
 
     test('TC-17: 参照されていない drawio.svg は orphan として検出される', async () => {
-        const outFile = path.join(tmpDir, 'test.out');
-        writeOut(outFile, 'p1');
-        const pagesDir = path.join(tmpDir, 'pages');
-        fs.mkdirSync(pagesDir);
         // alive md は drawio.svg を参照していない
-        fs.writeFileSync(path.join(pagesDir, 'p1.md'), '# Hello\n', 'utf8');
-
-        const filesDir = path.join(pagesDir, 'files');
-        fs.mkdirSync(filesDir);
+        const filesDir = flatNote('# Hello\n');
         fs.writeFileSync(path.join(filesDir, 'orphan.drawio.svg'), '<svg/>', 'utf8');
 
         const candidates = await scanSingleNoteCore(tmpDir);
@@ -81,14 +83,7 @@ test.describe('NT-17 drawio coexist (TC-16 / TC-17)', () => {
     });
 
     test('drawio.png でも同様に参照あり時は orphan 検出されない', async () => {
-        const outFile = path.join(tmpDir, 'test.out');
-        writeOut(outFile, 'p1');
-        const pagesDir = path.join(tmpDir, 'pages');
-        fs.mkdirSync(pagesDir);
-        fs.writeFileSync(path.join(pagesDir, 'p1.md'), '# Hello\n\n![](files/diag.drawio.png)\n', 'utf8');
-
-        const filesDir = path.join(pagesDir, 'files');
-        fs.mkdirSync(filesDir);
+        const filesDir = flatNote('# Hello\n\n![](files/diag.drawio.png)\n');
         fs.writeFileSync(path.join(filesDir, 'diag.drawio.png'), 'png-binary', 'utf8');
 
         const candidates = await scanSingleNoteCore(tmpDir);

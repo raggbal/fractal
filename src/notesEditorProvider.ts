@@ -57,6 +57,8 @@ import { createFolderViewAutoReload } from './shared/folder-view-autoreload';
 import { openFileExternalOrDownload } from './shared/open-external-or-download';
 
 import { runNotesCleanup } from './notesCleanupCommand';
+import { emptyCleanupReport } from './shared/notes-asset-mover';
+import { sourceCleanupWarnings } from './shared/cleanup-reasons';
 import { runExportBundle, runExportOutlinerNodesBundle } from './shared/export-bundle-host';
 import { revealMdLinkTarget, runExportMdSelectionBundle, runExportMdSelectionFolder } from './shared/md-link-actions-host';
 import { MdLinkResolvers } from './shared/md-selection-export';
@@ -78,6 +80,17 @@ import {
     generateUniqueFileName,
 } from './editorProvider';
 import { saveDroppedMdAsSubpage, saveDroppedMdAsSubpageFromPath, dataUrlToUtf8, resolveSubpageTitle } from './shared/md-subpage-utils';
+
+/**
+ * spec 20261207-1323-cleanup-reference-safety D6: webview に保存待ちの編集を送らせたときの返事を待つ上限（ms）。
+ * webview の debounce（outliner 1000ms・md 300ms）を待つのではなく、すぐ送らせた返事なので短くてよい（固まった webview で待ちすぎない）
+ */
+const FLUSH_ACK_TIMEOUT_MS = 2000;
+/**
+ * 同じ（D6）: 返事より前に届いた message の処理（md の TextDocument 保存・canvas の保存など）を待つ上限（ms）。処理が止まっていても
+ * （ユーザーの返事を待つ画面・自分を待つ循環）、書き出しを待ちすぎない（Clean Unused Files・Move to Other Note を止めない）
+ */
+const FLUSH_INFLIGHT_TIMEOUT_MS = 5000;
 
 /**
  * NotesEditorProvider — WebviewPanel で Notes エディタを開く
@@ -157,7 +170,23 @@ export class NotesEditorProvider {
         postMessage: (msg: any) => void;
         fileManager: NotesFileManager;
         openPage?: (filePath: string) => Promise<void>;
+        /** spec 20261207-1323-cleanup-reference-safety D6: この panel の保存待ちの編集（webview の debounce・host の debounce）を disk へ書き出す */
+        flushPendingSaves?: () => Promise<void>;
     }>();
+
+    /**
+     * spec 20261207-1323-cleanup-reference-safety D6: 開いている全 Notes パネルの保存待ちの編集を disk へ書き出す
+     * （Clean Unused Files が数える前・消す前。貼ったばかりの画像を指す .out・md・canvas の編集を数え落とさない — CEN-12 / CU-14）
+     */
+    public async flushPendingSaves(): Promise<void> {
+        await Promise.all(Array.from(this.openPanels.values()).map(async (e) => {
+            try {
+                if (e.flushPendingSaves) { await e.flushPendingSaves(); } else { e.fileManager.flushSave(); }
+            } catch (err) {
+                console.warn('[NotesEditorProvider] flushPendingSaves failed:', err);
+            }
+        }));
+    }
 
     /** v0.207.34: Cmd+\ で右パネル toggle — active な notes panel に message 送信 */
     public sendToggleSidebar(): void {
@@ -297,14 +326,22 @@ export class NotesEditorProvider {
         );
         if (!picked) { return; } // キャンセル → 何もしない
 
+        // spec 20261207-1323-cleanup-reference-safety D6: 開いている画面の保存待ちの編集を書き出してから写し・後始末を数える
+        //（この経路は notes の message handler の外 — handler は待たずに呼ぶ — なので、画面の返事を待っても詰まらない）
+        await this.flushPendingSaves();
         // spec 20261119-1746 N18 / D10: 運んだ HTML（ツリーの HTML・md の 📎・.out の添付）の参照先の結果を 1 回知らせる
         const movedHtml: HtmlAssetOutcome[] = [];
-        const newId = fm.moveFileItemToOtherNote(itemId, picked.folderPath, { htmlResults: movedHtml });
+        const itemTitle = fm.getStructure().items[itemId]?.title || itemId;
+        const cleanup = emptyCleanupReport();
+        const newId = await fm.moveFileItemToOtherNote(itemId, picked.folderPath, { htmlResults: movedHtml, report: cleanup });
         if (!newId) {
             vscode.window.showErrorMessage(t('notesMoveFailed') || 'Move failed.');
             return;
         }
         notifyHtmlAssetResults(movedHtml);
+        // 元の後始末で残したもの（数えきれなかった・ゴミ箱へ移せなかった — D4 / D6）を知らせる
+        const cleanupWarnings = sourceCleanupWarnings('move', srcFolder, cleanup, itemTitle);
+        for (const w of cleanupWarnings) { vscode.window.showWarningMessage(w); }
         // src webview 更新 + ツリー refresh (dst は次回開いた時に反映)
         sender.postMessage({
             type: 'notesFileListChanged',
@@ -314,7 +351,8 @@ export class NotesEditorProvider {
             noteFolderName: path.basename(srcFolder),
         });
         this.folderProvider?.refresh();
-        vscode.window.showInformationMessage(t('notesMoveDone') || 'Moved to the selected note.');
+        // 元をゴミ箱へ移せなかった（複製になった）ときは、上の知らせだけ（「移動しました」とは言わない）
+        if (!cleanup.subjectKept) { vscode.window.showInformationMessage(t('notesMoveDone') || 'Moved to the selected note.'); }
     }
 
     async openNotesFolder(folderPath: string): Promise<void> {
@@ -3137,7 +3175,12 @@ export class NotesEditorProvider {
             },
             // FR-TF-10 menu（§7）: Delete（実体 useTrash 削除 + structure 除去。既存 deleteFile には流さない）
             deleteTreeFile: async (id: string, senderRef: NotesSender) => {
+                const title = fileManager.getStructure().items[id]?.title || id;
                 await fileManager.deleteTreeFile(id);
+                // spec 20261207-1323 D6: ゴミ箱へ移せなかった（項目が台帳に残った）なら、消していないことを知らせる
+                if (fileManager.getStructure().items[id]) {
+                    vscode.window.showErrorMessage(t('deleteSubjectKept').replace('{name}', title));
+                }
                 senderRef.postMessage({
                     type: 'notesFileListChanged',
                     fileList: fileManager.listFiles(),
@@ -3481,10 +3524,45 @@ export class NotesEditorProvider {
             panel.webview.postMessage({ type: 'outlinerCutConsumed', plainText });
         }));
 
+        // spec 20261207-1323-cleanup-reference-safety D6: Clean Unused Files の前に、この panel の保存待ちの編集を disk へ書き出す。
+        // webview に debounce 中の編集を送らせ（notesFlushPendingSaves → 返事 notesPendingSavesFlushed）、返事より前に届いた message の
+        // 処理（md の TextDocument 保存・canvas の保存など）が終わるのを待ってから、host の debounce（fileManager.flushSave）も書き出す。
+        // 返事が来なければ待ちすぎない（FLUSH_ACK_TIMEOUT_MS）。移行の画面の panel は編集できないので host の分だけ
+        const inflight = new Set<Promise<void>>();
+        const flushWaiters = new Map<string, () => void>();
+        let flushSeq = 0;
+        const flushPendingSaves = async (): Promise<void> => {
+            if (!needsMigration) {
+                const requestId = `flush-${Date.now()}-${++flushSeq}`;
+                const acked = new Promise<void>((resolve) => {
+                    const timer = setTimeout(() => { flushWaiters.delete(requestId); resolve(); }, FLUSH_ACK_TIMEOUT_MS);
+                    flushWaiters.set(requestId, () => { clearTimeout(timer); flushWaiters.delete(requestId); resolve(); });
+                });
+                try { await panel.webview.postMessage({ type: 'notesFlushPendingSaves', requestId }); } catch { /* 閉じた panel */ }
+                await acked;
+                // 返事より前に届いた message の処理を待つ（上限つき — 止まった処理を待ち続けない）
+                let inflightTimer: NodeJS.Timeout | undefined;
+                await Promise.race([
+                    Promise.allSettled(Array.from(inflight)),
+                    new Promise<void>((resolve) => { inflightTimer = setTimeout(resolve, FLUSH_INFLIGHT_TIMEOUT_MS); }),
+                ]);
+                if (inflightTimer) { clearTimeout(inflightTimer); }
+            }
+            fileManager.flushSave();
+        };
+        const flushEntry = this.openPanels.get(folderPath);
+        if (flushEntry) { flushEntry.flushPendingSaves = flushPendingSaves; }
+
         // メッセージハンドラ登録
         disposables.push(
             panel.webview.onDidReceiveMessage(async (message) => {
-                await handleNotesMessage(message, fileManager, sender, platform);
+                if (message && message.type === 'notesPendingSavesFlushed') {
+                    flushWaiters.get(String(message.requestId))?.();
+                    return;
+                }
+                const handling = handleNotesMessage(message, fileManager, sender, platform);
+                inflight.add(handling);
+                try { await handling; } finally { inflight.delete(handling); }
             })
         );
 

@@ -1,6 +1,10 @@
 /**
  * fv-residual-refs — linkedfd 残留参照スキャナ（NFR-ACD-02 — sprint 20260822-051129 / FR-ACD-01）。
  *
+ * spec 20261207-1323-cleanup-reference-safety D1（CV-1）: linkedfd の移動の後始末はもうこれを使わない（md と HTML しか読まず、同じ
+ * フォルダの canvas・.out が使う画像を消していた）。後始末は正典 note-references の collectFolderReferences（notes-asset-mover.
+ * planSourceCleanup — Clean Unused Files と同じ読み方）で数える。ここは古いテストの counterfactual のために残す（新しく使わない）。
+ *
  * fv 起点 md 移動の削除フェーズで「source に残る他 md がまだ参照している資産」を温存するための
  * 参照集合を作る。既存 collectSurvivingMdLinkRefs（notes-asset-mover.ts）は note 直下一段のみ走査
  * （サブフォルダ盲点 — ADRL-0082 が v1 温存の理由に挙げた実体）のため流用せず新設。

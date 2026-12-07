@@ -130,6 +130,11 @@ export interface HtmlClosure {
     outside: string[];
     missing: string[];
     truncated: boolean;
+    /**
+     * spec 20261207-1323-cleanup-reference-safety D4（CU-15）: 中を読まなかった文書（起点の HTML・たどった HTML / CSS — 大きすぎる・UTF-16・
+     * 読めない）。その参照先は分からないので、「使っているか」を数える側は安全側に倒す（数えきれない扱い）
+     */
+    unreadable: string[];
 }
 
 type RefStatus = 'local' | 'missing' | 'outside' | 'skip' | 'truncated' | 'nav-keep';
@@ -456,6 +461,7 @@ export function collectHtmlAssetClosure(srcHtmlAbs: string, opts?: HtmlClosureOp
         outside: w.outside,
         missing: w.missing,
         truncated: w.truncated,
+        unreadable: w.docs.filter((d) => d.text === null).map((d) => path.resolve(d.abs)),
     };
 }
 

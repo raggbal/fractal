@@ -19,6 +19,8 @@
     background: var(--fr-color-bg-canvas, #f6f7f9);
     --canvas-inv-scale: 1;
     --canvas-accent: var(--fr-color-primary, #3b82f6);
+    /* spec 20261207-1141-canvas-layers D2: 右のレイヤーの一覧の幅（開いている間はミニマップをその左へ） */
+    --canvas-layers-width: 220px;
 }
 
 /* --- toolbar --- */
@@ -109,10 +111,19 @@
 }
 
 /* --- viewport / world --- */
+/* viewport と右のレイヤーの一覧（spec 20261207-1141-canvas-layers D2 — 閉じている間は viewport だけ）の行 */
+.canvas-body {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+}
 .canvas-viewport {
     position: relative;
     flex: 1 1 auto;
     min-height: 0;
+    min-width: 0;
     overflow: hidden;
     cursor: default;
     touch-action: none;
@@ -139,6 +150,15 @@
     overflow: visible;
     pointer-events: none;
     z-index: 100000;
+}
+/* 仮の線（矢印・線を引いている途中）の svg — どのレイヤーの item よりも手前、選択の枠の下（z-index はレイヤーが 2 枚からは canvas.js） */
+.canvas-guides {
+    position: absolute;
+    left: 0;
+    top: 0;
+    overflow: visible;
+    pointer-events: none;
+    z-index: 100001;
 }
 .canvas-overlay { position: absolute; left: 0; top: 0; z-index: 100001; pointer-events: none; }
 
@@ -277,6 +297,11 @@
 .canvas-item--selected { outline: calc(2px * var(--canvas-inv-scale)) solid var(--canvas-accent); outline-offset: calc(2px * var(--canvas-inv-scale)); }
 .canvas-item--frame.canvas-item--selected { outline-style: solid; }
 .canvas-item--connect-target { outline: calc(3px * var(--canvas-inv-scale)) solid var(--fr-color-success, #22c55e); }
+/* spec 20261207-1141-canvas-layers D4 / D5: 非表示のレイヤーの item は描かない（当たらない・つなぐ先にもならない）。ロックのレイヤーの
+   item は描くがポインタを受けない（押す・ダブルクリック・右クリック・線の端は下の item か何も無い所へ — 選べない・動かない・つながない） */
+.canvas-item.canvas-item--hidden { display: none; }
+.canvas-item--locked,
+.canvas-item--locked .canvas-frame-label { pointer-events: none; }
 
 /* --- selection handles --- */
 .canvas-selection-box { position: absolute; pointer-events: none; }
@@ -307,9 +332,33 @@
 .canvas-connect-handle--top { left: 50%; top: calc(-16px * var(--canvas-inv-scale)); }
 .canvas-connect-handle--bottom { left: 50%; top: calc(100% + 16px * var(--canvas-inv-scale)); }
 
+/* spec 20261207-1140-canvas-lines D5: 選んだ線の両端の丸（ドラッグで付け直し・引きはがし）。付いている端は塗った丸・点の端は白い丸。
+   大きさは画面上で一定（--canvas-inv-scale）。位置（left / top）は線の端 — canvas-render.js */
+.canvas-edge-handle {
+    position: absolute;
+    width: calc(12px * var(--canvas-inv-scale));
+    height: calc(12px * var(--canvas-inv-scale));
+    box-sizing: border-box;
+    border: calc(2px * var(--canvas-inv-scale)) solid var(--canvas-accent);
+    border-radius: 50%;
+    background: #fff;
+    pointer-events: auto;
+    transform: translate(-50%, -50%);
+    cursor: move;
+}
+.canvas-edge-handle--attached { background: var(--canvas-accent); }
+
+/* D4: 線を引くモード（ツールバーの「線」・L キー）— どこでも十字の cursor（item・線の上も） */
+.canvas-root--line-mode .canvas-viewport,
+.canvas-root--line-mode .canvas-item,
+.canvas-root--line-mode .canvas-frame-label,
+.canvas-root--line-mode .canvas-edge-hit { cursor: crosshair; }
+
 /* --- edges --- */
 .canvas-edge-line { fill: none; stroke: var(--fr-color-connector, #64748b); stroke-width: 2; }
 .canvas-edge-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
+/* ロックのレイヤーの線は当たらない（spec 20261207-1141-canvas-layers D5 — 非表示のレイヤーの線は描かない: canvas-render.js） */
+.canvas-edge--locked .canvas-edge-hit { pointer-events: none; }
 .canvas-edge--selected .canvas-edge-line { stroke: var(--canvas-accent); stroke-width: 3; }
 /* 線の太さ・種類（round2 D4 — g の data-width / data-style。canvas-render.js が正典 CanvasModel.edgeStroke で付ける）。
    選んだ線は 1 太く。破線・点線の間隔は太さに合わせる（点線 = 長さ 0 の線 + 丸い端） */
@@ -634,6 +683,130 @@
 .canvas-float-option.canvas-float-swatch[aria-pressed="mixed"] { outline: 2px solid var(--canvas-accent); outline-offset: 1px; }
 /* 既定の色（線の色）の見本は押した状態・hover でも線の色のまま（選んだ印は輪だけ） */
 .canvas-float-option.canvas-float-swatch--default { background: var(--fr-color-connector, #64748b); }
+/* 「レイヤーへ移す」の選択肢（spec 20261207-1141-canvas-layers D3）: レイヤーの名前を 1 行ずつ（上ほど手前 — 一覧と同じ並び） */
+.canvas-float-pop--layers { grid-template-columns: minmax(140px, 240px); gap: 2px; }
+.canvas-float-option.canvas-float-option--text {
+    width: auto;
+    justify-content: flex-start;
+    padding: 0 8px;
+    font: inherit;
+    font-size: 13px;
+    color: var(--fr-color-text-primary, #18181b);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.canvas-float-option-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+
+/* --- レイヤーの一覧（spec 20261207-1141-canvas-layers D2: 右に開け閉めする。上ほど手前。docs/design/modern-2026.md §7.1 / §7.2 の
+       一覧の形 — 地 bg-panel・左の縁 divider・行 28px・角 6px・icon ボタン 24 × 24・今のレイヤー = fill-active + 500） --- */
+.canvas-layers {
+    position: relative;
+    display: flex;
+    flex: 0 0 var(--canvas-layers-width);
+    flex-direction: column;
+    width: var(--canvas-layers-width);
+    min-height: 0;
+    box-sizing: border-box;
+    border-left: 1px solid var(--fr-color-divider, rgba(0, 0, 0, 0.12));
+    background: var(--fr-color-bg-panel, #fafafa);
+    color: var(--fr-color-text-primary, #18181b);
+    font-size: 13px;
+    user-select: none;
+    -webkit-user-select: none;
+    z-index: 5;
+}
+.canvas-layers[hidden] { display: none; }
+.canvas-layers-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 2px;
+    height: 28px;
+    padding: 2px 4px 2px 12px;
+    border-bottom: 1px solid var(--fr-color-divider, rgba(0, 0, 0, 0.12));
+}
+.canvas-layers-title { flex: 1 1 auto; min-width: 0; font-size: 12px; font-weight: 600; color: var(--fr-color-text-secondary, #52525b); }
+.canvas-layers-btn {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: var(--fr-radius-sm, 6px);
+    background: transparent;
+    color: var(--fr-color-text-secondary, #52525b);
+    cursor: pointer;
+}
+.canvas-layers-btn .canvas-icon { width: 14px; height: 14px; }
+.canvas-layers-btn:hover:not(:disabled) { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); color: var(--fr-color-text-primary, #18181b); }
+.canvas-layers-btn:disabled { opacity: 0.3; cursor: default; }
+.canvas-layers-btn[aria-pressed="true"] { background: var(--fr-color-primary-soft, #e3eeff); color: var(--fr-color-primary-strong, #0256c3); }
+.canvas-layers-btn:focus, .canvas-layer-name:focus { outline: none; }
+.canvas-layers-btn:focus-visible, .canvas-layer-name:focus-visible { outline: 2px solid var(--fr-color-focus-ring, #3b82f6); outline-offset: -1px; }
+.canvas-layers-list {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0;
+    padding: 4px 6px 8px;
+    overflow-y: auto;
+    list-style: none;
+}
+.canvas-layer-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 28px;
+    padding: 0 2px;
+    border-radius: var(--fr-radius-sm, 6px);
+}
+.canvas-layer-row:hover { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); }
+.canvas-layer-row--active, .canvas-layer-row--active:hover { background: var(--fr-color-fill-active, rgba(0, 0, 0, 0.085)); }
+.canvas-layer-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 24px;
+    padding: 0 6px;
+    border: none;
+    border-radius: var(--fr-radius-sm, 6px);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+.canvas-layer-row--active .canvas-layer-name { font-weight: 500; }
+.canvas-layer-row--hidden .canvas-layer-name { color: var(--fr-color-text-tertiary, #64646c); }
+.canvas-layer-name-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 24px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border: 1px solid var(--fr-color-focus-ring, #3b82f6);
+    border-radius: var(--fr-radius-sm, 6px);
+    background: var(--fr-color-bg-elevated, #fff);
+    color: var(--fr-color-text-primary, #18181b);
+    font: inherit;
+    font-size: 13px;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+}
+.canvas-layer-delete:hover:not(:disabled) { background: var(--fr-color-danger-soft, #fde8e8); color: var(--fr-color-danger, #c21d1d); }
+/* 並べ替えのドラッグ: 落とす所の線（2px primary — §6 の drop 線）。ドラッグの間は行の hover を出さない */
+.canvas-layers-drop { position: absolute; left: 6px; right: 6px; height: 2px; margin-top: -1px; border-radius: 1px; background: var(--fr-color-primary, #3b82f6); pointer-events: none; }
+.canvas-layers-drop[hidden] { display: none; }
+.canvas-layers--dragging .canvas-layer-row:hover:not(.canvas-layer-row--active) { background: transparent; }
+.canvas-layers--dragging, .canvas-layers--dragging .canvas-layer-name { cursor: grabbing; }
 
 /* --- rubber band --- */
 .canvas-rubber {
@@ -659,7 +832,10 @@
     z-index: 4;
 }
 .canvas-minimap-canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+/* レイヤーの一覧を開いている間はミニマップを一覧の左へ（viewport の右下に置いたまま） */
+.canvas-root--layers-open .canvas-minimap { right: calc(var(--canvas-layers-width) + 12px); }
 
 /* --- read-only --- */
 .canvas-root--readonly .canvas-connect-handle,
+.canvas-root--readonly .canvas-edge-handle,
 .canvas-root--readonly .canvas-resize-handle { display: none; }

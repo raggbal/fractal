@@ -13,7 +13,7 @@ import { extractFirstH1, parseAtxHeadingText, setFirstH1, writeFileIfChanged } f
 import { DocExtractCache } from './doc-extract-cache';
 import { DocBacklinksResolver, BacklinkRef } from './doc-backlinks';
 // spec 20261201-1713-canvas AC-5（前方互換）: この版が知っている項目の種類の正典（知らない種類は消さない・出さない・開かない）
-import { isKnownTreeFileExt } from './tree-item-kinds';
+import { isKnownTreeFileExt, UNREADABLE_LEDGER_PREFIX, REBUILT_LEDGER_PREFIX } from './tree-item-kinds';
 const mdLinkParser = require('./markdown-link-parser');
 // AC-6（spec 20261027-1700-mcp-full-ops D3）: 外部変更の 3-way マージの正典（webview と共有の UMD）
 const externalMerge = require('./external-merge');
@@ -88,8 +88,49 @@ export interface HtmlCarryResult {
     result: HtmlTransferResult;
 }
 
-/** Move to Other Note の元の後始末の候補（notes-asset-mover.cleanupMovedAssets と同じ形） */
-type MoveCleanupCandidate = { absPath: string; recursive: boolean; isSharedAsset: boolean };
+/**
+ * spec 20261207-1323 CU-01: outline.note が読めない・空・無いとき、ほかのプロセスが書いている途中（truncate → write の間）かもしれないので
+ * 読み直す回数と間（ms）。書きかけの窓は短い（1 回の writeFileSync）ので、待つのは合わせて 0.16 秒まで（読めない台帳を開くときだけ）
+ */
+const LEDGER_REREAD_TRIES = 5;
+const LEDGER_REREAD_WAIT_MS = 40;
+/**
+ * 同じ: outline.note が無い note で「台帳から外れたかもしれない」と数えるのは、これより前（ms）に書かれた md・添付だけ（新しい note に
+ * 今作った最初の md・今入れた添付 — createMarkdownFile・registerTreeFile は実体を書いてから台帳を読む — は台帳の失くしものではない）
+ */
+const LEDGER_MISSING_FRESH_MS = 10_000;
+
+/** 同期で待つ（loadStructure は同期 — 読み直しの間だけ。待てない環境では待たない） */
+function sleepSync(ms: number): void {
+    try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* 待たない */ }
+}
+
+/**
+ * spec 20261207-1323 CU-01: 台帳を tmp + rename で書く（読む側が truncate → write の途中 = 空・途中で切れた中身を読まない。MCP の書き込みと
+ * 同じ — agent-capability guard.withAtomicWrites）。tmp は同じフォルダの隠しファイル（候補・watcher の対象にならない）。台帳が symlink の
+ * とき・rename できないとき（Windows で開かれている等）は、今までどおりそのまま書く
+ */
+function writeFileAtomicSync(target: string, data: string): void {
+    let st: fs.Stats | null = null;
+    try { st = fs.lstatSync(target); } catch { st = null; }
+    if (!st || !st.isSymbolicLink()) {
+        const tmp = path.join(path.dirname(target), `.${path.basename(target)}.tmp-${process.pid}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`);
+        try {
+            fs.writeFileSync(tmp, data, { encoding: 'utf8', flag: 'wx' });
+            if (st) { try { fs.chmodSync(tmp, st.mode & 0o7777); } catch { /* 権限はそのまま */ } }
+            fs.renameSync(tmp, target);
+            return;
+        } catch {
+            try { fs.unlinkSync(tmp); } catch { /* 作れなかった */ }
+        }
+    }
+    fs.writeFileSync(target, data, 'utf8');
+}
+
+/** p がフォルダか（ゴミ箱へ移すときの recursive。symlink はたどらない） */
+function isDirectoryPath(p: string): boolean {
+    try { return fs.lstatSync(p).isDirectory(); } catch { return false; }
+}
 
 /** p が dirs（path.resolve 済み）のどれかの中か。フォルダそのものは含まない（判定は isUnderNoteDir） */
 function isInsideAnyDir(p: string, dirs: string[]): boolean {
@@ -683,6 +724,120 @@ export class NotesFileManager {
     }
 
     /**
+     * spec 20261207-1323-cleanup-reference-safety D4（CEN-02）: 読めなかった outline.note の中身を `outline.note.unreadable-<時刻>` に残す
+     * （新しい名前だけに書く — 'wx'。同じ名前があれば番号を足す）。残せなくても開くのは止めない（console に出す）
+     */
+    private keepUnreadableLedger(content: string): void {
+        this.writeLedgerSideFile(UNREADABLE_LEDGER_PREFIX, content, 'outline.note could not be read; kept its content as');
+    }
+
+    /** note 直下に新しい名前（prefix + 時刻、あれば番号）で書く（'wx' — 前からあるファイルは上書きしない）。書けなくても開くのは止めない */
+    private writeLedgerSideFile(prefix: string, content: string, logMessage: string): void {
+        const base = `${prefix}${Date.now()}`;
+        for (let n = 0; n < 100; n++) {
+            const p = path.join(this.mainFolderPath, n === 0 ? base : `${base}-${n}`);
+            try {
+                fs.writeFileSync(p, content, { encoding: 'utf8', flag: 'wx' });
+                console.warn('[NotesFileManager]', logMessage, p);
+                return;
+            } catch (e) {
+                if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+                    console.error('[NotesFileManager] could not write', prefix, e);
+                    return;
+                }
+            }
+        }
+    }
+
+    /**
+     * spec 20261207-1323 CEN-02 / CU-01: 台帳を作り直すと外れるもの（md 項目になりうる note 直下・_notes_md の md と、ツリーの添付に
+     * なりうる files/ の中身 — .out・canvas は disk から台帳へ戻る）。上限まで（印の中身にする）
+     */
+    private listLedgerContentAtRisk(limit = 1000, olderThanMs?: number): { md: string[]; files: string[] } {
+        const md: string[] = [];
+        const files: string[] = [];
+        // olderThanMs: それより後に書かれたもの（この起動で今作った md・添付 — createMarkdownFile は md を書いてから台帳を読む）は数えない
+        const old = (st: fs.Stats) => olderThanMs === undefined || st.mtimeMs < olderThanMs;
+        const mdIn = (dir: string, relBase: string) => {
+            let names: string[] = [];
+            try { names = fs.readdirSync(dir); } catch { return; }
+            for (const n of names) {
+                if (md.length >= limit) { return; }
+                if (n.startsWith('.') || !/\.(md|markdown)$/i.test(n)) { continue; }
+                try {
+                    const st = fs.statSync(path.join(dir, n));
+                    if (st.isFile() && old(st)) { md.push(relBase ? `${relBase}/${n}` : n); }
+                } catch { /* 消えた */ }
+            }
+        };
+        mdIn(this.mainFolderPath, '');
+        mdIn(path.join(this.mainFolderPath, flatLayout.LEGACY_MD_DIR), flatLayout.LEGACY_MD_DIR);
+        for (const dir of [path.join(this.mainFolderPath, NotesFileManager.MD_FILES_SUBDIR), path.join(this.mainFolderPath, flatLayout.LEGACY_MD_DIR, NotesFileManager.MD_FILES_SUBDIR)]) {
+            let names: string[] = [];
+            try { names = fs.readdirSync(dir); } catch { continue; }
+            for (const n of names) {
+                if (files.length >= limit) { break; }
+                if (n.startsWith('.')) { continue; }
+                try {
+                    if (old(fs.statSync(path.join(dir, n)))) { files.push(path.relative(this.mainFolderPath, path.join(dir, n)).split(path.sep).join('/')); }
+                } catch { /* 消えた */ }
+            }
+        }
+        return { md, files };
+    }
+
+    /**
+     * spec 20261207-1323 CEN-02 / CU-01: outline.note が空（書きかけ — 中身を残せない）か無いのに、作り直すと台帳から外れるもの（md・
+     * files/ の添付）がある note に、作り直した印（outline.note.rebuilt-<時刻>）を残す。印がある間、Clean Unused Files・MCP の後始末は
+     * この note で何も消さない（md 項目・ツリーの添付を「未使用」にしない — note-references の readLedger）
+     */
+    private markRebuiltLedger(reason: 'empty' | 'missing' | 'unreadable'): void {
+        // 無い台帳: 前からあったもの（LEDGER_MISSING_FRESH_MS より前に書かれたもの）だけ。今作った note に今書いた md・添付は台帳の
+        // 失くしものではない（新しい note の最初の md・添付 — 印を残すと Clean Unused Files が止まる）。空の台帳は普通の流れでは起きない
+        const atRisk = this.listLedgerContentAtRisk(1000, reason === 'missing' ? Date.now() - LEDGER_MISSING_FRESH_MS : undefined);
+        if (atRisk.md.length === 0 && atRisk.files.length === 0) { return; }
+        const body = {
+            reason,
+            at: new Date().toISOString(),
+            note: `outline.note ${reason === 'empty' ? 'was empty' : reason === 'missing' ? 'was missing' : 'could not be read'} when Fractal opened this note`
+                + (reason === 'empty' ? ' (another program may have been writing it)' : '')
+                + ', so the tree was rebuilt from the outlines and canvases only. The md pages and attachments below may have dropped out of the tree. Check them, then delete this file.',
+            md: atRisk.md,
+            files: atRisk.files,
+        };
+        this.writeLedgerSideFile(REBUILT_LEDGER_PREFIX, JSON.stringify(body, null, 2), `outline.note was ${reason}; rebuilt it and left a marker`);
+    }
+
+    /**
+     * outline.note を読む（spec 20261207-1323 CU-01）。読めない・空・無いときは、ほかのプロセス（2 つ目のウィンドウ・古い版・同期）が
+     * 書いている途中かもしれないので、少し待って読み直す（LEDGER_REREAD_*。無いうえに作り直しても外れるものが無い note — 新しい note — は待たない）
+     */
+    private readLedgerForLoad(noteFilePath: string): { kind: 'ok'; content: string; parsed: NoteStructure } | { kind: 'unreadable'; content: string | null } | { kind: 'missing' } {
+        for (let attempt = 1; ; attempt++) {
+            const exists = fs.existsSync(noteFilePath);
+            let content: string | null = null;
+            if (exists) {
+                try { content = fs.readFileSync(noteFilePath, 'utf8'); } catch { content = null; }
+                if (content !== null) {
+                    let parsed: unknown = null;
+                    try { parsed = JSON.parse(content); } catch { parsed = null; }
+                    const o = parsed as { items?: unknown } | null;
+                    if (o && typeof o === 'object' && !Array.isArray(o) && o.items && typeof o.items === 'object' && !Array.isArray(o.items)) {
+                        return { kind: 'ok', content, parsed: parsed as NoteStructure };
+                    }
+                }
+            }
+            let done = attempt >= LEDGER_REREAD_TRIES;
+            if (!done && !exists) {
+                const risk = this.listLedgerContentAtRisk(1, Date.now() - LEDGER_MISSING_FRESH_MS);
+                done = risk.md.length === 0 && risk.files.length === 0;
+            }
+            if (done) { return exists ? { kind: 'unreadable', content } : { kind: 'missing' }; }
+            sleepSync(LEDGER_REREAD_WAIT_MS);
+        }
+    }
+
+    /**
      * outline.note ファイルを読み込み、ディスク上の .out と同期する
      * outline.note が存在しない場合は全 .out からフラット構造を自動生成
      * 旧 .note が存在する場合は自動マイグレーション
@@ -708,17 +863,23 @@ export class NotesFileManager {
         let structure: NoteStructure;
         let diskText: string | null = null;   // 読めた outline.note の中身（spec 20261201-1713-canvas: 書き合いを止める判定に使う）
 
-        if (fs.existsSync(noteFilePath)) {
-            try {
-                const content = fs.readFileSync(noteFilePath, 'utf8');
-                structure = JSON.parse(content);
-                // AC-6: 読んだ中身を基準にする（このあとの saveStructure は disk がこれから変わっていれば合成する）
-                this.structureDiskBase = content;
-                diskText = content;
-            } catch {
-                structure = { version: 1, rootIds: [], items: {} };
-            }
+        const ledger = this.readLedgerForLoad(noteFilePath);
+        if (ledger.kind === 'ok') {
+            structure = ledger.parsed;
+            // AC-6: 読んだ中身を基準にする（このあとの saveStructure は disk がこれから変わっていれば合成する）
+            this.structureDiskBase = ledger.content;
+            diskText = ledger.content;
         } else {
+            // spec 20261207-1323-cleanup-reference-safety D4（CEN-02 / CU-01）: 読めない outline.note（同期の書きかけ・競合の印など）を空の構造で
+            // 作り直して上書きする前に、元の中身を note の直下に残す（md 項目・添付・フォルダの台帳を手で戻せる。残っている間は
+            // Clean Unused Files・MCP の後始末がこの note で何も消さない — 台帳から消えた md 項目・添付を「未使用」にしない）。
+            // 中身が空（truncate → write の途中を読んだ書きかけはほとんど 0 バイト）・無い台帳は残せる中身が無いので、作り直すと外れる
+            // md・添付があれば作り直した印を残す（同じく、ある間は何も消さない）
+            if (ledger.kind === 'unreadable' && ledger.content !== null && ledger.content.trim() !== '') {
+                this.keepUnreadableLedger(ledger.content);
+            } else {
+                this.markRebuiltLedger(ledger.kind === 'missing' ? 'missing' : ledger.content === null ? 'unreadable' : 'empty');
+            }
             structure = { version: 1, rootIds: [], items: {} };
         }
 
@@ -1115,7 +1276,8 @@ export class NotesFileManager {
                 return;
             }
             this.isWritingStructure = true;
-            fs.writeFileSync(noteFilePath, out, 'utf8');
+            // spec 20261207-1323 CU-01: tmp + rename（ほかのウィンドウ・MCP・Clean Unused Files が書きかけの台帳を読まない）
+            writeFileAtomicSync(noteFilePath, out);
             this.structureDiskBase = out;
             if (this.isWritingStructureTimer) clearTimeout(this.isWritingStructureTimer);
             this.isWritingStructureTimer = setTimeout(() => {
@@ -2152,23 +2314,33 @@ export class NotesFileManager {
      *   （移動先の同じ名前のファイルは上書きしない — data-safety F1）。参照先を全部は運べなかった HTML は元に残す（コピー扱い — F4）
      *
      * @param opts.htmlResults 運んだ HTML の結果を積む（呼ぶ側が notifyHtmlAssetResults で 1 回知らせる）
-     * @returns 移動先での新 id（成功時）/ null（対象が file でない・存在しない等）
+     * @param opts.report 元の後始末の結果を積む（spec 20261207-1323: 残したもの・ゴミ箱へ移せなかったもの・数えきれなかった理由 —
+     *   呼ぶ側が知らせる）。元の後始末は正典 census（notes-asset-mover.cleanupSources）で数え、消すのは OS のゴミ箱だけ（D1 / D4 / D6）
+     * @returns 移動先での新 id（成功時）/ null（対象が file でない・存在しない等）。元をゴミ箱へ移せなかったときも新 id
+     *   （移動先の写しはある。元は台帳ごと残る — report.subjectKept）
      */
-    moveFileItemToOtherNote(itemId: string, dstFolderPath: string, opts?: { htmlResults?: HtmlCarryResult[] }): string | null {
+    async moveFileItemToOtherNote(
+        itemId: string,
+        dstFolderPath: string,
+        opts?: { htmlResults?: HtmlCarryResult[]; report?: assetMover.SourceCleanupReport },
+    ): Promise<string | null> {
+        // spec 20261207-1323 D6: 保存待ちの .out を先に書き出す（写しに最新の中身を入れ、後始末は最新の参照で数える）
+        this.flushSave();
         const structure = this.getStructure();
         const item = structure.items[itemId];
         if (!item || item.type !== 'file') { return null; }
+        const report = opts?.report ?? assetMover.emptyCleanupReport();
         // FR-TF §5 / §2 :1124: 明示 3 値化。tree file item（ext:'file'）は専用経路へ分岐し、
         //   .md/.out closure 機構に載せない（else-out に落とすと <src>/<uuid>.out が無く copy されず、
         //   dst に実体なし item が登録される回帰 = TC-TF-17 counterfactual）。
         if (item.ext === 'file') {
-            return this._moveTreeFileToOtherNote(itemId, item, dstFolderPath, opts?.htmlResults);
+            return this._moveTreeFileToOtherNote(itemId, item, dstFolderPath, opts?.htmlResults, report);
         }
         // FR-FLV (data-model §5 #4): folder link は Move Other Note 対象外（UI 非表示 + host 直叩き防御）。
         //   else-out に落とすと <src>/<id>.out が無いのに .out 複製経路へ流れる（TC-FLV-18 counterfactual）。
         if (item.ext === 'folder') { return null; }
         // spec 20261201-1713-canvas D5: canvas は画像を運ぶ専用経路（.out の page / closure 機構に載せない）
-        if (item.ext === 'canvas') { return this._moveCanvasToOtherNote(itemId, item, dstFolderPath); }
+        if (item.ext === 'canvas') { return this._moveCanvasToOtherNote(itemId, item, dstFolderPath, report); }
         // AC-5 前方互換: この版が知らない種類は動かさない（.out の経路に流すと実体を置いたまま台帳だけ動く）
         if (!isKnownTreeFileExt(item.ext)) { return null; }
         const ext: 'out' | 'md' = item.ext === 'md' ? 'md' : 'out';
@@ -2186,9 +2358,8 @@ export class NotesFileManager {
         // spec 20261119-1746: note の共有の画像・添付フォルダ（運ぶ資産・消してよい候補の範囲。D10 / N18）
         const sharedDirs = this._sharedAssetDirs();
         // move-other-note-recursive-md: md 再帰移動の状態（.md / .out(flat) 両分岐が plan から充填）
+        // closure md を元から消すか残すか（copy-fallback）は、写したあとの後始末で正典 census が決める（spec 20261207-1323 CEN-06）
         let mdClosureIdMap = new Map<string, string>();     // srcMdAbs → dst 新 id（起点 + closure）
-        let mdMoveClosureAbs = new Set<string>();            // move する closure md（src 削除・structure 除去）
-        let mdCopyFallbackAbs = new Set<string>();           // copy する closure md（src 温存）
         let mdClosureItemIds: { srcId: string; newId: string; title: string }[] = []; // dst 登録する md item
         // md-move-link-recursion-unify (scope1): .md / .out(flat) 両方で closure 本文書換・cleanup を行うフラグ。
         let hasMdClosurePlan = false;
@@ -2225,12 +2396,9 @@ export class NotesFileManager {
                             rootIdMap, srcMdRoot: this.getMdRootDirPath(),
                             dstFm, dstStructure, structure,
                             reservedIds: new Set<string>([newId, ...rootIdMap.values()]),
-                            extraExcludeIds: new Set<string>([itemId]), // 移動する .out 自身を残留参照走査から除外
                         });
                         for (const c of plan.closureCopies) { copies.push(c); } // ★closure 分だけ取り込む（起点は上で追加済み）
                         mdClosureIdMap = plan.mdClosureIdMap;
-                        mdMoveClosureAbs = plan.mdMoveClosureAbs;
-                        mdCopyFallbackAbs = plan.mdCopyFallbackAbs;
                         mdClosureItemIds = plan.mdClosureItemIds;
                         hasMdClosurePlan = true;
                     }
@@ -2254,8 +2422,6 @@ export class NotesFileManager {
             });
             for (const c of plan.closureCopies) { copies.push(c); } // closure md 本体 + そのアセット
             mdClosureIdMap = plan.mdClosureIdMap;
-            mdMoveClosureAbs = plan.mdMoveClosureAbs;
-            mdCopyFallbackAbs = plan.mdCopyFallbackAbs;
             mdClosureItemIds = plan.mdClosureItemIds;
             hasMdClosurePlan = true;
         }
@@ -2357,76 +2523,73 @@ export class NotesFileManager {
         }
         dstFm.saveStructure();
 
-        // src から物理削除 + 構造除去 (copy 検証済みなので安全)。
-        // notes-flat-storage TASK-09/10: 共有アセット（images/・files/）は残留 item が参照中なら
-        // 削除しない（データロス防止）。削除判定は notes-asset-mover に集約（DOD-24 allowlist）。
-        try {
-            // 移動 id は残留参照走査の除外対象。
-            // ★TASK-04（HIGH データロス修正）: copy-fallback の closure md は src に残り、
-            // その md が参照する共有 image/file はまだ src で生きている。よって共有アセットの
-            // surviving 走査（collectSurvivingAssetRefs）の除外集合には copy-fallback の id を含めない
-            // （含めると copy-fallback md 参照の共有アセットが「残留参照なし」と誤判定され削除される）。
-            // = 除外するのは「起点（.md=itemId/newId, .out=各 page md pageId）+ MOVE する closure md
-            //   + それらの dst id」のみ。
-            // md-move-link-recursion-unify (scope1): 起点 + MOVE-closure を mdClosureIdMap から一括算出。
-            //   起点（root）は常に移動なので必ず含める。copy-fallback（closure のみ発生）だけ除外する。
-            const movedIds = new Set<string>([itemId, newId]);
-            for (const [srcMdAbs, dstNewId] of mdClosureIdMap.entries()) {
-                if (mdCopyFallbackAbs.has(srcMdAbs)) { continue; } // copy-fallback は src 温存 → 除外集合に入れない
-                movedIds.add(path.basename(srcMdAbs, '.md'));
-                if (dstNewId) { movedIds.add(dstNewId); }
-            }
-            // 共有アセット dir（images/・files/ の中か）。spec 20261119-1746: HTML の参照先・node の添付は
-            // images/・files/ の下の階層にもありうるので「中にある」で見る（共有なら残留参照の判定を通る = 消しすぎない側）
-            const isShared = (p: string): boolean => isInsideAnyDir(p, sharedDirs);
-            const candidates: MoveCleanupCandidate[] = [];
-            if (ext === 'out') {
-                const srcOut = path.join(this.mainFolderPath, `${itemId}.out`);
-                candidates.push({ absPath: srcOut, recursive: false, isSharedAsset: false });
-                const srcPageDir = path.join(this.mainFolderPath, itemId);
-                if (fs.existsSync(srcPageDir)) {
-                    // legacy per-id フォルダ: 丸ごと削除（隔離なので残留参照リスクなし）
-                    candidates.push({ absPath: srcPageDir, recursive: true, isSharedAsset: false });
-                } else if (outIsFlat) {
-                    // flat: page md（Note 直下・共有でない）+ closure md + 参照 assets（共有）を候補に。
-                    // md-move-link-recursion-unify (scope1): copy-fallback の closure md は src 温存
-                    // （削除しない）= .md 分岐と同型のデータロス防止（NFR-U-02）。
-                    for (const c of copies) {
-                        if (c.src === srcOut) { continue; }
-                        if (mdCopyFallbackAbs.has(path.resolve(c.src))) { continue; } // copy-fallback md は削除しない
-                        candidates.push({ absPath: c.src, recursive: c.recursive, isSharedAsset: isShared(c.src) });
-                    }
-                }
-            } else {
-                const srcMd = this.getMdFilePath(itemId);
-                candidates.push({ absPath: srcMd, recursive: false, isSharedAsset: false });
+        // src の後始末（copy 検証済み）。spec 20261207-1323-cleanup-reference-safety D1 / D4 / D6:
+        //   (1) 項目そのもの（.out・md・旧 per-id フォルダ）をゴミ箱へ（移せなければ何も消さず、元は台帳ごと残る = 複製）
+        //   (2) 一緒に出ていくもの（page md・closure md・画像・添付・HTML と参照先）は、残った参照を正典 census で数え直し、
+        //       どこからも使われていないものだけをゴミ箱へ（closure md も同じ — 残る md・canvas のカード・In-App リンク・.out の node が
+        //       指していれば元に残す = copy-fallback。CEN-06 M3）。数えきれない note では全部残す（D4）
+        //   完全に消す API は使わない（CEN-06 / CU-11 — 今までは残る参照を狭く数えて消していた）
+        const subjects: string[] = [];
+        const candidates: assetMover.SourceCleanupCandidate[] = [];
+        // 台帳の md 項目の実体なら、その id（出ていくなら台帳でも数えない。残るなら台帳の項目も残す）
+        const mdTreeIdOf = (abs: string): string | undefined => {
+            const id = path.basename(abs).replace(/\.md$/i, '');
+            const it = structure.items[id];
+            return it && it.type === 'file' && it.ext === 'md' && path.resolve(this.getMdFilePath(id)) === path.resolve(abs) ? id : undefined;
+        };
+        if (ext === 'out') {
+            subjects.push(srcOutPath);
+            const srcPageDir = path.join(this.mainFolderPath, itemId);
+            if (fs.existsSync(srcPageDir)) {
+                // legacy per-id フォルダ: この .out だけの場所（項目そのものと一緒にゴミ箱へ）
+                subjects.push(srcPageDir);
+            } else if (outIsFlat) {
                 for (const c of copies) {
-                    if (c.src === srcMd) { continue; }
-                    // move-other-note-recursive-md: copy-fallback の closure md は src 温存（削除しない）。
-                    if (mdCopyFallbackAbs.has(c.src)) { continue; }
-                    candidates.push({ absPath: c.src, recursive: false, isSharedAsset: isShared(c.src) });
+                    if (c.src === srcOutPath || c.recursive) { continue; }
+                    candidates.push({ absPath: c.src, treeId: mdTreeIdOf(c.src) });
                 }
             }
-            // spec 20261119-1746 D10 / N18: -N で運んだ node の資産と HTML（と運べた参照先）も候補（images/・files/ の中だけ。ほかの item・
-            // HTML が使うものは _cleanupMovedSources が残す）。参照先を全部は運べなかった HTML（コピーの失敗・上限）は、HTML も参照先も
-            // 元に残す（コピー扱い — data-safety F4。移動先の HTML の運べなかった URL は元のまま）
-            for (const src of added.files.keys()) { candidates.push({ absPath: src, recursive: false, isSharedAsset: true }); }
-            for (const [src, h] of added.html) {
-                if (h.result.failed.length > 0 || h.result.truncated) { continue; }
-                candidates.push({ absPath: src, recursive: false, isSharedAsset: true });
-                for (const a of h.result.copied) {
-                    if (isInsideAnyDir(a, sharedDirs)) { candidates.push({ absPath: path.resolve(a), recursive: false, isSharedAsset: true }); }
-                }
+        } else {
+            const srcMd = this.getMdFilePath(itemId);
+            subjects.push(srcMd);
+            for (const c of copies) {
+                if (path.resolve(c.src) === path.resolve(srcMd) || c.recursive) { continue; }
+                candidates.push({ absPath: c.src, treeId: mdTreeIdOf(c.src) });
             }
-            for (const d of this._cleanupMovedSources(structure, null, movedIds, candidates)) { this.docCache.evict(d); }
+        }
+        // spec 20261119-1746 D10 / N18: -N で運んだ node の資産と HTML（と運べた参照先）も候補（images/・files/ の中だけ）。参照先を全部は
+        // 運べなかった HTML（コピーの失敗・上限）は、HTML も参照先も元に残す（コピー扱い — data-safety F4。移動先の HTML の運べなかった
+        // URL は元のまま）
+        for (const src of added.files.keys()) { candidates.push({ absPath: src }); }
+        for (const [src, h] of added.html) {
+            if (h.result.failed.length > 0 || h.result.truncated) { continue; }
+            candidates.push({ absPath: src });
+            for (const a of h.result.copied) {
+                if (isInsideAnyDir(a, sharedDirs)) { candidates.push({ absPath: path.resolve(a) }); }
+            }
+        }
+        try {
+            await assetMover.cleanupSources(
+                { root: this.mainFolderPath, kind: 'note', subjects, subjectTreeIds: [itemId], candidates },
+                (p) => NotesFileManager.moveToTrash(p, isDirectoryPath(p)),
+                report,
+            );
+            for (const d of report.trashed) { this.docCache.evict(d); }
         } catch (e) {
             console.error('[NotesFileManager] moveFileItemToOtherNote src cleanup error:', e);
         }
+        // 項目そのものがまだあれば（ゴミ箱へ移せなかった・後始末が止まった）、元の台帳はそのまま（移動先に写しがある = 複製）
+        if (subjects.some((s) => lexists(s))) {
+            report.subjectKept = true;
+            return newId;
+        }
         this.removeItemFromStructure(structure, itemId);
-        // move-other-note-recursive-md: MOVE した closure md item を src structure から除去（copy-fallback は残す）。
-        for (const srcMdAbs of mdMoveClosureAbs) {
-            const cId = path.basename(srcMdAbs, '.md');
-            if (structure.items[cId]) { this.removeItemFromStructure(structure, cId); }
+        // move-other-note-recursive-md: ゴミ箱へ移った closure md の項目を src の台帳から外す（残した closure md = copy-fallback は残す）
+        const trashedAbs = new Set(report.trashed.map((p) => path.resolve(p)));
+        for (const c of candidates) {
+            if (c.treeId && trashedAbs.has(path.resolve(c.absPath)) && structure.items[c.treeId]) {
+                this.removeItemFromStructure(structure, c.treeId);
+            }
         }
         this.saveStructure();
 
@@ -2437,9 +2600,8 @@ export class NotesFileManager {
      * FR-TF §5: tree file item（ext:'file'）を別 note へ移動する専用経路。
      * - src 実体（files/<filename>）を dst の files/ へ sanitize(§4y)+uniquify(§4z) して copy。
      * - dst outline.note に {type:'file', ext:'file', filename:new, title, color} を rootIds 先頭で登録。
-     * - src 残留参照判定（§5）: 他 .out/.md が同 basename を参照（collectSurvivingAssetRefs）
-     *   OR 残留 file item が同 filename を持つ → 参照ありなら src 実体温存、参照なしなら削除。
-     *   共有アセットの実削除は notes-asset-mover.cleanupMovedAssets に委譲（DOD-24 allowlist）。
+     * - src 残留参照判定（§5 / spec 20261207-1323 D1）: 残るもの（ほかの添付の項目・md・.out・canvas・HTML — 正典 census）が実体を
+     *   使っていれば src 実体温存、使っていなければ OS のゴミ箱へ（notes-asset-mover.cleanupSources。数えきれない note では温存）。
      * - src structure エントリを除去。
      * @returns dst での新 id / null（filename 無し・実体不在・copy 失敗）
      */
@@ -2488,7 +2650,13 @@ export class NotesFileManager {
         return path.basename(dir) === NotesFileManager.MD_FILES_SUBDIR ? [path.dirname(dir)] : [];
     }
 
-    private _moveTreeFileToOtherNote(itemId: string, item: NoteTreeFile, dstFolderPath: string, htmlResults?: HtmlCarryResult[]): string | null {
+    private async _moveTreeFileToOtherNote(
+        itemId: string,
+        item: NoteTreeFile,
+        dstFolderPath: string,
+        htmlResults?: HtmlCarryResult[],
+        report: assetMover.SourceCleanupReport = assetMover.emptyCleanupReport(),
+    ): Promise<string | null> {
         const structure = this.getStructure();
         const filename = item.filename;
         if (!filename) { return null; }
@@ -2520,37 +2688,26 @@ export class NotesFileManager {
         // 知らせるのは呼ぶ側（htmlResults の failed / truncated → notifyHtmlAssetResults）
         if (carried.some((c) => c.result.failed.length > 0 || c.result.truncated)) { return newId; }
 
-        // src 残留参照判定 → 実体削除 or 温存（§5）
+        // src の後始末（§5 / spec 20261207-1323 D1 / D4 / D6）: 実体（files/ の添付）と、HTML なら運んだ参照先は、正典 census で残った
+        // 参照（ほかのツリーの添付が同じ実体・md の 📎・リンク・canvas のカード・.out の node・HTML）を数え、どこからも使われていなければ
+        // ゴミ箱へ（使われていれば残す = 複製。数えきれない note では残す）。完全に消す API は使わない
         try {
-            // (1) 残留 file item が同 filename を参照するか（collectSurvivingAssetRefs は tree file item を
-            //     走査しないため、ここで別途確認する）。
-            let referencedByOtherFileItem = false;
-            for (const [id2, it2] of Object.entries(structure.items)) {
-                if (id2 === itemId) { continue; }
-                if (it2.type === 'file' && it2.ext === 'file' && it2.filename === filename) {
-                    referencedByOtherFileItem = true;
-                    break;
+            const candidates: assetMover.SourceCleanupCandidate[] = [{ absPath: srcEntity }];
+            // spec 20261119-1746 N18 / D5: HTML は運んだ参照先も候補（運んだ結果の copied = 運べた参照先の元のパス）。
+            // 消してよいのは note の images/・files/ の中だけ
+            if (isHtmlFileName(srcEntity) && carried.length > 0) {
+                const sharedDirs = this._sharedAssetDirs();
+                for (const a of carried[0].result.copied) {
+                    if (isInsideAnyDir(a, sharedDirs)) { candidates.push({ absPath: path.resolve(a) }); }
                 }
             }
-            if (!referencedByOtherFileItem) {
-                // (2) 他 .out/.md 本文の 📎 参照は cleanupMovedAssets 内の collectSurvivingAssetRefs が判定。
-                //     surviving に basename があれば削除スキップ（データロス防止）、無ければ削除。
-                const candidates: MoveCleanupCandidate[] = [{ absPath: srcEntity, recursive: false, isSharedAsset: true }];
-                // spec 20261119-1746 N18 / D5: HTML は運んだ参照先も候補（運んだ結果の copied = 運べた参照先の元のパス）。
-                // 消してよいのは note の images/・files/ の中だけ
-                if (isHtmlFileName(srcEntity) && carried.length > 0) {
-                    const sharedDirs = this._sharedAssetDirs();
-                    for (const a of carried[0].result.copied) {
-                        if (isInsideAnyDir(a, sharedDirs)) { candidates.push({ absPath: path.resolve(a), recursive: false, isSharedAsset: true }); }
-                    }
-                }
-                this._cleanupMovedSources(structure, itemId, new Set<string>([itemId, newId]), candidates)
-                    .forEach((d) => this.docCache.evict(d));
-                // SEC-3: src 実体が削除されうる経路なのでキャッシュも evict（temporal に残っても
-                // mtime 不一致で無効化されるが、本文テキストを残さない対称性を優先）
-                this.docCache.evict(srcEntity);
-            }
-            // else: 残留 file item がまだ同実体を参照 → src 実体温存（削除しない）
+            await assetMover.cleanupSources(
+                { root: this.mainFolderPath, kind: 'note', subjects: [], subjectTreeIds: [itemId], candidates },
+                (p) => NotesFileManager.moveToTrash(p, isDirectoryPath(p)),
+                report,
+            );
+            // SEC-3: src 実体が削除されうる経路なのでキャッシュも evict（本文テキストを残さない対称性）
+            for (const d of report.trashed) { this.docCache.evict(d); }
         } catch (e) {
             console.error('[NotesFileManager] _moveTreeFileToOtherNote src cleanup error:', e);
         }
@@ -2699,49 +2856,6 @@ export class NotesFileManager {
     }
 
     /**
-     * 残る tree file item（ext:'file'）の実体の絶対パス（exceptItemId の項目は除く）。collectSurvivingAssetRefs は tree file item を
-     * 数えないので、資産を消す経路（移動の後始末・canvas の削除）はこれに入っているものを消さない
-     */
-    private _treeFileEntityPaths(structure: NoteStructure, exceptItemId: string | null): Set<string> {
-        const keep = new Set<string>();
-        for (const [id, it] of Object.entries(structure.items)) {
-            if (id === exceptItemId || it.type !== 'file' || it.ext !== 'file') { continue; }
-            const p = this.resolveTreeFileEntity(it.filename);
-            if (p) { keep.add(path.resolve(p)); }
-        }
-        return keep;
-    }
-
-    /**
-     * Move to Other Note の元の後始末（tree file・md・.out の 3 分岐で共通）。実削除は notes-asset-mover.cleanupMovedAssets。
-     * - 残る tree file item（ext:'file'）の実体は候補から外す（collectSurvivingAssetRefs は tree file item を数えない —
-     *   HTML の参照先・md の 📎 が別の tree file item の実体と同じでも消さない）
-     * - spec 20261119-1746 D5: 候補の HTML のうち、残る item・残る HTML のどれも参照しないものだけを「出ていく HTML」
-     *   （excludeHtmlFiles = その HTML の参照は残っている参照に数えない）にする。残る HTML（ほかから参照される）の参照は
-     *   残っている参照に数える（残る HTML の画像・ファイルを消さない）。残る HTML が参照する HTML も残るので、収まるまで繰り返す
-     * @param movingItemId 動かす tree file item の id（その実体は守らない）。md・.out の分岐は null
-     * @returns 消したパス
-     */
-    private _cleanupMovedSources(
-        structure: NoteStructure,
-        movingItemId: string | null,
-        movedIds: Set<string>,
-        candidates: MoveCleanupCandidate[]
-    ): string[] {
-        const keep = this._treeFileEntityPaths(structure, movingItemId);
-        const list = candidates.filter((c) => !keep.has(path.resolve(c.absPath)));
-        const leaving = new Set(list.filter((c) => c.isSharedAsset && isHtmlFileName(c.absPath)).map((c) => path.resolve(c.absPath)));
-        for (let changed = leaving.size > 0; changed;) {
-            changed = false;
-            const surviving = assetMover.collectSurvivingAssetRefs(this.mainFolderPath, movedIds, { excludeHtmlFiles: leaving });
-            for (const h of Array.from(leaving)) {
-                if (assetMover.hasSurvivingRef(surviving, path.basename(h))) { leaving.delete(h); changed = true; }
-            }
-        }
-        return assetMover.cleanupMovedAssets(this.mainFolderPath, movedIds, list, { excludeHtmlFiles: leaving });
-    }
-
-    /**
      * md-move-link-recursion-unify (scope1): Move Other Note の md 再帰移動を計画する共通ヘルパ。
      *
      * `.md` 分岐（起点 1 個）と `.out` flat 分岐（起点 = 各 page md、複数）が共有する。
@@ -2752,9 +2866,9 @@ export class NotesFileManager {
      * @returns
      *  - closureCopies: closure md 本体 + そのアセットの copy 計画（起点は含まない）
      *  - mdClosureIdMap: srcMdAbs → dstId（rootIdMap を seed 済 + closure を統合。本文書換の基準）
-     *  - mdMoveClosureAbs: move する closure md（src 削除・structure 除去）
-     *  - mdCopyFallbackAbs: copy-fallback（残留参照あり → src 温存）
      *  - mdClosureItemIds: dst 登録する .md item（元 structure で ext:'md' item だったもののみ）
+     * closure md を元から消すか（move）残すか（copy-fallback）は、ここでは決めない（spec 20261207-1323 CEN-06 — 写したあとの後始末で
+     * 正典 census が、残る md・canvas のカード・In-App リンク・.out の node が指しているかを数えて決める）
      */
     private _planMdRecursiveMove(params: {
         rootIdMap: Map<string, string>;   // 起点 md 絶対パス → dst id（呼び出し側が確定。.md=newId / .out=pageId）
@@ -2763,14 +2877,9 @@ export class NotesFileManager {
         dstStructure: NoteStructure;
         structure: NoteStructure;
         reservedIds: Set<string>;         // dst で既に予約済みの id（起点の dst id 群。closure 採番の衝突回避）
-        extraExcludeIds?: Set<string>;    // 残留参照走査の追加除外 id（.out=移動する .out 自身の id。
-                                          //   collectSurvivingMdLinkRefs は .out を basename(.out) で除外するため、
-                                          //   起点 pageId とは別に .out id も除外しないと自 .out の page md が残留参照扱いになる）
     }): {
         closureCopies: Array<{ src: string; dst: string; recursive: boolean }>;
         mdClosureIdMap: Map<string, string>;
-        mdMoveClosureAbs: Set<string>;
-        mdCopyFallbackAbs: Set<string>;
         mdClosureItemIds: { srcId: string; newId: string; title: string }[];
     } {
         const roots = [...params.rootIdMap.keys()].map(p => path.resolve(p)); // 起点絶対パス群
@@ -2792,16 +2901,8 @@ export class NotesFileManager {
         }
         const closure = [...closureSet];
 
-        // (2) 残留参照走査の除外集合 = 全起点 id + 全 closure id (+ 追加除外 id = 移動する .out 自身)
-        const closureIds = new Set<string>(params.extraExcludeIds ?? []);
-        for (const srcAbs of params.rootIdMap.keys()) { closureIds.add(path.basename(srcAbs, '.md')); }
-        for (const cAbs of closure) { closureIds.add(path.basename(cAbs, '.md')); }
-        const survivingRefs = assetMover.collectSurvivingMdLinkRefs(this.mainFolderPath, closureIds);
-
-        // (3) closure 各 md: dst id 採番 → copies/id-map/move|copy/item 登録
+        // (2) closure 各 md: dst id 採番 → copies/id-map/item 登録（元から消すかは後始末の census が決める）
         const closureCopies: Array<{ src: string; dst: string; recursive: boolean }> = [];
-        const mdMoveClosureAbs = new Set<string>();
-        const mdCopyFallbackAbs = new Set<string>();
         const mdClosureItemIds: { srcId: string; newId: string; title: string }[] = [];
         const used = new Set<string>([...params.reservedIds, ...params.rootIdMap.values()]);
         for (const cAbs of closure) {
@@ -2811,8 +2912,6 @@ export class NotesFileManager {
             used.add(newCId);
             mdClosureIdMap.set(cAbs, newCId);
             closureCopies.push({ src: cAbs, dst: params.dstFm.getMdFilePath(newCId), recursive: false });
-            // move か copy か: 残留参照あり（他 item がまだ参照）なら copy（元残す）
-            if (survivingRefs.has(cAbs)) { mdCopyFallbackAbs.add(cAbs); } else { mdMoveClosureAbs.add(cAbs); }
             // 元 structure で ext:'md' item だったものだけ dst に item 登録（.out page md 等は除く）
             const cItem = params.structure.items[cId];
             if (cItem && cItem.type === 'file' && cItem.ext === 'md') {
@@ -2820,7 +2919,7 @@ export class NotesFileManager {
             }
         }
 
-        // (4) 起点 + closure 各 md が参照する共有 images/files を exact-ref で収集
+        // (3) 起点 + closure 各 md が参照する共有 images/files を exact-ref で収集
         //     （現行 :1053-1079 と同一ロジック。md-link は closure 側で処理済みなので除外）
         const dstMdRoot = params.dstFm.getMdRootDirPath();
         const allMdAbs = [...roots, ...closure];
@@ -2850,7 +2949,7 @@ export class NotesFileManager {
             }
         }
 
-        return { closureCopies, mdClosureIdMap, mdMoveClosureAbs, mdCopyFallbackAbs, mdClosureItemIds };
+        return { closureCopies, mdClosureIdMap, mdClosureItemIds };
     }
 
     /**
@@ -3136,7 +3235,10 @@ export class NotesFileManager {
             let text = raw;
             if (parsed.canvas) {
                 const entries = this._canvasImageEntries(srcAbs, parsed.canvas, opts?.sourceRoots);
-                const dstImagesDir = flatLayout.resolveImagesDir(null, dstFolderPath);
+                // spec 20261207-1323 D8（CV-6）: 写す先はいつも note 直下の images/・files/（無ければ作る）。正典の解決（resolveImagesDir）は
+                // 移行していない古い note で _notes_md/images を返し、移行の後始末（cleanupOldDirs）が _notes_md ごと消す（canvas の画像を
+                // 運ぶ移行は無い）。note 直下の images/・files/ は移行が名前をよけて使う場所（消えない）
+                const dstImagesDir = path.join(dstFolderPath, NotesFileManager.MD_IMAGES_SUBDIR);
                 const map: Record<string, string> = {};
                 let renamed = false;
                 for (const en of entries) {
@@ -3154,7 +3256,7 @@ export class NotesFileManager {
                 }
                 // round2 D10: ファイルのカードの実体も dst の files/ へ（空いた名前 — 前からある同じ名前のファイルを上書きしない）
                 const fileEntries = this._canvasFileEntries(srcAbs, parsed.canvas, opts?.sourceRoots);
-                const dstFilesDir = flatLayout.resolveFilesDir(null, dstFolderPath);
+                const dstFilesDir = path.join(dstFolderPath, NotesFileManager.MD_FILES_SUBDIR);
                 const fileMap: Record<string, string> = {};
                 for (const en of fileEntries) {
                     if (Object.prototype.hasOwnProperty.call(fileMap, en.src)) { continue; }
@@ -3319,9 +3421,15 @@ export class NotesFileManager {
 
     /**
      * D5: canvas を別 note へ移動する（moveFileItemToOtherNote の canvas の枝）。複製（copyCanvasToOtherNote と同じ部品）→ dst 登録 →
-     * 元の canvas と、ほかの item が使っていない画像だけを消す（_cleanupMovedSources = 残っている参照を数えてから消す）。
+     * 元の canvas をゴミ箱へ → 運んだ画像・ファイルのうち、残った参照（正典 census — spec 20261207-1323 D1）のどれも使っていないものだけを
+     * ゴミ箱へ（数えきれない note では残す — D4。完全に消す API は使わない — CV-4 / CEN-06）。元の canvas をゴミ箱へ移せなければ台帳ごと残す（複製）
      */
-    private _moveCanvasToOtherNote(itemId: string, item: NoteTreeFile, dstFolderPath: string): string | null {
+    private async _moveCanvasToOtherNote(
+        itemId: string,
+        item: NoteTreeFile,
+        dstFolderPath: string,
+        report: assetMover.SourceCleanupReport = assetMover.emptyCleanupReport(),
+    ): Promise<string | null> {
         const structure = this.getStructure();
         const srcAbs = this.getCanvasFilePath(itemId);
         if (!srcAbs || !fs.existsSync(srcAbs)) { return null; }
@@ -3347,12 +3455,19 @@ export class NotesFileManager {
         dstStructure.rootIds.unshift(newId);
         dstFm.saveStructure();
         try {
-            const candidates: MoveCleanupCandidate[] = [{ absPath: srcAbs, recursive: false, isSharedAsset: false }];
-            for (const a of r.carried) { candidates.push({ absPath: path.resolve(a), recursive: false, isSharedAsset: true }); }
-            this._cleanupMovedSources(structure, itemId, new Set<string>([itemId, newId]), candidates)
-                .forEach((d) => this.docCache.evict(d));
+            await assetMover.cleanupSources(
+                { root: this.mainFolderPath, kind: 'note', subjects: [srcAbs], subjectTreeIds: [itemId], candidates: r.carried.map((a) => ({ absPath: path.resolve(a) })) },
+                (p) => NotesFileManager.moveToTrash(p, isDirectoryPath(p)),
+                report,
+            );
+            for (const d of report.trashed) { this.docCache.evict(d); }
         } catch (e) {
             console.error('[NotesFileManager] _moveCanvasToOtherNote src cleanup error:', e);
+        }
+        if (lexists(srcAbs)) {
+            // 元の canvas をゴミ箱へ移せなかった: 元は台帳ごと残す（移動先に写しがある = 複製）。呼ぶ側が知らせる
+            report.subjectKept = true;
+            return newId;
         }
         this.canvasDiskBase.delete(path.resolve(srcAbs));
         if (this.currentFilePath && path.resolve(this.currentFilePath) === path.resolve(srcAbs)) {
@@ -3367,36 +3482,32 @@ export class NotesFileManager {
 
     /**
      * D5: canvas を消す（OS のゴミ箱へ — .out / md と同じ）。画像も、ほかの item（.out・md・ほかの canvas）が使っていなければ消す。
-     * round2 D10: ファイルのカードの実体（files/）も同じ — ほかの canvas・item が使っていない・ツリーの添付でないものだけ
+     * round2 D10: ファイルのカードの実体（files/）も同じ — ほかの canvas・item が使っていない・ツリーの添付でないものだけ。
+     * spec 20261207-1323 D1 / D4 / D6（CV-4 / CEN-06 M2 / CV-2 D3）: 「ほかが使っているか」は正典 census（Clean Unused Files と同じ数え方 —
+     * 知らない種類の項目・ほかのフォルダの md・生の HTML・新しい形の canvas も）で数える。数えきれない note では画像・ファイルを残す。
+     * canvas 本体をゴミ箱へ移せなければ何もしない（台帳もそのまま — report.subjectKept）
      */
-    private async _deleteCanvasFile(filePath: string): Promise<void> {
+    private async _deleteCanvasFile(filePath: string, report: assetMover.SourceCleanupReport): Promise<void> {
+        this.flushSave();
         const abs = path.resolve(filePath);
         const id = path.basename(abs, '.canvas');
-        let images: string[] = [];
+        let owned: string[] = [];
         try {
             const parsed = parseCanvasText(fs.readFileSync(abs, 'utf8'));
             if (parsed.canvas) {
-                images = this._canvasImageEntries(abs, parsed.canvas).map((e) => e.abs)
+                owned = this._canvasImageEntries(abs, parsed.canvas).map((e) => e.abs)
                     .concat(this._canvasFileEntries(abs, parsed.canvas).map((e) => e.abs));
+                // round2 D2: 書ける canvas の、この版が知らない種類の item・欄が指す実体も（複製・移動で運ぶものと同じ範囲）
+                if (!parsed.readOnly) { owned = owned.concat(this._canvasUnknownEntries(abs, parsed.canvas).map((e) => e.abs)); }
             }
         } catch { /* 読めない — canvas 本体だけ消す */ }
-        if (fs.existsSync(abs)) {
-            await NotesFileManager.moveToTrash(abs, false);
-        }
-        if (images.length > 0) {
-            const surviving = assetMover.collectSurvivingAssetRefs(this.mainFolderPath, new Set<string>([id]));
-            // ツリーの添付（ext:'file'）の実体は消さない（canvas の src が files/ の添付を指していても — 移動の後始末と同じ守り）。
-            // macOS・Windows は大文字小文字・NFC をたたんで比べる（hasSurvivingRef と同じ）
-            const fold = (p: string): string => (process.platform === 'darwin' || process.platform === 'win32') ? p.normalize('NFC').toLowerCase() : p;
-            const treeFiles = new Set(Array.from(this._treeFileEntityPaths(this.getStructure(), null)).map(fold));
-            for (const img of Array.from(new Set(images))) {
-                if (treeFiles.has(fold(path.resolve(img)))) { continue; }
-                if (assetMover.hasSurvivingRef(surviving, path.basename(img))) { continue; }
-                try {
-                    if (fs.existsSync(img)) { await NotesFileManager.moveToTrash(img, false); }
-                } catch { /* best-effort: cleanup が孤児として拾う */ }
-            }
-        }
+        await assetMover.cleanupSources(
+            { root: this.mainFolderPath, kind: 'note', subjects: [abs], subjectTreeIds: [id], candidates: owned.map((p) => ({ absPath: p })) },
+            (p) => NotesFileManager.moveToTrash(p, isDirectoryPath(p)),
+            report,
+        );
+        for (const d of report.trashed) { this.docCache.evict(d); }
+        if (lexists(abs)) { report.subjectKept = true; return; }
         this.canvasDiskBase.delete(abs);
         if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
             this.currentFilePath = null;
@@ -3489,16 +3600,23 @@ export class NotesFileManager {
     /**
      * ファイルと対応するページフォルダ (.out のみ) を削除、.note構造からも除去
      * .md ファイルの場合は flat な単一ファイルのみを削除
+     * spec 20261207-1323-cleanup-reference-safety D1 / D4 / D6: 消すのは OS のゴミ箱だけ。flat .out の page md は「その .out が持つもの」—
+     * 残った参照（正典 census — ほかの .out の node・md のリンク・In-App リンク・台帳の md 項目）のどれも使っていないものだけをゴミ箱へ
+     * （使われていれば残す。数えきれない note では残す）。本体をゴミ箱へ移せなければ何もしない（台帳もそのまま — report.subjectKept）
+     * @returns 後始末の結果（残したもの・移せなかったもの・数えきれなかった理由 — 呼ぶ側が知らせる）
      */
-    async deleteFile(filePath: string): Promise<void> {
+    async deleteFile(filePath: string): Promise<assetMover.SourceCleanupReport> {
+        const report = assetMover.emptyCleanupReport();
         try {
-            if (filePath.endsWith('.canvas')) { await this._deleteCanvasFile(filePath); return; }
+            if (filePath.endsWith('.canvas')) { await this._deleteCanvasFile(filePath, report); return report; }
+            // D6: 保存待ちの編集を先に書き出す（ゴミ箱に入る .out を最新にし、残った参照も最新で数える）
+            this.flushSave();
             const isMd = filePath.endsWith('.md');
             const id = path.basename(filePath, isMd ? '.md' : '.out');
             // notes-flat-storage (2026-07-07): flat .out（pageDir=".")は per-<id>/ フォルダを持たない。
             // page md はこの .out のノード pageId ごとに basedir 直下 <pageId>.md として存在する。
             // 削除対象の page md 一覧を、.out を消す前に集める。
-            let flatPageMdPaths: string[] = [];
+            const flatPageMdPaths: string[] = [];
             const legacyPageDirAbs = isMd ? null : path.join(this.mainFolderPath, id);
             if (!isMd) {
                 try {
@@ -3511,7 +3629,7 @@ export class NotesFileManager {
                         const pagesDir = this.getPagesDirPath(data);
                         const nodes = (data.nodes || {}) as Record<string, { isPage?: boolean; pageId?: string }>;
                         for (const n of Object.values(nodes)) {
-                            if (n.isPage && n.pageId) {
+                            if (n && n.isPage && n.pageId) {
                                 const mp = path.join(pagesDir, `${n.pageId}.md`);
                                 if (fs.existsSync(mp)) flatPageMdPaths.push(mp);
                             }
@@ -3520,18 +3638,18 @@ export class NotesFileManager {
                 } catch { /* ignore parse errors — .out 本体だけ消す */ }
             }
 
-            if (fs.existsSync(filePath)) {
-                await NotesFileManager.moveToTrash(filePath, false);
-            }
-            // 旧 per-<id>/ レイアウトのみ pageDir フォルダごと削除（存在すれば）。
-            // flat .out は mainFolder 共有なのでフォルダを消さず、page md を個別に削除する。
-            if (!isMd && legacyPageDirAbs && fs.existsSync(legacyPageDirAbs)) {
-                await NotesFileManager.moveToTrash(legacyPageDirAbs, true);
-            }
-            for (const mp of flatPageMdPaths) {
-                try {
-                    await NotesFileManager.moveToTrash(mp, false);
-                } catch { /* best-effort: cleanup が孤児として拾う */ }
+            // 本体（と旧 per-<id>/ レイアウトの pageDir フォルダ — この .out だけの場所）はそのままゴミ箱へ。
+            // flat .out は mainFolder 共有なのでフォルダを消さず、page md は残った参照を数えてから個別にゴミ箱へ
+            const subjects = [filePath];
+            if (!isMd && legacyPageDirAbs && fs.existsSync(legacyPageDirAbs)) { subjects.push(legacyPageDirAbs); }
+            await assetMover.cleanupSources(
+                { root: this.mainFolderPath, kind: 'note', subjects, subjectTreeIds: [id], candidates: flatPageMdPaths.map((p) => ({ absPath: p })) },
+                (p) => NotesFileManager.moveToTrash(p, isDirectoryPath(p)),
+                report,
+            );
+            if (subjects.some((p) => lexists(p))) {
+                report.subjectKept = true;
+                return report;
             }
 
             if (this.currentFilePath === filePath) {
@@ -3547,6 +3665,7 @@ export class NotesFileManager {
         } catch (e) {
             console.error('[NotesFileManager] deleteFile error:', e);
         }
+        return report;
     }
 
     /**

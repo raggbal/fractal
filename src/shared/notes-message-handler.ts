@@ -11,7 +11,8 @@ import { walkFolderCount, walkFolderEntries, copyFolderRecursive, DirWalkEntry }
 import { handlePageAssets, handleImageAssets, handleFileAsset, copyImageAssets, moveImageAssets, resolveCrossPasteCut, runMdIntoOutlinerPaste, generateUniqueFileNamePreserving, copyEntityWithUniquify, copyFileEntity, HtmlAssetOutcome, transferMdWithAssets, noteCoords, adjacentCoords, mdCoords, makeTransferCoords, TransferCoords, MdPasteAssetReport, duplicateMdEntity, extractMdClipFileLinks, mdOutsideOutcome } from './paste-asset-handler';
 import { isHtmlFileName, htmlDestAdjacent, htmlDestForNote, transferHtmlWithAssets, HtmlTransferResult, HtmlDest, countLocalRefsInContent } from './html-asset-transfer';
 import { notifyHtmlAssetResults, queueHtmlAssetResults, notifyDropWithoutPath } from './html-asset-notify';
-import { collectFvSurvivingAssetRefs, fvRefsHas } from './fv-residual-refs';
+import { emptyCleanupReport, planSourceCleanup } from './notes-asset-mover';
+import { sourceCleanupWarnings } from './cleanup-reasons';
 import { checkBatchLimit, BatchLimitVerdict, FOLDER_IMPORT_MAX_FILES, FOLDER_IMPORT_MAX_DEPTH, computeHtmlClosure, hasNonClosureDescendant, FolderImportEntry, walkFolderForImport } from './folder-import';
 import { safeResolveUnderDir, safeResolveUnderFolderRoot } from './path-safety';
 import { readFolderViewExpanded, saveFolderViewExpanded, readFolderViewShowHidden, saveFolderViewShowHidden } from './folderview-state';
@@ -1963,7 +1964,14 @@ export async function handleNotesMessage(
 
         case 'notesDeleteFile': {
             const wasCurrent = fileManager.getCurrentFilePath() === message.filePath;
-            await fileManager.deleteFile(message.filePath);
+            const deletedTitle = (() => {
+                try { return fileManager.resolveTitleForPath(String(message.filePath)); } catch { return path.basename(String(message.filePath || '')); }
+            })();
+            const deleteReport = await fileManager.deleteFile(message.filePath);
+            // spec 20261207-1323-cleanup-reference-safety D4 / D6: ゴミ箱へ移せなかった・数えきれなかったので残したものを知らせる
+            for (const w of sourceCleanupWarnings('delete', fileManager.getMainFolderPath(), deleteReport, deletedTitle || path.basename(String(message.filePath || '')))) {
+                platform.notifyError?.(w);
+            }
             if (wasCurrent) {
                 const firstId = fileManager.findFirstFileId();
                 if (firstId) {
@@ -3139,15 +3147,18 @@ export async function handleNotesMessage(
             break;
 
         // ── Cleanup (FR-7) ──
+        // spec 20261207-1323-cleanup-reference-safety D6: 待たない（notesMoveToOtherNote と同じ）。Clean Unused Files は数える前に開いている
+        // 画面の保存待ちの編集を書き出し、その panel が処理中の message を待つ（NotesEditorProvider.flushPendingSaves）。ここで待つと、
+        // 自分自身（このボタンの message の処理）を待ち続けて止まる
         case 'cleanupUnusedFilesAllNotes':
             if (platform.cleanupUnusedFilesAllNotes) {
-                await platform.cleanupUnusedFilesAllNotes();
+                void platform.cleanupUnusedFilesAllNotes().catch((e) => console.error('[Fractal] Clean Unused Files failed:', e));
             }
             break;
 
         case 'cleanupUnusedFilesCurrentNote':
             if (platform.cleanupUnusedFilesCurrentNote) {
-                await platform.cleanupUnusedFilesCurrentNote();
+                void platform.cleanupUnusedFilesCurrentNote().catch((e) => console.error('[Fractal] Clean Unused Files failed:', e));
             }
             break;
 
@@ -4767,7 +4778,7 @@ export interface FolderMoveDeps {
 
 const FOLDER_VIEW_IMAGE_EXT = /\.(png|jpe?g|gif|svg|webp)$/i;
 
-/** 元実体を trash（best-effort — 失敗しても複製済みなのでデータ損失なし。ログのみ）。 */
+/** 元実体を trash（best-effort — 失敗しても複製済みなのでデータ損失なし。ログのみ）。@returns 消せたか（ゴミ箱か完全削除のフォールバック） */
 /** relPath（'' = root）の親 dir 相対を返す（notes-folder-view.js の parentRelOf と同義の host 版） */
 function parentRelOf(relPath: string): string {
     return relPath.indexOf('/') >= 0 ? relPath.slice(0, relPath.lastIndexOf('/')) : '';
@@ -4782,9 +4793,15 @@ function notifyOperationFailed(
     deps.showErrorMessage(deps.t('folderViewOperationFailed') || `Operation failed: ${detail}`);
 }
 
-async function trashSourceBestEffort(deps: FolderMoveDeps, absPath: string): Promise<void> {
+/**
+ * 動かした本体（移動先への複製を確かめた md・HTML・ファイル）をゴミ箱へ。ゴミ箱が使えなければ FR-FLV-34 / ADRL-FVR-2 の完全削除へ
+ * 切り替える（本体だけ — 移動先に写しがある）。一緒に運んだ資産には使わない（spec 20261207-1323 D6 — 資産はゴミ箱だけ。
+ * 残る参照の数え違いで消すと戻せない — CV-1）
+ */
+async function trashSourceBestEffort(deps: FolderMoveDeps, absPath: string): Promise<boolean> {
     try {
         await deps.trashDelete(absPath, false);
+        return true;
     } catch (e) {
         // FR-FLV-34 / ADRL-FVR-2（ユーザー裁定 2026-08-21 — W2 裁定の部分改訂）: 本関数の呼び出し面は
         // 制御フロー上すべて「dest への複製成功後」= 完全削除してもデータは dest に実在。trash 不能環境
@@ -4793,7 +4810,7 @@ async function trashSourceBestEffort(deps: FolderMoveDeps, absPath: string): Pro
             try {
                 await deps.deleteFile(absPath, false);
                 console.warn('[Notes] folder view move: trash unavailable — source removed permanently (copy verified at dest):', absPath);
-                return; // 移動成立（通知不要）
+                return true; // 移動成立（通知不要）
             } catch (e2) {
                 console.error('[Notes] folder view move: permanent-delete fallback also failed:', e2);
             }
@@ -4806,6 +4823,7 @@ async function trashSourceBestEffort(deps: FolderMoveDeps, absPath: string): Pro
                 + path.basename(absPath)
             );
         } catch { /* 通知自体の失敗は握る（本体は既に完了） */ }
+        return false;
     }
 }
 
@@ -4813,18 +4831,19 @@ async function trashSourceBestEffort(deps: FolderMoveDeps, absPath: string): Pro
  * FR-ACD-01（sprint 20260822-051129 — ユーザー裁定）: fv 起点 md 移動の source 側削除フェーズ。
  * - 全成功条件: copyFailed が 1 件でもあれば **md 含め何も削除しない**（部分成功での削除はデータ不整合）
  * - 削除対象 = 実際に複製された資産（report.copied）のみ。missing/containment-skip（skipped）は対象外
- * - 残留参照チェック: linkedfd 内の残存 md がまだ参照する資産は温存（共有資産のリンク切れ防止）。
- *   スキャナ上限超過（aborted）は資産温存・md のみ削除（安全側）
- * - 削除は trashSourceBestEffort = trash → FR-FLV-34 フォールバック（複製成功確認済み — md と同一裁定）
+ * - spec 20261207-1323-cleanup-reference-safety D1 / D4 / D6（CV-1）: 残る参照は正典 census（notes-asset-mover.planSourceCleanup —
+ *   linkedfd の中の md・HTML・canvas・.out を全部読む。md の生の HTML・canvas の画像とカード・.out の node の画像・添付も数える）で数え、
+ *   どれも使っていない資産だけをゴミ箱へ。今までは md と HTML しか読まず、同じフォルダの canvas・.out が使う画像を消していた。
+ *   数えきれない（読めない文書・大きすぎるフォルダ）ときは資産を全部残して知らせる。
+ * - 資産はゴミ箱だけ（ゴミ箱が使えなければ残して知らせる — D6。完全に消すフォールバックは使わない）。動かした md・HTML 本体は
+ *   今までどおり trashSourceBestEffort（ADRL-FVR-2: 移動先に写しを確かめた本体だけ、ゴミ箱が無い環境では完全に消す）。本体を
+ *   消せなかったら資産には触らない（本体がまだ資産を使っている）
  * - note 起点（MoveIn/MoveFromMd）・cross-note は従来どおり温存（本関数を呼ばない）
  * - spec 20261119-1746-html-asset-import D8: HTML の移動も同じ形（srcAbs = 動かす HTML・report = transferHtmlWithAssets の report）。
- *   動かす md・HTML と、一緒に運んだ md・HTML（report.copied の md・HTML）は残る参照の起点にしない（ほかの md・HTML が使う資産は残る）
+ *   一緒に運んだ md・HTML（report.copied の md・HTML）は残る参照の起点にしない（ほかの md・HTML・canvas・.out が指していれば残す）
  * - spec 20261119-1746（data-safety F2 / regressions F4）: 同じ linkedfd の中の移動は followLinks: 'embedded' で運ぶので、
  *   report.copied は埋め込まれるもの（画像・CSS・script・フォント・iframe）だけ。`<a href>` の先のページは運ばず・消さない。
  *   htmlOutcomes（この移動で運んだ HTML の結果 — md の 📎 の HTML を含む）に failed・truncated があれば部分失敗 = 何も消さない
- *   （truncated = 運ばなかった参照があり、運んだ先の URL がそこだけ元のまま）。
- *   元（md・HTML 本体）は先に trash し、そのあとで残る参照を数える（残る HTML が動かす HTML へ `<a href>` でリンクしていても、
- *   消えた元の中はたどらない = 元だけが使う資産は残らない。D8「ほかの md・HTML が使う資産は残す」）。照合は fvRefsHas（字面と実体）
  */
 async function cleanupFvMoveSource(
     deps: FolderMoveDeps,
@@ -4843,17 +4862,26 @@ async function cleanupFvMoveSource(
         // （通知の抑止だけでは集計に穴が残り、利用者が失敗を検知できない）
         return { partialFail: true };
     }
-    const leavingDocs = report.copied.filter((p) => /\.md$/i.test(p) || isHtmlFileName(p)).map((p) => path.resolve(p));
-    await trashSourceBestEffort(deps, srcAbs); // md・HTML 本体は従来どおり削除（残る参照を数える前 — 上の data-safety F2）
-    const { refs, aborted } = collectFvSurvivingAssetRefs(rootAbs, new Set([path.resolve(srcAbs), ...leavingDocs]), { candidates: report.copied });
-    if (aborted) {
-        console.warn('[Notes] fv move: residual-ref scan aborted (size limit) — accompanied assets kept (safe side)');
+    // md・HTML 本体（残る参照を数える前 — 上の data-safety F2）。本体を消せなかった（知らせ済み）なら資産はそのまま（本体がまだ使っている）
+    if (!(await trashSourceBestEffort(deps, srcAbs))) { return { partialFail: false }; }
+    const plan = planSourceCleanup({ root: rootAbs, kind: 'folder', subjects: [srcAbs], candidates: report.copied.map((p) => ({ absPath: p })) });
+    if (plan.problems.length > 0) {
+        console.warn('[Notes] fv move: the linked folder could not be checked completely — accompanied assets kept (safe side):', plan.problems);
+        deps.showErrorMessage(sourceCleanupWarnings('folder-move', rootAbs, { ...emptyCleanupReport(), problems: plan.problems }, path.basename(srcAbs)).join(' '));
         return { partialFail: false };
     }
-    for (const abs of report.copied) {
-        if (fvRefsHas(refs, abs)) { continue; } // 残留参照 → 温存（字面と実体の両方で照合 — data-safety F3）
-        if (!fs.existsSync(abs)) { continue; }
-        await trashSourceBestEffort(deps, abs);
+    const failed: string[] = [];
+    for (const c of plan.remove) {
+        try {
+            await deps.trashDelete(c.absPath, false);
+        } catch (e) {
+            console.error('[Notes] fv move: an accompanied asset could not be moved to the trash (kept):', c.absPath, e);
+            failed.push(c.absPath);
+        }
+    }
+    if (failed.length > 0) {
+        deps.showErrorMessage((deps.t('folderViewTrashFailed') || 'Moved copy created, but failed to move the original to Trash: ')
+            + failed.map((p) => path.relative(rootAbs, p) || path.basename(p)).join(', '));
     }
     return { partialFail: false };
 }
@@ -5191,7 +5219,14 @@ async function finalizeSourceSide(
         const a = ctx.mdAnchorSource;
         // fs 正典でリンク除去 + 表示同期エコー（エコーだけで済ませない — generator_failures 2026-08-14）
         removeMdAnchorAndEcho(a.sourceMdPath, a.href, a.sender, a.isSubpage ? 'subpage' : 'file');
-        await trashSourceBestEffort(ctx.deps, a.srcAbs);
+        // spec 20261207-1323-cleanup-reference-safety D1 / D4: リンクを外したあとも、同じ linkedfd の中のほかの md・HTML・canvas・.out が
+        // 使っている実体は残す（複製 — 正典 census で数える）。数えきれなければ残して知らせる
+        const plan = planSourceCleanup({ root: a.root, kind: 'folder', subjects: [], candidates: [{ absPath: a.srcAbs }] });
+        if (plan.remove.length > 0) {
+            await trashSourceBestEffort(ctx.deps, a.srcAbs);
+        } else if (plan.problems.length > 0) {
+            ctx.deps.showErrorMessage(sourceCleanupWarnings('folder-move', a.root, { ...emptyCleanupReport(), problems: plan.problems }, path.basename(a.srcAbs)).join(' '));
+        }
         removed += 1;
     }
     if (ctx.fvSource) {
