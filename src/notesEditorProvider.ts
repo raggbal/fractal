@@ -21,7 +21,7 @@ import {
     folderViewMoveToTreeBatch, folderViewMoveInBatch, runPlatformBatch, BatchOutcome, TreeBatchItem, TreeBatchKind, assertNeverKind,
     attachMdLinksToMdBatch, importMdLinksIntoOutBatch, importMdLinksIntoOutItemBatch, linkMdLinksIntoMdItemBatch,
     folderViewMoveFromMdBatch, normalizeMdLinkBatch, outlinerCutCanMoveToMd, cutClipNodesForOut, buildExportNodesFromClipNodes,
-    normalizeTreeClipItems, pasteTreeClipIntoEditor, treeMdItemToMdEditor, pasteTreeClipIntoTree, pasteMdClipToTree, pasteMdClipToFolderView,
+    normalizeTreeClipItems, pasteTreeClipIntoEditor, treeMdItemToMdEditor, pasteTreeClipIntoTree, pasteTreeClipIntoCanvas, pasteMdClipToTree, pasteMdClipToFolderView,
     pasteOutlinerClipToTree, folderViewCopyAcrossLinks,
 } from './shared/notes-message-handler';
 import { getNotesWebviewContent } from './notesWebviewContent';
@@ -705,7 +705,7 @@ export class NotesEditorProvider {
         // Close over fileManager / folderPath / panel / senderRef so the two dispatchers are one-liners
         const makeNotesDropHandler = <P>(
             senderRef: NotesSender,
-            processor: (payload: P, ctx: import('./shared/drop-import').DropImportContext) => Promise<import('./shared/drop-import').DropImportResult[]>
+            processor: (payload: P, ctx: import('./shared/drop-import').DropImportContext, opts?: import('./shared/drop-import').DropImportOpts) => Promise<import('./shared/drop-import').DropImportResult[]>
         ) => createDropImportHandler(processor, {
             resolveDirs: () => {
                 const currentOutFilePath = fileManager.getCurrentFilePath();
@@ -1069,29 +1069,8 @@ export class NotesEditorProvider {
                 this.ensureResourceRootForFile(panel, canvasFilePath);
                 return panel.webview.asWebviewUri(vscode.Uri.file(path.dirname(canvasFilePath))).toString();
             },
-            // D8: 右クリック「リンクを置く」— この note の md / .out / canvas から選ぶ（複数可）。開いている canvas 自身は出さない
-            pickCanvasLinks: async (): Promise<string[]> => {
-                // eslint-disable-next-line @typescript-eslint/no-var-requires
-                const inApp = require('./shared/inapp-link-utils');
-                const folderName = path.basename(fileManager.getMainFolderPath());
-                const cur = fileManager.getCurrentFilePath();
-                const kindLabel = (k: string | undefined) => k === 'md' ? 'Markdown' : k === 'canvas' ? 'Canvas' : 'Outliner';
-                const picks = fileManager.listFiles()
-                    .filter((f) => (f.kind === 'md' || f.kind === 'out' || f.kind === 'canvas') && f.filePath !== cur)
-                    .map((f) => ({
-                        label: f.title || f.id,
-                        description: kindLabel(f.kind),
-                        url: f.kind === 'md' ? inApp.buildMdLink(folderName, f.id)
-                            : f.kind === 'canvas' ? inApp.buildCanvasLink(folderName, f.id)
-                            : inApp.buildOutLink(folderName, f.id),
-                    }));
-                if (picks.length === 0) { return []; }
-                const chosen = await vscode.window.showQuickPick(picks, {
-                    canPickMany: true,
-                    placeHolder: t('canvasPlaceLinkPick'),
-                });
-                return (chosen || []).map((c) => String(c.url));
-            },
+            // 右クリック「リンクを置く」は canvas の中のポップアップ（spec 20261207-0011-canvas-round2 D5 — 候補は
+            // notes-message-handler の notesCanvasLinkCandidates が正典 listCanvasLinkCandidates で返す。QuickPick は使わない）
             requestInsertLink: async (text: string, sender: { postMessage(msg: unknown): void }) => {
                 const linkUrl = await vscode.window.showInputBox({
                     prompt: t('enterUrl'),
@@ -1325,11 +1304,12 @@ export class NotesEditorProvider {
                     skipped: outcome.skipped
                 });
             },
-            dropFilesImport: async (items: DropImportItem[], targetNodeId: string | null, position: string, senderRef: NotesSender) => {
+            // imageDrop: 画像の付き方（spec 20261207-0013 — ノードの上 = そのノードの images / 上下 = 📎 の兄弟。drop-import の DropImageMode）
+            dropFilesImport: async (items: DropImportItem[], targetNodeId: string | null, position: string, senderRef: NotesSender, imageDrop?: unknown) => {
                 if (!fileManager.getCurrentFilePath()) return;
-                await makeNotesDropHandler(senderRef, processDropFilesImport)(items, targetNodeId, position);
+                await makeNotesDropHandler(senderRef, processDropFilesImport)(items, targetNodeId, position, imageDrop);
             },
-            dropVscodeUrisImport: async (uris: string[], targetNodeId: string | null, position: string, senderRef: NotesSender) => {
+            dropVscodeUrisImport: async (uris: string[], targetNodeId: string | null, position: string, senderRef: NotesSender, imageDrop?: unknown) => {
                 // v12 拡張: VSCode Explorer D&D (Notes mode)
                 const currentOutFilePath = fileManager.getCurrentFilePath();
                 if (!currentOutFilePath) return;
@@ -1337,7 +1317,7 @@ export class NotesEditorProvider {
                 // ファイルは従来どおり。混在は両方（フォルダ = drop 位置に dir node 木 / ファイル = 同位置に flat）。
                 const { dirs, others } = partitionDroppedUris(uris);
                 if (others.length > 0) {
-                    await makeNotesDropHandler(senderRef, processDropVscodeUrisImport)(others, targetNodeId, position);
+                    await makeNotesDropHandler(senderRef, processDropVscodeUrisImport)(others, targetNodeId, position, imageDrop);
                 }
                 if (dirs.length > 0) {
                     await importDroppedFoldersIntoOut({
@@ -2899,7 +2879,7 @@ export class NotesEditorProvider {
             notesImportTreeItemsBatch: async (items: TreeBatchItem[], outFileId: string, targetNodeId: string | null, position: string | null, senderRef: NotesSender) => {
                 await runPlatformBatch(items, (it) => treeItemToOutliner(it, outFileId, targetNodeId, position, senderRef), platformBatchDeps);
             },
-            // W10/W11: ツリーの clipboard → md editor / outliner / ツリーの中。受け手ごとに 1 本、1 件ずつは D&D と同じ関数。
+            // W10/W11: ツリーの clipboard → md editor / outliner / ツリーの中 / キャンバス（リンクカード）。受け手ごとに 1 本、1 件ずつは D&D と同じ関数。
             // cut = そのまま（移動）。copy = 先に Duplicate した複製を渡す（別 note・linkedfd の md へは正典が複製するので台帳を残す）。
             // .out は md / outliner に落とす意味が無いので理由付きで飛ばす（ツリーの中では動く）。集計通知は 1 回
             pasteTreeClip: async (clip: unknown, target: unknown, senderRef: NotesSender) => {
@@ -2911,6 +2891,11 @@ export class NotesEditorProvider {
                 if (tg.kind === 'tree') {
                     await pasteTreeClipIntoTree(fileManager, senderRef, items, copy,
                         typeof tg.parentId === 'string' ? tg.parentId : null, Number(tg.index ?? 0), platformBatchDeps);
+                    return;
+                }
+                // spec 20261207-0011 D11 / 20261207-0012 D2: キャンバスへ = リンクカード（実体は動かさない・複製しない。cut でも）
+                if (tg.kind === 'canvas') {
+                    await pasteTreeClipIntoCanvas(fileManager, senderRef, items, String(tg.filePath ?? ''), platformBatchDeps);
                     return;
                 }
                 const sidePanelFilePath = typeof tg.sidePanelFilePath === 'string' && tg.sidePanelFilePath ? tg.sidePanelFilePath : null;

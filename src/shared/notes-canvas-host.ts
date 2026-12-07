@@ -6,6 +6,12 @@
  * - resolveCanvasPastePaths: 貼った / 落としたファイルパスを置く形にする（D8）— md・.out は登録済みの note から引いて In-App リンク、
  *   画像のファイルは canvas の images/ へ写して item.src（2026-12-03 追加 — 写す先は呼ぶ側が渡す。D5 と同じ規則）
  * - saveCanvasImageFile: 貼った / 落とした画像（data URL）を images/ に保存し、canvas からの相対パス（item.src）を返す（D5）
+ * - spec 20261207-0011-canvas-round2 D1 / D3 / D9（ファイルのカード）: saveCanvasFileData（画像でないファイルの data URL を
+ *   files/ へ）・resolveCanvasPastePaths の files/ への写し（画像でないファイルのパス）・resolveCanvasFileSrc（開く前に src が
+ *   files/ の中の普通のファイルかを確かめる — L-20261202-content-links-open-external）・resolveCanvasFiles（「見つかりません」の判定）。
+ *   名前の決め方・'wx' で書くのは画像と同じ関数（writeNewAssetFile）。大きさの上限はツリーの添付の取り込みと同じ（CANVAS_MAX_FILE_BYTES）
+ * - round2 D5: listCanvasLinkCandidates（「リンクを置く」のポップアップの候補 = その note のツリーの md・.out・canvas・添付 +
+ *   .out の page + md のサブページ。絞るのは webview）。Notes の message handler と VS Code 単体の custom editor が同じ関数を呼ぶ
  *
  * リンクは登録した全一覧の和集合で解決する（20261026-1555-fractal-notes-json#D10）。リンクの解決は読み取りだけで、outline.note は書かない
  * （NotesFileManager は構造を読むと outline.note を書き戻すことがあるので使わない。台帳から外れた canvas を戻すのは呼ぶ側 — prepare）。
@@ -20,8 +26,11 @@ import { canonicalPath } from './linkedfd-boundary';
 import { extractFirstH1 } from './md-h1-utils';
 import { parseDataUrl, generateUniqueImageName } from './data-url-image-extractor';
 import { isImageFileName } from './viewer-target';
+import { extractAllAssetRefs } from './paste-asset-handler';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const InAppLink = require('./inapp-link-utils');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const canvasModel = require('./canvas-model');   // 正典（ファイルのカードの src の検査 — isSafeFileSrc）
 
 /** canvas.js の 'canvasLinksResolved' の 1 件（kind: 'md'|'out'|'node'|'page'|'file'|'canvas'） */
 export interface CanvasLinkInfo {
@@ -36,8 +45,8 @@ export interface CanvasLinkInfo {
 export type CanvasPasteImageError = 'not-registered' | 'too-large' | 'read-failed' | 'write-failed';
 
 /**
- * canvas.js の 'canvasPastePathsResolved' の 1 件。link も imageSrc も imageError も無い = 文字の付箋
- * （note に無いパス・md / .out / 画像以外・無いファイル・中身が画像でないファイル）
+ * canvas.js の 'canvasPastePathsResolved' の 1 件。link も imageSrc も fileSrc も（imageError・fileError も）無い = 文字の付箋
+ * （note に無いパス・無いファイル・フォルダ。files/ への写し先を渡さなければ md / .out / 画像以外も）
  */
 export interface CanvasPathLink {
     path: string;
@@ -46,6 +55,11 @@ export interface CanvasPathLink {
     /** 画像のファイル: canvas の images/ へ写した先（canvas からの相対パス = item.src） */
     imageSrc?: string;
     imageError?: CanvasPasteImageError;
+    /** round2 D1: 画像でないファイル（と中身が画像でない画像の拡張子のファイル）: files/ へ写した先（item.src）・元の名前・バイト数 */
+    fileSrc?: string;
+    fileName?: string;
+    fileSize?: number;
+    fileError?: CanvasPasteImageError;
 }
 
 /** 画像のファイルのパスを写す先（D8 の 2026-12-03 追加。保存先の規則は D5 — 呼ぶ側が決める） */
@@ -55,8 +69,13 @@ export interface CanvasPasteImageTarget {
     /** 写す先（Notes = note の images/、VS Code 単体 = .out 単体と同じ規則の images/） */
     imageDir: string;
     /**
-     * 最初の 1 枚を写す前に 1 回だけ呼ぶ（Notes: 台帳から外れた canvas を戻す — ensureCanvasRegistered）。
-     * false なら写さない（画像の行は imageError 'not-registered'）。画像の行が無ければ呼ばない
+     * round2 D1: 画像でないファイルを写す先（Notes = note の files/、VS Code 単体 = .out 単体の添付と同じ規則の files/）。
+     * 無ければ画像でないファイルのパスは今までどおり文字の付箋
+     */
+    fileDir?: string;
+    /**
+     * 最初の 1 つを写す前に 1 回だけ呼ぶ（Notes: 台帳から外れた canvas を戻す — ensureCanvasRegistered）。
+     * false なら写さない（画像・ファイルの行は imageError / fileError 'not-registered'）。写す行が無ければ呼ばない
      */
     prepare?: () => boolean;
 }
@@ -67,6 +86,13 @@ export const CANVAS_MAX_RESOLVE = 2000;
 export const CANVAS_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 /** 1 回の貼り付け・D&D で写す画像のファイルの上限（host は同期で写す — 止めない。超えた行は文字の付箋のまま） */
 export const CANVAS_MAX_PASTE_IMAGES = 100;
+/**
+ * round2 D9: ファイルのカードの実体 1 つの上限。ツリーの添付の取り込みと同じ 50MB（notes-file-panel.js の MAX_ATTACH_BYTES・
+ * notes-message-handler の externalDropTooLarge。canvas.js の MAX_FILE_BYTES も同じ）。超えたら置かずに知らせる
+ */
+export const CANVAS_MAX_FILE_BYTES = 50 * 1024 * 1024;
+/** 1 回の貼り付け・D&D で files/ へ写す画像でないファイルのパスの上限（画像と同じ数。超えた行は文字の付箋のまま） */
+export const CANVAS_MAX_PASTE_FILES = 100;
 /** リンクカードに出す冒頭の長さ */
 const EXCERPT_CHARS = 160;
 
@@ -122,7 +148,8 @@ function makeItemsReader(): (folder: string) => NoteItems {
 
 /**
  * D2 / D7: fractal:// のリンクを登録済みの note（folders = 全一覧の和集合）から引く。
- * - md: 台帳の title → 先頭 H1 → id。冒頭 = 本文の最初の数行
+ * - md: 台帳の title → 先頭 H1 → id。冒頭 = 本文の最初の数行。ツリーに無い md（md のサブページ — round2 D5 の候補）は
+ *   実体が note の中にあれば先頭 H1 → ファイル名（開くときの解決と同じ resolveMdFilePath — note の外へは出ない）
  * - out: .out の title → 台帳の title。node: node の文字（冒頭 = .out の title）。page: page md の H1（冒頭 = 本文）
  * - canvas: 中身の title → 台帳の title。file: 台帳の title
  * - 見つからない（note・item・実体が無い）: missing:true（カードは残す — D7）
@@ -141,9 +168,10 @@ export function resolveCanvasLinks(folders: string[], urls: string[]): CanvasLin
         if (parsed.mdFileId) {
             const id = String(parsed.mdFileId);
             const item = items[id];
-            if (!item || item.ext !== 'md') { return { ...miss, kind: 'md' }; }
+            if (item && item.ext !== 'md') { return { ...miss, kind: 'md' }; }
             const md = readText(flatLayout.resolveMdFilePath(folder, id));
             if (md === null) { return { ...miss, kind: 'md' }; }
+            if (!item) { return { url, kind: 'md', missing: false, title: extractFirstH1(md) || path.basename(id), excerpt: mdExcerpt(md) }; }
             return { url, kind: 'md', missing: false, title: item.title || extractFirstH1(md) || id, excerpt: mdExcerpt(md) };
         }
         if (parsed.canvasId) {
@@ -228,25 +256,52 @@ function sameFilePath(a: string, b: string): boolean {
  *   imageSrc（2026-12-03 追加）。読むのは普通のファイルだけ（symlink は先をたどる。先がフォルダ・FIFO 等なら読まない）・
  *   CANVAS_MAX_IMAGE_BYTES まで・中身が画像の形のものだけ（拡張子だけ画像の別のファイルを note に写さない）。名前は元のファイル名、
  *   同じ名前があれば空いた名前（上書きしない — L-20261124-same-name-copy-overwrites-dest）。CANVAS_MAX_PASTE_IMAGES 枚まで
- * - ほか（note に無いもの・無いファイル・中身が画像でないもの・上限を超えた画像）: link null（文字の付箋）
+ * - round2 D1: images.fileDir を渡したとき、上のどれにもならない普通のファイル（画像でないファイル・中身が画像でない画像の拡張子の
+ *   ファイル・note に無い md / .out）は fileDir（note の files/）へ写して fileSrc（ファイルのカード）。symlink は先をたどる
+ *   （先がフォルダ・FIFO 等・名前と違う拡張子の実体なら写さない — symlinkKeepsKind）・CANVAS_MAX_FILE_BYTES まで（超えたら fileError too-large = 置かずに知らせる — D9）・
+ *   名前は元のファイル名で同じ名前があれば空いた名前（'wx'）・CANVAS_MAX_PASTE_FILES 件まで。登録済みの note の canvas・ツリーの
+ *   添付のパスは写さない（同じ実体の写しを作らない — ツリーのコピーの貼り付けは D11 のリンクカード）
+ * - ほか（note に無いもの・無いファイル・フォルダ・上限を超えたもの。fileDir が無ければ画像でないファイルも）: link null（文字の付箋）
  */
 export function resolveCanvasPastePaths(folders: string[], paths: string[], images?: CanvasPasteImageTarget | null): CanvasPathLink[] {
     const itemsOf = makeItemsReader();
-    let prepared: boolean | null = null;   // images.prepare の答え（呼ぶのは最初の 1 枚の前だけ）
+    let prepared: boolean | null = null;   // images.prepare の答え（呼ぶのは最初の 1 つを写す前だけ）
     let copied = 0;
+    let filesCopied = 0;
+    const prepareOnce = (t: CanvasPasteImageTarget): boolean => {
+        if (prepared === null) { prepared = t.prepare ? t.prepare() !== false : true; }
+        return prepared;
+    };
+    /** 画像でないファイルを files/ へ写す（round2 D1）。写さない（fileDir が無い・上限・登録済みの項目・ファイルでない）なら null */
+    const copyAsFile = (raw: string, abs: string): CanvasPathLink | null => {
+        if (!images || !images.fileDir || filesCopied >= CANVAS_MAX_PASTE_FILES) { return null; }
+        if (isRegisteredNoteEntity(folders, itemsOf, abs)) { return null; }
+        // 名前と違う種類の実体を指す symlink（avatar.png → 秘密の鍵 など）は写さない（文字の付箋）
+        if (!symlinkKeepsKind(abs)) { return null; }
+        const src = readRegularFileLimited(abs, CANVAS_MAX_FILE_BYTES);
+        if ('error' in src) { return src.error === 'not-file' ? null : { path: raw, link: null, fileError: src.error }; }
+        if (!prepareOnce(images)) { return { path: raw, link: null, fileError: 'not-registered' }; }
+        const name = path.basename(abs);
+        const w = writeCanvasFileBuffer(images.canvasPath, images.fileDir, src.buffer, name);
+        if ('error' in w) { return { path: raw, link: null, fileError: 'write-failed' }; }
+        filesCopied++;
+        return { path: raw, link: null, fileSrc: w.src, fileName: name, fileSize: src.buffer.length };
+    };
     return paths.slice(0, CANVAS_MAX_RESOLVE).map((raw): CanvasPathLink => {
         const abs = canvasPasteLineToAbsPath(raw);
         if (!abs) { return { path: raw, link: null }; }
         const ext = path.extname(abs).toLowerCase();
         if (ext !== '.md' && ext !== '.out') {
-            if (!images || !isImageFileName(abs) || copied >= CANVAS_MAX_PASTE_IMAGES) { return { path: raw, link: null }; }
+            if (!isImageFileName(abs)) { return copyAsFile(raw, abs) ?? { path: raw, link: null }; }
+            if (!images || copied >= CANVAS_MAX_PASTE_IMAGES) { return { path: raw, link: null }; }
             const src = readCanvasImageSource(abs);
             if ('error' in src) {
-                // 無い・普通のファイルでない・中身が画像でない = 画像のファイルではない（ほかのパスと同じく文字の付箋）
-                return src.error === 'not-file' || src.error === 'not-image' ? { path: raw, link: null } : { path: raw, link: null, imageError: src.error };
+                // 中身が画像でない（拡張子だけ画像）= 画像の item にはしない（files/ を渡していればファイルのカード）。
+                // 無い・普通のファイルでない = 文字の付箋
+                if (src.error === 'not-image') { return copyAsFile(raw, abs) ?? { path: raw, link: null }; }
+                return src.error === 'not-file' ? { path: raw, link: null } : { path: raw, link: null, imageError: src.error };
             }
-            if (prepared === null) { prepared = images.prepare ? images.prepare() !== false : true; }
-            if (!prepared) { return { path: raw, link: null, imageError: 'not-registered' }; }
+            if (!prepareOnce(images)) { return { path: raw, link: null, imageError: 'not-registered' }; }
             const w = writeCanvasImageBuffer(images.canvasPath, images.imageDir, src.buffer, ext.slice(1), path.basename(abs));
             if ('error' in w) { return { path: raw, link: null, imageError: 'write-failed' }; }
             copied++;
@@ -266,8 +321,53 @@ export function resolveCanvasPastePaths(folders: string[], paths: string[], imag
                 return { path: raw, link: InAppLink.buildMdLink(folderName, id) };
             }
         }
-        return { path: raw, link: null };
+        // note に無い md・.out（round2 D1）: ファイルのカード（fileDir を渡したとき）
+        return copyAsFile(raw, abs) ?? { path: raw, link: null };
     });
+}
+
+/**
+ * round2 D1（ファイルのカードへの写し）: abs が symlink なら、その先の実体の拡張子がパスの名前の拡張子と同じとき（大文字小文字は区別しない。
+ * 拡張子の無い名前は不可）だけ true。symlink でなければ true（無い・読めないは false — どのみち写さない）。
+ * 貼った / 落とした名前から見えない別の種類のファイル（avatar.png → ~/.ssh/id_rsa・report.pdf → 鍵）を note の files/ に写して
+ * 同期・共有の先へ出さない（画像の拡張子のパスの looksLikeImage と同じ守り。link.pdf → 報告書.pdf は写す）
+ */
+function symlinkKeepsKind(abs: string): boolean {
+    let lst: fs.Stats;
+    try { lst = fs.lstatSync(abs); } catch { return false; }
+    if (!lst.isSymbolicLink()) { return true; }
+    let real: string;
+    try { real = fs.realpathSync(abs); } catch { return false; }
+    const ext = path.extname(abs).toLowerCase();
+    return ext !== '' && path.extname(real).toLowerCase() === ext;
+}
+
+/**
+ * abs が登録済みの note（folders）の canvas（台帳の ext:'canvas' = <note>/<id>.canvas）か、ツリーの添付（ext:'file' の filename =
+ * note の files/ の実体）か。ファイルのカードとして写さない（同じ実体の写しを files/ に作らない）ための判定
+ */
+function isRegisteredNoteEntity(folders: string[], itemsOf: (folder: string) => NoteItems, abs: string): boolean {
+    const base = path.basename(abs);
+    // 名前の比べ方（macOS・Windows は大文字小文字を区別しない）。名前が同じものだけ実体を比べる（realpath を何度も取らない）
+    const fold = (s: string) => (process.platform === 'darwin' || process.platform === 'win32' ? s.normalize('NFC').toLowerCase() : s);
+    const key = fold(base);
+    for (const folder of folders) {
+        const root = path.resolve(folder);
+        const items = itemsOf(folder);
+        if (/\.canvas$/i.test(base)) {
+            const id = base.replace(/\.canvas$/i, '');
+            const it = items[id];
+            if (it && it.type === 'file' && it.ext === 'canvas' && sameFilePath(path.join(root, `${id}.canvas`), abs)) { return true; }
+        }
+        const filesDir = path.resolve(flatLayout.resolveMdFilesDir(root));
+        for (const it of Object.values(items)) {
+            if (!it || it.type !== 'file' || it.ext !== 'file' || typeof it.filename !== 'string' || !it.filename) { continue; }
+            if (fold(path.basename(it.filename)) !== key) { continue; }
+            const p = safeResolveUnderDir(filesDir, it.filename);
+            if (p && sameFilePath(p, abs)) { return true; }
+        }
+    }
+    return false;
 }
 
 /**
@@ -299,6 +399,188 @@ export function resolveCanvasLinkTargetPath(folders: string[], url: string): { f
     return null;
 }
 
+// ── 「リンクを置く」の候補（spec 20261207-0011-canvas-round2 D5）──
+
+/** canvas.js の 'canvasLinkCandidates' の 1 件（webview が文字の一致だけで絞る） */
+export interface CanvasLinkCandidate {
+    /** In-App リンク（fractal://…）= 置くリンクカードの link */
+    url: string;
+    /** 出す名前（md・.out・canvas・添付 = 台帳の名前 / .out の page = node の文字 / md のサブページ = 先頭の H1 → ファイル名） */
+    title: string;
+    /** 'page' = .out の page、'subpage' = md のサブページ（リンクは md の In-App リンク） */
+    kind: 'md' | 'out' | 'canvas' | 'file' | 'page' | 'subpage';
+    /** サブページ（.out の page・md のサブページ）か —「サブページも含める」を外すと webview は出さない */
+    sub: boolean;
+    /** サブページの親の名前（.out の title・親の md の名前）。ツリーの項目は '' */
+    context: string;
+}
+
+/**
+ * 候補の上限（D5: 数千件でも webview が 100ms 以内に絞れる数。1 件はおよそ 200 バイト — 5000 件で 1MB の message）。
+ * 超えた分は出さない（ツリーの順で先に来たものを残す）
+ */
+export const CANVAS_MAX_LINK_CANDIDATES = 5000;
+/** サブページ・page を探すために読む md・.out の大きさの上限（超えたファイルは項目だけ出し、中は探さない — ポップアップを止めない） */
+const CANDIDATE_SCAN_MAX_BYTES = 8 * 1024 * 1024;
+/** md のサブページをたどる深さの上限（循環は訪れた md で止める。これは深すぎる鎖の番人） */
+const MAX_SUBPAGE_DEPTH = 32;
+
+/** 普通のファイルの中身（maxBytes を超える・読めないものは null） */
+function readTextLimited(p: string | null, maxBytes: number): string | null {
+    if (!p) { return null; }
+    try {
+        const st = fs.statSync(p);
+        if (!st.isFile() || st.size > maxBytes) { return null; }
+        return fs.readFileSync(p, 'utf8');
+    } catch { return null; }
+}
+
+/** abs が root（note のフォルダ）の中か（root そのものは含まない） */
+function isInsideDir(root: string, abs: string): boolean {
+    const rel = path.relative(root, abs);
+    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * md の本文のサブページのリンク（`[[名前]](x.md)` — 正典 extractAllAssetRefs の isSubpage）の先を、md の dir から解いた note の中の
+ * 実在する .md の絶対パスにする。生の URL と decode した URL の両方を試す（`my%20page.md`・`my page.md`）。note の外（`..`・絶対パス）・
+ * 無いファイルは null
+ */
+function resolveSubpageRef(root: string, mdDir: string, url: string): string | null {
+    const tries = [url];
+    try { const d = decodeURIComponent(url); if (d !== url) { tries.push(d); } } catch { /* 生の URL だけ */ }
+    for (const u of tries) {
+        if (!/\.md$/.test(u) || path.isAbsolute(u) || /^[a-zA-Z]:[/\\]/.test(u)) { continue; }
+        const abs = path.resolve(mdDir, u);
+        if (!isInsideDir(root, abs)) { continue; }
+        try { if (fs.statSync(abs).isFile()) { return abs; } } catch { /* 次を試す */ }
+    }
+    return null;
+}
+
+/**
+ * round2 D5: 「リンクを置く」のポップアップの候補。noteFolder（その canvas の note）のツリーの順（rootIds → フォルダの childIds）に
+ * - md（ext 'md'）・.out（ext 'out' / 省略）・canvas（ext 'canvas'）・添付（ext 'file'）= ツリーの項目（sub:false）
+ * - .out の page（node.pageId — node の木の順）= page の In-App リンク。名前は node の文字（無ければ page md の H1）、context は .out の title
+ * - md のサブページ（本文の `[[ ]]` のリンクの先の note の中の md。サブページのサブページもたどる）= md の In-App リンク
+ *   （id = note からの相対パス — 開くときの resolveMdFilePath と同じ解決）。名前は先頭の H1 → ファイル名、context は親の md の名前
+ * を返す。excludePath（開いている canvas 自身）は出さない。同じリンクは 1 回だけ（ツリーにある md はサブページとして重ねない）。
+ * フォルダへの参照（ext 'folder'）・この版が知らない種類（tree-item-kinds）はリンクにできないので出さない。
+ * 読み取りだけ（outline.note は書かない）。opts.structure を渡せばそれを台帳として使う（Notes は NotesFileManager の今の構造）。
+ * 上限は CANVAS_MAX_LINK_CANDIDATES 件
+ */
+export function listCanvasLinkCandidates(noteFolder: string, opts?: { structure?: unknown; excludePath?: string | null }): CanvasLinkCandidate[] {
+    const root = path.resolve(noteFolder);
+    const folderName = path.basename(root);
+    const s: any = opts && opts.structure && typeof opts.structure === 'object' ? opts.structure : readJson(path.join(root, 'outline.note'));
+    const items: Record<string, any> = s && s.items && typeof s.items === 'object' ? s.items : {};
+    const exclude = opts && opts.excludePath ? path.resolve(opts.excludePath) : null;
+    const out: CanvasLinkCandidate[] = [];
+    const seenUrl = new Set<string>();
+    const full = () => out.length >= CANVAS_MAX_LINK_CANDIDATES;
+    const push = (c: CanvasLinkCandidate): void => {
+        if (full() || seenUrl.has(c.url)) { return; }
+        seenUrl.add(c.url);
+        out.push(c);
+    };
+    const str = (v: unknown) => (typeof v === 'string' ? v : '');
+    // ツリーにある md の実体（サブページとして重ねて出さない）
+    const treeMd = new Set<string>();
+    for (const [id, it] of Object.entries(items)) {
+        if (it && it.type === 'file' && it.ext === 'md') { treeMd.add(path.resolve(flatLayout.resolveMdFilePath(root, id))); }
+    }
+    const scannedMd = new Set<string>();
+
+    /** md（abs）の本文のサブページを出す（深さ優先 — 親のすぐ後ろに並ぶ） */
+    const addSubpages = (mdAbs: string, body: string | null, parentTitle: string, depth: number): void => {
+        const key = path.resolve(mdAbs);
+        if (body === null || depth > MAX_SUBPAGE_DEPTH || scannedMd.has(key)) { return; }
+        scannedMd.add(key);
+        for (const ref of extractAllAssetRefs(body).mdLinkRefs) {
+            if (full()) { return; }
+            if (!ref.isSubpage) { continue; }
+            const target = resolveSubpageRef(root, path.dirname(key), ref.url);
+            if (!target || treeMd.has(target)) { continue; }
+            const id = path.relative(root, target).split(path.sep).join('/').replace(/\.md$/, '');
+            const text = readTextLimited(target, CANDIDATE_SCAN_MAX_BYTES);
+            const title = (text !== null ? extractFirstH1(text) : '') || path.basename(id);
+            push({ url: InAppLink.buildMdLink(folderName, id), title, kind: 'subpage', sub: true, context: parentTitle });
+            addSubpages(target, text, title, depth + 1);
+        }
+    };
+
+    const addOut = (id: string, it: any): void => {
+        const outPath = /[/\\]/.test(id) ? null : safeResolveUnderDir(root, `${id}.out`);
+        const text = readTextLimited(outPath, CANDIDATE_SCAN_MAX_BYTES);
+        let data: any = null;
+        if (text !== null) { try { data = JSON.parse(text); } catch { data = null; } }
+        const outTitle = (data && typeof data.title === 'string' && data.title) || str(it.title) || id;
+        push({ url: InAppLink.buildOutLink(folderName, id), title: outTitle, kind: 'out', sub: false, context: '' });
+        const nodes = data && data.nodes && typeof data.nodes === 'object' ? data.nodes : null;
+        if (!nodes) { return; }
+        // node の木の順（rootIds → children）。木から外れた node は後ろに（読める形でない .out も page は出す）
+        const order: string[] = [];
+        const seenNode = new Set<string>();
+        const visit = (ids: unknown): void => {
+            if (!Array.isArray(ids)) { return; }
+            for (const raw of ids) {
+                const nid = String(raw);
+                if (seenNode.has(nid) || !nodes[nid]) { continue; }
+                seenNode.add(nid);
+                order.push(nid);
+                visit(nodes[nid].children);
+            }
+        };
+        visit(data.rootIds);
+        for (const nid of Object.keys(nodes)) { if (!seenNode.has(nid)) { order.push(nid); } }
+        for (const nid of order) {
+            if (full()) { return; }
+            const n = nodes[nid];
+            if (!n || typeof n.pageId !== 'string' || !n.pageId || n.isPage === false) { continue; }
+            let title = plainNodeText(n.text);
+            if (!title && outPath) {
+                const pageDir = flatLayout.resolvePagesDir(outPath, undefined, { pageDir: data.pageDir, imageDir: data.imageDir, fileDir: data.fileDir });
+                const md = readTextLimited(safeResolveUnderDir(pageDir, `${n.pageId}.md`), CANDIDATE_SCAN_MAX_BYTES);
+                title = (md !== null ? extractFirstH1(md) : '') || '';
+            }
+            push({ url: InAppLink.buildPageLink(folderName, id, n.pageId), title: title || outTitle, kind: 'page', sub: true, context: outTitle });
+        }
+    };
+
+    const visited = new Set<string>();
+    const walk = (ids: unknown): void => {
+        if (!Array.isArray(ids)) { return; }
+        for (const raw of ids) {
+            if (full()) { return; }
+            const id = String(raw);
+            if (visited.has(id)) { continue; }
+            visited.add(id);
+            const it = items[id];
+            if (!it || typeof it !== 'object') { continue; }
+            if (it.type === 'folder') { walk(it.childIds); continue; }
+            if (it.type !== 'file') { continue; }
+            const ext = it.ext === undefined || it.ext === null ? 'out' : it.ext;
+            if (ext === 'md') {
+                const title = str(it.title) || id;
+                push({ url: InAppLink.buildMdLink(folderName, id), title, kind: 'md', sub: false, context: '' });
+                const mdAbs = flatLayout.resolveMdFilePath(root, id);
+                addSubpages(mdAbs, readTextLimited(mdAbs, CANDIDATE_SCAN_MAX_BYTES), title, 0);
+            } else if (ext === 'out') {
+                addOut(id, it);
+            } else if (ext === 'canvas') {
+                const p = /[/\\]/.test(id) ? null : safeResolveUnderDir(root, `${id}.canvas`);
+                if (exclude && p && sameFilePath(path.resolve(p), exclude)) { continue; }
+                push({ url: InAppLink.buildCanvasLink(folderName, id), title: str(it.title) || id, kind: 'canvas', sub: false, context: '' });
+            } else if (ext === 'file') {
+                push({ url: InAppLink.buildFileLink(folderName, id), title: str(it.title) || str(it.filename) || id, kind: 'file', sub: false, context: '' });
+            }
+            // 'folder'（note の外のフォルダへの参照）・知らない種類は In-App リンクにできない
+        }
+    };
+    walk(s && s.rootIds);
+    return out;
+}
+
 /** 画像の名前（拡張子を除く）を、保存先で安全な形にする */
 function safeImageStem(fileName: unknown): string {
     const base = path.basename(String(fileName || ''));
@@ -327,17 +609,15 @@ function pathTaken(p: string): boolean {
 }
 
 /**
- * 画像の中身を imageDir に新しいファイルとして書き、canvas からの相対パス（item.src）を返す（data URL の保存と画像のファイルのパスの写しの
- * 共通 — 名前の決め方を 1 つにする）。名前は fileName の stem（安全な形に）+ ext。同じ名前があれば `-1`・`-2` …。書くのは 'wx'
- * （同時に同じ名前を取られても・symlink があっても上書きしない — 取られていたら次の名前。L-20261124-same-name-copy-overwrites-dest）
+ * 中身を dir に新しいファイルとして書き、canvas からの相対パス（item.src）を返す（画像とファイルのカードの共通 — 書き方を 1 つにする）。
+ * 名前は nameAt(0)・nameAt(1) … の順に空いたもの。書くのは 'wx'（同時に同じ名前を取られても・symlink があっても上書きしない —
+ * 取られていたら次の名前。L-20261124-same-name-copy-overwrites-dest）
  */
-function writeCanvasImageBuffer(canvasAbs: string, imageDir: string, buffer: Buffer, ext: string, fileName: unknown): { src: string } | { error: 'write-failed'; detail?: string } {
+function writeNewAssetFile(canvasAbs: string, dir: string, buffer: Buffer, nameAt: (i: number) => string): { src: string } | { error: 'write-failed'; detail?: string } {
     try {
-        fs.mkdirSync(imageDir, { recursive: true });
-        const stem = safeImageStem(fileName);
-        const first = stem ? `${stem}.${ext}` : generateUniqueImageName(imageDir, ext);
+        fs.mkdirSync(dir, { recursive: true });
         for (let i = 0; i < MAX_IMAGE_NAME_TRIES; i++) {
-            const dest = path.join(imageDir, i === 0 ? first : `${stem || 'image'}-${i}.${ext}`);
+            const dest = path.join(dir, nameAt(i));
             if (pathTaken(dest)) { continue; }
             try {
                 fs.writeFileSync(dest, buffer, { flag: 'wx' });
@@ -351,6 +631,119 @@ function writeCanvasImageBuffer(canvasAbs: string, imageDir: string, buffer: Buf
     } catch (e) {
         return { error: 'write-failed', detail: e instanceof Error ? e.message : String(e) };
     }
+}
+
+/**
+ * 画像の中身を imageDir に新しいファイルとして書き、canvas からの相対パス（item.src）を返す（data URL の保存と画像のファイルのパスの写しの
+ * 共通 — 名前の決め方を 1 つにする）。名前は fileName の stem（安全な形に）+ ext。同じ名前があれば `-1`・`-2` …（writeNewAssetFile）
+ */
+function writeCanvasImageBuffer(canvasAbs: string, imageDir: string, buffer: Buffer, ext: string, fileName: unknown): { src: string } | { error: 'write-failed'; detail?: string } {
+    const stem = safeImageStem(fileName);
+    return writeNewAssetFile(canvasAbs, imageDir, buffer,
+        (i) => (i === 0 ? (stem ? `${stem}.${ext}` : generateUniqueImageName(imageDir, ext)) : `${stem || 'image'}-${i}.${ext}`));
+}
+
+/** ファイルのカードの実体の名前の stem の上限（UTF-8 のバイト数。`-1234` と拡張子を足しても 255 バイトに収める） */
+const MAX_FILE_STEM_BYTES = 180;
+
+/**
+ * round2 D1: ファイルの名前を保存先で安全な形の stem と拡張子に分ける（区切り・Windows で使えない文字・# %・制御文字は _、
+ * 先頭の点（隠しファイル・`..`）は落とす、stem は MAX_FILE_STEM_BYTES まで。stem が空なら 'file'）
+ */
+function safeFileNameParts(fileName: unknown): { stem: string; ext: string } {
+    const parts = String(fileName || '').split(/[\\/]/);
+    const base = (parts[parts.length - 1] || '').trim();
+    const dot = base.lastIndexOf('.');
+    const hasExt = dot > 0 && dot < base.length - 1;
+    const bad = /[\\/:*?"<>|#%\x00-\x1f\x7f]/g;
+    let stem = (hasExt ? base.slice(0, dot) : base).replace(bad, '_').replace(/^\.+/, '').replace(/[.\s]+$/, '').trim();
+    const ext = hasExt ? base.slice(dot + 1).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16) : '';
+    if (Buffer.byteLength(stem, 'utf8') > MAX_FILE_STEM_BYTES) {
+        const cps = Array.from(stem);
+        while (cps.length && Buffer.byteLength(cps.join(''), 'utf8') > MAX_FILE_STEM_BYTES) { cps.pop(); }
+        stem = cps.join('');
+    }
+    return { stem: stem || 'file', ext };
+}
+
+/** round2 D1: ファイルのカードの中身を fileDir（note の files/）に新しいファイルとして書く（名前は元のファイル名 — 同じ名前があれば `-1` …） */
+function writeCanvasFileBuffer(canvasAbs: string, fileDir: string, buffer: Buffer, fileName: unknown): { src: string } | { error: 'write-failed'; detail?: string } {
+    const { stem, ext } = safeFileNameParts(fileName);
+    return writeNewAssetFile(canvasAbs, fileDir, buffer, (i) => (i === 0 ? stem : `${stem}-${i}`) + (ext ? `.${ext}` : ''));
+}
+
+/** ファイルのカードに出す名前（置いたときのファイル名 — 表示だけ。区切りの前・制御文字は落とす。無ければ ''） */
+function displayFileName(fileName: unknown): string {
+    const parts = String(fileName || '').split(/[\\/]/);
+    return (parts[parts.length - 1] || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 255);
+}
+
+/**
+ * base64 の data URL（`data:<type>;base64,<中身>`）を読む。大きさは maxBytes まで（decode の前に文字の長さで見積もる —
+ * 大きすぎる中身を decode しない）。base64 でない・形が違うものは invalid-data-url
+ */
+function decodeBase64DataUrl(dataUrl: unknown, maxBytes: number): { buffer: Buffer } | { error: 'invalid-data-url' | 'too-large' } {
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) { return { error: 'invalid-data-url' }; }
+    const comma = dataUrl.indexOf(',');
+    if (comma < 0 || !/;base64$/i.test(dataUrl.slice(5, comma))) { return { error: 'invalid-data-url' }; }
+    if (Math.floor((dataUrl.length - comma - 1) * 3 / 4) > maxBytes + 2) { return { error: 'too-large' }; }
+    const b64 = dataUrl.slice(comma + 1);
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) { return { error: 'invalid-data-url' }; }
+    const buffer = Buffer.from(b64, 'base64');
+    if (buffer.length > maxBytes) { return { error: 'too-large' }; }
+    return { buffer };
+}
+
+/**
+ * round2 D1 / D9: 貼った / 落とした / 選んだ画像でないファイル（data URL）を fileDir（Notes = note の files/、VS Code 単体 = .out 単体の
+ * 添付と同じ規則の files/）に保存し、ファイルのカードの { src（canvas からの相対パス）, name（元のファイル名）, size } を返す。
+ * 同じ名前があれば空いた名前（上書きしない）。CANVAS_MAX_FILE_BYTES（ツリーの添付の取り込みと同じ）を超えたら too-large（置かずに知らせる）
+ */
+export function saveCanvasFileData(canvasAbs: string, fileDir: string, dataUrl: unknown, fileName: unknown): { src: string; name: string; size: number } | { error: 'invalid-data-url' | 'too-large' | 'write-failed'; detail?: string } {
+    const d = decodeBase64DataUrl(dataUrl, CANVAS_MAX_FILE_BYTES);
+    if ('error' in d) { return d; }
+    const name = displayFileName(fileName);
+    const w = writeCanvasFileBuffer(canvasAbs, fileDir, d.buffer, name);
+    if ('error' in w) { return w; }
+    return { src: w.src, name: name || path.basename(w.src), size: d.buffer.length };
+}
+
+/**
+ * round2 D3: ファイルのカードの src を開ける実体（絶対パス）にする。canvas の dir から解き、正典 canvas-model.isSafeFileSrc（`..`・絶対パス・
+ * スキームを含まない）を通り、fileDirs（note の files/）の中（files/ そのものは不可）の普通のファイル（フォルダ — .app など — は不可。
+ * symlink は先をたどる）だけ。どれかに当たらなければ null（開かない・「見つかりません」— L-20261202-content-links-open-external）
+ */
+export function resolveCanvasFileSrc(canvasAbs: string, fileDirs: string[], src: unknown): string | null {
+    const r = classifyCanvasFileSrc(canvasAbs, fileDirs, src);
+    return r.status === 'ok' ? r.abs : null;
+}
+
+/**
+ * resolveCanvasFileSrc の判定を理由つきで返す（同じ正典 — MCP の fractal_get・doctor が「開くか」と「なぜ開かないか」を Fractal と
+ * 同じ判定で出す — L-20261027-mcp-mirror-drift）。unsafe = isSafeFileSrc を通らない・outside = fileDirs の外（files/ そのものも）・
+ * missing = fileDirs の中だが普通のファイルが無い（abs はそのパス）・ok = 開ける（abs = 実体）
+ */
+export function classifyCanvasFileSrc(canvasAbs: string, fileDirs: string[], src: unknown):
+    { status: 'ok'; abs: string } | { status: 'missing'; abs: string } | { status: 'unsafe' } | { status: 'outside' } {
+    if (!canvasModel.isSafeFileSrc(src)) { return { status: 'unsafe' }; }
+    const abs = path.resolve(path.dirname(canvasAbs), String(src));
+    const inside = fileDirs.some((d) => {
+        const rel = path.relative(path.resolve(d), abs);
+        return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+    });
+    if (!inside) { return { status: 'outside' }; }
+    let isFile = false;
+    try { isFile = fs.statSync(abs).isFile(); } catch { isFile = false; }
+    return isFile ? { status: 'ok', abs } : { status: 'missing', abs };
+}
+
+/** round2 D1: ファイルのカードの実体があるか（webview の「見つかりません」）。開けない src（resolveCanvasFileSrc が null）も missing */
+export function resolveCanvasFiles(canvasAbs: string, fileDirs: string[], srcs: unknown[]): Array<{ src: string; missing: boolean; size?: number }> {
+    return srcs.slice(0, CANVAS_MAX_RESOLVE).filter((s): s is string => typeof s === 'string').map((src) => {
+        const abs = resolveCanvasFileSrc(canvasAbs, fileDirs, src);
+        if (!abs) { return { src, missing: true }; }
+        try { return { src, missing: false, size: fs.statSync(abs).size }; } catch { return { src, missing: true }; }
+    });
 }
 
 /**
@@ -371,14 +764,14 @@ function looksLikeImage(b: Buffer): boolean {
 }
 
 /**
- * 画像のファイル（貼った / 落としたパス）を読む。普通のファイルだけ: symlink は先をたどるが、先がフォルダ・FIFO・デバイスなら読まない
- * （FIFO を開いて止まらないように O_NONBLOCK で開き、開いたものを fstat で確かめ直す）。CANVAS_MAX_IMAGE_BYTES を超えたら読み切らない
+ * 貼った / 落としたパスのファイルを読む（画像とファイルのカードの共通）。普通のファイルだけ: symlink は先をたどるが、先がフォルダ・FIFO・
+ * デバイスなら読まない（FIFO を開いて止まらないように O_NONBLOCK で開き、開いたものを fstat で確かめ直す）。maxBytes を超えたら読み切らない
  */
-function readCanvasImageSource(abs: string): { buffer: Buffer } | { error: 'not-file' | 'not-image' | 'too-large' | 'read-failed' } {
+function readRegularFileLimited(abs: string, maxBytes: number): { buffer: Buffer } | { error: 'not-file' | 'too-large' | 'read-failed' } {
     let st: fs.Stats;
     try { st = fs.statSync(abs); } catch { return { error: 'not-file' }; }
     if (!st.isFile()) { return { error: 'not-file' }; }
-    if (st.size > CANVAS_MAX_IMAGE_BYTES) { return { error: 'too-large' }; }
+    if (st.size > maxBytes) { return { error: 'too-large' }; }
     let fd = -1;
     try {
         fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
@@ -390,14 +783,20 @@ function readCanvasImageSource(abs: string): { buffer: Buffer } | { error: 'not-
             const n = fs.readSync(fd, chunk, 0, chunk.length, null);
             if (n <= 0) { break; }
             total += n;
-            if (total > CANVAS_MAX_IMAGE_BYTES) { return { error: 'too-large' }; }
+            if (total > maxBytes) { return { error: 'too-large' }; }
             chunks.push(Buffer.from(chunk.subarray(0, n)));
         }
-        const data = Buffer.concat(chunks, total);
-        return looksLikeImage(data) ? { buffer: data } : { error: 'not-image' };
+        return { buffer: Buffer.concat(chunks, total) };
     } catch {
         return { error: 'read-failed' };
     } finally {
         if (fd >= 0) { try { fs.closeSync(fd); } catch { /* noop */ } }
     }
+}
+
+/** 画像のファイル（貼った / 落としたパス）を読む（readRegularFileLimited — CANVAS_MAX_IMAGE_BYTES まで）。中身が画像の形でなければ not-image */
+function readCanvasImageSource(abs: string): { buffer: Buffer } | { error: 'not-file' | 'not-image' | 'too-large' | 'read-failed' } {
+    const r = readRegularFileLimited(abs, CANVAS_MAX_IMAGE_BYTES);
+    if ('error' in r) { return r; }
+    return looksLikeImage(r.buffer) ? r : { error: 'not-image' };
 }

@@ -3086,13 +3086,44 @@ export class NotesFileManager {
     }
 
     /**
+     * spec 20261207-0011-canvas-round2 D10: canvas のファイルのカードの実体（item.src を canvas の dir から解決）。運ぶ・消すのは
+     * 正典 canvas-model.isSafeFileSrc を通る src（`..`・絶対パス・スキームを含むものは数えない）で、note の images/・files/ の中にある
+     * 普通のファイルだけ（_canvasImageEntries と同じ範囲。sourceRoots を渡したときはその中 — note の外の canvas の取り込み）
+     */
+    private _canvasFileEntries(canvasAbs: string, canvas: unknown, sourceRoots?: string[]): Array<{ src: string; abs: string }> {
+        return this._canvasSrcEntries(canvasAbs, canvasModel.listFileSrcs(canvas) as string[], sourceRoots);
+    }
+
+    /**
+     * round2 D2: この版が知らない種類の item・欄（新しい版が version を上げずに足したもの）が指す実体（canvas-model.listUnknownSrcsLoose —
+     * "src" を全部）。範囲は _canvasFileEntries と同じ（L-20261202-new-file-kind-sites）
+     */
+    private _canvasUnknownEntries(canvasAbs: string, canvas: unknown, sourceRoots?: string[]): Array<{ src: string; abs: string }> {
+        return this._canvasSrcEntries(canvasAbs, canvasModel.listUnknownSrcsLoose(canvas) as string[], sourceRoots);
+    }
+
+    private _canvasSrcEntries(canvasAbs: string, srcs: string[], sourceRoots?: string[]): Array<{ src: string; abs: string }> {
+        const sharedDirs = sourceRoots ? [] : this._sharedAssetDirs();
+        const out: Array<{ src: string; abs: string }> = [];
+        for (const src of srcs) {
+            if (!canvasModel.isSafeFileSrc(src)) { continue; }
+            const abs = path.resolve(path.dirname(canvasAbs), src);
+            if (sourceRoots ? !isRealPathUnderRoots(abs, sourceRoots) : !isInsideAnyDir(abs, sharedDirs)) { continue; }
+            try { if (!fs.statSync(abs).isFile()) { continue; } } catch { continue; }
+            out.push({ src, abs });
+        }
+        return out;
+    }
+
+    /**
      * D5: canvas の実体を dstFolderPath/<newId>.canvas へ複製する（画像も dst の images/ へ。同じ名前があれば空いた名前にして
      * item.src を書き換える — L-20261124-same-name-copy-overwrites-dest）。リンクカードの先は運ばない（L-20261124-nav-links-are-not-assets）。
      * 移動・別 note への複製・Duplicate の共通部品。元は触らない。途中で失敗したらこの複製で作ったものだけ消す。
-     * - 壊れた JSON: 中身はそのまま複製（画像は分からないので運ばない）
-     * - 未知の version（D9）: 書き換えられないので、画像の名前が変わるなら複製しない（null）
-     * opts.sourceRoots: 元が note の外（linkedfd・Finder / エクスプローラー）のとき、運ぶ画像の範囲（_canvasImageEntries）
-     * @returns { dstAbs, carried: 運んだ画像の元の絶対パス, text: 書いた中身 } / null（失敗）
+     * round2 D10: ファイルのカードの実体も dst の files/ へ運ぶ（画像と同じく空いた名前 + src の書き換え — _canvasFileEntries）。
+     * - 壊れた JSON: 中身はそのまま複製（画像・ファイルは分からないので運ばない）
+     * - 未知の version（D9）: 書き換えられないので、画像・ファイルの名前が変わるなら複製しない（null）
+     * opts.sourceRoots: 元が note の外（linkedfd・Finder / エクスプローラー）のとき、運ぶ画像・ファイルの範囲（_canvasImageEntries）
+     * @returns { dstAbs, carried: 運んだ画像・ファイルの元の絶対パス, text: 書いた中身 } / null（失敗）
      */
     copyCanvasEntityTo(srcAbs: string, dstFolderPath: string, newId: string, opts?: { title?: string; sourceRoots?: string[] }): { dstAbs: string; carried: string[]; text: string } | null {
         const journal = new DstCopyJournal();
@@ -3121,9 +3152,50 @@ export class NotesFileManager {
                     map[en.src] = newSrc;
                     if (newSrc !== en.src) { renamed = true; }
                 }
+                // round2 D10: ファイルのカードの実体も dst の files/ へ（空いた名前 — 前からある同じ名前のファイルを上書きしない）
+                const fileEntries = this._canvasFileEntries(srcAbs, parsed.canvas, opts?.sourceRoots);
+                const dstFilesDir = flatLayout.resolveFilesDir(null, dstFolderPath);
+                const fileMap: Record<string, string> = {};
+                for (const en of fileEntries) {
+                    if (Object.prototype.hasOwnProperty.call(fileMap, en.src)) { continue; }
+                    if (!fs.existsSync(dstFilesDir)) { journal.mkdir(fs.mkdirSync(dstFilesDir, { recursive: true })); }
+                    const dstFile = path.join(dstFilesDir, uniqueAssetName(dstFilesDir, path.basename(en.abs)));
+                    journal.file(dstFile);
+                    fs.copyFileSync(en.abs, dstFile, fs.constants.COPYFILE_EXCL);
+                    carried.push(en.abs);
+                    const newSrc = path.relative(path.dirname(dstAbs), dstFile).split(path.sep).join('/');
+                    fileMap[en.src] = newSrc;
+                    if (newSrc !== en.src) { renamed = true; }
+                }
+                // round2 D2: この版が知らない種類の item・欄が指す実体も運ぶ。形を知らないので src を書き換えられない — 同じ相対パスのまま
+                // 置けるときだけ（images/・files/ の直下で、宛先に同じ名前が無い）。名前が変わる（同じ note の Duplicate・宛先に同じ名前・
+                // 知っている item と一緒に別の名前へ写した）なら、未知の version と同じく複製しない（null — この複製で作ったものは消す）
+                if (!parsed.readOnly) {
+                    for (const en of this._canvasUnknownEntries(srcAbs, parsed.canvas, opts?.sourceRoots)) {
+                        const has = (m: Record<string, string>) => Object.prototype.hasOwnProperty.call(m, en.src);
+                        const knownSrc = has(map) ? map[en.src] : has(fileMap) ? fileMap[en.src] : null;
+                        if (knownSrc !== null) {
+                            if (knownSrc !== en.src) { journal.rollback(); return null; }
+                            continue;
+                        }
+                        const dstDir = en.src.split(/[\\/]/)[0] === 'images' ? dstImagesDir : dstFilesDir;
+                        const dstPath = path.join(dstDir, path.basename(en.abs));
+                        const newSrc = path.relative(path.dirname(dstAbs), dstPath).split(path.sep).join('/');
+                        if (newSrc !== en.src || lexists(dstPath)) {
+                            console.warn('[NotesFileManager] copyCanvasEntityTo refused (an item this version does not know would lose its file):', srcAbs, JSON.stringify(en.src.slice(0, 200)));
+                            journal.rollback();
+                            return null;
+                        }
+                        if (!fs.existsSync(dstDir)) { journal.mkdir(fs.mkdirSync(dstDir, { recursive: true })); }
+                        journal.file(dstPath);
+                        fs.copyFileSync(en.abs, dstPath, fs.constants.COPYFILE_EXCL);
+                        carried.push(en.abs);
+                    }
+                }
                 if (!parsed.readOnly) {
                     const canvas = parsed.canvas;
                     canvasModel.rewriteImageSrcs(canvas, map);
+                    canvasModel.rewriteFileSrcs(canvas, fileMap);
                     canvas.id = newId;
                     if (opts && typeof opts.title === 'string') { canvas.title = opts.title; }
                     text = canvasModel.serializeCanvas(canvas);
@@ -3295,6 +3367,7 @@ export class NotesFileManager {
 
     /**
      * D5: canvas を消す（OS のゴミ箱へ — .out / md と同じ）。画像も、ほかの item（.out・md・ほかの canvas）が使っていなければ消す。
+     * round2 D10: ファイルのカードの実体（files/）も同じ — ほかの canvas・item が使っていない・ツリーの添付でないものだけ
      */
     private async _deleteCanvasFile(filePath: string): Promise<void> {
         const abs = path.resolve(filePath);
@@ -3302,7 +3375,10 @@ export class NotesFileManager {
         let images: string[] = [];
         try {
             const parsed = parseCanvasText(fs.readFileSync(abs, 'utf8'));
-            if (parsed.canvas) { images = this._canvasImageEntries(abs, parsed.canvas).map((e) => e.abs); }
+            if (parsed.canvas) {
+                images = this._canvasImageEntries(abs, parsed.canvas).map((e) => e.abs)
+                    .concat(this._canvasFileEntries(abs, parsed.canvas).map((e) => e.abs));
+            }
         } catch { /* 読めない — canvas 本体だけ消す */ }
         if (fs.existsSync(abs)) {
             await NotesFileManager.moveToTrash(abs, false);

@@ -2,8 +2,8 @@
 //
 // canvas.js（操作・状態）から呼ぶ。描画だけを受け持ち、モデルは書き換えない。
 //
-// 🔴 XSS: 付箋・テキスト・図形・フレームの文字、リンクカードのタイトル・冒頭、矢印のラベルは
-//    すべて textContent で入れる（innerHTML を使わない — AC-8）。色は検査した値だけを style に入れる。
+// 🔴 XSS: 付箋・テキスト・図形・フレームの文字、リンクカードのタイトル・冒頭、矢印のラベル、ファイルのカードの名前、
+//    知らない種類の名前はすべて textContent で入れる（innerHTML を使わない — AC-8）。色は検査した値だけを style に入れる。
 
 (function () {
     'use strict';
@@ -71,6 +71,84 @@
         return msgs.canvasLinkKindLink || 'Link';
     }
 
+    // ── ファイルのカード（spec 20261207-0011-canvas-round2 D1 / D3）──
+
+    /** 拡張子 → アイコンの種類（無い・知らない拡張子は 'file'） */
+    var FILE_KIND_BY_EXT = {
+        pdf: 'pdf',
+        doc: 'doc', docx: 'doc', odt: 'doc', rtf: 'doc', pages: 'doc',
+        xls: 'sheet', xlsx: 'sheet', xlsm: 'sheet', csv: 'sheet', tsv: 'sheet', ods: 'sheet', numbers: 'sheet',
+        ppt: 'slides', pptx: 'slides', odp: 'slides', key: 'slides',
+        zip: 'archive', gz: 'archive', tgz: 'archive', tar: 'archive', '7z': 'archive', rar: 'archive', bz2: 'archive', xz: 'archive',
+        mp3: 'audio', wav: 'audio', m4a: 'audio', aac: 'audio', flac: 'audio', ogg: 'audio',
+        mp4: 'video', mov: 'video', m4v: 'video', avi: 'video', mkv: 'video', webm: 'video',
+        png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', bmp: 'image', heic: 'image', tif: 'image', tiff: 'image', avif: 'image',
+        txt: 'text', md: 'text', markdown: 'text', log: 'text',
+        json: 'code', js: 'code', ts: 'code', html: 'code', htm: 'code', css: 'code', xml: 'code', yml: 'code', yaml: 'code', py: 'code', sh: 'code', sql: 'code'
+    };
+
+    /** アイコン（Lucide の outline と同じ描き方: 24 の枠・線 2・丸い端 — canvas.js の ICONS と同じ形）。[tag, attrs] の並び */
+    var FILE_PAGE = [['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }], ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }]];
+    var FILE_LINES = [['path', { d: 'M10 9H8' }], ['path', { d: 'M16 13H8' }], ['path', { d: 'M16 17H8' }]];
+    var FILE_ICONS = {
+        file: FILE_PAGE,
+        pdf: FILE_PAGE.concat(FILE_LINES),
+        doc: FILE_PAGE.concat(FILE_LINES),
+        text: FILE_PAGE.concat(FILE_LINES),
+        sheet: FILE_PAGE.concat([['path', { d: 'M8 13h2' }], ['path', { d: 'M14 13h2' }], ['path', { d: 'M8 17h2' }], ['path', { d: 'M14 17h2' }]]),
+        slides: [['path', { d: 'M2 3h20' }], ['path', { d: 'M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3' }], ['path', { d: 'm7 21 5-5 5 5' }]],
+        archive: FILE_PAGE.concat([['path', { d: 'M10 7h1' }], ['path', { d: 'M10 10h1' }], ['path', { d: 'M10 13h1' }], ['rect', { x: '9', y: '16', width: '3', height: '3', rx: '1' }]]),
+        audio: [['path', { d: 'M9 18V5l12-2v13' }], ['circle', { cx: '6', cy: '18', r: '3' }], ['circle', { cx: '18', cy: '16', r: '3' }]],
+        video: [['path', { d: 'm16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5' }], ['rect', { x: '2', y: '6', width: '14', height: '12', rx: '2' }]],
+        image: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }], ['circle', { cx: '9', cy: '9', r: '2' }], ['path', { d: 'm21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21' }]],
+        code: FILE_PAGE.concat([['path', { d: 'm10 13-2 2 2 2' }], ['path', { d: 'm14 17 2-2-2-2' }]])
+    };
+
+    /** パス・ファイル名の最後の段 */
+    function baseNameOf(p) {
+        var parts = String(p || '').split(/[\\/]/);
+        return parts[parts.length - 1] || '';
+    }
+
+    /** ファイル名の拡張子（小文字・点なし。無ければ ''。先頭の点だけの名前 .env は拡張子なし） */
+    function fileExtOf(name) {
+        var base = baseNameOf(name);
+        var dot = base.lastIndexOf('.');
+        return dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase() : '';
+    }
+
+    /** ファイル名 → アイコンの種類（FILE_ICONS のキー） */
+    function fileKindOf(name) {
+        var ext = fileExtOf(name);
+        return Object.prototype.hasOwnProperty.call(FILE_KIND_BY_EXT, ext) ? FILE_KIND_BY_EXT[ext] : 'file';
+    }
+
+    /** バイト数を人の読む大きさに（1024 区切り。1 KB からは小数 1 桁）。数でなければ '' */
+    function formatFileSize(bytes) {
+        var n = typeof bytes === 'number' ? bytes : NaN;
+        if (!isFinite(n) || n < 0) { return ''; }
+        if (n < 1024) { return Math.floor(n) + ' B'; }
+        var units = ['KB', 'MB', 'GB', 'TB'], v = n / 1024, i = 0;
+        while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+        return v.toFixed(1) + ' ' + units[i];
+    }
+
+    function fileIconSvg(kind) {
+        var svg = svgEl('svg', {
+            'class': 'canvas-file-icon-svg', viewBox: '0 0 24 24', width: '24', height: '24', fill: 'none',
+            stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+            'aria-hidden': 'true', focusable: 'false'
+        });
+        (FILE_ICONS[kind] || FILE_ICONS.file).forEach(function (p) { svg.appendChild(svgEl(p[0], p[1])); });
+        return svg;
+    }
+
+    /** この版が知っている item の種類か（知らない種類は「この版では表示できません」の枠 — round2 D2） */
+    function isKnownType(type) {
+        var M = window.CanvasModel;
+        return !M || typeof M.isKnownItemType !== 'function' || M.isKnownItemType(type);
+    }
+
     /** item の描画に効く値をまとめた文字列（変わっていなければ DOM を触らない） */
     function itemSignature(it, ctx) {
         var s = it.type + '|' + (it.text || '') + '|' + (it.color || '') + '|' + (it.shape || '') + '|' + (it.link || '') + '|' + (it.src || '');
@@ -79,6 +157,10 @@
             s += '|' + (info ? JSON.stringify(info) : 'pending');
         }
         if (it.type === 'image') { s += '|' + (ctx.imageBaseUri || ''); }
+        if (it.type === 'file') {
+            var finfo = ctx.fileInfo ? ctx.fileInfo[it.src] : null;
+            s += '|' + (it.name || '') + '|' + (it.size === undefined ? '' : it.size) + '|' + (finfo ? JSON.stringify(finfo) : 'pending');
+        }
         return s;
     }
 
@@ -146,6 +228,44 @@
             node.appendChild(kind);
             node.appendChild(title);
             node.appendChild(excerpt);
+        } else if (it.type === 'file') {
+            // ファイルのカード（round2 D1）: 拡張子のアイコン・名前・大きさ。実体が無い（host が missing と答えた）なら「見つかりません」
+            // アイコン・拡張子・大きさは開く実体（src の最後の段・host が数えた大きさ）から。中身の name・size は外から来た canvas で
+            // 偽れる（名前は PDF・開くのは .command）ので、name は表示の名前だけ。name と拡張子が違えば実体の名前も出す
+            var finfo = ctx.fileInfo ? ctx.fileInfo[it.src] : null;
+            var srcName = baseNameOf(it.src);
+            var fname = it.name || srcName;
+            var kindName = srcName || fname;
+            var fkind = fileKindOf(kindName);
+            var nameDiffers = !!(it.name && srcName && fileExtOf(it.name) !== fileExtOf(srcName));
+            node.setAttribute('data-file-kind', fkind);
+            var icon = el('div', 'canvas-file-icon');
+            icon.appendChild(fileIconSvg(fkind));
+            var fbody = el('div', 'canvas-file-body');
+            var fnameEl = el('div', 'canvas-file-name');
+            fnameEl.textContent = fname;
+            fnameEl.setAttribute('title', nameDiffers ? fname + ' (' + srcName + ')' : fname);
+            var meta = el('div', 'canvas-file-meta');
+            if (finfo && finfo.missing) {
+                node.classList.add('canvas-item--missing');
+                meta.textContent = msgs.canvasFileMissing || 'File not found';
+            } else {
+                var ext = fileExtOf(kindName);
+                var size = formatFileSize(finfo && typeof finfo.size === 'number' ? finfo.size : it.size);
+                meta.textContent = [ext ? ext.toUpperCase() : '', size, nameDiffers ? srcName : ''].filter(function (x) { return !!x; }).join(' · ');
+            }
+            fbody.appendChild(fnameEl);
+            fbody.appendChild(meta);
+            node.appendChild(icon);
+            node.appendChild(fbody);
+        } else if (!isKnownType(it.type)) {
+            // 新しい版が足した種類（round2 D2）: 中身は残して枠だけ描く（動かす・消すはできる）
+            var ul = el('div', 'canvas-unknown-label');
+            ul.textContent = msgs.canvasItemUnsupported || 'This version cannot show this item';
+            var ut = el('div', 'canvas-unknown-type');
+            ut.textContent = String(it.type || '');
+            node.appendChild(ul);
+            node.appendChild(ut);
         }
     }
 
@@ -173,7 +293,8 @@
             var entry = cache[it.id];
             if (!entry || entry.type !== it.type) {
                 if (entry && entry.el.parentNode) { entry.el.parentNode.removeChild(entry.el); }
-                var node = el('div', 'canvas-item canvas-item--' + it.type);
+                // 知らない種類の名前（ファイルの中身から来る文字）は class に入れない（data-type だけ）
+                var node = el('div', 'canvas-item canvas-item--' + (isKnownType(it.type) ? it.type : 'unknown'));
                 node.setAttribute('data-id', it.id);
                 node.setAttribute('data-type', it.type);
                 layer.appendChild(node);
@@ -285,21 +406,55 @@
             : 'M' + geo.x1 + ',' + geo.y1 + ' L' + geo.x2 + ',' + geo.y2;
     }
 
-    function setMarker(node, attr, on) {
-        if (on) { node.setAttribute(attr, 'url(#canvas-arrow)'); } else { node.removeAttribute(attr); }
+    /**
+     * 線の太さ（round2 D4）ごとの矢じりの marker。marker の大きさは線の太さに比例する（markerUnits = strokeWidth）ので、太い線は
+     * markerWidth を小さく・細い線は大きくして、矢じりが太さほどには大きく / 小さくならないようにする。'canvas-arrow'（ふつう）は
+     * canvas.js の buildDom が作る。細い・太いは最初に描くときにその隣へ足す（ensureArrowMarkers）
+     */
+    var ARROW_MARKERS = {
+        thin: { id: 'canvas-arrow-thin', size: '10' },
+        normal: { id: 'canvas-arrow', size: '8' },
+        thick: { id: 'canvas-arrow-thick', size: '5' }
+    };
+
+    function ensureArrowMarkers(svg) {
+        if (!svg || svg.__canvasArrowMarkers) { return; }
+        var defs = svg.querySelector('defs');
+        if (!defs) { defs = svgEl('defs'); svg.insertBefore(defs, svg.firstChild); }
+        ['thin', 'thick'].forEach(function (w) {
+            var m = ARROW_MARKERS[w];
+            if (svg.querySelector('#' + m.id)) { return; }
+            var mk = svgEl('marker', { id: m.id, viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: m.size, markerHeight: m.size, orient: 'auto-start-reverse' });
+            mk.appendChild(svgEl('path', { d: 'M0,0 L10,5 L0,10 z', 'class': 'canvas-arrow-head' }));
+            defs.appendChild(mk);
+        });
+        svg.__canvasArrowMarkers = true;
+    }
+
+    /** 線の種類・太さ（正典 CanvasModel.edgeStroke。欄が無い・知らない値は実線・ふつう） */
+    function edgeStrokeOf(e) {
+        var M = window.CanvasModel;
+        return M && typeof M.edgeStroke === 'function' ? M.edgeStroke(e) : { style: 'solid', width: 'normal' };
+    }
+
+    function setMarker(node, attr, on, markerId) {
+        if (on) { node.setAttribute(attr, 'url(#' + (markerId || 'canvas-arrow') + ')'); } else { node.removeAttribute(attr); }
     }
 
     /**
      * edges を描画する（id で既存の要素を使い回す — ダブルクリックの間に要素を作り直すと
      * dblclick の target が消えて「空いた所」に見えるため）。
      * 矢じりは edge の fromEnd / toEnd（正典 CanvasModel.edgeEnds — 欄が無ければ終点だけ）。marker は orient="auto-start-reverse"
-     * なので始点の矢じりは from の item の側を向く
+     * なので始点の矢じりは from の item の側を向く。
+     * 線の種類・太さ（round2 D4 — 正典 CanvasModel.edgeStroke）は g の data-style / data-width（破線・点線の間隔と太さは
+     * canvas.css）と、太さごとの矢じりの marker（ensureArrowMarkers）。直線も曲線も同じ path なので同じ見え方になる
      * @param {SVGGElement} group
      */
     function renderEdges(group, doc, ctx) {
         var cache = group.__canvasEdgeCache || (group.__canvasEdgeCache = Object.create(null));
         var geoms = edgeGeometries(doc);
         var seen = Object.create(null);
+        ensureArrowMarkers(group.ownerSVGElement);
         (doc.edges || []).forEach(function (e) {
             var geo = geoms[e.id];
             if (!geo) { return; }
@@ -320,8 +475,12 @@
             entry.hit.setAttribute('d', d);
             entry.line.setAttribute('d', d);
             var ends = window.CanvasModel.edgeEnds(e);
-            setMarker(entry.line, 'marker-start', ends.fromEnd === 'arrow');
-            setMarker(entry.line, 'marker-end', ends.toEnd === 'arrow');
+            var stroke = edgeStrokeOf(e);
+            var markerId = (ARROW_MARKERS[stroke.width] || ARROW_MARKERS.normal).id;
+            setMarker(entry.line, 'marker-start', ends.fromEnd === 'arrow', markerId);
+            setMarker(entry.line, 'marker-end', ends.toEnd === 'arrow', markerId);
+            entry.g.setAttribute('data-style', stroke.style);
+            entry.g.setAttribute('data-width', stroke.width);
             var hex = colorHex(e.color);
             entry.line.style.stroke = hex || '';
             entry.g.classList.toggle('canvas-edge--selected', !!ctx.selectedEdges[e.id]);
@@ -356,7 +515,13 @@
     // ── 選択の枠・ハンドル ──
 
     /**
-     * 選んだ item が 1 つならリサイズ（四隅）と矢印のハンドルを出す。
+     * つなぐハンドル（青丸）を出す辺（round2 D12: 上下左右の 4 つ — 右は今までの場所のまま）。どれからドラッグしても同じ
+     * （item の上で離す = つなぐ・何も無い所 = 候補）、クリックだけならその向きに足す候補（D13 — canvas.js の HANDLE_DIRS）
+     */
+    var CONNECT_SIDES = ['top', 'right', 'bottom', 'left'];
+
+    /**
+     * 選んだ item が 1 つならリサイズ（四隅）と矢印のハンドル（上下左右 — CONNECT_SIDES）を出す。
      * ハンドルの大きさは画面上で一定（--canvas-inv-scale）。
      */
     function renderSelectionOverlay(overlay, doc, ctx) {
@@ -371,19 +536,30 @@
         box.style.top = it.y + 'px';
         box.style.width = it.w + 'px';
         box.style.height = it.h + 'px';
-        ['nw', 'ne', 'sw', 'se'].forEach(function (dir) {
-            var h = el('div', 'canvas-resize-handle canvas-resize-handle--' + dir);
-            h.setAttribute('data-dir', dir);
-            box.appendChild(h);
+        // 知らない種類の item は大きさを変えない（中身を変えない — round2 D2。動かす・つなぐはできる）
+        if (isKnownType(it.type)) {
+            ['nw', 'ne', 'sw', 'se'].forEach(function (dir) {
+                var h = el('div', 'canvas-resize-handle canvas-resize-handle--' + dir);
+                h.setAttribute('data-dir', dir);
+                box.appendChild(h);
+            });
+        }
+        var hint = (ctx.messages && ctx.messages.canvasConnectHint) || 'Drag to connect, or click to add a connected item';
+        CONNECT_SIDES.forEach(function (side) {
+            var c = el('div', 'canvas-connect-handle canvas-connect-handle--' + side);
+            c.setAttribute('data-id', it.id);
+            c.setAttribute('data-side', side);
+            c.setAttribute('title', hint);
+            box.appendChild(c);
         });
-        var c = el('div', 'canvas-connect-handle');
-        c.setAttribute('data-id', it.id);
-        c.setAttribute('title', (ctx.messages && ctx.messages.canvasConnectHint) || 'Drag to connect');
-        box.appendChild(c);
         overlay.appendChild(box);
     }
 
     // ── ミニマップ ──
+
+    /** ミニマップの線の太さ・破線（canvas の px。本体の 1 / 2 / 4 と同じ並び — round2 D4） */
+    var MINIMAP_LINE_WIDTH = { thin: 0.5, normal: 1, thick: 2 };
+    var MINIMAP_LINE_DASH = { solid: [], dashed: [4, 3], dotted: [1, 2] };
 
     /**
      * ミニマップを描く。返り値は描画に使った変換（クリック位置 → world 座標に使う）
@@ -412,12 +588,14 @@
             g.fillStyle = it.type === 'frame' ? 'rgba(128,128,128,0.15)' : (hex || 'rgba(128,128,128,0.6)');
             g.fillRect(it.x * s + ox, it.y * s + oy, Math.max(1, it.w * s), Math.max(1, it.h * s));
         });
-        // 矢印（本体と同じ形 — 同じ 2 つの item の間の束は曲線）
+        // 矢印（本体と同じ形 — 同じ 2 つの item の間の束は曲線。線の種類・太さも本体と同じ向き — round2 D4）
         var geoms = edgeGeometries(doc);
-        g.lineWidth = 1;
         (doc.edges || []).forEach(function (e) {
             var q = geoms[e.id];
             if (!q) { return; }
+            var st = edgeStrokeOf(e);
+            g.lineWidth = MINIMAP_LINE_WIDTH[st.width] || 1;
+            if (g.setLineDash) { g.setLineDash(MINIMAP_LINE_DASH[st.style] || []); }
             g.strokeStyle = colorHex(e.color) || 'rgba(128,128,128,0.9)';
             g.beginPath();
             g.moveTo(q.x1 * s + ox, q.y1 * s + oy);
@@ -425,6 +603,7 @@
             else { g.lineTo(q.x2 * s + ox, q.y2 * s + oy); }
             g.stroke();
         });
+        if (g.setLineDash) { g.setLineDash([]); }
         g.strokeStyle = 'rgba(59,130,246,0.9)';
         g.lineWidth = 1.5;
         g.strokeRect(viewRect.x * s + ox, viewRect.y * s + oy, viewRect.w * s, viewRect.h * s);
@@ -443,7 +622,10 @@
         edgePathD: edgePathD,
         edgeMidpoint: edgeMidpoint,
         renderSelectionOverlay: renderSelectionOverlay,
+        CONNECT_SIDES: CONNECT_SIDES.slice(),
         renderMinimap: renderMinimap,
-        svgEl: svgEl
+        svgEl: svgEl,
+        fileKindOf: fileKindOf,
+        formatFileSize: formatFileSize
     };
 })();

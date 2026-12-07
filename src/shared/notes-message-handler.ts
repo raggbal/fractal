@@ -32,11 +32,15 @@ import { ExportOptions } from './md-export-core';
 import { t } from '../i18n/messages';
 import {
     resolveCanvasLinks, resolveCanvasPastePaths, resolveCanvasLinkTargetPath, saveCanvasImageFile,
-    CanvasPasteImageTarget, CanvasPathLink,
+    saveCanvasFileData, resolveCanvasFileSrc, resolveCanvasFiles, listCanvasLinkCandidates,
+    CanvasPasteImageTarget, CanvasPathLink, CanvasLinkCandidate,
 } from './notes-canvas-host';
 // spec 20261201-1713-canvas: canvas の正典（画像の src の一覧 — 中身だけ届いた D&D の件数）
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const canvasModelCjs = require('./canvas-model');
+// In-App リンクの正典（spec 20261207-0011 D11: ツリーのコピー → キャンバスのリンクカード。ツリーの Copy In-App Link と同じ組み方）
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const InAppLinkCjs = require('./inapp-link-utils');
 
 /**
  * Webview へのメッセージ送信インターフェース
@@ -291,8 +295,7 @@ export interface NotesPlatformActions {
     getAllNoteFolders?(): string[];
     /** canvas の画像の相対パス（item.src）の基点 URL（webview から見た canvas の dir。末尾 / なし） */
     getCanvasImageBaseUri?(canvasFilePath: string): string;
-    /** D8: 右クリック「リンクを置く」の選択（md / .out / canvas の In-App リンク。キャンセルは []） */
-    pickCanvasLinks?(): Promise<string[]>;
+    // 「リンクを置く」の選択は canvas の中のポップアップ（round2 D5 — 候補は notesCanvasLinkCandidates。host の QuickPick は無い）
     /** リンク挿入ダイアログ表示 (サイドパネル editor 用) */
     requestInsertLink?(text: string, sender: NotesSender): void;
     /** FR-7: 手動クリーンアップコマンド (全 note 一気モード) */
@@ -317,10 +320,10 @@ export interface NotesPlatformActions {
     saveTranslationToOutlinerNode?(sidePanelFilePath: string, translatedMarkdown: string, h1Title: string, sourceLang: string, targetLang: string): Promise<void>;
     /** v0.207.25: 任意の VSCode command を実行 (Tools tab → fractal.updateTranslateTerminology 等) */
     executeCommand?(command: string, ...args: unknown[]): Promise<unknown>;
-    /** v12: D&D ファイルインポート */
-    dropFilesImport?(items: DropImportItem[], targetNodeId: string | null, position: string, sender: NotesSender): void;
+    /** v12: D&D ファイルインポート（imageDrop = 画像の付き方 — spec 20261207-0013・drop-import の DropImageMode） */
+    dropFilesImport?(items: DropImportItem[], targetNodeId: string | null, position: string, sender: NotesSender, imageDrop?: unknown): void;
     /** v12 拡張: VSCode Explorer D&D */
-    dropVscodeUrisImport?(uris: string[], targetNodeId: string | null, position: string, sender: NotesSender): void;
+    dropVscodeUrisImport?(uris: string[], targetNodeId: string | null, position: string, sender: NotesSender, imageDrop?: unknown): void;
     /** v12: フォルダ D&D 拒否通知 */
     notifyDropFolderRejected?(folders: string[]): void;
     /** 2026-09-05 FR-DFI-01: Finder からのフォルダ drop（webview が中身を読んだ payload）→ Import folder 経路で drop 位置へ */
@@ -609,6 +612,16 @@ export function isCanvasFilePath(filePath: unknown): boolean {
     return typeof filePath === 'string' && /\.canvas$/i.test(filePath);
 }
 
+/**
+ * spec 20261207-0011-canvas-round2 D3: fp がこの note の直下の canvas のパスか（台帳は触らない — ファイルのカードを開く・実体を確かめる
+ * だけの口の検査。書く口は ensureCanvasRegistered）。note の外・サブフォルダの .canvas の src は解かない
+ */
+function canvasInThisNote(fileManager: NotesFileManager, fp: string): boolean {
+    if (!isCanvasFilePath(fp)) { return false; }
+    const p = fileManager.getCanvasFilePath(path.basename(fp).replace(/\.canvas$/i, ''));
+    return !!p && p === path.resolve(fp);
+}
+
 /** D10: canvas のリンクを引く Notes フォルダ（全一覧の和集合。この note は必ず含める） */
 function canvasNoteFolders(fileManager: NotesFileManager, platform: NotesPlatformActions): string[] {
     const all = (platform.getAllNoteFolders?.() || []).slice();
@@ -851,11 +864,11 @@ export async function handleNotesMessage(
         }
 
         case 'dropFilesImport':
-            platform.dropFilesImport?.(message.items, message.targetNodeId, message.position, sender);
+            platform.dropFilesImport?.(message.items, message.targetNodeId, message.position, sender, message.imageDrop);
             break;
 
         case 'dropVscodeUrisImport':
-            platform.dropVscodeUrisImport?.(message.uris, message.targetNodeId, message.position, sender);
+            platform.dropVscodeUrisImport?.(message.uris, message.targetNodeId, message.position, sender, message.imageDrop);
             break;
 
         case 'dropFolderEntriesImport':
@@ -1799,6 +1812,8 @@ export async function handleNotesMessage(
             const images: CanvasPasteImageTarget | null = isCanvasFilePath(fp) ? {
                 canvasPath: fp,
                 imageDir: fileManager.getMdImagesDirPath(),
+                // spec 20261207-0011-canvas-round2 D1: 画像でないファイルは note の files/ へ写してファイルのカード（ツリーの添付と同じ置き場）
+                fileDir: fileManager.getMdFilesDirPath(),
                 prepare: () => {
                     const reg = fileManager.ensureCanvasRegistered(fp);
                     restored = reg === 'restored';
@@ -1822,6 +1837,13 @@ export async function handleNotesMessage(
             if (results.some((r) => r.imageError === 'read-failed' || r.imageError === 'write-failed')) {
                 platform.showErrorMessage?.(tOr('canvasImageSaveFailed', 'Could not save the image.'));
             }
+            // round2 D9: 写せなかったファイル（ツリーの添付の取り込みと同じ上限を超えた・読めない・書けない）は置かずに知らせる
+            if (results.some((r) => r.fileError === 'too-large')) {
+                platform.showErrorMessage?.(tOr('canvasFileTooLarge', 'The file is too large (max 50 MB).'));
+            }
+            if (results.some((r) => r.fileError === 'read-failed' || r.fileError === 'write-failed')) {
+                platform.showErrorMessage?.(tOr('canvasFileSaveFailed', 'Could not save the file.'));
+            }
             sender.postMessage({ type: 'canvasPastePathsResolved', filePath: message.filePath || null, requestId: message.requestId, results });
             break;
         }
@@ -1838,6 +1860,22 @@ export async function handleNotesMessage(
                 break;
             }
             if (reg === 'restored') { sendFileListWithStructure(fileManager, sender); }
+            if (message.asFile === true) {
+                // spec 20261207-0011-canvas-round2 D1 / D9: 画像でないファイル → note の files/（ツリーの添付と同じ置き場）へ写して
+                // ファイルのカードの { src, name, size }。上限はツリーの添付の取り込みと同じ（超えたら置かずに知らせる）
+                const fr = saveCanvasFileData(fp, fileManager.getMdFilesDirPath(), message.dataUrl, message.fileName);
+                if ('src' in fr) {
+                    sender.postMessage({ type: 'canvasImageSaved', filePath: fp, requestId: message.requestId, asFile: true, src: fr.src, name: fr.name, size: fr.size });
+                } else {
+                    if (fr.error === 'too-large') {
+                        platform.showErrorMessage?.(tOr('canvasFileTooLarge', 'The file is too large (max 50 MB).'));
+                    } else {
+                        platform.showErrorMessage?.(tOr('canvasFileSaveFailed', 'Could not save the file.') + (fr.detail ? ' ' + fr.detail : ''));
+                    }
+                    sender.postMessage({ type: 'canvasImageSaved', filePath: fp, requestId: message.requestId, asFile: true, error: fr.error });
+                }
+                break;
+            }
             const r = saveCanvasImageFile(fp, fileManager.getMdImagesDirPath(), message.dataUrl, message.fileName);
             if ('src' in r) {
                 sender.postMessage({ type: 'canvasImageSaved', filePath: fp, requestId: message.requestId, src: r.src });
@@ -1849,6 +1887,37 @@ export async function handleNotesMessage(
                 }
                 sender.postMessage({ type: 'canvasImageSaved', filePath: fp, requestId: message.requestId, error: r.error });
             }
+            break;
+        }
+
+        // spec 20261207-0011-canvas-round2 D3: ファイルのカードのダブルクリック。src は canvas の中身（外から作れる —
+        // L-20261202-content-links-open-external）なので、この note の直下の canvas の src が note の files/ の中の普通のファイルのときだけ
+        //（`..`・絶対パス・スキームは開かない — resolveCanvasFileSrc）、ツリーの添付と同じ開き方（Fractal のビューア / それ以外は OS の既定）で開く
+        case 'notesOpenCanvasFile': {
+            const fp = String(message.filePath || '');
+            const filesDir = fileManager.getMdFilesDirPath();
+            const abs = canvasInThisNote(fileManager, fp) ? resolveCanvasFileSrc(fp, [filesDir], message.src) : null;
+            const rel = abs ? path.relative(filesDir, abs) : '';
+            if (!abs || !rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+                // src は中身から来る文字 — 改行などはそのままログに入れない（JSON の文字列にして短く）
+                console.warn('[NotesMessageHandler] notesOpenCanvasFile refused (not in the note files/ or missing):', JSON.stringify(String(message.src ?? '').slice(0, 200)));
+                platform.showErrorMessage?.(tOr('fileNotFoundOrUnsafe', 'File not found or path is unsafe'));
+                break;
+            }
+            if (typeof platform.openNoteFilesExternal === 'function') {
+                await platform.openNoteFilesExternal(rel.split(path.sep).join('/'), sender);
+            }
+            break;
+        }
+
+        // round2 D1: ファイルのカードの実体があるか（無い・開けない src は missing — webview は「見つかりません」）
+        case 'notesResolveCanvasFiles': {
+            const fp = String(message.filePath || '');
+            const srcs: unknown[] = Array.isArray(message.srcs) ? message.srcs : [];
+            const results = canvasInThisNote(fileManager, fp)
+                ? resolveCanvasFiles(fp, [fileManager.getMdFilesDirPath()], srcs)
+                : srcs.filter((s): s is string => typeof s === 'string').map((src) => ({ src, missing: true }));
+            sender.postMessage({ type: 'canvasFilesResolved', filePath: message.filePath || null, results });
             break;
         }
 
@@ -1870,18 +1939,25 @@ export async function handleNotesMessage(
             break;
         }
 
-        // D8: 右クリック「リンクを置く」— host の選択（QuickPick）で選んだ In-App リンクを canvas に置く
-        case 'notesCanvasPlaceLink': {
-            const urls = (await platform.pickCanvasLinks?.()) || [];
-            if (urls.length > 0) {
-                sender.postMessage({
-                    type: 'canvasInsertLinks',
-                    filePath: message.filePath || null,
-                    urls,
-                    clientX: typeof message.clientX === 'number' ? message.clientX : undefined,
-                    clientY: typeof message.clientY === 'number' ? message.clientY : undefined,
+        // spec 20261207-0011-canvas-round2 D5:「リンクを置く」のポップアップの候補（この note のツリーの md・.out・canvas・添付 +
+        // .out の page + md のサブページ — 正典 listCanvasLinkCandidates。絞る・置くのは webview）。開いている canvas 自身は出さない
+        case 'notesCanvasLinkCandidates': {
+            const fp = String(message.filePath || '');
+            let candidates: CanvasLinkCandidate[] = [];
+            try {
+                candidates = listCanvasLinkCandidates(fileManager.getMainFolderPath(), {
+                    structure: fileManager.getStructure(),
+                    excludePath: isCanvasFilePath(fp) ? fp : null,
                 });
+            } catch (e) {
+                console.error('[NotesMessageHandler] notesCanvasLinkCandidates failed:', e);
             }
+            sender.postMessage({
+                type: 'canvasLinkCandidates',
+                filePath: message.filePath || null,
+                requestId: typeof message.requestId === 'string' ? message.requestId : null,
+                candidates,
+            });
             break;
         }
 
@@ -6912,12 +6988,14 @@ export function registerExternalDroppedFileItem(
 
 /**
  * spec 20261201-1713-canvas: canvas の中身が参照するローカルの画像（相対パスの src）の数。読めない canvas（添付で入る）は 0。
- * 画像の src の一覧は正典 canvas-model.listImageSrcs（URL 形・絶対パスは数えない — 運ぶ対象ではない）
+ * 画像の src の一覧は正典 canvas-model.listImageSrcs（URL 形・絶対パスは数えない — 運ぶ対象ではない）。
+ * round2 D10: ファイルのカードの実体（listFileSrcs）も同じく運べないので数える。D2: この版が知らない種類の item・欄の src も（listUnknownSrcsLoose）
  */
 function canvasLocalImageCount(text: string): number {
     const parsed = parseCanvasText(text);
     if (!parsed.ok || parsed.readOnly || !parsed.canvas) { return 0; }
-    return (canvasModelCjs.listImageSrcs(parsed.canvas) as string[])
+    return (canvasModelCjs.listImageSrcs(parsed.canvas) as string[]).concat(canvasModelCjs.listFileSrcs(parsed.canvas) as string[])
+        .concat(canvasModelCjs.listUnknownSrcsLoose(parsed.canvas) as string[])
         .filter((src) => !/^[a-z][a-z0-9+.-]*:/i.test(src) && !path.isAbsolute(src) && !/^[a-zA-Z]:[\\/]/.test(src)).length;
 }
 
@@ -7571,6 +7649,41 @@ export async function pasteTreeClipIntoTree(
         sendFileListWithStructure(fileManager, sender);
     }
     return r;
+}
+
+/**
+ * spec 20261207-0011-canvas-round2 D11 / 20261207-0012-search-result-links D2: ツリーの clipboard（検索結果の「ファイルをコピー」も
+ * 同じ）→ キャンバス = リンクカード（md・.out・canvas・添付）。実体は動かさない・複製しない（cut でも — キャンバスが持つのはリンクだけ）。
+ * 1 件ずつ台帳から引き直す（clipboard は text/html から来た非信頼入力 — 種類が台帳と合わない・台帳に無いものは not_found）。
+ * フォルダ（folder link・仮想フォルダ）はリンクにならないので理由付きで飛ばす（集計通知 1 回・件数ゲート = runPlatformBatch）。
+ * リンクはまとめて canvasInsertLinks 1 回（キャンバスの変更 1 回 = undo 1 回。置く場所はキャンバスの真ん中 — 文字の貼り付けと同じ）
+ */
+export async function pasteTreeClipIntoCanvas(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    items: TreeClipItem[],
+    canvasFilePath: string,
+    deps: Parameters<typeof runPlatformBatch>[2]
+): Promise<{ verdict: BatchLimitVerdict; outcome: BatchOutcome; urls: string[] }> {
+    const folderName = path.basename(fileManager.getMainFolderPath());
+    const ledger: Record<string, any> = fileManager.getStructure().items || {};
+    const urls: string[] = [];
+    const r = await runPlatformBatch(items, (it) => {
+        if (it.kind === 'folder') { return { ok: false, reason: 'kind_unsupported' }; }
+        const item = ledger[it.id];
+        const ext = item && item.type === 'file' ? (item.ext || 'out') : null;   // .out の項目は ext を持たないことがある
+        if (ext !== it.kind) { return { ok: false, reason: 'not_found' }; }
+        const url: string = it.kind === 'md' ? InAppLinkCjs.buildMdLink(folderName, it.id)
+            : it.kind === 'out' ? InAppLinkCjs.buildOutLink(folderName, it.id)
+            : it.kind === 'canvas' ? InAppLinkCjs.buildCanvasLink(folderName, it.id)
+            : InAppLinkCjs.buildFileLink(folderName, it.id);   // 添付 = file の In-App リンク（ADRL-0068）
+        if (urls.indexOf(url) < 0) { urls.push(url); }
+        return true;
+    }, deps);
+    if (urls.length > 0) {
+        sender.postMessage({ type: 'canvasInsertLinks', filePath: canvasFilePath || null, urls });
+    }
+    return { ...r, urls };
 }
 
 /**

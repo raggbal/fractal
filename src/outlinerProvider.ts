@@ -483,7 +483,8 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                     }
 
                     case 'dropFilesImport':
-                        await handleFinderDrop(message.items as DropImportItem[], message.targetNodeId, message.position);
+                        // imageDrop: 画像の付き方（spec 20261207-0013 — ノードの上 = そのノードの images / 上下 = 📎 の兄弟）
+                        await handleFinderDrop(message.items as DropImportItem[], message.targetNodeId, message.position, message.imageDrop);
                         break;
 
                     case 'dropVscodeUrisImport': {
@@ -491,7 +492,7 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         // 2026-09-05 FR-DFI-01: フォルダは Import folder 経路（drop 位置へ dir node 木）、ファイルは従来どおり
                         const { dirs, others } = partitionDroppedUris(message.uris as string[]);
                         if (others.length > 0) {
-                            await handleExplorerDrop(others, message.targetNodeId, message.position);
+                            await handleExplorerDrop(others, message.targetNodeId, message.position, message.imageDrop);
                         }
                         if (dirs.length > 0) {
                             const pageDirD = this.getPagesDirPath(document);

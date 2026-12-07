@@ -625,9 +625,10 @@ var notesFilePanel = (function() {
      *   （kind = 'md' | 'file' | 'out' | 'folder'(folder link) | 'canvas'。並びは選択順 = 描画順。実体は載せず id だけ = host が台帳から解決）
      * 🔴 cut はここでは何も消さない（Finder と同じく、貼った先で host が移動する）。移動か複製かの最終判定は host
      *    （linkedfd へ貼るものは常に複製）。
+     * @param ids 省略 = ツリーの選択。spec 20261207-0012 D2: 検索結果の「ファイルをコピー」はその行の id 1 件（選んでコピーしたのと同じ中身）
      */
-    function writeTreeClipboard(isCut) {
-        var byExt = treeSelectionByExt();
+    function writeTreeClipboard(isCut, ids) {
+        var byExt = ids ? treeItemsByExt(ids) : treeSelectionByExt();
         // spec 20261201-1713-canvas: canvas も載せる（host の Duplicate / 移動と同じ経路 — 載せないと canvas だけの選択で
         // 何も書かず、次の cmd+v が前の clipboard を貼る）
         var items = window.__batchPayload.mergeTreeItemsBySeq(byExt.md, byExt.file, byExt.folder, byExt.out, byExt.canvas)
@@ -1947,9 +1948,17 @@ var notesFilePanel = (function() {
      * @returns `{ md: [ids], file: [ids], out: [ids], folder: [ids] }`（すべて描画順）
      */
     function treeSelectionByExt() {
+        return treeItemsByExt(treeSelection);
+    }
+
+    /**
+     * treeSelectionByExt の本体（ids = 描画順の id の列）。spec 20261207-0012 D2: 検索結果の「ファイルをコピー」は
+     * その 1 件の列で呼ぶ（ツリーの行を選んでコピーしたのと同じ関数 — L-20261105-batch-path-invariants）
+     */
+    function treeItemsByExt(ids) {
         var res = { md: [], file: [], out: [], folder: [], canvas: [] };
-        for (var i = 0; i < treeSelection.length; i++) {
-            var id = treeSelection[i];
+        for (var i = 0; i < ids.length; i++) {
+            var id = ids[i];
             var el2 = listEl ? listEl.querySelector('[data-item-id="' + id + '"]') : null;
             if (!el2) { continue; }
             var ext = el2.dataset.fileExt || (el2.dataset.itemType === 'folder' ? 'folder' : null);
@@ -2219,7 +2228,10 @@ var notesFilePanel = (function() {
         return false;
     }
 
-    /** spec 20261201-1713-canvas D4: ツリーの 1 行（data-item-id / data-file-ext）の In-App リンク。md / .out / canvas 以外は null */
+    /**
+     * spec 20261201-1713-canvas D4: ツリーの 1 行（data-item-id / data-file-ext）の In-App リンク。md / .out / canvas / 添付（file の
+     * In-App リンク — 20261207-0011 D11・20261207-0012 D1 の貼り付け・検索結果の D&D と同じリンクカード）以外（フォルダ）は null
+     */
     function inAppLinkOfRowEl(rowEl) {
         if (!rowEl || !rowEl.dataset || !noteFolderName || !window.InAppLinkUtils) { return null; }
         var id = rowEl.dataset.itemId;
@@ -2228,6 +2240,7 @@ var notesFilePanel = (function() {
         if (ext === 'md') { return window.InAppLinkUtils.buildMdLink(noteFolderName, id); }
         if (ext === 'out') { return window.InAppLinkUtils.buildOutLink(noteFolderName, id); }
         if (ext === 'canvas') { return window.InAppLinkUtils.buildCanvasLink(noteFolderName, id); }
+        if (ext === 'file') { return window.InAppLinkUtils.buildFileLink(noteFolderName, id); }
         return null;
     }
 
@@ -2309,9 +2322,9 @@ var notesFilePanel = (function() {
                     e.dataTransfer.setData('application/x-fractal-tree-file', JSON.stringify({ id: dragItemId }));
                 } catch(err) { /* ignore */ }
             }
-            // spec 20261201-1713-canvas D8: md / .out / canvas の行は In-App リンクも積む（受け側 = 開いている canvas の
+            // spec 20261201-1713-canvas D8: md / .out / canvas / 添付の行は In-App リンクも積む（受け側 = 開いている canvas の
             // notes-canvas-dispatcher.js extractDropLinks → リンクカード）。payload は fractal:// だけ（絶対パスを流さない）。
-            // 複数選択は選択全体の md / .out / canvas（選択順）。ほかの受け手は知らない MIME なので不干渉
+            // 複数選択は選択全体の md / .out / canvas / 添付（選択順）。ほかの受け手は知らない MIME なので不干渉
             var linkUrls = [];
             try {
                 linkUrls = treeDragInAppLinks(target, multiSel ? true : false);
@@ -2319,7 +2332,7 @@ var notesFilePanel = (function() {
                     e.dataTransfer.setData('application/x-fractal-tree-links', JSON.stringify({ v: 1, urls: linkUrls }));
                 }
             } catch(err) { /* ignore */ }
-            // canvas に落としたときリンクカードにできない行（添付・フォルダ）の数（dragend で 1 回知らせる — 黙って落とさない）
+            // canvas に落としたときリンクカードにできない行（フォルダ）の数（dragend で 1 回知らせる — 黙って落とさない）
             dragExcludedForCanvas = Math.max(0, (multiSel ? treeSelection.length : 1) - linkUrls.length);
             // ドラッグ中のスタイル
             setTimeout(function() { target.style.opacity = '0.4'; }, 0);
@@ -2335,7 +2348,7 @@ var notesFilePanel = (function() {
             var droppedOnCanvas = !!window.__notesCanvasConsumedTreeDrop;
             window.__notesCanvasConsumedTreeDrop = false;
             if (droppedOnCanvas && dragExcludedForCanvas > 0 && bridge && typeof bridge.notifyError === 'function') {
-                var tplForCanvas = i18n.canvasDropSkipped || '{count} item(s) skipped — only Markdown, outline and canvas items can be placed on a canvas.';
+                var tplForCanvas = i18n.canvasDropSkipped || '{count} item(s) skipped — folders cannot be placed on a canvas.';
                 bridge.notifyError(String(tplForCanvas).replace('{count}', String(dragExcludedForCanvas)));
             }
             if (!droppedOnCanvas && (dragExcludedOut > 0 || dragExcludedFolder > 0 || dragExcludedCanvas > 0) && e && e.dataTransfer && e.dataTransfer.dropEffect !== 'none'
@@ -3526,6 +3539,8 @@ var notesFilePanel = (function() {
             badge.className = 'file-panel-search-badge';   // 11px tertiary（notes-body-html.js — 不透明度で薄めると 3.35:1）
             badge.textContent = '[' + (m.type === 'folder' ? 'folder' : (m.fileExt || 'file')) + ']';
             matchEl.appendChild(badge);
+            // spec 20261207-0012 D1 / D2: ファイル名の行（md・.out・canvas・添付）はリンクの D&D と右クリック（描き直すたびに付く）
+            if (m.type === 'file') { attachSearchResultLink(matchEl, { kind: m.fileExt, id: m.id, title: m.title }); }
             matchEl.addEventListener('click', function() {
                 jumpToExploreItem(m);
             });
@@ -3606,6 +3621,120 @@ var notesFilePanel = (function() {
         if (changed) renderTree();
     }
 
+    // ── spec 20261207-0012-search-result-links: 検索結果のファイル名から、リンクを入れる・コピーする ──
+
+    /**
+     * 中身の当たり（onSearchPartial の fileResult）→ ファイル名の行が指すもの（searchResultLinkOf の入力）。
+     * - md: ツリーの md は台帳の id（fileId は 'xxx.md'）。.out の page の md（ツリーに無い md）は kind 'page'
+     * - 添付: fileId は files/ からの相対パス → 台帳の添付の id（D3）。ツリーに無い添付（node・md の 📎）は id 無し = リンクにしない
+     */
+    function searchResultDescOf(fr) {
+        var title = fr.fileTitle || '';
+        if (fr.fileType === 'md' && fr.parentOutFileId && fr.pageId) {
+            return { kind: 'page', outFileId: fr.parentOutFileId, pageId: fr.pageId, title: fr.parentNodeText || title };
+        }
+        if (fr.fileType === 'md') { return { kind: 'md', id: String(fr.fileId || '').replace(/\.md$/i, ''), title: title }; }
+        if (fr.fileType === 'file') { return { kind: 'file', id: treeFileIdOfFilesRel(String(fr.fileId || '').replace(/^files[\/\\]/, '')), title: title }; }
+        return { kind: fr.fileType === 'canvas' ? 'canvas' : 'out', id: fr.fileId || null, title: title };
+    }
+
+    /** files/ からの相対パス → 台帳の添付（ext:'file' の filename が同じ）の id。無ければ null（区切りは / と \ を同じに見る） */
+    function treeFileIdOfFilesRel(rel) {
+        var key = String(rel || '').replace(/\\/g, '/');
+        var items = (structure && structure.items) || {};
+        if (!key) { return null; }
+        var ids = Object.keys(items);
+        for (var i = 0; i < ids.length; i++) {
+            var it = items[ids[i]];
+            if (it && it.type === 'file' && it.ext === 'file' && typeof it.filename === 'string'
+                && it.filename.replace(/\\/g, '/') === key) { return ids[i]; }
+        }
+        return null;
+    }
+
+    /**
+     * ファイル名の行が指すもの → { url, title, clipId } | null（リンクにできない: フォルダ・ツリーに無い添付）。
+     * url = In-App リンク（ツリーの Copy In-App Link と同じ組み方。添付は file の In-App リンク — ADRL-0068）。
+     * .out の page の md は page の In-App リンク（サイドパネルの Copy In-App Link と同じ形。md のリンクにすると
+     * ツリーに無い md はキャンバスのリンクカードで「見つかりません」になり、古い配置の pages/ も開けない）。
+     * title = ツリーの行の題（Copy In-App Link と同じ文字）、無ければ結果の題。
+     * clipId = 「ファイルをコピー」に使うツリーの行の id（ツリーに行が無いもの — page の md — は null = メニューに出さない）
+     */
+    function searchResultLinkOf(desc) {
+        var url = searchResultUrlOf(desc);
+        if (!url) { return null; }
+        if (desc.kind === 'page') { return { url: url, title: desc.title || 'Untitled', clipId: null }; }
+        var row = listEl ? listEl.querySelector('[data-item-id="' + CSS.escape(desc.id) + '"]') : null;
+        var entry = buildFileMap(fileList)[desc.id];
+        return { url: url, title: (entry && entry.title) || desc.title || 'Untitled', clipId: row ? desc.id : null };
+    }
+
+    /** searchResultLinkOf の url だけ（行を描くたびに呼ぶので、ツリーの DOM・一覧は引かない） */
+    function searchResultUrlOf(desc) {
+        var L = window.InAppLinkUtils;
+        if (!desc || !L || !noteFolderName) { return null; }
+        if (desc.kind === 'page') {
+            return (desc.outFileId && desc.pageId) ? L.buildPageLink(noteFolderName, desc.outFileId, desc.pageId) : null;
+        }
+        if (!desc.id) { return null; }
+        return desc.kind === 'md' ? L.buildMdLink(noteFolderName, desc.id)
+            : desc.kind === 'out' ? L.buildOutLink(noteFolderName, desc.id)
+            : desc.kind === 'canvas' ? L.buildCanvasLink(noteFolderName, desc.id)
+            : desc.kind === 'file' ? L.buildFileLink(noteFolderName, desc.id)
+            : null;
+    }
+
+    /**
+     * ファイル名の行にリンクの D&D と右クリックを付ける（行を作るたびに呼ぶ — 入力のたびに描き直しても効く）。
+     * D&D はリンクだけ（所有を移さない・複製しない — ツリーの行の D&D = ADRL-0049 とは別）:
+     * LINK_ONLY_MIME（md editor・outliner が読む）+ application/x-fractal-tree-links（canvas がリンクカードにする —
+     * ツリーの D&D と同じ MIME）+ text/uri-list + text/plain（`[title](url)`）
+     */
+    function attachSearchResultLink(el, desc) {
+        if (!el || !window.__batchPayload || !searchResultUrlOf(desc)) { return; }
+        el.draggable = true;
+        el.addEventListener('dragstart', function(e) {
+            var bp = window.__batchPayload;
+            var t = searchResultLinkOf(desc);   // 描いた後に台帳が変わっていても今の値で
+            if (!t || !e.dataTransfer || !bp) { if (e) { e.preventDefault(); } return; }
+            e.dataTransfer.effectAllowed = 'copy';
+            try {
+                e.dataTransfer.setData(bp.LINK_ONLY_MIME, JSON.stringify({ v: 1, links: [{ url: t.url, title: t.title }] }));
+                e.dataTransfer.setData('application/x-fractal-tree-links', JSON.stringify({ v: 1, urls: [t.url] }));
+                e.dataTransfer.setData('text/uri-list', t.url);
+                e.dataTransfer.setData('text/plain', bp.inAppLinkMarkdown(t.title, t.url));
+            } catch (err) { /* ignore */ }
+        });
+        // canvas の extractDropLinks が立てる one-shot（ツリーの dragend が片付ける印）を残さない
+        el.addEventListener('dragend', function() { window.__notesCanvasConsumedTreeDrop = false; });
+        el.addEventListener('contextmenu', function(e) { showSearchResultContextMenu(e, desc); });
+    }
+
+    /** 右クリック: 「リンクをコピー」（ツリーの Copy In-App Link と同じ文字）・「ファイルをコピー」（ツリーの行のコピーと同じ clipboard — D2） */
+    function showSearchResultContextMenu(e, desc) {
+        var t = searchResultLinkOf(desc);
+        if (!t) { return; }
+        e.preventDefault();
+        closeContextMenu();
+        contextMenu = document.createElement('div');
+        contextMenu.className = 'file-panel-context-menu';
+        contextMenu.style.left = e.clientX + 'px';
+        contextMenu.style.top = e.clientY + 'px';
+        addContextItem(contextMenu, i18n.notesSearchCopyLink || 'Copy Link', function() {
+            closeContextMenu();
+            try { navigator.clipboard.writeText(window.__batchPayload.inAppLinkMarkdown(t.title, t.url)); } catch (err) { /* ignore */ }
+        });
+        if (t.clipId) {
+            addContextItem(contextMenu, i18n.notesSearchCopyFile || 'Copy File', function() {
+                closeContextMenu();
+                writeTreeClipboard(false, [t.clipId]);   // cmd+c と同じ（貼った先で複製。linkedfd へも複製だけ）
+            });
+        }
+        document.body.appendChild(contextMenu);
+        window.__menuPlacement.place(contextMenu, { x: e.clientX, y: e.clientY });
+        setTimeout(function() { document.addEventListener('click', closeContextMenu, { once: true }); }, 0);
+    }
+
     function onSearchPartial(searchId, fileResult) {
         if (searchId !== currentSearchId) return;
         if (!searchResultsEl || !searchInputEl) return;
@@ -3628,6 +3757,8 @@ var notesFilePanel = (function() {
         headerEl.textContent = fileResult.fileTitle + ' (' + fileResult.matches.length + ')';
         if (isFile) prependSearchGlyph(headerEl, searchFileGlyph(fileResult.fileId || fileResult.fileTitle));
         else prependSearchKindIcon(headerEl, isCanvas ? 'canvas' : (isMd ? 'md' : 'out'));
+        // spec 20261207-0012 D1 / D2: ファイル名の見出しはリンクの D&D と右クリック（当たった行は対象外 — スコープ）
+        attachSearchResultLink(headerEl, searchResultDescOf(fileResult));
         groupEl.appendChild(headerEl);
 
         var query = currentSearch().body;   // FR-SEF-01: ハイライトは本文クエリ（ext: 非混入）

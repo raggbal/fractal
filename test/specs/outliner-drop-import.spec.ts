@@ -602,7 +602,8 @@ test.describe.serial('DOD-12-26: FileReader usage - no File direct to postMessag
         expect(src).toMatch(/imports\.push\(\s*\{\s*kind:\s*kind,\s*name:\s*bf\.name,\s*\.\.\.content\s*\}/);
 
         // Verify host.dropFilesImport receives the processed imports array
-        expect(src).toMatch(/host\.dropFilesImport\(imports,\s*targetNodeId,\s*position\)/);
+        // spec 20261207-0013: 4 番目に画像の付き方（imageDrop）が増えた（imports はそのまま）
+        expect(src).toMatch(/host\.dropFilesImport\(imports,\s*targetNodeId,\s*position,\s*imageDrop\)/);
 
         // Ensure File object itself is NOT passed to postMessage
         // File objects should be converted to content/dataUrl/bytes via FileReader

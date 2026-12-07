@@ -203,11 +203,12 @@ const testOutlinerHostBridge = `
         },
         // FR-MM-FD: mindmap 外部ファイル D&D の E2E 用。本番 provider の代わりに messages に記録するだけ
         //   （targetNodeId + position の検証。これが無いと mindmap の drop リスナーが呼んでも undefined で hard error）。
-        dropFilesImport: function(imports, targetNodeId, position) {
-            window.__testApi.messages.push({ type: 'dropFilesImport', imports: imports, targetNodeId: targetNodeId, position: position });
+        //   imageDrop = 画像の付き方（spec 20261207-0013。本番の bridge と同じく送る）
+        dropFilesImport: function(imports, targetNodeId, position, imageDrop) {
+            window.__testApi.messages.push({ type: 'dropFilesImport', imports: imports, targetNodeId: targetNodeId, position: position, imageDrop: imageDrop });
         },
-        dropVscodeUrisImport: function(uris, targetNodeId, position) {
-            window.__testApi.messages.push({ type: 'dropVscodeUrisImport', uris: uris, targetNodeId: targetNodeId, position: position });
+        dropVscodeUrisImport: function(uris, targetNodeId, position, imageDrop) {
+            window.__testApi.messages.push({ type: 'dropVscodeUrisImport', uris: uris, targetNodeId: targetNodeId, position: position, imageDrop: imageDrop });
         },
         // 2026-09-05 FR-DFI-01: Finder フォルダ drop（webview が読んだ中身）
         dropFolderEntriesImport: function(payload, targetNodeId, position) {

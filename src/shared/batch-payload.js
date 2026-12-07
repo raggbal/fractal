@@ -148,6 +148,41 @@
         return { sourceMdPath: String(src), items: out };
     }
 
+    /**
+     * spec 20261207-0012-search-result-links D1: リンクだけを運ぶ D&D（検索結果のファイル名 — 所有は移さない・実体を写さない）。
+     * 送り手（notes-file-panel.js）はこの MIME に `{ v:1, links:[{ url, title }] }` を積む（キャンバス用の
+     * application/x-fractal-tree-links・text/uri-list・text/plain も一緒に）。受け手（md editor・outliner）はこの MIME が
+     * あるときだけリンクとして入れる（ツリーの行の D&D = 所有の移し替え ADRL-0049 と取り違えない）
+     */
+    var LINK_ONLY_MIME = 'application/x-fractal-link-only';
+
+    /** dragover でも判定できる（types は読める — 中身は drop まで読めない） */
+    function hasLinkOnlyDrag(dt) {
+        return !!(dt && Array.prototype.indexOf.call(dt.types || [], LINK_ONLY_MIME) >= 0);
+    }
+
+    /**
+     * @returns {{url:string, title:string}[]|null} MIME が無ければ null（= 受け手の今までの経路）。fractal:// でないものは落とす
+     */
+    function readLinkOnlyDrag(dt) {
+        if (!hasLinkOnlyDrag(dt)) { return null; }
+        var p = null;
+        try { p = JSON.parse(dt.getData(LINK_ONLY_MIME) || 'null'); } catch (e) { p = null; }
+        var list = (p && Array.isArray(p.links)) ? p.links : [];
+        var out = [];
+        for (var i = 0; i < list.length; i++) {
+            var l = list[i];
+            if (!l || typeof l.url !== 'string' || l.url.indexOf('fractal://') !== 0) { continue; }
+            out.push({ url: l.url, title: typeof l.title === 'string' ? l.title : '' });
+        }
+        return out;
+    }
+
+    /** `[title](url)` — ツリーの Copy In-App Link と同じ形（title の [] は md のリンクを壊すので除く） */
+    function inAppLinkMarkdown(title, url) {
+        return '[' + String(title || 'Untitled').replace(/[\[\]]/g, '') + '](' + url + ')';
+    }
+
     window.__batchPayload = {
         extractBatchItems: extractBatchItems,
         extractBatchIds: extractBatchIds,
@@ -157,5 +192,9 @@
         buildHtmlClip: buildHtmlClip,
         /** W10: ツリーの clipboard の属性名（送り手 = notes-file-panel.js / 受け手 = 4 面） */
         TREE_CLIP_ATTR: 'data-fractal-tree-clip',
+        LINK_ONLY_MIME: LINK_ONLY_MIME,
+        hasLinkOnlyDrag: hasLinkOnlyDrag,
+        readLinkOnlyDrag: readLinkOnlyDrag,
+        inAppLinkMarkdown: inAppLinkMarkdown,
     };
 })();

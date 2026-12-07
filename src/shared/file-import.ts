@@ -142,11 +142,10 @@ export function importFilesCore(
             throw new Error(`Invalid file name: ${item.name}`);
         }
 
-        const uniqueName = generateUniqueFileName(fileDir, safeName);
+        // 同じ名前（壊れた symlink も）は空いた名前にして 'wx' で書く（symlink の先・前からあるファイルに書かない —
+        // L-20261124-same-name-copy-overwrites-dest。canvas の writeNewAssetFile と同じ書き方）
+        const uniqueName = writeUniqueFile(fileDir, safeName, item.buffer);
         const destPath = path.join(fileDir, uniqueName);
-
-        // Write file
-        fs.writeFileSync(destPath, item.buffer);
 
         // Calculate relative path from outDir
         const relativePath = path.relative(outDir, destPath).replace(/\\/g, '/');
@@ -165,24 +164,36 @@ export function importFilesCore(
 // ────────────────────────────────────────────
 
 /**
- * Generate unique filename preserving original name with collision suffix.
+ * Write buffer under a unique filename preserving the original name with collision suffix.
  * Examples: report.pdf, report-1.pdf, report-2.pdf
+ * A name is taken when anything is there (lstat — a broken symlink too); the write uses 'wx',
+ * so it never follows a symlink or overwrites a file created in between (EEXIST → next name).
  *
- * @param targetDir  Directory to check for existing files
+ * @param targetDir  Directory to write into
  * @param originalName  Original filename
- * @returns Unique filename
+ * @param buffer  File content
+ * @returns The filename written
  */
-function generateUniqueFileName(targetDir: string, originalName: string): string {
+function writeUniqueFile(targetDir: string, originalName: string, buffer: Buffer): string {
     const ext = path.extname(originalName);
     const baseName = path.basename(originalName, ext);
 
-    let candidate = originalName;
-    let suffix = 0;
-
-    while (fs.existsSync(path.join(targetDir, candidate))) {
-        suffix++;
-        candidate = `${baseName}-${suffix}${ext}`;
+    for (let suffix = 0; suffix < MAX_UNIQUE_NAME_TRIES; suffix++) {
+        const candidate = suffix === 0 ? originalName : `${baseName}-${suffix}${ext}`;
+        const dest = path.join(targetDir, candidate);
+        // 使われている名前か（lstat — 壊れた symlink も使われている。existsSync は先をたどるので「無い」と見てしまう）
+        try { fs.lstatSync(dest); continue; } catch { /* 空いている */ }
+        try {
+            fs.writeFileSync(dest, buffer, { flag: 'wx' });
+        } catch (e) {
+            // 同時に同じ名前を取られた → 次の名前
+            if ((e as NodeJS.ErrnoException).code === 'EEXIST') { continue; }
+            throw e;
+        }
+        return candidate;
     }
-
-    return candidate;
+    throw new Error(`No free file name for ${originalName}`);
 }
+
+/** 空いた名前を探す回数の上限（同じ名前がこれだけあれば諦める） */
+const MAX_UNIQUE_NAME_TRIES = 100000;

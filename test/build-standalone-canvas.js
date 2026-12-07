@@ -17,6 +17,12 @@
  *   messages                    host へ送られたメッセージ（{ type, ... }）
  *   setLinkStubs(map)           url → { title, excerpt, kind } | { missing:true }（未登録は missing）
  *   setPathStubs(map)           path → fractal://（未登録は null）| { imageSrc } | { imageError }（画像のファイルのパス — D8）
+ *                               | { fileSrc, fileName, fileSize } | { fileError }（画像でないファイルのパス — round2 D1）
+ *   setFileStubs(map)           ファイルのカード（round2）: src → { missing, size? }（resolveCanvasFiles の返事。未登録は missing:false）。
+ *                               map.__save = { error } なら画像でないファイルの保存（saveCanvasImage の asFile）は失敗を返す
+ *   setLinkCandidates(list, opts?) 「リンクを置く」のポップアップの候補（round2 D5 — requestCanvasLinkCandidates の返事
+ *                               canvasLinkCandidates { requestId, candidates: list }）。opts.hold = true なら返事を返さない
+ *                               （test が __testApi.replyLinkCandidates() で返す — 読み込み中の表示・遅れて届いた返事）
  *   sendHostMessage(msg)        host → webview のメッセージを送る
  */
 
@@ -77,10 +83,29 @@ const testCanvasHostBridge = `
         },
         openLink: function(href) { post({ type: 'openLink', href: href }); },
         openLinkInNewTab: function(href) { post({ type: 'openCanvasLinkInNewTab', href: href }); },
-        saveCanvasImage: function(requestId, dataUrl, fileName) {
+        saveCanvasImage: function(requestId, dataUrl, fileName, opts) {
+            if (opts && opts.asFile) {
+                // round2 D1: 画像でないファイル — host は files/ へ写して { src, name, size } を返す（大きさは data URL の中身から）
+                post({ type: 'saveCanvasImage', requestId: requestId, dataUrl: dataUrl, fileName: fileName, asFile: true });
+                var fail = api.fileStubs && api.fileStubs.__save;
+                if (fail && fail.error) { deliver({ type: 'canvasImageSaved', requestId: requestId, asFile: true, error: fail.error }); return; }
+                var b64 = String(dataUrl || '').replace(/^[^,]*,/, '');
+                var size = Math.max(0, Math.floor(b64.length * 3 / 4) - (/==$/.test(b64) ? 2 : (/=$/.test(b64) ? 1 : 0)));
+                deliver({ type: 'canvasImageSaved', requestId: requestId, asFile: true, src: 'files/' + fileName, name: fileName, size: size });
+                return;
+            }
             post({ type: 'saveCanvasImage', requestId: requestId, dataUrl: dataUrl, fileName: fileName });
             api.imageSeq++;
             deliver({ type: 'canvasImageSaved', requestId: requestId, src: 'images/pasted-' + api.imageSeq + '.png' });
+        },
+        // round2 D3: ファイルのカードを開く（host が files/ の中か確かめる — ここは記録だけ）
+        openCanvasFile: function(src) { post({ type: 'openCanvasFile', src: src }); },
+        resolveCanvasFiles: function(srcs) {
+            post({ type: 'resolveCanvasFiles', srcs: srcs.slice() });
+            deliver({ type: 'canvasFilesResolved', results: srcs.map(function(s) {
+                var st = api.fileStubs && api.fileStubs[s];
+                return st ? Object.assign({ src: s }, st) : { src: s, missing: false };
+            }) });
         },
         resolveCanvasPastePaths: function(requestId, paths) {
             post({ type: 'resolveCanvasPastePaths', requestId: requestId, paths: paths.slice() });
@@ -91,11 +116,24 @@ const testCanvasHostBridge = `
                 return { path: p, link: s || null };
             }) });
         },
+        // round2 D5: 「リンクを置く」のポップアップの候補（host の listCanvasLinkCandidates の代わり — setLinkCandidates の一覧を返す）
+        requestCanvasLinkCandidates: function(requestId) {
+            post({ type: 'requestCanvasLinkCandidates', requestId: requestId });
+            api.pendingCandidateRequests = (api.pendingCandidateRequests || []).concat([requestId]);
+            if (!api.holdCandidates) { api.replyLinkCandidates(); }
+        },
         setCanvasViewState: function(view) { post({ type: 'setCanvasViewState', view: view }); },
         onMessage: function(handler) { window.__hostMessageHandler = handler; }
     };
     api.setLinkStubs = function(map) { api.linkStubs = map || {}; };
     api.setPathStubs = function(map) { api.pathStubs = map || {}; };
+    api.setFileStubs = function(map) { api.fileStubs = map || {}; };
+    api.setLinkCandidates = function(list, opts) { api.linkCandidates = list || []; api.holdCandidates = !!(opts && opts.hold); };
+    api.replyLinkCandidates = function() {
+        var ids = api.pendingCandidateRequests || [];
+        api.pendingCandidateRequests = [];
+        ids.forEach(function(id) { deliver({ type: 'canvasLinkCandidates', requestId: id, candidates: (api.linkCandidates || []).slice() }); });
+    };
     api.sendHostMessage = function(m) { if (window.__hostMessageHandler) { window.__hostMessageHandler(m); } };
     api.getSavedText = function() { return api.saves.length ? api.saves[api.saves.length - 1] : null; };
     api.getSaved = function() { var t = api.getSavedText(); return t ? JSON.parse(t) : null; };

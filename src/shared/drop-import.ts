@@ -32,6 +32,34 @@ export type DropImportItem =
     | { kind: 'file'; name: string; bytes: Uint8Array };
 
 /**
+ * spec 20261207-0013-outliner-image-drop: アウトライナーのノードに画像を D&D したときの付き方（webview が落とした位置で決めて送る）。
+ * - 'attach'（ノードの上 = 中央 — D1）: 画像は今までどおり images/ に保存して kind 'image' で返す。webview がそのノードの images に足す
+ * - 'file'（ノードの上下 = あいだ — D2）: 画像も 📎 と同じく files/ に元の名前（あれば空いた名前）で保存して kind 'file' で返す。
+ *   webview が兄弟の 📎 ノード（text = ファイル名・filePath = files/…）を 1 枚ごとに作る
+ * 無い（mindmap・root の末尾・ほかの経路）ときは今までどおり。画像以外（md・ファイル）はどちらでも今までどおり。
+ */
+export type DropImageMode = 'attach' | 'file';
+
+export interface DropImportOpts {
+    imageMode?: DropImageMode;
+}
+
+/** webview から届いた値を clamp する（知らない値は undefined = 今までどおり） */
+export function normalizeDropImageMode(v: unknown): DropImageMode | undefined {
+    return v === 'attach' || v === 'file' ? v : undefined;
+}
+
+/** FileReader.readAsDataURL の中身 → bytes（files/ に元のまま書く用。MIME は見ない）。data: でなければ null */
+function bytesOfDataUrl(dataUrl: string): Buffer | null {
+    if (typeof dataUrl !== 'string' || !/^data:/i.test(dataUrl)) { return null; }
+    const comma = dataUrl.indexOf(',');
+    if (comma < 0) { return null; }
+    const body = dataUrl.slice(comma + 1);
+    if (/;base64$/i.test(dataUrl.slice(0, comma))) { return Buffer.from(body, 'base64'); }
+    try { return Buffer.from(decodeURIComponent(body), 'utf8'); } catch { return Buffer.from(body, 'utf8'); }
+}
+
+/**
  * spec 20261119-1746: HTML を参照先ごと運んだ結果のうち、知らせる分（name = 取り込んだ HTML の名前）。
  * provider は notifyHtmlAssetResults([{ name, result: html }]) に渡す（createDropImportHandler の onHtmlAssets）。
  */
@@ -121,12 +149,23 @@ export function saveImageBuffer(
     ctx: { imageDir: string; outDir: string; getDisplayUri?: (p: string) => string }
 ): { imagePath: string; displayUri: string } {
     const ext = (extHint || 'png').replace('jpeg', 'jpg');
-    const fileName = `image_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
     if (!fs.existsSync(ctx.imageDir)) {
         fs.mkdirSync(ctx.imageDir, { recursive: true });
     }
-    const destPath = path.join(ctx.imageDir, fileName);
-    fs.writeFileSync(destPath, buffer);
+    // 同じ名前のファイル（壊れた symlink も — lstat）があれば別の名前にする。書くのは 'wx'（symlink の先・間に作られたファイルに
+    // 書かない — EEXIST なら次の名前。L-20261124-same-name-copy-overwrites-dest）
+    let destPath = '';
+    for (;;) {
+        destPath = path.join(ctx.imageDir, `image_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`);
+        try { fs.lstatSync(destPath); continue; } catch { /* 空いている */ }
+        try {
+            fs.writeFileSync(destPath, buffer, { flag: 'wx' });
+            break;
+        } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'EEXIST') { continue; }
+            throw e;
+        }
+    }
     const imagePath = path.relative(ctx.outDir, destPath).replace(/\\/g, '/');
     const displayUri = ctx.getDisplayUri ? ctx.getDisplayUri(destPath) : destPath;
     return { imagePath, displayUri };
@@ -208,14 +247,17 @@ export function dropUnresolvedRefsOf(results: DropImportResult[]): Array<{ name:
  *
  * spec 20261119-1746 D4: 中身だけ届く（元の場所が分からない）ので参照先は運べない。本体だけ入れ、
  * HTML・md の結果に unresolvedRefs（ローカル参照の数）を載せる。ほかは今のまま。
+ * spec 20261207-0013 D2: opts.imageMode === 'file'（ノードの上下）なら画像もファイルの組に入れる（files/・元の名前・kind 'file'）。
  *
  * @param items Array of drop import items with kind, name, and content/dataUrl/bytes
  * @param ctx   Context with directories for file placement
+ * @param opts  imageMode（DropImageMode）
  * @returns Array of results maintaining original order
  */
 export async function processDropFilesImport(
     items: DropImportItem[],
-    ctx: DropImportContext
+    ctx: DropImportContext,
+    opts?: DropImportOpts
 ): Promise<DropImportResult[]> {
     // Group items by kind while preserving original indices
     interface IndexedItem { item: DropImportItem; idx: number }
@@ -225,12 +267,21 @@ export async function processDropFilesImport(
         file: []
     };
 
-    items.forEach((item, idx) => {
-        groups[item.kind].push({ item, idx });
-    });
-
     // Initialize results array
     const results: DropImportResult[] = new Array(items.length);
+
+    items.forEach((item, idx) => {
+        if (item.kind === 'image' && opts?.imageMode === 'file') {
+            const bytes = bytesOfDataUrl(item.dataUrl);
+            if (!bytes) {
+                results[idx] = { kind: 'image', ok: false, name: item.name, error: 'Invalid dataUrl format' };
+                return;
+            }
+            groups.file.push({ item: { kind: 'file', name: item.name, bytes }, idx });
+            return;
+        }
+        groups[item.kind].push({ item, idx });
+    });
 
     // Process md group
     if (groups.md.length > 0) {
@@ -327,14 +378,17 @@ export async function processDropFilesImport(
  * - spec 20261119-1746 D3: .md は画像・📎・subpage を正典 copyMdPasteAssets で運ぶ（containment = md のフォルダ）
  * - spec 20261119-1746 A3: HTML は参照先ごと（画像 → ctx.imageDir・ほか → ctx.fileDir。containment = HTML のフォルダ）。
  *   結果の html に運べなかった分（外・失敗・上限）を載せる（provider が 1 回知らせる）
+ * - spec 20261207-0013 D2: opts.imageMode === 'file'（ノードの上下）なら画像もファイルの組（importFiles → files/・元の名前）
  *
  * @param uris Array of file:// / vscode-remote:// URIs from dataTransfer.getData(...)
  * @param ctx    Context with directories for file placement
+ * @param opts   imageMode（DropImageMode）
  * @returns Array of results maintaining original order
  */
 export async function processDropVscodeUrisImport(
     uris: string[],
-    ctx: DropImportContext
+    ctx: DropImportContext,
+    opts?: DropImportOpts
 ): Promise<DropImportResult[]> {
     // Parse URIs and classify by kind, preserving original indices
     interface ParsedUri {
@@ -397,7 +451,7 @@ export async function processDropVscodeUrisImport(
     for (const p of parsed) {
         if (p.kind === 'md') {
             mdPaths.push({ fsPath: p.fsPath, idx: p.idx });
-        } else if (p.kind === 'image') {
+        } else if (p.kind === 'image' && opts?.imageMode !== 'file') {
             imagePaths.push({ fsPath: p.fsPath, name: path.basename(p.fsPath), idx: p.idx });
         } else if (isHtmlFileName(path.basename(p.fsPath))) {
             htmlPaths.push({ fsPath: p.fsPath, idx: p.idx });
@@ -524,17 +578,21 @@ export interface DropImportHandlerDeps {
  *
  * Removes duplication across outlinerProvider.ts (standalone) and
  * notesEditorProvider.ts (Notes mode), and across Finder vs Explorer paths.
+ *
+ * spec 20261207-0013: imageDrop（webview が落とした位置で決めた DropImageMode）を processor に渡し、
+ * dropFilesResult にも載せて返す（webview は 'attach' のときだけ画像をそのノードの images に足す）。
  */
 export function createDropImportHandler<P>(
-    processor: (payload: P, ctx: DropImportContext) => Promise<DropImportResult[]>,
+    processor: (payload: P, ctx: DropImportContext, opts?: DropImportOpts) => Promise<DropImportResult[]>,
     deps: DropImportHandlerDeps
-): (payload: P, targetNodeId: string | null, position: string) => Promise<void> {
-    return async (payload, targetNodeId, position) => {
+): (payload: P, targetNodeId: string | null, position: string, imageDrop?: unknown) => Promise<void> {
+    return async (payload, targetNodeId, position, imageDrop) => {
         const ctx: DropImportContext = {
             ...deps.resolveDirs(),
             getDisplayUri: deps.getDisplayUri
         };
-        const results = await processor(payload, ctx);
+        const imageMode = normalizeDropImageMode(imageDrop);
+        const results = await processor(payload, ctx, imageMode ? { imageMode } : undefined);
         const failed = results.filter(r => !r.ok) as Array<Extract<DropImportResult, { ok: false }>>;
         if (failed.length > 0 && deps.onFailed) {
             deps.onFailed(failed.map(f => f.name));
@@ -555,7 +613,7 @@ export function createDropImportHandler<P>(
             const { html: _h, attachedHtml: _a, ...rest } = r as DropImportResult & { html?: unknown; attachedHtml?: unknown };
             return rest as DropImportResult;
         });
-        deps.postMessage({ type: 'dropFilesResult', results: forWebview, targetNodeId, position });
+        deps.postMessage({ type: 'dropFilesResult', results: forWebview, targetNodeId, position, ...(imageMode ? { imageDrop: imageMode } : {}) });
     };
 }
 

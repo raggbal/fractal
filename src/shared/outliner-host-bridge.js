@@ -121,13 +121,13 @@
             api.postMessage({ type: 'importFolderDialog', targetNodeId: targetNodeId });
         },
 
-        // D&D ファイルインポート
-        dropFilesImport: function(items, targetNodeId, position) {
-            api.postMessage({ type: 'dropFilesImport', items: items, targetNodeId: targetNodeId, position: position });
+        // D&D ファイルインポート（imageDrop: 画像の付き方 'attach' / 'file' — spec 20261207-0013。無ければ今までどおり）
+        dropFilesImport: function(items, targetNodeId, position, imageDrop) {
+            api.postMessage({ type: 'dropFilesImport', items: items, targetNodeId: targetNodeId, position: position, imageDrop: imageDrop });
         },
         // v12 拡張: VSCode Explorer D&D
-        dropVscodeUrisImport: function(uris, targetNodeId, position) {
-            api.postMessage({ type: 'dropVscodeUrisImport', uris: uris, targetNodeId: targetNodeId, position: position });
+        dropVscodeUrisImport: function(uris, targetNodeId, position, imageDrop) {
+            api.postMessage({ type: 'dropVscodeUrisImport', uris: uris, targetNodeId: targetNodeId, position: position, imageDrop: imageDrop });
         },
         notifyDropFolderRejected: function(folders) {
             api.postMessage({ type: 'notifyDropFolderRejected', folders: folders });

@@ -40,7 +40,6 @@
             window.addEventListener('message', function(e) { handler(e.data); });
         };
         function messages() { return deps.messages || window.__outlinerMessages || {}; }
-        function tmsg(key, fallback) { var m = messages(); return m[key] || fallback; }
 
         var container = null;      // .canvas-container（FractalCanvas の root はこの中の .canvas-host）
         var filePath = null;       // 今開いている canvas（null = 隠している）
@@ -118,11 +117,23 @@
                     if (typeof bridge.openCanvasLinkInNewTab === 'function') { bridge.openCanvasLinkInNewTab(url); }
                     else if (typeof bridge.openCanvasLink === 'function') { bridge.openCanvasLink(url); }
                 },
-                saveCanvasImage: function(requestId, dataUrl, fileName) {
-                    if (typeof bridge.saveCanvasImage === 'function') { bridge.saveCanvasImage(fp, requestId, dataUrl, fileName); }
+                // opts.asFile = 画像でないファイル（round2 D1: host が note の files/ へ写してファイルのカードの src を返す）
+                saveCanvasImage: function(requestId, dataUrl, fileName, opts) {
+                    if (typeof bridge.saveCanvasImage === 'function') { bridge.saveCanvasImage(fp, requestId, dataUrl, fileName, opts); }
                 },
                 resolveCanvasPastePaths: function(requestId, paths) {
                     if (typeof bridge.resolveCanvasPastePaths === 'function') { bridge.resolveCanvasPastePaths(fp, requestId, paths); }
+                },
+                // round2 D3: ファイルのカードを開く（host が src を note の files/ の中か確かめてから、ツリーの添付と同じ開き方で）
+                openCanvasFile: function(src) {
+                    if (typeof bridge.openCanvasFile === 'function') { bridge.openCanvasFile(fp, src); }
+                },
+                resolveCanvasFiles: function(srcs) {
+                    if (typeof bridge.resolveCanvasFiles === 'function') { bridge.resolveCanvasFiles(fp, srcs); }
+                },
+                // round2 D5:「リンクを置く」のポップアップの候補（host がこの note のツリーから返す。選ぶ・置くのは canvas.js）
+                requestCanvasLinkCandidates: function(requestId) {
+                    if (typeof bridge.requestCanvasLinkCandidates === 'function') { bridge.requestCanvasLinkCandidates(fp, requestId); }
                 },
                 setCanvasViewState: function(view) {
                     if (view) { viewStates[fp] = { x: view.x, y: view.y, scale: view.scale }; }
@@ -133,7 +144,7 @@
 
         /**
          * D8: ツリーからの D&D（notes-file-panel.js が積む In-App リンク）→ リンクカード。ツリー以外（外のファイル・文字）は null =
-         * canvas の既定の処理。ツリーの行でリンクにできないもの（添付・フォルダだけ）は true = 何も置かない（text/plain に積まれた
+         * canvas の既定の処理。ツリーの行でリンクにできないもの（フォルダだけ）は true = 何も置かない（text/plain に積まれた
          * 行の id を付箋にしない）。置けなかった行の数はツリーの dragend が 1 回知らせる（__notesCanvasConsumedTreeDrop）
          */
         function extractDropLinks(dt) {
@@ -154,43 +165,24 @@
             return urls.length ? urls : true;
         }
 
-        // ── 右クリック「リンクを置く」（D8）— 選ぶのは host（QuickPick）。置く位置は右クリックした所 ──
-        var menuEl = null;
-        function closeMenu() {
-            if (menuEl && menuEl.parentNode) { menuEl.parentNode.removeChild(menuEl); }
-            menuEl = null;
-            document.removeEventListener('mousedown', onOutsideMenu, true);
+        /**
+         * spec 20261207-0011-canvas-round2 D11 / 20261207-0012 D2: ツリーのコピー（検索結果の「ファイルをコピー」も同じ）の Cmd+V →
+         * リンクカード（md・.out・canvas・添付）。clipboard の text/html の data-fractal-tree-clip を host へ渡す（host が 1 件ずつ台帳から
+         * 引き直して In-App リンクにし canvasInsertLinks で返す。実体は動かさない・複製しない — cut でも）。ツリーの clipboard で
+         * なければ null = canvas の既定（text/plain のパスの解決）。getData は paste の中で同期で読む
+         */
+        function extractPasteLinks(cd) {
+            var bp = window.__batchPayload;
+            if (!cd || !filePath || !bp || typeof bp.readHtmlClipMeta !== 'function' || typeof bridge.pasteTreeClip !== 'function') { return null; }
+            var html = '';
+            try { html = cd.getData('text/html') || ''; } catch (e) { return null; }
+            var meta = bp.readHtmlClipMeta(html, bp.TREE_CLIP_ATTR);
+            if (!meta || !Array.isArray(meta.items) || meta.items.length === 0) { return null; }
+            bridge.pasteTreeClip({ items: meta.items, isCut: !!meta.isCut }, { kind: 'canvas', filePath: filePath });
+            return true;
         }
-        function onOutsideMenu(ev) { if (menuEl && !menuEl.contains(ev.target)) { closeMenu(); } }
-        function onContextMenu(e) {
-            if (!filePath || !window.FractalCanvas) { return; }
-            if (!e.target || !e.target.closest || !e.target.closest('.canvas-viewport')) { return; }
-            if (window.FractalCanvas.isReadOnly && window.FractalCanvas.isReadOnly()) { return; }
-            // 文字の編集中は既定のメニュー（コピー・貼り付け）を残す（canvas.js は contenteditable="plaintext-only" で編集する）
-            if (e.target.closest('[contenteditable]:not([contenteditable="false"]), textarea, input')) { return; }
-            e.preventDefault();
-            closeMenu();
-            var fp = filePath, x = e.clientX, y = e.clientY;
-            menuEl = document.createElement('div');
-            menuEl.className = 'file-panel-context-menu notes-canvas-context-menu';
-            menuEl.style.position = 'fixed';
-            menuEl.style.left = x + 'px';
-            menuEl.style.top = y + 'px';
-            var item = document.createElement('div');
-            item.className = 'file-panel-context-item';
-            item.setAttribute('data-canvas-menu', 'place-link');
-            item.textContent = tmsg('canvasPlaceLink', 'Place link…');
-            item.addEventListener('click', function() {
-                closeMenu();
-                if (typeof bridge.canvasPlaceLink === 'function') { bridge.canvasPlaceLink(fp, x, y); }
-            });
-            menuEl.appendChild(item);
-            document.body.appendChild(menuEl);
-            if (window.__menuPlacement && typeof window.__menuPlacement.place === 'function') {
-                window.__menuPlacement.place(menuEl, { x: x, y: y });
-            }
-            document.addEventListener('mousedown', onOutsideMenu, true);
-        }
+
+        // 右クリック（線のメニュー・「リンクを置く」）は canvas.js が持つ（round2 D4 / D5 — VS Code 単体の custom editor と同じ）
 
         /**
          * canvas を開く（updateData kind='canvas'）。同じ canvas でも作り直す（中身は host が読んだ最新）。
@@ -222,6 +214,7 @@
                 imageBaseUri: msg.imageBaseUri || '',
                 initialView: filePath ? viewStates[filePath] : undefined,
                 extractDropLinks: extractDropLinks,
+                extractPasteLinks: extractPasteLinks,
                 // 空のファイル・id の無い中身の id はファイル名（= 台帳の id = In-App リンクの canvasId — D4）
                 newCanvasDefaults: filePath ? { id: canvasIdOfPath(filePath), title: typeof msg.title === 'string' ? msg.title : '' } : null,
             });
@@ -231,10 +224,6 @@
             if (typeof msg.focusItemId === 'string' && msg.focusItemId && typeof window.FractalCanvas.focusItem === 'function') {
                 window.FractalCanvas.focusItem(msg.focusItemId);
             }
-            if (!c.__notesCanvasCtx) {
-                c.addEventListener('contextmenu', onContextMenu);
-                c.__notesCanvasCtx = true;
-            }
             // タブ復帰の pending を消費（canvas は scroll を持たない — 残すと次の md/out が誤消費する）
             if (window.__notesTabManager && typeof window.__notesTabManager.consumePendingMainRestore === 'function') {
                 window.__notesTabManager.consumePendingMainRestore();
@@ -243,7 +232,6 @@
 
         /** canvas を隠す（destroy = 未送信の保存を flush）。他の面を出すのは呼び出し側 */
         function hideCanvas() {
-            closeMenu();
             if (filePath && window.FractalCanvas) {
                 try { window.FractalCanvas.destroy(); } catch (e) { console.error(e); }
             }
@@ -277,8 +265,9 @@
                 }
                 return;
             }
-            if (msg.type === 'canvasLinksResolved' || msg.type === 'canvasPastePathsResolved' || msg.type === 'canvasImageSaved'
-                || msg.type === 'canvasInsertLinks' || msg.type === 'canvasRefreshLinks' || msg.type === 'canvasImageBaseUri') {
+            if (msg.type === 'canvasLinksResolved' || msg.type === 'canvasPastePathsResolved' || msg.type === 'canvasImageSaved' || msg.type === 'canvasFilesResolved'
+                || msg.type === 'canvasInsertLinks' || msg.type === 'canvasRefreshLinks' || msg.type === 'canvasImageBaseUri'
+                || msg.type === 'canvasLinkCandidates') {
                 if (!filePath || !hostHandler) { return; }
                 if (msg.filePath && msg.filePath !== filePath) { return; }   // 前に開いていた canvas 宛ての返事
                 hostHandler(msg);

@@ -231,6 +231,49 @@
 .canvas-item--missing .canvas-link-title { color: var(--fr-color-danger, #ef4444); }
 .canvas-item--pending .canvas-link-title { font-weight: 400; color: var(--fr-color-text-tertiary, #64646c); }
 
+/* ファイルのカード（spec 20261207-0011-canvas-round2 D1）: 拡張子のアイコン・名前・大きさ。ダブルクリックで開く */
+.canvas-item--file {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.12));
+    border-radius: var(--fr-radius-md, 6px);
+    background: var(--fr-color-bg-elevated, #fff);
+    box-shadow: var(--fr-shadow-1, 0 1px 3px rgba(0, 0, 0, 0.08));
+    overflow: hidden;
+    cursor: pointer;
+}
+.canvas-file-icon { flex: 0 0 auto; display: flex; color: var(--fr-color-text-secondary, #52525b); }
+.canvas-file-icon-svg { width: 24px; height: 24px; stroke-width: 1.75; }
+.canvas-item--file[data-file-kind="pdf"] .canvas-file-icon { color: #dc2626; }
+.canvas-item--file[data-file-kind="doc"] .canvas-file-icon { color: #2563eb; }
+.canvas-item--file[data-file-kind="sheet"] .canvas-file-icon { color: #16a34a; }
+.canvas-item--file[data-file-kind="slides"] .canvas-file-icon { color: #ea580c; }
+.canvas-file-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.canvas-file-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.canvas-file-meta { font-size: 11px; color: var(--fr-color-text-tertiary, #64646c); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.canvas-item--file.canvas-item--missing { border-color: var(--fr-color-danger, #ef4444); }
+.canvas-item--file.canvas-item--missing .canvas-file-meta { color: var(--fr-color-danger, #ef4444); }
+
+/* この版が知らない種類の item（新しい版が足したもの — round2 D2）: 中身は残し、枠だけ描く */
+.canvas-item--unknown {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 6px;
+    border: 1.5px dashed var(--fr-color-border-strong, rgba(0, 0, 0, 0.3));
+    border-radius: var(--fr-radius-md, 6px);
+    background: var(--fr-color-fill-subtle, rgba(0, 0, 0, 0.03));
+    color: var(--fr-color-text-tertiary, #64646c);
+    text-align: center;
+    overflow: hidden;
+}
+.canvas-unknown-label { font-size: 12px; }
+.canvas-unknown-type { font-size: 11px; opacity: 0.8; font-family: var(--fr-font-mono, monospace); overflow-wrap: anywhere; }
+
 .canvas-item--selected { outline: calc(2px * var(--canvas-inv-scale)) solid var(--canvas-accent); outline-offset: calc(2px * var(--canvas-inv-scale)); }
 .canvas-item--frame.canvas-item--selected { outline-style: solid; }
 .canvas-item--connect-target { outline: calc(3px * var(--canvas-inv-scale)) solid var(--fr-color-success, #22c55e); }
@@ -252,19 +295,34 @@
 .canvas-resize-handle--sw { left: 0; top: 100%; cursor: nesw-resize; }
 .canvas-resize-handle--se { left: 100%; top: 100%; cursor: nwse-resize; }
 .canvas-connect-handle {
-    left: calc(100% + 16px * var(--canvas-inv-scale));
-    top: 50%;
     width: calc(14px * var(--canvas-inv-scale));
     height: calc(14px * var(--canvas-inv-scale));
     border-radius: 50%;
     background: var(--canvas-accent);
     cursor: crosshair;
 }
+/* round2 D12: 上下左右の 4 つ（右は今までの場所のまま）。どれも枠から画面の 16px 外・辺の真ん中 */
+.canvas-connect-handle--right { left: calc(100% + 16px * var(--canvas-inv-scale)); top: 50%; }
+.canvas-connect-handle--left { left: calc(-16px * var(--canvas-inv-scale)); top: 50%; }
+.canvas-connect-handle--top { left: 50%; top: calc(-16px * var(--canvas-inv-scale)); }
+.canvas-connect-handle--bottom { left: 50%; top: calc(100% + 16px * var(--canvas-inv-scale)); }
 
 /* --- edges --- */
 .canvas-edge-line { fill: none; stroke: var(--fr-color-connector, #64748b); stroke-width: 2; }
 .canvas-edge-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
 .canvas-edge--selected .canvas-edge-line { stroke: var(--canvas-accent); stroke-width: 3; }
+/* 線の太さ・種類（round2 D4 — g の data-width / data-style。canvas-render.js が正典 CanvasModel.edgeStroke で付ける）。
+   選んだ線は 1 太く。破線・点線の間隔は太さに合わせる（点線 = 長さ 0 の線 + 丸い端） */
+.canvas-edge[data-width="thin"] .canvas-edge-line { stroke-width: 1; }
+.canvas-edge[data-width="thick"] .canvas-edge-line { stroke-width: 4; }
+.canvas-edge--selected[data-width="thin"] .canvas-edge-line { stroke-width: 2; }
+.canvas-edge--selected[data-width="thick"] .canvas-edge-line { stroke-width: 5; }
+.canvas-edge[data-style="dashed"] .canvas-edge-line { stroke-dasharray: 8 6; }
+.canvas-edge[data-style="dashed"][data-width="thin"] .canvas-edge-line { stroke-dasharray: 6 4; }
+.canvas-edge[data-style="dashed"][data-width="thick"] .canvas-edge-line { stroke-dasharray: 14 9; }
+.canvas-edge[data-style="dotted"] .canvas-edge-line { stroke-dasharray: 0 6; stroke-linecap: round; }
+.canvas-edge[data-style="dotted"][data-width="thin"] .canvas-edge-line { stroke-dasharray: 0 4; }
+.canvas-edge[data-style="dotted"][data-width="thick"] .canvas-edge-line { stroke-dasharray: 0 10; }
 .canvas-arrow-head { fill: context-stroke; }
 .canvas-edge-label {
     font-size: 12px;
@@ -323,6 +381,259 @@
 /* hover とキーボードで選んでいる候補は同じ fill-hover（focus は hover に付いて動く） */
 .canvas-connect-menu-item:hover, .canvas-connect-menu-item:focus { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); outline: none; }
 .canvas-connect-menu-item .canvas-icon { width: 14px; height: 14px; color: var(--fr-color-text-secondary, #52525b); }
+
+/* --- 右クリックのメニュー（round2 D4: 線のメニュー / D5:「リンクを置く…」— つなぐ先の候補と同じ menu の形） --- */
+.canvas-context-menu {
+    position: absolute;
+    z-index: var(--fr-z-popup, 400);
+    display: flex;
+    flex-direction: column;
+    min-width: 200px;
+    max-height: calc(100% - 8px);
+    overflow-y: auto;
+    padding: 4px;
+    box-sizing: border-box;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.1));
+    border-radius: var(--fr-radius-lg, 10px);
+    background: var(--fr-color-bg-elevated, #fff);
+    box-shadow: var(--fr-shadow-2, 0 4px 12px rgba(0, 0, 0, 0.12));
+}
+.canvas-context-menu-item {
+    position: relative;
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+    height: 26px;
+    padding: 0 10px 0 26px;   /* 左は ✓ の場所（チェック・ラジオの項目） */
+    border: none;
+    border-radius: var(--fr-radius-sm, 6px);
+    background: transparent;
+    color: var(--fr-color-text-primary, #18181b);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+.canvas-context-menu-item:hover, .canvas-context-menu-item:focus { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); outline: none; }
+.canvas-context-menu-item .canvas-icon { width: 14px; height: 14px; color: var(--fr-color-text-secondary, #52525b); }
+.canvas-context-menu-item .canvas-stroke-preview { flex: 0 0 auto; color: var(--fr-color-text-secondary, #52525b); }
+.canvas-context-menu-item[aria-checked="true"]::before,
+.canvas-context-menu-item[aria-checked="mixed"]::before {
+    position: absolute;
+    left: 9px;
+    font-size: 12px;
+    color: var(--fr-color-primary-strong, #0256c3);
+}
+.canvas-context-menu-item[aria-checked="true"]::before { content: '✓'; }
+.canvas-context-menu-item[aria-checked="mixed"]::before { content: '–'; }
+.canvas-context-menu-item--danger { color: var(--fr-color-danger, #c21d1d); }
+.canvas-context-menu-item--danger .canvas-icon { color: inherit; }
+.canvas-context-menu-header {
+    padding: 6px 10px 2px 26px;
+    font-size: 11px;
+    color: var(--fr-color-text-tertiary, #64646c);
+}
+.canvas-context-menu-sep { flex: 0 0 auto; height: 1px; margin: 4px 6px; background: var(--fr-color-divider, rgba(0, 0, 0, 0.12)); }
+.canvas-context-menu-row { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 8px 4px 26px; }
+/* 色の見本（線の色）: 丸の中に色、選んでいる色は輪 */
+.canvas-context-menu-item.canvas-context-menu-swatch {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid rgba(0, 0, 0, 0.15);
+    border-radius: 50%;
+}
+.canvas-context-menu-item.canvas-context-menu-swatch::before { content: none !important; }
+.canvas-context-menu-item.canvas-context-menu-swatch:hover,
+.canvas-context-menu-item.canvas-context-menu-swatch:focus { outline: 2px solid var(--fr-color-fill-active, rgba(0, 0, 0, 0.2)); outline-offset: 1px; }
+.canvas-context-menu-item.canvas-context-menu-swatch[aria-checked="true"] { outline: 2px solid var(--canvas-accent); outline-offset: 1px; }
+.canvas-context-menu-swatch--default { background: var(--fr-color-connector, #64748b); }
+
+/* --- ツールバーの「線の種類」の選択肢（round2 D4） --- */
+.canvas-edge-style-popover {
+    position: absolute;
+    top: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    gap: 2px;
+    padding: 6px;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.1));
+    border-radius: var(--fr-radius-md, 6px);
+    background: var(--fr-color-bg-elevated, #fff);
+    box-shadow: var(--fr-shadow-2, 0 4px 12px rgba(0, 0, 0, 0.12));
+}
+.canvas-edge-style-popover[hidden] { display: none; }
+.canvas-edge-style-option {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: var(--fr-radius-sm, 4px);
+    background: transparent;
+    color: var(--fr-color-text-secondary, #52525b);
+    cursor: pointer;
+}
+.canvas-edge-style-option:hover { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); }
+.canvas-edge-style-option[aria-pressed="true"] { background: var(--fr-color-primary-soft, #e3eeff); color: var(--fr-color-primary-strong, #0256c3); }
+.canvas-edge-style-option[aria-pressed="mixed"] { background: var(--fr-color-fill-active, rgba(0, 0, 0, 0.085)); }
+.canvas-stroke-preview { display: block; pointer-events: none; }
+
+/* --- 「リンクを置く」のポップアップ（round2 D5: 検索欄・「サブページも含める」・候補の一覧） --- */
+.canvas-link-picker {
+    position: absolute;
+    z-index: var(--fr-z-popup, 400);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 360px;
+    max-width: calc(100% - 8px);
+    max-height: min(420px, calc(100% - 8px));
+    padding: 8px;
+    box-sizing: border-box;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.1));
+    border-radius: var(--fr-radius-lg, 10px);
+    background: var(--fr-color-bg-elevated, #fff);
+    box-shadow: var(--fr-shadow-2, 0 4px 12px rgba(0, 0, 0, 0.12));
+    font-size: 13px;
+}
+.canvas-link-picker-search {
+    flex: 0 0 auto;
+    height: 28px;
+    padding: 0 8px;
+    box-sizing: border-box;
+    border: 1px solid var(--fr-color-border-strong, rgba(0, 0, 0, 0.3));
+    border-radius: var(--fr-radius-sm, 6px);
+    background: var(--fr-color-bg-canvas, #fff);
+    color: var(--fr-color-text-primary, #18181b);
+    font: inherit;
+    font-size: 13px;
+    outline: none;
+}
+.canvas-link-picker-search:focus { border-color: var(--canvas-accent); }
+.canvas-link-picker-sub { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; font-size: 12px; color: var(--fr-color-text-secondary, #52525b); cursor: pointer; }
+.canvas-link-picker-list { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.canvas-link-picker-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 4px 8px;
+    border-radius: var(--fr-radius-sm, 6px);
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+}
+.canvas-link-picker-item--sub { padding-left: 22px; }
+.canvas-link-picker-item--active { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); }
+.canvas-link-picker-kind { flex: 0 0 auto; font-size: 10px; color: var(--fr-color-text-tertiary, #64646c); text-transform: uppercase; letter-spacing: 0.04em; }
+.canvas-link-picker-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fr-color-text-primary, #18181b); }
+.canvas-link-picker-context { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--fr-color-text-tertiary, #64646c); }
+.canvas-link-picker-status { flex: 0 0 auto; font-size: 12px; color: var(--fr-color-text-tertiary, #64646c); }
+.canvas-link-picker-status:empty { display: none; }
+
+/* --- 浮くパネル（round2 D14: 選んだものの上 — 上に余地が無ければ下 — に、選んだものでできる操作だけ。
+       docs/design/modern-2026.md §7.7 の浮く toolbar の形: ボタン 28 × 28・角 6px・icon 16px・群の区切り 1px × 16px） --- */
+.canvas-float-panel {
+    position: absolute;
+    z-index: 6;   /* ヘッダーの toolbar（5）・ミニマップ（4）の上、候補・メニュー・ポップアップ（--fr-z-popup）の下 */
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px;
+    box-sizing: border-box;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.1));
+    border-radius: var(--fr-radius-lg, 10px);
+    background: var(--fr-color-bg-elevated, #fff);
+    box-shadow: var(--fr-shadow-3, 0 2px 6px rgba(17, 17, 20, 0.06), 0 12px 32px rgba(17, 17, 20, 0.14));
+    white-space: nowrap;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.canvas-float-panel[hidden], .canvas-float-pop[hidden] { display: none; }
+.canvas-float-btn {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: var(--fr-radius-sm, 6px);
+    background: transparent;
+    color: var(--fr-color-text-secondary, #52525b);
+    font: inherit;
+    cursor: pointer;
+}
+.canvas-float-btn .canvas-icon { width: 16px; height: 16px; }
+.canvas-float-btn:hover:not(:disabled) { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); color: var(--fr-color-text-primary, #18181b); }
+.canvas-float-btn:disabled { opacity: 0.3; cursor: default; }
+.canvas-float-btn:focus { outline: none; }
+.canvas-float-btn:focus-visible { outline: 2px solid var(--fr-color-focus-ring, #3b82f6); outline-offset: 1px; }
+/* 切り替え（矢印の端・形）の ON = primary-soft + primary-strong。選んだものの一部だけ ON = fill-active（ヘッダーの toolbar と同じ） */
+.canvas-float-btn[aria-pressed="true"] { background: var(--fr-color-primary-soft, #e3eeff); color: var(--fr-color-primary-strong, #0256c3); }
+.canvas-float-btn[aria-pressed="mixed"] { background: var(--fr-color-fill-active, rgba(0, 0, 0, 0.085)); }
+.canvas-float-btn[aria-expanded="true"] { background: var(--fr-color-fill-active, rgba(0, 0, 0, 0.085)); }
+.canvas-float-btn--danger:hover:not(:disabled) { background: var(--fr-color-danger-soft, #fde8e8); color: var(--fr-color-danger, #c21d1d); }
+/* 色のボタン: 今の色の丸（矢印の既定の色は線の色） */
+.canvas-float-dot {
+    display: block;
+    width: 14px;
+    height: 14px;
+    box-sizing: border-box;
+    border: 1px solid rgba(0, 0, 0, 0.15);
+    border-radius: 50%;
+    pointer-events: none;
+}
+.canvas-float-dot--default { background: var(--fr-color-connector, #64748b); }
+.canvas-float-sep { flex: 0 0 auto; width: 1px; height: 16px; margin: 0 4px; background: var(--fr-color-border, rgba(0, 0, 0, 0.1)); }
+/* パネルのボタンの選択肢（色・線の種類・太さ・線の色）: 選んだものから離れる側（パネルが上なら上）に出す */
+.canvas-float-pop {
+    position: absolute;
+    display: grid;
+    gap: 4px;
+    padding: 6px;
+    box-sizing: border-box;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.1));
+    border-radius: var(--fr-radius-lg, 10px);
+    background: var(--fr-color-bg-elevated, #fff);
+    box-shadow: var(--fr-shadow-2, 0 4px 12px rgba(0, 0, 0, 0.12));
+}
+.canvas-float-pop--colors { grid-template-columns: repeat(10, 20px); }
+.canvas-float-pop--strokes { grid-template-columns: repeat(3, auto); gap: 2px; }
+.canvas-float-option {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: var(--fr-radius-sm, 6px);
+    background: transparent;
+    color: var(--fr-color-text-secondary, #52525b);
+    cursor: pointer;
+}
+.canvas-float-option:hover { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); }
+.canvas-float-option[aria-pressed="true"] { background: var(--fr-color-primary-soft, #e3eeff); color: var(--fr-color-primary-strong, #0256c3); }
+.canvas-float-option[aria-pressed="mixed"] { background: var(--fr-color-fill-active, rgba(0, 0, 0, 0.085)); }
+.canvas-float-option:focus { outline: none; }
+.canvas-float-option:focus-visible { outline: 2px solid var(--fr-color-focus-ring, #3b82f6); outline-offset: 1px; }
+.canvas-float-option.canvas-float-swatch {
+    width: 20px;
+    height: 20px;
+    box-sizing: border-box;
+    border: 1px solid rgba(0, 0, 0, 0.15);
+    border-radius: 50%;
+}
+.canvas-float-option.canvas-float-swatch:hover { outline: 2px solid var(--fr-color-fill-active, rgba(0, 0, 0, 0.2)); outline-offset: 1px; }
+.canvas-float-option.canvas-float-swatch[aria-pressed="true"],
+.canvas-float-option.canvas-float-swatch[aria-pressed="mixed"] { outline: 2px solid var(--canvas-accent); outline-offset: 1px; }
+/* 既定の色（線の色）の見本は押した状態・hover でも線の色のまま（選んだ印は輪だけ） */
+.canvas-float-option.canvas-float-swatch--default { background: var(--fr-color-connector, #64748b); }
 
 /* --- rubber band --- */
 .canvas-rubber {

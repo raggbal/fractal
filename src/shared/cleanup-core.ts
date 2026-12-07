@@ -162,6 +162,8 @@ export function addNotesFilesToLiveSet(structure: any, mainFolderPath: string, l
  * spec 20261201-1713-canvas D5: note 直下の .canvas の画像（item.src = canvas からの相対パス）を live 化する。
  * これが無いと Clean Unused Files が canvas の画像を orphan-image として消す（canvas は .out / md のどちらの走査にも出ない）。
  * 壊れた / 未知の version の canvas も読める範囲で数える（消しすぎない側）。
+ * spec 20261207-0011-canvas-round2 D10: ファイルのカードの実体（files/）も同じく使用中（`..` を含む src は数えない — 正典 isSafeFileSrc。
+ * 壊れた / 未知の version の canvas は中身の "src" を全部拾うのでファイルのカードも数える）
  */
 export function addCanvasImagesToLiveSet(mainFolderPath: string, liveImages: Set<string>, liveFiles?: Set<string>): void {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -174,6 +176,10 @@ export function addCanvasImagesToLiveSet(mainFolderPath: string, liveImages: Set
             const text = fs.readFileSync(path.join(mainFolderPath, e.name), 'utf8');
             const parsed = canvasModel.parseCanvas(text);
             const srcs: string[] = parsed.canvas ? (canvasModel.listImageSrcs(parsed.canvas) as string[]).slice() : [];
+            if (parsed.canvas) { srcs.push(...(canvasModel.listFileSrcs(parsed.canvas) as string[]).filter((s) => canvasModel.isSafeFileSrc(s))); }
+            // round2 D2: 書ける canvas でも、この版が知らない種類の item・欄（新しい版が version を上げずに足したもの）が指す src を拾う
+            // （どの種類が何を使うか分からないので "src" を全部 — 多めに数える側。L-20261202-new-file-kind-sites）
+            if (parsed.ok && !parsed.readOnly && parsed.canvas) { srcs.push(...(canvasModel.listUnknownSrcsLoose(parsed.canvas) as string[])); }
             // 壊れた JSON・未知の version は中身の "src" を全部拾う（JSON として読めなくても使っている画像を消さない — D6 / D9）
             if (!parsed.ok || parsed.readOnly) { srcs.push(...(canvasModel.listImageSrcsLoose(text) as string[])); }
             for (const src of srcs) {
@@ -588,11 +594,14 @@ export async function scanSingleNoteCore(mainFolderPath: string): Promise<Cleanu
         }
     }
 
+    // listAllMd・listAllImages は note の下を全部たどる（files/ の中も）。添付として使っている実体（liveFiles = node.filePath の 📎・
+    // ツリーの添付・md の 📎・canvas のファイルのカード）は、拡張子が md・画像でも md・画像の孤児にしない（消しすぎない側 —
+    // spec 20261207-0013 D2 の上下に落とした画像の 📎・20261207-0011 D10 の .md のファイルのカード）
     const allMd = await listAllMd(mainFolderPath);
-    const orphanMd = allMd.filter(p => !liveMd.has(p));
+    const orphanMd = allMd.filter(p => !liveMd.has(p) && !liveFiles.has(p));
 
     const allImages = await listAllImages(mainFolderPath);
-    const orphanImages = allImages.filter(p => !liveImages.has(p));
+    const orphanImages = allImages.filter(p => !liveImages.has(p) && !liveFiles.has(p));
 
     const allFiles = await listAllFiles(mainFolderPath);
     const orphanFiles = allFiles.filter(p => !liveFiles.has(p));

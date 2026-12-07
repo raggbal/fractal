@@ -4,28 +4,38 @@
 //    host（notes-file-manager / outlinerProvider 相当）・MCP・webview はすべてこのファイルを呼ぶ。
 //
 // 形（D1）:
-//   { version: 1, id, title, items: [{ id, type, x, y, w, h, text?, color?, shape?, link?, src? }],
-//     edges: [{ id, from, to, label?, color?, fromEnd?, toEnd? }] }
+//   { version: 1 | 2, id, title, items: [{ id, type, x, y, w, h, text?, color?, shape?, link?, src?, name?, size? }],
+//     edges: [{ id, from, to, label?, color?, fromEnd?, toEnd?, style?, width? }] }
 //   - 重なり順は items の並び順（後ろほど手前）
 //   - 表示位置（スクロール・ズーム）はファイルに入れない（webview の状態）
 //   - リンクカードは link（fractal://…）だけを持ち、タイトル・冒頭はファイルに持たない（D2）
 //   - 画像は src に相対パス（D5）
 //   - edge の fromEnd / toEnd は始点（from の側）・終点（to の側）の矢じり（'none' | 'arrow'）。任意の欄（version は 1 のまま —
 //     ADR-0016 Consequences）。無い = 最初の版の描き方（始点 'none'・終点 'arrow'）。既定と同じ値・知らない値は書かない（= 既定）
+//   - spec 20261207-0011-canvas-round2 D1: ファイルのカード { type:'file', src, name, size }（src = canvas からの相対パス — 実体は
+//     note の files/。name = 置いたときのファイル名・size = バイト数）。D4: edge の style（'solid'|'dashed'|'dotted'）・
+//     width（'thin'|'normal'|'thick'）は fromEnd と同じく任意の欄（既定 'solid' / 'normal' と同じ値・知らない値は書かない）
+//   - D2: file の item か既定でない style / width を使った canvas だけ version 2 で書く（使っていなければ 1 のまま。一度 2 に
+//     なったら下げない）。version 2 を知らない版（1.4.3-rc.8 まで）はそれを読み取り専用で開くので、新しい種類・欄が黙って消えない
+//   - D2: この版が知らない item の種類・欄は捨てずに残す（読み・書き出し・コピー貼り付け）。知らない種類の item は動かす・消す・
+//     重なり順・矢印だけ（中身は変えない）。知らない item・欄は version を変えない（書いた版が決めた version のまま）
 //
 // 不変条件:
 //   - items・edges の id は 1 枚の中で一意（normalize で重複は振り直す）
 //   - edge の from / to は存在する item を指す（item を消すと指していた edge も消す）
-//   - 未知の version は読み取り専用（mutator / serialize が例外を投げる — D9）
+//   - この版より新しい version（CURRENT_VERSION より上）は読み取り専用（mutator / serialize が例外を投げる — D9）
 //
-// version を上げるときは UPGRADERS に「旧 version → 次の version」の関数を 1 つ足し、
-// CURRENT_VERSION を上げる（ADR-0016 Consequences）。
+// 形を変えるときは、足すだけ（古い形もそのまま読める）なら新しい種類・欄を使ったときだけ version を上げる（D2 —
+// requiredVersion）。古い形を読み替える必要があるときは UPGRADERS に「旧 version → 次の version」の関数を 1 つ足す（ADR-0016）。
 
 (function () {
     'use strict';
 
-    var CURRENT_VERSION = 1;
-    var ITEM_TYPES = ['sticky', 'text', 'shape', 'frame', 'image', 'link'];
+    /** この版が読み書きできるいちばん新しい version（D2: 新しい種類・欄を使った canvas だけこれで書く） */
+    var CURRENT_VERSION = 2;
+    /** 新しい種類・欄を使っていない canvas の version（古い版でも編集できる形 — D2。新しい canvas もこれ） */
+    var BASE_VERSION = 1;
+    var ITEM_TYPES = ['sticky', 'text', 'shape', 'frame', 'image', 'link', 'file'];
     var SHAPES = ['rect', 'ellipse', 'diamond'];
 
     /** type ごとの既定の大きさ・色 */
@@ -35,24 +45,46 @@
         shape:  { w: 160, h: 100, color: 'blue', shape: 'rect', text: '' },
         frame:  { w: 480, h: 320, text: 'Frame' },
         image:  { w: 240, h: 180, src: '' },
-        link:   { w: 260, h: 104, link: '' }
+        link:   { w: 260, h: 104, link: '' },
+        file:   { w: 240, h: 64, src: '', name: '' }
     };
 
-    /** 書き出しのキー順（安定させる — diff を小さく保つ） */
+    /** 書き出しのキー順（安定させる — diff を小さく保つ。この版が知らない欄はこの後ろに読んだ順で — D2） */
     var CANVAS_KEYS = ['version', 'id', 'title', 'items', 'edges'];
-    var ITEM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'link', 'src'];
-    var EDGE_KEYS = ['id', 'from', 'to', 'label', 'color', 'fromEnd', 'toEnd'];
+    var ITEM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'link', 'src', 'name', 'size'];
+    var EDGE_KEYS = ['id', 'from', 'to', 'label', 'color', 'fromEnd', 'toEnd', 'style', 'width'];
+    /**
+     * 種類ごとにこの版が知っている欄（createItem が作る欄）。ITEM_KEYS に載っていても、その種類が使わない欄（画像の text・name・size、
+     * 付箋の link・src など）は知らない欄として残す（D2: 新しい版がその種類に足した欄を、version を上げなくても消さない）
+     */
+    var ITEM_COMMON_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'color'];
+    var KNOWN_ITEM_KEYS = {
+        sticky: ITEM_COMMON_KEYS.concat(['text']),
+        text: ITEM_COMMON_KEYS.concat(['text']),
+        shape: ITEM_COMMON_KEYS.concat(['text', 'shape']),
+        frame: ITEM_COMMON_KEYS.concat(['text']),
+        image: ITEM_COMMON_KEYS.concat(['src']),
+        link: ITEM_COMMON_KEYS.concat(['link']),
+        file: ITEM_COMMON_KEYS.concat(['src', 'name', 'size'])
+    };
 
     /** edge の端（fromEnd / toEnd）の形と、欄が無いときの形（= 最初の版の描き方: 終点だけ矢じり） */
     var EDGE_ENDS = ['none', 'arrow'];
     var EDGE_END_DEFAULTS = { fromEnd: 'none', toEnd: 'arrow' };
 
-    /** version → 次の version の形へ読み替える関数（いまは無い） */
+    /** edge の線の種類・太さ（D4）と、欄が無いときの形（= 今までの描き方: 実線・ふつう） */
+    var EDGE_STYLES = ['solid', 'dashed', 'dotted'];
+    var EDGE_WIDTHS = ['thin', 'normal', 'thick'];
+    var EDGE_STROKE_DEFAULTS = { style: 'solid', width: 'normal' };
+
+    /** version → 次の version の形へ読み替える関数（いまは無い。BASE_VERSION より古い形だけを読み替える） */
     var UPGRADERS = {
-        // 例: 1: function (c) { c.version = 2; ...; return c; }
+        // 例: 0: function (c) { c.version = 1; ...; return c; }
     };
 
     var MIN_SIZE = 8;
+    /** 知らない種類の item の位置・大きさが数でないときに描く枠の大きさ */
+    var UNKNOWN_ITEM_SIZE = { w: 160, h: 100 };
 
     // ── id ──
 
@@ -96,13 +128,43 @@
         return typeof v === 'string' ? v : (v === undefined || v === null ? '' : String(v));
     }
 
+    function hasOwn(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+
+    /** この版が知っている item の種類か（知らない種類は中身を残すだけ — D2） */
+    function isKnownItemType(type) { return ITEM_TYPES.indexOf(type) >= 0; }
+
+    /**
+     * src の欄のうち、この版が知らない欄（known に無いもの）を dst へ写す（深いコピー）。D2: 新しい版が足した欄を
+     * 読み・書き出し・コピー貼り付けで捨てない。__proto__ は写さない（prototype を差し替えない）
+     */
+    function copyExtraKeys(dst, src, known) {
+        if (!src || typeof src !== 'object') { return dst; }
+        Object.keys(src).forEach(function (k) {
+            if (known.indexOf(k) >= 0 || k === '__proto__' || src[k] === undefined) { return; }
+            dst[k] = clone(src[k]);
+        });
+        return dst;
+    }
+
+    /** ファイルの大きさ（バイト数）。0 以上の数でなければ undefined（欄を書かない） */
+    function fileSizeValue(v) {
+        var n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN);
+        return isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
+    }
+
+    /** src の最後の段（ファイルのカードの name が無いときの名前） */
+    function srcBaseName(src) {
+        var parts = str(src).split(/[\\/]/);
+        return parts[parts.length - 1] || '';
+    }
+
     // ── 作る ──
 
-    /** 空のキャンバス（D1） */
+    /** 空のキャンバス（D1）。version は BASE_VERSION（新しい種類・欄を使ったときに上がる — D2） */
     function createCanvas(opts) {
         opts = opts || {};
         return {
-            version: CURRENT_VERSION,
+            version: BASE_VERSION,
             id: opts.id ? String(opts.id) : randomId('cv'),
             title: str(opts.title),
             items: [],
@@ -138,8 +200,30 @@
             item.shape = SHAPES.indexOf(props.shape) >= 0 ? props.shape : d.shape;
         }
         if (type === 'link') { item.link = str(props.link); }
-        if (type === 'image') { item.src = str(props.src); }
+        if (type === 'image' || type === 'file') { item.src = str(props.src); }
+        if (type === 'file') {
+            // D1: name = 置いたときのファイル名（無ければ src の最後の段）・size = バイト数（分からなければ書かない）
+            item.name = str(props.name) || srcBaseName(item.src);
+            var size = fileSizeValue(props.size);
+            if (size !== undefined) { item.size = size; }
+        }
         return item;
+    }
+
+    /**
+     * この版が知らない種類の item を残す形にする（D2）: 中身はそのまま（深いコピー）。id は canvas の中で空いたもの
+     * （無い・使われている・used にあれば振り直す）。位置・大きさは数にする（描く枠と動かすため。数でなければ既定）
+     */
+    function keepUnknownItem(r, canvas, used) {
+        var it = clone(r);
+        var id = (r.id !== undefined && r.id !== null && r.id !== '') ? String(r.id) : '';
+        it.id = (id && !(used && used[id]) && !findItem(canvas, id)) ? id : uniqueId(canvas, 'i');
+        it.x = num(it.x, 0);
+        it.y = num(it.y, 0);
+        var w = num(it.w, NaN), h = num(it.h, NaN);
+        it.w = w > 0 ? w : UNKNOWN_ITEM_SIZE.w;
+        it.h = h > 0 ? h : UNKNOWN_ITEM_SIZE.h;
+        return it;
     }
 
     /**
@@ -158,6 +242,23 @@
         };
     }
 
+    /**
+     * edge の線の欄（style / width — D4）に書く値。知っている値で既定と違うときだけその値、それ以外（既定と同じ・知らない値・無い）は
+     * undefined = 欄を書かない（読むときは既定 — 実線・ふつう。fromEnd / toEnd と同じ決まり）
+     */
+    function edgeStrokeValue(key, v) {
+        var list = key === 'style' ? EDGE_STYLES : EDGE_WIDTHS;
+        return (list.indexOf(v) >= 0 && v !== EDGE_STROKE_DEFAULTS[key]) ? v : undefined;
+    }
+
+    /** edge の線の形 { style, width }（欄が無い・知らない値なら既定）。描画（線・曲線・矢じり・ミニマップ）とメニューはこれで読む */
+    function edgeStroke(e) {
+        return {
+            style: e && EDGE_STYLES.indexOf(e.style) >= 0 ? e.style : EDGE_STROKE_DEFAULTS.style,
+            width: e && EDGE_WIDTHS.indexOf(e.width) >= 0 ? e.width : EDGE_STROKE_DEFAULTS.width
+        };
+    }
+
     function createEdge(from, to, props, canvas) {
         props = props || {};
         var e = { id: props.id ? String(props.id) : uniqueId(canvas, 'e'), from: String(from), to: String(to) };
@@ -166,7 +267,31 @@
         var fromEnd = edgeEndValue('fromEnd', props.fromEnd), toEnd = edgeEndValue('toEnd', props.toEnd);
         if (fromEnd) { e.fromEnd = fromEnd; }
         if (toEnd) { e.toEnd = toEnd; }
+        var style = edgeStrokeValue('style', props.style), width = edgeStrokeValue('width', props.width);
+        if (style) { e.style = style; }
+        if (width) { e.width = width; }
         return e;
+    }
+
+    // ── version（D2）──
+
+    /**
+     * この中身を書くのに要る version: file の item・既定でない線の種類 / 太さのどれかがあれば 2、無ければ BASE_VERSION。
+     * 知らない item・欄は数えない（書いた版が決めた version のまま — 読んだ version より下げないので残る）
+     */
+    function requiredVersion(canvas) {
+        var items = (canvas && canvas.items) || [], edges = (canvas && canvas.edges) || [];
+        for (var i = 0; i < items.length; i++) { if (items[i] && items[i].type === 'file') { return 2; } }
+        for (var j = 0; j < edges.length; j++) {
+            var e = edges[j];
+            if (e && (edgeStrokeValue('style', e.style) || edgeStrokeValue('width', e.width))) { return 2; }
+        }
+        return BASE_VERSION;
+    }
+
+    /** canvas の version を少なくとも v にする（下げない — 新しい種類・欄を使うのをやめても上げたまま） */
+    function raiseVersion(canvas, v) {
+        if (canvas && !(canvas.version >= v)) { canvas.version = v; }
     }
 
     // ── 読む ──
@@ -178,7 +303,8 @@
      * @returns {{ ok: boolean, canvas: object|null, readOnly: boolean, error?: string, isNew?: boolean }}
      *   - 空文字 / 空白だけ: 新しい空のキャンバス（ok, isNew）
      *   - JSON が壊れている / 形が違う: ok=false, readOnly=true, error='invalid-json'|'invalid-shape'
-     *   - 未知の version: ok=true, readOnly=true, error='unknown-version'（中身はそのまま返す）
+     *   - この版より新しい version（CURRENT_VERSION より上）: ok=true, readOnly=true, error='unknown-version'（中身はそのまま返す）
+     *   - BASE_VERSION〜CURRENT_VERSION: 書ける（version は読んだまま。新しい種類・欄があれば上げる — D2）
      */
     function parseCanvas(text, opts) {
         if (text === undefined || text === null || /^\s*$/.test(String(text))) {
@@ -220,39 +346,48 @@
     }
 
     /**
-     * 古い version を CURRENT_VERSION の形へ読み替える。読み替えられなければ null。
-     * （UPGRADERS[v] は v の形を v+1 の形にして返す）
+     * BASE_VERSION より古い version を BASE_VERSION の形へ読み替える。BASE_VERSION〜CURRENT_VERSION はそのまま（version 2 は
+     * version 1 に欄・種類を足しただけ — D2）。読み替えられなければ null。（UPGRADERS[v] は v の形を v+1 の形にして返す）
      */
     function upgradeCanvas(raw) {
         var c = raw;
         var guard = 0;
-        while (c && c.version < CURRENT_VERSION) {
+        while (c && c.version < BASE_VERSION) {
             var up = UPGRADERS[c.version];
             if (typeof up !== 'function' || guard++ > 100) { return null; }
             c = up(c);
         }
-        return c && c.version === CURRENT_VERSION ? c : null;
+        return c && c.version >= BASE_VERSION && c.version <= CURRENT_VERSION ? c : null;
     }
 
     /**
-     * v1 の形に整える（欠けた欄の既定値・未知の type の除去・id の重複の振り直し・宙に浮いた edge の除去）。
+     * 書ける形に整える（欠けた欄の既定値・id の重複の振り直し・宙に浮いた edge の除去）。この版が知らない種類の item・知らない欄は
+     * 捨てずに残す（D2）。version は読んだまま（BASE_VERSION〜CURRENT_VERSION の外なら BASE_VERSION）で、新しい種類・欄があれば上げる。
      * 新しいオブジェクトを返す（引数は書き換えない）。id が無ければ opts.id（ファイル名）、それも無ければ乱数。
      */
     function normalizeCanvas(raw, opts) {
+        var rv = raw.version;
         var c = {
-            version: CURRENT_VERSION,
+            version: (typeof rv === 'number' && Math.floor(rv) === rv && rv >= BASE_VERSION && rv <= CURRENT_VERSION) ? rv : BASE_VERSION,
             id: raw.id ? String(raw.id) : (opts && opts.id ? String(opts.id) : randomId('cv')),
             title: str(raw.title),
             items: [],
             edges: []
         };
+        copyExtraKeys(c, raw, CANVAS_KEYS);
         var used = Object.create(null);
         (Array.isArray(raw.items) ? raw.items : []).forEach(function (r) {
-            if (!r || typeof r !== 'object' || ITEM_TYPES.indexOf(r.type) < 0) { return; }
-            var props = {};
-            for (var k in r) { if (Object.prototype.hasOwnProperty.call(r, k)) { props[k] = r[k]; } }
-            if (!props.id || used[String(props.id)]) { props.id = null; }
-            var it = createItem(r.type, props, c);
+            // 種類（文字）の無いものは item ではない（捨てる）
+            if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.type !== 'string' || !r.type) { return; }
+            var it;
+            if (isKnownItemType(r.type)) {
+                var props = {};
+                for (var k in r) { if (hasOwn(r, k)) { props[k] = r[k]; } }
+                if (!props.id || used[String(props.id)]) { props.id = null; }
+                it = copyExtraKeys(createItem(r.type, props, c), r, KNOWN_ITEM_KEYS[r.type]);
+            } else {
+                it = keepUnknownItem(r, c, used);
+            }
             while (used[it.id]) { it.id = randomId('i'); }
             used[it.id] = true;
             c.items.push(it);
@@ -260,21 +395,27 @@
         (Array.isArray(raw.edges) ? raw.edges : []).forEach(function (r) {
             if (!r || typeof r !== 'object') { return; }
             var from = str(r.from), to = str(r.to);
+            // 知らない種類の item を指す矢印も残す（両端があれば描く — D2）
             if (!findItem(c, from) || !findItem(c, to) || from === to) { return; }
-            var e = createEdge(from, to, {
-                id: (r.id && !used[String(r.id)]) ? r.id : null, label: r.label, color: r.color, fromEnd: r.fromEnd, toEnd: r.toEnd
-            }, c);
+            var e = copyExtraKeys(createEdge(from, to, {
+                id: (r.id && !used[String(r.id)]) ? r.id : null, label: r.label, color: r.color, fromEnd: r.fromEnd, toEnd: r.toEnd,
+                style: r.style, width: r.width
+            }, c), r, EDGE_KEYS);
             while (used[e.id]) { e.id = randomId('e'); }
             used[e.id] = true;
             c.edges.push(e);
         });
+        raiseVersion(c, requiredVersion(c));
         return c;
     }
 
     // ── 書き込みの可否 ──
 
+    /** 書けるか: version が BASE_VERSION〜CURRENT_VERSION の整数で、items・edges が配列（この版より新しい version は読み取り専用 — D9） */
     function isWritable(canvas) {
-        return !!canvas && canvas.version === CURRENT_VERSION && Array.isArray(canvas.items) && Array.isArray(canvas.edges);
+        var v = canvas && canvas.version;
+        return !!canvas && typeof v === 'number' && Math.floor(v) === v && v >= BASE_VERSION && v <= CURRENT_VERSION
+            && Array.isArray(canvas.items) && Array.isArray(canvas.edges);
     }
 
     function assertWritable(canvas) {
@@ -305,28 +446,39 @@
 
     // ── item の操作 ──
 
-    /** item を足す（props.index があればその位置へ、無ければ最前面）。足した item を返す */
+    /** item を足す（props.index があればその位置へ、無ければ最前面）。足した item を返す。file の item は version 2 にする（D2） */
     function addItem(canvas, type, props) {
         assertWritable(canvas);
         var it = createItem(type, props, canvas);
         if (findItem(canvas, it.id)) { it.id = uniqueId(canvas, 'i'); }
         var idx = props && typeof props.index === 'number' ? Math.max(0, Math.min(canvas.items.length, props.index)) : canvas.items.length;
         canvas.items.splice(idx, 0, it);
+        if (type === 'file') { raiseVersion(canvas, 2); }
         return it;
     }
 
-    /** item の欄を変える（id / type は変えない）。変えた item を返す（無ければ null） */
+    /**
+     * item の欄を変える（id / type は変えない）。変えた item を返す（無ければ null）。
+     * この版が知らない種類の item は位置（x / y）だけ変える（中身・大きさは変えない — D2）
+     */
     function updateItem(canvas, id, patch) {
         assertWritable(canvas);
         var it = findItem(canvas, id);
         if (!it || !patch) { return it; }
+        var known = isKnownItemType(it.type);
         Object.keys(patch).forEach(function (k) {
             if (k === 'id' || k === 'type') { return; }
             var v = patch[k];
             if (k === 'x' || k === 'y') { it[k] = num(v, it[k]); }
+            // 知らない種類の item・その種類が持たない欄（新しい版が足した欄 — D2）は変えない
+            else if (!known || KNOWN_ITEM_KEYS[it.type].indexOf(k) < 0) { return; }
             else if (k === 'w' || k === 'h') { it[k] = Math.max(MIN_SIZE, num(v, it[k])); }
-            else if (k === 'shape') { if (SHAPES.indexOf(v) >= 0 && it.type === 'shape') { it.shape = v; } }
-            else if (ITEM_KEYS.indexOf(k) >= 0) {
+            else if (k === 'shape') { if (SHAPES.indexOf(v) >= 0) { it.shape = v; } }
+            else if (k === 'size') {
+                var size = fileSizeValue(v);
+                if (size !== undefined) { it.size = size; } else if (v === undefined || v === null) { delete it.size; }
+            }
+            else {
                 if (v === undefined || v === null) { delete it[k]; } else { it[k] = str(v); }
             }
         });
@@ -392,17 +544,21 @@
 
     // ── edge の操作 ──
 
-    /** edge を足す。from / to が無い・同じなら null */
+    /** edge を足す。from / to が無い・同じなら null。既定でない線の種類・太さなら version 2 にする（D2） */
     function addEdge(canvas, from, to, props) {
         assertWritable(canvas);
         if (from === to || !findItem(canvas, from) || !findItem(canvas, to)) { return null; }
         var e = createEdge(from, to, props, canvas);
         if (findEdge(canvas, e.id) || findItem(canvas, e.id)) { e.id = uniqueId(canvas, 'e'); }
         canvas.edges.push(e);
+        if (e.style || e.width) { raiseVersion(canvas, 2); }
         return e;
     }
 
-    /** edge の欄を変える（label / color / fromEnd / toEnd）。端は 'none' | 'arrow' — 既定と同じ値・知らない値・null は欄を消す（= 既定） */
+    /**
+     * edge の欄を変える（label / color / fromEnd / toEnd / style / width）。端は 'none' | 'arrow'、style は 'solid' | 'dashed' | 'dotted'、
+     * width は 'thin' | 'normal' | 'thick' — 既定と同じ値・知らない値・null は欄を消す（= 既定）。既定でない style / width で version 2（D2）
+     */
     function updateEdge(canvas, id, patch) {
         assertWritable(canvas);
         var e = findEdge(canvas, id);
@@ -416,6 +572,11 @@
             if (!(k in patch)) { return; }
             var v = edgeEndValue(k, patch[k]);
             if (v) { e[k] = v; } else { delete e[k]; }
+        });
+        ['style', 'width'].forEach(function (k) {
+            if (!(k in patch)) { return; }
+            var v = edgeStrokeValue(k, patch[k]);
+            if (v) { e[k] = v; raiseVersion(canvas, 2); } else { delete e[k]; }
         });
         return e;
     }
@@ -455,25 +616,38 @@
 
     /**
      * fragment を dx, dy ずらして貼る（id は振り直し、edge の from / to も付け替える）。
-     * 貼った item の id を返す。
+     * この版が知らない種類の item・知らない欄もそのまま貼る（D2）。貼った item の id を返す。
      */
     function pasteFragment(canvas, fragment, dx, dy) {
         assertWritable(canvas);
         var map = Object.create(null);
         var ids = [];
         ((fragment && fragment.items) || []).forEach(function (r) {
-            if (!r || ITEM_TYPES.indexOf(r.type) < 0) { return; }
-            var props = clone(r);
-            props.id = null;
-            props.x = num(r.x, 0) + num(dx, 0);
-            props.y = num(r.y, 0) + num(dy, 0);
-            var it = addItem(canvas, r.type, props);
+            if (!r || typeof r !== 'object' || typeof r.type !== 'string' || !r.type) { return; }
+            var it;
+            if (isKnownItemType(r.type)) {
+                var props = clone(r);
+                props.id = null;
+                props.x = num(r.x, 0) + num(dx, 0);
+                props.y = num(r.y, 0) + num(dy, 0);
+                delete props.index;   // addItem の「並びの位置」— 知らない欄の index（中身）は下の copyExtraKeys で残す
+                it = copyExtraKeys(addItem(canvas, r.type, props), r, KNOWN_ITEM_KEYS[r.type]);
+            } else {
+                it = keepUnknownItem(r, canvas, null);
+                it.id = uniqueId(canvas, 'i');
+                it.x += num(dx, 0);
+                it.y += num(dy, 0);
+                canvas.items.push(it);
+            }
             map[r.id] = it.id;
             ids.push(it.id);
         });
         ((fragment && fragment.edges) || []).forEach(function (r) {
             if (!r || !map[r.from] || !map[r.to]) { return; }
-            addEdge(canvas, map[r.from], map[r.to], { label: r.label, color: r.color, fromEnd: r.fromEnd, toEnd: r.toEnd });
+            var e = addEdge(canvas, map[r.from], map[r.to], {
+                label: r.label, color: r.color, fromEnd: r.fromEnd, toEnd: r.toEnd, style: r.style, width: r.width
+            });
+            if (e) { copyExtraKeys(e, r, EDGE_KEYS); }
         });
         return ids;
     }
@@ -509,15 +683,23 @@
 
     // ── 書き出し ──
 
+    /** keys の順に欄を並べ、その後ろにこの版が知らない欄を元の順で（D2: 捨てない。__proto__ は書かない） */
     function ordered(obj, keys) {
         var o = {};
         keys.forEach(function (k) { if (obj[k] !== undefined) { o[k] = obj[k]; } });
+        Object.keys(obj).forEach(function (k) {
+            if (keys.indexOf(k) < 0 && k !== '__proto__' && obj[k] !== undefined) { o[k] = obj[k]; }
+        });
         return o;
     }
 
-    /** 安定したキー順・2 スペースの JSON（末尾に改行）。未知の version は書き出さない */
+    /**
+     * 安定したキー順・2 スペースの JSON（末尾に改行）。この版より新しい version は書き出さない。
+     * version は requiredVersion まで上げてから書く（D2: file の item・既定でない線を使った canvas は 2。下げない）
+     */
     function serializeCanvas(canvas) {
         assertWritable(canvas);
+        raiseVersion(canvas, requiredVersion(canvas));
         var c = ordered(canvas, CANVAS_KEYS);
         c.items = canvas.items.map(function (it) { return ordered(it, ITEM_KEYS); });
         c.edges = canvas.edges.map(function (e) { return ordered(e, EDGE_KEYS); });
@@ -574,10 +756,30 @@
         return out;
     }
 
+    /** file の item（ファイルのカード — round2 D1）の src（重複なし・並び順）。開く・運ぶ・数える前に isSafeFileSrc で確かめる */
+    function listFileSrcs(canvas) {
+        var seen = Object.create(null), out = [];
+        ((canvas && canvas.items) || []).forEach(function (it) {
+            if (it && it.type === 'file' && typeof it.src === 'string' && it.src && !seen[it.src]) { seen[it.src] = true; out.push(it.src); }
+        });
+        return out;
+    }
+
     /**
-     * 読めない canvas（壊れた JSON）・未知の version の中身から、画像の src らしい文字列を拾う（重複なし）。
+     * file の item の src として開く・運ぶ・数えるか（round2 D3・エッジケース「src に `..` が入っていたら開かない・数えない」）:
+     * canvas からの相対パスで、スキーム（file: など）・絶対パス・ドライブ・`..` の段・空の段・制御文字を含まないもの。
+     * 中身（ファイル・貼った clip）から来る値なので、host はこれを通った上で note の files/ の中かを確かめてから使う
+     */
+    function isSafeFileSrc(src) {
+        if (typeof src !== 'string' || !src || /[\x00-\x1f\x7f]/.test(src)) { return false; }
+        if (/^[a-z][a-z0-9+.-]*:/i.test(src) || /^[\\/]/.test(src)) { return false; }
+        return src.split(/[\\/]/).every(function (seg) { return seg !== '' && seg !== '..'; });
+    }
+
+    /**
+     * 読めない canvas（壊れた JSON）・未知の version の中身から、画像・ファイル（file の item）の src らしい文字列を拾う（重複なし）。
      * JSON として読まずに `"src": "…"` を全部拾う — 多めに数える側（消しすぎない）。
-     * host が「ほかの canvas がまだ使っている画像」を数えるときに使う（D6: 開けない canvas の画像を消さない）。
+     * host が「ほかの canvas がまだ使っている画像・ファイル」を数えるときに使う（D6: 開けない canvas の画像・ファイルを消さない）。
      */
     function listImageSrcsLoose(text) {
         var seen = Object.create(null), out = [];
@@ -589,6 +791,30 @@
             if (typeof v === 'string' && v && !seen[v]) { seen[v] = true; out.push(v); }
         }
         return out;
+    }
+
+    /**
+     * 書ける canvas の、この版が知らない部分（知らない種類の item まるごと・知っている種類の item / 矢印 / canvas の知らない欄）にある
+     * src らしい文字列（listImageSrcsLoose と同じく "src" を深さに関係なく全部拾う。重複なし）。知っている画像・ファイルのカードの src は
+     * 入れない（listImageSrcs / listFileSrcs）。D2: 新しい版が version を上げずに足した種類・欄が指す画像・ファイルを、Clean Unused Files・
+     * 移動の後始末が「未使用」にしない・canvas を運ぶときに置いていかない（多めに数える側 — L-20261202-new-file-kind-sites）
+     */
+    function listUnknownSrcsLoose(canvas) {
+        if (!canvas || typeof canvas !== 'object') { return []; }
+        var parts = [];
+        function addExtras(o, known) {
+            if (!o || typeof o !== 'object') { return; }
+            Object.keys(o).forEach(function (k) {
+                if (known.indexOf(k) >= 0 || o[k] === undefined) { return; }
+                try { parts.push('{' + JSON.stringify(k) + ':' + JSON.stringify(o[k]) + '}'); } catch (e) { /* 循環など — 数えない */ }
+            });
+        }
+        (Array.isArray(canvas.items) ? canvas.items : []).forEach(function (it) {
+            if (it && typeof it === 'object') { addExtras(it, isKnownItemType(it.type) ? KNOWN_ITEM_KEYS[it.type] : []); }
+        });
+        (Array.isArray(canvas.edges) ? canvas.edges : []).forEach(function (e) { addExtras(e, EDGE_KEYS); });
+        addExtras(canvas, CANVAS_KEYS);
+        return parts.length ? listImageSrcsLoose(parts.join(',')) : [];
     }
 
     /**
@@ -620,8 +846,20 @@
         return n;
     }
 
+    /** file の item の src を書き換える（map: 旧 src → 新 src。name・size は変えない）。書き換えた数を返す（移動・複製 — round2 D10） */
+    function rewriteFileSrcs(canvas, map) {
+        var n = 0;
+        ((canvas && canvas.items) || []).forEach(function (it) {
+            if (it && it.type === 'file' && it.src && Object.prototype.hasOwnProperty.call(map, it.src)) {
+                it.src = String(map[it.src]); n++;
+            }
+        });
+        return n;
+    }
+
     var _api = {
         CURRENT_VERSION: CURRENT_VERSION,
+        BASE_VERSION: BASE_VERSION,
         ITEM_TYPES: ITEM_TYPES.slice(),
         SHAPES: SHAPES.slice(),
         DEFAULTS: DEFAULTS,
@@ -633,6 +871,8 @@
         fromObject: fromObject,
         upgradeCanvas: upgradeCanvas,
         normalizeCanvas: normalizeCanvas,
+        requiredVersion: requiredVersion,
+        isKnownItemType: isKnownItemType,
         isWritable: isWritable,
         uniqueId: uniqueId,
         findItem: findItem,
@@ -648,6 +888,10 @@
         EDGE_ENDS: EDGE_ENDS.slice(),
         EDGE_END_DEFAULTS: { fromEnd: EDGE_END_DEFAULTS.fromEnd, toEnd: EDGE_END_DEFAULTS.toEnd },
         edgeEnds: edgeEnds,
+        EDGE_STYLES: EDGE_STYLES.slice(),
+        EDGE_WIDTHS: EDGE_WIDTHS.slice(),
+        EDGE_STROKE_DEFAULTS: { style: EDGE_STROKE_DEFAULTS.style, width: EDGE_STROKE_DEFAULTS.width },
+        edgeStroke: edgeStroke,
         addEdge: addEdge,
         updateEdge: updateEdge,
         reverseEdges: reverseEdges,
@@ -662,9 +906,13 @@
         extractSearchText: extractSearchText,
         listLinks: listLinks,
         listImageSrcs: listImageSrcs,
+        listFileSrcs: listFileSrcs,
+        isSafeFileSrc: isSafeFileSrc,
         listImageSrcsLoose: listImageSrcsLoose,
+        listUnknownSrcsLoose: listUnknownSrcsLoose,
         hashText: hashText,
-        rewriteImageSrcs: rewriteImageSrcs
+        rewriteImageSrcs: rewriteImageSrcs,
+        rewriteFileSrcs: rewriteFileSrcs
     };
 
     // CommonJS + global 両対応（webview では window.CanvasModel として使用）

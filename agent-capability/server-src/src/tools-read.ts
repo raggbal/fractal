@@ -4,8 +4,9 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { resolvePagesDir } from '../../../src/shared/flat-layout';
+import { resolveFilesDir, resolveMdFilesDir, resolvePagesDir } from '../../../src/shared/flat-layout';
 import { extractFirstH1 } from '../../../src/shared/md-h1-utils';
+import { classifyCanvasFileSrc } from '../../../src/shared/notes-canvas-host';
 // @ts-ignore — CJS の素の JS（webview・host と共用。module.exports = api）。canvas の読み方の正典（spec 20261201-1713-canvas）
 import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import { ToolError, findNoteRoot, hashOfBuffer, hashOfFile, requireAbs } from './guard';
@@ -32,6 +33,8 @@ interface CanvasParse {
 const canvasModel = canvasModelCjs as {
     parseCanvas(text: string, opts?: { id?: string; title?: string }): CanvasParse;
     listImageSrcs(canvas: unknown): string[];
+    listFileSrcs(canvas: unknown): string[];
+    isSafeFileSrc(src: unknown): boolean;
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -134,6 +137,22 @@ function getCanvas(abs: string): Json {
         try { exists = fs.statSync(p).isFile(); } catch { /* 無い */ }
         return { src, absPath: p, exists };
     });
+    // spec 20261207-0011-canvas-round2 D1: ファイルのカード（実体は note の files/）。`..`・絶対パス・スキームの src は Fractal が開かない
+    // （正典 canvas-model.isSafeFileSrc）ので absPath を出さず unsafe: true
+    // 開くかどうかは Fractal と同じ正典 classifyCanvasFileSrc（files/ の中の普通のファイルだけ — L-20261027-mcp-mirror-drift）。
+    // files/ は note の直下の canvas なら note の files/（Notes）、ほかは .out 単体の添付と同じ規則（VS Code 単体の canvas）
+    const noteRoot = findNoteRoot(abs);
+    const fileDir = noteRoot && path.resolve(noteRoot) === path.resolve(dir) ? resolveMdFilesDir(noteRoot) : resolveFilesDir(abs);
+    const fileItems = items.filter((it): it is Json => !!it && typeof it === 'object' && (it as Json).type === 'file');
+    const files = canvasModel.listFileSrcs(canvas).map((src) => {
+        const card = fileItems.find((it) => it.src === src);
+        const meta = { src, name: typeof card?.name === 'string' ? card.name : '', ...(typeof card?.size === 'number' ? { size: card.size } : {}) };
+        const r = classifyCanvasFileSrc(abs, [fileDir], src);
+        if (r.status === 'unsafe') { return { ...meta, unsafe: true }; }
+        // files/ の外（画像の置き場・note の直下の md など）は Fractal も「見つかりません」— 実体として返さない
+        if (r.status === 'outside') { return { ...meta, exists: false, outside: true }; }
+        return { ...meta, absPath: r.abs, exists: r.status === 'ok' };
+    });
     return {
         ok: true, kind: 'canvas', absPath: abs, noteDir: findNoteRoot(abs), contentHash,
         title: typeof canvas.title === 'string' ? canvas.title : '',
@@ -143,7 +162,9 @@ function getCanvas(abs: string): Json {
         itemCount: items.length, edgeCount: edges.length,
         canvas,
         images,
+        files,
         hint: 'キャンバスは MCP からは読むだけです（カード・矢印の追加や変更はしません。.canvas を直接書かない）。名前の変更・削除・複製・別の note への移動は fractal_tree（item にこの absPath か id）。'
+            + 'type "file" の item はファイルのカード（src = note の files/ の実体・name・size。files に一覧 — exists:false・outside・unsafe のカードは Fractal でも開かない）。'
             + 'items の link（リンクカード）は In-App リンク: fractal://note/{note のフォルダ名}/md/{mdId}・/{outId}・/{outId}/{nodeId}・/{outId}/page/{pageId}・/canvas/{canvasId}・/file/{fileId}。'
             + 'カードに出すタイトル・冒頭はファイルに持たず、Fractal が開くたびにリンク先から引きます。',
     };

@@ -161,6 +161,17 @@ const testNotesHostBridge = `
 
     var currentFileChangeId = 0;
 
+    // spec 20261207-0012: host の notesSearchStart / Partial / End を本番 notes-host-bridge.js と同じく window の message で受ける。
+    // このハーネスは init が 2 回走る（読み込み時 + テストの initNotesPanel）ので、受け口は 1 つにして最後に登録された handler を呼ぶ
+    var searchHandlers = {};
+    window.addEventListener('message', function(e) {
+        var d = e.data;
+        if (!d) { return; }
+        if (d.type === 'notesSearchStart' && searchHandlers.start) { searchHandlers.start(d.searchId, d.query); }
+        else if (d.type === 'notesSearchPartial' && searchHandlers.partial) { searchHandlers.partial(d.searchId, d.result); }
+        else if (d.type === 'notesSearchEnd' && searchHandlers.end) { searchHandlers.end(d.searchId); }
+    });
+
     var postFn = function(msg) { window.__testApi.messages.push(msg); };
 
     // 共通メソッド
@@ -554,9 +565,11 @@ const testNotesHostBridge = `
         jumpToNode: function() {},
         jumpToMdPage: function() {},
         openMdFileExternal: function() {},
-        onSearchStart: function() {},
-        onSearchPartial: function() {},
-        onSearchEnd: function() {},
+        // spec 20261207-0012: 受け口は上の searchHandlers（search は no-op のまま — spec は host の検索を node 側で回して
+        // __testApi.emitHostMessage で返す）
+        onSearchStart: function(handler) { searchHandlers.start = handler; },
+        onSearchPartial: function(handler) { searchHandlers.partial = handler; },
+        onSearchEnd: function(handler) { searchHandlers.end = handler; },
         onFileListChanged: function(handler) {
             window.__notesFileListHandler = handler;
         },
@@ -578,14 +591,23 @@ const testNotesHostBridge = `
         openCanvasLinkInNewTab: function(href) {
             window.__testApi.notesMessages.push({ type: 'notesOpenCanvasLinkInNewTab', href: href });
         },
-        saveCanvasImage: function(filePath, requestId, dataUrl, fileName) {
-            window.__testApi.notesMessages.push({ type: 'notesSaveCanvasImage', filePath: filePath, requestId: requestId, dataUrl: dataUrl, fileName: fileName });
+        saveCanvasImage: function(filePath, requestId, dataUrl, fileName, opts) {
+            var m = { type: 'notesSaveCanvasImage', filePath: filePath, requestId: requestId, dataUrl: dataUrl, fileName: fileName };
+            if (opts && opts.asFile) { m.asFile = true; }   // round2 D1（本番 notes-host-bridge.js と同じ）
+            window.__testApi.notesMessages.push(m);
         },
         resolveCanvasPastePaths: function(filePath, requestId, paths) {
             window.__testApi.notesMessages.push({ type: 'notesResolveCanvasPastePaths', filePath: filePath, requestId: requestId, paths: (paths || []).slice() });
         },
-        canvasPlaceLink: function(filePath, clientX, clientY) {
-            window.__testApi.notesMessages.push({ type: 'notesCanvasPlaceLink', filePath: filePath, clientX: clientX, clientY: clientY });
+        openCanvasFile: function(filePath, src) {
+            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasFile', filePath: filePath, src: String(src || '') });
+        },
+        resolveCanvasFiles: function(filePath, srcs) {
+            window.__testApi.notesMessages.push({ type: 'notesResolveCanvasFiles', filePath: filePath, srcs: (srcs || []).slice() });
+        },
+        // round2 D5: 「リンクを置く」のポップアップの候補（本番 notes-host-bridge.js と同じ）
+        requestCanvasLinkCandidates: function(filePath, requestId) {
+            window.__testApi.notesMessages.push({ type: 'notesCanvasLinkCandidates', filePath: filePath, requestId: requestId });
         },
         s3Sync: function() {},
         s3RemoteDeleteAndUpload: function() {},

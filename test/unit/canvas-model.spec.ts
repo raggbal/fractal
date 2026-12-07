@@ -94,7 +94,8 @@ test.describe('canvas-model', () => {
     });
 
     test('AC-1: 未知の version は読み取り専用で、書き込み（変更・書き出し）を拒む。壊れた JSON は開かない', () => {
-        const future = JSON.stringify({ version: 2, id: 'x', title: '', items: [{ id: 'a', type: 'sticky', x: 0, y: 0, w: 1, h: 1 }], edges: [] });
+        // version 2 は round2 D2 で知っている version になった — この版より新しい 3 で確かめる
+        const future = JSON.stringify({ version: 3, id: 'x', title: '', items: [{ id: 'a', type: 'sticky', x: 0, y: 0, w: 1, h: 1 }], edges: [] });
         const r = CM.parseCanvas(future);
         expect(r.ok).toBe(true);
         expect(r.readOnly).toBe(true);
@@ -122,12 +123,12 @@ test.describe('canvas-model', () => {
             items: [
                 { id: 'a', type: 'sticky', x: 0, y: 0, w: 100, h: 100, text: '1' },
                 { id: 'a', type: 'sticky', x: 10, y: 0, w: 100, h: 100, text: '2' },
-                { id: 'b', type: 'unknown', x: 0, y: 0, w: 1, h: 1 },
+                { id: 'b', x: 0, y: 0, w: 1, h: 1 },  // type の無いものは item ではない（知らない種類は残す — round2 D2 は R2-AC-1）
                 { id: 'c1', type: 'shape', x: 'NaN', y: 3, shape: 'ellipse' },
             ],
             edges: [
                 { id: 'e1', from: 'a', to: 'c1' },
-                { id: 'e2', from: 'a', to: 'b' },     // b は未知の type で落ちる → edge も落ちる
+                { id: 'e2', from: 'a', to: 'b' },     // b は type が無くて落ちる → edge も落ちる
                 { id: 'a', from: 'c1', to: 'a' },     // id が item と重なる → 振り直す
             ],
         };
@@ -292,8 +293,8 @@ test.describe('canvas-model', () => {
         CM.pasteFragment(c, frag, 10, 10);
         expect(c.edges.slice(n0).map((e: any) => CM.edgeEnds(e))).toEqual(frag.edges.map((e: any) => CM.edgeEnds(e)));
         expect(c.edges.slice(n0).map((e: any) => [e.fromEnd, e.toEnd])).toEqual(frag.edges.map((e: any) => [e.fromEnd, e.toEnd]));
-        // version は上げない（任意の欄なので古い形のファイルもそのまま読める — ADR-0016）
-        expect(CM.CURRENT_VERSION).toBe(1);
+        // version は上げない（任意の欄なので古い形のファイルもそのまま読める — ADR-0016。round2 D2 でも端の欄は version 1 のまま）
+        expect(CM.BASE_VERSION).toBe(1);
         expect(JSON.parse(CM.serializeCanvas(c)).version).toBe(1);
     });
 
@@ -323,5 +324,239 @@ test.describe('canvas-model', () => {
             CM.sendToBack(c, ids);
             expect(order().join() === before2).toBe(atBack);
         }
+    });
+});
+
+// spec 20261207-0011-canvas-round2 D1 / D2 / D4（線の種類・太さの欄）/ ADR-0016（2026-12-07 の追記）
+test.describe('canvas-model round2', () => {
+    const versionOf = (c: any) => JSON.parse(CM.serializeCanvas(c)).version;
+
+    test('R2-AC-1: file の item・線の style / width を使うと version 2 で書かれ、使わなければ version 1 のまま。一度 2 になったら使うのをやめても 2', () => {
+        expect(CM.CURRENT_VERSION).toBe(2);
+        expect(CM.BASE_VERSION).toBe(1);
+        // 使わない: 今までの種類・欄（端の矢じり・色・ラベル・既定と同じ線）だけなら version 1
+        const c = CM.createCanvas({ id: 'c', title: 't' });
+        const a = CM.addItem(c, 'sticky', { x: 0, y: 0, text: 'A' });
+        const b = CM.addItem(c, 'shape', { x: 300, y: 0 });
+        const e = CM.addEdge(c, a.id, b.id, { label: 'L', fromEnd: 'arrow', style: 'solid', width: 'normal' });
+        expect(e).toEqual({ id: e.id, from: a.id, to: b.id, label: 'L', fromEnd: 'arrow' });   // 既定と同じ線は書かない
+        CM.updateEdge(c, e.id, { style: 'wavy', width: 7 });                                     // 知らない値 = 既定（書かない）
+        expect(CM.findEdge(c, e.id)).not.toHaveProperty('style');
+        expect(versionOf(c)).toBe(1);
+        expect(c.version).toBe(1);
+
+        // file の item（D1）: { src, name, size }。name が無ければ src の最後の段、size が数でなければ書かない
+        const f = CM.addItem(c, 'file', { x: 0, y: 200, src: 'files/報告書.pdf', name: '報告書.pdf', size: 12345 });
+        expect(f).toMatchObject({ type: 'file', src: 'files/報告書.pdf', name: '報告書.pdf', size: 12345, w: CM.DEFAULTS.file.w, h: CM.DEFAULTS.file.h });
+        expect(CM.createItem('file', { src: 'files/a b.zip', size: 'big' })).toMatchObject({ name: 'a b.zip' });
+        expect(CM.createItem('file', { src: 'files/a.zip', size: -1 })).not.toHaveProperty('size');
+        expect(c.version).toBe(2);
+        const v2 = JSON.parse(CM.serializeCanvas(c));
+        expect(v2.version).toBe(2);
+        expect(Object.keys(v2.items[2])).toEqual(['id', 'type', 'x', 'y', 'w', 'h', 'src', 'name', 'size']);
+        // 使うのをやめても 2 のまま（下げない — 古い版でまた開けるように戻す必要はない）
+        CM.removeItems(c, [f.id]);
+        expect(versionOf(c)).toBe(2);
+        const reread = CM.parseCanvas(CM.serializeCanvas(c));
+        expect(reread).toMatchObject({ ok: true, readOnly: false });
+        expect(reread.canvas.version).toBe(2);
+        expect(versionOf(reread.canvas)).toBe(2);
+
+        // 線の種類・太さ（D4）: 既定でない値を使えば 2。読み書きで残る
+        const d = CM.createCanvas({ id: 'd' });
+        const p = CM.addItem(d, 'sticky', {});
+        const q = CM.addItem(d, 'sticky', { x: 300 });
+        const de = CM.addEdge(d, p.id, q.id);
+        expect(versionOf(d)).toBe(1);
+        CM.updateEdge(d, de.id, { style: 'dashed', width: 'thick' });
+        expect(CM.findEdge(d, de.id)).toMatchObject({ style: 'dashed', width: 'thick' });
+        expect(CM.edgeStroke(CM.findEdge(d, de.id))).toEqual({ style: 'dashed', width: 'thick' });
+        expect(CM.edgeStroke({})).toEqual({ style: 'solid', width: 'normal' });
+        expect(versionOf(d)).toBe(2);
+        CM.updateEdge(d, de.id, { style: 'solid', width: null });   // 既定へ戻しても version は 2 のまま
+        expect(CM.findEdge(d, de.id)).toEqual({ id: de.id, from: p.id, to: q.id });
+        expect(versionOf(d)).toBe(2);
+        const g = CM.createCanvas();
+        CM.addEdge(g, CM.addItem(g, 'text', {}).id, CM.addItem(g, 'text', { x: 300 }).id, { width: 'thin' });
+        expect(g.version).toBe(2);
+
+        // 貼り付け・読み込みでも同じ: file の item・点線の矢印を貼った / 持つ version 1 の中身は 2 で書く
+        const h = CM.createCanvas({ id: 'h' });
+        CM.pasteFragment(h, { items: [{ id: 'x', type: 'file', x: 0, y: 0, w: 240, h: 64, src: 'files/x.pdf', name: 'x.pdf', size: 1 }], edges: [] }, 0, 0);
+        expect(versionOf(h)).toBe(2);
+        const k = CM.createCanvas({ id: 'k' });
+        const k1 = CM.addItem(k, 'sticky', {}), k2 = CM.addItem(k, 'sticky', { x: 300 });
+        CM.pasteFragment(k, CM.extractFragment(d, [p.id, q.id]), 0, 0);   // d の矢印は既定に戻した — 1 のまま
+        expect(versionOf(k)).toBe(1);
+        CM.updateEdge(d, de.id, { style: 'dotted' });
+        CM.pasteFragment(k, CM.extractFragment(d, [p.id, q.id]), 10, 10);
+        expect(versionOf(k)).toBe(2);
+        expect(k.edges[k.edges.length - 1]).toMatchObject({ style: 'dotted' });
+        expect([k1.id, k2.id].every((id) => CM.findItem(k, id))).toBe(true);
+        const oldWithFile = CM.parseCanvas(JSON.stringify({ version: 1, id: 'o', items: [{ id: 'f', type: 'file', x: 0, y: 0, src: 'files/a.txt' }], edges: [] }));
+        expect(oldWithFile.canvas.version).toBe(2);
+        expect(oldWithFile.canvas.items[0]).toMatchObject({ type: 'file', src: 'files/a.txt', name: 'a.txt' });
+        // version 2 の中身（新しい種類・欄なし）は 2 のまま書く（下げない）
+        expect(versionOf(CM.parseCanvas(JSON.stringify({ version: 2, id: 'v', items: [], edges: [] })).canvas)).toBe(2);
+        // 読み取り専用はこの版より新しい version（3 以上）だけ
+        expect(CM.parseCanvas(JSON.stringify({ version: 2, items: [], edges: [] }))).toMatchObject({ ok: true, readOnly: false });
+        expect(CM.parseCanvas(JSON.stringify({ version: 3, items: [], edges: [] }))).toMatchObject({ ok: true, readOnly: true, error: 'unknown-version' });
+        expect(CM.isWritable({ version: 2, items: [], edges: [] })).toBe(true);
+        expect(CM.isWritable({ version: 3, items: [], edges: [] })).toBe(false);
+        expect(CM.isWritable({ version: 1.5, items: [], edges: [] })).toBe(false);
+    });
+
+    test('R2-AC-1: この版が知らない item の種類・欄は読み・書き出し・コピー貼り付けで残る（知らない item は動かす・消すだけ・指す矢印も残る）。version は変えない', () => {
+        const raw = {
+            version: 1, id: 'c', title: 'ボード', viewHint: { zoom: 2 },
+            items: [
+                { id: 'a', type: 'sticky', x: 0, y: 0, w: 100, h: 100, text: 'A', fontSize: 18 },
+                { id: 'u', type: 'hologram', x: 400, y: 10, w: 120, h: 90, media: { src: 'images/h.webp', loop: true }, text: '未来の文字' },
+                { id: 'v', type: 'pen', points: [[0, 0], [5, 5]] },   // 位置・大きさの無い知らない種類 → 描く枠のために既定
+                { id: 'z', x: 0, y: 0 },                                // 種類の無いものは item ではない（捨てる）
+            ],
+            edges: [
+                { id: 'e1', from: 'a', to: 'u', label: 'へ', curve: 0.3 },
+                { id: 'e2', from: 'u', to: 'v' },
+                { id: 'e3', from: 'a', to: 'z' },                       // 捨てた item を指す矢印は落ちる
+            ],
+        };
+        const r = CM.parseCanvas(JSON.stringify(raw));
+        expect(r).toMatchObject({ ok: true, readOnly: false });
+        const c = r.canvas;
+        expect(c.version).toBe(1);   // 知らない item・欄は version を変えない
+        expect(c.items.map((it: any) => it.id)).toEqual(['a', 'u', 'v']);
+        expect(c.items[0]).toMatchObject({ type: 'sticky', text: 'A', fontSize: 18 });
+        expect(c.items[1]).toEqual({ id: 'u', type: 'hologram', x: 400, y: 10, w: 120, h: 90, media: { src: 'images/h.webp', loop: true }, text: '未来の文字' });
+        expect(c.items[2]).toMatchObject({ id: 'v', type: 'pen', points: [[0, 0], [5, 5]], x: 0, y: 0, w: 160, h: 100 });
+        expect(c.edges.map((e: any) => e.id)).toEqual(['e1', 'e2']);
+        expect(c.edges[0]).toEqual({ id: 'e1', from: 'a', to: 'u', label: 'へ', curve: 0.3 });
+        expect(CM.isKnownItemType('hologram')).toBe(false);
+        expect(CM.isKnownItemType('file')).toBe(true);
+
+        // 書き出し: 知っている欄はいつもの順、その後ろに知らない欄。読み直して書いても同じ文字列
+        const json = CM.serializeCanvas(c);
+        const out = JSON.parse(json);
+        expect(out.version).toBe(1);
+        expect(out.viewHint).toEqual({ zoom: 2 });
+        expect(Object.keys(out.items[0])).toEqual(['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'fontSize']);
+        expect(out.items[1].media).toEqual({ src: 'images/h.webp', loop: true });
+        expect(out.edges[0].curve).toBe(0.3);
+        expect(CM.serializeCanvas(CM.parseCanvas(json).canvas)).toBe(json);
+
+        // 知らない種類の item は中身を変えない（文字・大きさ・色は変えず、位置だけ動く）
+        CM.updateItem(c, 'u', { text: '書き換え', w: 999, color: 'red', x: 410 });
+        expect(CM.findItem(c, 'u')).toMatchObject({ text: '未来の文字', w: 120, x: 410 });
+        expect(CM.findItem(c, 'u')).not.toHaveProperty('color');
+        CM.moveItems(c, ['u'], 5, 5);
+        expect(CM.findItem(c, 'u')).toMatchObject({ x: 415, y: 15 });
+        expect(() => CM.addItem(c, 'hologram', {})).toThrow();   // 作るのは知っている種類だけ
+
+        // コピー貼り付け: 知らない種類・欄もそのまま（id は振り直し・位置はずらす・矢印は付け替え）
+        const frag = CM.extractFragment(c, ['a', 'u']);
+        const pasted = CM.pasteFragment(c, frag, 20, 20);
+        expect(pasted.length).toBe(2);
+        const pu = CM.findItem(c, pasted[1]);
+        expect(pu).toMatchObject({ type: 'hologram', x: 435, y: 35, media: { src: 'images/h.webp', loop: true } });
+        expect(pu.id).not.toBe('u');
+        expect(CM.findItem(c, pasted[0])).toMatchObject({ type: 'sticky', fontSize: 18 });
+        const pe = c.edges[c.edges.length - 1];
+        expect(pe).toMatchObject({ from: pasted[0], to: pasted[1], label: 'へ', curve: 0.3 });
+        // 別のキャンバスへ貼っても残る
+        const other = CM.createCanvas();
+        CM.pasteFragment(other, frag, 0, 0);
+        expect(JSON.parse(CM.serializeCanvas(other)).items.map((it: any) => it.type)).toEqual(['sticky', 'hologram']);
+
+        // 知らない item を消すと指していた矢印も消える
+        expect(CM.removeItems(c, ['u']).sort()).toEqual(['e1', 'e2']);
+        // version 2 の中身の知らない item も残す（2 のまま）
+        const r2 = CM.parseCanvas(JSON.stringify({ version: 2, id: 'w', items: [{ id: 'h', type: 'hologram', x: 1, y: 2, w: 3, h: 4 }], edges: [] }));
+        expect(r2.canvas.items[0]).toEqual({ id: 'h', type: 'hologram', x: 1, y: 2, w: 3, h: 4 });
+        expect(JSON.parse(CM.serializeCanvas(r2.canvas)).version).toBe(2);
+    });
+
+    test('R2-AC-1: ファイルのカードの src — 一覧（listFileSrcs）・書き換え（rewriteFileSrcs）・開いてよい形（isSafeFileSrc）。読めない中身でも拾い、検索の文字は変わらない', () => {
+        const c = CM.createCanvas({ title: '資料' });
+        CM.addItem(c, 'image', { src: 'images/a.png' });
+        CM.addItem(c, 'file', { src: 'files/報告書.pdf', name: '報告書.pdf', size: 10 });
+        CM.addItem(c, 'file', { src: 'files/data.xlsx', name: 'data.xlsx', size: 20 });
+        CM.addItem(c, 'file', { src: 'files/報告書.pdf', name: '報告書（写し）.pdf', size: 10 });   // 同じ実体を 2 枚
+        CM.addItem(c, 'sticky', { text: 'メモ' });
+        expect(CM.listFileSrcs(c)).toEqual(['files/報告書.pdf', 'files/data.xlsx']);
+        expect(CM.listImageSrcs(c)).toEqual(['images/a.png']);   // 画像の一覧に file は入らない
+        expect(CM.rewriteFileSrcs(c, { 'files/報告書.pdf': 'files/報告書-1.pdf' })).toBe(2);
+        expect(c.items.filter((it: any) => it.type === 'file').map((it: any) => [it.src, it.name])).toEqual([
+            ['files/報告書-1.pdf', '報告書.pdf'], ['files/data.xlsx', 'data.xlsx'], ['files/報告書-1.pdf', '報告書（写し）.pdf'],
+        ]);
+        expect(CM.rewriteImageSrcs(c, { 'files/data.xlsx': 'x' })).toBe(0);   // 画像の書き換えは file に触らない
+        // 検索の文字はファイル名を含まない（今までどおり — タイトル・付箋などの文字だけ）
+        expect(CM.extractSearchText(c)).toBe('資料\nメモ');
+
+        // 開く・運ぶ・数えるのは canvas からの相対パスで `..`・絶対パス・スキーム・空の段・制御文字の無いものだけ
+        for (const ok of ['files/a.pdf', 'files/報告書 (1).pdf', 'files/sub/a.txt', '_notes_md/files/a.pdf']) { expect(CM.isSafeFileSrc(ok), ok).toBe(true); }
+        for (const ng of ['', 'files/../outline.note', '../secret.pdf', 'files/..', '/etc/passwd', '\\\\server\\share\\a.pdf', 'C:\\a.pdf', 'C:/a.pdf',
+            'file:///etc/passwd', 'https://example.com/a.pdf', 'files//a.pdf', 'files/a\u0000.pdf', null, 3]) {
+            expect(CM.isSafeFileSrc(ng), String(ng)).toBe(false);
+        }
+        // 読めない canvas・新しい version の中身でも、ファイルのカードの src を拾う（消しすぎない側 — round2 D10）
+        const broken = '{"version":1,"items":[{"id":"f","type":"file","src":"files/keep.pdf","name":"keep.pdf"},';
+        expect(CM.listImageSrcsLoose(broken)).toEqual(['files/keep.pdf']);
+    });
+
+    test('R2-AC-1: 知っている種類の item でも、その種類では使わない欄（画像の text・name・size / リンクの text・shape / 付箋の link・src / フレームの shape）は読み書き・コピー貼り付けで残り、updateItem でも変えない', () => {
+        const raw = {
+            version: 2, id: 'c', title: '',
+            items: [
+                { id: 'i', type: 'image', x: 0, y: 0, w: 240, h: 180, src: 'images/a.png', text: 'キャプション', name: 'a.png', size: 3 },
+                { id: 'l', type: 'link', x: 300, y: 0, w: 260, h: 104, link: 'fractal://note/n/md/m', text: 'リンクの文字', shape: 'ellipse' },
+                { id: 's', type: 'sticky', x: 0, y: 300, w: 160, h: 120, text: 'A', color: 'yellow', link: 'fractal://note/n/md/m', src: 'images/bg.png' },
+                { id: 'f', type: 'frame', x: 0, y: 500, w: 480, h: 320, text: 'F', shape: 'diamond' },
+                { id: 'x', type: 'file', x: 600, y: 0, w: 240, h: 64, src: 'files/a.pdf', name: 'a.pdf', size: 1, text: 'メモ', link: 'fractal://note/n/md/m' },
+            ],
+            edges: [],
+        };
+        const c = CM.parseCanvas(JSON.stringify(raw)).canvas;
+        expect(c.items).toEqual(raw.items);
+        const json = CM.serializeCanvas(c);
+        expect(JSON.parse(json).items).toEqual(raw.items);
+        expect(CM.serializeCanvas(CM.parseCanvas(json).canvas)).toBe(json);   // 読み直して書いても同じ文字列
+        // コピー貼り付け（別のキャンバス・同じキャンバス）でも残る（id・位置だけ変わる）
+        const other = CM.createCanvas({ id: 'o' });
+        const ids = CM.pasteFragment(other, CM.extractFragment(c, raw.items.map((it) => it.id)), 10, 20);
+        expect(ids.map((id: string) => {
+            const { id: _id, x, y, ...rest } = CM.findItem(other, id);
+            return { ...rest, x: x - 10, y: y - 20 };
+        })).toEqual(raw.items.map(({ id: _id, ...rest }) => rest));
+        CM.pasteFragment(c, CM.extractFragment(c, ['i']), 5, 5);
+        expect(c.items[c.items.length - 1]).toMatchObject({ type: 'image', text: 'キャプション', name: 'a.png', size: 3 });
+        // その種類が持たない欄は updateItem でも変えない（知っている欄は今までどおり変わる）
+        CM.updateItem(c, 'i', { text: '書き換え', name: 'b.png', color: 'red' });
+        expect(CM.findItem(c, 'i')).toMatchObject({ text: 'キャプション', name: 'a.png', color: 'red' });
+        CM.updateItem(c, 's', { text: 'B', link: 'fractal://x', src: 'images/c.png' });
+        expect(CM.findItem(c, 's')).toMatchObject({ text: 'B', link: 'fractal://note/n/md/m', src: 'images/bg.png' });
+        // 知っている欄で既定の値を持つもの（付箋の color）は今までどおり既定で埋める
+        expect(CM.parseCanvas(JSON.stringify({ version: 1, items: [{ id: 'k', type: 'sticky', x: 0, y: 0 }], edges: [] })).canvas.items[0]).toMatchObject({ color: 'yellow', text: '' });
+    });
+
+    test('R2-AC-1: この版が知らない部分（知らない種類の item・知っている種類 / 矢印 / canvas の知らない欄）が指す src を拾う（listUnknownSrcsLoose — 知っている画像・ファイルのカードの src は入れない）', () => {
+        const c = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'c', background: { src: 'images/bg2.png' },
+            items: [
+                { id: 'a', type: 'image', x: 0, y: 0, src: 'images/a.png' },
+                { id: 'f', type: 'file', x: 0, y: 0, src: 'files/a.pdf', name: 'a.pdf' },
+                { id: 'v', type: 'video', x: 0, y: 0, w: 10, h: 10, src: 'files/clip.mp4' },
+                { id: 'h', type: 'hologram', x: 0, y: 0, media: { src: 'images/h.webp', poster: { src: 'images/p.png' } } },
+                { id: 's', type: 'sticky', x: 0, y: 0, text: 'A', src: 'images/bg.png' },
+            ],
+            edges: [{ id: 'e', from: 'a', to: 's', marker: { src: 'images/m.svg' } }],
+        })).canvas;
+        expect(CM.listUnknownSrcsLoose(c).sort()).toEqual(['files/clip.mp4', 'images/bg.png', 'images/bg2.png', 'images/h.webp', 'images/m.svg', 'images/p.png']);
+        expect(CM.listUnknownSrcsLoose(CM.parseCanvas(CM.serializeCanvas(c)).canvas).sort()).toEqual(CM.listUnknownSrcsLoose(c).sort());
+        // 知っているものだけの canvas は空
+        const k = CM.createCanvas();
+        CM.addItem(k, 'image', { src: 'images/a.png' });
+        CM.addItem(k, 'file', { src: 'files/a.pdf' });
+        expect(CM.listUnknownSrcsLoose(k)).toEqual([]);
+        expect(CM.listUnknownSrcsLoose(null)).toEqual([]);
     });
 });

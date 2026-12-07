@@ -1,15 +1,18 @@
 import * as vscode from 'vscode';
+import * as fs from 'fs';
 import * as path from 'path';
 import { getCanvasWebviewContent, getBrokenCanvasHtml, classifyCanvasContent } from './canvasWebviewContent';
 import { t, getWebviewMessages, initLocale } from './i18n/messages';
 import { recordSelfWrite, isRecentSelfWrite, clearSelfWrites } from './shared/self-write-registry';
 import { getCurrentTheme } from './shared/vscode-settings-provider';
 import * as flatLayout from './shared/flat-layout';
+import { isViewerTarget, VIEWER_SIZE_LIMIT, viewerViewType } from './shared/viewer-target';
 // 正典（Notes の message handler と同じ関数 — L-20261027-mcp-mirror-drift。写しを持たない）
 import {
-    resolveCanvasLinks, resolveCanvasPastePaths, saveCanvasImageFile,
-    CANVAS_MAX_RESOLVE, CanvasLinkInfo, CanvasPathLink, CanvasPasteImageTarget,
+    resolveCanvasLinks, resolveCanvasPastePaths, saveCanvasImageFile, saveCanvasFileData, resolveCanvasFileSrc, resolveCanvasFiles,
+    listCanvasLinkCandidates, CANVAS_MAX_RESOLVE, CanvasLinkInfo, CanvasPathLink, CanvasPasteImageTarget, CanvasLinkCandidate,
 } from './shared/notes-canvas-host';
+import { canonicalPath } from './shared/linkedfd-boundary';
 
 // 正典（src/shared の手書き JS）。extension.ts の parseFractalLink と同じく require で読む
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -177,8 +180,9 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         const paths: string[] = Array.isArray(message.paths)
                             ? message.paths.filter((p: unknown) => typeof p === 'string').slice(0, CANVAS_MAX_RESOLVE)
                             : [];
-                        // D8（2026-12-03 追加）: 画像のファイルのパスは .out 単体と同じ規則の images/ へ写す（D5 — saveCanvasImage と同じ先）
-                        const images: CanvasPasteImageTarget = { canvasPath: document.uri.fsPath, imageDir: this.getImageDirPath(document) };
+                        // D8（2026-12-03 追加）: 画像のファイルのパスは .out 単体と同じ規則の images/ へ写す（D5 — saveCanvasImage と同じ先）。
+                        // round2 D1: 画像でないファイルは .out 単体の添付と同じ規則の files/ へ写してファイルのカード
+                        const images: CanvasPasteImageTarget = { canvasPath: document.uri.fsPath, imageDir: this.getImageDirPath(document), fileDir: this.getFileDirPath(document) };
                         let results: CanvasPathLink[];
                         try {
                             results = this.deps.resolvePastePaths
@@ -194,6 +198,13 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         }
                         if (results.some(r => r.imageError === 'read-failed' || r.imageError === 'write-failed')) {
                             vscode.window.showErrorMessage(msgOr('canvasImageSaveFailed', 'Could not save the image.'));
+                        }
+                        // round2 D9: 写せなかったファイル（ツリーの添付の取り込みと同じ上限を超えた・読めない・書けない）は置かずに知らせる
+                        if (results.some(r => r.fileError === 'too-large')) {
+                            vscode.window.showWarningMessage(msgOr('canvasFileTooLarge', 'The file is too large (max 50 MB).'));
+                        }
+                        if (results.some(r => r.fileError === 'read-failed' || r.fileError === 'write-failed')) {
+                            vscode.window.showErrorMessage(msgOr('canvasFileSaveFailed', 'Could not save the file.'));
                         }
                         post({ type: 'canvasPastePathsResolved', requestId: message.requestId, results });
                         break;
@@ -212,6 +223,22 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
 
                     case 'saveCanvasImage': {
                         const requestId = message.requestId;
+                        if (message.asFile === true) {
+                            // round2 D1 / D9: 画像でないファイルは .out 単体の添付と同じ規則の files/ へ（正典 saveCanvasFileData — Notes と同じ）
+                            const fr = saveCanvasFileData(document.uri.fsPath, this.getFileDirPath(document), message.dataUrl, message.fileName);
+                            if ('src' in fr) {
+                                post({ type: 'canvasImageSaved', requestId, asFile: true, src: fr.src, name: fr.name, size: fr.size });
+                            } else {
+                                if (fr.error === 'too-large') {
+                                    vscode.window.showWarningMessage(msgOr('canvasFileTooLarge', 'The file is too large (max 50 MB).'));
+                                } else {
+                                    vscode.window.showErrorMessage(`${msgOr('canvasFileSaveFailed', 'Could not save the file.')} ${fr.detail || ''}`.trim());
+                                }
+                                console.warn('[Canvas] saveCanvasImage (file) failed:', fr.error);
+                                post({ type: 'canvasImageSaved', requestId, asFile: true, error: fr.error });
+                            }
+                            break;
+                        }
                         // D5: 画像は .out 単体と同じ規則の images/ に置く（正典 saveCanvasImageFile — Notes と同じ）
                         const result = saveCanvasImageFile(document.uri.fsPath, this.getImageDirPath(document), message.dataUrl, message.fileName);
                         if ('src' in result) {
@@ -225,6 +252,47 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                             console.warn('[Canvas] saveCanvasImage failed:', result.error);
                             post({ type: 'canvasImageSaved', requestId, error: result.error });
                         }
+                        break;
+                    }
+
+                    case 'openCanvasFile': {
+                        // round2 D3: ファイルのカードのダブルクリック。src は中身から来る値（L-20261202-content-links-open-external）—
+                        // この canvas の files/ の中の普通のファイルだけを、.out 単体の 📎 と同じ開き方（Fractal のビューア / それ以外は OS の既定）で開く
+                        const abs = resolveCanvasFileSrc(document.uri.fsPath, [this.getFileDirPath(document)], message.src);
+                        if (!abs) {
+                            vscode.window.showErrorMessage(t('fileNotFoundOrUnsafe'));
+                            break;
+                        }
+                        const vk = isViewerTarget(path.basename(abs));
+                        let tooLarge = false;
+                        try { tooLarge = fs.statSync(abs).size > VIEWER_SIZE_LIMIT; } catch { tooLarge = false; }
+                        if (vk && !tooLarge) {
+                            await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(abs), viewerViewType(vk));
+                            break;
+                        }
+                        await vscode.env.openExternal(vscode.Uri.file(abs));
+                        break;
+                    }
+
+                    case 'resolveCanvasFiles': {
+                        // round2 D1: ファイルのカードの実体があるか（無い・開けない src は missing — 「見つかりません」）
+                        const srcs: unknown[] = Array.isArray(message.srcs) ? message.srcs : [];
+                        post({ type: 'canvasFilesResolved', results: resolveCanvasFiles(document.uri.fsPath, [this.getFileDirPath(document)], srcs) });
+                        break;
+                    }
+
+                    case 'requestCanvasLinkCandidates': {
+                        // round2 D5:「リンクを置く」のポップアップの候補。この canvas が直下にある登録済みの note（リンクの解決と同じ
+                        // notes の一覧）のツリーから — 正典 listCanvasLinkCandidates（Notes と同じ関数）。note の外の canvas は候補なし
+                        const requestId = typeof message.requestId === 'string' ? message.requestId : null;
+                        let candidates: CanvasLinkCandidate[] = [];
+                        try {
+                            const folder = this.findNoteFolderOf(document.uri.fsPath);
+                            candidates = folder ? listCanvasLinkCandidates(folder, { excludePath: document.uri.fsPath }) : [];
+                        } catch (e) {
+                            console.error('[Canvas] requestCanvasLinkCandidates failed:', e);
+                        }
+                        post({ type: 'canvasLinkCandidates', requestId, candidates });
                         break;
                     }
                 }
@@ -347,8 +415,26 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
         }
     }
 
+    /**
+     * round2 D5: canvas が直下にある登録済みの note のフォルダ（notes の一覧 — deps.getNoteFolders）。無ければ null（note の外の canvas）。
+     * 文字が違っても同じフォルダなら当てる（symlink の先・macOS の /tmp → /private/tmp）
+     */
+    private findNoteFolderOf(canvasPath: string): string | null {
+        const dir = path.resolve(path.dirname(canvasPath));
+        const folders = this.deps.getNoteFolders();
+        const hit = folders.find((f) => path.resolve(f) === dir);
+        if (hit) { return hit; }
+        const real = canonicalPath(dir);
+        return folders.find((f) => canonicalPath(f) === real) || null;
+    }
+
     /** D5: 画像は .out 単体と同じ規則の images/ に置く（.canvas のフォルダ基準の相対パスを返す） */
     private getImageDirPath(document: vscode.TextDocument): string {
         return flatLayout.resolveImagesDir(document.uri.fsPath);
+    }
+
+    /** round2 D1: ファイルのカードの実体は .out 単体の添付と同じ規則の files/ に置く */
+    private getFileDirPath(document: vscode.TextDocument): string {
+        return flatLayout.resolveFilesDir(document.uri.fsPath);
     }
 }

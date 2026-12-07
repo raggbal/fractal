@@ -141,13 +141,13 @@
             api.postMessage({ type: 'importFolderDialog', targetNodeId: targetNodeId });
         },
 
-        // D&D ファイルインポート
-        dropFilesImport: function(items, targetNodeId, position) {
-            api.postMessage({ type: 'dropFilesImport', items: items, targetNodeId: targetNodeId, position: position });
+        // D&D ファイルインポート（imageDrop: 画像の付き方 'attach' / 'file' — spec 20261207-0013。無ければ今までどおり）
+        dropFilesImport: function(items, targetNodeId, position, imageDrop) {
+            api.postMessage({ type: 'dropFilesImport', items: items, targetNodeId: targetNodeId, position: position, imageDrop: imageDrop });
         },
         // v12 拡張: VSCode Explorer D&D
-        dropVscodeUrisImport: function(uris, targetNodeId, position) {
-            api.postMessage({ type: 'dropVscodeUrisImport', uris: uris, targetNodeId: targetNodeId, position: position });
+        dropVscodeUrisImport: function(uris, targetNodeId, position, imageDrop) {
+            api.postMessage({ type: 'dropVscodeUrisImport', uris: uris, targetNodeId: targetNodeId, position: position, imageDrop: imageDrop });
         },
         notifyDropFolderRejected: function(folders) {
             api.postMessage({ type: 'notifyDropFolderRejected', folders: folders });
@@ -606,15 +606,26 @@
         openCanvasLinkInNewTab: function(href) {
             api.postMessage({ type: 'notesOpenCanvasLinkInNewTab', href: href });
         },
-        saveCanvasImage: function(filePath, requestId, dataUrl, fileName) {
-            api.postMessage({ type: 'notesSaveCanvasImage', filePath: filePath, requestId: requestId, dataUrl: dataUrl, fileName: fileName });
+        // opts.asFile（spec 20261207-0011-canvas-round2 D1）= 画像でないファイル — host が note の files/ へ写してファイルのカードにする
+        saveCanvasImage: function(filePath, requestId, dataUrl, fileName, opts) {
+            var m = { type: 'notesSaveCanvasImage', filePath: filePath, requestId: requestId, dataUrl: dataUrl, fileName: fileName };
+            if (opts && opts.asFile) { m.asFile = true; }
+            api.postMessage(m);
         },
         resolveCanvasPastePaths: function(filePath, requestId, paths) {
             api.postMessage({ type: 'notesResolveCanvasPastePaths', filePath: filePath, requestId: requestId, paths: (paths || []).slice() });
         },
-        // D8: 右クリック「リンクを置く」（選ぶのは host。置く位置は右クリックした所）
-        canvasPlaceLink: function(filePath, clientX, clientY) {
-            api.postMessage({ type: 'notesCanvasPlaceLink', filePath: filePath, clientX: clientX, clientY: clientY });
+        // round2 D3: ファイルのカードのダブルクリック（src は canvas の中身 — host が note の files/ の中か確かめてから開く）
+        openCanvasFile: function(filePath, src) {
+            api.postMessage({ type: 'notesOpenCanvasFile', filePath: filePath, src: String(src || '') });
+        },
+        // round2: ファイルのカードの実体があるか（返事は canvasFilesResolved）
+        resolveCanvasFiles: function(filePath, srcs) {
+            api.postMessage({ type: 'notesResolveCanvasFiles', filePath: filePath, srcs: (srcs || []).slice() });
+        },
+        // round2 D5: 右クリック・つなぐ候補の「リンクを置く」のポップアップの候補（選ぶ・置くのは canvas。返事は canvasLinkCandidates）
+        requestCanvasLinkCandidates: function(filePath, requestId) {
+            api.postMessage({ type: 'notesCanvasLinkCandidates', filePath: filePath, requestId: requestId });
         },
         deleteFile: function(filePath) {
             api.postMessage({ type: 'notesDeleteFile', filePath: filePath });

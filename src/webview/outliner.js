@@ -1252,7 +1252,8 @@ var Outliner = (function() {
                 var isMdFlDrop = isMdFileLinkDragEvent(e);
                 var isMdSpDrop = !isMdFlDrop && isMdSubpageDragEvent(e);
                 var isFvDrop = isFolderViewEntryDragEvent(e);   // 2026-09-05 R28: linkedfd の entry → outliner 面
-                if (!isAnyFilesDragEvent(e) && !isTreeFileDrop && !isTreeMdDrop && !isMdFlDrop && !isMdSpDrop && !isFvDrop) { return; }
+                var isLinkOnlyDrop = isLinkOnlyDragEvent(e);   // spec 20261207-0012: リンクだけの D&D（検索結果のファイル名）
+                if (!isAnyFilesDragEvent(e) && !isTreeFileDrop && !isTreeMdDrop && !isMdFlDrop && !isMdSpDrop && !isFvDrop && !isLinkOnlyDrop) { return; }
                 e.preventDefault();
                 e.stopPropagation(); // bubble 段の既存 handler との重複処理を防ぐ（本 handler が一元処理点）
                 clearDropZoneHighlight();
@@ -1261,12 +1262,18 @@ var Outliner = (function() {
                 var nodeEl = e.target && e.target.closest ? e.target.closest('.outliner-node') : null;
                 var targetId = null;
                 var pos = 'root-end';
+                var imageDrop = null;   // spec 20261207-0013: 画像の付き方（余白 = root の末尾は null = 今までどおり新しいノード）
+                var linkInto = false;   // spec 20261207-0012: リンクをそのノードの文字に入れるか（中央の帯。画像の付き方と同じく射影の前に決める）
                 if (nodeEl && nodeEl.dataset && nodeEl.dataset.id) {
                     targetId = nodeEl.dataset.id;
                     var rect = nodeEl.getBoundingClientRect();
                     var y = e.clientY - rect.top;
                     var h = rect.height;
                     pos = (y < h * 0.25) ? 'before' : (y > h * 0.60) ? 'after' : 'child';
+                    // ノードの上（中央）= そのノードに付ける（D1）/ 上下（あいだ）= 📎 の兄弟（D2）。
+                    // 下の after の射影（先頭の子の位置 = 'child'）より前の帯で決める（あいだに落としたのはノードに付けない）
+                    imageDrop = fileDropImageMode(pos);
+                    linkInto = pos === 'child';
                     // sprint 20260802-010347 (FR-DII-02/03): after の depth 選択結果を
                     // targetNodeId/position へ射影（bridge/host シグネチャ不変）。
                     // 例: 祖先 anc の直後 = targetId=anc, pos='after' / target の子 = pos='child'
@@ -1283,7 +1290,10 @@ var Outliner = (function() {
                 removeDropIndicator();
                 // §4-2 rev2（TASK-45）: md + file の**混在**は両 MIME を seq 順に結合して結合 bridge を 1 回
                 //（先勝ち分岐は file を無音で落とし、per-kind 2 回は件数ゲートが種別ごとに割れる）
-                if (isFvDrop) {
+                // spec 20261207-0012: リンクだけの印があれば先に（ファイルは動かさない — 取り込み・所有の移し替えへ落とさない）
+                if (isLinkOnlyDrop) {
+                    handleLinkOnlyDrop(e, targetId, pos, linkInto);
+                } else if (isFvDrop) {
                     handleFolderViewEntriesDrop(e, targetId, pos);
                 } else if (isTreeMdDrop && isTreeFileDrop) {
                     handleTreeItemsMixedDrop(e, targetId, pos);
@@ -1296,9 +1306,9 @@ var Outliner = (function() {
                 } else if (isMdSpDrop) {
                     handleMdSubpageDrop(e, targetId, pos);
                 } else if (isFilesDragEvent(e)) {
-                    handleFilesDrop(e, targetId, pos);
+                    handleFilesDrop(e, targetId, pos, imageDrop);
                 } else {
-                    handleVscodeUrisDrop(e, targetId, pos);
+                    handleVscodeUrisDrop(e, targetId, pos, imageDrop);
                 }
             }, true);
         }
@@ -1324,7 +1334,8 @@ var Outliner = (function() {
                 return;
             }
             // FR-TF-20 (§4n): md 📎 file リンク / subpage リンクのドラッグも受理（同上）
-            if (isMdFileLinkDragEvent(e) || isMdSubpageDragEvent(e) || isFolderViewEntryDragEvent(e)) {   // 2026-09-05 R28: linkedfd entry も受理
+            // spec 20261207-0012: リンクだけの D&D（検索結果のファイル名）も受理
+            if (isMdFileLinkDragEvent(e) || isMdSubpageDragEvent(e) || isFolderViewEntryDragEvent(e) || isLinkOnlyDragEvent(e)) {   // 2026-09-05 R28: linkedfd entry も受理
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'copy';
                 treeEl.classList.add('outliner-tree-drop-zone-active');
@@ -1601,6 +1612,48 @@ var Outliner = (function() {
     /** Check if drag event is any file drop (Finder OR VSCode Explorer) */
     function isAnyFilesDragEvent(e) {
         return isFilesDragEvent(e) || isVscodeUriDragEvent(e);
+    }
+
+    /**
+     * spec 20261207-0013: ノードへのファイルの D&D で、画像の付き方（host の DropImageMode）を落とした帯から決める。
+     * 中央（'child'）= 'attach'（そのノードの images に付ける — D1）/ 上下（'before' / 'after'）= 'file'（📎 の兄弟 — D2）。
+     * mindmap・余白（root の末尾）はこれを使わない（imageDrop 無し = 今までどおり）。
+     */
+    function fileDropImageMode(pos) {
+        return pos === 'child' ? 'attach' : 'file';
+    }
+
+    /** spec 20261207-0012-search-result-links: リンクだけの D&D（検索結果のファイル名 — batch-payload の LINK_ONLY_MIME） */
+    function isLinkOnlyDragEvent(e) {
+        var bp = window.__batchPayload;
+        return !!(e && bp && typeof bp.hasLinkOnlyDrag === 'function' && bp.hasLinkOnlyDrag(e.dataTransfer));
+    }
+
+    /**
+     * spec 20261207-0012 D1: リンクだけの D&D → In-App リンクを貼ったときと同じ形（node の文字の `[title](fractal://…)`）。
+     * - ノードの上（中央の帯 = intoNode）: そのノードの文字の末尾に足す（貼り付けと同じく文字の中のリンク。前に空白 1 つ）
+     * - ノードの上下（あいだ）・余白: リンクだけを文字にした新しいノード（位置は dropFilesResult と同じ規約 = applyFolderImportResultAt）
+     * ファイルは動かさない・複製しない（host へは何も送らない）。1 回の D&D = undo 1 回
+     */
+    function handleLinkOnlyDrop(e, targetNodeId, position, intoNode) {
+        var bp = window.__batchPayload;
+        var links = (bp && typeof bp.readLinkOnlyDrag === 'function') ? (bp.readLinkOnlyDrag(e.dataTransfer) || []) : [];
+        if (links.length === 0) { return; }
+        var linkMds = links.map(function(l) { return bp.inAppLinkMarkdown(l.title, l.url); });
+        var target = targetNodeId ? model.getNode(targetNodeId) : null;
+        saveSnapshot();
+        var focusId;
+        if (intoNode && target) {
+            var cur = target.text || '';
+            model.updateText(target.id, cur + (cur && !/\s$/.test(cur) ? ' ' : '') + linkMds.join(' '));
+            focusId = target.id;
+        } else {
+            focusId = applyFolderImportResultAt(target ? target.id : null, target ? position : 'root-end',
+                linkMds.map(function(md) { return { kind: 'text', name: md }; }));
+        }
+        renderTree();
+        if (focusId) { focusNode(focusId); }
+        scheduleSyncToHost();
     }
 
     /** 2026-09-05 R28: linkedfd（folder view）の entry drag（payload = linkedfd 面の dragstart が積む `x-fractal-folderview-entry`） */
@@ -1909,14 +1962,16 @@ var Outliner = (function() {
      * spec 20261119-1746 D4: 落とした全項目の場所が取れた（Electron 版の preload が出す）ときは、エクスプローラーからの
      * D&D と同じ経路（dropVscodeUrisImport = host が場所から読む。HTML・md が参照するファイルも運べる / フォルダは
      * host が Import folder の経路へ）で送り、上の 2 つは通らない（50MB 超も同じ）。mindmap の Finder drop もここを通る。
+     *
+     * imageDrop（spec 20261207-0013 — fileDropImageMode）: 画像の付き方を host へ（50MB 超の streaming はファイル扱いのまま）。
      */
-    async function handleFilesDrop(e, targetNodeId, position) {
+    async function handleFilesDrop(e, targetNodeId, position, imageDrop) {
         var dt = e.dataTransfer;
         // 場所は drop の最中（最初の await より前）に読む。取れない（VS Code 版）ときは null = 下の従来の中身の経路
         var finderUris = (window.__fractalFinderDrop && typeof host.dropVscodeUrisImport === 'function')
             ? window.__fractalFinderDrop.uris(dt) : null;
         if (finderUris) {
-            importDroppedUris(finderUris, targetNodeId, position);
+            importDroppedUris(finderUris, targetNodeId, position, imageDrop);
             return;
         }
         var bufferedItems = [];   // ≤ 50MB → existing buffered import
@@ -1992,7 +2047,7 @@ var Outliner = (function() {
                 }
             }
             if (imports.length > 0) {
-                host.dropFilesImport(imports, targetNodeId, position);
+                host.dropFilesImport(imports, targetNodeId, position, imageDrop);
             }
         }
 
@@ -2200,15 +2255,15 @@ var Outliner = (function() {
      * Unlike Finder path, this sends URIs directly to host without FileReader.
      * No 50MB limit (webview memory not involved).
      */
-    function handleVscodeUrisDrop(e, targetNodeId, position) {
+    function handleVscodeUrisDrop(e, targetNodeId, position, imageDrop) {
         var raw = e.dataTransfer.getData('application/vnd.code.uri-list') || '';
         var uris = raw.split(/\r?\n/).map(function(s) { return s.trim(); }).filter(Boolean);
-        importDroppedUris(uris, targetNodeId, position);
+        importDroppedUris(uris, targetNodeId, position, imageDrop);
     }
     /** URI の列を host へ（エクスプローラーの uri-list と、場所の取れた Finder の D&D — spec 20261119-1746 D4 — が共用） */
-    function importDroppedUris(uris, targetNodeId, position) {
+    function importDroppedUris(uris, targetNodeId, position, imageDrop) {
         if (uris.length === 0) { return; }
-        host.dropVscodeUrisImport(uris, targetNodeId, position);
+        host.dropVscodeUrisImport(uris, targetNodeId, position, imageDrop);
     }
 
     // sprint 20260802-010347 (ADRL-DII-1): D&D 挿入 depth 解決の単一真実（純関数）。
@@ -5549,7 +5604,8 @@ var Outliner = (function() {
             // FR-TF-14 (§4i(3) 2026-08-10): ツリー md/file item の drag も node 上では
             // Files D&D と同じ補助線（before/after/child）を出す（zone 点線と共存）。
             // drop 側（capture handler :1197）が同じしきい値で位置解決する = 表示=挿入の一致。
-            if (isTreeMdDragEvent(e) || isTreeFileDragEvent(e) || isMdFileLinkDragEvent(e) || isMdSubpageDragEvent(e)) {
+            // spec 20261207-0012: リンクだけの D&D（検索結果のファイル名）も同じ補助線（中央 = そのノードの文字へ）
+            if (isTreeMdDragEvent(e) || isTreeFileDragEvent(e) || isMdFileLinkDragEvent(e) || isMdSubpageDragEvent(e) || isLinkOnlyDragEvent(e)) {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'copy';
                 var rectT = el.getBoundingClientRect();
@@ -5617,7 +5673,7 @@ var Outliner = (function() {
                 var pos = (y < h * 0.25) ? 'before' : (y > h * 0.60) ? 'after' : 'child';
                 var targetId = el.dataset.id;
                 removeDropIndicator();
-                handleFilesDrop(e, targetId, pos);
+                handleFilesDrop(e, targetId, pos, fileDropImageMode(pos));   // spec 20261207-0013（capture の経路と同じ）
                 return;
             }
             if (isVscodeUriDragEvent(e)) {
@@ -5629,7 +5685,7 @@ var Outliner = (function() {
                 var pos = (y < h * 0.25) ? 'before' : (y > h * 0.60) ? 'after' : 'child';
                 var targetId = el.dataset.id;
                 removeDropIndicator();
-                handleVscodeUrisDrop(e, targetId, pos);
+                handleVscodeUrisDrop(e, targetId, pos, fileDropImageMode(pos));
                 return;
             }
             // Existing node reorder D&D
@@ -12350,18 +12406,25 @@ var Outliner = (function() {
                     var results = msg.results || [];
                     var targetId = msg.targetNodeId;
                     var position = msg.position;
+                    // spec 20261207-0013 D1: ノードの上（中央）に落とした画像（imageDrop 'attach'）はそのノードの images に足し、
+                    // 子ノードを作らない（page・📎 のノードでも）。画像以外は今までどおり子ノード。上下（'file'）の画像は host が 📎 にして返す
+                    var attachNode = (msg.imageDrop === 'attach' && targetId) ? model.getNode(targetId) : null;
 
                     // Check if any results are ok
                     var anyOk = results.some(function(r) { return r.ok; });
                     if (!anyOk) break;
 
-                    saveSnapshot();  // 1 D&D = 1 snapshot
+                    saveSnapshot();  // 1 D&D = 1 snapshot（D3: 付けた画像も作ったノードも undo 1 回で戻る）
 
                     var lastInsertedId = null;
 
                     for (var ri = 0; ri < results.length; ri++) {
                         var r = results[ri];
                         if (!r.ok) continue;  // Skip failed items
+                        if (attachNode && r.kind === 'image') {
+                            model.addImage(attachNode.id, r.imagePath);
+                            continue;
+                        }
 
                         var newNode;
                         var insertParentId, insertAfterId;
@@ -12413,6 +12476,7 @@ var Outliner = (function() {
 
                     renderTree();
                     if (lastInsertedId) focusNode(lastInsertedId);
+                    else if (attachNode) focusNode(attachNode.id);
                     scheduleSyncToHost();
                     break;
                 }
@@ -13316,6 +13380,9 @@ var Outliner = (function() {
                 if (e.defaultPrevented) { return; }
                 if (document.activeElement && document.activeElement.closest &&
                     document.activeElement.closest('.side-panel-editor-root')) { return; }
+                // outliner の面を隠している間（Notes の canvas・md・フォルダビュー）は戻らない・進まない — 見えない outliner の
+                // 検索・スコープを変えない（Cmd+N と同じ。L-20261202-key-routing-across-panes。canvas は処理しないキーを外へ通す）
+                if (isOutlinerPaneHidden()) { return; }
                 // ノード内 contenteditable フォーカス中の場合: input 要素の native word-jump を抑制
                 // (outliner ノードのテキスト編集は contenteditable で word-jump はそもそも単一行用途)
                 e.preventDefault();

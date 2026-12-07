@@ -177,7 +177,8 @@ export interface Messages {
   canvasCannotOpen: string;
   canvasImageTooLarge: string;
   canvasImageSaveFailed: string;
-  canvasPlaceLinkPick: string;
+  canvasFileTooLarge: string;      // spec 20261207-0011-canvas-round2 D9: ファイルのカードの実体が大きすぎる（50MB）
+  canvasFileSaveFailed: string;
   canvasReloadedExternal: string;
   canvasNotSaved: string;
   canvasNotSavedMissing: string;
@@ -379,13 +380,44 @@ export interface WebviewMessages {
   canvasLinkKindCanvas: string;
   canvasLinkKindLink: string;
   canvasImageMissing: string;
-  canvasConnectHint: string;
+  canvasAddFile: string;            // round2 D1: ツールバー「ファイル」（どんなファイルでも置ける）
+  canvasFileTooLarge: string;       // round2 D9: ファイルのカードの実体が大きすぎる（ツリーの添付の取り込みと同じ 50MB）
+  canvasFileSaveFailed: string;
+  canvasFileMissing: string;        // round2 D1: ファイルのカードの実体が無い
+  canvasItemUnsupported: string;    // round2 D2: この版が知らない種類の item の枠
+  canvasConnectHint: string;        // つなぐハンドル（上下左右の青丸 — round2 D12 / D13）の tooltip: ドラッグでつなぐ・クリックで作ってつなぐ
   canvasConnectMenuLabel: string;   // 矢印のハンドルを何もない所で離したときの候補（付箋・テキスト・図形）の名前
   canvasEdgeStartArrow: string;     // 選んだ矢印の始点の矢じり（切り替え）
   canvasEdgeEndArrow: string;       // 選んだ矢印の終点の矢じり（切り替え）
   canvasEdgeReverse: string;        // 選んだ矢印の向きを反対にする
+  // spec 20261207-0011-canvas-round2 D4 / D5: 線の右クリックのメニュー・ツールバーの「線の種類」・「リンクを置く」のポップアップ
+  canvasEdgeLineStyle: string;
+  canvasEdgeStyleSolid: string;
+  canvasEdgeStyleDashed: string;
+  canvasEdgeStyleDotted: string;
+  canvasEdgeWidth: string;
+  canvasEdgeWidthThin: string;
+  canvasEdgeWidthNormal: string;
+  canvasEdgeWidthThick: string;
+  canvasEdgeColorDefault: string;
+  canvasEdgeEditLabel: string;
+  canvasEdgeMenuLabel: string;
+  canvasMenuLabel: string;
+  canvasLinkPickerLabel: string;
+  canvasLinkPickerSearch: string;
+  canvasLinkPickerIncludeSub: string;
+  canvasLinkPickerEmpty: string;
+  canvasLinkPickerNoMatch: string;
+  canvasLinkPickerLoading: string;
+  canvasLinkPickerMore: string;
+  canvasLinkKindSubpage: string;
   canvasDropSkipped: string;
   canvasReloadedExternal: string;
+  // spec 20261207-0011-canvas-round2 D14: 選んだものの上に浮くパネル（名前・フレームの名前を変える・リンクカード / ファイルのカードを開く）
+  canvasFloatPanelLabel: string;
+  canvasRenameFrame: string;
+  canvasOpen: string;
+  canvasOpenInNewTab: string;
   notesFavorite: string;
   notesUnfavorite: string;
   notesFavorites: string;
@@ -419,6 +451,8 @@ export interface WebviewMessages {
   notesSearchMarkdownResults: string;
   notesSearchFilesResults: string;
   notesSearchCanvasResults: string;   // spec 20261201-1713-canvas: 検索結果の Canvas セクション
+  notesSearchCopyLink: string;   // spec 20261207-0012: 検索結果のファイル名の右クリック（ツリーの Copy In-App Link と同じ文字）
+  notesSearchCopyFile: string;   // spec 20261207-0012: 同上（ツリーの行のコピーと同じ clipboard）
   notesSearchReferencedBy: string;
   notesRename: string;
   notesOpen: string;

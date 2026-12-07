@@ -6500,6 +6500,41 @@ window.__createSidePanelBridgeMethods = function(postFn) {
         return { sourceMdPath: String(src), items: out };
     }
 
+    /**
+     * spec 20261207-0012-search-result-links D1: リンクだけを運ぶ D&D（検索結果のファイル名 — 所有は移さない・実体を写さない）。
+     * 送り手（notes-file-panel.js）はこの MIME に `{ v:1, links:[{ url, title }] }` を積む（キャンバス用の
+     * application/x-fractal-tree-links・text/uri-list・text/plain も一緒に）。受け手（md editor・outliner）はこの MIME が
+     * あるときだけリンクとして入れる（ツリーの行の D&D = 所有の移し替え ADRL-0049 と取り違えない）
+     */
+    var LINK_ONLY_MIME = 'application/x-fractal-link-only';
+
+    /** dragover でも判定できる（types は読める — 中身は drop まで読めない） */
+    function hasLinkOnlyDrag(dt) {
+        return !!(dt && Array.prototype.indexOf.call(dt.types || [], LINK_ONLY_MIME) >= 0);
+    }
+
+    /**
+     * @returns {{url:string, title:string}[]|null} MIME が無ければ null（= 受け手の今までの経路）。fractal:// でないものは落とす
+     */
+    function readLinkOnlyDrag(dt) {
+        if (!hasLinkOnlyDrag(dt)) { return null; }
+        var p = null;
+        try { p = JSON.parse(dt.getData(LINK_ONLY_MIME) || 'null'); } catch (e) { p = null; }
+        var list = (p && Array.isArray(p.links)) ? p.links : [];
+        var out = [];
+        for (var i = 0; i < list.length; i++) {
+            var l = list[i];
+            if (!l || typeof l.url !== 'string' || l.url.indexOf('fractal://') !== 0) { continue; }
+            out.push({ url: l.url, title: typeof l.title === 'string' ? l.title : '' });
+        }
+        return out;
+    }
+
+    /** `[title](url)` — ツリーの Copy In-App Link と同じ形（title の [] は md のリンクを壊すので除く） */
+    function inAppLinkMarkdown(title, url) {
+        return '[' + String(title || 'Untitled').replace(/[\[\]]/g, '') + '](' + url + ')';
+    }
+
     window.__batchPayload = {
         extractBatchItems: extractBatchItems,
         extractBatchIds: extractBatchIds,
@@ -6509,6 +6544,10 @@ window.__createSidePanelBridgeMethods = function(postFn) {
         buildHtmlClip: buildHtmlClip,
         /** W10: ツリーの clipboard の属性名（送り手 = notes-file-panel.js / 受け手 = 4 面） */
         TREE_CLIP_ATTR: 'data-fractal-tree-clip',
+        LINK_ONLY_MIME: LINK_ONLY_MIME,
+        hasLinkOnlyDrag: hasLinkOnlyDrag,
+        readLinkOnlyDrag: readLinkOnlyDrag,
+        inAppLinkMarkdown: inAppLinkMarkdown,
     };
 })();
 
@@ -26421,6 +26460,29 @@ class EditorInstance {
     // TASK-05 再オープン (2026-08-14): document-level drop handler（別 closure）が
     // 自 md 内リンク移動後にこの instance の markdown を同期するための公開面
     this.syncMarkdownPublic = function() { syncMarkdown(); };
+    // spec 20261207-0012-search-result-links D1: document の drop（別 closure）から、落とした位置（selection）へ
+    // [title](fractal://…) を入れる。In-App リンクを貼ったとき（paste の plain text）と同じ挿入 = _insertPastedMarkdown。
+    // 複数は 1 行 1 リンク。selection がこの editor の外（余白に落とした）なら末尾へ
+    this._insertInAppLinksAtDrop = function(links) {
+        var bpL = window.__batchPayload;
+        if (isSourceMode || !bpL || !links || !links.length) { return false; }
+        var linkMd = links.map(function(l) { return bpL.inAppLinkMarkdown(l.title, l.url); }).join('\n');
+        var dSel = window.getSelection();
+        var dRange = (dSel && dSel.rangeCount > 0) ? dSel.getRangeAt(0).cloneRange() : null;
+        editor.focus();
+        if (!dRange || !editor.contains(dRange.startContainer)) {
+            dRange = document.createRange();
+            dRange.selectNodeContents(editor);
+            dRange.collapse(false);
+        }
+        dSel = window.getSelection();
+        dSel.removeAllRanges();
+        dSel.addRange(dRange);
+        undoManager.saveSnapshot();
+        markAsEdited();
+        _insertPastedMarkdown(linkMd, { isInternal: false, plainText: linkMd });
+        return true;
+    };
     this._toggleSourceMode = function() { toggleSourceMode(); };
     this._showAttachmentsPanel = function(anchorBtn) { showAttachmentsPanel(anchorBtn); };
     this._getMarkdown = function() {
@@ -29676,7 +29738,16 @@ class EditorInstance {
             sel.removeAllRanges();
             sel.addRange(dropRange);
         }
-        
+
+        // spec 20261207-0012-search-result-links D1: リンクだけの D&D（検索結果のファイル名）→ 落とした位置へ [title](fractal://…)。
+        // ファイルは動かさない・複製しない（ほかの経路 = 所有の移し替え・取り込みへ落とさない）。先頭で見る（印がある = リンクだけ）
+        var linkOnlyBp = window.__batchPayload;
+        var linkOnly = (linkOnlyBp && typeof linkOnlyBp.readLinkOnlyDrag === 'function') ? linkOnlyBp.readLinkOnlyDrag(e.dataTransfer) : null;
+        if (linkOnly) {
+            if (linkOnly.length > 0 && typeof t.instance._insertInAppLinksAtDrop === 'function') { t.instance._insertInAppLinksAtDrop(linkOnly); }
+            return;
+        }
+
         // FR-B07 (sprint 20260804-145603): .md D&D は添付（files/）でなく subpage 登録。
         // host が md をエディタ md と同階層に一意名で保存し insertSubpageLink を返す。
         // host 未対応（旧 host / fallback）時は従来の添付挙動に落とす。

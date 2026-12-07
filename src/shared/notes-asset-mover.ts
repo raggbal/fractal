@@ -107,7 +107,7 @@ function addHtmlRefBasenames(mainFolderPath: string, exclude: Set<string> | unde
 /**
  * src Note フォルダ内で、moving item（除外 id）を除いた残留 item が参照するアセット basename の集合を返す。
  * - 各 .out の node.images / node.filePath
- * - 各 .canvas の画像の src（spec 20261201-1713-canvas D5）
+ * - 各 .canvas の画像の src（spec 20261201-1713-canvas D5）とファイルのカードの src（spec 20261207-0011-canvas-round2 D10）
  * - 各 .md（Note 直下 + legacy _notes_md/）の本文リンク（正典 parseMarkdownLinks。生の URL と decode した URL の両方 — spec 20261119-1746）
  * - spec 20261119-1746-html-asset-import D5: files/ の HTML（opts.excludeHtmlFiles を除く）の名前と、それがたどる画像・ファイル
  * - macOS・Windows は上の全部のたたんだ名前（小文字・NFC）も。照合は hasSurvivingRef で
@@ -149,6 +149,10 @@ export function collectSurvivingAssetRefs(mainFolderPath: string, excludeIds: Se
                 const text = fs.readFileSync(full, 'utf8');
                 const parsed = canvasModel.parseCanvas(text);
                 if (parsed.canvas) { addAll(refBasenames(canvasModel.listImageSrcs(parsed.canvas))); }
+                // spec 20261207-0011-canvas-round2 D10: ファイルのカードの実体（files/）も（`..` を含む src は数えない — isSafeFileSrc）
+                if (parsed.canvas) { addAll(refBasenames((canvasModel.listFileSrcs(parsed.canvas) as string[]).filter((s) => canvasModel.isSafeFileSrc(s)))); }
+                // round2 D2: 書ける canvas の、この版が知らない種類の item・欄が指す src も（"src" を全部 — 多めに残す側）
+                if (parsed.ok && !parsed.readOnly && parsed.canvas) { addAll(refBasenames(canvasModel.listUnknownSrcsLoose(parsed.canvas))); }
                 // 壊れた JSON・未知の version（D6 / D9 — 開けない・書き換えない canvas）も使っている画像を数える
                 //（中身の "src" を全部拾う = 多めに残す側。数えないと、直したときには画像が消えている）
                 if (!parsed.ok || parsed.readOnly) { addAll(refBasenames(canvasModel.listImageSrcsLoose(text))); }

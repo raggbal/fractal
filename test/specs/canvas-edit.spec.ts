@@ -57,10 +57,14 @@ async function clickEdge(page: Page, id: string, shift = false) {
     if (shift) { await page.keyboard.up('Shift'); }
 }
 
-/** item を選び、矢印のハンドル（青い丸）を world 座標の to までドラッグして離す */
-async function dragConnect(page: Page, fromId: string, to: { x: number; y: number }) {
+/** 矢印のハンドル（青い丸 — round2 D12: 上下左右の 4 つ）。既定は今までの右 */
+type Side = 'top' | 'right' | 'bottom' | 'left';
+const handleOf = (page: Page, side: Side = 'right') => page.locator(`.canvas-connect-handle--${side}`);
+
+/** item を選び、矢印のハンドル（青い丸 — 既定は右）を world 座標の to までドラッグして離す */
+async function dragConnect(page: Page, fromId: string, to: { x: number; y: number }, side: Side = 'right') {
     await page.locator(`.canvas-item[data-id="${fromId}"]`).click();
-    const hb = (await page.locator('.canvas-connect-handle').boundingBox())!;
+    const hb = (await handleOf(page, side).boundingBox())!;
     await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
     await page.mouse.down();
     const s = await screenOf(page, to);
@@ -179,7 +183,7 @@ test.describe('canvas edit', () => {
         s = await saved(page);
         const secondId = s.items.find((i: any) => i.id !== firstId).id;
         await first.click();
-        const handle = page.locator('.canvas-connect-handle');
+        const handle = handleOf(page);
         await expect(handle).toBeVisible();
         const hb = (await handle.boundingBox())!;
         const sb = (await page.locator(`.canvas-item[data-id="${secondId}"]`).boundingBox())!;
@@ -353,12 +357,12 @@ test.describe('canvas edit', () => {
         await setup(page, { version: 1, id: 'c', title: '', items: [{ id: 'a', type: 'sticky', x: 0, y: 0, w: 160, h: 120, text: 'A' }], edges: [] });
         await recordWindowKeys(page);
         await page.locator('.canvas-item[data-id="a"]').click();
-        await page.keyboard.press('ArrowRight');
-        await expect.poll(async () => (await saved(page))?.items?.[0]?.x).toBe(1);
+        await page.keyboard.press('ArrowRight');   // round2 D7: 矢印 = 10px
+        await expect.poll(async () => (await saved(page))?.items?.[0]?.x).toBe(10);
         await page.keyboard.press('Meta+z');
         await expect.poll(async () => (await saved(page))?.items?.[0]?.x).toBe(0);
         await page.keyboard.press('Meta+Shift+z');
-        await expect.poll(async () => (await saved(page))?.items?.[0]?.x).toBe(1);
+        await expect.poll(async () => (await saved(page))?.items?.[0]?.x).toBe(10);
         await page.keyboard.press('Meta+y');
         await page.keyboard.press('Meta+=');
         await page.keyboard.press('Meta+-');
@@ -373,7 +377,7 @@ test.describe('canvas edit', () => {
         await page.evaluate(() => (window as any).__testApi.sendHostMessage({ type: 'canvasUndo' }));
         await expect.poll(async () => (await saved(page))?.items?.[0]?.x).toBe(0);
         await page.evaluate(() => (window as any).__testApi.sendHostMessage({ type: 'canvasRedo' }));
-        await expect.poll(async () => (await saved(page))?.items?.[0]?.x).toBe(1);
+        await expect.poll(async () => (await saved(page))?.items?.[0]?.x).toBe(10);
         // 保存には元にした中身の指紋が付く（host の楽観ロック）
         const msgs = await page.evaluate(() => {
             const api = (window as any).__testApi;
@@ -556,8 +560,8 @@ test.describe('canvas edit', () => {
         await expect(menu).toBeVisible();
         await expect(menu).toHaveAttribute('role', 'menu');
         await expect(menu).toHaveAttribute('aria-label', 'ここに作ってつなぐ');
-        await expect(menu.locator('[role="menuitem"]')).toHaveText(['付箋', 'テキスト', '四角', '丸', 'ひし形']);
-        await expect(menu.locator('[role="menuitem"] svg.canvas-icon')).toHaveCount(5);
+        await expect(menu.locator('[role="menuitem"]')).toHaveText(['付箋', 'テキスト', '四角', '丸', 'ひし形', 'リンクを置く…', '画像', 'ファイル']);
+        await expect(menu.locator('[role="menuitem"] svg.canvas-icon')).toHaveCount(8);
         await expect(menu.locator('[role="menuitem"]').first()).toBeFocused();
         expect(await temp.getAttribute('d')).toMatch(/^M/);
         // 離した所のすぐ右下に出る
@@ -617,7 +621,7 @@ test.describe('canvas edit', () => {
         await expect.poll(async () => (await saved(page))?.edges?.length).toBe(2);
     });
 
-    test('AC-2: つなぐ先の候補はキーボードで選べ（矢印・Tab・Home / End・Space）、そのキーは外へ流さない。IME の変換中の Enter・Delete では選ばない / 元を消さない。元の item の上・別の item の上・クリックだけ・読み取り専用では出さず、ホイールで閉じる', async ({ page }) => {
+    test('AC-2: つなぐ先の候補はキーボードで選べ（矢印・Tab・Home / End・Space）、そのキーは外へ流さない。IME の変換中の Enter・Delete では選ばない / 元を消さない。元の item の上・別の item の上・読み取り専用では出さず（クリックだけはその向きの候補 — round2 D13）、ホイールで閉じる', async ({ page }) => {
         await setup(page, {
             version: 1, id: 'c', title: '',
             items: [
@@ -635,11 +639,15 @@ test.describe('canvas edit', () => {
         await dragConnect(page, 'a', { x: 680, y: 120 });
         await expect.poll(async () => (await saved(page))?.edges?.map((e: any) => [e.from, e.to])).toEqual([['a', 'b']]);
         await expect(menu).toHaveCount(0);
-        // ハンドルを押して離しただけ（動かしていない）: 出さない
+        // ハンドルを押して離しただけ（動かしていない）: 離した所の候補ではなく、その向きに足す候補（round2 D13 — 詳しくは R2-AC-9）。
+        // Esc で何も作らずに閉じる
         await page.locator('.canvas-item[data-id="a"]').click();
-        const hb = (await page.locator('.canvas-connect-handle').boundingBox())!;
+        const hb = (await handleOf(page).boundingBox())!;
         await page.mouse.click(hb.x + hb.width / 2, hb.y + hb.height / 2);
+        await expect(menu).toBeVisible();
+        await page.keyboard.press('Escape');
         await expect(menu).toHaveCount(0);
+        expect((await saved(page)).items).toHaveLength(2);
         // ホイール（パン）: 何も作らずに閉じる
         await dragConnect(page, 'a', { x: 400, y: 420 });
         await expect(menu).toBeVisible();
@@ -651,11 +659,11 @@ test.describe('canvas edit', () => {
         await dragConnect(page, 'a', { x: 400, y: 420 });
         await expect(items.nth(0)).toBeFocused();
         await page.keyboard.press('End');
-        await expect(items.nth(4)).toBeFocused();
+        await expect(items.nth(7)).toBeFocused();
         await page.keyboard.press('ArrowDown');   // 末尾から先頭へ回る
         await expect(items.nth(0)).toBeFocused();
         await page.keyboard.press('ArrowUp');
-        await expect(items.nth(4)).toBeFocused();
+        await expect(items.nth(7)).toBeFocused();
         await page.keyboard.press('Home');
         await expect(items.nth(0)).toBeFocused();
         await page.keyboard.press('Tab');
@@ -673,8 +681,10 @@ test.describe('canvas edit', () => {
         await expect(menu).toBeVisible();
         await page.waitForTimeout(400);
         expect((await saved(page)).items.map((i: any) => i.id)).toEqual(['a', 'b']);
-        // Space で選ぶ（ひし形）
+        // Space で選ぶ（ひし形 — 末尾の「ファイル」から 3 つ上）
         await page.keyboard.press('End');
+        for (let i = 0; i < 3; i++) { await page.keyboard.press('ArrowUp'); }
+        await expect(menu.locator('[data-connect-kind="diamond"]')).toBeFocused();
         await page.keyboard.press(' ');
         await expect(menu).toHaveCount(0);
         await expect.poll(async () => (await saved(page))?.items?.length).toBe(3);
@@ -977,7 +987,7 @@ test.describe('canvas edit', () => {
         const pastedIds = (await docIds(page)).slice(2);
         // 貼った付箋（選ばれている）を矢印キーで動かす = 1 歩
         await page.keyboard.press('ArrowRight');
-        await expect.poll(async () => (await page.evaluate(() => (window as any).FractalCanvas.getDoc().items.slice(2).map((i: any) => i.x)))).toEqual([121, 281]);
+        await expect.poll(async () => (await page.evaluate(() => (window as any).FractalCanvas.getDoc().items.slice(2).map((i: any) => i.x)))).toEqual([130, 290]);
         await page.evaluate(() => (window as any).__deliverLatePaste({ png: true }));
         await expect.poll(async () => (await saved(page))?.items?.map((i: any) => i.type)).toEqual(['sticky', 'sticky', 'image']);
         expect((await saved(page)).items.slice(0, 2).map((i: any) => i.id)).toEqual(['a', 'b']);
@@ -987,12 +997,336 @@ test.describe('canvas edit', () => {
         await expect.poll(() => docTypes(page)).toEqual(['sticky', 'sticky']);
         await page.keyboard.press('Meta+z');
         await expect.poll(() => docIds(page)).toEqual(['a', 'b', ...pastedIds]);
-        expect(await page.evaluate(() => (window as any).FractalCanvas.getDoc().items.slice(2).map((i: any) => i.x))).toEqual([121, 281]);
+        expect(await page.evaluate(() => (window as any).FractalCanvas.getDoc().items.slice(2).map((i: any) => i.x))).toEqual([130, 290]);
         await page.keyboard.press('Meta+z');
         await expect.poll(async () => (await page.evaluate(() => (window as any).FractalCanvas.getDoc().items.slice(2).map((i: any) => i.x)))).toEqual([120, 280]);
         await page.keyboard.press('Meta+z');
         await expect.poll(async () => (await saved(page)).items.map((i: any) => i.id)).toEqual(['a', 'b']);
         await expect(page.locator('[data-canvas-action="undo"]')).toBeDisabled();
         await expectScreenMatchesSaved(page);
+    });
+
+    // ── spec 20261207-0011-canvas-round2 D6: つなぐ候補の「リンクを置く…」「画像」「ファイル」──
+
+    test('R2-AC-5: つなぐ候補の「リンクを置く…」はリンクのポップアップを出し、選んだリンクカードを離した所に置いて元から線でつなぐ（1 回の undo）。Esc では何も作らない', async ({ page }) => {
+        await setup(page, { version: 1, id: 'c', title: '', items: [{ id: 'a', type: 'sticky', x: 60, y: 60, w: 160, h: 120, text: 'A' }], edges: [] });
+        const md = 'fractal://note/notes/md/m1';
+        await page.evaluate((u) => (window as any).__testApi.setLinkCandidates([{ url: u, title: 'メモ', kind: 'md', sub: false, context: '' }]), md);
+        const menu = page.locator('.canvas-connect-menu');
+        const picker = page.locator('.canvas-link-picker');
+        const temp = page.locator('.canvas-edge-temp');
+        await dragConnect(page, 'a', { x: 500, y: 300 });
+        await menu.locator('[data-connect-kind="link"]').click();
+        await expect(menu).toHaveCount(0);
+        await expect(picker).toBeVisible();
+        await expect(picker.locator('.canvas-link-picker-search')).toBeFocused();
+        await expect(picker.locator('[role="option"]')).toHaveCount(1);   // host の候補が届いてから選ぶ
+        // 選ぶまで、置く所までの仮の線を出したまま
+        expect(await temp.getAttribute('d')).toBe('M140,120 L500,300');
+        await page.keyboard.press('Enter');
+        await expect(picker).toHaveCount(0);
+        await expect.poll(async () => (await saved(page))?.items?.length).toBe(2);
+        const s = await saved(page);
+        expect(s.items[1]).toMatchObject({ type: 'link', link: md, x: 500 - 130, y: 300 - 52, w: 260, h: 104 });
+        expect(s.edges).toEqual([{ id: expect.any(String), from: 'a', to: s.items[1].id }]);
+        expect(await selection(page)).toEqual({ items: [s.items[1].id], edges: [] });
+        expect(await temp.getAttribute('d')).toBe('');
+        // 1 回の undo でカードと線の両方が消える
+        await page.keyboard.press('Meta+z');
+        await expect.poll(async () => { const t = await saved(page); return [t.items.length, t.edges.length]; }).toEqual([1, 0]);
+        // ポップアップを Esc で閉じると何も作らない（仮の線も消える）
+        await dragConnect(page, 'a', { x: 500, y: 300 });
+        await menu.locator('[data-connect-kind="link"]').click();
+        await expect(picker).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(picker).toHaveCount(0);
+        expect(await temp.getAttribute('d')).toBe('');
+        await page.waitForTimeout(400);
+        expect((await saved(page)).items).toHaveLength(1);
+    });
+
+    test('R2-AC-5: つなぐ候補の「画像」「ファイル」はファイルを選ぶ画面を開き（1 つだけ）、選んだものを離した所に置いて元から線でつなぐ（1 回の undo）。選ばずに閉じたら、次のツールバーの画像はつながない', async ({ page }) => {
+        await setup(page, { version: 1, id: 'c', title: '', items: [{ id: 'a', type: 'sticky', x: 60, y: 60, w: 160, h: 120, text: 'A' }], edges: [] });
+        const menu = page.locator('.canvas-connect-menu');
+        // 画像（2 × 1 の PNG → 長い辺 64 に — 画像の貼り付けと同じ大きさの決め方）
+        await dragConnect(page, 'a', { x: 500, y: 300 });
+        let chooserP = page.waitForEvent('filechooser');
+        await menu.locator('[data-connect-kind="image"]').click();
+        let chooser = await chooserP;
+        expect(chooser.isMultiple()).toBe(false);
+        await chooser.setFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from(PNG_B64, 'base64') });
+        await expect.poll(async () => (await saved(page))?.items?.length).toBe(2);
+        let s = await saved(page);
+        expect(s.items[1]).toMatchObject({ type: 'image', src: 'images/pasted-1.png', w: 64, h: 32, x: 500 - 32, y: 300 - 16 });
+        expect(s.edges).toEqual([{ id: expect.any(String), from: 'a', to: s.items[1].id }]);
+        expect(await selection(page)).toEqual({ items: [s.items[1].id], edges: [] });
+        expect(await page.locator('.canvas-file-input').evaluate((n) => (n as HTMLInputElement).multiple)).toBe(true);
+        await page.keyboard.press('Meta+z');
+        await expect.poll(async () => { const t = await saved(page); return [t.items.length, t.edges.length]; }).toEqual([1, 0]);
+        // ファイル（PDF → ファイルのカード。version 2 — round2 D2）
+        await dragConnect(page, 'a', { x: 500, y: 300 });
+        chooserP = page.waitForEvent('filechooser');
+        await menu.locator('[data-connect-kind="file"]').click();
+        chooser = await chooserP;
+        expect(chooser.isMultiple()).toBe(false);
+        await chooser.setFiles({ name: '資料.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n') });
+        await expect.poll(async () => (await saved(page))?.items?.length).toBe(2);
+        s = await saved(page);
+        expect(s.version).toBe(2);
+        expect(s.items[1]).toMatchObject({ type: 'file', src: 'files/資料.pdf', name: '資料.pdf', x: 500 - 120, y: 300 - 32, w: 240, h: 64 });
+        expect(s.edges).toEqual([{ id: expect.any(String), from: 'a', to: s.items[1].id }]);
+        await page.keyboard.press('Meta+z');
+        await expect.poll(async () => { const t = await saved(page); return [t.items.length, t.edges.length]; }).toEqual([1, 0]);
+        // 「画像」で開いて選ばずに閉じた（cancel）→ 次にツールバーの「画像」で選んだものはつながない（真ん中に置くだけ）
+        await dragConnect(page, 'a', { x: 500, y: 300 });
+        chooserP = page.waitForEvent('filechooser');
+        await menu.locator('[data-connect-kind="image"]').click();
+        await chooserP;
+        await page.locator('.canvas-file-input').evaluate((n) => n.dispatchEvent(new Event('cancel')));
+        chooserP = page.waitForEvent('filechooser');
+        await page.locator('[data-canvas-action="add-image"]').click();
+        chooser = await chooserP;
+        expect(chooser.isMultiple()).toBe(true);
+        await chooser.setFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from(PNG_B64, 'base64') });
+        await expect.poll(async () => (await saved(page))?.items?.length).toBe(2);
+        s = await saved(page);
+        expect(s.items[1].type).toBe('image');
+        expect(s.edges).toEqual([]);
+    });
+
+    test('R2-AC-5: Cmd+矢印の候補にも「リンクを置く…」「画像」「ファイル」があり、その向きに 60px あけて置いて元から線でつなぐ（1 回の undo）', async ({ page }) => {
+        await setup(page, { version: 1, id: 'c', title: '', items: [{ id: 'a', type: 'sticky', x: 100, y: 100, w: 160, h: 120, text: 'A' }], edges: [] });
+        const md = 'fractal://note/notes/md/m1';
+        await page.evaluate((u) => (window as any).__testApi.setLinkCandidates([{ url: u, title: 'メモ', kind: 'md', sub: false, context: '' }]), md);
+        const menu = page.locator('.canvas-connect-menu');
+        await page.locator('.canvas-item[data-id="a"]').click();
+        await page.keyboard.press('Meta+ArrowRight');
+        await expect(menu.locator('[role="menuitem"]')).toHaveText(['付箋', 'テキスト', '四角', '丸', 'ひし形', 'リンクを置く…', '画像', 'ファイル']);
+        await page.keyboard.press('End');
+        await page.keyboard.press('ArrowUp');
+        await page.keyboard.press('ArrowUp');
+        await expect(menu.locator('[data-connect-kind="link"]')).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.canvas-link-picker')).toBeVisible();
+        await expect(page.locator('.canvas-link-picker [role="option"]')).toHaveCount(1);   // host の候補が届いてから選ぶ
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await saved(page))?.items?.length).toBe(2);
+        let s = await saved(page);
+        // リンクカード（260 × 104）は右に 60px あけ、縦は元の真ん中にそろえる
+        expect(s.items[1]).toMatchObject({ type: 'link', link: md, x: 100 + 160 + 60, y: 100 + (120 - 104) / 2 });
+        expect(s.edges).toEqual([{ id: expect.any(String), from: 'a', to: s.items[1].id }]);
+        await page.keyboard.press('Meta+z');
+        await expect.poll(async () => { const t = await saved(page); return [t.items.length, t.edges.length]; }).toEqual([1, 0]);
+        // ファイル（下へ）
+        await page.locator('.canvas-item[data-id="a"]').click();
+        await page.keyboard.press('Meta+ArrowDown');
+        await page.keyboard.press('End');
+        const chooserP = page.waitForEvent('filechooser');
+        await page.keyboard.press('Enter');
+        const chooser = await chooserP;
+        await chooser.setFiles({ name: 'memo.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') });
+        await expect.poll(async () => (await saved(page))?.items?.length).toBe(2);
+        s = await saved(page);
+        expect(s.items[1]).toMatchObject({ type: 'file', name: 'memo.txt', x: 100 + (160 - 240) / 2, y: 100 + 120 + 60 });
+        expect(s.edges).toEqual([{ id: expect.any(String), from: 'a', to: s.items[1].id }]);
+    });
+
+    // ── spec 20261207-0011-canvas-round2 D12 / D13: 上下左右の青丸・青丸のクリック ──
+
+    test('R2-AC-9: 選ぶと青丸が上下左右に 4 つ出て（枠から画面の 16px 外・辺の真ん中 — 右は今までの場所）、どれからドラッグしても今までどおり（item の上で離すとつなぎ、何も無い所で離すと離した所に候補 — 選ぶと 1 回の undo）', async ({ page }) => {
+        await setup(page, {
+            version: 1, id: 'c', title: '',
+            items: [
+                { id: 'a', type: 'sticky', x: 480, y: 260, w: 160, h: 120, text: 'A' },
+                { id: 'r', type: 'sticky', x: 860, y: 260, w: 160, h: 120, text: 'R' },
+                { id: 'b', type: 'sticky', x: 480, y: 540, w: 160, h: 100, text: 'B' },
+            ],
+            edges: [],
+        });
+        const menu = page.locator('.canvas-connect-menu');
+        await page.locator('.canvas-item[data-id="a"]').click();
+        const handles = page.locator('.canvas-connect-handle');
+        await expect(handles).toHaveCount(4);
+        expect(await handles.evaluateAll((ns) => ns.map((n) => [n.getAttribute('data-side'), n.getAttribute('data-id'), n.getAttribute('title')]))).toEqual(
+            ['top', 'right', 'bottom', 'left'].map((side) => [side, 'a', 'ドラッグでつなぐ・クリックで作ってつなぐ']));
+        // 位置: 画面の上の a の枠から 16px 外・辺の真ん中（倍率を変えても画面で同じ — 2 倍でも 16px）
+        const centerOf = async (side: Side) => { const b = (await handleOf(page, side).boundingBox())!; return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+        const near = (p: { x: number; y: number }, q: { x: number; y: number }) => {
+            expect(Math.abs(p.x - q.x)).toBeLessThan(1.5);
+            expect(Math.abs(p.y - q.y)).toBeLessThan(1.5);
+        };
+        for (const v of [{ x: 0, y: 0, scale: 1 }, { x: -600, y: -380, scale: 2 }]) {
+            await page.evaluate((vv) => (window as any).FractalCanvas.setView(vv), v);
+            const ab = (await page.locator('.canvas-item[data-id="a"]').boundingBox())!;
+            near(await centerOf('right'), { x: ab.x + ab.width + 16, y: ab.y + ab.height / 2 });
+            near(await centerOf('left'), { x: ab.x - 16, y: ab.y + ab.height / 2 });
+            near(await centerOf('top'), { x: ab.x + ab.width / 2, y: ab.y - 16 });
+            near(await centerOf('bottom'), { x: ab.x + ab.width / 2, y: ab.y + ab.height + 16 });
+        }
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 0, scale: 1 }));
+        // 右・下の青丸から別の item の上で離す: つなぐ（候補は出さない）
+        await dragConnect(page, 'a', { x: 940, y: 320 }, 'right');
+        await dragConnect(page, 'a', { x: 560, y: 590 }, 'bottom');
+        await expect.poll(async () => (await saved(page))?.edges?.map((e: any) => [e.from, e.to])).toEqual([['a', 'r'], ['a', 'b']]);
+        await expect(menu).toHaveCount(0);
+        // 上の青丸から何も無い所で離す: 離した所のすぐ右下に候補 → 四角は離した所が真ん中（a からつなぐ・1 回の undo）
+        await dragConnect(page, 'a', { x: 560, y: 90 }, 'top');
+        await expect(menu).toBeVisible();
+        const drop = await screenOf(page, { x: 560, y: 90 });
+        const mb = (await menu.boundingBox())!;
+        expect(mb.x - drop.x).toBeGreaterThanOrEqual(0);
+        expect(mb.x - drop.x).toBeLessThan(20);
+        expect(mb.y - drop.y).toBeGreaterThanOrEqual(0);
+        expect(mb.y - drop.y).toBeLessThan(20);
+        await menu.locator('[data-connect-kind="rect"]').click();
+        await expect.poll(async () => (await saved(page))?.items?.length).toBe(4);
+        let s = await saved(page);
+        expect(s.items[3]).toMatchObject({ type: 'shape', shape: 'rect', x: 560 - 80, y: 90 - 50 });
+        expect(s.edges.map((e: any) => [e.from, e.to])).toEqual([['a', 'r'], ['a', 'b'], ['a', s.items[3].id]]);
+        await page.keyboard.press('Meta+z');
+        await expect.poll(async () => { const t = await saved(page); return [t.items.length, t.edges.length]; }).toEqual([3, 2]);
+        // 左の青丸から何も無い所で離す: 候補 → Esc では何も作らない
+        await dragConnect(page, 'a', { x: 200, y: 320 }, 'left');
+        await expect(menu).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(menu).toHaveCount(0);
+        await page.waitForTimeout(400);
+        s = await saved(page);
+        expect([s.items.length, s.edges.length]).toEqual([3, 2]);
+    });
+
+    test('R2-AC-9: 青丸をクリックするとその青丸の横に候補が出て、選ぶとその向きに 60px あけて置いて線でつなぐ（Cmd+矢印と同じ置き方 — 重なればさらに先へ。リンク・ファイルも）。新しいものを選び、付箋・テキストはそのまま文字の入力。1 回の undo。Esc・外のクリックでは何も作らない', async ({ page }) => {
+        await setup(page, {
+            version: 1, id: 'c', title: '',
+            items: [
+                { id: 'a', type: 'sticky', x: 520, y: 280, w: 160, h: 120, text: 'A' },
+                { id: 'x', type: 'sticky', x: 290, y: 300, w: 160, h: 80, text: 'X' },   // a の左に 60px あけた所（300〜460）に重なる
+            ],
+            edges: [],
+        });
+        const md = 'fractal://note/notes/md/m1';
+        await page.evaluate((u) => (window as any).__testApi.setLinkCandidates([{ url: u, title: 'メモ', kind: 'md', sub: false, context: '' }]), md);
+        await recordWindowKeys(page);
+        const menu = page.locator('.canvas-connect-menu');
+        const temp = page.locator('.canvas-edge-temp');
+        const counts = async () => { const t = await saved(page); return t ? [t.items.length, t.edges.length] : [2, 0]; };
+        /** a を選んで side の青丸をクリックする（動かさない）。押した青丸の矩形を返す */
+        const clickHandle = async (side: Side) => {
+            await page.locator('.canvas-item[data-id="a"]').click();
+            const hb = (await handleOf(page, side).boundingBox())!;
+            await page.mouse.click(hb.x + hb.width / 2, hb.y + hb.height / 2);
+            await expect(menu).toBeVisible();
+            return hb;
+        };
+
+        // 右: 青丸の右に出て（縦は青丸の真ん中）、最初の候補に focus。仮の線は置く所（付箋の大きさで右に 60px）の真ん中まで。画面は動かさない
+        let hb = await clickHandle('right');
+        let mb = (await menu.boundingBox())!;
+        expect(mb.x - (hb.x + hb.width)).toBeGreaterThanOrEqual(7);
+        expect(mb.x - (hb.x + hb.width)).toBeLessThan(12);
+        expect(Math.abs(mb.y + mb.height / 2 - (hb.y + hb.height / 2))).toBeLessThan(2);
+        await expect(menu.locator('[role="menuitem"]')).toHaveText(['付箋', 'テキスト', '四角', '丸', 'ひし形', 'リンクを置く…', '画像', 'ファイル']);
+        await expect(menu.locator('[role="menuitem"]').first()).toBeFocused();
+        expect(await temp.getAttribute('d')).toBe(`M600,340 L${680 + 60 + 80},340`);
+        expect(await page.evaluate(() => (window as any).FractalCanvas.getView())).toEqual({ x: 0, y: 0, scale: 1 });
+        // 四角: 右に 60px・縦は a の真ん中。a からつなぎ、四角を選ぶ（文字の入力には入らない）。1 回の undo で四角と線が消える
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Enter');
+        await expect(menu).toHaveCount(0);
+        await expect.poll(counts).toEqual([3, 1]);
+        let s = await saved(page);
+        expect(s.items[2]).toMatchObject({ type: 'shape', shape: 'rect', x: 680 + 60, y: 280 + (120 - 100) / 2, w: 160, h: 100 });
+        expect(s.edges).toEqual([{ id: expect.any(String), from: 'a', to: s.items[2].id }]);
+        expect(await selection(page)).toEqual({ items: [s.items[2].id], edges: [] });
+        await expect(page.locator('.canvas-item--editing')).toHaveCount(0);
+        await page.keyboard.press('Meta+z');
+        await expect.poll(counts).toEqual([2, 0]);
+
+        // 左: 青丸の左に出る。置く所（左に 60px）に x が重なる → x の向こうへ 60px（290 − 60 − 160 = 70）。付箋は文字の入力に入る
+        hb = await clickHandle('left');
+        mb = (await menu.boundingBox())!;
+        expect(hb.x - (mb.x + mb.width)).toBeGreaterThanOrEqual(7);
+        expect(hb.x - (mb.x + mb.width)).toBeLessThan(12);
+        expect(await temp.getAttribute('d')).toBe(`M600,340 L${70 + 80},340`);
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.canvas-item--editing .canvas-item-text')).toBeFocused();
+        await page.keyboard.type('左');
+        await page.keyboard.press('Escape');
+        await expect.poll(async () => (await saved(page))?.items?.[2]?.text).toBe('左');
+        s = await saved(page);
+        expect(s.items[2]).toMatchObject({ type: 'sticky', x: 70, y: 280, w: 160, h: 120 });
+        expect(s.edges).toEqual([{ id: expect.any(String), from: 'a', to: s.items[2].id }]);
+        expect(await selection(page)).toEqual({ items: [s.items[2].id], edges: [] });
+        await page.keyboard.press('Meta+z');   // 書いた文字
+        await page.keyboard.press('Meta+z');   // 付箋と線（1 回）
+        await expect.poll(counts).toEqual([2, 0]);
+
+        // 上: 青丸の上に出る（横は青丸の真ん中）。テキスト（200 × 40）は上に 60px・横は a の真ん中。文字の入力に入る
+        hb = await clickHandle('top');
+        mb = (await menu.boundingBox())!;
+        expect(hb.y - (mb.y + mb.height)).toBeGreaterThanOrEqual(7);
+        expect(hb.y - (mb.y + mb.height)).toBeLessThan(12);
+        expect(Math.abs(mb.x + mb.width / 2 - (hb.x + hb.width / 2))).toBeLessThan(2);
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.canvas-item--editing.canvas-item--text .canvas-item-text')).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect.poll(counts).toEqual([3, 1]);
+        s = await saved(page);
+        expect(s.items[2]).toMatchObject({ type: 'text', x: 520 + (160 - 200) / 2, y: 280 - 60 - 40 });
+        expect(s.edges).toEqual([{ id: expect.any(String), from: 'a', to: s.items[2].id }]);
+        await page.keyboard.press('Meta+z');
+        await expect.poll(counts).toEqual([2, 0]);
+
+        // 下: 青丸の下に出る。「リンクを置く…」のポップアップも同じ青丸の下に出て、選ぶと下に 60px あけて置いてつなぐ
+        hb = await clickHandle('bottom');
+        mb = (await menu.boundingBox())!;
+        expect(mb.y - (hb.y + hb.height)).toBeGreaterThanOrEqual(7);
+        expect(mb.y - (hb.y + hb.height)).toBeLessThan(12);
+        await menu.locator('[data-connect-kind="link"]').click();
+        const picker = page.locator('.canvas-link-picker');
+        await expect(picker).toBeVisible();
+        const pb = (await picker.boundingBox())!;
+        expect(pb.y - (hb.y + hb.height)).toBeGreaterThanOrEqual(7);
+        expect(pb.y - (hb.y + hb.height)).toBeLessThan(12);
+        await expect(picker.locator('[role="option"]')).toHaveCount(1);
+        await page.keyboard.press('Enter');
+        await expect.poll(counts).toEqual([3, 1]);
+        s = await saved(page);
+        expect(s.items[2]).toMatchObject({ type: 'link', link: md, x: 520 + (160 - 260) / 2, y: 280 + 120 + 60 });
+        expect(s.edges).toEqual([{ id: expect.any(String), from: 'a', to: s.items[2].id }]);
+        await page.keyboard.press('Meta+z');
+        await expect.poll(counts).toEqual([2, 0]);
+
+        // 右から「ファイル」: ファイルを選ぶ画面（1 つ）→ 右に 60px・縦は a の真ん中にファイルのカードを置いてつなぐ
+        await clickHandle('right');
+        const chooserP = page.waitForEvent('filechooser');
+        await page.keyboard.press('End');
+        await page.keyboard.press('Enter');
+        const chooser = await chooserP;
+        expect(chooser.isMultiple()).toBe(false);
+        await chooser.setFiles({ name: '資料.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n') });
+        await expect.poll(counts).toEqual([3, 1]);
+        s = await saved(page);
+        expect(s.items[2]).toMatchObject({ type: 'file', src: 'files/資料.pdf', x: 680 + 60, y: 280 + (120 - 64) / 2 });
+        expect(s.edges).toEqual([{ id: expect.any(String), from: 'a', to: s.items[2].id }]);
+        await page.keyboard.press('Meta+z');
+        await expect.poll(counts).toEqual([2, 0]);
+
+        // Esc・外のクリック: 何も作らずに閉じる（仮の線も消える）
+        await clickHandle('top');
+        await page.keyboard.press('Escape');
+        await expect(menu).toHaveCount(0);
+        expect(await temp.getAttribute('d')).toBe('');
+        await clickHandle('left');
+        const far = await screenOf(page, { x: 1100, y: 120 });
+        await page.mouse.click(far.x, far.y);
+        await expect(menu).toHaveCount(0);
+        expect(await temp.getAttribute('d')).toBe('');
+        await page.waitForTimeout(400);
+        expect(await counts()).toEqual([2, 0]);
+        // 候補・canvas が処理したキー（↓・Enter・文字・Esc・Cmd+Z）は外へ流さない
+        expect(await winKeys(page)).toEqual([]);
     });
 });

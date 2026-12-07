@@ -266,7 +266,7 @@ The tag next to the search box shows the current mode (for example **Database Mo
 
 ### Attach anything
 - **Markdown subpages** — Turn any bullet into a page (`@page`) and edit it in the side panel's full WYSIWYG editor. Manage hierarchical markdown like a **Notion database**
-- **Images** — Paste with `Cmd+V`. Thumbnails appear under the node; drag to reorder, double-click to zoom
+- **Images** — Paste with `Cmd+V`, or drop image files onto a node (Finder / Explorer). Thumbnails appear under the node; drag to reorder, double-click to zoom. Dropped between two nodes, each image becomes its own 📎 node instead (stored in `files/`)
 - **Files** — Attach any file type to a node. 📎 nodes open Office / PDF / HTML / images / text in the built-in viewer, everything else in the OS default app
 - `.md`** import** — Import Notion / Obsidian exports as page nodes. Images are copied automatically and paths rewritten
 - **Import a whole folder** — Pick any folder and its contents come in as a node hierarchy: subfolders become nodes, `.md` files become page nodes, everything else becomes 📎 attachments. The files are **copied into the note** (not referenced), so the outline is self-contained. Hidden entries and symlinks are skipped
@@ -392,7 +392,7 @@ Everything is created from the file tree on the left — right-click it (or a fo
 From an outliner, type `@page` at the end of a node (or press `Cmd+Enter`) to hang a markdown page off that node — this is the core Fractal Note workflow: **outline the structure, write the details in pages**.
 
 ### 3. Find it again
-- `Cmd+P`-style cross-note search lives at the top of the file tree — press `Cmd+K` from anywhere in Notes to jump into it; results open in a **Results** tab. It matches node text, markdown bodies, and the contents of attached PDF / Word / Excel / PowerPoint files
+- `Cmd+P`-style cross-note search lives at the top of the file tree — press `Cmd+K` from anywhere in Notes to jump into it; results open in a **Results** tab. It matches node text, markdown bodies, and the contents of attached PDF / Word / Excel / PowerPoint files. Drag a file name in the results into a markdown page, an outline or a canvas to insert a link to it (the file itself stays where it is), or right-click it for **Copy Link** / **Copy File**
 - Click any `#tag` to filter; pin frequent tags for one-click filtering
 - Tabs and navigation history (`Opt+←/→`) work like a browser
 

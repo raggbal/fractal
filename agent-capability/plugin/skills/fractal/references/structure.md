@@ -296,6 +296,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 - `text` はプレーンテキスト（HTML として描かない）
 - **リンクカード**の `link` は In-App リンク（下の形）。カードに出すタイトル・冒頭はファイルに持たず、開くたびにリンク先から引く（先が無ければ「見つかりません」と出てカードは残る）
 - **画像**は note の共有 `images/` に置き、`src` は canvas からの相対パス（`images/<名前>`）
+- **ファイルのカード** `{ "type": "file", "src": "files/<名前>", "name": "<元の名前>", "size": <バイト数> }`（実体は note の共有 `files/`。ツリーの項目ではない）。線の `style`（`dashed` / `dotted`）・`width`（`thin` / `thick`）は任意（無ければ実線・ふつう）。これらを使った canvas は `"version": 2`（使っていなければ 1。知らない種類の item・欄は Fractal が消さずに残す）。`fractal_get` の `files` にファイルのカードの `src` / `name` / `size` / `absPath` / `exists`（Fractal が開くのは note の `files/` の中の実体だけ — `files/` の外を指すものは `outside: true`、`..`・絶対パスは `unsafe: true`）
 - **未知の version** は読み取り専用で開き、上書きしない。**壊れた JSON** は「開けません」と出して上書きしない
 - 正典は `src/shared/canvas-model.js`（作る・読む・書き出す・検索する文字）。拡張機能・webview・MCP がこれを使う
 
@@ -313,7 +314,7 @@ In-App リンク（`fractal://`）の形:
 MCP でできること（MCP からはカード・矢印の追加や変更はしない。`.canvas` を直接書かない）:
 - **読む**: `fractal_get`（path に `.canvas`）→ `canvas`（正典で読んだ上の形）・`title`・`itemCount` / `edgeCount`・`images`（`src` / `absPath` / `exists`）・`readOnly`・`contentHash`。壊れた JSON は `INVALID`
 - **探す**: `fractal_search` がタイトル・付箋 / テキスト / 図形の文字・フレームの名前・矢印のラベルに当たる（`kind: "canvas"`・`canvasPath`・`matches[].itemId` = 当たった item / 矢印の id — `fractal_get` の `canvas.items` / `edges` の id。`scope: ["canvas"]` か `ext:canvas` で絞れる）。リンクカードのタイトルは当たらない
-- **ツリー操作**: `fractal_tree` の rename（中身の `title` も変わる）/ delete（ほかの項目が使っていない画像もゴミ箱へ）/ move / duplicate・move-to-note（画像も運び、同じ名前があれば空いた名前にして `src` を書き換える。リンクカードの先の文書は運ばない）
+- **ツリー操作**: `fractal_tree` の rename（中身の `title` も変わる）/ delete（ほかの項目が使っていない画像・ファイルのカードの実体もゴミ箱へ）/ move / duplicate・move-to-note（画像・ファイルのカードの実体も運び、同じ名前があれば空いた名前にして `src` を書き換える。リンクカードの先の文書は運ばない）
 
 ---
 

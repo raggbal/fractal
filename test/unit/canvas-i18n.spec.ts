@@ -58,6 +58,7 @@ test.describe('canvas の i18n', () => {
             // eslint-disable-next-line @typescript-eslint/no-var-requires
             const m = require(`../../src/i18n/locales/${loc}`);
             expect(m.webviewMessages.canvasDropSkipped, `${loc}: canvasDropSkipped に {count} が無い`).toContain('{count}');
+            expect(m.webviewMessages.canvasLinkPickerMore, `${loc}: canvasLinkPickerMore に {count} が無い`).toContain('{count}');
         }
         // AC-4 / AC-10 の日本語の文言
         // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -67,7 +68,9 @@ test.describe('canvas の i18n', () => {
     });
 
     test('AC-4 / AC-10: host の通知（t()）の canvas のキーが Messages と 7 locale の messages に全部ある', () => {
-        expect(HOST_KEYS).toEqual(expect.arrayContaining(['canvasCannotOpen', 'canvasImageSaveFailed', 'canvasImageTooLarge', 'canvasPlaceLinkPick', 'canvasReloadedExternal']));
+        // 「リンクを置く」の host の QuickPick（canvasPlaceLinkPick）は canvas の中のポップアップに替えた（round2 D5）
+        expect(HOST_KEYS).toEqual(expect.arrayContaining(['canvasCannotOpen', 'canvasImageSaveFailed', 'canvasImageTooLarge', 'canvasReloadedExternal']));
+        expect(HOST_KEYS).not.toContain('canvasPlaceLinkPick');
         const iface = src('src/i18n/messages.ts');
         const messagesBlock = iface.substring(iface.indexOf('export interface Messages'), iface.indexOf('export interface WebviewMessages'));
         for (const k of HOST_KEYS) {

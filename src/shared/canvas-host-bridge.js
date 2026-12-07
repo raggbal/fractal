@@ -27,11 +27,25 @@
             openLinkInNewTab: function (href) {
                 post({ type: 'openCanvasLinkInNewTab', href: href });
             },
-            saveCanvasImage: function (requestId, dataUrl, fileName) {
-                post({ type: 'saveCanvasImage', requestId: requestId, dataUrl: dataUrl, fileName: fileName });
+            // opts.asFile（spec 20261207-0011-canvas-round2 D1）= 画像でないファイル — host が files/ へ写してファイルのカードにする
+            saveCanvasImage: function (requestId, dataUrl, fileName, opts) {
+                var m = { type: 'saveCanvasImage', requestId: requestId, dataUrl: dataUrl, fileName: fileName };
+                if (opts && opts.asFile) { m.asFile = true; }
+                post(m);
             },
             resolveCanvasPastePaths: function (requestId, paths) {
                 post({ type: 'resolveCanvasPastePaths', requestId: requestId, paths: (paths || []).slice() });
+            },
+            // round2 D3: ファイルのカードのダブルクリック（host が src を files/ の中か確かめてから開く）
+            openCanvasFile: function (src) {
+                post({ type: 'openCanvasFile', src: String(src || '') });
+            },
+            resolveCanvasFiles: function (srcs) {
+                post({ type: 'resolveCanvasFiles', srcs: (srcs || []).slice() });
+            },
+            // round2 D5:「リンクを置く」のポップアップの候補（返事は canvasLinkCandidates { requestId, candidates }）
+            requestCanvasLinkCandidates: function (requestId) {
+                post({ type: 'requestCanvasLinkCandidates', requestId: requestId });
             },
             setCanvasViewState: function (view) {
                 if (typeof opts.saveView === 'function') { opts.saveView(view); }

@@ -312,3 +312,81 @@ test.describe('AC-9 MCP: キャンバスのツリー操作（正典の経路）'
         expect(await doctorProblems(f.dir)).toEqual([]);
     });
 });
+
+// spec 20261207-0011-canvas-round2 D1 / D10: ファイルのカード（type 'file' — 実体は note の files/）を MCP の外の口も正典で扱う
+// （L-20261027-mcp-mirror-drift / L-20261202-new-file-kind-sites）
+test.describe('R2-AC-7 MCP: ファイルのカード', () => {
+    test('R2-AC-7: fractal_get の files にファイルのカード（src / name / size / absPath / exists。外を指す src は unsafe）、doctor は無い実体・外を指す src を知らせる、検索の文字は変わらない、move-to-note は実体も運ぶ', async () => {
+        const f = mkNote('r2file');
+        const c0 = CM.parseCanvas(fs.readFileSync(f.canvasPath, 'utf8')).canvas;
+        CM.addItem(c0, 'file', { x: 0, y: 400, src: 'files/報告書.pdf', name: '報告書.pdf', size: 12 });
+        CM.addItem(c0, 'file', { x: 0, y: 500, src: 'files/gone.pdf', name: 'gone.pdf' });
+        CM.addItem(c0, 'file', { x: 0, y: 600, src: '../outside.pdf', name: 'outside.pdf' });
+        put(f.canvasPath, CM.serializeCanvas(c0));
+        put(path.join(f.dir, 'files', '報告書.pdf'), Buffer.from('%PDF-1.4 x'));
+
+        const r = await c.ok('fractal_get', { path: f.canvasPath });
+        expect(r.canvas.version).toBe(2);
+        expect(r.canvas).toEqual(CM.parseCanvas(fs.readFileSync(f.canvasPath, 'utf8')).canvas);
+        expect(r.files).toEqual([
+            { src: 'files/報告書.pdf', name: '報告書.pdf', size: 12, absPath: path.join(f.dir, 'files', '報告書.pdf'), exists: true },
+            { src: 'files/gone.pdf', name: 'gone.pdf', absPath: path.join(f.dir, 'files', 'gone.pdf'), exists: false },
+            { src: '../outside.pdf', name: 'outside.pdf', unsafe: true },
+        ]);
+        expect(r.images).toEqual([{ src: 'images/a.png', absPath: path.join(f.dir, 'images', 'a.png'), exists: true }]);
+        expect(r.hint).toContain('file');
+
+        const problems = await doctorProblems(f.dir);
+        expect(problems.filter((p: any) => /gone\.pdf/.test(p.message))).toEqual([expect.objectContaining({ level: 'ERROR', check: 'refs' })]);
+        expect(problems.filter((p: any) => /outside\.pdf/.test(p.message))).toEqual([expect.objectContaining({ level: 'WARN', check: 'refs' })]);
+        expect(problems.some((p: any) => /報告書\.pdf/.test(p.message))).toBe(false);
+        // 検索の文字は変わらない（ファイルの名前は当たらない — 付箋などの文字だけ）
+        const s = await c.ok('fractal_search', { query: '報告書', folders: [f.dir], noCache: true });
+        expect(s.results.filter((x: any) => x.kind === 'canvas')).toEqual([]);
+
+        // move-to-note（正典 moveFileItemToOtherNote）: ファイルのカードの実体も運び、src を書き換える
+        const dst = mkEmptyNote('r2file-dst');
+        put(path.join(dst, 'files', '報告書.pdf'), Buffer.from('%PDF-1.4 OTHER'));
+        const mv = await c.ok('fractal_tree', { noteDir: f.dir, op: 'move-to-note', item: f.id, toNoteDir: dst });
+        const moved = readJson(mv.absPath);
+        expect(moved.items.filter((it: any) => it.type === 'file').map((it: any) => it.src)).toEqual(['files/報告書-1.pdf', 'files/gone.pdf', '../outside.pdf']);
+        expect(fs.readFileSync(path.join(dst, 'files', '報告書-1.pdf'), 'utf8')).toBe('%PDF-1.4 x');
+        expect(fs.readFileSync(path.join(dst, 'files', '報告書.pdf'), 'utf8')).toBe('%PDF-1.4 OTHER');
+        expect(fs.existsSync(path.join(f.dir, 'files', '報告書.pdf'))).toBe(false);
+    });
+
+    test('R2-AC-7: fractal_get の files は Fractal が開くかどうかと同じ判定（正典 — files/ の外を指す src は exists:false・outside）。.md のファイルのカードは孤児に出ず、move-to-note の後も移動先に残る（孤児としてゴミ箱へ移さない）', async () => {
+        // files/ の外（画像の置き場・note の直下の md・outline.note）を指すカードは Fractal では「見つかりません」— MCP も実体として返さない
+        const f = mkNote('r2out');
+        const c0 = CM.parseCanvas(fs.readFileSync(f.canvasPath, 'utf8')).canvas;
+        CM.addItem(c0, 'file', { x: 0, y: 400, src: 'files/notes.md', name: 'notes.md' });
+        CM.addItem(c0, 'file', { x: 0, y: 500, src: 'images/a.png', name: 'a.png' });
+        CM.addItem(c0, 'file', { x: 0, y: 600, src: 'doc.md', name: 'doc.md' });
+        CM.addItem(c0, 'file', { x: 0, y: 700, src: 'outline.note', name: 'outline.note' });
+        put(f.canvasPath, CM.serializeCanvas(c0));
+        put(path.join(f.dir, 'files', 'notes.md'), '# 置いた md\n');
+        const g = await c.ok('fractal_get', { path: f.canvasPath });
+        expect(g.files).toEqual([
+            { src: 'files/notes.md', name: 'notes.md', absPath: path.join(f.dir, 'files', 'notes.md'), exists: true },
+            { src: 'images/a.png', name: 'a.png', exists: false, outside: true },
+            { src: 'doc.md', name: 'doc.md', exists: false, outside: true },
+            { src: 'outline.note', name: 'outline.note', exists: false, outside: true },
+        ]);
+        const outsideWarn = (await doctorProblems(f.dir)).filter((p: any) => /outside the note's files/.test(p.message));
+        expect(outsideWarn.length).toBe(3);
+
+        // .md のファイルのカード: Clean Unused Files（doctor の orphans と同じ判定）に出ず、別の note へ移しても移動先に残る
+        const m = mkNote('r2mdmv');
+        const c1 = CM.parseCanvas(fs.readFileSync(m.canvasPath, 'utf8')).canvas;
+        CM.addItem(c1, 'file', { x: 0, y: 400, src: 'files/notes.md', name: 'notes.md' });
+        put(m.canvasPath, CM.serializeCanvas(c1));
+        put(path.join(m.dir, 'files', 'notes.md'), '# 置いた md\n');
+        expect((await c.ok('fractal_doctor', { noteDir: m.dir })).cleanup.orphans).toEqual([]);
+        const dst = mkEmptyNote('r2mdmv-dst');
+        const mv = await c.ok('fractal_tree', { noteDir: m.dir, op: 'move-to-note', item: m.id, toNoteDir: dst });
+        expect(readJson(mv.absPath).items.find((it: any) => it.type === 'file').src).toBe('files/notes.md');
+        expect(fs.readFileSync(path.join(dst, 'files', 'notes.md'), 'utf8')).toBe('# 置いた md\n');
+        expect(JSON.stringify(mv.trashed || [])).not.toContain('notes.md');
+        expect((await c.ok('fractal_doctor', { noteDir: dst })).cleanup.orphans).toEqual([]);
+    });
+});

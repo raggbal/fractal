@@ -973,3 +973,267 @@ test.describe('AC-7 取り込み: note の外の .canvas → canvas の項目', 
         expect(trashed).toEqual([]);
     });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// spec 20261207-0011-canvas-round2 D10: ファイルのカード（type 'file' — 実体は note の files/）の移動・複製・削除・Clean Unused Files
+// ═══════════════════════════════════════════════════════════════════════════
+
+const PDF_A = Buffer.from('%PDF-1.4 報告書 A', 'utf8');
+const XLSX_B = Buffer.from('PK\x03\x04 data B', 'utf8');
+const PDF_OTHER = Buffer.from('%PDF-1.4 OTHER', 'utf8');
+
+/**
+ * note に「資料ボード」canvas を 1 枚: ファイルのカード 3 枚（files/報告書.pdf を 2 枚・files/data.xlsx）と付箋・画像（images/a.png）。
+ * 中身は正典 canvas-model で作る（L-20261109-new-out-node-format）
+ */
+function setupNoteWithFileCards(prefix: string): { note: string; fm: NotesFileManagerT; id: string; fp: string } {
+    const note = tmp(prefix);
+    const fm = new NotesFileManager(note);
+    fm.loadStructure();
+    const fp = fm.createCanvasFile('資料ボード', null, null);
+    const id = path.basename(fp, '.canvas');
+    put(path.join(note, 'files', '報告書.pdf'), PDF_A);
+    put(path.join(note, 'files', 'data.xlsx'), XLSX_B);
+    put(path.join(note, 'images', 'a.png'), PNG_A);
+    const c = readCanvas(fp);
+    CM.addItem(c, 'sticky', { x: 0, y: 0, text: 'メモ' });
+    CM.addItem(c, 'file', { x: 200, y: 0, src: 'files/報告書.pdf', name: '報告書.pdf', size: PDF_A.length });
+    CM.addItem(c, 'file', { x: 200, y: 100, src: 'files/data.xlsx', name: 'data.xlsx', size: XLSX_B.length });
+    CM.addItem(c, 'file', { x: 200, y: 200, src: 'files/報告書.pdf', name: '報告書（もう 1 枚）.pdf', size: PDF_A.length });
+    CM.addItem(c, 'image', { x: 400, y: 0, src: 'images/a.png' });
+    expect(fm.saveCanvasFile(fp, CM.serializeCanvas(c)).ok).toBe(true);
+    expect(readCanvas(fp).version).toBe(2);
+    return { note, fm, id, fp };
+}
+
+function fileCards(canvas: any): Array<[string, string]> {
+    return canvas.items.filter((it: any) => it.type === 'file').map((it: any) => [it.src, it.name]);
+}
+
+/** 同じ note にもう 1 枚の canvas（ファイルのカードの src を持つ） */
+function addOtherCanvas(fm: NotesFileManagerT, title: string, srcs: string[]): string {
+    const fp = fm.createCanvasFile(title, null, null);
+    const c = readCanvas(fp);
+    srcs.forEach((src, i) => { CM.addItem(c, 'file', { x: 0, y: i * 80, src, name: path.basename(src) }); });
+    expect(fm.saveCanvasFile(fp, CM.serializeCanvas(c)).ok).toBe(true);
+    return fp;
+}
+
+test.describe('R2-AC-7 host: ファイルのカードのある canvas の移動・複製・削除・Clean Unused Files', () => {
+    test('R2-AC-7: 別の note へ移動するとファイルの実体も files/ へ運び（同じ名前は空いた名前にして src を書き換える）、元の canvas と、ほかで使っていない実体だけが消える', () => {
+        const src = setupNoteWithFileCards('r2-mv-src-');
+        // 元の note のほかの canvas が data.xlsx を使う（移動しても元に残す）
+        addOtherCanvas(src.fm, 'ほかのボード', ['files/data.xlsx']);
+        const dst = tmp('r2-mv-dst-');
+        put(path.join(dst, 'files', '報告書.pdf'), PDF_OTHER);   // 移動先に同じ名前の別のファイル — 上書きしない
+        new NotesFileManager(dst).loadStructure();
+
+        const newId = src.fm.moveFileItemToOtherNote(src.id, dst);
+        expect(newId).toBeTruthy();
+        const moved = readCanvas(path.join(dst, `${newId}.canvas`));
+        expect(moved.version).toBe(2);
+        expect(fileCards(moved)).toEqual([
+            ['files/報告書-1.pdf', '報告書.pdf'], ['files/data.xlsx', 'data.xlsx'], ['files/報告書-1.pdf', '報告書（もう 1 枚）.pdf'],
+        ]);
+        expect(fs.readFileSync(path.join(dst, 'files', '報告書.pdf'))).toEqual(PDF_OTHER);
+        expect(fs.readFileSync(path.join(dst, 'files', '報告書-1.pdf'))).toEqual(PDF_A);
+        expect(fs.readFileSync(path.join(dst, 'files', 'data.xlsx'))).toEqual(XLSX_B);
+        expect(fs.readdirSync(path.join(dst, 'files')).sort()).toEqual(['data.xlsx', '報告書-1.pdf', '報告書.pdf'].sort());
+        expect(new NotesFileManager(dst).getStructure().items[newId!]).toMatchObject({ type: 'file', ext: 'canvas', title: '資料ボード' });
+        // 移動先でもツリーの項目にはしない（ファイルのカードの実体は台帳に載らない — D1）
+        expect((Object.values(new NotesFileManager(dst).getStructure().items) as any[]).filter((it) => it.ext === 'file')).toEqual([]);
+
+        // 元: canvas と、ほかで使っていない 報告書.pdf は消える（移動 = 写した元を消す）。ほかの canvas が使う data.xlsx は残す
+        expect(fs.existsSync(src.fp)).toBe(false);
+        expect(fs.existsSync(path.join(src.note, 'files', '報告書.pdf'))).toBe(false);
+        expect(fs.readFileSync(path.join(src.note, 'files', 'data.xlsx'))).toEqual(XLSX_B);
+        expect(src.fm.getStructure().items[src.id]).toBeUndefined();
+    });
+
+    test('R2-AC-7: 別の note への複製・同じ note の Duplicate もファイルの実体を複製して 1:1 で持つ（src は新しい名前・名前の表示は同じ）。元はそのまま', () => {
+        const src = setupNoteWithFileCards('r2-cp-src-');
+        const before = fs.readFileSync(src.fp, 'utf8');
+        const dst = tmp('r2-cp-dst-');
+        put(path.join(dst, 'files', 'data.xlsx'), PDF_OTHER);
+        new NotesFileManager(dst).loadStructure();
+
+        const copyId = src.fm.copyCanvasToOtherNote(src.id, dst);
+        expect(copyId).toBeTruthy();
+        expect(fileCards(readCanvas(path.join(dst, `${copyId}.canvas`)))).toEqual([
+            ['files/報告書.pdf', '報告書.pdf'], ['files/data-1.xlsx', 'data.xlsx'], ['files/報告書.pdf', '報告書（もう 1 枚）.pdf'],
+        ]);
+        expect(fs.readFileSync(path.join(dst, 'files', 'data.xlsx'))).toEqual(PDF_OTHER);
+        expect(fs.readFileSync(path.join(dst, 'files', 'data-1.xlsx'))).toEqual(XLSX_B);
+        expect(fs.readFileSync(path.join(dst, 'files', '報告書.pdf'))).toEqual(PDF_A);
+        expect(fs.readFileSync(src.fp, 'utf8')).toBe(before);
+        expect(fs.readFileSync(path.join(src.note, 'files', '報告書.pdf'))).toEqual(PDF_A);
+
+        // 同じ note の Duplicate: 同じ files/ に空いた名前で複製（元の canvas は元の実体のまま）
+        const dupId = duplicateTreeItemEntity(src.fm, src.id);
+        expect(dupId).toBe(`${src.id}-1`);
+        const dup = readCanvas(path.join(src.note, `${dupId}.canvas`));
+        expect(fileCards(dup)).toEqual([
+            ['files/報告書-1.pdf', '報告書.pdf'], ['files/data-1.xlsx', 'data.xlsx'], ['files/報告書-1.pdf', '報告書（もう 1 枚）.pdf'],
+        ]);
+        expect(fs.readFileSync(path.join(src.note, 'files', '報告書-1.pdf'))).toEqual(PDF_A);
+        expect(fs.readFileSync(path.join(src.note, 'files', 'data-1.xlsx'))).toEqual(XLSX_B);
+        expect(fileCards(readCanvas(src.fp))).toEqual([
+            ['files/報告書.pdf', '報告書.pdf'], ['files/data.xlsx', 'data.xlsx'], ['files/報告書.pdf', '報告書（もう 1 枚）.pdf'],
+        ]);
+        expect(trashed).toEqual([]);
+    });
+
+    test('R2-AC-7: canvas を消すと、ほかで使っていないファイルの実体だけゴミ箱へ（ほかの canvas・.out の 📎・md のリンク・ツリーの添付が使う実体と、`..` の src が指すものは消さない）', async () => {
+        const src = setupNoteWithFileCards('r2-del-');
+        put(path.join(src.note, 'files', 'shared.pdf'), PDF_OTHER);
+        put(path.join(src.note, 'files', 'node.pdf'), PDF_OTHER);
+        put(path.join(src.note, 'files', 'md-linked.pdf'), PDF_OTHER);
+        put(path.join(src.note, 'files', 'dotdot.pdf'), PDF_OTHER);
+        const outside = path.join(path.dirname(src.note), path.basename(src.note) + '-outside.pdf');
+        put(outside, PDF_OTHER);
+        dirs.push(outside);
+        const attId = src.fm.registerTreeFile('att.pdf', 'att.pdf', null, 0, PDF_OTHER);
+        const c = readCanvas(src.fp);
+        for (const s of ['files/shared.pdf', 'files/node.pdf', 'files/md-linked.pdf', 'files/att.pdf', 'files/../files/dotdot.pdf', `../${path.basename(outside)}`]) {
+            CM.addItem(c, 'file', { x: 0, y: 400, src: s, name: path.basename(s) });
+        }
+        expect(src.fm.saveCanvasFile(src.fp, CM.serializeCanvas(c)).ok).toBe(true);
+        addOtherCanvas(src.fm, 'ほかのボード', ['files/shared.pdf']);
+        const outPath = src.fm.createFile('計画', null, null);
+        const out = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        const nid = Object.keys(out.nodes)[0] || 'n1';
+        out.nodes[nid] = Object.assign(out.nodes[nid] || { id: nid, parentId: null, children: [], text: '' }, { filePath: 'files/node.pdf' });
+        if (!out.rootIds.includes(nid)) { out.rootIds.push(nid); }
+        fs.writeFileSync(outPath, JSON.stringify(out, null, 2));
+        const mdPath = src.fm.createMarkdownFile('メモ', null, null);
+        fs.writeFileSync(mdPath, '# メモ\n\n[資料](files/md-linked.pdf)\n');
+
+        await src.fm.deleteFile(src.fp);
+        expect(fs.existsSync(src.fp)).toBe(false);
+        // この canvas だけが使う実体はゴミ箱へ（完全には消さない）
+        for (const n of ['報告書.pdf', 'data.xlsx']) {
+            expect(fs.existsSync(path.join(src.note, 'files', n)), n).toBe(false);
+            expect(trashed).toContain(path.join(src.note, 'files', n));
+        }
+        // ほかで使う実体・ツリーの添付・`..` の src（数えない・消さない）は残す
+        for (const n of ['shared.pdf', 'node.pdf', 'md-linked.pdf', 'att.pdf', 'dotdot.pdf']) {
+            expect(fs.existsSync(path.join(src.note, 'files', n)), n).toBe(true);
+            expect(trashed).not.toContain(path.join(src.note, 'files', n));
+        }
+        expect(fs.readFileSync(outside)).toEqual(PDF_OTHER);
+        expect(new NotesFileManager(src.note).loadStructure().items[attId]).toMatchObject({ type: 'file', ext: 'file', filename: 'att.pdf' });
+    });
+
+    test('R2-AC-7: Clean Unused Files はファイルのカードの実体を使用中と数える（壊れた JSON・新しい version の canvas のものも）。`..` の src は数えない', async () => {
+        const src = setupNoteWithFileCards('r2-cleanup-');
+        put(path.join(src.note, 'files', 'unused.pdf'), PDF_OTHER);
+        put(path.join(src.note, 'files', 'broken-used.pdf'), PDF_OTHER);
+        put(path.join(src.note, 'files', 'future-used.pdf'), PDF_OTHER);
+        put(path.join(src.note, 'files', 'dotdot.pdf'), PDF_OTHER);
+        put(path.join(src.note, 'broken.canvas'), '{ "version": 2, "items": [ {"id":"f","type":"file","src":"files/broken-used.pdf","name":"b.pdf"} ');
+        put(path.join(src.note, 'future.canvas'), JSON.stringify({ version: 99, items: [{ id: 'f', type: 'file', src: 'files/future-used.pdf' }] }));
+        addOtherCanvas(src.fm, '変な src', ['files/../files/dotdot.pdf']);
+        new NotesFileManager(src.note).loadStructure();
+
+        const cands = await scanSingleNoteCore(src.note);
+        const orphanFiles = cands.filter((x: any) => x.type === 'orphan-file').map((x: any) => path.basename(x.absPath)).sort();
+        expect(orphanFiles).toEqual(['dotdot.pdf', 'unused.pdf']);
+        const orphanImages = cands.filter((x: any) => x.type === 'orphan-image').map((x: any) => path.basename(x.absPath));
+        expect(orphanImages).not.toContain('a.png');
+    });
+
+    test('R2-AC-7: Clean Unused Files は .md のファイルのカードと、この版が知らない種類の item・欄が指す実体を未使用にしない。ほかの item を別の note へ移しても、それらが使う実体は元に残す', async () => {
+        const src = setupNoteWithFileCards('r2-cleanup-unknown-');
+        put(path.join(src.note, 'files', 'notes.md'), '# 置いた md\n');
+        put(path.join(src.note, 'files', 'clip.mp4'), 'MP4');
+        put(path.join(src.note, 'images', 'h.webp'), 'WEBP');
+        put(path.join(src.note, 'images', 'bg.png'), PNG_OTHER);
+        put(path.join(src.note, 'files', 'unused.md'), '# 使っていない\n');
+        const c = readCanvas(src.fp);
+        CM.addItem(c, 'file', { x: 0, y: 400, src: 'files/notes.md', name: 'notes.md' });
+        // 新しい版が version を上げずに足した種類・欄（D2 — この版は残すだけ）
+        c.items.push({ id: 'v1', type: 'video', x: 0, y: 500, w: 160, h: 90, src: 'files/clip.mp4' });
+        c.items.push({ id: 'h1', type: 'hologram', x: 200, y: 500, w: 160, h: 90, media: { src: 'images/h.webp' } });
+        c.items.find((it: any) => it.type === 'sticky').background = { src: 'images/bg.png' };
+        expect(src.fm.saveCanvasFile(src.fp, JSON.stringify(c)).ok).toBe(true);
+
+        const cands = (await scanSingleNoteCore(src.note)).map((x: any) => path.relative(src.note, x.absPath));
+        for (const used of ['files/notes.md', 'files/clip.mp4', 'images/h.webp', 'images/bg.png']) { expect(cands, used).not.toContain(used); }
+        expect(cands).toContain('files/unused.md');   // 使っていないものは今までどおり候補
+
+        // ほかの item（同じ実体を 📎 に持つ .out）を別の note へ移す: canvas の知らない item がまだ使うので元に残す
+        const outPath = src.fm.createFile('計画', null, null);
+        const out = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        const nid = Object.keys(out.nodes)[0] || 'n1';
+        out.nodes[nid] = Object.assign(out.nodes[nid] || { id: nid, parentId: null, children: [], text: '' }, { filePath: 'files/clip.mp4' });
+        if (!out.rootIds.includes(nid)) { out.rootIds.push(nid); }
+        fs.writeFileSync(outPath, JSON.stringify(out, null, 2));
+        const dst = tmp('r2-cleanup-unknown-dst-');
+        new NotesFileManager(dst).loadStructure();
+        expect(src.fm.moveFileItemToOtherNote(path.basename(outPath, '.out'), dst)).toBeTruthy();
+        expect(fs.readFileSync(path.join(dst, 'files', 'clip.mp4'), 'utf8')).toBe('MP4');
+        expect(fs.readFileSync(path.join(src.note, 'files', 'clip.mp4'), 'utf8')).toBe('MP4');
+    });
+
+    test('R2-AC-7: この版が知らない種類の item が指す実体も、別の note への移動・複製で同じ名前のまま運ぶ。名前が変わるとき（同じ note の Duplicate・移動先に同じ名前）は src を書き換えられないので断り、何も作らない', () => {
+        const src = setupNoteWithFileCards('r2-unknown-carry-');
+        put(path.join(src.note, 'files', 'clip.mp4'), 'MP4');
+        put(path.join(src.note, 'images', 'h.webp'), 'WEBP');
+        const c = readCanvas(src.fp);
+        c.items.push({ id: 'v1', type: 'video', x: 0, y: 500, w: 160, h: 90, src: 'files/clip.mp4' });
+        c.items.push({ id: 'h1', type: 'hologram', x: 200, y: 500, w: 160, h: 90, media: { src: 'images/h.webp' } });
+        expect(src.fm.saveCanvasFile(src.fp, JSON.stringify(c)).ok).toBe(true);
+        const listing = (d: string) => execFileSync('find', ['.', '-mindepth', '1'], { cwd: d, encoding: 'utf8' }).split('\n').filter(Boolean).sort();
+        const before = listing(src.note);
+
+        // 同じ note の Duplicate: 写しは別の名前になる → 断る
+        expect(duplicateTreeItemEntity(src.fm, src.id)).toBeFalsy();
+        expect(listing(src.note)).toEqual(before);
+        // 移動先に同じ名前の別のファイル: 断る（元も移動先もそのまま）
+        const dst1 = tmp('r2-unknown-dst1-');
+        put(path.join(dst1, 'files', 'clip.mp4'), 'OTHER');
+        new NotesFileManager(dst1).loadStructure();
+        const dst1Before = listing(dst1);
+        expect(src.fm.copyCanvasToOtherNote(src.id, dst1)).toBeFalsy();
+        expect(src.fm.moveFileItemToOtherNote(src.id, dst1)).toBeFalsy();
+        expect(listing(dst1)).toEqual(dst1Before);
+        expect(fs.readFileSync(path.join(dst1, 'files', 'clip.mp4'), 'utf8')).toBe('OTHER');
+        expect(listing(src.note)).toEqual(before);
+
+        // 空いていれば同じ名前で運ぶ（移動 — 元の実体はほかで使っていないので消える）。知らない item の中身はそのまま
+        const dst2 = tmp('r2-unknown-dst2-');
+        new NotesFileManager(dst2).loadStructure();
+        const newId = src.fm.moveFileItemToOtherNote(src.id, dst2);
+        expect(newId).toBeTruthy();
+        const moved = readCanvas(path.join(dst2, `${newId}.canvas`));
+        expect(moved.items.find((it: any) => it.id === 'v1')).toEqual({ id: 'v1', type: 'video', x: 0, y: 500, w: 160, h: 90, src: 'files/clip.mp4' });
+        expect(moved.items.find((it: any) => it.id === 'h1').media).toEqual({ src: 'images/h.webp' });
+        expect(fs.readFileSync(path.join(dst2, 'files', 'clip.mp4'), 'utf8')).toBe('MP4');
+        expect(fs.readFileSync(path.join(dst2, 'images', 'h.webp'), 'utf8')).toBe('WEBP');
+        expect(fs.existsSync(path.join(src.note, 'files', 'clip.mp4'))).toBe(false);
+        expect(fs.existsSync(path.join(src.note, 'images', 'h.webp'))).toBe(false);
+    });
+
+    test('R2-AC-7: note の外の canvas の取り込み（linkedfd・Finder のフォルダ）でもファイルのカードの実体を note の files/ へ写し、src を書き換える（元は触らない）', async () => {
+        const L = setupLinkedfd('r2-fv-');
+        put(path.join(L.fd, 'boards', 'files', '仕様書.pdf'), PDF_A);
+        const extCanvas = path.join(L.fd, 'boards', 'board.canvas');
+        const c = readCanvas(extCanvas);
+        CM.addItem(c, 'file', { x: 0, y: 500, src: 'files/仕様書.pdf', name: '仕様書.pdf', size: PDF_A.length });
+        CM.addItem(c, 'file', { x: 0, y: 600, src: 'files/missing.pdf', name: 'missing.pdf' });
+        fs.writeFileSync(extCanvas, CM.serializeCanvas(c));
+        put(path.join(L.note, 'files', '仕様書.pdf'), PDF_OTHER);   // note に同じ名前の別のファイル — 上書きしない
+        const before = snapshotDir(L.fd);
+        const { deps, calls } = fvDeps();
+        expect(await H.mh.folderViewMoveToTree(L.fm, L.linkId, 'boards/board.canvas', null, 0, deps, noSender)).toBe(true);
+        const item = canvasItemsOf(L.fm)[0];
+        const got = readCanvas(path.join(L.note, `${item.id}.canvas`));
+        expect(got.version).toBe(2);
+        expect(fileCards(got)).toEqual([['files/仕様書-1.pdf', '仕様書.pdf'], ['files/missing.pdf', 'missing.pdf']]);
+        expect(fs.readFileSync(path.join(L.note, 'files', '仕様書.pdf'))).toEqual(PDF_OTHER);
+        expect(fs.readFileSync(path.join(L.note, 'files', '仕様書-1.pdf'))).toEqual(PDF_A);
+        expect(snapshotDir(L.fd)).toEqual(before);
+        expect(calls.trash).toEqual([]);
+        expect(trashed).toEqual([]);
+    });
+});

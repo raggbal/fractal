@@ -16,6 +16,7 @@ import { scanSingleNoteCore, unknownTreeItemsOfNote } from '../../../src/shared/
 import { isKnownTreeFileExt } from '../../../src/shared/tree-item-kinds';
 import { resolvePagesDir, resolveMdFilePath, resolveMdFilesDir } from '../../../src/shared/flat-layout';
 import { safeResolveUnderDir } from '../../../src/shared/path-safety';
+import { classifyCanvasFileSrc } from '../../../src/shared/notes-canvas-host';
 // @ts-ignore — CJS の素の JS（webview・host と共用）。canvas の読み方の正典（spec 20261201-1713-canvas）
 import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import { collectMdLinks } from './md';
@@ -24,6 +25,8 @@ import { canvasPathOf } from './notes';
 const canvasModel = canvasModelCjs as {
     parseCanvas(text: string): { ok: boolean; canvas: { version?: unknown } | null; readOnly: boolean; error?: string };
     listImageSrcs(canvas: unknown): string[];
+    listFileSrcs(canvas: unknown): string[];
+    isSafeFileSrc(src: unknown): boolean;
 };
 
 export type Level = 'ERROR' | 'WARN' | 'INFO';
@@ -212,6 +215,19 @@ export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; f
         for (const src of canvasModel.listImageSrcs(parsed.canvas)) {
             if (/^[a-z][a-z0-9+.-]*:/i.test(src)) { continue; }
             if (!isFile(path.resolve(noteDir, src))) { add('ERROR', 'refs', `${f} references missing image: ${src}`, canvasAbs); }
+        }
+        // spec 20261207-0011-canvas-round2 D1 / D3: ファイルのカード（実体は note の files/）。`..`・絶対パス・スキームの src は Fractal が開かない
+        // 開くかどうかは Fractal と同じ正典 classifyCanvasFileSrc（L-20261027-mcp-mirror-drift）
+        const filesDir = resolveMdFilesDir(noteDir);
+        for (const src of canvasModel.listFileSrcs(parsed.canvas)) {
+            const r = classifyCanvasFileSrc(canvasAbs, [filesDir], src);
+            if (r.status === 'unsafe') {
+                add('WARN', 'refs', `${f} has a file card whose src is outside the note (${src}) — Fractal does not open, carry or count it`, canvasAbs);
+            } else if (r.status === 'outside') {
+                add('WARN', 'refs', `${f} has a file card outside the note's files/ (${src}) — Fractal does not open it`, canvasAbs);
+            } else if (r.status === 'missing') {
+                add('ERROR', 'refs', `${f} references missing file: ${src}`, canvasAbs);
+            }
         }
     }
 
