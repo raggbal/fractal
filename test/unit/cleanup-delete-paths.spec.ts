@@ -11,6 +11,13 @@
  *   MCP は消した項目が持っていた物だけを消し、数えきれなければ消さずに理由を返す・linkedfd のリンクの移動・.out の page・添付の移動。
  * CRS-AC-5: canvas を移行していない古い note（_notes_md の形）へ複製・移動しても、移行（planMigration → executePlan → cleanupOldDirs）
  *   で画像・ファイルが消えない。前の版が _notes_md の中に置いた canvas の画像も、移行が note 直下へ救う。
+ * CRS-AC-7（2026-12-08 追記）: linkedfd の中の移動で、ゴミ箱が使えないときに動かした本体を完全に消す（ADRL-FVR-2）前の確かめ。本物の経路
+ *   （folderViewMove の md・HTML、folderViewMoveIntoMd の md・画像・ファイル・HTML、folderViewMoveFromMd の 📎・サブページ）で、本体を
+ *   ゴミ箱へ移そうとした瞬間に移動先の写しを細工する（切る・1 バイト変える・元への symlink にする・消す・元を書き換える）と、元は残って知らせが出る。
+ *   細工しなければ今までどおり完全に消して移動になる（リンクを書き換えて写す md・HTML も）。経路からは作れない「写しが元そのもの」
+ *   （大文字小文字だけ違う名前・NFD・hard link）と写しの場所が無いときは trashSourceBestEffort に直に渡す。
+ *   直す前のコードで落ちることの確かめ方: trashSourceBestEffort の `if (!check.ok) { … return false; }` を外す（細工した行と直に渡す行が落ちる）。
+ *   確かめが厳しすぎないこと: verifyMovedCopy を「今の元と今の写しのバイトを比べる」だけにする（書き換えて写す行の「今までどおり」が落ちる）。
  *
  * MCP は bundle（agent-capability/plugin/server/server.mjs — npm run compile）を子プロセスで起動し、FRACTAL_TRASH_DIR（tmp）を
  * ゴミ箱の代わりにする（test/unit/canvas-mcp.spec.ts と同じ経路）。
@@ -555,7 +562,8 @@ test('CRS-AC-4 削除の経路 × symlink: images/・files/ が共有のフォ�
 // ═══════════════════════════════════════════════════════════════════════════
 
 interface FvEnv { fm: any; linkId: string; trashed: string[]; permanent: string[]; errors: string[]; deps: any; sender: any }
-function fvEnv(root: string, linked: string, opts?: { trashWorks?: boolean }): FvEnv {
+/** beforeTrash = ゴミ箱へ移そうとした瞬間（ゴミ箱が使えないなら完全に消すかを決める直前）に呼ぶ（CRS-AC-7 が移動先を細工する） */
+function fvEnv(root: string, linked: string, opts?: { trashWorks?: boolean; beforeTrash?: (abs: string) => void }): FvEnv {
     const note = path.join(root, 'Note');
     fs.mkdirSync(note, { recursive: true });
     const fm = new NFM(note);
@@ -570,6 +578,7 @@ function fvEnv(root: string, linked: string, opts?: { trashWorks?: boolean }): F
         t: () => undefined,
         toDisplayUri: (p: string) => p,
         trashDelete: async (abs: string) => {
+            if (opts?.beforeTrash) { opts.beforeTrash(path.resolve(abs)); }
             if (opts?.trashWorks === false) { throw new Error('ENOTSUP: trash unavailable (simulated VS Code server)'); }
             env.trashed.push(path.resolve(abs));
             fs.renameSync(abs, path.join(trashDir, `${env.trashed.length}-${path.basename(abs)}`));
@@ -1128,4 +1137,229 @@ test('CRS-AC-5 ツリーの添付を移行していない note へ動かして�
     const m1 = fs.readFileSync(path.join(dst, 'm1.md'), 'utf8');
     const m = /\]\((files\/[^)]+)\)/.exec(m1);
     expect.soft(m && fs.readFileSync(path.join(dst, m[1]), 'utf8'), 'md の添付').toBe('LEGACY');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// CRS-AC-7 linkedfd の中の移動で、ゴミ箱が無いとき（ADRL-FVR-2 の完全削除）は、消す前に移動先の写しを確かめる（2026-12-08 追記）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 新しい知らせ（folderViewMoveCopyUnverified）の印 — 今までの「ゴミ箱へ移せなかった」（folderViewTrashFailed）と見分ける */
+const UNVERIFIED = '[copy-unverified] ';
+function ac7Env(root: string, linked: string, opts: { trashWorks: boolean; beforeTrash?: (abs: string) => void }): FvEnv {
+    const env = fvEnv(root, linked, opts);
+    env.deps.t = (k: string) => (k === 'folderViewMoveCopyUnverified' ? UNVERIFIED : undefined);
+    return env;
+}
+
+/** 動かす本体の経路（移動で届く trashSourceBestEffort の呼び出し 3 か所 — cleanupFvMoveSource・fvSource の本体だけ・mdAnchorSource — × 本体の種類） */
+interface Ac7Path {
+    id: string;
+    title: string;
+    /** 動かす本体・移動先の写し（linked からの相対） */
+    src: string;
+    dst: string;
+    /** 写すときにリンク・URL を書き換えるか（true = 写す関数が残した BodyDigest で確かめる / false = バイトのコピー） */
+    rewritten: boolean;
+    setup(linked: string): void;
+    run(env: FvEnv, linked: string): Promise<boolean>;
+}
+const at = (linked: string, rel: string, content: string | Buffer = PNG) => putAt(path.join(linked, rel), content);
+const TARGET_MD = 'tdir/target.md';
+const PAGE_HTML = '<html><body><img src="pic.png"></body></html>\n';
+const AC7_PATHS: Ac7Path[] = [
+    {
+        id: 'fv-md', title: 'フォルダビューの中の md の移動（folderViewMove → cleanupFvMoveSource）', src: 'doc.md', dst: 'sub/doc.md', rewritten: true,
+        setup: (l) => { at(l, 'doc.md', '# doc\n\n![](images/pic.png)\n'); at(l, 'images/pic.png'); fs.mkdirSync(path.join(l, 'sub')); },
+        run: (env) => MH.folderViewMove(env.fm, env.linkId, 'doc.md', 'sub', env.deps, env.sender, env.deps),
+    },
+    {
+        id: 'fv-html', title: 'フォルダビューの中の HTML の移動（folderViewMove の HTML 分岐 → cleanupFvMoveSource）', src: 'page.html', dst: 'sub/page.html', rewritten: true,
+        setup: (l) => { at(l, 'page.html', PAGE_HTML); at(l, 'pic.png'); fs.mkdirSync(path.join(l, 'sub')); },
+        run: (env) => MH.folderViewMove(env.fm, env.linkId, 'page.html', 'sub', env.deps, env.sender, env.deps),
+    },
+    {
+        id: 'into-md-md', title: 'md を同じフォルダの別の md へ（folderViewMoveIntoMd → finalizeSourceSide → cleanupFvMoveSource）', src: 'doc.md', dst: 'tdir/doc.md', rewritten: true,
+        setup: (l) => { at(l, 'doc.md', '# doc\n\n![](images/pic.png)\n'); at(l, 'images/pic.png'); at(l, TARGET_MD, '# Target\n'); },
+        run: (env, l) => MH.folderViewMoveIntoMd(env.fm, env.linkId, 'doc.md', path.join(l, TARGET_MD), env.deps, env.sender),
+    },
+    {
+        id: 'into-md-image', title: '画像を同じフォルダの md へ（folderViewMoveIntoMd → finalizeSourceSide の本体だけ）', src: 'pic.png', dst: 'tdir/images/pic.png', rewritten: false,
+        setup: (l) => { at(l, 'pic.png'); at(l, TARGET_MD, '# Target\n'); },
+        run: (env, l) => MH.folderViewMoveIntoMd(env.fm, env.linkId, 'pic.png', path.join(l, TARGET_MD), env.deps, env.sender),
+    },
+    {
+        id: 'into-md-file', title: 'ファイルを同じフォルダの md へ（folderViewMoveIntoMd → finalizeSourceSide の本体だけ）', src: 'spec.pdf', dst: 'tdir/files/spec.pdf', rewritten: false,
+        setup: (l) => { at(l, 'spec.pdf', '%PDF-1.4 spec body\n'); at(l, TARGET_MD, '# Target\n'); },
+        run: (env, l) => MH.folderViewMoveIntoMd(env.fm, env.linkId, 'spec.pdf', path.join(l, TARGET_MD), env.deps, env.sender),
+    },
+    {
+        id: 'into-md-html', title: 'HTML を同じフォルダの md へ（folderViewMoveIntoMd → finalizeSourceSide → cleanupFvMoveSource）', src: 'page.html', dst: 'tdir/files/page.html', rewritten: true,
+        setup: (l) => { at(l, 'page.html', PAGE_HTML); at(l, 'pic.png'); at(l, TARGET_MD, '# Target\n'); },
+        run: (env, l) => MH.folderViewMoveIntoMd(env.fm, env.linkId, 'page.html', path.join(l, TARGET_MD), env.deps, env.sender),
+    },
+    {
+        id: 'from-md-file', title: 'md の 📎 リンクの実体をフォルダへ（folderViewMoveFromMd → finalizeSourceSide の mdAnchorSource）', src: 'files/spec.pdf', dst: 'dst/spec.pdf', rewritten: false,
+        setup: (l) => { at(l, 'doc.md', '# doc\n\n[📎 spec.pdf](files/spec.pdf)\n'); at(l, 'files/spec.pdf', '%PDF-1.4 spec body\n'); fs.mkdirSync(path.join(l, 'dst')); },
+        run: (env, l) => MH.folderViewMoveFromMd(env.fm, env.linkId, 'dst', { href: 'files/spec.pdf', sourceMdPath: path.join(l, 'doc.md') }, env.deps, env.sender),
+    },
+    {
+        id: 'from-md-subpage', title: 'md のサブページをフォルダへ（folderViewMoveFromMd → finalizeSourceSide の mdAnchorSource）', src: 'sub.md', dst: 'dst/sub.md', rewritten: true,
+        setup: (l) => { at(l, 'doc.md', '# doc\n\n[[Sub]](sub.md)\n'); at(l, 'sub.md', '# Sub\n\n![](images/pic.png)\n'); at(l, 'images/pic.png'); fs.mkdirSync(path.join(l, 'dst')); },
+        run: (env, l) => MH.folderViewMoveFromMd(env.fm, env.linkId, 'dst', { href: 'sub.md', sourceMdPath: path.join(l, 'doc.md'), isSubpage: true }, env.deps, env.sender),
+    },
+];
+
+/**
+ * 本体をゴミ箱へ移そうとした瞬間（= ゴミ箱が使えず、完全に消すかを決める直前）の細工:
+ * truncate = 写しが切れている（大きさが違う）/ dst-flipped = 写しの 1 バイトが違う（大きさは同じ — ハッシュでしか分からない）/
+ * symlink = 写しの場所が元を指す（同じ実体）/ src-edited = 写したあとに元が書き換わった（大きさは同じ）/ dst-missing = 写しが無い
+ */
+type Ac7Tamper = 'none' | 'truncate' | 'dst-flipped' | 'symlink' | 'src-edited' | 'dst-missing';
+/** 最後の 1 バイトだけ変える（大きさは変えない） */
+function flipLastByte(buf: Buffer): Buffer {
+    const b = Buffer.from(buf);
+    b[b.length - 1] = b[b.length - 1] ^ 0x01;
+    return b;
+}
+async function runAc7(p: Ac7Path, tamper: Ac7Tamper) {
+    const root = mkRoot(`cdp-ac7-${p.id}-${tamper}-`);
+    const linked = path.join(root, 'Linked');
+    fs.mkdirSync(linked, { recursive: true });
+    p.setup(linked);
+    const srcAbs = path.join(linked, p.src);
+    const dstAbs = path.join(linked, p.dst);
+    const before = fs.readFileSync(srcAbs);
+    let reached = false;
+    const env = ac7Env(root, linked, {
+        trashWorks: false,
+        beforeTrash: (abs) => {
+            if (reached || abs !== srcAbs) { return; }
+            reached = true;
+            if (tamper === 'truncate') { fs.truncateSync(dstAbs, Math.floor(fs.statSync(dstAbs).size / 2)); }
+            if (tamper === 'dst-flipped') { fs.writeFileSync(dstAbs, flipLastByte(fs.readFileSync(dstAbs))); }
+            if (tamper === 'symlink') { fs.rmSync(dstAbs); fs.symlinkSync(srcAbs, dstAbs); }
+            if (tamper === 'src-edited') { fs.writeFileSync(srcAbs, flipLastByte(fs.readFileSync(srcAbs))); }
+            if (tamper === 'dst-missing') { fs.rmSync(dstAbs); }
+        },
+    });
+    const ok = await p.run(env, linked);
+    return { ok, env, srcAbs, dstAbs, before, reached, label: `${p.id}（${p.title}）× ${tamper}` };
+}
+
+/** 細工した行: 元は完全には消えず中身もそのまま（src-edited は書き換えたあとの中身で）残り、元を残したことを新しい知らせで伝える */
+async function expectAc7Kept(tamper: Exclude<Ac7Tamper, 'none'>): Promise<void> {
+    for (const p of AC7_PATHS) {
+        const r = await runAc7(p, tamper);
+        expect.soft(r.ok, `${r.label}: 写しの作成（移動の前半）が失敗した`).toBe(true);
+        expect.soft(r.reached, `${r.label}: 本体をゴミ箱へ移そうとしなかった（fixture — 後始末まで届いていない）`).toBe(true);
+        expect.soft(r.env.permanent, `${r.label}: 元を完全に消した`).not.toContain(r.srcAbs);
+        const want = tamper === 'src-edited' ? flipLastByte(r.before) : r.before;
+        expect.soft(fs.existsSync(r.srcAbs) && fs.readFileSync(r.srcAbs).equals(want), `${r.label}: 元が残っていない・中身が変わった`).toBe(true);
+        expect.soft(r.env.errors, `${r.label}: 元を残したことを知らせていない`).toContain(UNVERIFIED + path.basename(r.srcAbs));
+    }
+}
+
+test('CRS-AC-7 ゴミ箱が無いとき、移動先の写しが元と別の実体で中身が同じなら、今までどおり元を完全に消して移動にする（ADRL-FVR-2 — リンクを書き換えて写す md・HTML も）', async () => {
+    for (const p of AC7_PATHS) {
+        const r = await runAc7(p, 'none');
+        expect.soft(r.ok, `${r.label}: 移動が失敗した`).toBe(true);
+        expect.soft(r.env.permanent, `${r.label}: 元を完全に消して移動にしていない（${JSON.stringify(r.env.errors)}）`).toContain(r.srcAbs);
+        expect.soft(fs.existsSync(r.srcAbs), `${r.label}: 元が残った`).toBe(false);
+        const copy = fs.existsSync(r.dstAbs) ? fs.readFileSync(r.dstAbs) : null;
+        expect.soft(!!copy && copy.length > 0, `${r.label}: 移動先に写しが無い`).toBe(true);
+        // 書き換えて写す経路は写しが元とバイトが違う（BodyDigest で確かめる側を通った証拠）。バイトのコピーは元と同じ
+        expect.soft(!!copy && copy.equals(r.before), `${r.label}: 写しが元とバイトで同じか（書き換え ${p.rewritten ? 'あり' : 'なし'}）`).toBe(!p.rewritten);
+        expect.soft(r.env.errors.filter((m) => m.startsWith(UNVERIFIED)), `${r.label}: 確かめが通るのに元を残した`).toEqual([]);
+    }
+});
+
+test('CRS-AC-7 ゴミ箱が無いとき、移動先の写しが切れている・1 バイト違う（中身が違う）なら、元を完全には消さずに残して知らせる', async () => {
+    await expectAc7Kept('truncate');
+    await expectAc7Kept('dst-flipped');
+});
+
+test('CRS-AC-7 ゴミ箱が無いとき、移動先が元を指す symlink（同じ実体）なら、元を完全には消さずに残して知らせる', async () => {
+    test.skip(process.platform === 'win32', 'symlink を作るには権限が要る');
+    await expectAc7Kept('symlink');
+});
+
+test('CRS-AC-7 ゴミ箱が無いとき、写したあとに元が書き換わった・移動先の写しが無くなったなら、元を完全には消さずに残して知らせる', async () => {
+    await expectAc7Kept('src-edited');
+    await expectAc7Kept('dst-missing');
+});
+
+test('CRS-AC-7 ゴミ箱が無いとき、移動先が元と同じ実体（大文字小文字だけ違う名前・NFD の名前・hard link）か写しの場所が無ければ元を完全には消さない。大文字小文字だけの名前の付け直し・同じ場所への移動は、ゴミ箱があってもなくても写しと削除を通らず、データを失わない', async () => {
+    // (a) trashSourceBestEffort に「元そのもの」を写しとして渡す。移動の経路は uniquify（existsSync — 大文字小文字・NFC / NFD を同じと見る）で
+    //     いつも空いた名前へ写すので、経路からは作れない（下の (b)）。作れたとしても完全には消さない、を直に確かめる
+    const variants: Array<{ id: string; make(l: string): { src: string; copy: string | null }; skip?: (l: string) => string | false }> = [
+        {
+            id: 'case（Memo.md → memo.md）',
+            make: (l) => ({ src: putAt(path.join(l, 'Memo.md'), '# Memo\n\nonly copy\n'), copy: path.join(l, 'memo.md') }),
+            skip: (l) => (fs.existsSync(path.join(l, 'memo.md')) ? false : '大文字小文字を区別するファイルシステム'),
+        },
+        {
+            id: 'nfd（NFC の Café.md を NFD の名前で）',
+            make: (l) => ({ src: putAt(path.join(l, nfc('Café.md')), '# Café\n'), copy: path.join(l, 'Café.md'.normalize('NFD')) }),
+            skip: (l) => (fs.existsSync(path.join(l, 'Café.md'.normalize('NFD'))) ? false : 'NFC / NFD を区別するファイルシステム'),
+        },
+        {
+            id: 'hard link',
+            make: (l) => { const src = putAt(path.join(l, 'Memo.md'), '# Memo\n'); fs.linkSync(src, path.join(l, 'hard.md')); return { src, copy: path.join(l, 'hard.md') }; },
+        },
+        { id: '写しの場所が無い（1 つに決まらない呼び出し）', make: (l) => ({ src: putAt(path.join(l, 'Memo.md'), '# Memo\n'), copy: null }) },
+    ];
+    for (const v of variants) {
+        const root = mkRoot('cdp-ac7-same-');
+        const linked = path.join(root, 'Linked');
+        const { src, copy } = v.make(linked);
+        const why = v.skip ? v.skip(linked) : false;
+        if (why) { test.info().annotations.push({ type: 'skipped-variant', description: `${v.id}: ${why}` }); continue; }
+        const before = fs.readFileSync(src);
+        const env = ac7Env(root, linked, { trashWorks: false });
+        const removed = await MH.trashSourceBestEffort(env.deps, src, copy ? { absPath: copy } : null);
+        expect.soft(removed, `${v.id}: 元を消したと返した`).toBe(false);
+        expect.soft(env.permanent, `${v.id}: 元を完全に消した`).toEqual([]);
+        expect.soft(fs.existsSync(src) && fs.readFileSync(src).equals(before), `${v.id}: 元が残っていない`).toBe(true);
+        expect.soft(env.errors, `${v.id}: 元を残したことを知らせていない`).toEqual([UNVERIFIED + path.basename(src)]);
+    }
+
+    // (b) 本物の経路: 大文字小文字だけの名前の付け直し（folderViewRename = fs.rename。区別しない FS では同じ名前として断る）と同じ場所への
+    //     移動（folderViewMove = 何もしない）は写しと削除を通らない。同じフォルダを大文字小文字だけ違う名前で指した移動（Sub/Memo.md → 'sub'）は
+    //     写しと削除を通るが、写しは uniquify で別の名前（Memo-1.md）= 別の実体。ゴミ箱があってもなくても中身を失わない
+    for (const trashWorks of [true, false]) {
+        const root = mkRoot(`cdp-ac7-rename-${trashWorks ? 'trash' : 'notrash'}-`);
+        const linked = path.join(root, 'Linked');
+        const TOP = '# Memo\n\ntop\n';
+        const NESTED = '# SubMemo\n\nnested\n';
+        putAt(path.join(linked, 'Memo.md'), TOP);
+        putAt(path.join(linked, 'Sub', 'Memo.md'), NESTED);
+        const env = ac7Env(root, linked, { trashWorks });
+        const label = trashWorks ? 'ゴミ箱あり' : 'ゴミ箱なし';
+        await MH.folderViewRename(env.fm, env.linkId, 'Memo.md', 'memo.md', env.deps, env.sender);
+        const top = fs.readdirSync(linked).find((n) => n.toLowerCase() === 'memo.md') as string;
+        expect.soft(top && fs.readFileSync(path.join(linked, top), 'utf8'), `${label}: 名前の付け直しで中身を失った`).toBe(TOP);
+        expect.soft(await MH.folderViewMove(env.fm, env.linkId, top, '', env.deps, env.sender, env.deps), `${label}: 同じ場所への移動が何かをした`).toBe(false);
+        expect.soft(env.trashed.concat(env.permanent), `${label}: 名前の付け直し・同じ場所への移動が写しと削除を通った`).toEqual([]);
+        await MH.folderViewMove(env.fm, env.linkId, 'Sub/Memo.md', 'sub', env.deps, env.sender, env.deps);
+        const mds = listFiles(linked).filter((p) => p.endsWith('.md')).map((p) => fs.readFileSync(p, 'utf8'));
+        expect.soft(mds, `${label}: 中身を失った`).toContain(TOP);
+        expect.soft(mds, `${label}: 大文字小文字だけ違うフォルダ名を指した移動で中身を失った`).toContain(NESTED);
+        expect.soft(env.errors.filter((m) => m.startsWith(UNVERIFIED)), `${label}: 別の実体へ写せたのに元を残した`).toEqual([]);
+    }
+});
+
+test('CRS-AC-7 ゴミ箱が無いとき、UTF-8 として読みきれない md（書き換えて写すと元のバイトが U+FFFD に変わる）は、元を完全には消さずに残して知らせる', async () => {
+    const root = mkRoot('cdp-ac7-latin1-');
+    const linked = path.join(root, 'Linked');
+    // Latin-1 の é（0xE9）— UTF-8 では読めない。写しは U+FFFD になるので、元を消すと元のバイトが戻らない
+    const bytes = Buffer.concat([Buffer.from('# caf'), Buffer.from([0xe9]), Buffer.from('\n\n![](images/pic.png)\n')]);
+    putAt(path.join(linked, 'doc.md'), bytes);
+    putAt(path.join(linked, 'images', 'pic.png'));
+    fs.mkdirSync(path.join(linked, 'sub'));
+    const env = ac7Env(root, linked, { trashWorks: false });
+    expect(await MH.folderViewMove(env.fm, env.linkId, 'doc.md', 'sub', env.deps, env.sender, env.deps)).toBe(true);
+    expect(fs.existsSync(path.join(linked, 'sub', 'doc.md')), 'fixture — 写しができていない').toBe(true);
+    expect(env.permanent, '元を完全に消した').not.toContain(path.join(linked, 'doc.md'));
+    expect(fs.existsSync(path.join(linked, 'doc.md')) && fs.readFileSync(path.join(linked, 'doc.md')).equals(bytes), '元のバイトが残っていない').toBe(true);
+    expect(env.errors, '元を残したことを知らせていない').toContain(UNVERIFIED + 'doc.md');
 });

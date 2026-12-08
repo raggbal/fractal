@@ -762,14 +762,15 @@ test.describe('canvas-model lines', () => {
     test('LN-AC-1: 知っている欄の知らない値（図形の shape・線の fromEnd / toEnd / style / width / route・形の違う付く位置）は読み・書き出し・コピー貼り付けで残り、描くときは既定。rc.9 が既定に直す値を持つ canvas は version 3', () => {
         const raw = {
             version: 1, id: 'c', title: '',
-            items: [{ ...box('a', 0, 0), shape: 'hexagon' }, box('b', 300, 0)],
+            // 知らない形（'heptagon' — この版の一覧に無い値。'hexagon' は spec 20261207-1142-canvas-shapes-uml で知っている形になった）
+            items: [{ ...box('a', 0, 0), shape: 'heptagon' }, box('b', 300, 0)],
             edges: [
                 { id: 'e1', from: 'a', to: 'b', fromEnd: 'circle', toEnd: 42, style: 'wavy', width: { px: 3 } },
                 { id: 'e2', from: 'b', to: 'a', route: 'orthogonal-smart', fromAnchor: 'top' },
             ],
         };
         const c = CM.parseCanvas(JSON.stringify(raw)).canvas;
-        expect(c.items[0].shape).toBe('hexagon');
+        expect(c.items[0].shape).toBe('heptagon');
         expect(c.edges).toEqual([
             { id: 'e1', from: 'a', to: 'b', fromEnd: 'circle', toEnd: 42, style: 'wavy', width: { px: 3 } },
             { id: 'e2', from: 'b', fromAnchor: 'top', to: 'a', route: 'orthogonal-smart' },
@@ -787,7 +788,7 @@ test.describe('canvas-model lines', () => {
         // rc.9 は shape・fromEnd / toEnd・style / width の知らない値を既定に直して捨てる → version 3（rc.9 では読み取り専用）
         expect(c.version).toBe(3);
         const json = CM.serializeCanvas(c);
-        expect(JSON.parse(json).items[0].shape).toBe('hexagon');
+        expect(JSON.parse(json).items[0].shape).toBe('heptagon');
         expect(JSON.parse(json).edges).toEqual(c.edges);
         expect(CM.serializeCanvas(CM.parseCanvas(json).canvas)).toBe(json);
         // route・付く位置の知らない値だけ（rc.9 は知らない欄として残す）なら上げない
@@ -813,13 +814,13 @@ test.describe('canvas-model lines', () => {
         // コピー貼り付けでも残る
         const other = CM.createCanvas({ id: 'o' });
         CM.pasteFragment(other, CM.extractFragment(c, ['a', 'b']), 0, 0);
-        expect(other.items[0].shape).toBe('hexagon');
+        expect(other.items[0].shape).toBe('heptagon');
         expect(other.edges.map((e: any) => [e.fromEnd, e.toEnd, e.style, e.width, e.route, e.fromAnchor])).toEqual([
             ['circle', 42, 'wavy', { px: 3 }, undefined, undefined], [undefined, undefined, undefined, undefined, 'orthogonal-smart', 'top'],
         ]);
         expect(versionOf(other)).toBe(3);
         // この版が書く値（作る・変える）は知っている値だけ（今までどおり）
-        expect(CM.addItem(other, 'shape', { shape: 'hexagon' }).shape).toBe('rect');
+        expect(CM.addItem(other, 'shape', { shape: 'heptagon' }).shape).toBe('rect');
         CM.updateEdge(other, other.edges[0].id, { style: 'dotted' });
         expect(other.edges[0].style).toBe('dotted');
         // 知らない値の中の src も「使っている」に数える（Clean Unused Files が消さない）
@@ -1268,5 +1269,350 @@ test.describe('canvas-model layers', () => {
         CM.findItem(live, 'r').layer = '';
         CM.moveLayer(live, 'Z', 0);
         expect([CM.findItem(live, 'p').layer, CM.findItem(live, 'r').layer]).toEqual(['A', 'A']);
+    });
+});
+
+// spec 20261207-1142-canvas-shapes-uml D1 / D3 / D4 / D5（SH-AC-1）: 図形の形（基本・フローチャート・UML）・クラスの区画（sections）・
+// 矢じりの形（三角・ひし形 2 種）・生存線と実行中の箱。rc.9 との互換は test/unit/canvas-compat-rc9.spec.ts の SH-AC-5、画面は
+// test/specs/canvas-shapes.spec.ts の SH-AC-2〜4
+test.describe('canvas-model shapes', () => {
+    const versionOf = (c: any) => JSON.parse(CM.serializeCanvas(c)).version;
+    const box = (id: string, x: number, y: number, extra: Record<string, unknown> = {}) => ({ id, type: 'shape', x, y, w: 100, h: 100, text: '', color: 'blue', shape: 'rect', ...extra });
+    const NEW_SHAPES = ['rounded', 'triangle', 'parallelogram', 'hexagon', 'cylinder', 'cloud', 'callout',
+        'flow-process', 'flow-decision', 'flow-terminator', 'flow-data', 'flow-document', 'flow-database',
+        'uml-class', 'uml-interface', 'uml-actor', 'uml-usecase', 'uml-component', 'uml-package', 'uml-note',
+        'uml-lifeline', 'uml-activation', 'uml-start', 'uml-end', 'uml-fork'];
+
+    test('SH-AC-1: 新しい図形の形（基本 10・フローチャート 6・UML 12 — 分類の順）を作る・読む・書く・貼るで残し、形ごとの既定の大きさ。rc.9 が知らない形を使う canvas は version 3、今までの 3 つの形だけなら 1 のまま', () => {
+        expect(CM.SHAPE_GROUPS.map((g: any) => [g.id, g.shapes.length])).toEqual([['basic', 10], ['flowchart', 6], ['uml', 12]]);
+        expect(CM.SHAPES).toEqual(CM.SHAPE_GROUPS.flatMap((g: any) => g.shapes));
+        expect(CM.SHAPES.slice(0, 4)).toEqual(['rect', 'rounded', 'ellipse', 'diamond']);   // 今までの rect / ellipse / diamond はそのまま
+        expect(CM.SHAPES.filter((s: string) => !['rect', 'ellipse', 'diamond'].includes(s))).toEqual(NEW_SHAPES);
+        for (const s of NEW_SHAPES) {
+            const c = CM.createCanvas({ id: 'c' });
+            const it = CM.addItem(c, 'shape', { shape: s, text: s });
+            expect(it.shape, s).toBe(s);
+            expect(c.version, s).toBe(3);   // 足したときに上げる（書き出しも 3）
+            const json = CM.serializeCanvas(c);
+            expect(JSON.parse(json).version, s).toBe(3);
+            const back = CM.parseCanvas(json).canvas;
+            expect(back.items[0].shape, s).toBe(s);
+            expect(CM.serializeCanvas(back), s).toBe(json);
+            // コピー貼り付け（今までの版の canvas へ貼っても形は残り、3 に上がる）
+            const dst = CM.createCanvas({ id: 'd' });
+            CM.pasteFragment(dst, CM.extractFragment(back, [it.id]), 10, 10);
+            expect(dst.items[0].shape, s).toBe(s);
+            expect(versionOf(dst), s).toBe(3);
+            // 形を変える（浮くパネルの「形」）でも
+            const r = CM.createCanvas({ id: 'r' });
+            CM.addItem(r, 'shape', { id: 'p' });
+            expect(versionOf(r)).toBe(1);
+            CM.updateItem(r, 'p', { shape: s });
+            expect([CM.findItem(r, 'p').shape, r.version], s).toEqual([s, 3]);
+        }
+        // 今までの形だけの canvas は version 1 のまま（古い版でも編集できる）
+        const old = CM.createCanvas({ id: 'o' });
+        ['rect', 'ellipse', 'diamond'].forEach((s) => CM.addItem(old, 'shape', { shape: s }));
+        expect(versionOf(old)).toBe(1);
+        // 形ごとの既定の大きさ・色（置く・つなぐ — defaultSize。知らない形・ほかの種類は今までの既定）
+        expect(CM.defaultSize('shape', { shape: 'uml-lifeline' })).toEqual({ w: 120, h: 340, color: 'blue' });
+        expect(CM.defaultSize('shape', { shape: 'uml-activation' })).toMatchObject({ w: 16, h: 100 });
+        expect(CM.defaultSize('shape', { shape: 'uml-class' })).toMatchObject({ w: 200, h: 150 });
+        expect(CM.defaultSize('shape', { shape: 'uml-note' })).toMatchObject({ color: 'yellow' });
+        expect(CM.defaultSize('shape', { shape: 'bogus' })).toEqual({ w: 160, h: 100, color: 'blue' });
+        expect(CM.defaultSize('sticky')).toEqual({ w: 160, h: 120, color: 'yellow' });
+        const c2 = CM.createCanvas({ id: 'c2' });
+        expect(CM.addItem(c2, 'shape', { shape: 'uml-actor' })).toMatchObject({ w: 72, h: 120, color: 'blue' });
+        expect(CM.addItem(c2, 'shape', { shape: 'uml-note' })).toMatchObject({ w: 160, h: 100, color: 'yellow' });
+        expect(CM.addItem(c2, 'shape', { shape: 'uml-fork', w: 300 })).toMatchObject({ w: 300, h: 10 });
+        // 知らない形は今までどおり残し（四角で描く）、この版が作るのは知っている形だけ
+        const u = CM.parseCanvas(JSON.stringify({ version: 1, id: 'u', items: [box('a', 0, 0, { shape: 'uml-timing' })], edges: [] })).canvas;
+        expect(u.items[0].shape).toBe('uml-timing');
+        expect(u.version).toBe(3);
+        expect(CM.addItem(u, 'shape', { shape: 'uml-timing' }).shape).toBe('rect');
+    });
+
+    test('SH-AC-1: クラス（uml-class）の 3 つの区画 sections = [名前, 属性, 操作]（名前 = text — 古い版でも名前は見える）。区画ごとに書け、名前は text にそろい、読み・書き出し・貼り付けで残り、検索の文字に入る。形を変えても区画は残る', () => {
+        const c = CM.createCanvas({ id: 'c' });
+        const k = CM.addItem(c, 'shape', { shape: 'uml-class', text: 'User' });
+        expect(k.sections).toEqual(['User', '', '']);
+        expect(CM.setClassSection(c, k.id, 1, '+ id: int\n+ name: string')).toBe(k);
+        CM.setClassSection(c, k.id, 2, '+ login()');
+        expect(CM.classSections(k)).toEqual(['User', '+ id: int\n+ name: string', '+ login()']);
+        // 名前（区画 0）を書く = text を書く。text を変えても区画の名前がそろう
+        CM.setClassSection(c, k.id, 0, 'Account');
+        expect([k.text, k.sections[0]]).toEqual(['Account', 'Account']);
+        CM.updateItem(c, k.id, { text: 'Member' });
+        expect(k.sections).toEqual(['Member', '+ id: int\n+ name: string', '+ login()']);
+        expect(CM.setClassSection(c, k.id, 3, 'x')).toBeNull();     // 区画は 3 つ
+        // 書き出し: sections は shape の後ろ。読み直しても同じ文字列
+        const json = CM.serializeCanvas(c);
+        const out = JSON.parse(json);
+        expect(Object.keys(out.items[0])).toEqual(['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'sections']);
+        expect(out.version).toBe(3);
+        expect(CM.serializeCanvas(CM.parseCanvas(json).canvas)).toBe(json);
+        // 検索の文字（正典 listSearchEntries — 名前・属性・操作。同じ item の id）
+        expect(CM.listSearchEntries(c)).toEqual([
+            { id: k.id, kind: 'item', text: 'Member' }, { id: k.id, kind: 'item', text: '+ id: int\n+ name: string' }, { id: k.id, kind: 'item', text: '+ login()' },
+        ]);
+        // 読むとき: 名前は text が正典（区画の名前と違えば text にそろえる）・足りない区画は ''・後ろに足された区画は残す
+        const r = CM.parseCanvas(JSON.stringify({ version: 3, id: 'r', items: [
+            box('k1', 0, 0, { shape: 'uml-class', text: 'New', sections: ['Old', 'attr'] }),
+            box('k2', 0, 200, { shape: 'uml-class', text: 'B', sections: ['B', 'a', 'o', 'responsibilities'] }),
+            box('k3', 0, 400, { shape: 'uml-class', text: 'C' }),
+            box('k4', 0, 600, { shape: 'uml-class', text: 'D', sections: ['D', { text: 'a', src: 'images/icon.png' }, 'o'] }),
+        ], edges: [] })).canvas;
+        expect(r.items.map((it: any) => it.sections)).toEqual([['New', 'attr', ''], ['B', 'a', 'o', 'responsibilities'], ['C', '', ''],
+            ['D', { text: 'a', src: 'images/icon.png' }, 'o']]);   // 知らない形の区画（新しい版の形）はそのまま残す
+        expect(CM.classSections(r.items[3])).toEqual(['D', '', 'o']);   // 描くのは文字の区画だけ
+        expect(CM.listUnknownSrcsLoose(r)).toEqual(['images/icon.png']);   // 知らない形の区画の中の画像も「使っている」に数える
+        // 貼り付けでも残る
+        const dst = CM.createCanvas({ id: 'd' });
+        CM.pasteFragment(dst, CM.extractFragment(c, [k.id]), 0, 0);
+        expect(dst.items[0]).toMatchObject({ shape: 'uml-class', text: 'Member', sections: ['Member', '+ id: int\n+ name: string', '+ login()'] });
+        // 形を変えても区画は残る（四角では描かない — クラスに戻すと区画も戻る）。区画の欄だけを持つ図形の canvas は version 2
+        CM.updateItem(c, k.id, { shape: 'rect' });
+        expect(k.sections).toEqual(['Member', '+ id: int\n+ name: string', '+ login()']);
+        CM.updateItem(c, k.id, { text: 'Renamed' });
+        CM.updateItem(c, k.id, { shape: 'uml-class' });
+        expect(k.sections).toEqual(['Renamed', '+ id: int\n+ name: string', '+ login()']);
+        const v2 = CM.parseCanvas(JSON.stringify({ version: 1, id: 'v', items: [box('a', 0, 0, { sections: ['A', 'x', 'y'] })], edges: [] })).canvas;
+        expect(v2.items[0].sections).toEqual(['A', 'x', 'y']);
+        expect(versionOf(v2)).toBe(2);
+        // 形を変えると区画の無かった図形にも区画ができる（名前 = text）
+        const p = CM.addItem(v2, 'shape', { text: 'P' });
+        expect(p).not.toHaveProperty('sections');
+        CM.updateItem(v2, p.id, { shape: 'uml-class' });
+        expect(p.sections).toEqual(['P', '', '']);
+    });
+
+    test('SH-AC-1: 生存線（uml-lifeline）の長さは 40〜20000px（h = 名前の箱 40 + 点線）。線の端は点線の上の離した高さに付き（中心に吸い付かない・縁で切らない）、長さを変えても world の同じ高さ。実行中の箱は点線に吸い付き、付いている箱が分かる', () => {
+        expect([CM.LIFELINE_HEAD, CM.LIFELINE_MIN_LENGTH, CM.LIFELINE_MAX_LENGTH]).toEqual([40, 40, 20000]);
+        const c0 = CM.createCanvas({ id: 'c0' });
+        expect(CM.addItem(c0, 'shape', { shape: 'uml-lifeline', h: 10 }).h).toBe(80);
+        expect(CM.addItem(c0, 'shape', { shape: 'uml-lifeline', h: 99999 }).h).toBe(20040);
+        expect(CM.fromObject({ version: 3, id: 'r', items: [box('l', 0, 0, { shape: 'uml-lifeline', h: 30000 })], edges: [] }).canvas.items[0].h).toBe(20040);
+        const c = CM.createCanvas({ id: 'c' });
+        const A = CM.addItem(c, 'shape', { id: 'A', shape: 'uml-lifeline', x: 0, y: 0, text: 'A' });
+        const B = CM.addItem(c, 'shape', { id: 'B', shape: 'uml-lifeline', x: 300, y: 0, text: 'B' });
+        CM.updateItem(c, 'A', { h: 5 });
+        expect(A.h).toBe(80);
+        CM.updateItem(c, 'A', { h: 340 });
+        // 付く位置: 点線の上は x = 0.5（点線）・離した高さ（中心の近くでも吸い付かない）。名前の箱の上は箱の中の離した所
+        // ちょうど真ん中は「付く位置なし」と同じ欄になるので 1 万分の 1 ずらす（高さに付いたことを残す — 長さを変えても同じ高さ）
+        expect(CM.anchorAt(A, 12, 170)).toEqual({ x: 0.5, y: 0.5001 });
+        expect(CM.anchorAt(A, 50, 150)).toEqual({ x: 0.5, y: 0.4412 });
+        expect(CM.anchorAt(A, 20, 20)).toEqual({ x: 0.1667, y: 0.0588 });
+        const box0 = CM.addItem(c, 'shape', { id: 'r', x: 0, y: 500, w: 100, h: 100 });
+        expect(CM.anchorAt(box0, 55, 545)).toBeNull();   // ほかの形は今までどおり中心に吸い付く
+        // メッセージ: 点線どうしを離した高さで結ぶ横の線（直線・折れ線・曲線）。付く位置の無い端は点線の真ん中（縁で切らない）
+        const m1 = CM.addEdge(c, 'A', 'B', { fromAnchor: CM.anchorAt(A, 60, 150), toAnchor: CM.anchorAt(B, 360, 150) });
+        const m2 = CM.addEdge(c, 'B', 'A', { fromAnchor: CM.anchorAt(B, 360, 250), toAnchor: CM.anchorAt(A, 60, 250), route: 'elbow' });
+        const m3 = CM.addEdge(c, 'A', 'B', { route: 'curve' });
+        let g = CM.edgeGeometries(c);
+        expect([g[m1.id].x1, g[m1.id].y1, g[m1.id].x2, g[m1.id].y2].map(Math.round)).toEqual([60, 150, 360, 150]);
+        expect(g[m2.id].kind).toBe('poly');
+        expect(g[m2.id].pts.map((p: any) => [Math.round(p.x), Math.round(p.y)])).toEqual([[360, 250], [60, 250]]);
+        expect([g[m3.id].x1, g[m3.id].y1, g[m3.id].x2, g[m3.id].y2]).toEqual([60, 170, 360, 170]);
+        // 長さを変える（下の端のハンドル — resizeLifeline）: 付いた線の端は world の同じ高さのまま（割合を直す）。範囲に収める
+        const offs = CM.lifelineEndOffsets(c, 'A');
+        expect(offs.map((o: any) => [o.edge, o.which, Math.round(o.wy)])).toEqual([[m1.id, 'from', 150], [m2.id, 'to', 250], [m3.id, 'from', 170]]);
+        const ys = (gg: any) => [gg[m1.id].y1, gg[m2.id].pts[1].y, gg[m3.id].y1];
+        const before = ys(g);
+        CM.resizeLifeline(c, 'A', { h: 640 }, offs);
+        expect(A.h).toBe(640);
+        g = CM.edgeGeometries(c);
+        ys(g).forEach((y: number, i: number) => expect(y).toBeCloseTo(before[i], 3));
+        CM.resizeLifeline(c, 'A', { h: 1 }, CM.lifelineEndOffsets(c, 'A'));
+        expect(A.h).toBe(80);   // 点線は 40px より短くしない（はみ出した端は下の端へ）
+        expect(Math.round(CM.edgeGeometries(c)[m1.id].y1)).toBe(80);
+        // 実行中の箱: 点線から tol 以内なら点線に吸い付く x（真ん中が点線）。生存線の縦の範囲の外・遠いものは null
+        CM.updateItem(c, 'A', { h: 340 });
+        const act = CM.addItem(c, 'shape', { id: 'act', shape: 'uml-activation', x: 52, y: 100 });
+        expect(CM.lifelineSnap(c, act, 20)).toMatchObject({ x: 52, lifeline: { id: 'A' } });
+        CM.updateItem(c, 'act', { x: 40 });
+        expect(CM.lifelineSnap(c, act, 20).x).toBe(52);
+        expect(CM.lifelineSnap(c, act, 5)).toBeNull();
+        expect(CM.lifelineSnap(c, { ...act, x: 47, y: 900 }, 20)).toBeNull();
+        expect(CM.lifelineSnap(c, act, 20, { canUse: () => false })).toBeNull();
+        expect(CM.lifelineActivationIds(c, 'A')).toEqual([]);   // 吸い付く前は付いていない
+        CM.updateItem(c, 'act', { x: 52 });
+        expect(CM.lifelineActivationIds(c, 'A')).toEqual(['act']);
+        expect(CM.lifelineActivationIds(c, 'B')).toEqual([]);
+        expect([CM.isLifeline(A), CM.isActivation(act), CM.isClassShape(A)]).toEqual([true, true, false]);
+    });
+
+    test('SH-AC-1: 矢じりの形 fromEnd / toEnd = なし・矢印・白抜きの三角・白抜きのひし形・塗りのひし形。作る・変える・読む・貼る・反対にするで残り、rc.9 が知らない形は version 3。知らない形は今までどおり残して既定で描く', () => {
+        expect(CM.EDGE_ENDS).toEqual(['none', 'arrow', 'triangle', 'diamond', 'diamond-filled']);
+        for (const kind of ['triangle', 'diamond', 'diamond-filled']) {
+            const c = CM.createCanvas({ id: 'c' });
+            CM.addItem(c, 'shape', { id: 'a' });
+            CM.addItem(c, 'shape', { id: 'b', x: 300 });
+            const e = CM.addEdge(c, 'a', 'b');
+            expect(versionOf(c)).toBe(1);
+            CM.updateEdge(c, e.id, { toEnd: kind });
+            expect([e.toEnd, c.version]).toEqual([kind, 3]);   // 変えたときに上げる
+            CM.updateEdge(c, e.id, { fromEnd: kind });
+            expect(CM.edgeEnds(e)).toEqual({ fromEnd: kind, toEnd: kind });
+            const json = CM.serializeCanvas(c);
+            expect(JSON.parse(json).edges[0]).toEqual({ id: e.id, from: 'a', to: 'b', fromEnd: kind, toEnd: kind });
+            expect(CM.serializeCanvas(CM.parseCanvas(json).canvas)).toBe(json);
+            const dst = CM.createCanvas({ id: 'd' });
+            CM.pasteFragment(dst, CM.extractFragment(c, ['a', 'b']), 0, 0);
+            expect([dst.edges[0].fromEnd, dst.edges[0].toEnd, versionOf(dst)]).toEqual([kind, kind, 3]);
+            expect(CM.createEdge('a', 'b', { id: 'x', toEnd: kind })).toEqual({ id: 'x', from: 'a', to: 'b', toEnd: kind });
+            // 向きを反対にしても「始点の側・終点の側」のまま
+            CM.updateEdge(c, e.id, { fromEnd: 'none' });
+            CM.reverseEdges(c, [e.id]);
+            expect(e).toMatchObject({ from: 'b', to: 'a', toEnd: kind });
+            expect(e).not.toHaveProperty('fromEnd');
+        }
+        // 知らない形（'circle'）は残し、描くときは既定。この版が書く値は知っている形だけ（知らない値・既定と同じ値は欄を消す）
+        const r = CM.parseCanvas(JSON.stringify({ version: 1, id: 'r', items: [box('a', 0, 0), box('b', 300, 0)], edges: [{ id: 'e', from: 'a', to: 'b', toEnd: 'circle' }] })).canvas;
+        expect(r.edges[0].toEnd).toBe('circle');
+        expect(CM.edgeEnds(r.edges[0])).toEqual({ fromEnd: 'none', toEnd: 'arrow' });
+        CM.updateEdge(r, 'e', { toEnd: 'circle' });
+        expect(r.edges[0]).not.toHaveProperty('toEnd');
+        CM.updateEdge(r, 'e', { toEnd: 'diamond-filled' });
+        CM.updateEdge(r, 'e', { toEnd: 'arrow' });
+        expect(r.edges[0]).not.toHaveProperty('toEnd');
+    });
+
+    // 実装のレビューの指摘（2026-12-08）: 新しい版の形の区画・付く位置の知らない値を消さない、生存線の幅・読むときの h と付いたもの、検索
+    const lifeline = (id: string, x: number, extra: Record<string, unknown> = {}) => ({ ...box(id, x, 0), w: 120, h: 340, shape: 'uml-lifeline', ...extra });
+
+    test('SH-AC-1: クラスの区画の欄が新しい版の形（並びでない・文字でない区画）なら、その区画は書けない — setClassSection は何も変えずに null、中の画像も「使っている」のまま。名前・文字の区画は今までどおり書ける', () => {
+        const objSections = { name: 'Animal', attributes: [{ text: 'name', img: { src: 'images/a.png' } }] };
+        const arrSections = ['D', { text: 'a', src: 'images/icon.png' }, 'o'];
+        const r = CM.parseCanvas(JSON.stringify({ version: 3, id: 'r', items: [
+            box('k', 0, 0, { shape: 'uml-class', text: 'Animal', sections: objSections }),
+            box('k4', 0, 300, { shape: 'uml-class', text: 'D', sections: arrSections }),
+            box('k5', 0, 600, { shape: 'uml-class', text: 'E', sections: ['E', 'a'] }),
+        ], edges: [] })).canvas;
+        const [k, k4, k5] = r.items;
+        expect([0, 1, 2].map((i) => CM.isEditableClassSection(k, i))).toEqual([true, false, false]);
+        expect([0, 1, 2].map((i) => CM.isEditableClassSection(k4, i))).toEqual([true, false, true]);
+        expect([0, 1, 2, 3].map((i) => CM.isEditableClassSection(k5, i))).toEqual([true, true, true, false]);
+        expect(CM.isEditableClassSection(box('p', 0, 0), 1)).toBe(false);   // クラスでない
+        // 書けない区画: 何も変えない（新しい版の中身・画像の参照が残る）
+        const before = CM.serializeCanvas(r);
+        expect(CM.setClassSection(r, 'k', 1, '- legs: int')).toBeNull();
+        expect(CM.setClassSection(r, 'k', 2, '+ run()')).toBeNull();
+        expect(CM.setClassSection(r, 'k4', 1, 'x')).toBeNull();
+        expect(CM.serializeCanvas(r)).toBe(before);
+        expect(CM.listUnknownSrcsLoose(r).sort()).toEqual(['images/a.png', 'images/icon.png']);
+        // 書ける区画: 名前（= text）と文字の区画。ほかの区画の新しい版の中身はそのまま
+        expect(CM.setClassSection(r, 'k', 0, 'Pet')).toBe(k);
+        expect([k.text, k.sections]).toEqual(['Pet', objSections]);
+        expect(CM.setClassSection(r, 'k4', 2, '+ run()')).toBe(k4);
+        expect(k4.sections).toEqual(['D', { text: 'a', src: 'images/icon.png' }, '+ run()']);
+        expect(CM.setClassSection(r, 'k5', 2, 'op')).toBe(k5);
+        expect(k5.sections).toEqual(['E', 'a', 'op']);
+        expect(CM.listUnknownSrcsLoose(r).sort()).toEqual(['images/a.png', 'images/icon.png']);
+        const json = CM.serializeCanvas(r);
+        expect(CM.serializeCanvas(CM.parseCanvas(json).canvas)).toBe(json);
+    });
+
+    test('SH-AC-1: 生存線の大きさを変える（resizeLifeline）— 付く位置のこの版が知らない欄・形の違う付く位置は消えず（形の違う端は付け直さない）、付いている実行中の箱は幅を変えても新しい点線の上へ動いて付いたまま', () => {
+        const c = CM.parseCanvas(JSON.stringify({ version: 3, id: 'c', items: [
+            lifeline('L', 0), lifeline('R', 400), { ...box('act', 52, 100), w: 16, h: 100, shape: 'uml-activation' },
+        ], edges: [
+            { id: 'e1', from: 'L', fromAnchor: { x: 0.5, y: 0.4, item: 'L', side: 'right', future: 1 }, to: 'R', toAnchor: { x: 0.5, y: 0.4, item: 'R' } },
+            { id: 'e2', from: 'L', fromAnchor: 'bottom-dock', to: 'R' },
+            { id: 'e3', from: 'L', fromAnchor: { side: 'line', offset: 120 }, to: 'R' },
+            { id: 'e4', from: 'R', to: 'L' },
+        ] })).canvas;
+        const L = CM.findItem(c, 'L'), act = CM.findItem(c, 'act');
+        const offs = CM.lifelineEndOffsets(c, 'L');
+        // 形の違う付く位置（e2・e3 — 描くときは真ん中）の端は付け直さない
+        expect(offs.map((o: any) => [o.edge, o.which, o.ax, Math.round(o.wy)])).toEqual([['e1', 'from', 0.5, 136], ['e4', 'to', 0.5, 170]]);
+        expect(CM.lifelineActivationIds(c, 'L')).toEqual(['act']);
+        expect(CM.activationLifeline(c, act)).toBe(L);
+        const y1 = CM.edgeGeometries(c).e1.y1;
+        // 長さを変える: 知らない欄（side・future）は残り、world の高さはそのまま
+        CM.resizeLifeline(c, 'L', { h: 600 }, offs);
+        expect(L.h).toBe(600);
+        expect(c.edges.map((e: any) => e.fromAnchor === undefined ? null : e.fromAnchor)).toEqual([
+            { x: 0.5, y: 0.226667, item: 'L', side: 'right', future: 1 }, 'bottom-dock', { side: 'line', offset: 120 }, null,
+        ]);
+        expect(c.edges[3].toAnchor).toEqual({ x: 0.5, y: 0.283333, item: 'L' });
+        expect(CM.edgeGeometries(c).e1.y1).toBeCloseTo(y1, 2);
+        // 幅を変える（四隅のハンドル — 点線の x が 60 → 100）: 付いている箱は新しい点線の上へ（真ん中 = 点線）、付いたまま
+        CM.resizeLifeline(c, 'L', { x: 0, y: 0, w: 200, h: 600 }, CM.lifelineEndOffsets(c, 'L'), CM.lifelineActivationIds(c, 'L'));
+        expect([act.x, act.x + act.w / 2]).toEqual([92, 100]);
+        expect(CM.lifelineActivationIds(c, 'L')).toEqual(['act']);
+        // 箱の一覧を渡さなければ、今付いているものが付いていく（左の縁のハンドル: 点線の x が 100 → 80）
+        CM.resizeLifeline(c, 'L', { x: 40, y: 0, w: 80, h: 600 }, CM.lifelineEndOffsets(c, 'L'));
+        expect([act.x, CM.lifelineActivationIds(c, 'L')]).toEqual([72, ['act']]);
+        // 渡した一覧に無い箱は動かさない（webview: 非表示・ロックのレイヤーの箱）
+        CM.resizeLifeline(c, 'L', { x: 0, y: 0, w: 120, h: 600 }, [], []);
+        expect(act.x).toBe(72);
+        expect(CM.lifelineActivationIds(c, 'L')).toEqual([]);
+        expect(CM.activationLifeline(c, act)).toBeNull();
+        // 書き出しても知らない値は残る
+        const json = CM.serializeCanvas(c);
+        expect(JSON.parse(json).edges.map((e: any) => e.fromAnchor)).toEqual([
+            { x: 0.5, y: 0.226667, item: 'L', side: 'right', future: 1 }, 'bottom-dock', { side: 'line', offset: 120 }, undefined,
+        ]);
+        // 長さだけを変えたとき（点線の x は同じ）は箱を触らない — 奇数の幅（点線の x が .5）でも 1px 跳ねない
+        const o = CM.createCanvas({ id: 'o' });
+        CM.addItem(o, 'shape', { id: 'L2', shape: 'uml-lifeline', x: 0, y: 0, w: 121 });
+        const a2 = CM.addItem(o, 'shape', { id: 'a2', shape: 'uml-activation', x: 52, y: 100 });   // 真ん中 60・点線 60.5（付いている）
+        expect(CM.lifelineActivationIds(o, 'L2')).toEqual(['a2']);
+        CM.resizeLifeline(o, 'L2', { h: 500 }, CM.lifelineEndOffsets(o, 'L2'));
+        expect(a2.x).toBe(52);
+    });
+
+    test('SH-AC-1: 範囲の外の h の生存線を読む・貼ると、h は範囲（点線 40〜20000px）に収まり、付いた線の端は元の h での world の高さのまま（はみ出した端は点線の端へ — 長さを変えるときと同じ決まり）。付く位置の知らない欄は残り、読み直しても同じ文字列', () => {
+        const raw = { version: 3, id: 'r', items: [lifeline('A', 0, { h: 30000 }), lifeline('B', 300, { h: 30000 }), lifeline('S', 600, { h: 50 })], edges: [
+            { id: 'm1', from: 'A', fromAnchor: { x: 0.5, y: 0.5, item: 'A' }, to: 'B', toAnchor: { x: 0.5, y: 0.5, item: 'B' } },
+            { id: 'm2', from: 'A', fromAnchor: { x: 0.5, y: 0.9, item: 'A' }, to: 'B', toAnchor: { x: 0.5, y: 0.9, item: 'B' } },
+            { id: 'm3', from: 'B', to: 'A' },
+            { id: 'm4', from: 'A', fromAnchor: { x: 0.5, y: 0.1, item: 'A', snap: true }, to: 'S', toAnchor: { x: 0.5, y: 0.9, item: 'S' } },
+            { id: 'm5', from: 'B', fromAnchor: 'mid-dock', to: 'S' },
+        ] };
+        const ys = (c: any) => {
+            const g = CM.edgeGeometries(c);
+            return ['m1', 'm2', 'm3', 'm4'].map((id) => [Math.round(g[id].y1), Math.round(g[id].y2)]);
+        };
+        // 元の h での world の高さ: m1 = 15000・m2 = 27000（20040 の外 → 端へ）・m3 = 真ん中 15000・m4 = 3000 → S（h 50 の 0.9 = 45）
+        const expected = [[15000, 15000], [20040, 20040], [15000, 15000], [3000, 45]];
+        const c = CM.parseCanvas(JSON.stringify(raw)).canvas;
+        expect(c.items.map((it: any) => it.h)).toEqual([20040, 20040, 80]);
+        expect(ys(c)).toEqual(expected);
+        const m4 = CM.findEdge(c, 'm4'), m5 = CM.findEdge(c, 'm5');
+        expect(m4.fromAnchor).toMatchObject({ x: 0.5, item: 'A', snap: true });
+        expect(m5.fromAnchor).toBe('mid-dock');
+        const json = CM.serializeCanvas(c);
+        expect(CM.serializeCanvas(CM.parseCanvas(json).canvas)).toBe(json);
+        // 貼るときも同じ（新しい版・外のツールの写しの h）
+        const dst = CM.createCanvas({ id: 'd' });
+        const out: any = {};
+        CM.pasteFragment(dst, { items: raw.items, edges: raw.edges }, 0, 0, out);
+        expect(dst.items.map((it: any) => it.h)).toEqual([20040, 20040, 80]);
+        const g = CM.edgeGeometries(dst);
+        expect(out.edges.slice(0, 4).map((id: string) => [Math.round(g[id].y1), Math.round(g[id].y2)])).toEqual(expected);
+        expect(CM.findEdge(dst, out.edges[4]).fromAnchor).toBe('mid-dock');
+        // 範囲の中の h（今までのファイル）は何も変えない
+        const ok = { version: 3, id: 'ok', items: [lifeline('A', 0), lifeline('B', 300)], edges: [{ id: 'm', from: 'A', to: 'B', toAnchor: { x: 0.5, y: 0.3, item: 'B' } }] };
+        expect(CM.parseCanvas(JSON.stringify(ok)).canvas.edges).toEqual(ok.edges);
+    });
+
+    test('SH-AC-1: 検索の文字に入る区画は形がクラスのときだけ（クラスから形を変えた図形の区画は描かないので当たらない — クラスに戻すと当たる）', () => {
+        const c = CM.createCanvas({ id: 's' });
+        const k = CM.addItem(c, 'shape', { shape: 'uml-class', text: 'Account' });
+        CM.setClassSection(c, k.id, 1, 'secretAttr');
+        CM.setClassSection(c, k.id, 2, 'hiddenOp()');
+        const texts = () => CM.listSearchEntries(c).map((e: any) => e.text);
+        expect(texts()).toEqual(['Account', 'secretAttr', 'hiddenOp()']);
+        CM.updateItem(c, k.id, { shape: 'rect' });
+        expect(k.sections).toEqual(['Account', 'secretAttr', 'hiddenOp()']);   // 区画は残る（形を戻すと戻る）
+        expect(texts()).toEqual(['Account']);
+        expect(CM.extractSearchText(c)).toBe('Account');
+        CM.updateItem(c, k.id, { shape: 'uml-class' });
+        expect(texts()).toEqual(['Account', 'secretAttr', 'hiddenOp()']);
+        // 読んだだけの図形（区画を持つ四角）も
+        const r = CM.parseCanvas(JSON.stringify({ version: 2, id: 'r', items: [box('a', 0, 0, { text: 'Box', sections: ['Box', '- secret: int', '+ hidden()'] })], edges: [] })).canvas;
+        expect(CM.listSearchEntries(r)).toEqual([{ id: 'a', kind: 'item', text: 'Box' }]);
     });
 });

@@ -17,6 +17,8 @@ import {
     HtmlSourceOutsideRootsError, isHtmlFileName, htmlDestForNote, htmlDestAdjacent, transferHtmlWithAssets, isRealPathUnderRoots,
 } from './html-asset-transfer';
 import type { HtmlDest, HtmlTransferResult } from './html-asset-transfer';
+import { digestBuffer } from './moved-copy-check';
+import type { BodyDigest } from './moved-copy-check';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const parser = require('./markdown-link-parser');
 
@@ -1113,12 +1115,15 @@ export function transferMdWithAssets(
     // NFR-ACC-02b rev2: fv 起点移動は linkedfd root を追加 root として許容（linkedfd 内共有フォルダ運用の随伴）
     // NFR-ACD-01: report = opt-in 複製結果報告（削除フェーズの全成功判定に使う）
     // spec 20261119-1746: htmlResults = 📎 の HTML を運んだ結果の受け皿（opt-in。返り値の shape は変えない）
-    opts?: { extraSourceRoots?: string[]; report?: MdPasteAssetReport; htmlResults?: HtmlAssetOutcome[]; htmlFollowLinks?: 'all' | 'embedded' }
+    // spec 20261207-1323（2026-12-08 追記）: bodyDigest = md 本体の「読んだ元」と「書いた写し」の大きさとハッシュの受け皿（opt-in —
+    //   移動の後始末が、ゴミ箱の無い環境で元を完全に消す前に確かめる。moved-copy-check.verifyMovedCopy）
+    opts?: { extraSourceRoots?: string[]; report?: MdPasteAssetReport; htmlResults?: HtmlAssetOutcome[]; htmlFollowLinks?: 'all' | 'embedded'; bodyDigest?: BodyDigest }
 ): { destMdPath: string; newName: string } {
     if (!fs.existsSync(srcMdAbs) || !fs.statSync(srcMdAbs).isFile()) {
         throw new Error(`transferMdWithAssets: source not found: ${srcMdAbs}`);
     }
-    const body = fs.readFileSync(srcMdAbs, 'utf8');
+    const raw = fs.readFileSync(srcMdAbs);
+    const body = raw.toString('utf8');
     const { rewrittenMarkdown } = copyMdPasteAssets({
         markdown: body,
         sourceMdDir: coords.sourceMdDir,
@@ -1139,7 +1144,14 @@ export function transferMdWithAssets(
         path.basename(preferredName || path.basename(srcMdAbs))
     );
     const destMdPath = path.join(coords.destMdDir, newName);
-    fs.writeFileSync(destMdPath, rewrittenMarkdown, 'utf8');
+    const out = Buffer.from(rewrittenMarkdown, 'utf8');
+    fs.writeFileSync(destMdPath, out);
+    // 読んだ元が UTF-8 として読みきれた（読み直すと同じバイト）ときだけ受け合う。読みきれない md は書き換えで元のバイトが
+    // 変わる（U+FFFD）ので残さない = 確かめる側はバイトのコピーとして比べる（合わない = 元を残す）
+    if (opts?.bodyDigest && Buffer.from(body, 'utf8').equals(raw)) {
+        opts.bodyDigest.source = digestBuffer(raw);
+        opts.bodyDigest.written = digestBuffer(out);
+    }
     return { destMdPath, newName };
 }
 
@@ -1172,12 +1184,13 @@ export function copyFileEntity(
     srcAbs: string,
     dest: { htmlDir: string; imageDir: string; fileDir: string },
     preferredName: string,
-    opts?: { sourceRoots?: string[]; report?: MdPasteAssetReport }
+    // bodyDigest = HTML 本体を書き換えて写したときの「読んだ元」「書いた写し」の受け皿（opt-in — transferHtmlWithAssets と同じ）
+    opts?: { sourceRoots?: string[]; report?: MdPasteAssetReport; bodyDigest?: BodyDigest }
 ): { destAbs: string; newName: string; html: HtmlTransferResult | null } | null {
     if (isHtmlFileName(preferredName || srcAbs) || isHtmlFileName(srcAbs)) {
         try {
             // 空の root は落とす（realpath('') = cwd で containment が効かなくなる）
-            const r = transferHtmlWithAssets(srcAbs, dest, { preferredName, sourceRoots: htmlRoots(opts?.sourceRoots || []), report: opts?.report });
+            const r = transferHtmlWithAssets(srcAbs, dest, { preferredName, sourceRoots: htmlRoots(opts?.sourceRoots || []), report: opts?.report, bodyDigest: opts?.bodyDigest });
             return { destAbs: r.destHtmlPath, newName: r.newName, html: r };
         } catch {
             return null;

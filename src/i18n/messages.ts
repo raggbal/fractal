@@ -34,6 +34,7 @@ export interface Messages {
   folderViewMoveInUnsupported: string;
   folderViewTrashFailed: string;
   folderViewMovePartialFail: string;
+  folderViewMoveCopyUnverified: string; // spec 20261207-1323 CRS-AC-7: ゴミ箱が無く、移動先の写しを確かめられなかったので元を残した
   // FR-OIF (sprint 20260827-172802): outliner「Import folder...」の host 側 modal / 通知。
   // 消費側は host の t() なので Messages 側に置く（webview label() が読む importFolderMenu は
   // WebviewMessages 側 — generator_failures 2026-08-22 の interface 帰属ミスを避ける）。
@@ -485,6 +486,55 @@ export interface WebviewMessages {
   canvasLayerShownOnlyForNew: string;
   canvasLayerUnlockedForNew: string;
   canvasLayerEdgesKept: string;
+  // spec 20261207-1142-canvas-shapes-uml: 左の図形の一覧（開け閉め・閉じる・検索欄・当てはまらない・つなぐ形を選ぶ案内）・つなぐ候補の「図形…」・
+  // 浮くパネルの「形」・分類の名前・形の名前（基本・フローチャート・UML）・矢じりの形（なし・矢印・三角・ひし形 2 種）と右クリックの
+  // 「始点 / 終点の矢じりの形…」・クラスの区画の名前・生存線の長さのハンドルの tooltip
+  canvasShapes: string;
+  canvasShapesClose: string;
+  canvasShapesSearch: string;
+  canvasShapesNoMatch: string;
+  canvasShapesPickHint: string;
+  canvasShapeMore: string;
+  canvasShapeKind: string;
+  canvasShapeGroupBasic: string;
+  canvasShapeGroupFlowchart: string;
+  canvasShapeGroupUml: string;
+  canvasShapeRounded: string;
+  canvasShapeTriangle: string;
+  canvasShapeParallelogram: string;
+  canvasShapeHexagon: string;
+  canvasShapeCylinder: string;
+  canvasShapeCloud: string;
+  canvasShapeCallout: string;
+  canvasShapeFlowProcess: string;
+  canvasShapeFlowDecision: string;
+  canvasShapeFlowTerminator: string;
+  canvasShapeFlowData: string;
+  canvasShapeFlowDocument: string;
+  canvasShapeFlowDatabase: string;
+  canvasShapeUmlClass: string;
+  canvasShapeUmlInterface: string;
+  canvasShapeUmlActor: string;
+  canvasShapeUmlUsecase: string;
+  canvasShapeUmlComponent: string;
+  canvasShapeUmlPackage: string;
+  canvasShapeUmlNote: string;
+  canvasShapeUmlLifeline: string;
+  canvasShapeUmlActivation: string;
+  canvasShapeUmlStart: string;
+  canvasShapeUmlEnd: string;
+  canvasShapeUmlFork: string;
+  canvasEdgeHeadNone: string;
+  canvasEdgeHeadArrow: string;
+  canvasEdgeHeadTriangle: string;
+  canvasEdgeHeadDiamond: string;
+  canvasEdgeHeadDiamondFilled: string;
+  canvasEdgeStartHead: string;
+  canvasEdgeEndHead: string;
+  canvasClassName: string;
+  canvasClassAttributes: string;
+  canvasClassOperations: string;
+  canvasLifelineLengthHint: string;
   notesFavorite: string;
   notesUnfavorite: string;
   notesFavorites: string;

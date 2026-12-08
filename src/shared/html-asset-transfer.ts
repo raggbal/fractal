@@ -19,6 +19,8 @@ import * as path from 'path';
 import * as url from 'url';
 import { isViewerTarget, VIEWER_SIZE_LIMIT } from './viewer-target';
 import type { MdPasteAssetReport } from './paste-asset-handler';
+import { digestBuffer } from './moved-copy-check';
+import type { BodyDigest } from './moved-copy-check';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const refsLib = require('./html-asset-refs');
 
@@ -105,6 +107,12 @@ export interface HtmlTransferOpts extends HtmlClosureOpts {
     preferredName?: string;
     /** MdPasteAssetReport と同じ形の結果（copied = 運んだ参照先の元のパス / copyFailed / skipped = 外・無い） */
     report?: MdPasteAssetReport;
+    /**
+     * spec 20261207-1323（2026-12-08 追記）: HTML 本体の URL を書き換えて写したときだけ、「読んだ元」と「書いた写し」の大きさと
+     * ハッシュを入れる受け皿（opt-in — 移動の後始末が、ゴミ箱の無い環境で元を完全に消す前に確かめる）。書き換えなかったら
+     * 入れない（バイトのままのコピー = 確かめる側が今の元と今の写しを比べる）
+     */
+    bodyDigest?: BodyDigest;
 }
 
 export interface HtmlTransferResult {
@@ -441,7 +449,13 @@ export function transferHtmlWithAssets(srcHtmlAbs: string, dest: HtmlDest, opts?
         edits.sort((x, y) => y.start - x.start);
         let out = doc.text;
         for (const e of edits) { out = out.slice(0, e.start) + e.text + out.slice(e.end); }
-        fs.writeFileSync(destDoc, Buffer.from(out, 'latin1'));
+        const outBuf = Buffer.from(out, 'latin1');
+        fs.writeFileSync(destDoc, outBuf);
+        if (opts?.bodyDigest && doc.real === w.rootReal) {
+            // latin1 はバイトをそのまま 1 文字にするので、text から元のバイトに戻せる（D12）
+            opts.bodyDigest.source = digestBuffer(Buffer.from(doc.text, 'latin1'));
+            opts.bodyDigest.written = digestBuffer(outBuf);
+        }
     }
     if (opts?.report) {
         opts.report.copied.push(...copied);

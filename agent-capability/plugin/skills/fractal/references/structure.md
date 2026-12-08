@@ -291,14 +291,17 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 }
 ```
 
-- `items[].type`: `sticky`（付箋・`color`）/ `text` / `shape`（`shape`: `rect` / `ellipse` / `diamond`）/ `frame`（`text` = フレームの名前）/ `image`（`src`）/ `link`（リンクカード・`link`）。座標は負でもよい。**並び順が重なり順**（後ろほど手前）
+- `items[].type`: `sticky`（付箋・`color`）/ `text` / `shape`（`shape` = 形 — 下の一覧）/ `frame`（`text` = フレームの名前）/ `image`（`src`）/ `link`（リンクカード・`link`）。座標は負でもよい。**並び順が重なり順**（後ろほど手前）
+- 図形の `shape`（spec 20261207-1142-canvas-shapes-uml）: 基本 `rect` / `rounded` / `ellipse` / `diamond` / `triangle` / `parallelogram` / `hexagon` / `cylinder` / `cloud` / `callout`、フローチャート `flow-process` / `flow-decision` / `flow-terminator` / `flow-data` / `flow-document` / `flow-database`、UML `uml-class` / `uml-interface` / `uml-actor` / `uml-usecase` / `uml-component` / `uml-package` / `uml-note` / `uml-lifeline`（生存線）/ `uml-activation`（実行中の箱）/ `uml-start` / `uml-end` / `uml-fork`（同期バー）。
+  - クラス（`uml-class`）は `"sections": ["<名前>", "<属性>", "<操作>"]`（区画ごとの文字。属性・操作は 1 行ずつ改行で）。名前は `text` が正典（`sections[0]` は `text` と同じ — 古い版でも名前は見える）。検索は名前・属性・操作に当たる（クラスから形を変えた図形の `sections` は描かないので、検索にも当たらない — クラスに戻すと戻る）
+  - 生存線（`uml-lifeline`）は上の 40px が名前の箱、その下が点線（`h` = 40 + 点線の長さ 40〜20000。範囲の外の `h` は Fractal が読むときに範囲に収める — 付いた線の端は world の同じ高さのまま、はみ出した端は点線の端へ）。線（メッセージ）は付く位置（`fromAnchor` / `toAnchor`）で点線の上の高さに付く。実行中の箱は真ん中の x が点線にそろったもの（欄は無い — 形で決まる）
 - `edges`: 矢印（線）。端（始点 = `from` の側・終点 = `to` の側）は **item に付く**か**点**のどちらか（spec 20261207-1140-canvas-lines）:
   - 付く端: `from` / `to` = item の id。任意の `fromAnchor` / `toAnchor` = 付く位置（item の箱の中の割合 `{ "x": 0〜1, "y": 0〜1, "item": "<その端の item の id>" }` — 大きさを変えても同じ割合の場所。`item` は持ち主の印で、`from` / `to` だけが入れ替わった線（1.4.3-rc.9 の「向きを反対にする」）を Fractal が読むときに直す。無い = 中心で、中心どうしを結ぶ向きで箱の縁で切る — 今までの描き方）
   - 点の端: `from` / `to` を持たず `fromPoint` / `toPoint` = world 座標の `{ "x", "y" }`（先の空いた線・どこにも付かない自由な線）
   - item を消すと付いていた矢印も消える。ただし片方だけ付いていた線（もう片方が点）は、消した側の端をその場の点にして残す。同じ item を両端に持つ線は無い
-  - `route`（任意）= 線の形: `"elbow"`（自動で直角に折れる）/ `"curve"`（なめらかな曲線）。無い = 直線。`label` 任意。`fromEnd` / `toEnd`（任意・`"none"` / `"arrow"`）は始点・終点の矢じり — 無ければ始点なし・終点に矢じり
+  - `route`（任意）= 線の形: `"elbow"`（自動で直角に折れる）/ `"curve"`（なめらかな曲線）。無い = 直線。`label` 任意。`fromEnd` / `toEnd`（任意・`"none"` / `"arrow"` / `"triangle"`（白抜きの三角 — 汎化）/ `"diamond"`（白抜きのひし形 — 集約）/ `"diamond-filled"`（塗りのひし形 — コンポジション））は始点・終点の矢じり — 無ければ始点なし・終点に矢じり
   - 知っている欄の知らない値（新しい版が足した値）は Fractal が消さずに残し、描くときは既定（直線・実線・中心など）で描く
-  - version: 点の端・付く位置を持つ線・rc.9 が既定に直す値（図形の `shape`・線の `fromEnd` / `toEnd` / `style` / `width` で、rc.9 が知らない値 — 後の版が足した値も）がある canvas は `"version": 3`（1.4.3-rc.9 以前は読み取り専用で開く）。`route` だけなら 2
+  - version: 点の端・付く位置を持つ線・rc.9 が既定に直す値（図形の `shape`・線の `fromEnd` / `toEnd` / `style` / `width` で、rc.9 が知らない値 — 上の新しい形・矢じりの三角 / ひし形も）がある canvas は `"version": 3`（1.4.3-rc.9 以前は読み取り専用で開く）。`route`・クラスの区画 `sections` だけなら 2
 - **レイヤー**（spec 20261207-1141-canvas-layers）: `"layers": [{ "id", "name", "visible", "locked" }]`（並び = 奥から手前・`edges` の後ろに書く）と item・線の `"layer": "<レイヤーの id>"`。`layer` の無いもの・知らない id のもの = 一番奥のレイヤー（`layers` が無ければ暗黙の 1 枚。知らない id は Fractal が書き換えずに残す）。重なり順はレイヤーの順が先で、同じレイヤーの中が `items` の並び（Fractal は `items` をレイヤーの順に並べて書く）。`visible: false` のレイヤーのものは描かず選べない、`locked: true` は描くが選べない・動かない・線をつながない。レイヤーを使った canvas は `"version": 2`（1.4.3-rc.9 は `layers`・`layer` を残したまま編集できる — 非表示・ロックは効かない）
 - id は 1 枚の中で一意。表示位置（スクロール・ズーム）はファイルに入れない（画面の状態）
 - `text` はプレーンテキスト（HTML として描かない）
@@ -333,7 +336,7 @@ MCP でできること（MCP からはカード・矢印の追加や変更はし
 1. **`.out` のノード**: `text` と `subtext[:500]`
 2. **ルート直下 `.md`**: 本文
 3. **Page `.md`**: ただし「その `.out` の `nodes` を走査し、`pageId` を持つノードに対応する `<pageId>.md` だけ」を検索（ディレクトリ全列挙ではない）→ **未リンクページや他 outline 所有ページを混ぜないため**
-4. **キャンバス `.canvas`**: タイトル・付箋 / テキスト / 図形の文字・フレームの名前・矢印のラベル（どれを当てるかは正典 `canvas-model.extractSearchText`。1 行ずつ）。リンクカードのタイトル・冒頭はファイルに無いので当たらない。壊れた JSON は飛ばす
+4. **キャンバス `.canvas`**: タイトル・付箋 / テキスト / 図形の文字・UML のクラスの属性と操作（`sections` — 形がクラスのときだけ）・フレームの名前・矢印のラベル（どれを当てるかは正典 `canvas-model.extractSearchText`。1 行ずつ）。リンクカードのタイトル・冒頭はファイルに無いので当たらない。壊れた JSON は飛ばす
 5. **添付 `files/`**: PDF / Office / テキストの中身
 
 `ext:md` / `ext:out` / `ext:canvas` / `ext:pdf` のように先頭に書くと、その種類だけに絞れる（`.out` = out、note md・page md = md、キャンバス = canvas、添付 = 実際の拡張子）。

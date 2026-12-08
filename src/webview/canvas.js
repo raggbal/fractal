@@ -74,6 +74,17 @@
 //     読み取り専用ではこの画面の中だけ: setViewLayerVisible）。item を消しても、付いていた非表示・ロックの線は点の端にして残し
 //     （deleteSelection）、写す（Cmd+C / X）ときは非表示・ロックの線を入れない（copySelection）
 //   - 重なり: レイヤーごとに z-index の帯（CanvasRender.LAYER_Z_BAND）— 線はレイヤーごとの svg（edgeGroups）
+// 図形（spec 20261207-1142-canvas-shapes-uml — 形の一覧は正典 CanvasModel.SHAPE_GROUPS、描き方は CanvasRender.shapeGeometry）:
+//   - 左の図形の一覧（ツールバーの「図形」で開け閉め — renderShapesPanel）: 分類ごと・検索欄。押すと画面の真ん中に、ドラッグで落とした所に置く
+//   - つなぐ候補の「図形…」: 一覧で選んだ形を候補の所に置いて元からつなぐ（1 回の undo — startShapePick）
+//   - 浮くパネルの「形」は分類つきで全部の形。始点 / 終点の矢じりは なし・矢印・白抜きの三角・白抜きのひし形・塗りのひし形
+//     （浮くパネルは選択肢・右クリックは「…の矢じりの形…」— openEdgeHeadMenu）
+//   - クラスは 3 つの区画（名前 / 属性 / 操作）を別々に書く（startEdit の section — Tab / Shift+Tab で次 / 前の区画）
+//   - 生存線: 下の端のハンドルで点線の長さ（付いた線の端は world の同じ高さ — CanvasModel.resizeLifeline）。線は離した高さに付く
+//     （lifelineAnchors・CanvasModel.anchorAt）。実行中の箱は点線に吸い付き（snapActivation — 生存線より奥なら手前へ）、生存線と一緒に
+//     動き（movingIds）、生存線の幅を変えても点線の上に残る（resizeLifeline）。点線に付いた箱の大きさを変えても真ん中は点線（S.drag.lineOf）。
+//     生存線で見えているのは名前の箱と点線（画面で LIFELINE_HIT_PX）だけ — 線の端・候補・ロックの覆いの判定は itemCoversPoint、点線の
+//     当たる所の下の実行中の箱は押せる・つなげる（itemElAt）
 
 (function () {
     'use strict';
@@ -141,7 +152,8 @@
      */
     var FLOAT_OPS_BY_KIND = {
         sticky: ['color', 'front', 'back', 'layer', 'delete'],
-        shape: ['shape-rect', 'shape-ellipse', 'shape-diamond', 'color', 'front', 'back', 'layer', 'delete'],
+        // spec 20261207-1142-canvas-shapes-uml D6: 「形」は 1 つのボタン — 押すと分類つきで全部の形（四角・丸・ひし形だけの 3 つのボタンの代わり）
+        shape: ['shape', 'color', 'front', 'back', 'layer', 'delete'],
         text: ['front', 'back', 'layer', 'delete'],
         image: ['front', 'back', 'layer', 'delete'],
         frame: ['rename', 'layer', 'delete'],
@@ -156,7 +168,7 @@
      * D3 — どの種類にも。レイヤーが 2 枚からだけ出す — floatPanelOpIds）
      */
     var FLOAT_GROUPS = [
-        ['shape-rect', 'shape-ellipse', 'shape-diamond'],
+        ['shape'],
         ['color'],
         ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse'],
         ['edge-route', 'edge-style', 'edge-width', 'edge-color'],
@@ -170,8 +182,20 @@
     var FLOAT_SINGLE_OPS = { rename: 1, open: 1, 'open-tab': 1, 'edge-label': 1 };
     /** 中身を変えない操作（読み取り専用の canvas でも出す — リンクカード・ファイルのカードを開く） */
     var FLOAT_READONLY_OPS = { open: 1, 'open-tab': 1 };
-    /** 押すと選択肢（色・線の形・線の種類・太さ・線の色・移す先のレイヤー）を出すボタン */
-    var FLOAT_POPOVERS = { color: 1, 'edge-route': 1, 'edge-style': 1, 'edge-width': 1, 'edge-color': 1, layer: 1 };
+    /**
+     * 押すと選択肢（色・線の形・線の種類・太さ・線の色・移す先のレイヤー）を出すボタン。spec 20261207-1142-canvas-shapes-uml: 図形の形
+     * （D6 — 分類つきで全部）・始点 / 終点の矢じりの形（D5 — なし・矢印・白抜きの三角・白抜きのひし形・塗りのひし形）も
+     */
+    var FLOAT_POPOVERS = { color: 1, 'edge-route': 1, 'edge-style': 1, 'edge-width': 1, 'edge-color': 1, layer: 1, shape: 1, 'edge-start-arrow': 1, 'edge-end-arrow': 1 };
+    /** 図形の一覧からドラッグして置くとき、押した所から画面でこれだけ動いたらドラッグ（それまではクリック — 画面の真ん中に置く） */
+    var PALETTE_DRAG_THRESHOLD = 4;
+    /** 実行中の箱を動かして離したとき、生存線の点線に吸い付く距離（画面の px — spec 20261207-1142-canvas-shapes-uml D4） */
+    var ACTIVATION_SNAP_PX = 20;
+    /**
+     * 生存線の点線の当たる所の幅（画面の px — 倍率によらず一定。canvas.css の .canvas-lifeline-hit と同じ値）。生存線で見えている所の判定
+     * （itemCoversPoint — 線の端・候補・ロックの覆い）もこの幅
+     */
+    var LIFELINE_HIT_PX = 16;
     /** 線の形（CanvasModel.EDGE_ROUTES）の icon（ICONS のキー — 浮くパネル・右クリックのメニュー） */
     var ROUTE_ICONS = { straight: 'routeStraight', elbow: 'routeElbow', curve: 'routeCurve' };
     /** 選んだものとパネルの間（画面の px）。1 つの item を選んでいる = 上下の青丸（枠から 16px 外・半径 7px）を隠さない間 */
@@ -251,7 +275,10 @@
         lock: [['rect', { x: '3', y: '11', width: '18', height: '11', rx: '2', ry: '2' }], ['path', { d: 'M7 11V7a5 5 0 0 1 10 0v4' }]],
         lockOpen: [['rect', { x: '3', y: '11', width: '18', height: '11', rx: '2', ry: '2' }], ['path', { d: 'M7 11V7a5 5 0 0 1 9.9-1' }]],
         plus: [['path', { d: 'M5 12h14' }], ['path', { d: 'M12 5v14' }]],
-        close: [['path', { d: 'M18 6 6 18' }], ['path', { d: 'm6 6 12 12' }]]
+        close: [['path', { d: 'M18 6 6 18' }], ['path', { d: 'm6 6 12 12' }]],
+        // spec 20261207-1142-canvas-shapes-uml D2: 図形の一覧（ツールバーの開け閉め・つなぐ候補の「図形…」— Lucide shapes）
+        shapes: [['path', { d: 'M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z' }],
+            ['rect', { x: '3', y: '14', width: '7', height: '7', rx: '1' }], ['circle', { cx: '17.5', cy: '17.5', r: '3.5' }]]
     };
 
     function iconEl(name) {
@@ -293,6 +320,8 @@
         btn('add-shape', '□', msg('canvasAddRect', 'Rectangle'), { 'data-shape': 'rect', 'data-edit': '1' });
         btn('add-shape', '○', msg('canvasAddEllipse', 'Ellipse'), { 'data-shape': 'ellipse', 'data-edit': '1' });
         btn('add-shape', '◇', msg('canvasAddDiamond', 'Diamond'), { 'data-shape': 'diamond', 'data-edit': '1' });
+        // spec 20261207-1142-canvas-shapes-uml D2: 左の図形の一覧の開け閉め（押した状態 = 開いている。読み取り専用では置けないので押せない）
+        iconBtn('shapes', 'shapes', msg('canvasShapes', 'Shapes'), { 'data-edit': '1', 'aria-pressed': 'false' });
         btn('add-frame', '⬚', msg('canvasAddFrame', 'Frame'), { 'data-edit': '1' });
         btn('add-image', '🖼', msg('canvasAddImage', 'Image'), { 'data-edit': '1' });
         btn('add-file', '📎', msg('canvasAddFile', 'File'), { 'data-edit': '1' });
@@ -400,7 +429,12 @@
         layersPanel.appendChild(layersHeader);
         layersPanel.appendChild(layersList);
         layersPanel.appendChild(layersDrop);
+        // spec 20261207-1142-canvas-shapes-uml D2: 左の図形の一覧（分類ごと・検索欄。開け閉め — ツールバーの「図形」・一覧の ×）。
+        // 見本のボタンは buildShapesPanel（分類・形の並びは正典 CanvasModel.SHAPE_GROUPS）
+        var shapesPanel = el('div', 'canvas-shapes', { role: 'region', 'aria-label': msg('canvasShapes', 'Shapes') });
+        shapesPanel.hidden = true;
         var body = el('div', 'canvas-body');
+        body.appendChild(shapesPanel);
         body.appendChild(viewport);
         body.appendChild(layersPanel);
 
@@ -431,7 +465,9 @@
             itemsLayer: itemsLayer, svg: svg, edgesGroup: edgesGroup, tempLine: tempLine, guides: guides, overlay: overlay,
             rubber: rubber, minimap: minimap, miniCanvas: miniCanvas, floatPanel: floatPanel, floatPop: floatPop,
             // レイヤー（spec 20261207-1141-canvas-layers）: 一覧・行の入れ物・並べ替えの線・線のレイヤーごとの svg（0 = buildDom の svg）
-            layersPanel: layersPanel, layersList: layersList, layersDrop: layersDrop, edgeLayers: [{ svg: svg, group: edgesGroup }]
+            layersPanel: layersPanel, layersList: layersList, layersDrop: layersDrop, edgeLayers: [{ svg: svg, group: edgesGroup }],
+            // 図形の一覧（spec 20261207-1142-canvas-shapes-uml D2 — 中身は buildShapesPanel）
+            shapesPanel: shapesPanel
         };
     }
 
@@ -504,6 +540,7 @@
         R.renderSelectionOverlay(S.dom.overlay, S.doc, c);
         applyLayerStacking();
         renderLayersPanel();
+        renderShapesPanel();
         applyView();
         updateToolbar();
         requestLinkResolution();
@@ -625,10 +662,28 @@
     function setToolDisabled(action, disabled) { var b = toolBtn(action); if (b) { b.disabled = !!disabled; } }
     function setToolPressed(action, state) { var b = toolBtn(action); if (b) { b.setAttribute('aria-pressed', state); } }
 
-    /** 選んだ矢印の key（fromEnd / toEnd）の端: 全部が矢じり 'true'・一部 'mixed'・無い 'false'（正典 CanvasModel.edgeEnds で読む） */
+    /**
+     * 選んだ矢印の key（fromEnd / toEnd）の端: 全部が矢じりを持つ 'true'・一部 'mixed'・無い 'false'（正典 CanvasModel.edgeEnds で読む。
+     * 矢じりの形 — 矢印・三角・ひし形 — はどれも「矢じりを持つ」— spec 20261207-1142-canvas-shapes-uml D5）
+     */
     function edgeEndPressed(edges, key) {
-        var on = edges.filter(function (e) { return M.edgeEnds(e)[key] === 'arrow'; }).length;
+        var on = edges.filter(function (e) { return M.edgeEnds(e)[key] !== 'none'; }).length;
         return edges.length && on === edges.length ? 'true' : (on ? 'mixed' : 'false');
+    }
+
+    /** 選んだ矢印の key の端が全部 kind（矢じりの形）'true'・一部 'mixed'・無い 'false'（D5 — 浮くパネル・右クリックの矢じりの形） */
+    function edgeEndKindState(edges, key, kind) {
+        return pressedState(edges, function (e) { return M.edgeEnds(e)[key] === kind; });
+    }
+
+    /** 矢じりの形の名前（i18n — 正典 CanvasModel.EDGE_ENDS） */
+    function edgeHeadLabel(kind) {
+        if (kind === 'none') { return msg('canvasEdgeHeadNone', 'None'); }
+        if (kind === 'arrow') { return msg('canvasEdgeHeadArrow', 'Arrow'); }
+        if (kind === 'triangle') { return msg('canvasEdgeHeadTriangle', 'Hollow triangle (generalization)'); }
+        if (kind === 'diamond') { return msg('canvasEdgeHeadDiamond', 'Hollow diamond (aggregation)'); }
+        if (kind === 'diamond-filled') { return msg('canvasEdgeHeadDiamondFilled', 'Filled diamond (composition)'); }
+        return String(kind);
     }
 
     var _miniRaf = 0;
@@ -879,13 +934,8 @@
         var ed = S.editing;
         if (ed && !S.readOnly && M.isWritable(S.doc)) {
             var text = editedText(ed.el);
-            var cur = ed.kind === 'item' ? M.findItem(S.doc, ed.id) : M.findEdge(S.doc, ed.id);
-            var prop = ed.kind === 'item' ? 'text' : 'label';
-            if (cur && (cur[prop] || '') !== text) {
-                var before = snapshot();
-                if (ed.kind === 'item') { M.updateItem(S.doc, ed.id, { text: text }); } else { M.updateEdge(S.doc, ed.id, { label: text }); }
-                if (snapshot() !== before) { pushUndo(before); }
-            }
+            var before = snapshot();
+            if (applyEditedText(ed, text) && snapshot() !== before) { pushUndo(before); }
         }
         flushSave();
     }
@@ -989,7 +1039,8 @@
      * 描かれていれば、その item（無ければ null）。ロックの item はポインタを受けない（canvas.css）ので、押した点はその下の item・線・
      * 何も無い所に当たるが、見えているのはロックの item — 作る（ダブルクリックの付箋）・文字を書く・つなぐ（青丸・線を引く・端の丸）は
      * そこで止める（spec 20261207-1141-canvas-layers D5。押して選ぶ・動かすのは下のもののまま — Figma と同じ）。箱で当たりを見る
-     * （フレームは名前のラベルだけ — 枠の中は透けて見え、いつも当たらない）。非表示のレイヤーのものは描かないので数えない
+     * （フレームは名前のラベルだけ — 枠の中は透けて見え、いつも当たらない。生存線は名前の箱と点線だけ — itemCoversPoint）。非表示の
+     * レイヤーのものは描かないので数えない
      */
     function lockedCoverAt(cx, cy, layerIndex) {
         var info = M.layerInfo(S.doc);
@@ -1006,9 +1057,25 @@
                 if (r && r.width && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) { return it; }
                 continue;
             }
-            if (w.x >= it.x && w.x <= it.x + it.w && w.y >= it.y && w.y <= it.y + it.h) { return it; }
+            // 生存線は名前の箱と点線の当たる所だけが見えている（spec 20261207-1142-canvas-shapes-uml D4 — itemCoversPoint）
+            if (itemCoversPoint(it, w.x, w.y, 0)) { return it; }
         }
         return null;
+    }
+
+    /**
+     * world の点 (wx, wy) が item の見えている所にあるか（pad = 周りに足す world の幅）。線の端（線にならない線・端の丸の付いたまま）・
+     * つなぐ候補を出すか・ロックの覆いの判定に使う。生存線（spec 20261207-1142-canvas-shapes-uml D4）は名前の箱と点線（画面で
+     * LIFELINE_HIT_PX の幅 — canvas.css の .canvas-lifeline-hit）だけ — 箱の中の何も無い所（点線の横）は見えていない。ほかは箱
+     */
+    function itemCoversPoint(it, wx, wy, pad) {
+        pad = pad || 0;
+        if (M.isLifeline(it)) {
+            var head = Math.min(M.LIFELINE_HEAD, it.h), half = LIFELINE_HIT_PX / 2 / S.view.scale + pad;
+            if (wx >= it.x - pad && wx <= it.x + it.w + pad && wy >= it.y - pad && wy <= it.y + head) { return true; }
+            return Math.abs(wx - (it.x + it.w / 2)) <= half && wy >= it.y + head && wy <= it.y + it.h + pad;
+        }
+        return wx >= it.x - pad && wx <= it.x + it.w + pad && wy >= it.y - pad && wy <= it.y + it.h + pad;
     }
 
     /** 当たったもの（item / 線 — 無ければ null）のレイヤーの位置（lockedCoverAt の layerIndex — 何も無い所は -1） */
@@ -1080,7 +1147,7 @@
 
     function placeNewItem(type, props, world) {
         props = props || {};
-        var d = M.DEFAULTS[type];
+        var d = M.defaultSize(type, props);   // 図形は形ごとの大きさ（spec 20261207-1142-canvas-shapes-uml）
         var w = props.w || d.w, h = props.h || d.h;
         var c = world || viewCenterWorld();
         props.x = Math.round(c.x - w / 2);
@@ -1088,6 +1155,7 @@
         var it = change(function () {
             var created = M.addItem(S.doc, type, props);
             if (type === 'frame') { M.sendToBack(S.doc, [created.id]); }
+            snapActivation(created);   // 実行中の箱は近くの生存線の点線に吸い付く（D4 — 同じ 1 回の undo）
             return created;
         });
         if (it) { setSelection([it.id]); }
@@ -1196,14 +1264,22 @@
         return entry ? entry.el.querySelector('.canvas-item-text') : null;
     }
 
-    function startEdit(id) {
+    /**
+     * 文字を書き始める。section = クラスの区画（spec 20261207-1142-canvas-shapes-uml D3 — 0 = 名前・1 = 属性・2 = 操作。クラスでなければ
+     * 使わない）。区画ごとに書く（Enter = 改行・Cmd+Enter / Esc で決める・Tab / Shift+Tab で次 / 前の区画 — onKeyDown）。この版が書けない
+     * 区画（新しい版の形の区画 — 正典 CanvasModel.isEditableClassSection。空に見える）では書き始めない（書くと中身が黙って消える）
+     */
+    function startEdit(id, section) {
         if (S.readOnly) { return; }
         var it = M.findItem(S.doc, id);
         if (!it || ['sticky', 'text', 'shape', 'frame'].indexOf(it.type) < 0) { return; }
+        var sec = M.isClassShape(it) ? Math.max(0, Math.min(2, Math.floor(Number(section) || 0))) : null;
+        if (sec !== null && !M.isEditableClassSection(it, sec)) { return; }
         cancelEdit();
-        var t = textElOf(id);
+        var entry = S.itemCache[id];
+        var t = sec !== null && entry ? entry.el.querySelector('.canvas-class-section[data-section="' + sec + '"]') : textElOf(id);
         if (!t) { return; }
-        S.editing = { kind: 'item', id: id, el: t };
+        S.editing = { kind: 'item', id: id, el: t, section: sec };
         S.dom.overlay.textContent = '';
         S.itemCache[id].el.classList.add('canvas-item--editing');
         makeEditable(t);
@@ -1252,16 +1328,34 @@
         return ed;
     }
 
+    /**
+     * 書いた文字を doc に入れる（item の文字・クラスの区画 — spec 20261207-1142-canvas-shapes-uml D3・線のラベル）。commitEdit・
+     * saveEditingTextNow・destroy の共通（同じ書き方を 3 か所に持たない）。変えたら true
+     */
+    function applyEditedText(ed, text) {
+        if (ed.kind === 'item') {
+            if (ed.section) {
+                var it = M.findItem(S.doc, ed.id);
+                if (!it || M.classSections(it)[ed.section] === text) { return false; }
+                return !!M.setClassSection(S.doc, ed.id, ed.section, text);
+            }
+            var cur = M.findItem(S.doc, ed.id);
+            if (!cur || (cur.text || '') === text) { return false; }
+            M.updateItem(S.doc, ed.id, { text: text });
+            return true;
+        }
+        var e = M.findEdge(S.doc, ed.id);
+        if (!e || (e.label || '') === text) { return false; }
+        M.updateEdge(S.doc, ed.id, { label: text });
+        return true;
+    }
+
     function commitEdit() {
         if (!S.editing) { return; }
         var ed = S.editing;
         var text = editedText(ed.el);
         endEditDom();
-        if (ed.kind === 'item') {
-            change(function () { M.updateItem(S.doc, ed.id, { text: text }); });
-        } else {
-            change(function () { M.updateEdge(S.doc, ed.id, { label: text }); });
-        }
+        change(function () { applyEditedText(ed, text); });
         // 別の面（ツリーなど）へ focus が移ったときは奪い返さない
         var ae = document.activeElement;
         if (!ae || ae === document.body || S.dom.root.contains(ae)) { S.dom.root.focus({ preventScroll: true }); }
@@ -1350,14 +1444,27 @@
 
     // ── 矢印の端・向き ──
 
-    /** 選んだ矢印の key（fromEnd / toEnd）の矢じりを付け外しする。全部に付いていれば外し、それ以外は全部に付ける（1 回の undo） */
+    /**
+     * 選んだ矢印の key（fromEnd / toEnd）の矢じりを付け外しする。全部に付いていれば外し、それ以外は矢じりの無いものに矢印を付ける
+     * （三角・ひし形の矢じりはそのまま — spec 20261207-1142-canvas-shapes-uml D5）。1 回の undo
+     */
     function toggleEdgeEnd(key) {
         var edges = selectedEdgeList();
         if (!edges.length) { return; }
-        var next = edgeEndPressed(edges, key) === 'true' ? 'none' : 'arrow';
+        var off = edgeEndPressed(edges, key) === 'true';
         change(function () {
-            edges.forEach(function (e) { var patch = {}; patch[key] = next; M.updateEdge(S.doc, e.id, patch); });
+            edges.forEach(function (e) {
+                if (!off && M.edgeEnds(e)[key] !== 'none') { return; }
+                var patch = {}; patch[key] = off ? 'none' : 'arrow'; M.updateEdge(S.doc, e.id, patch);
+            });
         });
+    }
+
+    /** 選んだ矢印の key（fromEnd / toEnd）の矢じりの形を kind にする（D5 — 正典 CanvasModel.EDGE_ENDS の値だけ。1 回の undo） */
+    function setEdgeEndKind(key, kind) {
+        var edges = selectedEdgeList();
+        if (!edges.length || M.EDGE_ENDS.indexOf(kind) < 0) { return; }
+        change(function () { edges.forEach(function (e) { var patch = {}; patch[key] = kind; M.updateEdge(S.doc, e.id, patch); }); });
     }
 
     /** 選んだ矢印の向きを反対にする（from と to を入れ替える — 正典 CanvasModel.reverseEdges。1 回の undo） */
@@ -1880,6 +1987,8 @@
             { kind: 'rect', type: 'shape', shape: 'rect', label: msg('canvasAddRect', 'Rectangle') },
             { kind: 'ellipse', type: 'shape', shape: 'ellipse', label: msg('canvasAddEllipse', 'Ellipse') },
             { kind: 'diamond', type: 'shape', shape: 'diamond', label: msg('canvasAddDiamond', 'Diamond') },
+            // spec 20261207-1142-canvas-shapes-uml D2: 図形の一覧から選んで置いてつなぐ（選ぶ形 — startShapePick）
+            { kind: 'shapes', label: msg('canvasShapeMore', 'Shapes…') },
             { kind: 'link', label: msg('canvasPlaceLink', 'Place link…') },
             { kind: 'image', label: msg('canvasAddImage', 'Image') },
             { kind: 'file', label: msg('canvasAddFile', 'File') }
@@ -1901,7 +2010,8 @@
 
     /**
      * 矢印のハンドルを (cx, cy) で離したときに候補を出すか: 動かした（ハンドルのクリックだけではない）・viewport の中
-     * （ツールバー・ミニマップの上ではない — inCanvasArea）・元の item の上ではない
+     * （ツールバー・ミニマップの上ではない — inCanvasArea）・元の item の上ではない（見えている所 — 生存線の点線の横の何も無い所は
+     * 何も無い所: itemCoversPoint）
      */
     function connectMenuAllowedAt(d, cx, cy) {
         if (S.readOnly) { return false; }
@@ -1910,7 +2020,7 @@
         if (!from) { return false; }
         if (!inCanvasArea(cx, cy)) { return false; }
         var w = toWorld(cx, cy);
-        return !(w.x >= from.x && w.x <= from.x + from.w && w.y >= from.y && w.y <= from.y + from.h);
+        return !itemCoversPoint(from, w.x, w.y, 0);
     }
 
     /** 仮の線（矢印を引いている途中・候補を出している間）: 元の item の中心から world の点 p へ */
@@ -2098,6 +2208,7 @@
         var t = connectTarget(m);
         closeConnectMenu(false);
         if (c.kind === 'line') { createDanglingLine(t); return; }
+        if (c.kind === 'shapes') { startShapePick(t); return; }
         if (c.kind === 'link') { openLinkPicker(t); return; }
         if (c.kind === 'image' || c.kind === 'file') { pickFilesFor(t, c.kind); return; }
         var props = {};
@@ -2123,7 +2234,7 @@
      * 付箋・テキストはそのまま文字の入力に入る（D8）。元が無くなっていれば何も置かない（null）
      */
     function createConnected(t, type, props) {
-        var d = M.DEFAULTS[type];
+        var d = M.defaultSize(type, props);   // 図形は形ごとの大きさ（spec 20261207-1142-canvas-shapes-uml）
         var w = props.w || d.w, h = props.h || d.h;
         var created = change(function () {
             var from = M.findItem(S.doc, t.from);
@@ -2131,7 +2242,8 @@
             var pos = t.mode === 'dir' && t.dir ? placeInDirection(from, t.dir, w, h)
                 : { x: Math.round(t.world.x - w / 2), y: Math.round(t.world.y - h / 2) };
             var it = M.addItem(S.doc, type, Object.assign({}, props, { x: pos.x, y: pos.y }));
-            M.addEdge(S.doc, from.id, it.id);
+            snapActivation(it);   // D4: 実行中の箱は近くの生存線の点線に吸い付く
+            M.addEdge(S.doc, from.id, it.id, lifelineAnchors(from, it, t.mode === 'drop' ? t.world : null));
             return it;
         });
         if (!created) { S.dom.root.focus({ preventScroll: true }); return null; }
@@ -2142,13 +2254,32 @@
     }
 
     /**
+     * 青丸でつなぐ線の端の付く位置（spec 20261207-1142-canvas-shapes-uml D4: メッセージは生存線の離した高さに付く）: 先が生存線なら離した所
+     * （at — world）に、元が生存線なら離した高さの点線の上に付ける（横のメッセージ）。ほかの端は今までどおり中心（欄を書かない）。
+     * to が無い（候補の「線だけ」— createDanglingLine）なら元の端だけ。addEdge の props（fromAnchor / toAnchor）を返す
+     */
+    function lifelineAnchors(from, to, at) {
+        var props = {};
+        if (!at) { return props; }
+        if (M.isLifeline(to)) { props.toAnchor = M.anchorAt(to, at.x, at.y); }
+        if (M.isLifeline(from) && at.y >= from.y + Math.min(M.LIFELINE_HEAD, from.h) && at.y <= from.y + from.h) {
+            props.fromAnchor = M.anchorAt(from, from.x + from.w / 2, at.y);
+        }
+        return props;
+    }
+
+    /**
      * 候補の「線だけ」（spec 20261207-1140-canvas-lines D3）: 元の item（中心 — 青丸のドラッグと同じ付き方）から、離した所（t.world）で
-     * 先の空いた線を引く（1 回の undo）。引いた線を選ぶ。元が無くなっていれば何もしない
+     * 先の空いた線を引く（1 回の undo）。元が生存線なら離した高さの点線から（UML の lost メッセージ — ほかの候補と同じ: lifelineAnchors —
+     * spec 20261207-1142-canvas-shapes-uml D4）。引いた線を選ぶ。元が無くなっていれば何もしない
      */
     function createDanglingLine(t) {
         var edge = change(function () {
-            if (!M.findItem(S.doc, t.from)) { return null; }
-            return M.addEdge(S.doc, t.from, null, { toPoint: { x: Math.round(t.world.x), y: Math.round(t.world.y) } });
+            var from = M.findItem(S.doc, t.from);
+            if (!from) { return null; }
+            var props = lifelineAnchors(from, null, t.world);
+            props.toPoint = { x: Math.round(t.world.x), y: Math.round(t.world.y) };
+            return M.addEdge(S.doc, t.from, null, props);
         });
         if (edge) { setSelection([], [edge.id]); }
         S.dom.root.focus({ preventScroll: true });
@@ -2486,6 +2617,7 @@
                 if (en.swatch) { b.style.background = en.swatch; } else { b.classList.add('canvas-context-menu-swatch--default'); }
             } else {
                 if (en.icon) { b.appendChild(iconEl(en.icon)); }
+                else if (en.headIcon) { b.appendChild(R.headIconSvg(en.headIcon[0], en.headIcon[1])); }   // 矢じりの形（spec 20261207-1142 D5）
                 else if (en.preview) { b.appendChild(strokePreview(en.preview[0], en.preview[1])); }
                 var t = el('span', 'canvas-context-menu-label');
                 t.textContent = en.label;
@@ -2577,6 +2709,11 @@
                 label: msg('canvasEdgeStartArrow', 'Arrowhead at start'), action: function () { toggleEdgeEnd('fromEnd'); } },
             { id: 'edge-end-arrow', role: 'menuitemcheckbox', checked: edgeEndPressed(edges, 'toEnd'), icon: 'endArrow',
                 label: msg('canvasEdgeEndArrow', 'Arrowhead at end'), action: function () { toggleEdgeEnd('toEnd'); } },
+            // spec 20261207-1142-canvas-shapes-uml D5: 矢じりの形（なし・矢印・白抜きの三角・白抜きのひし形・塗りのひし形）を選ぶメニューへ
+            { id: 'edge-start-head', headIcon: [edges[0] ? M.edgeEnds(edges[0]).fromEnd : 'none', 'from'], label: msg('canvasEdgeStartHead', 'Arrowhead shape at start…'),
+                action: function () { openEdgeHeadMenu('fromEnd', clientX, clientY); } },
+            { id: 'edge-end-head', headIcon: [edges[0] ? M.edgeEnds(edges[0]).toEnd : 'arrow', 'to'], label: msg('canvasEdgeEndHead', 'Arrowhead shape at end…'),
+                action: function () { openEdgeHeadMenu('toEnd', clientX, clientY); } },
             { id: 'edge-reverse', icon: 'reverse', label: msg('canvasEdgeReverse', 'Reverse direction'), action: reverseSelectedEdges },
             { sep: true },
             // spec 20261207-1140-canvas-lines D6: 線の形（直線・折れ線・曲線）
@@ -2613,6 +2750,24 @@
             { id: 'edge-edit-label', icon: 'label', label: msg('canvasEdgeEditLabel', 'Edit label'), action: function () { startEdgeEdit(edgeId); } },
             { id: 'edge-delete', icon: 'trash', danger: true, label: msg('canvasDelete', 'Delete'), action: deleteSelectedEdges });
         openContextMenu('edge', msg('canvasEdgeMenuLabel', 'Arrow'), entries, clientX, clientY);
+    }
+
+    /**
+     * 線のメニューの「始点 / 終点の矢じりの形…」（spec 20261207-1142-canvas-shapes-uml D5）: 同じ所に矢じりの形のメニューを出す
+     * （正典 CanvasModel.EDGE_ENDS の並び — 今の形にチェック。選んだ線の全部に効く・1 回の undo）。キーは線のメニューと同じ
+     */
+    function openEdgeHeadMenu(key, clientX, clientY) {
+        var edges = selectedEdgeList();
+        if (!edges.length) { return; }
+        var title = key === 'fromEnd' ? msg('canvasEdgeStartArrow', 'Arrowhead at start') : msg('canvasEdgeEndArrow', 'Arrowhead at end');
+        var entries = [{ header: title }];
+        M.EDGE_ENDS.forEach(function (kind) {
+            entries.push({
+                id: 'edge-head-' + kind, role: 'menuitemradio', checked: edgeEndKindState(edges, key, kind),
+                headIcon: [kind, key === 'fromEnd' ? 'from' : 'to'], label: edgeHeadLabel(kind), action: function () { setEdgeEndKind(key, kind); }
+            });
+        });
+        openContextMenu('edge-head', title, entries, clientX, clientY);
     }
 
     /**
@@ -2698,8 +2853,8 @@
         showEdgeStylePop(false);
         var eg = t && t.closest ? t.closest('.canvas-edge') : null;
         if (eg) { openEdgeMenu(eg.getAttribute('data-edge-id'), e.clientX, e.clientY); return; }
-        // item の右クリック（ロックのレイヤーの item はポインタを受けない — 下の item・何も無い所になる）
-        var itemEl = itemElFrom(t);
+        // item の右クリック（ロックのレイヤーの item はポインタを受けない — 下の item・何も無い所になる。生存線の点線の下の実行中の箱も）
+        var itemEl = itemElAt(t, e.clientX, e.clientY, null);
         openCanvasMenu(e.clientX, e.clientY, itemEl ? itemEl.getAttribute('data-id') : null);
     }
 
@@ -2709,6 +2864,7 @@
         closeContextMenu();
         closeLinkPicker();
         closeFloatPop(false);
+        cancelShapePick(false);   // 図形の一覧の「選ぶ形」も（元の item が無くなっているかもしれない — spec 20261207-1142-canvas-shapes-uml）
         if (S.dom.edgeStylePop) { showEdgeStylePop(false); }
     }
 
@@ -2726,7 +2882,8 @@
 
     /** 浮くパネルを隠す間か: 文字を書いている・候補 / メニュー / ポップアップが出ている・動かしている（パンは付いていく） */
     function floatPanelBlocked() {
-        if (S.editing || S.connectMenu || S.linkPicker || S.ctxMenu) { return true; }
+        // 図形の一覧で形を選んでいる間（つなぐ候補の「図形…」— spec 20261207-1142-canvas-shapes-uml D2）も隠す
+        if (S.editing || S.connectMenu || S.linkPicker || S.ctxMenu || S.shapePick) { return true; }
         var d = S.drag;
         if (!d) { return false; }
         if (d.mode === 'move') { return !!d.started; }      // 押しただけ（クリック）では隠さない
@@ -2765,11 +2922,12 @@
     function floatOpView(id, items, edges) {
         var v = { id: id };
         switch (id) {
-            case 'shape-rect': case 'shape-ellipse': case 'shape-diamond': {
-                var kind = id.slice(6);
-                v.icon = kind;
-                v.label = kind === 'rect' ? msg('canvasAddRect', 'Rectangle') : (kind === 'ellipse' ? msg('canvasAddEllipse', 'Ellipse') : msg('canvasAddDiamond', 'Diamond'));
-                v.pressed = pressedState(items.filter(function (it) { return it.type === 'shape'; }), function (it) { return (it.shape || 'rect') === kind; });
+            case 'shape': {
+                // spec 20261207-1142-canvas-shapes-uml D6: 今の形の見本（選んだ図形の形が混ざっていれば最初の図形の形）。押すと分類つきで全部の形
+                var first = items.filter(function (it) { return it.type === 'shape'; })[0];
+                v.shapeIcon = first && M.SHAPES.indexOf(first.shape) >= 0 ? first.shape : 'rect';
+                v.label = msg('canvasShapeKind', 'Shape');
+                v.popover = true;
                 break;
             }
             case 'color': {
@@ -2791,11 +2949,15 @@
             case 'rename': v.icon = 'label'; v.label = msg('canvasRenameFrame', 'Rename'); break;
             case 'open': v.icon = 'open'; v.label = msg('canvasOpen', 'Open'); break;
             case 'open-tab': v.icon = 'openTab'; v.label = msg('canvasOpenInNewTab', 'Open in new tab'); break;
+            // spec 20261207-1142-canvas-shapes-uml D5: 始点 / 終点の矢じりの形（押すと なし・矢印・白抜きの三角・白抜きのひし形・塗りのひし形）。
+            // 見本は今の形（選んだ線で混ざっていれば最初の線の形）
             case 'edge-start-arrow':
-                v.icon = 'startArrow'; v.label = msg('canvasEdgeStartArrow', 'Arrowhead at start'); v.pressed = edgeEndPressed(edges, 'fromEnd');
+                v.headIcon = [edges[0] ? M.edgeEnds(edges[0]).fromEnd : 'none', 'from'];
+                v.label = msg('canvasEdgeStartArrow', 'Arrowhead at start'); v.popover = true;
                 break;
             case 'edge-end-arrow':
-                v.icon = 'endArrow'; v.label = msg('canvasEdgeEndArrow', 'Arrowhead at end'); v.pressed = edgeEndPressed(edges, 'toEnd');
+                v.headIcon = [edges[0] ? M.edgeEnds(edges[0]).toEnd : 'arrow', 'to'];
+                v.label = msg('canvasEdgeEndArrow', 'Arrowhead at end'); v.popover = true;
                 break;
             case 'edge-reverse': v.icon = 'reverse'; v.label = msg('canvasEdgeReverse', 'Reverse direction'); break;
             case 'edge-route':
@@ -2826,7 +2988,9 @@
         // 選んだもの・操作・状態が変わったときだけ作り直す（パン・ズームは位置だけ）
         var sig = (S.readOnly ? 'r' : 'w') + '#' + items.map(function (it) { return it.id; }).join(',') + '#' +
             edges.map(function (e) { return e.id; }).join(',') + '#' +
-            views.map(function (v) { return [v.id, v.pressed || '', v.disabled ? 1 : 0, v.swatch || '', v.icon || ''].join(':'); }).join('|');
+            views.map(function (v) {
+                return [v.id, v.pressed || '', v.disabled ? 1 : 0, v.swatch || '', v.icon || '', v.shapeIcon || '', v.headIcon ? v.headIcon.join('/') : ''].join(':');
+            }).join('|');
         if (sig !== S.floatSig) { buildFloatPanel(views, sig); }
         S.dom.floatPanel.hidden = false;
         if (!positionFloatPanel(items, edges)) { hideFloatPanel(); }
@@ -2889,7 +3053,11 @@
         if (v.pressed !== undefined) { b.setAttribute('aria-pressed', v.pressed); }
         if (v.popover) { b.setAttribute('aria-haspopup', 'true'); b.setAttribute('aria-expanded', 'false'); }
         if (v.disabled) { b.disabled = true; }
-        if (v.icon) {
+        if (v.shapeIcon) {
+            b.appendChild(R.shapeIconSvg(v.shapeIcon, 16));   // 今の図形の形（spec 20261207-1142-canvas-shapes-uml D6）
+        } else if (v.headIcon) {
+            b.appendChild(R.headIconSvg(v.headIcon[0], v.headIcon[1]));   // 今の矢じりの形（D5）
+        } else if (v.icon) {
             b.appendChild(iconEl(v.icon));
         } else {
             // 色のボタン: 今の色の丸（色は検査した hex だけ — CanvasRender.colorHex。'' = 既定の色）
@@ -3028,15 +3196,12 @@
         if (floatPanelOpIds(items, edges).indexOf(id) < 0) { return; }
         var one = items[0];
         switch (id) {
-            case 'shape-rect': case 'shape-ellipse': case 'shape-diamond': setShapeKind(id.slice(6)); break;
             case 'front': bringSelectionToFront(); break;
             case 'back': sendSelectionToBack(); break;
             case 'delete': deleteSelection(); break;
             case 'rename': startEdit(one.id); break;   // フレームの名前（ダブルクリックと同じ編集）
             case 'open': if (one.type === 'link') { openLink(one.link, false); } else if (one.type === 'file') { openFileCard(one); } break;
             case 'open-tab': openLink(one.link, true); break;
-            case 'edge-start-arrow': toggleEdgeEnd('fromEnd'); break;
-            case 'edge-end-arrow': toggleEdgeEnd('toEnd'); break;
             case 'edge-reverse': reverseSelectedEdges(); break;
             case 'edge-label': startEdgeEdit(edges[0].id); break;
         }
@@ -3051,6 +3216,9 @@
         else if (op === 'edge-style') { setEdgeStroke('style', value); }
         else if (op === 'edge-width') { setEdgeStroke('width', value); }
         else if (op === 'layer') { moveSelectionToLayer(value); }
+        else if (op === 'shape') { setShapeKind(value); }                    // spec 20261207-1142-canvas-shapes-uml D6
+        else if (op === 'edge-start-arrow') { setEdgeEndKind('fromEnd', value); }   // D5
+        else if (op === 'edge-end-arrow') { setEdgeEndKind('toEnd', value); }
     }
 
     /**
@@ -3084,6 +3252,25 @@
             // 移す先のレイヤー（上ほど手前 — 一覧と同じ並び）。名前は文字のまま（text — textContent）
             return layerChoices(items, edges).map(function (o) { return { value: o.id, label: o.label, text: o.label, pressed: o.pressed }; });
         }
+        if (op === 'shape') {
+            // spec 20261207-1142-canvas-shapes-uml D6: 分類の見出し + 形の見本（正典 CanvasModel.SHAPE_GROUPS の並び）
+            var shapes = items.filter(function (it) { return it.type === 'shape'; });
+            var outS = [];
+            M.SHAPE_GROUPS.forEach(function (g) {
+                outS.push({ header: shapeGroupLabel(g.id) });
+                g.shapes.forEach(function (s) {
+                    outS.push({ value: s, label: shapeLabel(s), shapeIcon: s, pressed: pressedState(shapes, function (it) { return it.shape === s; }) });
+                });
+            });
+            return outS;
+        }
+        if (op === 'edge-start-arrow' || op === 'edge-end-arrow') {
+            // D5: 矢じりの形（正典 CanvasModel.EDGE_ENDS の並び — なし・矢印・白抜きの三角・白抜きのひし形・塗りのひし形）
+            var hk = op === 'edge-start-arrow' ? 'fromEnd' : 'toEnd';
+            return M.EDGE_ENDS.map(function (kind) {
+                return { value: kind, label: edgeHeadLabel(kind), headIcon: [kind, hk === 'fromEnd' ? 'from' : 'to'], pressed: edgeEndKindState(edges, hk, kind) };
+            });
+        }
         var key = op === 'edge-style' ? 'style' : 'width';
         return edgeStrokeChoices().filter(function (o) { return o.key === key; }).map(function (o) {
             return { value: o.value, label: o.label, preview: [o.key, o.value], pressed: edgeStrokeState(edges, o.key, o.value) };
@@ -3100,10 +3287,19 @@
         }
         var pop = S.dom.floatPop;
         pop.className = 'canvas-float-pop ' + (op === 'layer' ? 'canvas-float-pop--layers'
-            : (op === 'edge-style' || op === 'edge-width' || op === 'edge-route' ? 'canvas-float-pop--strokes' : 'canvas-float-pop--colors'));
+            : (op === 'shape' ? 'canvas-float-pop--shapes'
+                : (op === 'edge-start-arrow' || op === 'edge-end-arrow' ? 'canvas-float-pop--heads'
+                    : (op === 'edge-style' || op === 'edge-width' || op === 'edge-route' ? 'canvas-float-pop--strokes' : 'canvas-float-pop--colors'))));
         pop.setAttribute('aria-label', trigger.getAttribute('aria-label') || '');
         pop.setAttribute('data-float-pop', op);
         floatPopChoices(op).forEach(function (c) {
+            if (c.header !== undefined) {
+                // 分類の見出し（図形の形 — spec 20261207-1142-canvas-shapes-uml D6。押せない — ←→ は見本の間だけを動く）
+                var hd = el('div', 'canvas-float-pop-header', { role: 'presentation' });
+                hd.textContent = c.header;
+                pop.appendChild(hd);
+                return;
+            }
             var swatch = c.swatch !== undefined;
             var b = el('button', 'canvas-float-option' + (swatch ? ' canvas-float-swatch' + (c.swatch ? '' : ' canvas-float-swatch--default') : '') +
                 (c.text !== undefined ? ' canvas-float-option--text' : ''), {
@@ -3112,6 +3308,8 @@
             if (swatch && c.swatch) { b.style.background = c.swatch; }
             if (c.preview) { b.appendChild(strokePreview(c.preview[0], c.preview[1])); }
             if (c.icon) { b.appendChild(iconEl(c.icon)); }   // 線の形（spec 20261207-1140-canvas-lines D6）
+            if (c.shapeIcon) { b.appendChild(R.shapeIconSvg(c.shapeIcon, 18)); }   // 図形の形（spec 20261207-1142-canvas-shapes-uml D6）
+            if (c.headIcon) { b.appendChild(R.headIconSvg(c.headIcon[0], c.headIcon[1])); }   // 矢じりの形（D5）
             if (c.text !== undefined) {
                 // レイヤーの名前（spec 20261207-1141-canvas-layers D3 — ファイルの中身から来る文字なので textContent）
                 var tx = el('span', 'canvas-float-option-text');
@@ -3642,11 +3840,443 @@
         if (S.dom.layersPanel) { S.dom.layersPanel.classList.remove('canvas-layers--dragging'); }
     }
 
+    // ── 図形の一覧（spec 20261207-1142-canvas-shapes-uml D2）──
+    //   左に開け閉めする一覧（分類ごと — 正典 CanvasModel.SHAPE_GROUPS・検索欄）。見本を押すと画面の真ん中に、ドラッグすると落とした所に置く
+    //   （1 回の undo）。つなぐ候補の「図形…」から開いたとき（選ぶ形 — S.shapePick）は、選んだ形を候補の所に置いて元からつなぐ
+    //   （createConnected — 1 回の undo）。押しても focus は canvas のまま（検索欄を除く — レイヤーの一覧と同じ）。キーボードでは検索欄で
+    //   文字を打って絞り、↓ で見本へ、矢印で動き、Enter で置き、Esc で canvas に戻る（選ぶ形のときはやめる）。IME の変換中は何もしない
+
+    /** 形の名前（i18n）。知らない形はその値のまま */
+    function shapeLabel(shape) {
+        var t = shapeLabels();
+        return Object.prototype.hasOwnProperty.call(t, shape) ? t[shape] : String(shape);
+    }
+
+    /** 形 → 名前（i18n の表 — 正典 CanvasModel.SHAPES の全部。キーは msg に文字のまま渡す — test/unit/canvas-i18n.spec.ts が数える） */
+    function shapeLabels() {
+        return {
+            rect: msg('canvasAddRect', 'Rectangle'),
+            rounded: msg('canvasShapeRounded', 'Rounded rectangle'),
+            ellipse: msg('canvasAddEllipse', 'Ellipse'),
+            diamond: msg('canvasAddDiamond', 'Diamond'),
+            triangle: msg('canvasShapeTriangle', 'Triangle'),
+            parallelogram: msg('canvasShapeParallelogram', 'Parallelogram'),
+            hexagon: msg('canvasShapeHexagon', 'Hexagon'),
+            cylinder: msg('canvasShapeCylinder', 'Cylinder'),
+            cloud: msg('canvasShapeCloud', 'Cloud'),
+            callout: msg('canvasShapeCallout', 'Callout'),
+            'flow-process': msg('canvasShapeFlowProcess', 'Process'),
+            'flow-decision': msg('canvasShapeFlowDecision', 'Decision'),
+            'flow-terminator': msg('canvasShapeFlowTerminator', 'Terminator'),
+            'flow-data': msg('canvasShapeFlowData', 'Data'),
+            'flow-document': msg('canvasShapeFlowDocument', 'Document'),
+            'flow-database': msg('canvasShapeFlowDatabase', 'Database'),
+            'uml-class': msg('canvasShapeUmlClass', 'Class'),
+            'uml-interface': msg('canvasShapeUmlInterface', 'Interface'),
+            'uml-actor': msg('canvasShapeUmlActor', 'Actor'),
+            'uml-usecase': msg('canvasShapeUmlUsecase', 'Use case'),
+            'uml-component': msg('canvasShapeUmlComponent', 'Component'),
+            'uml-package': msg('canvasShapeUmlPackage', 'Package'),
+            'uml-note': msg('canvasShapeUmlNote', 'Note'),
+            'uml-lifeline': msg('canvasShapeUmlLifeline', 'Lifeline'),
+            'uml-activation': msg('canvasShapeUmlActivation', 'Activation'),
+            'uml-start': msg('canvasShapeUmlStart', 'Initial node'),
+            'uml-end': msg('canvasShapeUmlEnd', 'Final node'),
+            'uml-fork': msg('canvasShapeUmlFork', 'Fork / join bar')
+        };
+    }
+
+    /** 分類の名前（i18n — 正典 CanvasModel.SHAPE_GROUPS の id） */
+    function shapeGroupLabel(id) {
+        if (id === 'basic') { return msg('canvasShapeGroupBasic', 'Basic'); }
+        if (id === 'flowchart') { return msg('canvasShapeGroupFlowchart', 'Flowchart'); }
+        if (id === 'uml') { return msg('canvasShapeGroupUml', 'UML'); }
+        return String(id);
+    }
+
+    /** 一覧の中身を作る（init で 1 度 — 見出し・選ぶ形の案内・検索欄・分類ごとの見本）。名前は textContent */
+    function buildShapesPanel() {
+        var p = S.dom.shapesPanel;
+        var header = el('div', 'canvas-shapes-header');
+        var title = el('span', 'canvas-shapes-title');
+        title.textContent = msg('canvasShapes', 'Shapes');
+        header.appendChild(title);
+        var closeLabel = msg('canvasShapesClose', 'Close the shape list');
+        var cb = el('button', 'canvas-layers-btn canvas-shapes-close', { type: 'button', 'data-shapes-action': 'close', title: closeLabel, 'aria-label': closeLabel });
+        cb.appendChild(iconEl('close'));
+        header.appendChild(cb);
+        var pick = el('div', 'canvas-shapes-pick', { role: 'status' });
+        pick.hidden = true;
+        var searchLabel = msg('canvasShapesSearch', 'Search shapes');
+        var search = el('input', 'canvas-shapes-search', {
+            type: 'text', 'aria-label': searchLabel, placeholder: searchLabel, autocomplete: 'off', spellcheck: 'false'
+        });
+        var list = el('div', 'canvas-shapes-list');
+        M.SHAPE_GROUPS.forEach(function (g) {
+            var sec = el('section', 'canvas-shapes-group', { 'data-group': g.id, 'aria-label': shapeGroupLabel(g.id) });
+            var gt = el('div', 'canvas-shapes-group-title');
+            gt.textContent = shapeGroupLabel(g.id);
+            var grid = el('div', 'canvas-shapes-grid');
+            g.shapes.forEach(function (shape) {
+                var label = shapeLabel(shape);
+                var tile = el('button', 'canvas-shape-tile', { type: 'button', 'data-shape': shape, title: label, 'aria-label': label, tabindex: '-1' });
+                tile.appendChild(R.shapeIconSvg(shape, 28));
+                var tl = el('span', 'canvas-shape-tile-label');
+                tl.textContent = label;
+                tile.appendChild(tl);
+                tile.__searchKey = searchKey(label + '\n' + shapeGroupLabel(g.id) + '\n' + shape.replace(/-/g, ' '));
+                grid.appendChild(tile);
+            });
+            sec.appendChild(gt);
+            sec.appendChild(grid);
+            list.appendChild(sec);
+        });
+        var empty = el('div', 'canvas-shapes-empty', { role: 'status' });
+        empty.textContent = msg('canvasShapesNoMatch', 'No shapes match');
+        empty.hidden = true;
+        list.appendChild(empty);
+        p.appendChild(header);
+        p.appendChild(pick);
+        p.appendChild(search);
+        p.appendChild(list);
+        S.dom.shapesSearch = search;
+        S.dom.shapesList = list;
+        S.dom.shapesPick = pick;
+        S.dom.shapesEmpty = empty;
+        search.addEventListener('input', filterShapesPanel);
+        filterShapesPanel();   // Tab の止まる見本（roving tabindex — 最初の見本）を決める
+    }
+
+    /** 見本の Tab の止まる所を t にする（ほかは tabindex -1 — Tab は検索欄 → 見本 1 つ → 一覧の外。見本の間は矢印キー） */
+    function setShapeRoving(t) {
+        shapeTiles(false).forEach(function (b) { b.setAttribute('tabindex', b === t ? '0' : '-1'); });
+        S.shapeRoving = t ? t.getAttribute('data-shape') : null;
+    }
+
+    /** 一覧の見本（並び順。hidden = 検索で外れたもの） */
+    function shapeTiles(visibleOnly) {
+        var all = Array.prototype.slice.call(S.dom.shapesList.querySelectorAll('.canvas-shape-tile'));
+        return visibleOnly ? all.filter(function (b) { return !b.hidden; }) : all;
+    }
+
+    /**
+     * 見本の ↑↓（dir = 1 が下）: 画面で次の行（上端が次に近い行 — 分類ごとの 3 列の並びの境目・検索で絞った後も見えている並びのまま）の
+     * うち、横の真ん中がいちばん近い見本。無ければ null（↑ なら呼ぶ側が検索欄へ）
+     */
+    function tileInNextRow(tiles, tile, dir) {
+        var r0 = tile.getBoundingClientRect(), cx = r0.left + r0.width / 2;
+        var rects = tiles.map(function (b) { return b.getBoundingClientRect(); });
+        var rowTop = null;
+        rects.forEach(function (r) {
+            if (!(dir > 0 ? r.top > r0.top + 1 : r.top < r0.top - 1)) { return; }
+            if (rowTop === null || (dir > 0 ? r.top < rowTop : r.top > rowTop)) { rowTop = r.top; }
+        });
+        if (rowTop === null) { return null; }
+        var best = null, bestD = Infinity;
+        rects.forEach(function (r, j) {
+            if (Math.abs(r.top - rowTop) > 1) { return; }
+            var dd = Math.abs(r.left + r.width / 2 - cx);
+            if (dd < bestD) { best = tiles[j]; bestD = dd; }
+        });
+        return best;
+    }
+
+    /** 一覧の中の Tab の止まる所（並び順: × → 検索欄 → 見本 1 つ — roving tabindex）。選ぶ形の間の Tab はこの中を回る */
+    function shapesPanelFocusables() {
+        var close = S.dom.shapesPanel.querySelector('[data-shapes-action="close"]');
+        var tile = shapeTiles(true).filter(function (b) { return b.getAttribute('tabindex') === '0'; })[0] || null;
+        return [close, S.dom.shapesSearch, tile].filter(function (n) { return !!n && !n.disabled; });
+    }
+
+    /** target がツールバーの「図形」（一覧の開け閉め）の中か */
+    function isShapesToolButton(target) {
+        var b = toolBtn('shapes');
+        return !!b && !!target && b.contains(target);
+    }
+
+    /** 検索欄の文字で見本を絞る（語を空白で区切り、全部が名前・分類・英語の名前に含まれるもの）。空の分類は隠す */
+    function filterShapesPanel() {
+        var terms = searchKey(S.dom.shapesSearch.value).split(/\s+/).filter(function (x) { return !!x; });
+        var shown = 0;
+        Array.prototype.forEach.call(S.dom.shapesList.querySelectorAll('.canvas-shapes-group'), function (sec) {
+            var n = 0;
+            Array.prototype.forEach.call(sec.querySelectorAll('.canvas-shape-tile'), function (b) {
+                var ok = terms.every(function (t) { return b.__searchKey.indexOf(t) >= 0; });
+                b.hidden = !ok;
+                if (ok) { n++; }
+            });
+            sec.hidden = !n;
+            shown += n;
+        });
+        S.dom.shapesEmpty.hidden = shown > 0;
+        // Tab の止まる見本: 前の見本が見えていればそのまま、無ければ最初の見えている見本
+        var vis = shapeTiles(true);
+        setShapeRoving(vis.filter(function (b) { return b.getAttribute('data-shape') === S.shapeRoving; })[0] || vis[0] || null);
+    }
+
+    /** 検索欄を空にして全部の形を出す */
+    function clearShapesSearch() {
+        if (!S.dom.shapesSearch || !S.dom.shapesSearch.value) { return; }
+        S.dom.shapesSearch.value = '';
+        filterShapesPanel();
+    }
+
+    /** 一覧の開け閉め・選ぶ形の案内・押せるか（render のたび — 作り直さない） */
+    function renderShapesPanel() {
+        var p = S.dom.shapesPanel;
+        if (!p) { return; }
+        var open = !!S.shapesOpen && !S.readOnly;
+        // 開け閉めで viewport の幅が変わる（一覧の幅だけ）— ミニマップの「見えている範囲」の枠・クリックの変換も描き直す（レイヤーの一覧と同じ）
+        if (p.hidden !== !open) { p.hidden = !open; scheduleMinimap(); }
+        setToolPressed('shapes', open ? 'true' : 'false');
+        var picking = !!S.shapePick;
+        p.classList.toggle('canvas-shapes--picking', picking);
+        S.dom.shapesPick.hidden = !picking;
+        S.dom.shapesPick.textContent = picking ? msg('canvasShapesPickHint', 'Choose a shape to place and connect (Esc to cancel)') : '';
+    }
+
+    /** 一覧を開く / 閉じる。閉じるときは選ぶ形をやめ、一覧に focus があればツールバーの「図形」へ（読み取り専用では開かない） */
+    function setShapesPanelOpen(open) {
+        if (!S) { return; }
+        open = !!open && !S.readOnly;
+        if (!open && S.shapePick) { endShapePick(); }   // 閉じたら選ぶ形もやめる（何も置かない）
+        if (open === !!S.shapesOpen) { renderShapesPanel(); return; }
+        var hadFocus = S.dom.shapesPanel.contains(document.activeElement);
+        S.shapesOpen = open;
+        if (!open) { endPaletteDrag(); } else { clearShapesSearch(); }   // 開くたびに全部の形から（前の検索の文字で形を隠さない）
+        renderShapesPanel();
+        updateFloatPanel();
+        if (hadFocus && !open) { (toolBtn('shapes') || S.dom.root).focus({ preventScroll: true }); }
+    }
+
+    /**
+     * 見本を選んだ: 選ぶ形（つなぐ候補の「図形…」）なら候補の所に置いて元からつなぐ（world = 落とした所なら、そこに置いてつなぐ）。
+     * ほかは world（落とした所）か画面の真ん中（ツールバーの図形と同じく、重ならないよう少しずらす）に置いて選ぶ（1 回の undo）
+     */
+    function chooseShape(shape, world) {
+        if (S.readOnly || M.SHAPES.indexOf(shape) < 0) { return null; }
+        if (S.shapePick) { return finishShapePick(shape, world); }
+        setLineMode(false);
+        var at = world;
+        if (!at) {
+            var n = S.doc.items.length % 5, c = viewCenterWorld();
+            at = { x: c.x + n * 16, y: c.y + n * 16 };
+        }
+        return placeNewItem('shape', { shape: shape }, at);
+    }
+
+    /**
+     * つなぐ候補の「図形…」（D2）: 一覧を開いて（閉じていれば — 選んだら閉じる）選ぶ形にする。候補の所までの仮の線を出したまま。
+     * 検索欄に focus（文字で絞って ↓・Enter で選べる）。Esc・一覧の外を押す・閉じる・undo で何もせずにやめる（cancelShapePick）
+     */
+    function startShapePick(t) {
+        if (S.readOnly || !t) { return; }
+        var opened = !S.shapesOpen;
+        S.shapePick = { target: t, opened: opened };
+        S.shapesOpen = true;
+        clearShapesSearch();   // 選ぶ形は全部の形から（前の検索の文字で形を隠さない）
+        renderShapesPanel();
+        var from = t.from ? M.findItem(S.doc, t.from) : null;
+        if (from && t.world) { drawTempLine(from, t.world); }
+        S.dom.shapesSearch.focus({ preventScroll: true });
+        updateFloatPanel();
+    }
+
+    /** 選ぶ形の状態を外す（仮の線も消す。一覧の開け閉めは呼ぶ側） */
+    function endShapePick() {
+        if (!S.shapePick) { return; }
+        S.shapePick = null;
+        S.dom.tempLine.setAttribute('d', '');
+        renderShapesPanel();
+        updateFloatPanel();
+    }
+
+    /** 選ぶ形で形を選んだ: 候補の所（world = 落とした所ならそこ）に置いて元からつなぐ（1 回の undo）。選ぶ形のために開いた一覧は閉じる */
+    function finishShapePick(shape, world) {
+        var p = S.shapePick;
+        endShapePick();
+        var t = p.target;
+        if (world) { t = { mode: 'drop', from: t.from, world: { x: world.x, y: world.y }, dir: null }; }
+        var created = createConnected(t, 'shape', { shape: shape });
+        if (p.opened) { setShapesPanelOpen(false); }
+        return created;
+    }
+
+    /** 選ぶ形をやめる（何も置かない）。選ぶ形のために開いた一覧は閉じる。restoreFocus !== false なら root へ */
+    function cancelShapePick(restoreFocus) {
+        var p = S && S.shapePick;
+        if (!p) { return; }
+        endShapePick();
+        if (p.opened) { S.shapesOpen = false; renderShapesPanel(); }
+        if (restoreFocus !== false) { S.dom.root.focus({ preventScroll: true }); }
+    }
+
+    function onShapesPanelClick(e) {
+        if (!S) { return; }
+        if (S.suppressShapeClick) { S.suppressShapeClick = false; return; }
+        var t = e.target && e.target.closest ? e.target : null;
+        if (!t) { return; }
+        if (t.closest('[data-shapes-action="close"]')) {
+            // 一覧の中にあった focus（キーボードで × を押した・検索欄）はツールバーの「図形」へ（setShapesPanelOpen と同じ。選ぶ形のために
+            // 開いた一覧は cancelShapePick が先に閉じるので、ここで戻す — 隠れた × に focus を残さない）
+            var hadFocus = S.dom.shapesPanel.contains(document.activeElement);
+            if (S.shapePick) { cancelShapePick(false); }
+            setShapesPanelOpen(false);
+            if (hadFocus) { (toolBtn('shapes') || S.dom.root).focus({ preventScroll: true }); }
+            if (e.detail !== 0) { settleFocusAfterFloatOp(); }
+            return;
+        }
+        var tile = t.closest('.canvas-shape-tile');
+        if (!tile || tile.disabled || !S.dom.shapesPanel.contains(tile)) { return; }
+        var viaKey = e.detail === 0;
+        chooseShape(tile.getAttribute('data-shape'), null);
+        // マウス: focus は canvas のまま（押しても focus を取らない）。キーボード: 置いたものを続けて矢印・Delete で扱えるよう root へ
+        if (viaKey || !S.dom.root.contains(document.activeElement) || document.activeElement === document.body) { S.dom.root.focus({ preventScroll: true }); }
+    }
+
+    // 見本のドラッグ（押して PALETTE_DRAG_THRESHOLD 動いたら — 落とした所に置く。viewport の外・ミニマップの上で離したら置かない）
+
+    function onShapesPanelPointerDown(e) {
+        if (!S || e.button !== 0 || S.readOnly) { return; }
+        var tile = e.target && e.target.closest ? e.target.closest('.canvas-shape-tile') : null;
+        if (!tile || tile.disabled) { return; }
+        endPaletteDrag();   // 前のドラッグが離されずに終わっていたら（window の外で離した など）見本を残さない
+        S.paletteDrag = { shape: tile.getAttribute('data-shape'), sx: e.clientX, sy: e.clientY, moved: false, ghost: null, canceled: false };
+    }
+
+    /** ドラッグの途中の Esc: 置かずにやめる（離すまで覚えておき、離した後の click も「置く」にしない — onPaletteDragUp） */
+    function cancelPaletteDrag() {
+        var d = S && S.paletteDrag;
+        if (!d || d.canceled) { return false; }
+        d.canceled = true;
+        if (d.ghost && d.ghost.parentNode) { d.ghost.parentNode.removeChild(d.ghost); }
+        d.ghost = null;
+        return true;
+    }
+
+    function onPaletteDragMove(e) {
+        var d = S && S.paletteDrag;
+        if (!d || d.canceled) { return; }
+        if (!d.moved) {
+            if (Math.abs(e.clientX - d.sx) < PALETTE_DRAG_THRESHOLD && Math.abs(e.clientY - d.sy) < PALETTE_DRAG_THRESHOLD) { return; }
+            d.moved = true;
+            var size = M.defaultSize('shape', { shape: d.shape });
+            d.ghost = el('div', 'canvas-shape-ghost');
+            d.ghost.style.width = Math.round(size.w * S.view.scale) + 'px';
+            d.ghost.style.height = Math.round(size.h * S.view.scale) + 'px';
+            S.dom.root.appendChild(d.ghost);
+        }
+        var rr = S.dom.root.getBoundingClientRect();
+        d.ghost.style.left = Math.round(e.clientX - rr.left) + 'px';
+        d.ghost.style.top = Math.round(e.clientY - rr.top) + 'px';
+        d.ghost.hidden = !inCanvasArea(e.clientX, e.clientY);   // 置けない所（一覧・ツールバー・ミニマップの上）では出さない
+    }
+
+    function onPaletteDragUp(e) {
+        var d = S && S.paletteDrag;
+        if (!d) { return; }
+        endPaletteDrag();
+        if (!d.moved && !d.canceled) { return; }   // クリック — click で置く（onShapesPanelClick）
+        // 離した後の click（見本の上で離したとき）を「置く」にしない
+        S.suppressShapeClick = true;
+        setTimeout(function () { if (S) { S.suppressShapeClick = false; } }, 0);
+        if (d.canceled || e.type !== 'pointerup' || !inCanvasArea(e.clientX, e.clientY)) { return; }
+        chooseShape(d.shape, toWorld(e.clientX, e.clientY));
+        S.dom.root.focus({ preventScroll: true });
+    }
+
+    function endPaletteDrag() {
+        var d = S && S.paletteDrag;
+        if (!d) { return; }
+        S.paletteDrag = null;
+        if (d.ghost && d.ghost.parentNode) { d.ghost.parentNode.removeChild(d.ghost); }
+    }
+
+    /**
+     * 一覧の中のキー。検索欄: ↓ = 最初の見本へ、Enter = 最初の見本を置く、Esc = 選ぶ形をやめる / canvas へ。文字の入力・カーソル移動・
+     * 文字の undo / コピーは検索欄のもの（canvas にも外にも流さない）、アプリのショートカット（Cmd+W・Ctrl+Tab・F1 など）は外へ通す。
+     * 見本の上: ←→ = 前 / 次、↑↓ = 画面で上 / 下の行のいちばん近い見本（tileInNextRow — いちばん上の行の ↑ は検索欄）、Home / End、
+     * Enter / Space = 置く（ボタンの押下）、Esc = 検索欄と同じ。選ぶ形の間の Tab は一覧の中を回る（shapesPanelFocusables）。
+     * 処理しないキーは外へ通す（L-20261202-key-routing-across-panes）。IME の変換中は何もしない（L-20261202-ime-composition-ends-edit）
+     */
+    function onShapesPanelKey(e) {
+        if (!S) { return; }
+        var t = e.target, k = e.key;
+        if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+        if (k === 'Escape') {
+            consumeKey(e);
+            if (cancelPaletteDrag()) { return; }   // 見本をドラッグしている途中: ドラッグだけをやめる
+            if (S.shapePick) { cancelShapePick(); } else { S.dom.root.focus({ preventScroll: true }); }
+            return;
+        }
+        // 選ぶ形の間（つなぐ候補の「図形…」— つなぐ候補・リンクのポップアップと同じく、選ぶかやめるまでの所）: Tab / Shift+Tab は一覧の
+        // 中を回る（× → 検索欄 → 見本 → × …）。一覧の外へ focus を出さない（body に出ると Esc が届かず、仮の線と「選ぶ形」が残る）
+        if (k === 'Tab' && S.shapePick && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            var ring = shapesPanelFocusables(), at = ring.indexOf(t);
+            if (!ring.length) { return; }
+            consumeKey(e);
+            var ni = at < 0 ? (e.shiftKey ? ring.length - 1 : 0) : (at + (e.shiftKey ? ring.length - 1 : 1)) % ring.length;
+            ring[ni].focus({ preventScroll: true });
+            return;
+        }
+        if (t === S.dom.shapesSearch) {
+            if (k === 'ArrowDown' && !e.altKey && !e.metaKey && !e.ctrlKey) {
+                var first = shapeTiles(true)[0];
+                if (first) { consumeKey(e); setShapeRoving(first); first.focus({ preventScroll: true }); } else { e.stopPropagation(); }
+                return;
+            }
+            if (k === 'Enter') {
+                consumeKey(e);
+                var top = shapeTiles(true)[0];
+                if (top) { chooseShape(top.getAttribute('data-shape'), null); S.dom.root.focus({ preventScroll: true }); }
+                return;
+            }
+            var appMod = IS_MAC ? e.metaKey : e.ctrlKey, key = String(k || '').toLowerCase();
+            var passToApp = (appMod && !EDIT_OWNED_MOD_KEYS[key]) || (e.ctrlKey && key === 'tab') || /^f\d{1,2}$/.test(key) || k === 'Tab';
+            if (!passToApp) { e.stopPropagation(); }
+            return;
+        }
+        var tile = t && t.closest ? t.closest('.canvas-shape-tile') : null;
+        if (!tile || e.metaKey || e.ctrlKey || e.altKey) { return; }
+        if (k === 'Enter' || k === ' ') { e.stopPropagation(); return; }   // ボタンの押下（click）のまま — canvas の「文字を書く」・パンにしない
+        var tiles = shapeTiles(true), i = tiles.indexOf(tile), next = null;
+        if (k === 'ArrowRight') { next = tiles[i + 1]; }
+        else if (k === 'ArrowLeft') { next = tiles[i - 1]; }
+        else if (k === 'ArrowDown') { next = tileInNextRow(tiles, tile, 1); }
+        else if (k === 'ArrowUp') { next = tileInNextRow(tiles, tile, -1) || S.dom.shapesSearch; }
+        else if (k === 'Home') { next = tiles[0]; }
+        else if (k === 'End') { next = tiles[tiles.length - 1]; }
+        else { return; }
+        if (next && next !== tile) {
+            consumeKey(e);
+            if (next !== S.dom.shapesSearch) { setShapeRoving(next); }
+            next.focus({ preventScroll: true });
+            if (next.scrollIntoView) { next.scrollIntoView({ block: 'nearest' }); }
+        }
+    }
+
     // ── ポインタ操作 ──
 
     function itemElFrom(target) {
         var n = target && target.closest ? target.closest('.canvas-item') : null;
         return n && S.dom.itemsLayer.contains(n) ? n : null;
+    }
+
+    /**
+     * 画面の点 (cx, cy) で当たった target の item の要素（itemElFrom）。生存線の点線の当たる所（.canvas-lifeline-hit）に当たったときは、
+     * その下に描かれている実行中の箱（点線の上に置くもの — 生存線が手前の並び・手前のレイヤーにあっても）を当たったものにする
+     * （押す・ダブルクリック・右クリック・つなぐ先 — spec 20261207-1142-canvas-shapes-uml D4）。skipId の item・非表示 / ロックの item は飛ばす
+     */
+    function itemElAt(target, cx, cy, skipId) {
+        var n = itemElFrom(target);
+        if (!n || !target.closest('.canvas-lifeline-hit') || !document.elementsFromPoint) { return n; }
+        var list = document.elementsFromPoint(cx, cy);
+        for (var i = 0; i < list.length; i++) {
+            var m = itemElFrom(list[i]), mid = m ? m.getAttribute('data-id') : null;
+            if (!m || m === n || mid === skipId || m.classList.contains('canvas-item--locked') || m.classList.contains('canvas-item--hidden')) { continue; }
+            if (M.isActivation(M.findItem(S.doc, mid))) { return m; }
+        }
+        return n;
     }
 
     function onPointerDown(e) {
@@ -3687,14 +4317,31 @@
             return;
         }
 
+        // spec 20261207-1142-canvas-shapes-uml D4: 生存線の下の端の長さのハンドル — 上下へドラッグで点線の長さ（付いた線の端は world の
+        // 同じ高さのまま — 正典 resizeLifeline）。1 回の undo
+        var llh = t.closest && t.closest('.canvas-lifeline-handle');
+        var llit = llh && !S.readOnly ? M.findItem(S.doc, llh.getAttribute('data-id')) : null;
+        if (llit && M.isLifeline(llit)) {
+            e.preventDefault();
+            S.drag = { mode: 'resize', dir: 's', id: llit.id, sx: e.clientX, sy: e.clientY,
+                orig: { x: llit.x, y: llit.y, w: llit.w, h: llit.h }, ends: M.lifelineEndOffsets(S.doc, llit.id), acts: lifelineActsToFollow(llit), before: snapshot() };
+            capture(e);
+            updateFloatPanel();
+            return;
+        }
         var rh = t.closest && t.closest('.canvas-resize-handle');
         if (rh && !S.readOnly) {
             var rid = selectedIds()[0];
             var rit = M.findItem(S.doc, rid);
             if (rit) {
                 e.preventDefault();
+                var onLine = M.activationLifeline(S.doc, rit);
                 S.drag = { mode: 'resize', dir: rh.getAttribute('data-dir'), id: rid, sx: e.clientX, sy: e.clientY,
-                    orig: { x: rit.x, y: rit.y, w: rit.w, h: rit.h }, before: snapshot() };
+                    orig: { x: rit.x, y: rit.y, w: rit.w, h: rit.h }, before: snapshot(),
+                    // 生存線は大きさを変えても付いた線の端を world の同じ高さに・付いている実行中の箱を点線の上に（spec 20261207-1142-canvas-shapes-uml D4）
+                    ends: M.isLifeline(rit) ? M.lifelineEndOffsets(S.doc, rid) : null, acts: M.isLifeline(rit) ? lifelineActsToFollow(rit) : null,
+                    // 点線に付いた実行中の箱は、大きさを変える間も真ん中を点線の上に（幅は左右に同じだけ — 生存線から外れない）
+                    lineOf: onLine ? onLine.id : null };
                 capture(e);
                 updateFloatPanel();   // 大きさを変えている間は浮くパネルを隠す（round2 D14）
                 return;
@@ -3734,7 +4381,7 @@
             }
             return;
         }
-        var itemEl = itemElFrom(t);
+        var itemEl = itemElAt(t, e.clientX, e.clientY, null);   // 生存線の点線の下の実行中の箱も選べる（D4）
         if (itemEl) {
             var id = itemEl.getAttribute('data-id');
             var it = M.findItem(S.doc, id);
@@ -3782,10 +4429,39 @@
     function movingIds() {
         var set = Object.assign({}, S.selected);
         selectedItems().forEach(function (f) {
+            // spec 20261207-1142-canvas-shapes-uml D4: 生存線は点線の上の実行中の箱と一緒に動く（線の端は付く位置のまま付いていく）
+            if (M.isLifeline(f)) { lifelineActsToFollow(f).forEach(function (id) { set[id] = true; }); }
             if (f.type !== 'frame') { return; }
             pickableIds(M.itemsInRect(S.doc, { x: f.x, y: f.y, w: f.w, h: f.h }, true), false).forEach(function (id) { set[id] = true; });
         });
         return Object.keys(set);
+    }
+
+    /**
+     * 生存線 l と一緒に動く実行中の箱（点線に付いているもの — 正典 CanvasModel.lifelineActivationIds。非表示・ロックのレイヤーのものは
+     * 動かさない — フレームの中身と同じ）。動かす（movingIds）・大きさを変える（点線の x が動いても付いたまま — resizeLifeline）
+     */
+    function lifelineActsToFollow(l) {
+        return pickableIds(M.lifelineActivationIds(S.doc, l.id), false);
+    }
+
+    /**
+     * 実行中の箱 it を、近くの生存線の点線（画面で ACTIVATION_SNAP_PX 以内 — 正典 CanvasModel.lifelineSnap）に吸い付ける（D4）。
+     * 非表示・ロックのレイヤーの生存線には付けない。箱は点線の上に描く: 同じレイヤーで生存線より奥にあれば手前へ出す（呼ぶ側と同じ
+     * 1 回の undo — 点線の当たる所が箱を覆わない。別のレイヤーの生存線の下の箱は itemElAt が当たったものにする）。変えたら true
+     */
+    function snapActivation(it) {
+        if (!M.isActivation(it)) { return false; }
+        var info = M.layerInfo(S.doc);
+        var sn = M.lifelineSnap(S.doc, it, ACTIVATION_SNAP_PX / S.view.scale, { canUse: function (l) { return canPick(info, l); } });
+        if (!sn) { return false; }
+        var changed = false;
+        if (sn.x !== it.x) { M.updateItem(S.doc, it.id, { x: sn.x }); changed = true; }
+        if (M.layerIndexOf(info, it) === M.layerIndexOf(info, sn.lifeline) && S.doc.items.indexOf(it) < S.doc.items.indexOf(sn.lifeline)) {
+            M.bringToFront(S.doc, [it.id]);
+            changed = true;
+        }
+        return changed;
     }
 
     /**
@@ -3814,6 +4490,9 @@
             var m = M.findItem(S.doc, mid);
             if (m) { S.drag.orig[mid] = { x: m.x, y: m.y }; }
         });
+        // 実行中の箱 1 つだけを動かす: 近くの生存線の点線に吸い付く（spec 20261207-1142-canvas-shapes-uml D4 — onPointerMove）
+        var only = S.drag.ids.length === 1 ? M.findItem(S.doc, S.drag.ids[0]) : null;
+        S.drag.snapAct = M.isActivation(only) ? only.id : null;
     }
 
     /**
@@ -3831,9 +4510,9 @@
         if (!it && stickId && stickId !== exceptId) {
             var st = M.findItem(S.doc, stickId), pad = EDGE_END_STICK / S.view.scale;
             // 非表示・ロックのレイヤーの item には付けたままにしない（線はそこへ付け直せない — spec 20261207-1141-canvas-layers D5）。上に
-            // ロックの item が描かれている所でも付けない（見えているのはロックの item — connectTargetAt と同じ）
-            if (st && canPick(M.layerInfo(S.doc), st) && w.x >= st.x - pad && w.x <= st.x + st.w + pad && w.y >= st.y - pad && w.y <= st.y + st.h + pad &&
-                !lockedCoverAt(cx, cy, hitLayerIndex(st))) {
+            // ロックの item が描かれている所でも付けない（見えているのはロックの item — connectTargetAt と同じ）。すぐ外 = 見えている所の
+            // すぐ外（生存線は名前の箱と点線 — 点線の横の何も無い所で離せば引きはがせる: itemCoversPoint）
+            if (st && canPick(M.layerInfo(S.doc), st) && itemCoversPoint(st, w.x, w.y, pad) && !lockedCoverAt(cx, cy, hitLayerIndex(st))) {
                 return { item: st.id, anchor: M.anchorAt(st, w.x, w.y), point: null, el: S.itemCache[st.id] ? S.itemCache[st.id].el : null };
             }
         }
@@ -3859,13 +4538,16 @@
         return pointEndInsideOther(doc, e, 'from') || pointEndInsideOther(doc, e, 'to');
     }
 
-    /** 線 e の which の端が点で、もう片方の端が付いた item の箱の中（縁を含む）にあるか */
+    /**
+     * 線 e の which の端が点で、もう片方の端が付いた item の見えている所（箱の中・縁を含む — 生存線は名前の箱と点線だけ: itemCoversPoint。
+     * 点線から横へ出る短い線 — UML の lost / found のメッセージ — は線になる）にあるか
+     */
     function pointEndInsideOther(doc, e, which) {
         if (!M.isPointEnd(e, which)) { return false; }
         var oid = e[which === 'from' ? 'to' : 'from'];
         var it = oid !== undefined && oid !== null && oid !== '' ? M.findItem(doc, String(oid)) : null;
         var p = e[which + 'Point'];
-        return !!it && p.x >= it.x && p.x <= it.x + it.w && p.y >= it.y && p.y <= it.y + it.h;
+        return !!it && itemCoversPoint(it, p.x, p.y, 0);
     }
 
     /** 線の端の world の基準の点（付く位置・中心・点 — 仮の線の始まり） */
@@ -3922,6 +4604,7 @@
                 var o = d.orig[id];
                 if (o) { M.updateItem(S.doc, id, { x: o.x + dx, y: o.y + dy }); moved[id] = true; }
             });
+            if (d.snapAct) { snapActivation(M.findItem(S.doc, d.snapAct)); }   // D4: 点線に吸い付く（離した所がそのまま置く所）
             // 線の点の端（spec 20261207-1140-canvas-lines: 線ごと動かす）— 前に動かした分との差だけ
             if (d.edgeIds && d.edgeIds.length && (dx !== d.applied.dx || dy !== d.applied.dy)) {
                 M.moveEdges(S.doc, d.edgeIds, dx - d.applied.dx, dy - d.applied.dy);
@@ -3930,14 +4613,30 @@
             renderPositions(moved);
         } else if (d.mode === 'resize') {
             var rdx = (e.clientX - d.sx) / S.view.scale, rdy = (e.clientY - d.sy) / S.view.scale;
-            var o2 = d.orig, MIN = 20;
+            // 小さい形（同期バー・実行中の箱 — spec 20261207-1142-canvas-shapes-uml）は今の大きさより小さくしない範囲で（20px に跳ねない）
+            var o2 = d.orig, MINW = Math.min(20, o2.w), MINH = Math.min(20, o2.h);
             var x = o2.x, y = o2.y, w = o2.w, h = o2.h;
-            if (d.dir.indexOf('e') >= 0) { w = Math.max(MIN, o2.w + rdx); }
-            if (d.dir.indexOf('s') >= 0) { h = Math.max(MIN, o2.h + rdy); }
-            if (d.dir.indexOf('w') >= 0) { w = Math.max(MIN, o2.w - rdx); x = o2.x + o2.w - w; }
-            if (d.dir.indexOf('n') >= 0) { h = Math.max(MIN, o2.h - rdy); y = o2.y + o2.h - h; }
-            M.updateItem(S.doc, d.id, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
+            if (d.dir.indexOf('e') >= 0) { w = Math.max(MINW, o2.w + rdx); }
+            if (d.dir.indexOf('s') >= 0) { h = Math.max(MINH, o2.h + rdy); }
+            if (d.dir.indexOf('w') >= 0) { w = Math.max(MINW, o2.w - rdx); x = o2.x + o2.w - w; }
+            if (d.dir.indexOf('n') >= 0) { h = Math.max(MINH, o2.h - rdy); y = o2.y + o2.h - h; }
             var one = {}; one[d.id] = true;
+            if (d.ends) {
+                // 生存線（D4）: 点線の長さは 40〜20000px（上の端を動かすときは下の端をそのまま）。付いた線の端は world の同じ高さ、
+                // 付いている実行中の箱は新しい点線の上（幅を変えて点線の x が動いても付いたまま）
+                var ch = M.clampLifelineHeight(Math.round(h));
+                if (d.dir.indexOf('n') >= 0) { y = o2.y + o2.h - ch; }
+                M.resizeLifeline(S.doc, d.id, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: ch }, d.ends, d.acts || []);
+                (d.acts || []).forEach(function (aid) { one[aid] = true; });
+            } else if (d.lineOf && M.findItem(S.doc, d.lineOf)) {
+                // 点線に付いた実行中の箱（D4）: 真ん中の x は点線のまま（幅は左右に同じだけ変わる — 横にぶれても生存線から外れない。
+                // 幅が変わらない間は x も元のまま — 奇数の幅の丸めで 1px 跳ねない）
+                var line = M.findItem(S.doc, d.lineOf), aw = Math.round(w);
+                var ax = aw === o2.w ? o2.x : Math.round(line.x + line.w / 2 - aw / 2);
+                M.updateItem(S.doc, d.id, { x: ax, y: Math.round(y), w: aw, h: Math.round(h) });
+            } else {
+                M.updateItem(S.doc, d.id, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
+            }
             renderPositions(one);
         } else if (d.mode === 'connect') {
             var from = M.findItem(S.doc, d.from);
@@ -4009,6 +4708,8 @@
             var n = itemElFrom(list[i]);
             // 非表示・ロックのレイヤーの item（ポインタも受けないが、念のため印でも見る）
             if (n && n.getAttribute('data-id') !== fromId && !n.classList.contains('canvas-item--locked') && !n.classList.contains('canvas-item--hidden')) {
+                // 生存線の点線の当たる所の下の実行中の箱（メッセージは箱に付ける — spec 20261207-1142-canvas-shapes-uml D4）
+                n = itemElAt(list[i], cx, cy, fromId);
                 return lockedCoverAt(cx, cy, hitLayerIndex(M.findItem(S.doc, n.getAttribute('data-id')))) ? null : n;
             }
         }
@@ -4049,8 +4750,9 @@
             } else {
                 var target = inCanvasArea(e.clientX, e.clientY) ? connectTargetAt(e.clientX, e.clientY, d.from) : null;
                 if (target) {
-                    var to = target.getAttribute('data-id');
-                    var edge = change(function () { return M.addEdge(S.doc, d.from, to); });
+                    var to = target.getAttribute('data-id'), at = toWorld(e.clientX, e.clientY);
+                    // 生存線へは離した高さに付く（spec 20261207-1142-canvas-shapes-uml D4 — ほかは今までどおり中心どうし）
+                    var edge = change(function () { return M.addEdge(S.doc, d.from, to, lifelineAnchors(M.findItem(S.doc, d.from), M.findItem(S.doc, to), at)); });
                     if (edge) { setSelection([], [edge.id]); }
                 } else if (e.type === 'pointerup' && connectMenuAllowedAt(d, e.clientX, e.clientY)) {
                     // 何もない所で離した: そこに作るものの候補を出す（選ぶまで何も作らない。仮の線は出したまま）
@@ -4127,7 +4829,7 @@
     function onDblClick(e) {
         if (S.editing && S.editing.el.contains(e.target)) { return; }
         var eg = e.target.closest && e.target.closest('.canvas-edge');
-        var itemEl = eg ? null : itemElFrom(e.target);
+        var itemEl = eg ? null : itemElAt(e.target, e.clientX, e.clientY, null);   // 生存線の点線の下の実行中の箱（D4）
         // spec 20261207-1141-canvas-layers D5: 当たったもの（ロックの item の下の item・線・何も無い所）の上にロックの item が描かれて
         // いれば何もしない — 見えているのはロックの item（文字を書かない・付箋を作らない。隠れた所に文字を打たせない）
         var hitObj = eg ? M.findEdge(S.doc, eg.getAttribute('data-edge-id')) : (itemEl ? M.findItem(S.doc, itemEl.getAttribute('data-id')) : null);
@@ -4138,7 +4840,9 @@
             if (!it) { return; }
             if (it.type === 'link') { openLink(it.link, false); return; }
             if (it.type === 'file') { openFileCard(it); return; }   // round2 D3: host が files/ の中か確かめて開く
-            startEdit(it.id);
+            // spec 20261207-1142-canvas-shapes-uml D3: クラスはダブルクリックした区画を書く
+            var secEl = e.target.closest ? e.target.closest('.canvas-class-section') : null;
+            startEdit(it.id, secEl ? Number(secEl.getAttribute('data-section')) : 0);
             return;
         }
         if (e.target.closest && (e.target.closest('.canvas-overlay .canvas-selection-box'))) { return; }
@@ -4183,6 +4887,8 @@
             S.arrowsDown[e.key] = true;
             if (e.repeat) { S.arrowRepeatAt[e.key] = Date.now(); } else { delete S.arrowRepeatAt[e.key]; }
         }
+        // 図形の一覧の見本をドラッグしている途中の Esc: 置かずにやめる（spec 20261207-1142-canvas-shapes-uml D2）
+        if (e.key === 'Escape' && !(e.isComposing || e.keyCode === 229) && cancelPaletteDrag()) { consumeKey(e); return; }
         // ポップアップ・メニューが出ている間のキーはそれだけが受ける（false = 閉じたので、いつもどおり処理する）
         if (S.linkPicker && onLinkPickerKey(e)) { return; }
         if (S.ctxMenu && onContextMenuKey(e)) { return; }
@@ -4195,12 +4901,30 @@
         if (S.dom.layersPanel.contains(e.target)) {
             if (e.isComposing || e.keyCode === 229 || !(mod && !e.altKey && /^[zZyY]$/.test(e.key))) { return; }
         }
+        // 図形の一覧の中のキー（spec 20261207-1142-canvas-shapes-uml D2 — 一覧が処理したキーは onShapesPanelKey が止める）も同じ: canvas が
+        // 受けるのは undo / redo だけ（検索欄の文字の undo は検索欄のもの — onShapesPanelKey が止める）。ほかは外へ通す
+        if (S.dom.shapesPanel.contains(e.target)) {
+            if (e.isComposing || e.keyCode === 229 || !(mod && !e.altKey && /^[zZyY]$/.test(e.key))) { return; }
+        }
         if (S.editing) {
             // IME の変換中（変換を確定する Enter・取り消す Escape）は編集を終えない（notes-file-panel.js の NFR-TKN-03 と同じ判定）
             if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
             if (e.key === 'Escape' || (e.key === 'Enter' && (mod || S.editing.kind === 'edge'))) {
                 consumeKey(e);
                 commitEdit();
+                return;
+            }
+            // spec 20261207-1142-canvas-shapes-uml D3: クラスの区画は Tab / Shift+Tab で次 / 前の区画へ（書いた文字は決める。端から外へは
+            // 書くのをやめて選んだまま — 区画ごとに 1 回の undo）
+            var edSec = S.editing.kind === 'item' ? S.editing.section : null;
+            if (e.key === 'Tab' && !mod && !e.altKey && typeof edSec === 'number') {
+                consumeKey(e);
+                var edId = S.editing.id, step = e.shiftKey ? -1 : 1, nextSec = edSec + step;
+                commitEdit();
+                // この版が書けない区画（新しい版の形 — isEditableClassSection）は飛ばす
+                var edIt = M.findItem(S.doc, edId);
+                while (nextSec >= 0 && nextSec <= 2 && !M.isEditableClassSection(edIt, nextSec)) { nextSec += step; }
+                if (nextSec >= 0 && nextSec <= 2) { startEdit(edId, nextSec); }
                 return;
             }
             // 文字の入力・カーソル移動・文字の undo / コピーは編集欄のもの（外の面・VS Code に渡さない）。
@@ -4286,6 +5010,9 @@
             render();
             return;
         }
+        // 図形の一覧でつなぐ形を選んでいる間（spec 20261207-1142-canvas-shapes-uml D2 — 案内「Esc でやめる」）: 一覧の外（ツールバー・
+        // canvas の面）に focus があっても Esc でやめる（何も置かない。一覧の中の Esc は onShapesPanelKey）
+        if (k === 'Escape' && S.shapePick) { consumeKey(e); cancelShapePick(); return; }
         // 線を引くモード（D4）: Esc でやめる（選んでいる線は選んだまま）
         if (k === 'Escape' && S.lineMode) { consumeKey(e); setLineMode(false); return; }
         if (k === 'Escape') { setSelection([]); return; }
@@ -4431,7 +5158,10 @@
      * clipboard のイベントが canvas の操作でないか: 「リンクを置く」の中・レイヤーの一覧の中（名前の入力欄の文字のコピー・貼り付け —
      * spec 20261207-1141-canvas-layers。ボタンの上のコピーも canvas のものを写さない）
      */
-    function inOwnField(e) { return inLinkPicker(e) || !!(e && e.target && S.dom.layersPanel.contains(e.target)); }
+    function inOwnField(e) {
+        // 図形の一覧の検索欄の文字のコピー・貼り付けも（spec 20261207-1142-canvas-shapes-uml D2）
+        return inLinkPicker(e) || !!(e && e.target && (S.dom.layersPanel.contains(e.target) || S.dom.shapesPanel.contains(e.target)));
+    }
 
     function onCopy(e) {
         if (S.editing || inOwnField(e)) { return; }
@@ -4584,6 +5314,8 @@
         if (a === 'line-tool') { setLineMode(!S.lineMode); S.dom.root.focus({ preventScroll: true }); return; }
         // spec 20261207-1141-canvas-layers D2: レイヤーの一覧の開け閉め（focus は押したボタンのまま — キーボードで続けて一覧へ Tab で入れる）
         if (a === 'layers') { setLayersPanelOpen(!S.layersOpen); return; }
+        // spec 20261207-1142-canvas-shapes-uml D2: 左の図形の一覧の開け閉め（focus は押したボタンのまま — キーボードで続けて一覧へ Tab で入れる）
+        if (a === 'shapes') { setShapesPanelOpen(!S.shapesOpen); return; }
         if (/^add-/.test(a)) { setLineMode(false); }
         var n = S.doc.items.length % 5;
         var c = viewCenterWorld();
@@ -4699,6 +5431,7 @@
         // レイヤーの一覧の並べ替え・名前の入力もやめる（そのレイヤーが無くなっているかもしれない — spec 20261207-1141-canvas-layers）
         endLayerDrag();
         if (S.layerRename) { cancelLayerRename(); }
+        endPaletteDrag();   // 図形の一覧からのドラッグもやめる（spec 20261207-1142-canvas-shapes-uml）
     }
 
     // ── init ──
@@ -4720,12 +5453,11 @@
             var ed = S.editing;
             var text = editedText(ed.el);
             endEditDom();
-            if (!S.readOnly && M.isWritable(S.doc)) {
-                if (ed.kind === 'item') { M.updateItem(S.doc, ed.id, { text: text }); } else { M.updateEdge(S.doc, ed.id, { label: text }); }
-            }
+            if (!S.readOnly && M.isWritable(S.doc)) { applyEditedText(ed, text); }
         }
         clearTimeout(S.cutFallbackTimer);
         clearTimeout(S.pasteFallbackTimer);
+        endPaletteDrag();   // 図形の一覧からのドラッグの見本を残さない（spec 20261207-1142-canvas-shapes-uml）
         flushSave();
         S.listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); });
         if (S.resizeObserver) { S.resizeObserver.disconnect(); }
@@ -4782,9 +5514,16 @@
             layerRename: null,   // 名前を書いている行 { id, input }（startLayerRename）
             layerDrag: null,     // 一覧の行を並べ替えているドラッグ { id, sy, moved, gap }（onLayersPanelPointerDown）
             suppressLayerClick: false,   // 並べ替えのドラッグを離した直後の click を「選ぶ」にしない
+            // spec 20261207-1142-canvas-shapes-uml D2（どれもファイルには入れない）
+            shapesOpen: false,   // 左の図形の一覧を開いているか（setShapesPanelOpen）
+            shapePick: null,     // つなぐ候補の「図形…」で形を選んでいる { target, opened }（startShapePick）
+            paletteDrag: null,   // 図形の一覧の見本のドラッグ { shape, sx, sy, moved, ghost }（onShapesPanelPointerDown）
+            suppressShapeClick: false,   // 見本のドラッグを離した直後の click を「置く」にしない
+            shapeRoving: null,   // 図形の一覧の Tab の止まる見本の形（setShapeRoving）
             resizeObserver: null // viewport の大きさが変わったら浮くパネルを置き直す（Notes の側のパネルの開け閉め）
         };
         S.dom = buildDom(container);
+        buildShapesPanel();
         load(opts.content);
 
         var vp = S.dom.viewport;
@@ -4832,6 +5571,17 @@
         on(window, 'pointermove', onLayerDragMove);
         on(window, 'pointerup', onLayerDragUp);
         on(window, 'pointercancel', onLayerDragUp);
+        // spec 20261207-1142-canvas-shapes-uml D2: 図形の一覧。押しても focus は動かさない（検索欄を除く — レイヤーの一覧と同じ）。
+        // 見本のドラッグで落とした所に置く。既定の右クリックのメニューは検索欄だけ
+        var sp = S.dom.shapesPanel;
+        on(sp, 'mousedown', function (e) { if (e.target !== S.dom.shapesSearch) { e.preventDefault(); } });
+        on(sp, 'click', onShapesPanelClick);
+        on(sp, 'keydown', onShapesPanelKey);
+        on(sp, 'pointerdown', onShapesPanelPointerDown);
+        on(sp, 'contextmenu', function (e) { if (e.target !== S.dom.shapesSearch) { e.preventDefault(); } e.stopPropagation(); });
+        on(window, 'pointermove', onPaletteDragMove);
+        on(window, 'pointerup', onPaletteDragUp);
+        on(window, 'pointercancel', onPaletteDragUp);
         // つなぐ先の候補の外を押した: 何も作らずに閉じる（capture — 押した所のいつもの処理より先に）
         on(window, 'pointerdown', function (e) {
             if (S && S.connectMenu && !S.connectMenu.el.contains(e.target)) { closeConnectMenu(); }
@@ -4840,13 +5590,17 @@
             if (S && S.linkPicker && !S.linkPicker.el.contains(e.target)) { closeLinkPicker(); }
             // 浮くパネルの選択肢も、パネルの外を押したら閉じる（round2 D14）
             if (S && S.floatPop && !S.dom.floatPanel.contains(e.target)) { closeFloatPop(false); }
+            // 図形の一覧で形を選んでいる間（つなぐ候補の「図形…」）に一覧の外を押した: 何も置かずにやめる（spec 20261207-1142-canvas-shapes-uml D2）。
+            // ツールバーの「図形」は除く — その click が一覧を閉じ、選ぶ形もやめる（setShapesPanelOpen。ここで先に閉じると click が開き直す）
+            if (S && S.shapePick && !S.dom.shapesPanel.contains(e.target) && !isShapesToolButton(e.target)) { cancelShapePick(false); }
         }, true);
         // webview から focus が出た・閉じる: 編集中の文字ごと保存する（D6）
-        on(window, 'blur', function () { if (S) { S.spaceDown = false; S.arrowsDown = {}; saveEditingTextNow(); } });
+        on(window, 'blur', function () { if (S) { S.spaceDown = false; S.arrowsDown = {}; endPaletteDrag(); saveEditingTextNow(); } });
         on(window, 'pagehide', function () { if (S) { saveEditingTextNow(); } });
         on(window, 'resize', function () { if (S) { scheduleMinimap(); updateFloatPanel(); } });
         if (typeof ResizeObserver === 'function') {
-            S.resizeObserver = new ResizeObserver(function () { if (S) { updateFloatPanel(); } });
+            // viewport の大きさが変わった（Notes の側のパネル・左右の一覧の開け閉め）: 浮くパネルとミニマップの「見えている範囲」の枠
+            S.resizeObserver = new ResizeObserver(function () { if (S) { updateFloatPanel(); scheduleMinimap(); } });
             S.resizeObserver.observe(S.dom.viewport);
         }
 
@@ -4878,6 +5632,8 @@
         getSelection: function () { return S ? { items: selectedIds(), edges: Object.keys(S.selectedEdges) } : null; },
         /** レイヤーの画面の状態（spec 20261207-1141-canvas-layers — ファイルに入れないもの）: { active: 今選んでいるレイヤーの id, open: 一覧を開いているか } */
         getLayerState: function () { return S ? { active: S.doc ? M.layerInfo(S.doc).list[activeLayerIndex(M.layerInfo(S.doc))].id : null, open: !!S.layersOpen } : null; },
+        /** 図形の一覧の画面の状態（spec 20261207-1142-canvas-shapes-uml D2 — ファイルに入れないもの）: { open: 開いているか, picking: つなぐ形を選んでいるか } */
+        getShapesState: function () { return S ? { open: !!S.shapesOpen && !S.readOnly, picking: !!S.shapePick } : null; },
         /** item（無ければ矢印）を選んで viewport の真ん中に出す（検索の結果から開いたとき）。見つからなければ false */
         focusItem: function (id) { return S ? focusItem(id) : false; },
         /** 画面座標にリンクカードを置く（D&D の受け口から使う） */

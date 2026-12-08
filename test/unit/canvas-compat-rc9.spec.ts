@@ -356,3 +356,115 @@ test.describe('LY-AC-4 rc.9 との互換（レイヤー）', () => {
         expect(CM.serializeCanvas(CM.parseCanvas(text).canvas)).toBe(text);
     });
 });
+
+// spec 20261207-1142-canvas-shapes-uml D1 / D3 / D5（SH-AC-5）: 新しい図形の形・矢じりの形を使った canvas は version 3（rc.9 は知らない形を
+// 四角・既定の矢じりに直して捨てるので読み取り専用で開く — 消えない）。クラスの区画 sections だけ（形を変えた図形・貼った写し）なら 2（rc.9 は
+// 知らない欄として残す — 編集しても消えない）。rc.9 の写し（test/fixtures/canvas-compat/canvas-model-rc9.js）で確かめる
+test.describe('SH-AC-5 rc.9 との互換（図形・UML・矢じり）', () => {
+    /** クラス図（3 クラス・汎化と集約）とシーケンス図（生存線 3 本・実行中の箱・メッセージ 4 本）を、この版の canvas-model で描いた canvas */
+    const diagrams = () => {
+        const c = CM.createCanvas({ id: 'uml', title: 'UML' });
+        const k1 = CM.addItem(c, 'shape', { id: 'k1', shape: 'uml-class', text: 'Animal', x: 0, y: 0 });
+        CM.addItem(c, 'shape', { id: 'k2', shape: 'uml-class', text: 'Dog', x: -150, y: 300 });
+        CM.addItem(c, 'shape', { id: 'k3', shape: 'uml-class', text: 'Owner', x: 400, y: 0 });
+        CM.setClassSection(c, 'k1', 1, '- name: string');
+        CM.setClassSection(c, 'k1', 2, '+ speak()');
+        CM.addEdge(c, 'k2', 'k1', { toEnd: 'triangle' });                       // 汎化
+        CM.addEdge(c, 'k3', 'k1', { fromEnd: 'diamond', toEnd: 'none' });       // 集約
+        CM.addEdge(c, 'k3', 'k2', { fromEnd: 'diamond-filled', toEnd: 'none', route: 'elbow' });   // コンポジション
+        ['A', 'B', 'C'].forEach((id, i) => CM.addItem(c, 'shape', { id, shape: 'uml-lifeline', text: id, x: 900 + i * 250, y: 0 }));
+        const act = CM.addItem(c, 'shape', { id: 'act', shape: 'uml-activation', x: 1150 + 60 - 8, y: 120 });
+        const at = (id: string, y: number) => CM.anchorAt(CM.findItem(c, id), CM.findItem(c, id).x + 60, y);
+        CM.addEdge(c, 'A', 'B', { fromAnchor: at('A', 120), toAnchor: at('B', 120), label: '1: 呼ぶ' });
+        CM.addEdge(c, 'B', 'C', { fromAnchor: at('B', 160), toAnchor: at('C', 160), label: '2: 頼む' });
+        CM.addEdge(c, 'C', 'B', { fromAnchor: at('C', 200), toAnchor: at('B', 200), style: 'dashed', label: '3: 返す' });
+        CM.addEdge(c, 'B', 'A', { fromAnchor: at('B', 240), toAnchor: at('A', 240), style: 'dashed', label: '4: 返す' });
+        expect(CM.lifelineActivationIds(c, 'B')).toEqual([act.id]);
+        expect(k1.sections).toEqual(['Animal', '- name: string', '+ speak()']);
+        return c;
+    };
+
+    test('SH-AC-5: 新しい図形の形・クラスの区画・矢じりの三角 / ひし形を使った canvas は version 3 — rc.9 は読み取り専用で開き（中身は書いたまま見える）、書き出し・変更を拒む。書ける version だったら rc.9 は形・矢じりを既定に直して捨てる（だから 3）', () => {
+        const text = CM.serializeCanvas(diagrams());
+        const out = JSON.parse(text);
+        expect(out.version).toBe(3);
+        const r9 = RC9.parseCanvas(text);
+        expect(r9).toMatchObject({ ok: true, readOnly: true, error: 'unknown-version' });
+        expect(r9.canvas).toEqual(out);   // 形・区画・矢じり・付く位置はそのまま見える
+        expect(RC9.isWritable(r9.canvas)).toBe(false);
+        expect(() => RC9.serializeCanvas(r9.canvas)).toThrow();
+        expect(() => RC9.updateItem(r9.canvas, 'k1', { text: 'x' })).toThrow();
+        expect(() => RC9.moveItems(r9.canvas, ['A'], 10, 0)).toThrow();
+        expect(() => RC9.updateEdge(r9.canvas, out.edges[0].id, { label: 'x' })).toThrow();
+        // 見張り: rc.9 が書ける version で読んだら、知らない形は四角に・知らない矢じりは既定に直される（消える）
+        const asV2 = RC9.fromObject({ ...out, version: 2 }).canvas;
+        expect(asV2.items.map((it: any) => it.shape)).toEqual(out.items.map(() => 'rect'));
+        expect(asV2.edges.slice(0, 3).map((e: any) => [e.fromEnd, e.toEnd])).toEqual([[undefined, undefined], [undefined, 'none'], [undefined, 'none']]);
+        // この版で読み直すと同じ文字列（何も消えていない）
+        expect(CM.serializeCanvas(CM.parseCanvas(text).canvas)).toBe(text);
+        // 形ごと・矢じりの形ごとにも: rc.9 の一覧に無い値は 3（rc.9 の一覧にある値なら 1 のまま）
+        for (const shape of CM.SHAPES) {
+            const c = CM.createCanvas({ id: 's' });
+            CM.addItem(c, 'shape', { shape });
+            const t = CM.serializeCanvas(c);
+            expect(JSON.parse(t).version, shape).toBe(RC9.SHAPES.includes(shape) ? 1 : 3);
+            expect(RC9.parseCanvas(t).readOnly, shape).toBe(!RC9.SHAPES.includes(shape));
+        }
+        for (const kind of CM.EDGE_ENDS) {
+            const c = CM.createCanvas({ id: 'e' });
+            CM.addItem(c, 'shape', { id: 'a' });
+            CM.addItem(c, 'shape', { id: 'b', x: 300 });
+            CM.addEdge(c, 'a', 'b', { fromEnd: kind });
+            const t = CM.serializeCanvas(c);
+            expect(JSON.parse(t).version, kind).toBe(RC9.EDGE_ENDS.includes(kind) ? 1 : 3);
+            expect(RC9.parseCanvas(t).readOnly, kind).toBe(!RC9.EDGE_ENDS.includes(kind));
+        }
+    });
+
+    test('SH-AC-5: クラスの区画の欄 sections だけを持つ canvas（クラスから形を変えた図形の写しを今までの canvas に貼った）は version 2 — rc.9 は書ける canvas として開き、読んで書いても同じ文字列。rc.9 で動かす・名前を変える・貼るをしても区画は消えず、この版でクラスに戻すと区画が戻る（名前は rc.9 で変えた text）', () => {
+        const src = diagrams();
+        CM.updateItem(src, 'k1', { shape: 'rect' });
+        const dst = CM.createCanvas({ id: 'old' });
+        CM.addItem(dst, 'sticky', { id: 'n', text: 'メモ' });
+        CM.pasteFragment(dst, CM.extractFragment(src, ['k1']), 0, 0);
+        const text = CM.serializeCanvas(dst);
+        const out = JSON.parse(text);
+        expect(out.version).toBe(2);
+        const kid = out.items[1].id;
+        expect(out.items[1]).toMatchObject({ shape: 'rect', text: 'Animal', sections: ['Animal', '- name: string', '+ speak()'] });
+        const r9 = RC9.parseCanvas(text);
+        expect(r9).toMatchObject({ ok: true, readOnly: false });
+        expect(RC9.serializeCanvas(r9.canvas)).toBe(text);
+        RC9.moveItems(r9.canvas, [kid], 30, 0);
+        RC9.updateItem(r9.canvas, kid, { text: 'Pet' });
+        const pasted = RC9.pasteFragment(r9.canvas, RC9.extractFragment(r9.canvas, [kid]), 40, 40);
+        const t9 = RC9.serializeCanvas(r9.canvas);
+        expect(JSON.parse(t9).version).toBe(2);
+        const back = CM.parseCanvas(t9).canvas;
+        for (const id of [kid, pasted[0]]) {
+            expect(CM.findItem(back, id)).toMatchObject({ shape: 'rect', text: 'Pet', sections: ['Animal', '- name: string', '+ speak()'] });
+            CM.updateItem(back, id, { shape: 'uml-class' });
+            expect(CM.findItem(back, id).sections).toEqual(['Pet', '- name: string', '+ speak()']);
+        }
+        expect(CM.findItem(back, kid).x).toBe(30);
+        expect(JSON.parse(CM.serializeCanvas(back)).version).toBe(3);   // クラスに戻したので 3（rc.9 では見るだけ）
+    });
+
+    test('SH-AC-5: 範囲の外の h の生存線を読んで書いた canvas（h を収め、付いた線の端に付く位置を書き足す — 実装のレビューの指摘 2026-12-08）も version 3 — rc.9 は読み取り専用で開き、書いたまま見える（付く位置の知らない欄・形の違う付く位置も）', () => {
+        const ll = (id: string, x: number) => ({ id, type: 'shape', x, y: 0, w: 120, h: 30000, text: id, color: 'blue', shape: 'uml-lifeline' });
+        const text = savedByThisVersion({ version: 3, id: 'c', title: '', items: [ll('A', 0), ll('B', 300)], edges: [
+            { id: 'm1', from: 'A', to: 'B' },
+            { id: 'm2', from: 'A', fromAnchor: { x: 0.5, y: 0.1, item: 'A', snap: true }, to: 'B', toAnchor: 'mid-dock' },
+        ] });
+        const out = JSON.parse(text);
+        expect(out.version).toBe(3);
+        expect(out.items.map((it: any) => it.h)).toEqual([20040, 20040]);
+        expect(out.edges[0]).toMatchObject({ fromAnchor: { x: 0.5, item: 'A' }, toAnchor: { x: 0.5, item: 'B' } });   // 書き足した付く位置
+        expect(out.edges[1]).toMatchObject({ fromAnchor: { snap: true }, toAnchor: 'mid-dock' });
+        const r9 = RC9.parseCanvas(text);
+        expect(r9).toMatchObject({ ok: true, readOnly: true, error: 'unknown-version' });
+        expect(r9.canvas).toEqual(out);
+        expect(() => RC9.serializeCanvas(r9.canvas)).toThrow();
+        expect(CM.serializeCanvas(CM.parseCanvas(text).canvas)).toBe(text);
+    });
+});

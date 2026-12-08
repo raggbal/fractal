@@ -274,7 +274,9 @@ test.describe('canvas の線（spec 20261207-1140-canvas-lines）', () => {
         await page.keyboard.press('Escape');
         for (const l of [l1, l2]) {
             await clickEdge(page, l.id);
+            // 終点の矢じりは形の選択肢（spec 20261207-1142-canvas-shapes-uml D5）から「なし」
             await opBtn(page, 'edge-end-arrow').click();
+            await pop(page).locator('[data-float-value="none"]').click();
             await opBtn(page, 'edge-style').click();
             await pop(page).locator('[data-float-value="dashed"]').click();
         }
@@ -574,8 +576,9 @@ test.describe('canvas の線（spec 20261207-1140-canvas-lines）', () => {
         expect(parseFloat((await lab.getAttribute('y'))!)).toBeCloseTo(g.my - 6, 6);
         expect(pts.some((p, i) => i + 1 < pts.length && Math.min(p.x, pts[i + 1].x) <= g.mx && g.mx <= Math.max(p.x, pts[i + 1].x) &&
             Math.min(p.y, pts[i + 1].y) <= g.my && g.my <= Math.max(p.y, pts[i + 1].y))).toBe(true);
-        // 矢印・点線も折れ線のまま効く（矢じりは端の線分の向き）
+        // 矢印・点線も折れ線のまま効く（矢じりは端の線分の向き）。始点の矢じりは形の選択肢（spec 20261207-1142-canvas-shapes-uml D5）から「矢印」
         await opBtn(page, 'edge-start-arrow').click();
+        await pop(page).locator('[data-float-value="arrow"]').click();
         await opBtn(page, 'edge-style').click();
         await pop(page).locator('[data-float-value="dotted"]').click();
         await expect.poll(() => edgeOf(page, 'e')).toMatchObject({ route: 'elbow', fromEnd: 'arrow', style: 'dotted', label: '呼ぶ' });

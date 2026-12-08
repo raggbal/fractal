@@ -4,7 +4,7 @@
 //    host（notes-file-manager / outlinerProvider 相当）・MCP・webview はすべてこのファイルを呼ぶ。
 //
 // 形（D1）:
-//   { version: 1 | 2 | 3, id, title, items: [{ id, type, x, y, w, h, text?, color?, shape?, link?, src?, name?, size?, layer? }],
+//   { version: 1 | 2 | 3, id, title, items: [{ id, type, x, y, w, h, text?, color?, shape?, sections?, link?, src?, name?, size?, layer? }],
 //     edges: [{ id, from?, fromAnchor?, fromPoint?, to?, toAnchor?, toPoint?, label?, color?, fromEnd?, toEnd?, style?, width?, route?, layer? }],
 //     layers?: [{ id, name, visible, locked }] }
 //   - 重なり順は items の並び順（後ろほど手前）。spec 20261207-1141-canvas-layers D6: レイヤーがあればレイヤーの順（layers の並び =
@@ -34,6 +34,8 @@
 //     そのうち rc.9 が既定に直して捨てるもの（shape・fromEnd・toEnd・style・width で rc.9 の一覧 RC9_VALUES に無い値 — この版の一覧に
 //     足した値も）を持つ canvas も 3（AC-7: rc.9 で開いても消えない）
 //   - D8: item を消すと、それに付いていた線も消す。ただし片方だけ付いていた線（もう片方が点）は、消した側の端をその場の点にして残す
+//   - spec 20261207-1142-canvas-shapes-uml D3: 図形の sections = クラスの区画 [名前, 属性, 操作]（名前は text が正典）。sections だけを
+//     持つ図形（クラスから形を変えたもの）の canvas は version 2（rc.9 は知らない欄として残す）、新しい shape の値・矢じりの形は 3
 //
 // 不変条件:
 //   - items・edges の id は 1 枚の中で一意（normalize で重複は振り直す）
@@ -55,7 +57,55 @@
     /** 新しい種類・欄を使っていない canvas の version（古い版でも編集できる形 — D2。新しい canvas もこれ） */
     var BASE_VERSION = 1;
     var ITEM_TYPES = ['sticky', 'text', 'shape', 'frame', 'image', 'link', 'file'];
-    var SHAPES = ['rect', 'ellipse', 'diamond'];
+    /**
+     * 図形の形（item type 'shape' の shape — spec 20261207-1142-canvas-shapes-uml D1）。分類（パレット・浮くパネルの「形」の並び）ごと。
+     * 基本は接頭辞なし（今までの rect / ellipse / diamond はそのまま）、フローチャートは 'flow-'、UML は 'uml-'。rc.9 が知らない値
+     * （RC9_VALUES.shape に無い値）を使う canvas は version 3（requiredVersion — rc.9 は四角に直して捨てるので読み取り専用にする）
+     */
+    var SHAPE_GROUPS = [
+        { id: 'basic', shapes: ['rect', 'rounded', 'ellipse', 'diamond', 'triangle', 'parallelogram', 'hexagon', 'cylinder', 'cloud', 'callout'] },
+        { id: 'flowchart', shapes: ['flow-process', 'flow-decision', 'flow-terminator', 'flow-data', 'flow-document', 'flow-database'] },
+        { id: 'uml', shapes: ['uml-class', 'uml-interface', 'uml-actor', 'uml-usecase', 'uml-component', 'uml-package', 'uml-note',
+            'uml-lifeline', 'uml-activation', 'uml-start', 'uml-end', 'uml-fork'] }
+    ];
+    var SHAPES = SHAPE_GROUPS.reduce(function (a, g) { return a.concat(g.shapes); }, []);
+    /**
+     * 形ごとの既定の大きさ・色（無い形は DEFAULTS.shape — 160 × 100・blue）。置く・つなぐときに使う（createItem・webview の置き方）
+     */
+    var SHAPE_DEFAULTS = {
+        triangle: { w: 140, h: 120 },
+        cylinder: { w: 120, h: 140 },
+        cloud: { w: 180, h: 120 },
+        callout: { w: 180, h: 110 },
+        'flow-terminator': { w: 160, h: 64 },
+        'flow-database': { w: 120, h: 140 },
+        'uml-class': { w: 200, h: 150 },
+        'uml-interface': { w: 100, h: 100 },
+        'uml-actor': { w: 72, h: 120 },
+        'uml-usecase': { w: 180, h: 90 },
+        'uml-component': { w: 180, h: 100 },
+        'uml-package': { w: 220, h: 160 },
+        'uml-note': { w: 160, h: 100, color: 'yellow' },
+        'uml-lifeline': { w: 120, h: 340 },
+        'uml-activation': { w: 16, h: 100 },
+        'uml-start': { w: 36, h: 36 },
+        'uml-end': { w: 36, h: 36 },
+        'uml-fork': { w: 140, h: 10 }
+    };
+    /**
+     * 生存線（uml-lifeline — D4）: 上の名前の箱の高さ（world px。item の h = 名前の箱 + 点線の長さ）と点線の長さの範囲（spec のエッジケース:
+     * 40px 〜 20000px）。h はいつもこの範囲に収める（createItem・updateItem）
+     */
+    var LIFELINE_HEAD = 40;
+    var LIFELINE_MIN_LENGTH = 40;
+    var LIFELINE_MAX_LENGTH = 20000;
+    /** クラス（uml-class — D3）の区画: [名前, 属性, 操作]（sections の欄。名前 = text — 古い版でも名前は見える） */
+    var CLASS_SECTIONS = 3;
+    /**
+     * 実行中の箱（uml-activation — D4）が生存線に付いているとみなす、箱の真ん中の x と点線の x の差（world px — 吸い付いた箱は同じ x。
+     * 偶数でない幅の丸めの 0.5px を含む）。生存線を動かすと付いている箱も一緒に動く（webview の movingIds）
+     */
+    var ACTIVATION_ATTACH_TOL = 1;
 
     /** type ごとの既定の大きさ・色 */
     var DEFAULTS = {
@@ -70,7 +120,7 @@
 
     /** 書き出しのキー順（安定させる — diff を小さく保つ。この版が知らない欄はこの後ろに読んだ順で — D2） */
     var CANVAS_KEYS = ['version', 'id', 'title', 'items', 'edges'];
-    var ITEM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'link', 'src', 'name', 'size'];
+    var ITEM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'sections', 'link', 'src', 'name', 'size'];
     var EDGE_KEYS = ['id', 'from', 'fromAnchor', 'fromPoint', 'to', 'toAnchor', 'toPoint', 'label', 'color', 'fromEnd', 'toEnd', 'style', 'width', 'route'];
     /**
      * 種類ごとにこの版が知っている欄（createItem が作る欄）。ITEM_KEYS に載っていても、その種類が使わない欄（画像の text・name・size、
@@ -80,15 +130,19 @@
     var KNOWN_ITEM_KEYS = {
         sticky: ITEM_COMMON_KEYS.concat(['text']),
         text: ITEM_COMMON_KEYS.concat(['text']),
-        shape: ITEM_COMMON_KEYS.concat(['text', 'shape']),
+        shape: ITEM_COMMON_KEYS.concat(['text', 'shape', 'sections']),
         frame: ITEM_COMMON_KEYS.concat(['text']),
         image: ITEM_COMMON_KEYS.concat(['src']),
         link: ITEM_COMMON_KEYS.concat(['link']),
         file: ITEM_COMMON_KEYS.concat(['src', 'name', 'size'])
     };
 
-    /** edge の端（fromEnd / toEnd）の形と、欄が無いときの形（= 最初の版の描き方: 終点だけ矢じり） */
-    var EDGE_ENDS = ['none', 'arrow'];
+    /**
+     * edge の端（fromEnd / toEnd）の形と、欄が無いときの形（= 最初の版の描き方: 終点だけ矢じり）。spec 20261207-1142-canvas-shapes-uml D5:
+     * 'triangle' = 白抜きの三角（汎化）・'diamond' = 白抜きのひし形（集約）・'diamond-filled' = 塗りのひし形（コンポジション）。rc.9 が
+     * 知らない値（RC9_VALUES.end に無い値）を使う canvas は version 3（rc.9 は既定に直して捨てる）
+     */
+    var EDGE_ENDS = ['none', 'arrow', 'triangle', 'diamond', 'diamond-filled'];
     var EDGE_END_DEFAULTS = { fromEnd: 'none', toEnd: 'arrow' };
 
     /** edge の線の種類・太さ（D4）と、欄が無いときの形（= 今までの描き方: 実線・ふつう） */
@@ -282,6 +336,88 @@
         return parts[parts.length - 1] || '';
     }
 
+    // ── 図形の形（spec 20261207-1142-canvas-shapes-uml）──
+
+    /** type（と図形の形 props.shape）の既定の大きさ・色 { w, h, color }（置く・つなぐ — 形ごとの大きさは SHAPE_DEFAULTS） */
+    function defaultSize(type, props) {
+        var d = DEFAULTS[type] || DEFAULTS.shape;
+        var s = type === 'shape' && props && SHAPE_DEFAULTS[props.shape] ? SHAPE_DEFAULTS[props.shape] : null;
+        return { w: s ? s.w : d.w, h: s ? s.h : d.h, color: (s && s.color) || d.color };
+    }
+
+    /** 生存線か（item type 'shape' の shape 'uml-lifeline' — D4） */
+    function isLifeline(it) { return !!it && it.type === 'shape' && it.shape === 'uml-lifeline'; }
+
+    /** 実行中の箱か（uml-activation — D4） */
+    function isActivation(it) { return !!it && it.type === 'shape' && it.shape === 'uml-activation'; }
+
+    /** UML のクラスか（uml-class — D3） */
+    function isClassShape(it) { return !!it && it.type === 'shape' && it.shape === 'uml-class'; }
+
+    /** 生存線の h の範囲（名前の箱 + 点線の長さ 40〜20000 — D4） */
+    function clampLifelineHeight(h) {
+        var lo = LIFELINE_HEAD + LIFELINE_MIN_LENGTH, hi = LIFELINE_HEAD + LIFELINE_MAX_LENGTH;
+        var n = num(h, lo);
+        return n < lo ? lo : (n > hi ? hi : n);
+    }
+
+    /** 区画の欄が知っている形（文字の並び）か */
+    function isKnownSections(v) {
+        return Array.isArray(v) && v.every(function (s) { return typeof s === 'string'; });
+    }
+
+    /**
+     * sections（クラスの区画 — D3）の欄に書く値。知っている形（文字の並び）なら写し、クラスなら 3 つに満たない分を '' で埋めて
+     * 最初（名前）を name（= text）にそろえる（text が名前の正典 — 古い版が名前を変えても名前は text）。無い（undefined / null）なら
+     * クラスは [name, '', '']・ほかの形は書かない（undefined）。知らない形の値は undefined（読み・貼り付けは keepUnknownItemValues が残す）
+     */
+    function sectionsFieldValue(v, name, isClass) {
+        if (isKnownSections(v)) {
+            var out = v.slice();
+            if (isClass) {
+                while (out.length < CLASS_SECTIONS) { out.push(''); }
+                out[0] = str(name);
+            }
+            return out;
+        }
+        if ((v === undefined || v === null) && isClass) { return [str(name), '', '']; }
+        return undefined;
+    }
+
+    /**
+     * クラスの区画の文字 [名前, 属性, 操作]（描く・書く欄 — 名前は text。sections が知らない形・文字でない区画は '' として描く）。
+     * クラスでない item にも使える（区画の欄を持たなければ [text, '', '']）
+     */
+    function classSections(it) {
+        var s = it && Array.isArray(it.sections) ? it.sections : [];
+        var out = [str(it && it.text)];
+        for (var i = 1; i < CLASS_SECTIONS; i++) { out.push(typeof s[i] === 'string' ? s[i] : ''); }
+        return out;
+    }
+
+    /**
+     * クラスの index 番目の区画をこの版が書けるか（setClassSection・webview の書き始め）。名前（0 = text）はいつも書ける。属性・操作は
+     * 区画の欄が無い・文字の並びの区画が文字か空のときだけ — 欄が並びでない・その区画が文字でない（新しい版の形 — 描くときは ''）なら
+     * 書かない（書くと中身が黙って消え、中の画像も「使っている」から外れる — keepUnknownItemValues が残し listUnknownSrcsLoose が数える形）
+     */
+    function isEditableClassSection(it, index) {
+        var i = Math.floor(num(index, -1));
+        if (!isClassShape(it) || i < 0 || i >= CLASS_SECTIONS) { return false; }
+        if (i === 0) { return true; }
+        var s = it.sections;
+        if (s === undefined || s === null) { return true; }
+        return Array.isArray(s) && (s[i] === undefined || typeof s[i] === 'string');
+    }
+
+    /** 図形の item の欄をそろえる（生存線の h を範囲に・クラスの区画の欄。createItem・updateItem の後） */
+    function settleShapeItem(it) {
+        if (!it || it.type !== 'shape') { return it; }
+        if (it.shape === 'uml-lifeline') { it.h = clampLifelineHeight(it.h); }
+        var sv = sectionsFieldValue(it.sections, it.text, it.shape === 'uml-class');
+        if (sv !== undefined) { it.sections = sv; }
+        return it;
+    }
+
     // ── 作る ──
 
     /** 空のキャンバス（D1）。version は BASE_VERSION（新しい種類・欄を使ったときに上がる — D2） */
@@ -304,24 +440,30 @@
         if (ITEM_TYPES.indexOf(type) < 0) { throw new Error('canvas: unknown item type: ' + type); }
         props = props || {};
         var d = DEFAULTS[type];
+        // 図形は形ごとの既定の大きさ・色（spec 20261207-1142-canvas-shapes-uml — 知らない形は四角の既定）
+        var size = type === 'shape' ? defaultSize(type, { shape: SHAPES.indexOf(props.shape) >= 0 ? props.shape : d.shape }) : d;
         var item = {
             id: props.id ? String(props.id) : uniqueId(canvas, 'i'),
             type: type,
             x: num(props.x, 0),
             y: num(props.y, 0),
-            w: Math.max(MIN_SIZE, num(props.w, d.w)),
-            h: Math.max(MIN_SIZE, num(props.h, d.h))
+            w: Math.max(MIN_SIZE, num(props.w, size.w)),
+            h: Math.max(MIN_SIZE, num(props.h, size.h))
         };
         if (type === 'sticky' || type === 'text' || type === 'shape' || type === 'frame') {
             item.text = props.text !== undefined ? str(props.text) : d.text;
         }
         if (type === 'sticky' || type === 'shape') {
-            item.color = props.color ? str(props.color) : d.color;
+            item.color = props.color ? str(props.color) : size.color;
         } else if (props.color) {
             item.color = str(props.color);
         }
         if (type === 'shape') {
             item.shape = SHAPES.indexOf(props.shape) >= 0 ? props.shape : d.shape;
+            // D3: クラスの区画（[名前, 属性, 操作] — 名前 = text）。ほかの形でも知っている形の sections は残す（形を戻すと区画も戻る）
+            var sections = sectionsFieldValue(props.sections, item.text, item.shape === 'uml-class');
+            if (sections !== undefined) { item.sections = sections; }
+            settleShapeItem(item);
         }
         if (type === 'link') { item.link = str(props.link); }
         if (type === 'image' || type === 'file') { item.src = str(props.src); }
@@ -451,9 +593,11 @@
      *  - 3: 点の端を持つ線（spec 20261207-1140-canvas-lines D1 — rc.9 の normalizeCanvas は端の item が無い線を捨てる）・rc.9 が知らない
      *    値（図形の shape・線の fromEnd / toEnd / style / width — rc.9 は既定に直して捨てる。AC-7）。rc.9 が知っているかは rc.9 の一覧
      *    （RC9_VALUES）で決める（この版の一覧に足した値も 3 — rc.9 は知らない）
+     *    spec 20261207-1142-canvas-shapes-uml D1 / D5 の図形の形・矢じりの形（三角・ひし形）も rc.9 の一覧に無いので 3
      *  - 2: file の item・既定でない線の種類 / 太さ（round2 D2）・既定でない route（D1 — rc.9 は知らない欄として残す）・レイヤー
      *    （spec 20261207-1141-canvas-layers D1: canvas の layers・item / 線の layer — rc.9 は知らない欄として残す。rc.8 までは
-     *    知らない欄を捨てるので 1 では書かない — rc.8 は version 2 を読み取り専用で開く）
+     *    知らない欄を捨てるので 1 では書かない — rc.8 は version 2 を読み取り専用で開く）・図形の区画の欄 sections（spec
+     *    20261207-1142-canvas-shapes-uml D3 — クラスは形が 3 なので、2 になるのはクラスから形を変えた図形・貼った写しだけ）
      *  - 無ければ BASE_VERSION
      * 知らない item・欄は数えない（書いた版が決めた version のまま — 読んだ version より下げないので残る）
      */
@@ -461,10 +605,9 @@
         var items = (canvas && canvas.items) || [], edges = (canvas && canvas.edges) || [];
         var v = canvas && canvas.layers !== undefined ? 2 : BASE_VERSION;
         for (var i = 0; i < items.length; i++) {
-            var it = items[i];
-            if (!it) { continue; }
-            if (it.type === 'shape' && isUnknownValue(it.shape, RC9_VALUES.shape)) { return 3; }
-            if (it.type === 'file' || it.layer !== undefined) { v = 2; }
+            var iv = itemVersion(items[i]);
+            if (iv >= 3) { return 3; }
+            if (iv > v) { v = iv; }
         }
         for (var j = 0; j < edges.length; j++) {
             var ev = edgeVersion(edges[j]);
@@ -472,6 +615,18 @@
             if (ev > v) { v = ev; }
         }
         return v;
+    }
+
+    /**
+     * item 1 つを書くのに要る version（requiredVersion の item の分）: rc.9 が知らない図形の形（spec 20261207-1142-canvas-shapes-uml D1 —
+     * rc.9 は四角に直して捨てる）= 3。file の item・レイヤーの layer・クラスの区画の欄 sections（D3 — rc.9 は知らない欄として残す。rc.8 までは
+     * 知らない欄を捨てるので 1 では書かない）= 2
+     */
+    function itemVersion(it) {
+        if (!it || typeof it !== 'object') { return BASE_VERSION; }
+        if (it.type === 'shape' && isUnknownValue(it.shape, RC9_VALUES.shape)) { return 3; }
+        if (it.type === 'file' || it.layer !== undefined || (it.type === 'shape' && it.sections !== undefined)) { return 2; }
+        return BASE_VERSION;
     }
 
     /** 線 1 本を書くのに要る version（requiredVersion の線の分） */
@@ -578,6 +733,7 @@
         copyExtraKeys(c, raw, CANVAS_KEYS);
         var layerNums = normalizeLayersField(c);   // spec 20261207-1141-canvas-layers D1（layers は知らない欄として写した後に整える）
         var used = Object.create(null);
+        var clamped = [];   // 範囲の外の h を収めた生存線 { it, h: 元の h }（spec 20261207-1142-canvas-shapes-uml D4 — 下で線の端を付け直す）
         (Array.isArray(raw.items) ? raw.items : []).forEach(function (r) {
             // 種類（文字）の無いものは item ではない（捨てる）
             if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.type !== 'string' || !r.type) { return; }
@@ -587,6 +743,7 @@
                 for (var k in r) { if (hasOwn(r, k)) { props[k] = r[k]; } }
                 if (!props.id || used[String(props.id)]) { props.id = null; }
                 it = keepUnknownItemValues(copyExtraKeys(createItem(r.type, props, c), r, KNOWN_ITEM_KEYS[r.type]), r);
+                noteClampedLifeline(clamped, it, r);
             } else {
                 it = keepUnknownItem(r, c, used);
             }
@@ -614,9 +771,28 @@
             used[e.id] = true;
             c.edges.push(e);
         });
+        refitClampedLifelines(c, clamped);
         normalizeLayerRefs(c, layerNums);   // spec 20261207-1141-canvas-layers D1（item・線の layer の null・''・数の id）
         raiseVersion(c, requiredVersion(c));
         return c;
+    }
+
+    /**
+     * 読む・貼るときに生存線の h を範囲（点線 40〜20000px — settleShapeItem）に収めたか: 元の h（r.h — 数で 0 より大きいもの）と違えば
+     * list に覚える（線を足した後に refitClampedLifelines で付け直す）
+     */
+    function noteClampedLifeline(list, it, r) {
+        if (!isLifeline(it)) { return; }
+        var h = num(r && r.h, NaN);
+        if (isFinite(h) && h > 0 && h !== it.h) { list.push({ it: it, h: h }); }
+    }
+
+    /**
+     * h を収めた生存線（noteClampedLifeline）に付いた線の端を、元の h での world の高さのまま付け直す（resizeLifeline と同じ決まり — 範囲の
+     * 外は端へ。spec 20261207-1142-canvas-shapes-uml D4: 手で直した・外のツールが書いた範囲の外の h でも、開いただけでメッセージが動かない）
+     */
+    function refitClampedLifelines(canvas, list) {
+        list.forEach(function (x) { refitLifelineEnds(canvas, x.it, lifelineEndOffsetsAt(canvas, x.it, x.h)); });
     }
 
     /**
@@ -625,6 +801,11 @@
      */
     function keepUnknownItemValues(it, r) {
         if (it && r && it.type === 'shape' && isUnknownValue(r.shape, SHAPES)) { it.shape = clone(r.shape); }
+        // spec 20261207-1142-canvas-shapes-uml D3: 区画の欄の知らない形（文字の並びでない — 新しい版が形を変えたかもしれない）も残す
+        //（描くときは文字の区画だけ — classSections）
+        if (it && r && it.type === 'shape' && r.sections !== undefined && r.sections !== null && !isKnownSections(r.sections)) {
+            it.sections = clone(r.sections);
+        }
         return it;
     }
 
@@ -679,7 +860,8 @@
         if (findItem(canvas, it.id)) { it.id = uniqueId(canvas, 'i'); }
         var idx = props && typeof props.index === 'number' ? Math.max(0, Math.min(canvas.items.length, props.index)) : canvas.items.length;
         canvas.items.splice(idx, 0, it);
-        if (type === 'file') { raiseVersion(canvas, 2); }
+        // file の item = 2（round2 D2）。rc.9 が知らない図形の形 = 3・区画の欄 = 2（spec 20261207-1142-canvas-shapes-uml — itemVersion）
+        raiseVersion(canvas, itemVersion(it));
         return it;
     }
 
@@ -700,6 +882,11 @@
             else if (!known || KNOWN_ITEM_KEYS[it.type].indexOf(k) < 0) { return; }
             else if (k === 'w' || k === 'h') { it[k] = Math.max(MIN_SIZE, num(v, it[k])); }
             else if (k === 'shape') { if (SHAPES.indexOf(v) >= 0) { it.shape = v; } }
+            else if (k === 'sections') {
+                // D3: 区画の文字の並び（クラスなら名前 = text にそろえる — settleShapeItem）。null は欄を消す（クラスは空の区画に戻る）
+                var sv = sectionsFieldValue(v, it.text, it.shape === 'uml-class');
+                if (sv !== undefined) { it.sections = sv; } else if (v === null) { delete it.sections; }
+            }
             else if (k === 'size') {
                 var size = fileSizeValue(v);
                 if (size !== undefined) { it.size = size; } else if (v === undefined || v === null) { delete it.size; }
@@ -708,7 +895,30 @@
                 if (v === undefined || v === null) { delete it[k]; } else { it[k] = str(v); }
             }
         });
+        // spec 20261207-1142-canvas-shapes-uml: 生存線の h は範囲に・クラスの区画の名前は text（形を変えた・文字を変えた後も）。要る version へ
+        if (known && it.type === 'shape') {
+            settleShapeItem(it);
+            raiseVersion(canvas, itemVersion(it));
+        }
         return it;
+    }
+
+    /**
+     * クラス（uml-class — spec 20261207-1142-canvas-shapes-uml D3）の index 番目の区画（0 = 名前 = text・1 = 属性・2 = 操作）の文字を
+     * 変える。区画の欄の 3 つ目より後ろ（新しい版が足した区画）・知らない形のほかの区画はそのまま。変えた item を返す（クラスでない・
+     * 書けない区画 — isEditableClassSection — なら何も変えずに null）
+     */
+    function setClassSection(canvas, id, index, text) {
+        assertWritable(canvas);
+        var it = findItem(canvas, id);
+        var i = Math.floor(num(index, -1));
+        if (!isEditableClassSection(it, i)) { return null; }
+        if (i === 0) { return updateItem(canvas, id, { text: str(text) }); }
+        var s = Array.isArray(it.sections) ? it.sections.slice() : [];
+        while (s.length < CLASS_SECTIONS) { s.push(''); }
+        s[i] = str(text);
+        it.sections = s;
+        return updateItem(canvas, id, {});
     }
 
     /** item を dx, dy だけ動かす */
@@ -893,9 +1103,11 @@
     }
 
     /**
-     * edge の欄を変える（label / color / fromEnd / toEnd / style / width / route）。端は 'none' | 'arrow'、style は 'solid' | 'dashed' | 'dotted'、
+     * edge の欄を変える（label / color / fromEnd / toEnd / style / width / route）。端は EDGE_ENDS（'none' | 'arrow' | 'triangle' | 'diamond' |
+     * 'diamond-filled' — spec 20261207-1142-canvas-shapes-uml D5）、style は 'solid' | 'dashed' | 'dotted'、
      * width は 'thin' | 'normal' | 'thick'、route は 'straight' | 'elbow' | 'curve'（spec 20261207-1140-canvas-lines D6）— 既定と同じ値・
-     * 知らない値・null は欄を消す（= 既定）。既定でない style / width / route で version 2（D2）。端の付け替えは setEdgeEnd
+     * 知らない値・null は欄を消す（= 既定）。既定でない style / width / route で version 2（D2）、rc.9 が知らない矢じりで 3（edgeVersion）。
+     * 端の付け替えは setEdgeEnd
      */
     function updateEdge(canvas, id, patch) {
         assertWritable(canvas);
@@ -920,6 +1132,8 @@
             var rv = edgeRouteValue(patch.route);
             if (rv) { e.route = rv; raiseVersion(canvas, 2); } else { delete e.route; }
         }
+        // 矢じりの三角・ひし形は rc.9 が既定に直して捨てる値 → 3（書き出しの requiredVersion と同じ — 中身の version も今そろえる）
+        if ('fromEnd' in patch || 'toEnd' in patch) { raiseVersion(canvas, edgeVersion(e)); }
         return e;
     }
 
@@ -1004,6 +1218,7 @@
             used[id] = true;
             return id;
         };
+        var clamped = [];   // 範囲の外の h を収めた生存線（normalizeCanvas と同じ — 線を貼った後に端を付け直す）
         ((fragment && fragment.items) || []).forEach(function (r) {
             if (!r || typeof r !== 'object' || typeof r.type !== 'string' || !r.type) { return; }
             var it;
@@ -1014,6 +1229,7 @@
                 props.y = num(r.y, 0) + dy;
                 delete props.index;   // addItem の「並びの位置」— 知らない欄の index（中身）は下の copyExtraKeys で残す
                 it = keepUnknownItemValues(copyExtraKeys(addItem(canvas, r.type, props), r, KNOWN_ITEM_KEYS[r.type]), r);
+                noteClampedLifeline(clamped, it, r);
             } else {
                 it = keepUnknownItem(r, canvas, used);
                 it.id = freshId('i');
@@ -1041,6 +1257,7 @@
                 if (out) { out.edges.push(e.id); }
             }
         });
+        refitClampedLifelines(canvas, clamped);
         return ids;
 
         /** 貼る線の端: 貼った item（{ id }）/ ずらした点（{ id: null, point }）/ 無い（null） */
@@ -1372,6 +1589,7 @@
     function edgeEnd(byId, e, which) {
         var id = endIdOf(e[which]);
         var it = id !== '' ? byId[id] : null;
+        if (it && isLifeline(it)) { return lifelineEnd(it, anchorValue(e[which + 'Anchor'])); }
         if (it) { return { item: it, anchor: centerless(anchorValue(e[which + 'Anchor'])), point: null }; }
         var p = pointValue(e[which + 'Point']);
         return p ? { item: null, anchor: null, point: p } : null;
@@ -1379,6 +1597,17 @@
 
     /** 中心の付く位置は「付く位置なし」と同じ（null） */
     function centerless(a) { return a && !(a.x === 0.5 && a.y === 0.5) ? a : null; }
+
+    /**
+     * 生存線（spec 20261207-1142-canvas-shapes-uml D4）に付いた端: 縁で切らずに付く位置そのもの（付く位置の無い端 = 真ん中 — 点線の途中）。
+     * 点線（名前の箱の下）の高さなら x は点線（0.5）にそろえる（描くだけ — 欄は変えない）。line = 点線の上の端（折れ線・曲線は横へ出る）
+     */
+    function lifelineEnd(it, a) {
+        var an = a ? { x: a.x, y: a.y } : { x: 0.5, y: 0.5 };
+        var line = an.y * it.h >= Math.min(LIFELINE_HEAD, it.h);
+        if (line) { an.x = 0.5; }
+        return { item: it, anchor: an, point: null, lifeline: line ? 'line' : 'head' };
+    }
 
     /** 端の基準の点（付く位置・中心・点）— もう片方の端の向きを決めるのに使う */
     function endRef(end) {
@@ -1500,6 +1729,16 @@
                 x: end.point.x, y: end.point.y, dx: h ? (vx < 0 ? -1 : 1) : 0, dy: h ? 0 : (vy < 0 ? -1 : 1),
                 ox: end.point.x, oy: end.point.y, box: null
             };
+        }
+        // spec 20261207-1142-canvas-shapes-uml D4: 生存線の点線の上の端は横へ（もう片方の端の側へ — メッセージは横の線）。箱は数えない
+        //（点線は箱の真ん中を通る）。名前の箱の上の端は名前の箱を箱として出口を決める
+        if (end.lifeline === 'line') {
+            var lp = anchorPoint(end.item, end.anchor), right = toward.x >= lp.x;
+            return { x: lp.x, y: lp.y, dx: right ? 1 : -1, dy: 0, ox: lp.x + (right ? ELBOW_STUB : -ELBOW_STUB), oy: lp.y, box: null };
+        }
+        if (end.lifeline === 'head') {
+            var li = end.item, hh = Math.min(LIFELINE_HEAD, li.h);
+            return portOf({ item: { x: li.x, y: li.y, w: li.w, h: hh }, anchor: { x: end.anchor.x, y: clamp01(end.anchor.y * li.h / hh) }, point: null }, toward);
         }
         var it = end.item, box = { l: it.x, t: it.y, r: it.x + it.w, b: it.y + it.h };
         var side, p;
@@ -1756,8 +1995,136 @@
     function anchorAt(it, wx, wy) {
         if (!it) { return null; }
         var ax = it.w > 0 ? clamp01((num(wx, 0) - it.x) / it.w) : 0.5, ay = it.h > 0 ? clamp01((num(wy, 0) - it.y) / it.h) : 0.5;
+        // spec 20261207-1142-canvas-shapes-uml D4: 生存線の点線（名前の箱の下）ではいつも点線の上（x = 0.5）の離した高さに付く（中心に
+        // 吸い付かない — メッセージは離した高さ）。名前の箱の上では箱の中の離した所（中心にも吸い付かない — 生存線の中心は点線の途中）
+        if (isLifeline(it)) {
+            var head = Math.min(LIFELINE_HEAD, it.h);
+            if (num(wy, 0) - it.y >= head) { ax = 0.5; }
+            var lx = Math.round(ax * 10000) / 10000, ly = Math.round(ay * 10000) / 10000;
+            // ちょうど真ん中（0.5, 0.5）は「付く位置なし」と同じ欄になる（書かない）— 高さに付いたことを残すため 1 万分の 1 だけずらす（0.03px 程度）
+            if (lx === 0.5 && ly === 0.5) { ly = 0.5001; }
+            return { x: lx, y: ly };
+        }
         if (Math.abs(ax - 0.5) <= CENTER_SNAP + 1e-9 && Math.abs(ay - 0.5) <= CENTER_SNAP + 1e-9) { return null; }
         return { x: Math.round(ax * 10000) / 10000, y: Math.round(ay * 10000) / 10000 };
+    }
+
+    // ── 生存線と実行中の箱（spec 20261207-1142-canvas-shapes-uml D4）──
+    //   どの実行中の箱がどの生存線に付いているかは欄に書かない（フレームの中身と同じく形で決める — 箱の真ん中の x が点線の x）。
+    //   生存線を動かすと付いている箱も一緒に動き（webview の movingIds）、線（メッセージ）の端は付く位置のまま付いていく
+
+    /** 生存線の点線の x（world） */
+    function lifelineLineX(it) { return it.x + it.w / 2; }
+
+    /**
+     * 実行中の箱 act を吸い付ける生存線: 箱の真ん中の x が点線から tol（world px）以内で、箱の真ん中の y が生存線の縦の範囲にあるもの
+     * のうち、点線にいちばん近いもの。吸い付けた x（箱の左上 — 真ん中が点線）と生存線を返す（無ければ null）。opts.canUse(it) が false の
+     * 生存線（非表示・ロックのレイヤー — webview が決める）・opts.exclude の id の item は使わない
+     */
+    function lifelineSnap(canvas, act, tol, opts) {
+        if (!act || !canvas) { return null; }
+        var cx = act.x + act.w / 2, cy = act.y + act.h / 2, best = null, bestD = Infinity;
+        var ex = (opts && opts.exclude) || null, can = opts && typeof opts.canUse === 'function' ? opts.canUse : null;
+        (canvas.items || []).forEach(function (it) {
+            if (!isLifeline(it) || it === act || (ex && ex[it.id]) || (can && !can(it))) { return; }
+            var d = Math.abs(lifelineLineX(it) - cx);
+            if (d <= tol && cy >= it.y && cy <= it.y + it.h && d < bestD) { best = it; bestD = d; }
+        });
+        return best ? { x: Math.round(lifelineLineX(best) - act.w / 2), lifeline: best } : null;
+    }
+
+    /** 生存線 id に付いている実行中の箱の id（箱の真ん中の x が点線から ACTIVATION_ATTACH_TOL 以内・真ん中の y が生存線の縦の範囲）。並びの順 */
+    function lifelineActivationIds(canvas, id) {
+        var l = findItem(canvas, id);
+        if (!isLifeline(l)) { return []; }
+        var lx = lifelineLineX(l), out = [];
+        canvas.items.forEach(function (it) {
+            if (!isActivation(it)) { return; }
+            var cy = it.y + it.h / 2;
+            if (Math.abs(it.x + it.w / 2 - lx) <= ACTIVATION_ATTACH_TOL && cy >= l.y && cy <= l.y + l.h) { out.push(it.id); }
+        });
+        return out;
+    }
+
+    /**
+     * 実行中の箱 act が付いている生存線（lifelineActivationIds の逆 — 箱の真ん中の x が点線から ACTIVATION_ATTACH_TOL 以内・真ん中の y が
+     * 生存線の縦の範囲。点線にいちばん近いもの）。無ければ null。webview は箱の大きさを変える間、真ん中をこの点線の上に保つ
+     */
+    function activationLifeline(canvas, act) {
+        if (!isActivation(act)) { return null; }
+        var s = lifelineSnap(canvas, act, ACTIVATION_ATTACH_TOL);
+        return s ? s.lifeline : null;
+    }
+
+    /**
+     * 生存線 id に付いた線の端の、world の高さと割合の x の一覧（長さを変える前に 1 度とる — resizeLifeline に渡す。付く位置の無い端は
+     * 真ん中 — 生存線の描き方: lifelineEnd）。[{ edge, which, ax, wy }]。形の違う付く位置（この版が知らない値 — 描くときは真ん中）の端は
+     * 入れない（付け直すとその値が消える — ADR-0016「知っている欄の知らない値も捨てずに残す」。そのまま残す）
+     */
+    function lifelineEndOffsets(canvas, id) {
+        var it = findItem(canvas, id);
+        return it ? lifelineEndOffsetsAt(canvas, it, it.h) : [];
+    }
+
+    /** lifelineEndOffsets の中身: 生存線 it の高さを h として数える（読む・貼るときに範囲に収める前の h — normalizeCanvas・pasteFragment） */
+    function lifelineEndOffsetsAt(canvas, it, h) {
+        var out = [];
+        canvas.edges.forEach(function (e) {
+            ['from', 'to'].forEach(function (w) {
+                if (endIdOf(e[w]) !== String(it.id) || isPointEnd(e, w)) { return; }
+                var raw = e[w + 'Anchor'], a = anchorValue(raw);
+                if (!a && raw !== undefined && raw !== null) { return; }   // 形の違う付く位置は付け直さない（残す）
+                if (!a) { a = { x: 0.5, y: 0.5 }; }
+                out.push({ edge: e.id, which: w, ax: a.x, wy: it.y + a.y * h });
+            });
+        });
+        return out;
+    }
+
+    /**
+     * 生存線 it に付いた線の端（offsets — lifelineEndOffsets の形）を world の同じ高さに付け直す（今の h の割合 — 範囲の外は端へ）。今の
+     * 付く位置の写しの x・y・item だけを書き換える（付く位置のこの版が知らない欄は残す — ADR-0016。形の違う付く位置は触らない）。
+     * resizeLifeline と、読む・貼るときに範囲の外の h を収めたとき（normalizeCanvas・pasteFragment — 開いただけでメッセージが動かない）
+     */
+    function refitLifelineEnds(canvas, it, offsets) {
+        (offsets || []).forEach(function (o) {
+            var e = findEdge(canvas, o.edge);
+            if (!e || (o.which !== 'from' && o.which !== 'to') || endIdOf(e[o.which]) !== String(it.id) || isPointEnd(e, o.which)) { return; }
+            var key = o.which + 'Anchor', cur = e[key];
+            if (cur !== undefined && cur !== null && !anchorValue(cur)) { return; }
+            var a = cur && typeof cur === 'object' ? clone(cur) : {};
+            var y = it.h > 0 ? clamp01((o.wy - it.y) / it.h) : 0.5;
+            a.x = o.ax;
+            a.y = Math.round(y * 1e6) / 1e6;
+            var v = anchorFieldValue(a, true, it.id);
+            if (v === undefined) { delete e[key]; } else { e[key] = v; }
+            raiseVersion(canvas, edgeVersion(e));
+        });
+    }
+
+    /**
+     * 生存線の位置・大きさを変える（D4: 下の端のドラッグ・四隅の大きさの変更）。h は範囲（点線 40〜20000px）に収める。offsets
+     * （lifelineEndOffsets — 変える前の形）の線の端は world の同じ高さに付け直す（長さを変えてもメッセージが動かない。範囲の外になったら
+     * 端へ — refitLifelineEnds）。activationIds（付いている実行中の箱 — 変える前に lifelineActivationIds でとる。無ければ今付いているもの）は
+     * 新しい点線の上へ横に動かす（幅を変えて点線の x が動いても箱は付いたまま — 続けて生存線を動かすと一緒に動く）。変えた item を返す
+     */
+    function resizeLifeline(canvas, id, box, offsets, activationIds) {
+        assertWritable(canvas);
+        var it = findItem(canvas, id);
+        if (!isLifeline(it)) { return it ? updateItem(canvas, id, box) : null; }
+        var acts = Array.isArray(activationIds) ? activationIds : lifelineActivationIds(canvas, id);
+        var lx0 = lifelineLineX(it);
+        updateItem(canvas, id, box || {});
+        var lx = lifelineLineX(it);
+        // 点線の x が動いたときだけ（長さだけを変えたときは箱を触らない — 奇数の幅の丸めで 1px 跳ねない）
+        if (lx !== lx0) {
+            acts.forEach(function (aid) {
+                var a = findItem(canvas, aid);
+                if (isActivation(a)) { updateItem(canvas, a.id, { x: Math.round(lx - a.w / 2) }); }
+            });
+        }
+        refitLifelineEnds(canvas, it, offsets);
+        return it;
     }
 
     // ── 書き出し ──
@@ -1796,7 +2163,7 @@
     // ── host 向けの補助 ──
 
     /**
-     * 検索する文字（タイトル・付箋 / テキスト / 図形 / フレームの文字・矢印のラベル）を、どこの文字かと一緒に並びの順で返す。
+     * 検索する文字（タイトル・付箋 / テキスト / 図形 / フレームの文字・クラスの属性 / 操作の区画・矢印のラベル）を、どこの文字かと一緒に並びの順で返す。
      * [{ id, kind: 'title'|'item'|'edge', text }] — id は item / edge の id（タイトルは null）。
      * 検索の結果から当たった item を選ぶため（host の searchFilesStreaming・CLI の fractal-search が同じ並びで使う）。
      * 未知の version（読み取り専用）の中身も読む（形が今と違う欄は飛ばす）
@@ -1806,8 +2173,16 @@
         if (!canvas) { return out; }
         if (canvas.title) { out.push({ id: null, kind: 'title', text: String(canvas.title) }); }
         (Array.isArray(canvas.items) ? canvas.items : []).forEach(function (it) {
+            var iid = it && it.id !== undefined && it.id !== null ? String(it.id) : null;
             if (it && typeof it.text === 'string' && it.text) {
-                out.push({ id: it.id !== undefined && it.id !== null ? String(it.id) : null, kind: 'item', text: it.text });
+                out.push({ id: iid, kind: 'item', text: it.text });
+            }
+            // spec 20261207-1142-canvas-shapes-uml D3: クラスの属性・操作の区画（名前は text — 上で数えた）。文字の区画だけ。クラスから
+            // 形を変えた図形の区画は描かない（クラスに戻すまで見えない）ので数えない — 検索の結果から開いても当たった文字が見えないため
+            if (isClassShape(it) && Array.isArray(it.sections)) {
+                for (var i = 1; i < it.sections.length; i++) {
+                    if (typeof it.sections[i] === 'string' && it.sections[i]) { out.push({ id: iid, kind: 'item', text: it.sections[i] }); }
+                }
             }
         });
         (Array.isArray(canvas.edges) ? canvas.edges : []).forEach(function (e) {
@@ -1914,7 +2289,8 @@
         (Array.isArray(canvas.items) ? canvas.items : []).forEach(function (it) {
             if (it && typeof it === 'object') {
                 addExtras(it, isKnownItemType(it.type) ? KNOWN_ITEM_KEYS[it.type] : []);
-                if (it.type === 'shape') { addObjectValues(it, ['shape']); }
+                // 図形の形・区画の欄の知らない形（spec 20261207-1142-canvas-shapes-uml D3 — 新しい版が区画に画像を足したかもしれない）
+                if (it.type === 'shape') { addObjectValues(it, ['shape', 'sections']); }
             }
         });
         (Array.isArray(canvas.edges) ? canvas.edges : []).forEach(function (e) {
@@ -1970,6 +2346,24 @@
         BASE_VERSION: BASE_VERSION,
         ITEM_TYPES: ITEM_TYPES.slice(),
         SHAPES: SHAPES.slice(),
+        // spec 20261207-1142-canvas-shapes-uml: 図形の分類・形ごとの既定・生存線・クラスの区画・実行中の箱
+        SHAPE_GROUPS: SHAPE_GROUPS.map(function (g) { return { id: g.id, shapes: g.shapes.slice() }; }),
+        defaultSize: defaultSize,
+        LIFELINE_HEAD: LIFELINE_HEAD,
+        LIFELINE_MIN_LENGTH: LIFELINE_MIN_LENGTH,
+        LIFELINE_MAX_LENGTH: LIFELINE_MAX_LENGTH,
+        clampLifelineHeight: clampLifelineHeight,
+        isLifeline: isLifeline,
+        isActivation: isActivation,
+        isClassShape: isClassShape,
+        classSections: classSections,
+        isEditableClassSection: isEditableClassSection,
+        setClassSection: setClassSection,
+        lifelineSnap: lifelineSnap,
+        lifelineActivationIds: lifelineActivationIds,
+        activationLifeline: activationLifeline,
+        lifelineEndOffsets: lifelineEndOffsets,
+        resizeLifeline: resizeLifeline,
         DEFAULTS: DEFAULTS,
         UPGRADERS: UPGRADERS,
         createCanvas: createCanvas,

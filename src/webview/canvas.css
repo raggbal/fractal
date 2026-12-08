@@ -21,6 +21,8 @@
     --canvas-accent: var(--fr-color-primary, #3b82f6);
     /* spec 20261207-1141-canvas-layers D2: 右のレイヤーの一覧の幅（開いている間はミニマップをその左へ） */
     --canvas-layers-width: 220px;
+    /* spec 20261207-1142-canvas-shapes-uml D2: 左の図形の一覧の幅 */
+    --canvas-shapes-width: 220px;
 }
 
 /* --- toolbar --- */
@@ -197,6 +199,47 @@
     stroke-width: 2;
 }
 .canvas-item--shape .canvas-item-text { position: relative; text-align: center; max-width: 100%; }
+/* spec 20261207-1142-canvas-shapes-uml: 形ごとの描き方（canvas-render.js の shapeGeometry）— 縁だけ・点線・塗りの path と、
+   文字の入れ物（.canvas-shape-label — 形ごとの余白は canvas-render.js が付ける） */
+.canvas-shape-path--line { fill: none; }
+.canvas-shape-path--dash { fill: none; stroke-width: 1.5; stroke-dasharray: 6 5; }
+.canvas-shape-path--solid { fill: var(--canvas-item-color); }
+.canvas-shape-label { position: absolute; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; box-sizing: border-box; }
+.canvas-shape-label--note { align-items: flex-start; justify-content: flex-start; }
+.canvas-item--shape .canvas-shape-label--note .canvas-item-text { text-align: left; }
+.canvas-shape-label--lifeline { padding: 0 6px; }
+.canvas-shape-label--below { align-items: flex-start; }
+.canvas-shape-label--beside { align-items: flex-start; justify-content: flex-start; width: max-content; }
+.canvas-item--shape .canvas-shape-label--below .canvas-item-text,
+.canvas-item--shape .canvas-shape-label--beside .canvas-item-text { font-size: 12px; color: var(--fr-color-text-secondary, #52525b); }
+/* 実行中の箱の横の文字は 1 行ずつそのまま（箱が細いので折り返さない） */
+.canvas-item--shape .canvas-shape-label--beside .canvas-item-text { max-width: none; white-space: pre; text-align: left; }
+/* D3: クラスの 3 つの区画（名前 / 属性 / 操作）— 区画の間は図形の色の線。属性・操作は左から 1 行ずつ */
+.canvas-shape-label--class { flex-direction: column; align-items: stretch; justify-content: flex-start; overflow: hidden; }
+.canvas-item--shape .canvas-class-section {
+    flex: 1 1 0;
+    min-height: 0;
+    max-width: none;
+    overflow: hidden;
+    padding: 4px 8px;
+    border-top: 1.5px solid var(--canvas-item-color);
+    font-size: 13px;
+    text-align: left;
+}
+.canvas-item--shape .canvas-class-section--0 { flex: 0 0 auto; min-height: 1.4em; padding: 6px 8px; border-top: none; font-weight: 600; text-align: center; }
+/* D4: 生存線は名前の箱と点線の上の細い所だけが当たる（箱の中の何も無い所は下のもの・範囲選択へ — フレームと同じ考え方）。
+   点線の当たる所は画面で 16px（倍率によらず一定 — ほかのハンドルと同じ。canvas.js の LIFELINE_HIT_PX と同じ値） */
+.canvas-item--shape[data-shape="uml-lifeline"] { pointer-events: none; }
+.canvas-item--shape[data-shape="uml-lifeline"] .canvas-shape-label { pointer-events: auto; }
+.canvas-lifeline-hit {
+    position: absolute;
+    left: calc(50% - 8px * var(--canvas-inv-scale));
+    width: calc(16px * var(--canvas-inv-scale));
+    bottom: 0;
+    pointer-events: auto;
+}
+.canvas-item.canvas-item--locked .canvas-shape-label,
+.canvas-item.canvas-item--locked .canvas-lifeline-hit { pointer-events: none; }
 
 .canvas-item--frame {
     border: 1.5px dashed var(--fr-color-border-strong, rgba(0, 0, 0, 0.3));
@@ -348,6 +391,22 @@
 }
 .canvas-edge-handle--attached { background: var(--canvas-accent); }
 
+/* spec 20261207-1142-canvas-shapes-uml D4: 選んだ生存線の下の端の長さのハンドル（上下へドラッグ — 点線の長さ 40〜20000px） */
+.canvas-lifeline-handle {
+    position: absolute;
+    left: 50%;
+    top: 100%;
+    width: calc(16px * var(--canvas-inv-scale));
+    height: calc(8px * var(--canvas-inv-scale));
+    box-sizing: border-box;
+    border: calc(1.5px * var(--canvas-inv-scale)) solid var(--canvas-accent);
+    border-radius: calc(3px * var(--canvas-inv-scale));
+    background: #fff;
+    pointer-events: auto;
+    transform: translate(-50%, -50%);
+    cursor: ns-resize;
+}
+
 /* D4: 線を引くモード（ツールバーの「線」・L キー）— どこでも十字の cursor（item・線の上も） */
 .canvas-root--line-mode .canvas-viewport,
 .canvas-root--line-mode .canvas-item,
@@ -373,6 +432,14 @@
 .canvas-edge[data-style="dotted"][data-width="thin"] .canvas-edge-line { stroke-dasharray: 0 4; }
 .canvas-edge[data-style="dotted"][data-width="thick"] .canvas-edge-line { stroke-dasharray: 0 10; }
 .canvas-arrow-head { fill: context-stroke; }
+/* D5: 白抜きの三角（汎化）・白抜きのひし形（集約）— 地の色で塗って下の線を隠し、縁は線の色 */
+.canvas-head-hollow {
+    fill: var(--fr-color-bg-canvas, #f6f7f9);
+    stroke: var(--fr-color-connector, #64748b);
+    stroke: context-stroke;
+    stroke-width: 1.2;
+    stroke-linejoin: miter;
+}
 .canvas-edge-label {
     font-size: 12px;
     fill: var(--fr-color-text-primary, #18181b);
@@ -808,6 +875,126 @@
 .canvas-layers--dragging .canvas-layer-row:hover:not(.canvas-layer-row--active) { background: transparent; }
 .canvas-layers--dragging, .canvas-layers--dragging .canvas-layer-name { cursor: grabbing; }
 
+/* --- 図形の一覧（spec 20261207-1142-canvas-shapes-uml D2: 左に開け閉めする。分類ごと・検索欄。レイヤーの一覧と同じ形 —
+       地 bg-panel・右の縁 divider・見本のボタン 角 6px） --- */
+.canvas-shapes {
+    position: relative;
+    display: flex;
+    flex: 0 0 var(--canvas-shapes-width);
+    flex-direction: column;
+    width: var(--canvas-shapes-width);
+    min-height: 0;
+    box-sizing: border-box;
+    border-right: 1px solid var(--fr-color-divider, rgba(0, 0, 0, 0.12));
+    background: var(--fr-color-bg-panel, #fafafa);
+    color: var(--fr-color-text-primary, #18181b);
+    font-size: 13px;
+    user-select: none;
+    -webkit-user-select: none;
+    z-index: 5;
+}
+.canvas-shapes[hidden] { display: none; }
+.canvas-shapes-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 2px;
+    height: 28px;
+    padding: 2px 4px 2px 12px;
+    border-bottom: 1px solid var(--fr-color-divider, rgba(0, 0, 0, 0.12));
+}
+.canvas-shapes-title { flex: 1 1 auto; min-width: 0; font-size: 12px; font-weight: 600; color: var(--fr-color-text-secondary, #52525b); }
+.canvas-shapes-pick {
+    flex: 0 0 auto;
+    margin: 6px 8px 0;
+    padding: 6px 8px;
+    border-radius: var(--fr-radius-sm, 6px);
+    background: var(--fr-color-primary-soft, #e3eeff);
+    color: var(--fr-color-primary-strong, #0256c3);
+    font-size: 12px;
+}
+.canvas-shapes-pick[hidden] { display: none; }
+.canvas-shapes-search {
+    flex: 0 0 auto;
+    height: 26px;
+    margin: 6px 8px 2px;
+    padding: 0 8px;
+    box-sizing: border-box;
+    border: 1px solid var(--fr-color-border-strong, rgba(0, 0, 0, 0.3));
+    border-radius: var(--fr-radius-sm, 6px);
+    background: var(--fr-color-bg-canvas, #fff);
+    color: var(--fr-color-text-primary, #18181b);
+    font: inherit;
+    font-size: 12px;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+}
+.canvas-shapes-search:focus { border-color: var(--canvas-accent); }
+.canvas-shapes-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 8px 8px; }
+.canvas-shapes-group[hidden], .canvas-shape-tile[hidden] { display: none; }
+.canvas-shapes-group-title { padding: 8px 2px 4px; font-size: 11px; font-weight: 600; color: var(--fr-color-text-tertiary, #64646c); }
+.canvas-shapes-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.canvas-shape-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 2px;
+    min-width: 0;
+    height: 58px;
+    padding: 4px 2px;
+    box-sizing: border-box;
+    border: none;
+    border-radius: var(--fr-radius-sm, 6px);
+    background: transparent;
+    color: var(--fr-color-text-secondary, #52525b);
+    font: inherit;
+    cursor: grab;
+}
+.canvas-shape-tile:hover { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); color: var(--fr-color-text-primary, #18181b); }
+.canvas-shape-tile:focus { outline: none; }
+.canvas-shape-tile:focus-visible { outline: 2px solid var(--fr-color-focus-ring, #3b82f6); outline-offset: -1px; }
+.canvas-shape-tile:disabled { opacity: 0.3; cursor: default; }
+.canvas-shape-tile .canvas-shape-icon { width: 28px; height: 28px; stroke-width: 1.5; }
+.canvas-shape-tile-label {
+    max-width: 100%;
+    overflow: hidden;
+    font-size: 10px;
+    line-height: 1.2;
+    text-align: center;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    pointer-events: none;
+}
+.canvas-shapes--picking .canvas-shape-tile { cursor: pointer; }
+.canvas-shapes-empty { padding: 12px 2px; font-size: 12px; color: var(--fr-color-text-tertiary, #64646c); }
+.canvas-shapes-empty[hidden] { display: none; }
+/* パレットからドラッグしている間の見本（落とすと置く大きさ — 画面の倍率で） */
+.canvas-shape-ghost {
+    position: absolute;
+    z-index: var(--fr-z-popup, 400);
+    box-sizing: border-box;
+    border: 1.5px dashed var(--canvas-accent);
+    border-radius: 4px;
+    background: rgba(59, 130, 246, 0.08);
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+}
+.canvas-shape-ghost[hidden] { display: none; }
+/* 形の見本（パレット・浮くパネル・つなぐ候補）: 形は薄く塗り、塗りの形（開始・同期バー）は塗る */
+.canvas-shape-icon .canvas-shape-icon-body { fill: currentColor; fill-opacity: 0.12; }
+.canvas-shape-icon .canvas-shape-icon-solid { fill: currentColor; }
+.canvas-head-icon .canvas-icon-solid { fill: currentColor; }
+/* 浮くパネルの「形」の選択肢（分類の見出し + 形の見本）と、矢じりの形の選択肢 */
+.canvas-float-pop--shapes { grid-template-columns: repeat(7, 28px); gap: 2px; max-height: 320px; overflow-y: auto; }
+.canvas-float-pop--shapes .canvas-float-option { width: 28px; height: 28px; }
+.canvas-float-pop-header { grid-column: 1 / -1; padding: 4px 2px 0; font-size: 11px; color: var(--fr-color-text-tertiary, #64646c); }
+.canvas-float-pop--heads { grid-template-columns: repeat(5, auto); gap: 2px; }
+.canvas-float-pop--heads .canvas-float-option { width: 36px; }
+
 /* --- rubber band --- */
 .canvas-rubber {
     position: absolute;
@@ -838,4 +1025,5 @@
 /* --- read-only --- */
 .canvas-root--readonly .canvas-connect-handle,
 .canvas-root--readonly .canvas-edge-handle,
+.canvas-root--readonly .canvas-lifeline-handle,
 .canvas-root--readonly .canvas-resize-handle { display: none; }

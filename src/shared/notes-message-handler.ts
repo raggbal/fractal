@@ -12,6 +12,8 @@ import { handlePageAssets, handleImageAssets, handleFileAsset, copyImageAssets, 
 import { isHtmlFileName, htmlDestAdjacent, htmlDestForNote, transferHtmlWithAssets, HtmlTransferResult, HtmlDest, countLocalRefsInContent } from './html-asset-transfer';
 import { notifyHtmlAssetResults, queueHtmlAssetResults, notifyDropWithoutPath } from './html-asset-notify';
 import { emptyCleanupReport, planSourceCleanup } from './notes-asset-mover';
+import { verifyMovedCopy } from './moved-copy-check';
+import type { BodyDigest, MovedCopy } from './moved-copy-check';
 import { sourceCleanupWarnings } from './cleanup-reasons';
 import { checkBatchLimit, BatchLimitVerdict, FOLDER_IMPORT_MAX_FILES, FOLDER_IMPORT_MAX_DEPTH, computeHtmlClosure, hasNonClosureDescendant, FolderImportEntry, walkFolderForImport } from './folder-import';
 import { safeResolveUnderDir, safeResolveUnderFolderRoot } from './path-safety';
@@ -4797,8 +4799,13 @@ function notifyOperationFailed(
  * 動かした本体（移動先への複製を確かめた md・HTML・ファイル）をゴミ箱へ。ゴミ箱が使えなければ FR-FLV-34 / ADRL-FVR-2 の完全削除へ
  * 切り替える（本体だけ — 移動先に写しがある）。一緒に運んだ資産には使わない（spec 20261207-1323 D6 — 資産はゴミ箱だけ。
  * 残る参照の数え違いで消すと戻せない — CV-1）
+ * spec 20261207-1323（2026-12-08 追記 / CRS-AC-7）: 完全に消す前に、移動先の写し（copy）が (1) 元と別の実体で (2) 中身が元と同じかを
+ * 確かめる（verifyMovedCopy）。どちらかが合わない・確かめられない・写しを渡されていないなら消さずに元を残して知らせる。
+ * ゴミ箱へ移す経路は今までどおり（確かめない — 戻せる）。
+ * export はテスト（cleanup-delete-paths の CRS-AC-7 — 移動の経路からは作れない「写しが元そのもの」を直に渡す）のため。
+ * 呼ぶのは移動の後始末（cleanupFvMoveSource・finalizeSourceSide）だけ
  */
-async function trashSourceBestEffort(deps: FolderMoveDeps, absPath: string): Promise<boolean> {
+export async function trashSourceBestEffort(deps: FolderMoveDeps, absPath: string, copy: MovedCopy | null): Promise<boolean> {
     try {
         await deps.trashDelete(absPath, false);
         return true;
@@ -4807,6 +4814,21 @@ async function trashSourceBestEffort(deps: FolderMoveDeps, absPath: string): Pro
         // 制御フロー上すべて「dest への複製成功後」= 完全削除してもデータは dest に実在。trash 不能環境
         //（vscode server 等）で「移動が複製になる」縮退を解消する。純削除（Delete/Rename）は対象外。
         if (deps.deleteFile) {
+            // spec 20261207-1323（2026-12-08 追記）: 「データは dest に実在」を消す直前に確かめる。大文字小文字だけ違う名前・symlink・
+            // hard link の先が元そのもの（消すと何も残らない）、写しが切れている・書き換わった・元が写したあとに書き換わった、のどれでも消さない
+            const check = await verifyMovedCopy(absPath, copy);
+            if (!check.ok) {
+                console.warn('[Notes] folder view move: trash unavailable and the copy at the destination could not be verified — original kept:',
+                    check.reason, absPath, copy ? copy.absPath : '(no copy)');
+                try {
+                    deps.showErrorMessage(
+                        (deps.t('folderViewMoveCopyUnverified')
+                            || 'Moved copy created, but Trash is unavailable and the copy could not be verified as a separate file with the same content, so the original was kept: ')
+                        + path.basename(absPath)
+                    );
+                } catch { /* 通知自体の失敗は握る（元は残っている） */ }
+                return false;
+            }
             try {
                 await deps.deleteFile(absPath, false);
                 console.warn('[Notes] folder view move: trash unavailable — source removed permanently (copy verified at dest):', absPath);
@@ -4844,11 +4866,14 @@ async function trashSourceBestEffort(deps: FolderMoveDeps, absPath: string): Pro
  * - spec 20261119-1746（data-safety F2 / regressions F4）: 同じ linkedfd の中の移動は followLinks: 'embedded' で運ぶので、
  *   report.copied は埋め込まれるもの（画像・CSS・script・フォント・iframe）だけ。`<a href>` の先のページは運ばず・消さない。
  *   htmlOutcomes（この移動で運んだ HTML の結果 — md の 📎 の HTML を含む）に failed・truncated があれば部分失敗 = 何も消さない
+ * - spec 20261207-1323（2026-12-08 追記 / CRS-AC-7）: copy = 移動先に作った本体の写し（ゴミ箱が使えないとき、完全に消す前に
+ *   trashSourceBestEffort が確かめる。md・HTML はリンクを書き換えて写すので、写す関数が残した BodyDigest と比べる）
  */
 async function cleanupFvMoveSource(
     deps: FolderMoveDeps,
     rootAbs: string,
     srcAbs: string,
+    copy: MovedCopy | null,
     report: MdPasteAssetReport,
     htmlOutcomes?: HtmlAssetOutcome[]
 ): Promise<{ partialFail: boolean }> {
@@ -4863,7 +4888,7 @@ async function cleanupFvMoveSource(
         return { partialFail: true };
     }
     // md・HTML 本体（残る参照を数える前 — 上の data-safety F2）。本体を消せなかった（知らせ済み）なら資産はそのまま（本体がまだ使っている）
-    if (!(await trashSourceBestEffort(deps, srcAbs))) { return { partialFail: false }; }
+    if (!(await trashSourceBestEffort(deps, srcAbs, copy))) { return { partialFail: false }; }
     const plan = planSourceCleanup({ root: rootAbs, kind: 'folder', subjects: [srcAbs], candidates: report.copied.map((p) => ({ absPath: p })) });
     if (plan.problems.length > 0) {
         console.warn('[Notes] fv move: the linked folder could not be checked completely — accompanied assets kept (safe side):', plan.problems);
@@ -4905,19 +4930,20 @@ function fvFollowLinks(root: string, paths: Array<string | null | undefined>): '
 /**
  * spec 20261119-1746（data-safety F2）: linkedfd の経路で file 実体を 1 つ運ぶ。copyFileEntity と同じ契約（成功 = 運んだ先 /
  * 失敗 = null・元は無傷）で、HTML のときだけ followLinks を渡す（'all' は copyFileEntity そのもの）
+ * bodyDigest = HTML 本体を書き換えて写したときの「読んだ元」「書いた写し」（CRS-AC-7 — 完全に消す前の確かめに使う。opt-in）
  */
 function copyFvFileEntity(
     srcAbs: string,
     dest: HtmlDest,
     preferredName: string,
-    opts: { sourceRoots: string[]; report?: MdPasteAssetReport; followLinks: 'all' | 'embedded' }
+    opts: { sourceRoots: string[]; report?: MdPasteAssetReport; followLinks: 'all' | 'embedded'; bodyDigest?: BodyDigest }
 ): { destAbs: string; newName: string; html: HtmlTransferResult | null } | null {
     if (opts.followLinks === 'all' || !(isHtmlFileName(preferredName || srcAbs) || isHtmlFileName(srcAbs))) {
-        return copyFileEntity(srcAbs, dest, preferredName, { sourceRoots: opts.sourceRoots, report: opts.report });
+        return copyFileEntity(srcAbs, dest, preferredName, { sourceRoots: opts.sourceRoots, report: opts.report, bodyDigest: opts.bodyDigest });
     }
     try {
         const r = transferHtmlWithAssets(srcAbs, dest, {
-            preferredName, sourceRoots: opts.sourceRoots, report: opts.report, followLinks: 'embedded',
+            preferredName, sourceRoots: opts.sourceRoots, report: opts.report, followLinks: 'embedded', bodyDigest: opts.bodyDigest,
         });
         return { destAbs: r.destHtmlPath, newName: r.newName, html: r };
     } catch {
@@ -5207,6 +5233,12 @@ async function finalizeSourceSide(
         };
         /** fvSource の転送先（境界判定に使う）。未指定は「境界をまたぐ」扱い（安全側） */
         dstAbs?: string;
+        /**
+         * spec 20261207-1323（2026-12-08 追記 / CRS-AC-7）: 動かした本体の移動先の写し（ゴミ箱が使えないとき、完全に消す前に
+         * trashSourceBestEffort が確かめる）。md・HTML を書き換えて写したら BodyDigest を付ける。無ければ dstAbs をバイトのコピーとして
+         * 確かめ、どちらも無ければ（写しの場所が 1 つに決まらない）完全には消さない
+         */
+        dstCopy?: MovedCopy;
     }
 ): Promise<{ removed: number }> {
     if (mode === 'duplicate') { return { removed: 0 }; }   // ← 唯一の分岐点
@@ -5214,6 +5246,7 @@ async function finalizeSourceSide(
     // 呼び出し側（webview の経路・mode の字面）が 'move' と言っても複製に倒す。判定は host のここで持つ
     if (sourceSideCrossesLinkedfd(ctx)) { return { removed: 0 }; }
 
+    const copy: MovedCopy | null = ctx.dstCopy || (ctx.dstAbs ? { absPath: ctx.dstAbs } : null);
     let removed = 0;
     if (ctx.mdAnchorSource) {
         const a = ctx.mdAnchorSource;
@@ -5223,7 +5256,7 @@ async function finalizeSourceSide(
         // 使っている実体は残す（複製 — 正典 census で数える）。数えきれなければ残して知らせる
         const plan = planSourceCleanup({ root: a.root, kind: 'folder', subjects: [], candidates: [{ absPath: a.srcAbs }] });
         if (plan.remove.length > 0) {
-            await trashSourceBestEffort(ctx.deps, a.srcAbs);
+            await trashSourceBestEffort(ctx.deps, a.srcAbs, copy);
         } else if (plan.problems.length > 0) {
             ctx.deps.showErrorMessage(sourceCleanupWarnings('folder-move', a.root, { ...emptyCleanupReport(), problems: plan.problems }, path.basename(a.srcAbs)).join(' '));
         }
@@ -5232,9 +5265,9 @@ async function finalizeSourceSide(
     if (ctx.fvSource) {
         if (ctx.fvSource.mdReport) {
             // FR-ACD-01: md 本体 + 随伴資産の削除フェーズ（spec 20261119-1746 D8: HTML も同じ）
-            await cleanupFvMoveSource(ctx.deps, ctx.fvSource.root, ctx.fvSource.srcAbs, ctx.fvSource.mdReport, ctx.fvSource.htmlOutcomes);
+            await cleanupFvMoveSource(ctx.deps, ctx.fvSource.root, ctx.fvSource.srcAbs, copy, ctx.fvSource.mdReport, ctx.fvSource.htmlOutcomes);
         } else {
-            await trashSourceBestEffort(ctx.deps, ctx.fvSource.srcAbs);   // 非 md・非 HTML = 本体のみ
+            await trashSourceBestEffort(ctx.deps, ctx.fvSource.srcAbs, copy);   // 非 md・非 HTML = 本体のみ
         }
         removed += 1;
     }
@@ -5245,7 +5278,7 @@ async function finalizeSourceSide(
         } else {
             fileManager.unregisterTreeFileFromStructureOnly(srcItemId);
         }
-        await trashSourceBestEffort(ctx.deps, srcAbs);
+        await trashSourceBestEffort(ctx.deps, srcAbs, copy);
         removed += 1;
     }
     return { removed };
@@ -5799,16 +5832,18 @@ export async function folderViewMoveIntoMd(
             // 同関数の他 3 分岐と同じ「失敗検知 → 通知 + false」パターンで囲む（unhandled rejection 禁止）
             let newName: string;
             const noteReport: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
+            const noteDigest: BodyDigest = {};   // CRS-AC-7: 書き換えて写した md 本体の「読んだ元」「書いた写し」
             try {
                 // 随伴転送（FR-ACC-02: fv 隣接 → target md の座標〔note md = 共有 dir〕へ変換）
-                const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), mdCoords(targetMdPath)), base, { extraSourceRoots: [root], report: noteReport, htmlResults: html.items }); // NFR-ACC-02b rev2
+                const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), mdCoords(targetMdPath)), base, { extraSourceRoots: [root], report: noteReport, htmlResults: html.items, bodyDigest: noteDigest }); // NFR-ACC-02b rev2
                 newName = r.newName;
             } catch (e) {
                 notifyOperationFailed(deps, e);
                 return false; // 配置失敗 → 元実体・md 本文とも不変（INV-3/INV-5）
             }
             // spec linkedfd-copy-only D1/D2: note md 宛て = 境界をまたぐので複製（元は残る）。判定は finalizeSourceSide
-            await finalizeSourceSide(finalizeMode, { deps, fvSource: { root, srcAbs, mdReport: noteReport }, dstAbs: path.join(targetDir, newName) });
+            const noteDst = path.join(targetDir, newName);
+            await finalizeSourceSide(finalizeMode, { deps, fvSource: { root, srcAbs, mdReport: noteReport }, dstAbs: noteDst, dstCopy: { absPath: noteDst, digest: noteDigest } });
             const spTitle = resolveSubpageTitle(content, newName);
             emit(`[[${spTitle}]](${newName})`, { type: 'insertSubpageLink', markdownPath: newName, title: spTitle, sidePanelFilePath: targetMdPath });
         } else {
@@ -5821,10 +5856,11 @@ export async function folderViewMoveIntoMd(
                 // spec 20261119-1746（data-safety F2）: 同じ linkedfd の md 宛ては 📎 の HTML の `<a href>` の先を運ばない（'embedded'）
                 let copied: string | null = null;
                 const fvReport: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
+                const fvDigest: BodyDigest = {};   // CRS-AC-7: 書き換えて写した md 本体の「読んだ元」「書いた写し」
                 try {
                     const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), adjacentCoords(targetDir)), base, {
                         extraSourceRoots: [root], report: fvReport, htmlResults: html.items, // NFR-ACC-02b rev2
-                        htmlFollowLinks: fvFollowLinks(root, [srcAbs, targetMdPath]),
+                        htmlFollowLinks: fvFollowLinks(root, [srcAbs, targetMdPath]), bodyDigest: fvDigest,
                     });
                     copied = r.destMdPath;
                 } catch (e) {
@@ -5837,7 +5873,9 @@ export async function folderViewMoveIntoMd(
                 }
                 dstAbs = copied;
                 // FR-ACD-01（同じ linkedfd の中の md 宛て = 移動）/ それ以外の場所の md 宛て = 複製（spec linkedfd-copy-only D2）
-                await finalizeSourceSide(finalizeMode, { deps, fvSource: { root, srcAbs, mdReport: fvReport, htmlOutcomes: html.items }, dstAbs: copied });
+                await finalizeSourceSide(finalizeMode, {
+                    deps, fvSource: { root, srcAbs, mdReport: fvReport, htmlOutcomes: html.items }, dstAbs: copied, dstCopy: { absPath: copied, digest: fvDigest },
+                });
             }
             let title = '';
             try { title = extractFirstH1(fs.readFileSync(dstAbs, 'utf8')) || ''; } catch { /* fallback */ }
@@ -5868,8 +5906,9 @@ export async function folderViewMoveIntoMd(
         // 同じ linkedfd の md へ動かすときは md と同じ後始末（D8: 全部運べたら元の HTML と、ほかが使わない参照先を trash）。
         // 同じ linkedfd の md 宛ては `<a href>` の先のページを運ばず元を指す（'embedded' — data-safety F2）
         const report: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
+        const fileDigest: BodyDigest = {};   // CRS-AC-7: HTML を書き換えて写したときだけ埋まる（ほかはバイトのコピー）
         const r = copyFvFileEntity(srcAbs, htmlDestForNote(resolveImagesDirForMd(targetMdPath), resolveFilesDirForMd(targetMdPath)), base, {
-            sourceRoots: [root], report, followLinks: fvFollowLinks(root, [srcAbs, targetMdPath]),
+            sourceRoots: [root], report, followLinks: fvFollowLinks(root, [srcAbs, targetMdPath]), bodyDigest: fileDigest,
         });
         const dstAbs = r ? r.destAbs : null;
         if (!dstAbs) {
@@ -5877,7 +5916,9 @@ export async function folderViewMoveIntoMd(
             return false;
         }
         if (r && r.html) { html.items.push({ name: base, result: r.html }); }
-        await finalizeSourceSide(finalizeMode, { deps, fvSource: { root, srcAbs, mdReport: r && r.html ? report : null, htmlOutcomes: html.items }, dstAbs }); // 境界をまたぐなら複製（D2）
+        await finalizeSourceSide(finalizeMode, {
+            deps, fvSource: { root, srcAbs, mdReport: r && r.html ? report : null, htmlOutcomes: html.items }, dstAbs, dstCopy: { absPath: dstAbs, digest: fileDigest },
+        }); // 境界をまたぐなら複製（D2）
         const markdownPath = path.relative(targetDir, dstAbs).replace(/\\/g, '/');
         emit(buildFileLinkMarkdown(path.basename(dstAbs), markdownPath), {
             type: 'insertFileLink',
@@ -5993,10 +6034,11 @@ export async function folderViewMoveFromMd(
     // spec 20261119-1746（data-safety F2）: 元の md とリンク先がどちらも同じ linkedfd の中（= 移動）なら、📎 の HTML の
     // `<a href>` の先のページは運ばず元を指す（'embedded'）。Fractal の md から来た（= 境界をまたぐ複製）なら 'all'（D7）
     const followLinks = fvFollowLinks(root, [srcAbs, payload.sourceMdPath]);
+    const bodyDigest: BodyDigest = {};   // CRS-AC-7: md・HTML 本体を書き換えて写したときの「読んだ元」「書いた写し」（ほかはバイトのコピー）
     if (payload.isSubpage) {
         // 随伴転送（FR-ACC-02: note 共有 → fv 隣接座標へ変換）
         try {
-            const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), adjacentCoords(dstDirAbs)), undefined, { htmlResults: html.items, htmlFollowLinks: followLinks });
+            const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), adjacentCoords(dstDirAbs)), undefined, { htmlResults: html.items, htmlFollowLinks: followLinks, bodyDigest });
             dstAbs = r.destMdPath;
         } catch (e) {
             console.error('[fractal] transferMdWithAssets failed (folderViewMoveFromMd):', e); // reviewer iter1 QUAL-2
@@ -6007,7 +6049,7 @@ export async function folderViewMoveFromMd(
         // 元の md が linkedfd の中ならその linkedfd root（D2）。ほかは今までどおり uniquify コピー
         const mdLinkedRoot = linkedfdRootOf(linkedfdRootsOf(fileManager), payload.sourceMdPath);
         const r = copyFvFileEntity(srcAbs, htmlDestAdjacent(dstDirAbs), path.basename(srcAbs), {
-            sourceRoots: [mdLinkedRoot || path.dirname(resolveFilesDirForMd(payload.sourceMdPath))], followLinks,
+            sourceRoots: [mdLinkedRoot || path.dirname(resolveFilesDirForMd(payload.sourceMdPath))], followLinks, bodyDigest,
         });
         dstAbs = r ? r.destAbs : null;
         if (r && r.html) { html.items.push({ name: path.basename(srcAbs), result: r.html }); }
@@ -6030,6 +6072,7 @@ export async function folderViewMoveFromMd(
         await finalizeSourceSide('move', {
             deps,
             mdAnchorSource: { root, srcAbs, sourceMdPath: payload.sourceMdPath, href: payload.href, isSubpage: !!payload.isSubpage, sender },
+            dstCopy: { absPath: dstAbs, digest: bodyDigest },
         });
     }
     html.commit();
@@ -6892,10 +6935,15 @@ export async function folderViewMove(
         // spec 20261119-1746（data-safety F2 / regressions F4）: 同じ linkedfd の中なので 📎 の HTML は埋め込まれるものだけ運び、
         // `<a href>` の先のページ（HTML・md）は運ばず元を指す（'embedded'）= 後始末でリンク先のページを消さない
         const report: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
+        // CRS-AC-7: 移動先の写し（ゴミ箱が使えないとき、元を完全に消す前に確かめる — 書き換えて写すので「読んだ元」「書いた写し」も）
+        const mdDigest: BodyDigest = {};
+        let mdCopy: MovedCopy;
         try {
-            transferMdWithAssets(absSrc, makeTransferCoords(mdCoords(absSrc), adjacentCoords(absDstDir)), undefined, {
+            const r = transferMdWithAssets(absSrc, makeTransferCoords(mdCoords(absSrc), adjacentCoords(absDstDir)), undefined, {
                 extraSourceRoots: [root], report, htmlResults: html.items, htmlFollowLinks: 'embedded', // NFR-ACC-02b rev2: linkedfd root 境界
+                bodyDigest: mdDigest,
             });
+            mdCopy = { absPath: r.destMdPath, digest: mdDigest };
         } catch (e) {
             notifyOperationFailed(deps, e);
             return false; // 複製失敗 → 元不変（INV-5）
@@ -6903,7 +6951,7 @@ export async function folderViewMove(
         // ADRL-0120: `transferMdWithAssets` は元から copy。**削除フェーズを呼ばなければ複製**になる
         //（ADRL-0106 が面間複製で採った「source 側処理だけ止める」形と同型）。
         if (mode === 'move') {
-            const cleanup = await cleanupFvMoveSource(moveDeps, root, absSrc, report, html.items); // 全成功時のみ削除・残留参照温存
+            const cleanup = await cleanupFvMoveSource(moveDeps, root, absSrc, mdCopy, report, html.items); // 全成功時のみ削除・残留参照温存
             if (cleanup.partialFail && outFlags) { outFlags.partialFail = true; } // TASK-18: batch の集計へ
         }
         html.commit();
@@ -6922,17 +6970,19 @@ export async function folderViewMove(
         // 同じ linkedfd の中なので埋め込まれるもの（画像・CSS・script・フォント・iframe）だけ運び、`<a href>` の先のページは
         // 運ばず元を指す（'embedded' — data-safety F2: リンクでつながったページとその資産を後始末で消さない） ──
         const report: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
+        const htmlDigest: BodyDigest = {};   // CRS-AC-7: URL を書き換えて写したときだけ埋まる（書き換えなければバイトのコピー）
         let moved: HtmlTransferResult;
         try {
             moved = transferHtmlWithAssets(absSrc, htmlDestAdjacent(absDstDir), {
-                sourceRoots: [root], report, preferredName: path.basename(absSrc), followLinks: 'embedded',
+                sourceRoots: [root], report, preferredName: path.basename(absSrc), followLinks: 'embedded', bodyDigest: htmlDigest,
             });
         } catch (e) {
             notifyOperationFailed(deps, e);
             return false; // 複製失敗 → 元不変（INV-5）
         }
         html.items.push({ name: path.basename(absSrc), result: moved });
-        const cleanup = await cleanupFvMoveSource(moveDeps, root, absSrc, report, html.items); // 全成功時のみ削除・残留参照温存
+        const htmlCopy: MovedCopy = { absPath: moved.destHtmlPath, digest: htmlDigest };
+        const cleanup = await cleanupFvMoveSource(moveDeps, root, absSrc, htmlCopy, report, html.items); // 全成功時のみ削除・残留参照温存
         if (cleanup.partialFail && outFlags) { outFlags.partialFail = true; } // TASK-18: batch の集計へ
         html.commit();
         const srcParentRelHtml = parentRelOf(srcRelPath);

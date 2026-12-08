@@ -2,7 +2,7 @@
  * canvas-float-panel.spec.ts — 選んだものの上に浮くパネル（spec 20261207-0011-canvas-round2 D14 / R2-AC-10）
  *
  * - 選ぶと、選んだものの上（上に余地が無ければ下）にパネルが出て、選んだものでできる操作だけが並ぶ:
- *   付箋 = 色・最前面 / 最背面・削除 / 図形 = 形（四角・丸・ひし形）・色・最前面 / 最背面・削除 / テキスト・画像 = 最前面 / 最背面・削除 /
+ *   付箋 = 色・最前面 / 最背面・削除 / 図形 = 形（spec 20261207-1142-canvas-shapes-uml D6 で分類つきの全部の形の選択肢に）・色・最前面 / 最背面・削除 / テキスト・画像 = 最前面 / 最背面・削除 /
  *   フレーム = 名前・削除 / リンクカード = 開く・新しいタブで開く・削除 / ファイルのカード = 開く・削除 /
  *   線 = 始点・終点の矢印・反転・線の種類・太さ・色・ラベル・削除 / 混ざった複数 = 全部にできるものだけ
  * - 押すと効き（ヘッダーの toolbar・線のメニュー・ダブルクリックと同じ関数）、1 回の undo で戻る
@@ -129,7 +129,8 @@ test.describe('浮くパネル（round2 D14）', () => {
         await expect(p).toHaveAttribute('aria-label', '選んだものの操作');
         const cases: Array<[string, () => Promise<void>, string[]]> = [
             ['付箋', () => clickItem(page, 's'), ['color', 'front', 'back', 'delete']],
-            ['図形', () => clickItem(page, 'p'), ['shape-rect', 'shape-ellipse', 'shape-diamond', 'color', 'front', 'back', 'delete']],
+            // 図形の「形」は 1 つのボタン（押すと分類つきで全部の形 — spec 20261207-1142-canvas-shapes-uml D6）
+            ['図形', () => clickItem(page, 'p'), ['shape', 'color', 'front', 'back', 'delete']],
             ['テキスト', () => clickItem(page, 't'), ['front', 'back', 'delete']],
             ['画像', () => clickItem(page, 'i'), ['front', 'back', 'delete']],
             ['この版が知らない種類（round2 D2: 重なり順と削除だけ）', () => clickItem(page, 'u'), ['front', 'back', 'delete']],
@@ -169,8 +170,10 @@ test.describe('浮くパネル（round2 D14）', () => {
         await expect(opBtn(page, 'color')).toHaveAttribute('aria-haspopup', 'true');
         await expect(opBtn(page, 'color')).toHaveAttribute('aria-expanded', 'false');
         await clickItem(page, 'p');
-        expect(await panelLabels(page)).toEqual(['四角', '丸', 'ひし形', '色', '最前面へ', '最背面へ', '削除']);
-        expect(await p.locator('[data-float-op^="shape-"]').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-pressed')))).toEqual(['true', 'false', 'false']);
+        expect(await panelLabels(page)).toEqual(['形', '色', '最前面へ', '最背面へ', '削除']);
+        // 「形」は選択肢のボタン（今の形の見本 — 四角）
+        await expect(opBtn(page, 'shape')).toHaveAttribute('aria-haspopup', 'true');
+        await expect(opBtn(page, 'shape').locator('svg')).toHaveAttribute('data-shape', 'rect');
         await clickFrame(page, 'f');
         expect(await panelLabels(page)).toEqual(['名前を変える', '削除']);
         await clickItem(page, 'l');
@@ -179,8 +182,10 @@ test.describe('浮くパネル（round2 D14）', () => {
         expect(await panelLabels(page)).toEqual(['開く', '削除']);
         await clickEdge(page, 'e1');
         expect(await panelLabels(page)).toEqual(['始点の矢印', '終点の矢印', '矢印の向きを反対にする', '線の形', '線の種類', '太さ', '色', 'ラベルを編集', '削除']);
-        await expect(opBtn(page, 'edge-start-arrow')).toHaveAttribute('aria-pressed', 'false');
-        await expect(opBtn(page, 'edge-end-arrow')).toHaveAttribute('aria-pressed', 'true');
+        // 始点・終点の矢じりは形の選択肢のボタン（今の形の見本 — 始点なし・終点に矢印。spec 20261207-1142-canvas-shapes-uml D5）
+        await expect(opBtn(page, 'edge-start-arrow')).toHaveAttribute('aria-haspopup', 'true');
+        await expect(opBtn(page, 'edge-start-arrow').locator('svg')).toHaveAttribute('data-head', 'none');
+        await expect(opBtn(page, 'edge-end-arrow').locator('svg')).toHaveAttribute('data-head', 'arrow');
         await expect(p.locator('.canvas-float-sep')).toHaveCount(3);
 
         // 読み取り専用（この版より新しい version）: 中身を変えない操作（開く）だけ。ほかは出さない
@@ -230,18 +235,24 @@ test.describe('浮くパネル（round2 D14）', () => {
         await page.keyboard.press(`${MOD}+z`);
         await expect.poll(async () => [(await itemOf(page, 's')).color, (await itemOf(page, 'p')).color]).toEqual(['yellow', 'blue']);
 
-        // 図形の形: 四角（押した状態）→ ひし形。押した状態も変わる。1 回の undo で四角へ
+        // 図形の形: 「形」の選択肢（分類つきで全部 — spec 20261207-1142-canvas-shapes-uml D6）で四角（押した状態）→ ひし形。押した状態・
+        // ボタンの見本も変わる。1 回の undo で四角へ
         // （選んでいる複数の 1 つを押しても複数のまま — 今までの canvas の動き。いったん外してから図形だけを選ぶ）
         await page.keyboard.press('Escape');
         await clickItem(page, 'p');
-        await opBtn(page, 'shape-diamond').click();
+        await opBtn(page, 'shape').click();
+        await expect(pop(page).locator('[data-float-value="rect"]')).toHaveAttribute('aria-pressed', 'true');
+        await pop(page).locator('[data-float-value="diamond"]').click();
         await expect.poll(async () => (await saved(page))?.items?.find((i: any) => i.id === 'p')?.shape).toBe('diamond');
         await expect(page.locator('.canvas-item[data-id="p"]')).toHaveAttribute('data-shape', 'diamond');
-        await expect(opBtn(page, 'shape-diamond')).toHaveAttribute('aria-pressed', 'true');
-        await expect(opBtn(page, 'shape-rect')).toHaveAttribute('aria-pressed', 'false');
+        await expect(opBtn(page, 'shape').locator('svg')).toHaveAttribute('data-shape', 'diamond');
+        await opBtn(page, 'shape').click();
+        await expect(pop(page).locator('[data-float-value="diamond"]')).toHaveAttribute('aria-pressed', 'true');
+        await expect(pop(page).locator('[data-float-value="rect"]')).toHaveAttribute('aria-pressed', 'false');
+        await page.keyboard.press('Escape');
         await page.keyboard.press(`${MOD}+z`);
         await expect.poll(async () => (await itemOf(page, 'p')).shape).toBe('rect');
-        await expect(opBtn(page, 'shape-rect')).toHaveAttribute('aria-pressed', 'true');
+        await expect(opBtn(page, 'shape').locator('svg')).toHaveAttribute('data-shape', 'rect');
 
         // 最前面 / 最背面（もう一番手前 / 奥なら押せない）。1 回ずつ戻る
         await clickItem(page, 's');
@@ -272,12 +283,15 @@ test.describe('浮くパネル（round2 D14）', () => {
         await setup(page, board());
         const e1 = () => edgeOf(page, 'e1');
         await clickEdge(page, 'e1');
+        // 始点・終点の矢じりは形の選択肢（spec 20261207-1142-canvas-shapes-uml D5 — 矢じりの形は canvas-shapes.spec.ts の SH-AC-4）
         await opBtn(page, 'edge-start-arrow').click();
+        await pop(page).locator('[data-float-value="arrow"]').click();
         await expect.poll(async () => (await e1()).fromEnd).toBe('arrow');
-        await expect(opBtn(page, 'edge-start-arrow')).toHaveAttribute('aria-pressed', 'true');
+        await expect(opBtn(page, 'edge-start-arrow').locator('svg')).toHaveAttribute('data-head', 'arrow');
         await opBtn(page, 'edge-end-arrow').click();
+        await pop(page).locator('[data-float-value="none"]').click();
         await expect.poll(async () => (await e1()).toEnd).toBe('none');
-        await expect(opBtn(page, 'edge-end-arrow')).toHaveAttribute('aria-pressed', 'false');
+        await expect(opBtn(page, 'edge-end-arrow').locator('svg')).toHaveAttribute('data-head', 'none');
         await opBtn(page, 'edge-reverse').click();
         await expect.poll(async () => { const e = await e1(); return [e.from, e.to]; }).toEqual(['p', 's']);
         // 線の種類: 実線・破線・点線（今の値が押した状態）→ 点線
