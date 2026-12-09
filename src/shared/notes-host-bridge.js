@@ -647,6 +647,21 @@
         requestCanvasLinkCandidates: function(filePath, requestId) {
             api.postMessage({ type: 'notesCanvasLinkCandidates', filePath: filePath, requestId: requestId });
         },
+        // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」の一覧（返事は canvasIcons）・選んだアイコンを note の images/ へ写す
+        //（返事は canvasIconPlaced）・設定 fractal.canvas.iconLibraries を開く
+        requestCanvasIcons: function(filePath, requestId) {
+            api.postMessage({ type: 'notesCanvasIcons', filePath: filePath, requestId: requestId });
+        },
+        // 一覧の見本の画像（返事は canvasIconThumbs）
+        requestCanvasIconThumbs: function(filePath, requestId, items) {
+            api.postMessage({ type: 'notesCanvasIconThumbs', filePath: filePath, requestId: requestId, items: (items || []).slice() });
+        },
+        placeCanvasIcon: function(filePath, requestId, library, iconPath) {
+            api.postMessage({ type: 'notesPlaceCanvasIcon', filePath: filePath, requestId: requestId, library: String(library || ''), path: String(iconPath || '') });
+        },
+        openCanvasIconSettings: function() {
+            api.postMessage({ type: 'notesOpenCanvasIconSettings' });
+        },
         deleteFile: function(filePath) {
             api.postMessage({ type: 'notesDeleteFile', filePath: filePath });
         },

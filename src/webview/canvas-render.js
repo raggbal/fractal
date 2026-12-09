@@ -2,7 +2,7 @@
 //
 // canvas.js（操作・状態）から呼ぶ。描画だけを受け持ち、モデルは書き換えない。
 //
-// 🔴 XSS: 付箋・テキスト・図形・フレームの文字、リンクカードのタイトル・冒頭、矢印のラベル、ファイルのカードの名前、
+// 🔴 XSS: 付箋・テキスト・図形・フレームの文字、リンクカードのタイトル・冒頭、矢印のラベル、ファイルのカードの名前、アイコンの名前、
 //    知らない種類の名前はすべて textContent で入れる（innerHTML を使わない — AC-8）。色は検査した値だけを style に入れる。
 
 (function () {
@@ -414,7 +414,12 @@
             var info = ctx.linkInfo[it.link];
             s += '|' + (info ? JSON.stringify(info) : 'pending');
         }
-        if (it.type === 'image') { s += '|' + (ctx.imageBaseUri || ''); }
+        if (it.type === 'image') {
+            s += '|' + (ctx.imageBaseUri || '');
+            // アイコンの名前（spec 20261207-1143-canvas-icon-libraries D2 — label が変わったら・アイコンになったら描き直す）
+            var M0 = window.CanvasModel;
+            if (M0 && typeof M0.isIconImage === 'function' && M0.isIconImage(it)) { s += '|icon|' + (typeof it.label === 'string' ? it.label : ''); }
+        }
         if (it.type === 'file') {
             var finfo = ctx.fileInfo ? ctx.fileInfo[it.src] : null;
             s += '|' + (it.name || '') + '|' + (it.size === undefined ? '' : it.size) + '|' + (finfo ? JSON.stringify(finfo) : 'pending');
@@ -484,6 +489,16 @@
                 var ph = el('div', 'canvas-image-missing');
                 ph.textContent = msgs.canvasImageMissing || 'Image not available';
                 node.appendChild(ph);
+            }
+            // spec 20261207-1143-canvas-icon-libraries D2 / D6: アイコン（アイコン集から置いた画像）は箱の下に名前（label — 書ける欄:
+            // canvas.js の startEdit が .canvas-item-text を書く）。画像の箱は枠・地なし（canvas.css の .canvas-item--icon）
+            var MI = window.CanvasModel;
+            var isIcon = !!(MI && typeof MI.isIconImage === 'function' && MI.isIconImage(it));
+            node.classList.toggle('canvas-item--icon', isIcon);
+            if (isIcon) {
+                var lab = el('div', 'canvas-item-text canvas-icon-label');
+                lab.textContent = typeof it.label === 'string' ? it.label : '';
+                node.appendChild(lab);
             }
         } else if (it.type === 'link') {
             var info = ctx.linkInfo[it.link];
@@ -846,6 +861,14 @@
         box.style.top = it.y + 'px';
         box.style.width = it.w + 'px';
         box.style.height = it.h + 'px';
+        // spec 20261207-1143-canvas-icon-libraries D6: アイコンの下の青丸は名前の帯の下（名前を隠さない・名前を押して線を引き始めない —
+        // 帯の高さは線の端と同じ正典 CanvasModel.iconLabelBand）
+        var MB = window.CanvasModel;
+        var band = MB && typeof MB.iconLabelBand === 'function' ? MB.iconLabelBand(it) : 0;
+        if (band) {
+            box.classList.add('canvas-selection-box--icon');
+            box.style.setProperty('--canvas-icon-band', band + 'px');
+        }
         // 知らない種類の item は大きさを変えない（中身を変えない — round2 D2。動かす・つなぐはできる）
         if (isKnownType(it.type)) {
             ['nw', 'ne', 'sw', 'se'].forEach(function (dir) {

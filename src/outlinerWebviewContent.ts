@@ -196,6 +196,9 @@ export function getOutlinerWebviewContent(
         path.join(__dirname, 'webview', 'mindmap-interactions.js'), 'utf8');
     const mindmapCssPath = path.join(__dirname, 'webview', 'mindmap.css');
     const mindmapCss = fs.existsSync(mindmapCssPath) ? fs.readFileSync(mindmapCssPath, 'utf8') : '';
+    // Gantt Mode（spec 20261207-1301-outliner-gantt）: outliner.js より前に OutlinerGantt を用意（Notes の notesWebviewContent.ts と対）
+    const ganttScript = fs.readFileSync(path.join(__dirname, 'webview', 'outliner-gantt.js'), 'utf8');
+    const ganttCss = fs.readFileSync(path.join(__dirname, 'webview', 'outliner-gantt.css'), 'utf8');
 
     // Base64 encode JSON content to prevent XSS
     const jsonToEncode = jsonContent || '{"version":1,"rootIds":[],"nodes":{}}';
@@ -227,6 +230,7 @@ export function getOutlinerWebviewContent(
     <style>
         ${mindmapCss}
     </style>
+    <style>${ganttCss}</style>
     <link rel="stylesheet" href="${katexCssUri}">
     <style>:root { --image-max-width: ${typeof (config as any).imageMaxWidth === 'number' && (config as any).imageMaxWidth >= 100 ? (config as any).imageMaxWidth : 600}px; }</style>
 </head>
@@ -342,6 +346,7 @@ export function getOutlinerWebviewContent(
     <script nonce="${nonce}">
         ${mindmapInteractionsScript}
     </script>
+    <script nonce="${nonce}">${ganttScript}</script>
     <script nonce="${nonce}">
         ${outlinerSearchScript}
     </script>

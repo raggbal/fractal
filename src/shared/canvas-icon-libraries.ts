@@ -1,0 +1,762 @@
+/**
+ * canvas-icon-libraries — キャンバスのアイコン集（spec 20261207-1143-canvas-icon-libraries D1〜D5）の host 側の正典。
+ *
+ * vscode 非依存（Notes の message handler・VS Code 単体の custom editor・Electron・unit テストが同じ関数を呼ぶ — L-20261027-mcp-mirror-drift）。
+ * - resolveIconLibrarySetting / readIconLibrarySetting: 設定 fractal.canvas.iconLibraries（フォルダの絶対パスの並び — D1）を集の並びにする
+ *   （~ は展開。相対パスは使えない集・同じフォルダは 1 回・ICON_MAX_LIBRARIES まで — 超えた数は omitted で返し、画面で知らせる）
+ * - listCanvasIconLibraries: 集ごとにフォルダの下までたどって .svg / .png（ICON_MAX_BYTES まで — D5）を拾い、中のフォルダを分類にし（D1）、
+ *   ファイル名から名前を作り、同じ名前の大きさ違いを 1 つにまとめていちばん大きい SVG を使う（D3）。拾った一覧は覚えておき、集のフォルダと
+ *   その中のフォルダの更新時刻がどれか変わったら作り直す（D4 — scanIconLibrary）。無い・フォルダでない・読めない集は status で返す（ほかの集は使える）
+ * - readCanvasIconThumbs: 一覧の見本の画像（webview が描く見本の分だけ頼む — data URL。1 回の返事の合計の上限を超えた分は deferred —
+ *   webview が頼み直す）。集のフォルダを webview の localResourceRoots に足さない（VS Code は options を変えると webview を読み込み直す —
+ *   書きかけの canvas・Notes の画面を失う。Electron の shim の webview.ts の注）
+ * - placeCanvasIcon: 一覧にあるアイコンを読み、note の images/ へ書く（正典 notes-canvas-host.writeCanvasImageData — 画像の貼り付けと同じ
+ *   書き方: 同じ名前は空いた名前・lstat + 'wx'）。label（名前）と icon（どの集のどのファイルから来たか — 集はフォルダの名前）を返す（D2）
+ *
+ * 集のフォルダは読むだけで書かない（D5）。symlink はたどらない・写さない・見本にしない（拾うときも読むときも — L-20261207-symlink-dest-write）。
+ * 隠しファイル・__MACOSX（zip を Finder で開いた残り）は拾わない。読むのは今の設定の集の、拾った一覧にあるファイルだけ（webview から来た
+ * 値で集の外・一覧に無いものを読まない）。SVG は webview が <img> で描く（中の script は動かない — D5）。
+ * 集を読む fs の呼び出しは非同期で、同時に ICON_FS_CONCURRENCY 件まで・1 つ ICON_FS_TIMEOUT_MS まで（応答しないネットワークのドライブ・
+ * スリープした NAS で拡張ホストの threadpool を埋めない — 超えた集は unreadable にして ICON_FS_BACKOFF_MS の間は確かめ直さない）。
+ * 同じ集の確かめ（realpath・更新時刻・拾い直し）は 1 本にまとめる（scanIconLibrary — 一覧・見本・置くが同時に来ても）。
+ */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { imageKindOf, writeCanvasImageData } from './notes-canvas-host';
+
+const fsp = fs.promises;
+
+/** D5: アイコン 1 つの上限（超えるファイルは拾わない・写さない） */
+export const ICON_MAX_BYTES = 2 * 1024 * 1024;
+/**
+ * 1 つの集でたどるエントリ（ファイル・フォルダ）の上限。AWS Architecture Icons の asset package（2025 年版）は約 5 千件（サービス・リソース・
+ * 分類・グループ × 大きさ × SVG / PNG）、Azure は約 700 件 — その 10 倍の余裕。間違えてホームフォルダなどを設定したときに host を長く
+ * 待たせない（超えたら truncated — 拾った分だけ出す）
+ */
+export const ICON_SCAN_MAX_ENTRIES = 60000;
+/** たどる深さの上限（AWS の asset package は 3 段・Google Cloud は 2〜3 段）。これより深いフォルダだけ拾わない（ほかのフォルダは読む） */
+export const ICON_SCAN_MAX_DEPTH = 12;
+/** 1 つの集で拾う .svg / .png のファイルの上限（まとめる前 — 上のエントリの上限の内側の番人） */
+export const ICON_SCAN_MAX_FILES = 40000;
+/** 1 つの集で出すアイコン（大きさ違いをまとめた後）の上限。webview に送る一覧（1 件 200 バイトほど）の大きさの番人 */
+export const ICON_MAX_PER_LIBRARY = 10000;
+/** webview に送るアイコンの合計の上限（集の合計。超えた集は capped — 画面で「アイコンが多いので」と知らせる） */
+export const ICON_MAX_TOTAL = 20000;
+/** 設定の集の数の上限（超えた分は読まない — omittedLibraries で数を返し、画面で知らせる） */
+export const ICON_MAX_LIBRARIES = 50;
+/**
+ * 見本の画像 1 つの上限（これより大きいアイコンは見本を出さない — 名前だけの見本。置くことはできる）。AWS・Azure・Google Cloud の
+ * アイコンは数 KB〜数十 KB
+ */
+export const ICON_THUMB_MAX_BYTES = 512 * 1024;
+/** 1 回に頼める見本の数（webview が一度に描く見本は 240 まで） */
+export const ICON_THUMBS_MAX_ITEMS = 300;
+/**
+ * 1 回の見本の返事の合計の上限（data URL の文字数 — webview に送る message の大きさの番人）。超えた分は読まずに deferred（webview は覚えずに
+ * 次の頼みで残りだけを頼む — 大きい PNG だけの集でも、何回かに分けて全部の見本が入る）
+ */
+export const ICON_THUMBS_MAX_TOTAL = 8 * 1024 * 1024;
+/**
+ * 集を読む fs の呼び出しを同時に何件まで出すか。libuv の threadpool は既定 4 本で、拡張ホスト（ほかの拡張と共有。デスクトップ版は main
+ * process）の非同期の fs・dns・zlib も同じ threadpool を使う — 応答しないドライブに当たっても、止まるのはこの数まで
+ */
+export const ICON_FS_CONCURRENCY = 2;
+/** 集を読む fs の呼び出し 1 つの待ち時間の上限（手元のディスクは数 ms。超えたら、その集は読めない — unreadable） */
+export const ICON_FS_TIMEOUT_MS = 8000;
+/** 待ち時間を超えた集を確かめ直さない間（スリープした NAS・切れた SMB に、パレットを開くたびに待たされない） */
+export const ICON_FS_BACKOFF_MS = 30000;
+
+/** 集の状態: ok = 読めた（count = 0 なら中に SVG / PNG が無い）・missing = 無い・not-folder = フォルダでない・unreadable = 読めない（権限・応答しない）・invalid = 絶対パスでない */
+export type IconLibraryStatus = 'ok' | 'missing' | 'not-folder' | 'unreadable' | 'invalid';
+
+/** 設定の 1 行 */
+export interface IconLibraryRef {
+    /** 設定に書いた文字（前後の空白を除く — 知らせの横に出す） */
+    configured: string;
+    /** ~ を展開した絶対パス（置くときの集の印 — webview が返す）。絶対パスでなければ '' */
+    key: string;
+}
+
+/** webview に送る集の 1 件 */
+export interface CanvasIconLibrary extends IconLibraryRef {
+    /**
+     * 画面に出す名前（集の見出し・検索に当たる — フォルダの名前から: 末尾の日付は外し、よく知られた配布物は AWS・Azure に。同じ名前が 2 つ
+     * あれば (2)）。画面だけ — 置いたアイコンの icon.library はフォルダの名前そのまま（libraryFolderName — 並び順に依らない）
+     */
+    name: string;
+    status: IconLibraryStatus;
+    /** 出すアイコンの数（大きさ違いをまとめた後・送った分） */
+    count: number;
+    /** その集の上限（エントリ・深さ・ファイル・ICON_MAX_PER_LIBRARY）で途中までしか拾っていない */
+    truncated: boolean;
+    /** 送るアイコンの合計の上限（ICON_MAX_TOTAL — 前の集で使い切った）のために、この集のアイコンを一部しか（count 0 なら 1 つも）送っていない */
+    capped: boolean;
+}
+
+/** 集の中の 1 つのアイコン（大きさ違いをまとめた後 — D3） */
+export interface IconEntry {
+    /** 集のフォルダからの相対パス（/ 区切り — 置くときの印。まとめた大きさ違いのうち使うファイル） */
+    path: string;
+    /** 名前（ファイル名から — D3。置いた画像の label） */
+    name: string;
+    /** 分類（中のフォルダ — D1。'' = 集の直下・すべてのアイコンに共通の上のフォルダは除く） */
+    category: string;
+    ext: 'svg' | 'png';
+}
+
+/** webview に送るアイコンの 1 件（lib = libraries の並びの番号） */
+export interface CanvasIcon extends IconEntry {
+    lib: number;
+}
+
+export interface CanvasIconList {
+    libraries: CanvasIconLibrary[];
+    icons: CanvasIcon[];
+    /** 設定の集のうち ICON_MAX_LIBRARIES を超えて読まなかった数（同じフォルダ・空の行・文字でない値は数えない） */
+    omittedLibraries: number;
+}
+
+/**
+ * canvasIconThumbs（host → webview）の 1 件: 見本の画像（data URL。読めない・大きすぎる・一覧に無い = ''）。deferred = 1 回の返事の合計の
+ * 上限（ICON_THUMBS_MAX_TOTAL）のために今回は読まなかった（url ''）— webview は覚えずに頼み直す
+ */
+export interface CanvasIconThumb {
+    library: string;
+    path: string;
+    url: string;
+    deferred?: true;
+}
+
+/** 1 つの集を拾った結果（覚えておく — dirs の更新時刻が変わったら作り直す） */
+export interface IconLibraryScan {
+    /** 集のフォルダの実体（realpath） */
+    root: string;
+    entries: IconEntry[];
+    /** path → entry（置く・見本を読むときの引き当て） */
+    byPath: Map<string, IconEntry>;
+    truncated: boolean;
+    /** たどったフォルダ（集のフォルダからの相対パス — '' = 集のフォルダ）と、その時の更新時刻 */
+    dirs: Array<[string, number]>;
+}
+
+export type IconLibraryScanResult = { status: 'ok'; scan: IconLibraryScan } | { status: Exclude<IconLibraryStatus, 'ok' | 'invalid'> };
+
+export type CanvasIconPlaceError = 'not-found' | 'too-large' | 'not-image' | 'read-failed' | 'write-failed';
+
+/** placeCanvasIcon の返り値（canvasIconPlaced）。detail = 読めない・書けない理由（read-failed / write-failed — host が知らせる） */
+export type CanvasIconPlaceResult =
+    | { src: string; label: string; icon: { library: string; path: string } }
+    | { error: CanvasIconPlaceError; detail?: string };
+
+// ── 集を読む fs（同時に出す数・待ち時間の上限・応答しない集を確かめ直さない間）──
+
+/** 集を読むのに使う fs の呼び出し（unit テストが応答しないドライブ・同時に出した数を確かめるために差し替える — _setIconFsForTest） */
+export interface IconFs {
+    lstat(p: string): Promise<fs.Stats>;
+    stat(p: string): Promise<fs.Stats>;
+    realpath(p: string): Promise<string>;
+    readdir(p: string): Promise<fs.Dirent[]>;
+    open(p: string, flags: number): Promise<fs.promises.FileHandle>;
+}
+
+const realFs: IconFs = {
+    lstat: (p) => fsp.lstat(p),
+    stat: (p) => fsp.stat(p),
+    realpath: (p) => fsp.realpath(p),
+    readdir: (p) => fsp.readdir(p, { withFileTypes: true }),
+    open: (p, flags) => fsp.open(p, flags),
+};
+let ifs: IconFs = realFs;
+let fsTimeoutMs = ICON_FS_TIMEOUT_MS;
+let fsBackoffMs = ICON_FS_BACKOFF_MS;
+/** 今出している呼び出しの数・待っている呼び出し（ICON_FS_CONCURRENCY を超えた分） */
+let fsActive = 0;
+const fsQueue: Array<() => void> = [];
+/** unit テスト用: 同時に出した呼び出しの最大・出した数 */
+let fsMaxActive = 0;
+let fsCalls = 0;
+/** 待ち時間を超えた集（key）→ 確かめ直してよい時刻 */
+const backoffUntil = new Map<string, number>();
+
+function backedOff(key: string): boolean {
+    const t = backoffUntil.get(key);
+    if (t === undefined) { return false; }
+    if (Date.now() < t) { return true; }
+    backoffUntil.delete(key);
+    return false;
+}
+
+function timeoutError(): NodeJS.ErrnoException {
+    return Object.assign(new Error('the icon library folder did not respond in time'), { code: 'ETIMEDOUT' });
+}
+
+function isTimeout(e: unknown): boolean {
+    return !!e && typeof e === 'object' && (e as NodeJS.ErrnoException).code === 'ETIMEDOUT';
+}
+
+/** 読めないものは null（そのフォルダ・ファイルだけ飛ばす）。待ち時間を超えたら投げる（途中までの一覧を、読めた一覧として覚えない） */
+function nullUnlessTimeout(e: unknown): null {
+    if (isTimeout(e)) { throw e; }
+    return null;
+}
+
+function runQueuedFs(): void {
+    while (fsActive < ICON_FS_CONCURRENCY && fsQueue.length) {
+        const job = fsQueue.shift();
+        if (job) { job(); }
+    }
+}
+
+/**
+ * 集（key）を読む fs の呼び出し 1 つ: 同時に ICON_FS_CONCURRENCY 件まで（ほかは待つ）・始めてから fsTimeoutMs で諦める（ETIMEDOUT）。
+ * 諦めたらその集を fsBackoffMs の間は確かめ直さない（待っている同じ集の呼び出しも出さずに諦める — 応答しないドライブに新しい呼び出しを
+ * 積まない）。諦めた呼び出しの枠は空ける（ほかの集は続けて読める — 止まっている呼び出しは集ごとに ICON_FS_CONCURRENCY まで）。
+ * 諦めた後に返ってきた値（開いたファイル）は late で片付ける
+ */
+function iconFs<T>(key: string, call: () => Promise<T>, late?: (v: T) => void): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        fsQueue.push(() => {
+            if (backedOff(key)) { reject(timeoutError()); return; }
+            fsActive++;
+            fsCalls++;
+            fsMaxActive = Math.max(fsMaxActive, fsActive);
+            let settled = false;
+            const release = () => { fsActive--; runQueuedFs(); };
+            const timer = setTimeout(() => {
+                if (settled) { return; }
+                settled = true;
+                backoffUntil.set(key, Date.now() + fsBackoffMs);
+                release();
+                reject(timeoutError());
+            }, fsTimeoutMs);
+            let p: Promise<T>;
+            try { p = Promise.resolve(call()); } catch (e) { p = Promise.reject(e); }
+            p.then((v) => {
+                if (settled) { if (late) { try { late(v); } catch { /* noop */ } } return; }
+                settled = true;
+                clearTimeout(timer);
+                release();
+                resolve(v);
+            }, (e) => {
+                if (settled) { return; }
+                settled = true;
+                clearTimeout(timer);
+                release();
+                reject(e);
+            });
+        });
+        runQueuedFs();
+    });
+}
+
+/**
+ * unit テスト用: 集を読む fs の呼び出しを差し替える（fs の一部 — 応答しないドライブ・同時に出した数を確かめる）・待ち時間・確かめ直さない間を
+ * 変える。null で元に戻す。どちらも確かめ直さない集の印は捨てる
+ */
+export function _setIconFsForTest(o: { fs?: Partial<IconFs>; timeoutMs?: number; backoffMs?: number } | null): void {
+    ifs = o && o.fs ? { ...realFs, ...o.fs } : realFs;
+    fsTimeoutMs = o && typeof o.timeoutMs === 'number' ? o.timeoutMs : ICON_FS_TIMEOUT_MS;
+    fsBackoffMs = o && typeof o.backoffMs === 'number' ? o.backoffMs : ICON_FS_BACKOFF_MS;
+    backoffUntil.clear();
+}
+
+/** unit テスト用: 集を読む fs の呼び出しを同時に出した最大の数・出した数（reset = 数え直す） */
+export function _iconFsStats(reset?: boolean): { maxActive: number; calls: number } {
+    const out = { maxActive: fsMaxActive, calls: fsCalls };
+    if (reset) { fsMaxActive = fsActive; fsCalls = 0; }
+    return out;
+}
+
+// ── 設定（D1）──
+
+/**
+ * 設定 fractal.canvas.iconLibraries の値を集の並びにする。文字の並び（1 つの文字も受ける）の各行: 前後の空白を除き、`~` / `~/…` はホームに
+ * 展開する。絶対パスでないものは key '' の行（使えない集 — 画面に「絶対パスか ~/ で始まるパスで」）。同じフォルダは 1 回（Windows は大文字
+ * 小文字を区別しない）。文字でない値・空の行は数えない。ICON_MAX_LIBRARIES 行まで — 超えた行の数は omitted（画面で知らせる）
+ */
+export function readIconLibrarySetting(raw: unknown, homeDir?: string): { refs: IconLibraryRef[]; omitted: number } {
+    const home = homeDir ?? os.homedir();
+    const list: unknown[] = Array.isArray(raw) ? raw : (typeof raw === 'string' ? [raw] : []);
+    const refs: IconLibraryRef[] = [];
+    const seen = new Set<string>();
+    let omitted = 0;
+    for (const v of list) {
+        if (typeof v !== 'string') { continue; }
+        const configured = v.trim();
+        if (!configured) { continue; }
+        let p = configured;
+        if (p === '~') { p = home; } else if (/^~[\\/]/.test(p)) { p = path.join(home, p.slice(2)); }
+        let ref: IconLibraryRef;
+        if (!path.isAbsolute(p)) {
+            ref = { configured, key: '' };
+        } else {
+            const key = path.resolve(p);
+            const dedupe = process.platform === 'win32' ? key.toLowerCase() : key;
+            if (seen.has(dedupe)) { continue; }
+            seen.add(dedupe);
+            ref = { configured, key };
+        }
+        if (refs.length >= ICON_MAX_LIBRARIES) { omitted++; continue; }
+        refs.push(ref);
+    }
+    return { refs, omitted };
+}
+
+/** readIconLibrarySetting の集の並び（ICON_MAX_LIBRARIES まで） */
+export function resolveIconLibrarySetting(raw: unknown, homeDir?: string): IconLibraryRef[] {
+    return readIconLibrarySetting(raw, homeDir).refs;
+}
+
+function sameKey(a: string, b: string): boolean {
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+// ── 名前・分類（D1 / D3）──
+
+/** よくある大きさの印（16〜1024 — 名前の末尾の 53 などは大きさにしない: Amazon-Route-53） */
+const SIZE_TOKEN = '(?:16|20|24|28|32|36|40|44|48|50|56|60|64|72|80|96|100|128|144|192|256|300|512|1024)';
+const SEP = '[_\\-\\s]';
+/** 大きさ + 明るい / 暗い（Res_Users_48_Light — 大きさだけ外す） */
+const SIZE_BEFORE_THEME_RE = new RegExp(`(^|${SEP})(${SIZE_TOKEN})(?:px)?(?=${SEP}(?:light|dark)$)`, 'i');
+/** 末尾の大きさ（_64・-512-color・-512-color-rgb・_16x16・48px） */
+const TRAILING_SIZE_RE = new RegExp(`(?:^|${SEP})(${SIZE_TOKEN})(?:px|x${SIZE_TOKEN})?(?:${SEP}(?:color|colour|rgb|cmyk))*$`, 'i');
+/** 高解像度の印（@2x・以前の AWS の asset package の PNG の @5x・@1.5x） */
+const RETINA_RE = /@(\d+(?:\.\d+)?)x$/i;
+/** フォルダの名前の末尾の日付（Asset-Package_07312025） */
+const DATE_SUFFIX_RE = /[_\-\s]\d{6,8}$/;
+/** Azure の番号（10021-icon-service-Virtual-Machine） */
+const ID_PREFIX_RE = /^\d{3,}[_\-\s]+/;
+/** よくある接頭辞（AWS の Arch_・Arch-Category_・Res_、Azure の icon-service-） */
+const KNOWN_PREFIX_RE = /^(?:icon-service|arch-category|arch-group|arch|res)[_\-\s]+/i;
+/** 接頭辞だけ（大きさの印を外した残りがこれなら、大きさだけのフォルダ — AWS の分類のアイコンの Arch-Category_16） */
+const KNOWN_PREFIX_ONLY_RE = /^(?:icon-service|arch-category|arch-group|arch|res)$/i;
+/** 形式だけのフォルダ（Google Cloud の SVG / PNG — 分類にしない。大きさ違いと同じくまとめる） */
+const FORMAT_DIR_RE = /^(?:svgs?|pngs?)$/i;
+const ICON_FILE_RE = /\.(?:svg|png)$/i;
+
+/** 大きさの印を外した文字と、その大きさ（無ければ 0。@2x などは倍にする） */
+function stripSize(s: string): { text: string; size: number } {
+    let size = 0;
+    let scale = 1;
+    let t = s.replace(RETINA_RE, (_m, n: string) => { scale = Number(n) || 1; return ''; });
+    t = t.replace(SIZE_BEFORE_THEME_RE, (_m, pre: string, n: string) => { size = Number(n); return pre; });
+    if (!size) { t = t.replace(TRAILING_SIZE_RE, (_m, n: string) => { size = Number(n); return ''; }); }
+    if (scale > 1) { size = (size || 1) * scale; }
+    return { text: t, size };
+}
+
+function stripPrefix(s: string): string {
+    return s.replace(ID_PREFIX_RE, '').replace(KNOWN_PREFIX_RE, '');
+}
+
+/** _・- を空白に（続く空白は 1 つ・前後の空白は除く） */
+function humanize(s: string): string {
+    return s.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * D3: ファイル名から名前と大きさを作る（_・- を空白に、末尾の大きさ（_48・-512-color・@2x・@5x など）・よくある接頭辞（Arch_・Res_・Azure の
+ * 番号と icon-service- など）を外す）。外すと空になる名前（64.svg）はファイル名のまま
+ */
+export function iconNameFromFileName(fileName: string): { name: string; size: number } {
+    const parts = String(fileName || '').split(/[\\/]/);
+    const base = parts[parts.length - 1] || '';
+    const stem = base.replace(/\.[^.]*$/, '') || base;
+    const st = stripSize(stem);
+    const name = humanize(stripPrefix(st.text));
+    return { name: name || humanize(stem) || stem, size: st.size };
+}
+
+/**
+ * 分類の 1 段（フォルダの名前）: 名前と同じ外し方 + 末尾の日付。大きさ・形式だけのフォルダ（16・64・SVG・PNG・大きさを外すと接頭辞だけの
+ * Arch-Category_16）は ''（分類にしない）
+ */
+function categorySegment(seg: string): { label: string; size: number } {
+    if (FORMAT_DIR_RE.test(seg)) { return { label: '', size: 0 }; }
+    const st = stripSize(seg.replace(DATE_SUFFIX_RE, ''));
+    if (KNOWN_PREFIX_ONLY_RE.test(st.text.replace(/[_\-\s]+$/, ''))) { return { label: '', size: st.size }; }
+    return { label: humanize(stripPrefix(st.text)), size: st.size };
+}
+
+/**
+ * よく知られた配布物のフォルダの名前（末尾の日付を外した後）→ 画面の名前（集の見出しと検索の語に AWS・Azure が入る — 「aws ec2」で探せる）。
+ * 画面だけ（置いたアイコンの icon.library はフォルダの名前のまま）。自分で付けた名前のフォルダ（~/Icons/AWS）はその名前
+ */
+const WELL_KNOWN_LIBRARY_NAMES: Array<[RegExp, string]> = [
+    [/^asset[-_ ]?package$/i, 'AWS'],                                            // AWS Architecture Icons の asset package（Asset-Package_07312025）
+    [/^aws[-_ ]?architecture[-_ ]?icons?$/i, 'AWS'],
+    [/^azure[-_ ]?public[-_ ]?service[-_ ]?icons?(?:[-_ ]?v\d+)?$/i, 'Azure'],    // Azure Architecture Icons（Azure_Public_Service_Icons）
+];
+
+/** 集の画面の名前（フォルダの名前 — 末尾の日付は外す。よく知られた配布物は WELL_KNOWN_LIBRARY_NAMES） */
+function libraryNameOf(key: string): string {
+    const base = path.basename(key) || key;
+    const undated = base.replace(DATE_SUFFIX_RE, '');
+    for (const [re, name] of WELL_KNOWN_LIBRARY_NAMES) {
+        if (re.test(undated)) { return name; }
+    }
+    return humanize(undated) || base;
+}
+
+/**
+ * D2: 置いたアイコンの icon.library に書く値 = 設定の集のフォルダの名前そのまま（Asset-Package_07312025 — 日付も残す。設定の並び順・
+ * ほかの集・別の機械の並びに依らない。絶対パスは書かない — 機械ごとに違い、同期の先にホームのパスを出さない）
+ */
+export function libraryFolderName(key: string): string {
+    return path.basename(key) || key;
+}
+
+/** 設定の並びの集の画面の名前（同じ名前の 2 つ目からは (2)・(3) …） */
+function libraryNames(refs: IconLibraryRef[]): string[] {
+    const used = new Map<string, number>();
+    return refs.map((r) => {
+        const base = r.key ? libraryNameOf(r.key) : r.configured;
+        const k = base.toLowerCase();
+        const n = (used.get(k) || 0) + 1;
+        used.set(k, n);
+        return n === 1 ? base : `${base} (${n})`;
+    });
+}
+
+interface RawIconFile { rel: string; dirRel: string; name: string; bytes: number }
+
+/**
+ * D1 / D3: 拾ったファイルを分類・名前ごとにまとめ、まとめた中で使うファイルを決める（SVG が先・大きさの印が大きい方・バイト数の多い方・
+ * パスの順）。分類 = 中のフォルダ（大きさ・形式だけのフォルダは除く。すべてのファイルに共通の上のフォルダも除く — Azure の Icons/）。
+ * 並び = 分類 → 名前（数を数として）
+ */
+function mergeIconFiles(files: RawIconFile[]): IconEntry[] {
+    const prepared = files.map((f) => {
+        const segs: string[] = [];
+        let dirSize = 0;
+        for (const seg of f.dirRel ? f.dirRel.split('/') : []) {
+            const c = categorySegment(seg);
+            if (c.size) { dirSize = Math.max(dirSize, c.size); }
+            if (c.label) { segs.push(c.label); }
+        }
+        const nm = iconNameFromFileName(f.name);
+        const ext: 'svg' | 'png' = /\.svg$/i.test(f.name) ? 'svg' : 'png';
+        return { f, segs, name: nm.name, size: nm.size || dirSize, ext };
+    });
+    // すべてに共通の上のフォルダ（分類を区別しない段）
+    let common = prepared.length ? prepared[0].segs.slice() : [];
+    for (const p of prepared) {
+        let i = 0;
+        while (i < common.length && i < p.segs.length && common[i] === p.segs[i]) { i++; }
+        common = common.slice(0, i);
+        if (!common.length) { break; }
+    }
+    const groups = new Map<string, typeof prepared>();
+    for (const p of prepared) {
+        const category = p.segs.slice(common.length).join(' / ');
+        const key = category.normalize('NFC').toLowerCase() + '\u0000' + p.name.normalize('NFC').toLowerCase();
+        const g = groups.get(key);
+        if (g) { g.push(p); } else { groups.set(key, [p]); }
+    }
+    const out: IconEntry[] = [];
+    for (const g of groups.values()) {
+        g.sort((a, b) => {
+            if (a.ext !== b.ext) { return a.ext === 'svg' ? -1 : 1; }
+            if (a.size !== b.size) { return b.size - a.size; }
+            if (a.f.bytes !== b.f.bytes) { return b.f.bytes - a.f.bytes; }
+            return a.f.rel < b.f.rel ? -1 : (a.f.rel > b.f.rel ? 1 : 0);
+        });
+        const best = g[0];
+        out.push({ path: best.f.rel, name: best.name, category: best.segs.slice(common.length).join(' / '), ext: best.ext });
+    }
+    const cmp = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' });
+    out.sort((a, b) => cmp(a.category, b.category) || cmp(a.name, b.name) || (a.path < b.path ? -1 : 1));
+    return out;
+}
+
+// ── 拾う・覚える（D4）──
+
+/** 集のフォルダ（設定の key）→ 拾った結果 */
+const scanCache = new Map<string, IconLibraryScan>();
+/** 確かめている途中（同じ集の realpath・更新時刻・拾い直しを同時に 2 本走らせない — 一覧・見本・置くが同時に来ても 1 本） */
+const scanInFlight = new Map<string, Promise<IconLibraryScanResult>>();
+/** フォルダを全部たどった回数（unit テストが「覚えた一覧を使ったか」を見る） */
+let fullScans = 0;
+
+/** unit テスト用: これまでに集のフォルダを全部たどった回数 */
+export function _iconLibraryScanCount(): number { return fullScans; }
+/** unit テスト用: 覚えた一覧・確かめ直さない集の印を捨てる */
+export function _clearIconLibraryCache(): void { scanCache.clear(); backoffUntil.clear(); }
+
+function errorStatus(e: unknown): 'missing' | 'unreadable' {
+    const code = e && typeof e === 'object' ? (e as NodeJS.ErrnoException).code : undefined;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable';
+}
+
+function absOf(root: string, rel: string): string {
+    return rel ? path.join(root, ...rel.split('/')) : root;
+}
+
+/**
+ * 集のフォルダ（実体 root — 設定の key の集）を下までたどる（広さ優先・名前の順）。symlink・隠しファイル・__MACOSX は飛ばす。.svg / .png の
+ * うち普通のファイルで 1〜ICON_MAX_BYTES バイトのものを拾う。エントリ・ファイルの上限を超えたらそこで止める（truncated）。深さの上限を
+ * 超えるフォルダは、そこだけ拾わずに続ける（truncated）。中のフォルダが読めなければそこだけ飛ばす。集のフォルダが読めない・待ち時間を
+ * 超えたら投げる（途中までの一覧を覚えない）
+ */
+async function walkLibrary(key: string, root: string): Promise<IconLibraryScan> {
+    fullScans++;
+    const dirs: Array<[string, number]> = [];
+    const files: RawIconFile[] = [];
+    let seen = 0;
+    let truncated = false;
+    let depthCut = false;
+    const queue: Array<{ rel: string; depth: number }> = [{ rel: '', depth: 0 }];
+    for (let qi = 0; qi < queue.length && !truncated; qi++) {
+        const d = queue[qi];
+        const abs = absOf(root, d.rel);
+        let st: fs.Stats;
+        let ents: fs.Dirent[];
+        try {
+            st = await iconFs(key, () => ifs.lstat(abs));
+            if (!st.isDirectory()) { if (!d.rel) { throw Object.assign(new Error('not a folder'), { code: 'ENOTDIR' }); } continue; }
+            ents = await iconFs(key, () => ifs.readdir(abs));
+        } catch (e) {
+            if (!d.rel || isTimeout(e)) { throw e; }
+            continue;   // 中のフォルダが読めない（権限）— そのフォルダだけ飛ばす
+        }
+        dirs.push([d.rel, st.mtimeMs]);
+        ents.sort((a, b) => (a.name < b.name ? -1 : (a.name > b.name ? 1 : 0)));
+        const picked: string[] = [];
+        for (const ent of ents) {
+            if (++seen > ICON_SCAN_MAX_ENTRIES) { truncated = true; break; }
+            const name = ent.name;
+            if (name.startsWith('.') || name === '__MACOSX') { continue; }
+            if (ent.isSymbolicLink()) { continue; }   // D5: symlink はたどらない・写さない
+            const rel = d.rel ? `${d.rel}/${name}` : name;
+            if (ent.isDirectory()) {
+                // 深すぎるフォルダだけ拾わない（同じ深さのほかのフォルダ・まだ読んでいないフォルダは続けて読む）
+                if (d.depth + 1 > ICON_SCAN_MAX_DEPTH) { depthCut = true; continue; }
+                queue.push({ rel, depth: d.depth + 1 });
+                continue;
+            }
+            if (ent.isFile() && ICON_FILE_RE.test(name)) { picked.push(rel); }
+        }
+        // 大きさ（1 つのフォルダの分 — 同時に出すのは ICON_FS_CONCURRENCY まで。lstat: 調べている間に symlink に変わったものは拾わない）
+        const stats = await Promise.all(picked.map((rel) => iconFs(key, () => ifs.lstat(absOf(root, rel))).catch(nullUnlessTimeout)));
+        for (let i = 0; i < picked.length; i++) {
+            const s = stats[i];
+            if (!s || !s.isFile() || s.size <= 0 || s.size > ICON_MAX_BYTES) { continue; }
+            const rel = picked[i];
+            files.push({ rel, dirRel: d.rel, name: rel.slice(rel.lastIndexOf('/') + 1), bytes: s.size });
+            if (files.length >= ICON_SCAN_MAX_FILES) { truncated = true; break; }
+        }
+    }
+    const entries = mergeIconFiles(files);
+    if (entries.length > ICON_MAX_PER_LIBRARY) { entries.length = ICON_MAX_PER_LIBRARY; truncated = true; }
+    return { root, entries, byPath: new Map(entries.map((e) => [e.path, e])), truncated: truncated || depthCut, dirs };
+}
+
+/**
+ * 覚えた一覧がまだ使えるか: たどったフォルダがどれもフォルダのまま、更新時刻が同じ（中のファイル・フォルダが増えた・消えた・名前が変わったら
+ * 変わる）。待ち時間を超えたら投げる
+ */
+async function stillFresh(key: string, scan: IconLibraryScan): Promise<boolean> {
+    const CHUNK = 64;
+    for (let i = 0; i < scan.dirs.length; i += CHUNK) {
+        const part = scan.dirs.slice(i, i + CHUNK);
+        const sts = await Promise.all(part.map(([rel]) => iconFs(key, () => ifs.lstat(absOf(scan.root, rel))).catch(nullUnlessTimeout)));
+        for (let j = 0; j < part.length; j++) {
+            const s = sts[j];
+            if (!s || !s.isDirectory() || s.mtimeMs !== part[j][1]) { return false; }
+        }
+    }
+    return true;
+}
+
+/** scanIconLibrary の中身（1 本ずつ）: 確かめ直さない間の集はすぐ unreadable。ほかは realpath・フォルダか・覚えた一覧・拾い直し */
+async function checkIconLibrary(key: string): Promise<IconLibraryScanResult> {
+    if (backedOff(key)) { return { status: 'unreadable' }; }
+    let root: string;
+    let st: fs.Stats;
+    try {
+        root = await iconFs(key, () => ifs.realpath(key));   // 集のフォルダそのものが symlink（~/Icons → 外のディスク）なら実体を見る
+        st = await iconFs(key, () => ifs.stat(root));
+    } catch (e) {
+        scanCache.delete(key);
+        return { status: errorStatus(e) };
+    }
+    if (!st.isDirectory()) { scanCache.delete(key); return { status: 'not-folder' }; }
+    try {
+        const cached = scanCache.get(key);
+        if (cached && cached.root === root && await stillFresh(key, cached)) { return { status: 'ok', scan: cached }; }
+        const scan = await walkLibrary(key, root);
+        scanCache.set(key, scan);
+        return { status: 'ok', scan };
+    } catch (e) {
+        scanCache.delete(key);
+        return { status: errorStatus(e) === 'missing' ? 'missing' : 'unreadable' };
+    }
+}
+
+/**
+ * D4: 集のフォルダ（設定の key — 絶対パス）を拾う。覚えた一覧があり、集のフォルダの実体が同じで、たどったフォルダの更新時刻がどれも同じなら
+ * それを返す（読み直さない）。変わっていれば下までたどり直す。無い・フォルダでない・読めない（応答しない）集は status（覚えた一覧は捨てる）。
+ * 同じ集への呼び出しが重なったら 1 本の確かめを分け合う（single-flight）
+ */
+export function scanIconLibrary(key: string): Promise<IconLibraryScanResult> {
+    const running = scanInFlight.get(key);
+    if (running) { return running; }
+    const job = checkIconLibrary(key);
+    scanInFlight.set(key, job);
+    const done = () => { if (scanInFlight.get(key) === job) { scanInFlight.delete(key); } };
+    job.then(done, done);
+    return job;
+}
+
+/**
+ * D1 / D4: 設定の集を全部拾って、webview に出す集とアイコンの一覧にする（集は設定の並び・アイコンは集 → 分類 → 名前の順）。
+ * 使えない集（無い・フォルダでない・読めない・絶対パスでない）も status 付きで返す（画面で理由ごとに知らせる — ほかの集は使える）。
+ * 送るアイコンの合計が ICON_MAX_TOTAL に達したら、残りの集は capped（一部だけ・1 つも送っていない）。ICON_MAX_LIBRARIES を超えた設定の行は
+ * 読まずに数だけ（omittedLibraries）。設定から外した集の覚えた一覧は捨てる
+ */
+export async function listCanvasIconLibraries(raw: unknown, opts?: { homeDir?: string }): Promise<CanvasIconList> {
+    const { refs, omitted } = readIconLibrarySetting(raw, opts?.homeDir);
+    const names = libraryNames(refs);
+    for (const k of Array.from(scanCache.keys())) {
+        if (!refs.some((r) => r.key && sameKey(r.key, k))) { scanCache.delete(k); }
+    }
+    const libraries: CanvasIconLibrary[] = [];
+    const icons: CanvasIcon[] = [];
+    for (let i = 0; i < refs.length; i++) {
+        const ref = refs[i];
+        const lib: CanvasIconLibrary = { configured: ref.configured, key: ref.key, name: names[i], status: 'invalid', count: 0, truncated: false, capped: false };
+        libraries.push(lib);
+        if (!ref.key) { continue; }
+        const r = await scanIconLibrary(ref.key);
+        lib.status = r.status;
+        if (r.status !== 'ok') { continue; }
+        lib.truncated = r.scan.truncated;
+        for (const e of r.scan.entries) {
+            if (icons.length >= ICON_MAX_TOTAL) { lib.capped = true; break; }
+            icons.push({ lib: i, path: e.path, name: e.name, category: e.category, ext: e.ext });
+            lib.count++;
+        }
+    }
+    return { libraries, icons, omittedLibraries: omitted };
+}
+
+// ── 引き当てる・見本・置く（D2 / D4 / D5）──
+
+/** 集のフォルダからの相対パスとして読める形か（/ 区切り・空の段・`.`・`..`・絶対パス・\・制御文字は不可 — webview から来た値） */
+function isSafeIconPath(p: unknown): p is string {
+    if (typeof p !== 'string' || !p || p.length > 4096 || /[\x00-\x1f\x7f\\]/.test(p) || p.startsWith('/')) { return false; }
+    return p.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+}
+
+function isInsideDir(root: string, abs: string): boolean {
+    const rel = path.relative(root, abs);
+    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+interface ListedIcon { index: number; key: string; scan: IconLibraryScan; entry: IconEntry; abs: string }
+
+/**
+ * webview から来た { library, path } を、今の設定の集（refs）の拾った一覧（覚えた一覧 — 変わっていれば拾い直す: scanIconLibrary）にある
+ * アイコンに引き当てる。設定に無い集・一覧に無いパス・形の違う値は null（集の外・拾わなかったファイルを読まない）。memo = 同じ呼び出しの中で
+ * 集を 1 回だけ確かめる
+ */
+async function findListedIcon(refs: IconLibraryRef[], library: unknown, p: unknown, memo?: Map<string, IconLibraryScan | null>): Promise<ListedIcon | null> {
+    if (typeof library !== 'string' || !library || !isSafeIconPath(p)) { return null; }
+    const index = refs.findIndex((r) => !!r.key && sameKey(r.key, library));
+    if (index < 0) { return null; }
+    const key = refs[index].key;
+    let scan = memo ? memo.get(key) : undefined;
+    if (scan === undefined) {
+        const s = await scanIconLibrary(key);
+        scan = s.status === 'ok' ? s.scan : null;
+        if (memo) { memo.set(key, scan); }
+    }
+    const entry = scan ? scan.byPath.get(p) : undefined;
+    return scan && entry ? { index, key, scan, entry, abs: absOf(scan.root, p) } : null;
+}
+
+type IconFileRead = { buffer: Buffer } | { error: 'not-found' | 'too-large' | 'read-failed'; detail?: string };
+
+/**
+ * 引き当てたアイコンの中身を読む（非同期・集を読む fs の上限つき — iconFs）: 集の中の普通のファイル（symlink でない・実体が集の中 — 拾った
+ * 後に差し替えられたものも）で maxBytes 以下のものだけ。開くのは O_NOFOLLOW（確かめた後に symlink へ差し替えられても開かない）・開いた
+ * ものも普通のファイルで maxBytes 以下か確かめ直す。無い・集の外・symlink は not-found、大きすぎれば too-large、ほか（権限・待ち時間を
+ * 超えた）は read-failed と理由
+ */
+async function readListedIconFile(icon: ListedIcon, maxBytes: number): Promise<IconFileRead> {
+    const key = icon.key;
+    let fh: fs.promises.FileHandle | null = null;
+    try {
+        const lst = await iconFs(key, () => ifs.lstat(icon.abs));
+        if (!lst.isFile()) { return { error: 'not-found' }; }
+        const real = await iconFs(key, () => ifs.realpath(icon.abs));
+        if (!isInsideDir(icon.scan.root, real)) { return { error: 'not-found' }; }
+        if (lst.size > maxBytes) { return { error: 'too-large' }; }
+        const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+        fh = await iconFs(key, () => ifs.open(icon.abs, flags), (late) => { late.close().catch(() => undefined); });
+        const h = fh;
+        const st = await iconFs(key, () => h.stat());
+        if (!st.isFile()) { return { error: 'not-found' }; }
+        if (st.size > maxBytes) { return { error: 'too-large' }; }
+        const buf = await iconFs(key, () => h.readFile());
+        return buf.length <= maxBytes ? { buffer: buf } : { error: 'too-large' };
+    } catch (e) {
+        const code = e && typeof e === 'object' ? (e as NodeJS.ErrnoException).code : undefined;
+        if (!isTimeout(e) && (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP' || code === 'EISDIR')) { return { error: 'not-found' }; }
+        return { error: 'read-failed', detail: e instanceof Error ? e.message : String(e) };
+    } finally {
+        if (fh) { fh.close().catch(() => undefined); }
+    }
+}
+
+/**
+ * D4: 一覧の見本の画像（items = webview が描く見本の { library, path } — ICON_THUMBS_MAX_ITEMS まで）。今の設定の集の拾った一覧にあるもの
+ * だけを読み（ICON_THUMB_MAX_BYTES まで・中身が拡張子と同じ形 — SVG / PNG）、data URL にする。読めない・大きすぎる・一覧に無いものは url ''
+ * （webview は名前だけの見本）。返事の合計が ICON_THUMBS_MAX_TOTAL を超えるところからは読まずに deferred（webview が残りを頼み直す）。
+ * 返す並びは items と同じ
+ */
+export async function readCanvasIconThumbs(raw: unknown, items: unknown, opts?: { homeDir?: string }): Promise<CanvasIconThumb[]> {
+    const refs = resolveIconLibrarySetting(raw, opts?.homeDir);
+    const memo = new Map<string, IconLibraryScan | null>();
+    const list = Array.isArray(items) ? items.slice(0, ICON_THUMBS_MAX_ITEMS) : [];
+    const out: CanvasIconThumb[] = [];
+    let total = 0;
+    for (const it of list) {
+        const o = it && typeof it === 'object' ? it as { library?: unknown; path?: unknown } : {};
+        const thumb: CanvasIconThumb = { library: typeof o.library === 'string' ? o.library : '', path: typeof o.path === 'string' ? o.path : '', url: '' };
+        out.push(thumb);
+        if (total >= ICON_THUMBS_MAX_TOTAL) { thumb.deferred = true; continue; }
+        const icon = await findListedIcon(refs, o.library, o.path, memo);
+        const r = icon ? await readListedIconFile(icon, ICON_THUMB_MAX_BYTES) : null;
+        if (!icon || !r || !('buffer' in r) || imageKindOf(r.buffer) !== icon.entry.ext) { continue; }
+        const url = `data:${icon.entry.ext === 'svg' ? 'image/svg+xml' : 'image/png'};base64,${r.buffer.toString('base64')}`;
+        if (total + url.length > ICON_THUMBS_MAX_TOTAL) { total = ICON_THUMBS_MAX_TOTAL; thumb.deferred = true; continue; }
+        total += url.length;
+        thumb.url = url;
+    }
+    return out;
+}
+
+/**
+ * D2: webview が選んだアイコン（req.library = 一覧の集の key・req.path = 一覧のアイコンの path）を target.imageDir（note の images/）へ写す。
+ * 読むのは今の設定にある集の、覚えた（変わっていれば拾い直した）一覧にあるファイルだけ（findListedIcon）。集の中の普通のファイル（symlink で
+ * ない・実体が集の中）で ICON_MAX_BYTES 以下のものを非同期に読み（readListedIconFile — O_NOFOLLOW・待ち時間の上限つき）、中身が拡張子と
+ * 同じ形（SVG / PNG）のものだけ書く（正典 writeCanvasImageData — 画像の貼り付けと同じ書き方: 元の名前・同じ名前は空いた名前・lstat + 'wx'）。
+ * 返す label = 名前（D3）・icon = { library: 集のフォルダの名前（libraryFolderName）, path }。読めない・書けないときは理由（detail）も返す
+ */
+export async function placeCanvasIcon(
+    raw: unknown,
+    req: { library?: unknown; path?: unknown },
+    target: { canvasPath: string; imageDir: string },
+    opts?: { homeDir?: string },
+): Promise<CanvasIconPlaceResult> {
+    const refs = resolveIconLibrarySetting(raw, opts?.homeDir);
+    const icon = await findListedIcon(refs, req.library, req.path);
+    if (!icon) { return { error: 'not-found' }; }
+    const r = await readListedIconFile(icon, ICON_MAX_BYTES);
+    if ('error' in r) { return r; }
+    const w = writeCanvasImageData(target.canvasPath, target.imageDir, r.buffer, { kinds: [icon.entry.ext], fileName: path.basename(icon.abs) });
+    if ('error' in w) { return w; }
+    return { src: w.src, label: icon.entry.name, icon: { library: libraryFolderName(icon.key), path: icon.entry.path } };
+}

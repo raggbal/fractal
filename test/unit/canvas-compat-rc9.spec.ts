@@ -468,3 +468,93 @@ test.describe('SH-AC-5 rc.9 との互換（図形・UML・矢じり）', () => {
         expect(CM.serializeCanvas(CM.parseCanvas(text).canvas)).toBe(text);
     });
 });
+
+test.describe('IC-AC-2 rc.9 との互換（アイコン — spec 20261207-1143-canvas-icon-libraries D2）', () => {
+    /** アイコン 2 つ（label・icon つきの画像）・今までの画像・付箋と、アイコンをつなぐ線 */
+    const iconBoard = () => ({
+        version: 1, id: 'c', title: '構成図',
+        items: [
+            { id: 'ec2', type: 'image', x: 0, y: 0, w: 64, h: 64, src: 'images/Arch_Amazon-EC2_64.svg', label: 'Amazon EC2', icon: { library: 'AWS', path: 'Arch_Compute/64/Arch_Amazon-EC2_64.svg' } },
+            { id: 's3', type: 'image', x: 300, y: 0, w: 64, h: 64, src: 'images/Arch_Amazon-Simple-Storage-Service_64.svg', label: 'S3', icon: { library: 'AWS', path: 'Arch_Storage/64/Arch_Amazon-Simple-Storage-Service_64.svg' } },
+            { id: 'pic', type: 'image', x: 0, y: 300, w: 240, h: 180, src: 'images/photo.png' },
+            { id: 'n', type: 'sticky', x: 300, y: 300, w: 160, h: 120, text: 'メモ', color: 'yellow' },
+        ],
+        edges: [{ id: 'e1', from: 'ec2', to: 's3', label: 'PUT' }, { id: 'e2', from: 's3', to: 'n' }],
+    });
+    const iconView = (text: string) => {
+        const c = CM.parseCanvas(text).canvas;
+        return c.items.filter((it: any) => it.type === 'image').map((it: any) => ({ id: it.id, src: it.src, label: it.label, icon: it.icon }));
+    };
+
+    test('IC-AC-2: アイコン（label・icon つきの画像）を使った canvas は version 2 — rc.9 は書ける canvas として開き（アイコンは画像として src で見える）、読んで書いても同じ文字列。rc.9 で動かす・大きさを変える・最前面 / 最背面・線を足す / 消す・ほかのものを消す・コピー貼り付けをしても label・icon は消えない', () => {
+        const text = savedByThisVersion(iconBoard());
+        const out = JSON.parse(text);
+        expect(out.version).toBe(2);
+        expect(out.items[0]).toEqual({ id: 'ec2', type: 'image', x: 0, y: 0, w: 64, h: 64, src: 'images/Arch_Amazon-EC2_64.svg', label: 'Amazon EC2', icon: { library: 'AWS', path: 'Arch_Compute/64/Arch_Amazon-EC2_64.svg' } });
+        const before = iconView(text);
+        // rc.9 は書ける version として開く（読み取り専用にしない）・画像として見える（src — rc.9 の画像の一覧）
+        const r9 = RC9.parseCanvas(text);
+        expect(r9).toMatchObject({ ok: true, readOnly: false });
+        expect(RC9.listImageSrcs(r9.canvas)).toEqual(['images/Arch_Amazon-EC2_64.svg', 'images/Arch_Amazon-Simple-Storage-Service_64.svg', 'images/photo.png']);
+        // rc.9 で読んで書き出しても 1 文字も変わらない（label・icon は rc.9 が知らない欄として src の後ろに残す）
+        expect(RC9.serializeCanvas(r9.canvas)).toBe(text);
+        // rc.9 の requiredVersion は label・icon を数えないが、読んだ version（2）より下げない
+        expect(RC9.requiredVersion(r9.canvas)).toBe(1);
+        // rc.9 で編集する
+        const c9 = r9.canvas;
+        RC9.moveItems(c9, ['ec2'], 40, 20);
+        RC9.updateItem(c9, 's3', { w: 96, h: 96, x: 320 });
+        RC9.updateItem(c9, 'ec2', { label: 'rc.9 は知らない欄を変えない', icon: null });
+        RC9.bringToFront(c9, ['ec2']);
+        RC9.sendToBack(c9, ['s3']);
+        RC9.addEdge(c9, 'ec2', 'pic');
+        RC9.removeEdges(c9, ['e2']);
+        RC9.removeItems(c9, ['n']);
+        const pasted = RC9.pasteFragment(c9, RC9.extractFragment(c9, ['ec2', 's3']), 40, 40);
+        expect(pasted).toHaveLength(2);
+        const t9 = RC9.serializeCanvas(c9);
+        expect(JSON.parse(t9).version).toBe(2);
+        const after = iconView(t9);
+        const byId = (list: any[], id: string) => list.find((x) => x.id === id);
+        // label・icon はそのまま（rc.9 の updateItem は知らない欄を変えない）・rc.9 の変更（位置・大きさ）は届いている
+        expect(byId(after, 'ec2')).toEqual(byId(before, 'ec2'));
+        expect(byId(after, 's3')).toEqual(byId(before, 's3'));
+        const back = CM.parseCanvas(t9).canvas;
+        expect(CM.findItem(back, 'ec2')).toMatchObject({ x: 40, y: 20, label: 'Amazon EC2' });
+        expect(CM.findItem(back, 's3')).toMatchObject({ x: 320, w: 96, h: 96, label: 'S3' });
+        // rc.9 で写して貼ったアイコンも label・icon を持つ（この版ではアイコン — 名前が出て書ける）
+        const copies = pasted.map((id: string) => CM.findItem(back, id));
+        expect(copies.map((x: any) => x.src).sort()).toEqual([byId(before, 'ec2').src, byId(before, 's3').src].sort());
+        for (const copy of copies) {
+            const from = before.find((x: any) => x.src === copy.src);
+            expect(copy).toMatchObject({ type: 'image', label: from.label, icon: from.icon });
+            expect(CM.isIconImage(copy)).toBe(true);
+        }
+        expect(CM.isIconImage(CM.findItem(back, 'pic'))).toBe(false);
+        // 重なり（rc.9 の最前面へ・最背面へ）と線
+        expect(back.items.map((it: any) => it.id).slice(0, 3)).toEqual(['s3', 'pic', 'ec2']);
+        const copyOf = (id: string) => pasted.find((p: string) => CM.findItem(back, p).src === CM.findItem(back, id).src);
+        expect(back.edges.map((e: any) => [e.from, e.to])).toEqual([['ec2', 's3'], ['ec2', 'pic'], [copyOf('ec2'), copyOf('s3')]]);
+        // この版でもう一度書いても version 2・アイコンのまま
+        const again = JSON.parse(CM.serializeCanvas(back));
+        expect(again.version).toBe(2);
+        expect(again.items.find((it: any) => it.id === 'ec2')).toMatchObject({ label: 'Amazon EC2', icon: { library: 'AWS' } });
+    });
+
+    test('IC-AC-2: アイコンと、rc.9 では読み取り専用にする欄（点の端・付く位置・rc.9 が知らない図形の形）を一緒に使った canvas は version 3 — rc.9 は読み取り専用で開き、label・icon も書いたまま見える', () => {
+        const raw = iconBoard();
+        (raw.edges as any[]).push({ id: 'free', fromPoint: { x: 0, y: 600 }, to: 'ec2' });
+        const text = savedByThisVersion(raw);
+        expect(JSON.parse(text).version).toBe(3);
+        const r9 = RC9.parseCanvas(text);
+        expect(r9).toMatchObject({ ok: true, readOnly: true, error: 'unknown-version' });
+        expect(r9.canvas.items[0]).toMatchObject({ label: 'Amazon EC2', icon: { library: 'AWS' } });
+        expect(() => RC9.serializeCanvas(r9.canvas)).toThrow();
+        // この版ではアイコン（名前が出て書ける・名前で探せる）のまま。点の端の線を消しても version は下げない（3 のまま — 古い版で編集させない）
+        const mine = CM.parseCanvas(text).canvas;
+        expect(CM.isIconImage(mine.items[0])).toBe(true);
+        expect(CM.listSearchEntries(mine).map((x: any) => x.text)).toEqual(expect.arrayContaining(['Amazon EC2', 'S3']));
+        CM.removeEdges(mine, ['free']);
+        expect(JSON.parse(CM.serializeCanvas(mine)).version).toBe(3);
+    });
+});

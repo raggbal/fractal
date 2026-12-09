@@ -89,11 +89,12 @@ var Outliner = (function() {
     // 列定義は model.columns で永続化、各 node の値は node.columnValues で保持。
     // F2.1 段階では 'database' は stub (= outliner と同じ描画)。F2.2 で実装。
     // Mindmap Mode (sprint 20260701-122355): 'outliner' | 'database' | 'mindmap' の 3 状態。
+    // Gantt Mode（spec 20261207-1301-outliner-gantt）: 4 つ目の 'gantt'（描くのは outliner-gantt.js の OutlinerGantt）。
     var VIEW_MODE = 'outliner';
     function getViewMode() { return VIEW_MODE; }
     function setViewMode(mode) {
         if (mode === 'table') { mode = 'database'; } // 旧名（1.4.2-rc.4 より前の値・外から呼ぶ人のため）
-        if (mode !== 'outliner' && mode !== 'database' && mode !== 'mindmap') return;
+        if (mode !== 'outliner' && mode !== 'database' && mode !== 'mindmap' && mode !== 'gantt') return;
         if (VIEW_MODE === mode) return;
         var prev = VIEW_MODE;
         VIEW_MODE = mode;
@@ -127,6 +128,9 @@ var Outliner = (function() {
             }
             // 20261106-1700: table を出るときはセル選択モードを終える（受け口の focus を外す = 以前と同じく focus 無し）
             if (prev === 'database') { endTableSelectMode(); }
+            // Gantt Mode を出るときは操作中のリスナー・右クリックのメニュー・知らせを片付ける（renderTree の入口でも外す —
+            // L-20261109-view-mode-residue-on-switch）
+            if (prev === 'gantt' && typeof OutlinerGantt !== 'undefined') { OutlinerGantt.destroy(); }
             renderTree();
             // 20261106-1700 D11: table に切り替えたら選択モード（focus のある行の outline の列を選ぶ）
             if (mode === 'database') { selectTableRowOutlineCell(focusedNodeId); }
@@ -135,15 +139,16 @@ var Outliner = (function() {
         updateHeaderForViewMode(); // [K] iteration 29 / TASK-77
         scheduleSyncToHost();
     }
-    /** 表示モードの名前（画面の言い方は Outliner / Database / Mindmap。値も 'outliner' / 'database' / 'mindmap'） */
+    /** 表示モードの名前（画面の言い方は Outliner / Database / Mindmap / Gantt。値も 'outliner' / 'database' / 'mindmap' / 'gantt'） */
     function viewModeLabel(mode) {
         if (mode === 'database') { return i18n.outlinerModeDatabase || 'Database Mode'; }
         if (mode === 'mindmap') { return i18n.outlinerModeMindmap || 'Mindmap Mode'; }
+        if (mode === 'gantt') { return i18n.outlinerModeGantt || 'Gantt Mode'; }
         return i18n.outlinerModeOutliner || 'Outliner Mode';
     }
     function updateViewToggleButton() {
         if (!viewToggleBtn) return;
-        // 今のモードを目立たないタグで出し（[Database Mode ⇄]）、押すと次へ: outliner → database → mindmap → outliner
+        // 今のモードを目立たないタグで出し（[Database Mode ⇄]）、押すと次へ: outliner → database → mindmap → gantt → outliner
         var label = document.createElement('span');
         label.className = 'outliner-mode-label';
         label.textContent = viewModeLabel(VIEW_MODE);
@@ -155,7 +160,10 @@ var Outliner = (function() {
         viewToggleBtn.title = (i18n.outlinerSwitchMode || 'Switch to {mode}').replace('{mode}', viewModeLabel(nextViewMode(VIEW_MODE)));
     }
     function nextViewMode(mode) {
-        return mode === 'outliner' ? 'database' : (mode === 'database' ? 'mindmap' : 'outliner');
+        if (mode === 'outliner') { return 'database'; }
+        if (mode === 'database') { return 'mindmap'; }
+        if (mode === 'mindmap') { return 'gantt'; }
+        return 'outliner';
     }
 
     /** [K] iteration 29 / TASK-77: mindmap モードでは使わないヘッダーボタンをグレーアウト
@@ -606,7 +614,9 @@ var Outliner = (function() {
         'taskMode', 'taskFilter',
         // Mindmap Mode (sprint 20260701-122355): model 側で serialize されるので known
         // (rawDataExtras に二重取り込みしない #M6)
-        'viewMode', 'mindmap'
+        'viewMode', 'mindmap',
+        // Gantt Mode（spec 20261207-1301）の設定も model 側で serialize する
+        'gantt'
     ];
 
     function captureRawDataExtras(data) {
@@ -854,6 +864,16 @@ var Outliner = (function() {
 
     function focusAfterUndoRedo(diffNodeId, savedFocus) {
         console.log('[Fractal:focusAfterUndoRedo] diffNodeId=', diffNodeId, 'savedFocus=', savedFocus, 'focusedNodeId=', focusedNodeId, 'rootIds=', model.rootIds);
+        // Gantt Mode（spec 20261207-1301）: 行に .outliner-node は無く focusNode は必ず失敗する — expandAncestorsAndFocus を通すと
+        // 候補の祖先を全部開き、畳んだ状態まで保存してしまう。表示中の行の中から選び直す（畳んだ親は開かない）
+        if (VIEW_MODE === 'gantt' && typeof OutlinerGantt !== 'undefined' && OutlinerGantt.revealRow) {
+            var ganttCands = [savedFocus && savedFocus.nodeId, diffNodeId, focusedNodeId];
+            for (var gc = 0; gc < ganttCands.length; gc++) {
+                if (ganttCands[gc] && model.getNode(ganttCands[gc]) && OutlinerGantt.revealRow(ganttCands[gc], { focus: true })) { return; }
+            }
+            if (OutlinerGantt.focus) { OutlinerGantt.focus(); }
+            return;
+        }
         // 最優先: snapshot 時点で記録した focus (nodeId + offset)。
         //   - target 復帰後のモデルにそのノードが存在することが条件。
         //   - これにより Enter / Opt+Enter の undo で「操作前にカーソルがあったノード」へ戻る。
@@ -887,6 +907,23 @@ var Outliner = (function() {
         var flat = model.getFlattenedIds(true);
         console.log('[Fractal:focusAfterUndoRedo] → final fallback to first node:', flat[0]);
         if (flat.length > 0) { focusNode(flat[0]); }
+    }
+
+    /**
+     * 新しい model（undo / redo の snapshot・外の変更・S3 同期の結果）に、今の表示の設定（表示モード・Gantt Mode の目盛り）を
+     * 残す。どれも undo・取り込みの対象にしない: 画面は今のモードのままなので、入ってきた viewMode（別のモードのときに取った
+     * snapshot・古い版が保存して viewMode が落ちた内容）を model に入れると、次の保存で画面と違うモードが書かれる
+     * （spec 20261207-1301 / L-20261109-view-mode-residue-on-switch）。呼ぶのは model を差し替える直前（今の model から読む）
+     */
+    function keepViewSettings(next) {
+        var prevScale = (model && model.gantt) ? model.gantt.scale : undefined;
+        next.viewMode = VIEW_MODE;
+        if (!next.gantt || typeof next.gantt !== 'object' || Array.isArray(next.gantt)) { next.gantt = {}; }
+        if (prevScale) { next.gantt.scale = prevScale; } else { delete next.gantt.scale; }
+        return next;
+    }
+    function modelFromSnapshotKeepingView(snapshot) {
+        return keepViewSettings(new OutlinerModel(JSON.parse(snapshot)));
     }
 
     function undo() {
@@ -965,7 +1002,7 @@ var Outliner = (function() {
             var sids = Object.keys(snp.nodes || {});
             console.log('[Fractal:undo]   restore-to nodes:', sids.map(function(k){return k+'="'+(snp.nodes[k].text||'')+'"'+(snp.nodes[k].collapsed?'[c]':'');}).join(' | '));
         } catch (e) {}
-        model = new OutlinerModel(JSON.parse(snapshot));
+        model = modelFromSnapshotKeepingView(snapshot);
         searchEngine = new OutlinerSearch.SearchEngine(model);
         renderTree();
         focusAfterUndoRedo(diffNodeId, preferredFocus);
@@ -1013,7 +1050,7 @@ var Outliner = (function() {
         // redo では「アクション後の自然な focus」が欲しいので diff ベースに戻す
         // (snapshot 時点の focus = 操作前の focus なので redo には合わない)
         var diffNodeId = findDiffNodeIdInTarget(JSON.parse(snapshot), JSON.parse(currentSnapshot));
-        model = new OutlinerModel(JSON.parse(snapshot));
+        model = modelFromSnapshotKeepingView(snapshot);
         searchEngine = new OutlinerSearch.SearchEngine(model);
         renderTree();
         focusAfterUndoRedo(diffNodeId, null);
@@ -1214,6 +1251,7 @@ var Outliner = (function() {
                     if (mdPane && mdPane.style.display !== 'none' && mdPane.offsetParent !== null) { return 'md'; }
                     if (VIEW_MODE === 'mindmap') { return 'mindmap'; }
                     if (VIEW_MODE === 'database') { return 'database'; }
+                    if (VIEW_MODE === 'gantt') { return 'gantt'; }
                 } catch (err) { /* fallthrough */ }
                 return 'outliner';
             };
@@ -2410,6 +2448,9 @@ var Outliner = (function() {
             treeEl.style.width = '';
             treeEl.style.minWidth = '';
         }
+        // Gantt Mode 以外を描くときは、Gantt の操作中のリスナー（document）・右クリックのメニュー（document.body 直下）を片付ける。
+        // VIEW_MODE が setViewMode を通らずに変わったとき（ファイル切替・再 init）にも残さない（L-20261109-view-mode-residue-on-switch）
+        if (VIEW_MODE !== 'gantt' && typeof OutlinerGantt !== 'undefined' && OutlinerGantt.isActive()) { OutlinerGantt.destroy(); }
         treeEl.innerHTML = '';
         // Phase F2.1: data-view-mode 属性を treeEl に反映 (CSS / 列ヘッダー描画判定で使用)
         treeEl.dataset.viewMode = VIEW_MODE;
@@ -2422,6 +2463,18 @@ var Outliner = (function() {
             if (VIEW_MODE === 'mindmap' && typeof MindmapInteractions !== 'undefined' && MindmapInteractions.requestOpenCenter) {
                 MindmapInteractions.requestOpenCenter();
             }
+        }
+        // Gantt Mode（spec 20261207-1301-outliner-gantt）: outliner-gantt.js に委譲。行（表示中のノード）はここで決めて渡す
+        if (VIEW_MODE === 'gantt') {
+            updateBreadcrumb();
+            // Gantt には画像が見えない: 前のモードで選んだ画像を Delete で消さない（updateData の FR-MMI-01 と同じ対クリア）
+            selectedImageInfo = null;
+            if (typeof OutlinerGantt !== 'undefined' && OutlinerGantt.render) {
+                OutlinerGantt.render(model, treeEl, ganttCtx());
+            } else {
+                treeEl.innerHTML = '<div class="outliner-empty"><div>Gantt renderer not loaded</div></div>';
+            }
+            return;
         }
         // table mode は F2.2 以降で列ヘッダー + grid layout を追加。F2.1 は stub。
         if (VIEW_MODE === 'database') {
@@ -2650,6 +2703,110 @@ var Outliner = (function() {
         treeEl.appendChild(fragment);
         // ADRL-0119: prune で選択が減った場合もモード表示を選択集合に追従させる（INV-1）
         syncSelectionModeClass();
+    }
+
+    // ========================================================================
+    // Gantt Mode（spec 20261207-1301-outliner-gantt）— 描画と操作は outliner-gantt.js
+    // ========================================================================
+
+    /**
+     * Gantt Mode の行 = 表示中のノード（D2）。Database Mode（renderTableMode）と同じ並び: 折りたたみ・検索の絞り込み・
+     * タスクのフィルタ・スコープ（スコープのノード自身を先頭の行に）に従う。検索のフォーカスモードは一致したノードを
+     * 頂点に並べ、その下に子孫（折りたたみに従う）。同じノードは 1 回だけ（OutlinerGantt が重なりを落とす）
+     */
+    function collectGanttRows() {
+        var rows = [];
+        if (!model) { return rows; }
+        var query = (currentSearchResult && searchInput) ? OutlinerSearch.parseQuery(searchInput.value || '') : null;
+        function push(id, depth) {
+            rows.push({ id: id, depth: depth, match: !!(query && searchEngine._matches(id, query)) });
+        }
+        function walk(ids, depth) {
+            for (var i = 0; i < (ids || []).length; i++) {
+                var node = model.getNode(ids[i]);
+                if (!node) { continue; }
+                if (currentSearchResult && !currentSearchResult.has(node.id)) { continue; }
+                if (isHiddenByTaskFilter(node.id)) { continue; }
+                push(node.id, depth);
+                if (node.children && node.children.length > 0 && !node.collapsed) { walk(node.children, depth + 1); }
+            }
+        }
+        function walkAll(ids, depth) {   // フォーカスモードの子孫（絞り込まない・折りたたみに従う — renderTableFocusDescendants と同じ）
+            for (var i = 0; i < (ids || []).length; i++) {
+                var node = model.getNode(ids[i]);
+                if (!node) { continue; }
+                push(node.id, depth);
+                if (node.children && node.children.length > 0 && !node.collapsed) { walkAll(node.children, depth + 1); }
+            }
+        }
+        var scoped = (currentScope.type === 'subtree' && currentScope.rootId) ? model.getNode(currentScope.rootId) : null;
+        if (searchFocusMode && currentSearchResult && query) {
+            var all = scoped ? [scoped.id].concat(model.getDescendantIds(scoped.id)) : Object.keys(model.nodes);
+            for (var m = 0; m < all.length; m++) {
+                if (!searchEngine._matches(all[m], query)) { continue; }
+                var hit = model.getNode(all[m]);
+                push(hit.id, 0);
+                if (hit.children && hit.children.length > 0 && !hit.collapsed) { walkAll(hit.children, 1); }
+            }
+            return rows;
+        }
+        if (scoped) {
+            push(scoped.id, 0);
+            walk(scoped.children, 0);
+            return rows;
+        }
+        walk(model.rootIds, 0);
+        return rows;
+    }
+
+    /**
+     * D3 を Database Mode にも（spec 20261207-1301）: Gantt の開始日・終了日の列の Date のセルを打ち直した・貼り付けたら、
+     * 後ろのタスクを重ならないようにずらす（Gantt のドラッグと同じ OutlinerGantt の計算。呼ぶ側の undo の中）。
+     * ずらしたノードのセルの表示も描き直す（打っている欄は描き直さない — 表ごと描き直すと入力が切れる）
+     */
+    function pushGanttSuccessorsAfterCellEdit(nodeId, colId) {
+        if (!model || typeof OutlinerGantt === 'undefined' || !OutlinerGantt.pushAfterDateEdit) { return; }
+        var r = OutlinerGantt.pushAfterDateEdit(model, nodeId, colId);
+        if (!r || !r.ids || !r.ids.length || VIEW_MODE !== 'database') { return; }
+        for (var i = 0; i < r.ids.length; i++) {
+            [r.start, r.end].forEach(function (cid) {
+                var cellEl = findTableCellEl({ nodeId: r.ids[i], colId: cid });
+                if (cellEl && cellEl._tableCellApi && cellEl._tableCellApi.refresh) { cellEl._tableCellApi.refresh(); }
+            });
+        }
+    }
+
+    function ganttCtx() {
+        return {
+            i18n: i18n,
+            rows: collectGanttRows(),
+            fileKey: currentOutFileKey,
+            focusedNodeId: focusedNodeId,
+            setFocusedNodeId: function (id) { focusedNodeId = id; },
+            // 1 回の操作 = 1 回の undo（OutlinerGantt が確定の直前に呼ぶ）
+            pushUndo: function () { saveSnapshot(null, 'action'); },
+            scheduleSync: scheduleSyncToHost,
+            // ドラッグの間は外の変更（同じファイルの書き換え）の取り込みを待たせる（描き直すと操作が切れる）
+            markEditing: function () { markActivelyEditing(); },
+            rerender: function () { renderTree(); },
+            // D1: Gantt の列は初めて日付を書く操作の中で足す（OutlinerGantt の materialize）。outline の列も Database Mode と同じ形に
+            ensureOutlineColumn: function () { ensureColumnsForTable(); },
+            toggleCollapse: function (id) { toggleCollapse(id); },
+            // 行の名前の書き換え: outliner の本文の編集と同じく model.updateText（tags）+ ページの H1 の同期
+            renameNode: function (id, text) {
+                model.updateText(id, text);
+                syncPageH1FromNodeText(id);
+            },
+            // 行（タスク）を足す: model.addNode（L-20261109-new-out-node-format）。スコープ中はスコープのノードの子の末尾
+            addTask: function () {
+                var scopeNode = (currentScope.type === 'subtree' && currentScope.rootId) ? model.getNode(currentScope.rootId) : null;
+                var siblings = scopeNode ? scopeNode.children : model.rootIds;
+                var n = model.addNode(scopeNode ? scopeNode.id : null, siblings.length ? siblings[siblings.length - 1] : null, '');
+                focusedNodeId = n.id;
+                return n.id;
+            },
+            searching: !!currentSearchResult
+        };
     }
 
     // ========================================================================
@@ -3561,6 +3718,7 @@ var Outliner = (function() {
             if (parsed === null || parsed === (getCellValue(node.id, col.id, col.type) || '')) return;
             saveSnapshot();
             setCellValue(node.id, col.id, parsed);
+            pushGanttSuccessorsAfterCellEdit(node.id, col.id);   // Gantt の開始日・終了日なら後ろのタスクも（同じ undo）
         } else if (kind === 'multiselect') {
             var toks = String(text).split(/[\s,、，]+/);
             var ids = [];
@@ -4228,6 +4386,7 @@ var Outliner = (function() {
             if (v === cur) return;
             setCellValue(node.id, col.id, v);
             refreshDisplay();
+            pushGanttSuccessorsAfterCellEdit(node.id, col.id);   // Gantt の開始日・終了日なら後ろのタスクも（同じ undo）
             saveSnapshotDebounced();
             scheduleSyncToHost();
         }
@@ -6495,7 +6654,10 @@ var Outliner = (function() {
                 filePath: nd.filePath || null,
                 collapsed: !!nd.collapsed,
                 // Phase F2: 列値も保持 (paste 時に同一 outliner なら復元)
-                columnValues: nd.columnValues ? JSON.parse(JSON.stringify(nd.columnValues)) : null
+                columnValues: nd.columnValues ? JSON.parse(JSON.stringify(nd.columnValues)) : null,
+                // spec 20261207-1301: 元の id と Gantt の依存関係（貼り付けで id が変わる — pasteNodesFromText が付け替える）
+                id: nd.id,
+                gantt: (nd.gantt && typeof nd.gantt === 'object') ? JSON.parse(JSON.stringify(nd.gantt)) : null
             });
         }
         return nodes;
@@ -6526,7 +6688,11 @@ var Outliner = (function() {
                 isPage: nd.isPage || false,
                 pageId: nd.pageId || null,
                 images: (nd.images && nd.images.length > 0) ? nd.images.slice() : [],
-                filePath: nd.filePath || null
+                filePath: nd.filePath || null,
+                // Mindmap の copy / cut・複製もこの形: 列の値（Gantt の日付）と依存関係を getSelectedNodesData と同じく運ぶ
+                columnValues: nd.columnValues ? JSON.parse(JSON.stringify(nd.columnValues)) : null,
+                id: nd.id,
+                gantt: (nd.gantt && typeof nd.gantt === 'object') ? JSON.parse(JSON.stringify(nd.gantt)) : null
             });
         }
         return nodes;
@@ -6904,6 +7070,9 @@ var Outliner = (function() {
         // levelToLastId[level] = そのレベルで最後に作成されたノードID
         var levelToLastId = {};
         var lastId = null;
+        // spec 20261207-1301: 元の id → 貼ったノード（Gantt の依存関係を付け替える）
+        var pastedIdMap = Object.create(null);
+        var pastedGantt = [];
 
         for (var n = 0; n < parsed.length; n++) {
             var level = parsed[n].level;
@@ -6951,6 +7120,8 @@ var Outliner = (function() {
                 if (!isCrossFile && clipNode.columnValues) {
                     newNode.columnValues = JSON.parse(JSON.stringify(clipNode.columnValues));
                 }
+                if (typeof clipNode.id === 'string' && clipNode.id) { pastedIdMap[clipNode.id] = newNode.id; }
+                if (clipNode.gantt) { pastedGantt.push({ node: newNode, gantt: clipNode.gantt }); }
                 var clipImages = clipNode.images || [];
                 // 画像配列はまず placeholder として流用。host からの updateNodeImages postback で上書きされる。
                 if (clipImages.length > 0) {
@@ -7010,10 +7181,31 @@ var Outliner = (function() {
                 delete levelToLastId[cl];
             }
         }
+        remapPastedGanttDeps(pastedIdMap, pastedGantt, !!isCut, !!clipSourceKey && clipSourceKey !== currentOutFileKey);
 
         renderTree();
         if (lastId) { focusNode(lastId); }
         scheduleSyncToHost();
+    }
+
+    /**
+     * spec 20261207-1301: 貼ったノードの Gantt の依存関係（node.gantt.deps）を新しい id に付け替える（呼ぶ側の undo の中）。
+     *  - 貼ったノードどうし: 新しい id へ。同じファイルなら、貼った外の前のタスクもそのまま（別のファイルでは貼った中どうしだけ）
+     *  - 同じファイルの中の切り取り（移動）: 残ったノードの deps のうち、切り取ったノードを指すものも新しい id へ
+     */
+    function remapPastedGanttDeps(idMap, pasted, isCut, crossFile) {
+        if (typeof OutlinerGantt === 'undefined' || !OutlinerGantt.remapGantt) { return; }
+        for (var i = 0; i < pasted.length; i++) {
+            var g = OutlinerGantt.remapGantt(pasted[i].gantt, idMap, !crossFile);
+            if (g) { pasted[i].node.gantt = g; } else { delete pasted[i].node.gantt; }
+        }
+        if (!isCut || crossFile) { return; }
+        var newIds = Object.create(null);
+        for (var k in idMap) { if (Object.prototype.hasOwnProperty.call(idMap, k)) { newIds[idMap[k]] = true; } }
+        for (var id in model.nodes) {
+            if (!Object.prototype.hasOwnProperty.call(model.nodes, id) || newIds[id]) { continue; }
+            OutlinerGantt.renameDepsIn(model.nodes[id], idMap);
+        }
     }
 
     /**
@@ -9298,6 +9490,8 @@ var Outliner = (function() {
 
         renderTree();
 
+        // Gantt Mode: その行を選んで見える所へ（行に .outliner-node は無い）
+        if (VIEW_MODE === 'gantt' && typeof OutlinerGantt !== 'undefined' && OutlinerGantt.revealRow(nodeId)) { return; }
         var el = treeEl.querySelector('.outliner-node[data-id="' + nodeId + '"]');
         if (el) {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -11607,7 +11801,8 @@ var Outliner = (function() {
     function applyExternalUpdate(data) {
         var savedFocus = focusedNodeId;
 
-        model = new OutlinerModel(data);
+        // 画面は今の表示モードのまま（入ってきた viewMode・目盛りは取り込まない — undo と同じ。keepViewSettings）
+        model = keepViewSettings(new OutlinerModel(data));
         searchEngine = new OutlinerSearch.SearchEngine(model);
         // TBE-03 / TASK-A6 シナリオ C: rawDataExtras を必ず再構築する。
         // (Table editor が columns 等を変更 → external update の時点で新 snapshot に合わせる)
@@ -12139,7 +12334,8 @@ var Outliner = (function() {
                 try { MindmapRender.destroy(); } catch (eD) { /* noop */ }
             }
             selectedImageInfo = null; // FR-MMI-01: stale 画像選択の対クリア
-            model = new OutlinerModel(newData);
+            // 同じファイルの中身の差し替え: 画面の表示モード・目盛りは今のまま（applyExternalUpdate と同じ。keepViewSettings）
+            model = keepViewSettings(new OutlinerModel(newData));
             searchEngine = new OutlinerSearch.SearchEngine(model);
             rawDataExtras = captureRawDataExtras(newData);
             pageDir = newData.pageDir || null;

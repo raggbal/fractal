@@ -94,6 +94,9 @@ test.describe('v7 Cleanup Logic - Static Verification', () => {
             { file: /\/shared\/folderview-state\.ts$/, line: /unlinkSync\(p\)/, why: 'フォルダビューの開閉・表示の状態の sidecar' },
             { file: /\/shared\/notes-registry\.ts$/, line: /unlinkSync\(tmp\)/, why: 'レジストリを書くときの一時ファイル' },
             { file: /\/shared\/pdf-export-host\.ts$/, line: /rmSync/, why: 'PDF 書き出しの一時ファイル・一時フォルダ' },
+            // spec 20261207-1238-s3-sync-merge: 手元のファイルを消すのは OS のゴミ箱（engine の trash — NotesFileManager.moveToTrash）だけ
+            { file: /\/s3-sync-base\.ts$/, line: /fs\.rmSync\(target, \{ recursive: true, force: true \}\)/, why: 'S3 同期の基準（~/.fractal/sync-base の中だけ — removeUnderRoot が root の外を拒む）' },
+            { file: /\/s3-per-file-sync\.ts$/, line: /fs\.unlinkSync\(tmpPath\)/, why: 'S3 同期が書きかけた一時ファイル（.fractal-sync-*.tmp — removeTemp が名前を確かめる）' },
         ];
         const offending = output.split('\n').filter((l) => l.trim()).filter((l) => {
             const file = l.slice(0, l.indexOf(':'));

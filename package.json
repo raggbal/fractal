@@ -243,6 +243,16 @@
         "category": "Fractal Note"
       },
       {
+        "command": "fractal.cleanSyncBase",
+        "title": "%command.cleanSyncBase.title%",
+        "category": "Fractal Note"
+      },
+      {
+        "command": "fractal.emptyS3SyncTrash",
+        "title": "%command.emptyS3SyncTrash.title%",
+        "category": "Fractal Note"
+      },
+      {
         "command": "fractal.translate",
         "title": "Translate",
         "category": "Fractal Note"
@@ -603,6 +613,17 @@
             "default": true,
             "description": "%config.viewerHtmlAllowScripts.description%",
             "order": 2
+          },
+          "fractal.canvas.iconLibraries": {
+            "title": "%config.canvasIconLibraries.title%",
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "scope": "machine",
+            "description": "%config.canvasIconLibraries.description%",
+            "order": 3
           }
         }
       },

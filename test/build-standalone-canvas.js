@@ -24,6 +24,12 @@
  *                               canvasLinkCandidates { requestId, candidates: list }）。opts.hold = true なら返事を返さない
  *                               （test が __testApi.replyLinkCandidates() で返す — 読み込み中の表示・遅れて届いた返事）
  *   sendHostMessage(msg)        host → webview のメッセージを送る
+ *   setIconStubs(data, opts?)   パレットの「アイコン」の一覧（spec 20261207-1143 — requestCanvasIcons の返事 canvasIcons の { libraries, icons }）。
+ *                               opts.hold = true なら返事を返さない（replyIcons() で返す — 読み込み中の表示）。icons[].thumb = 見本の画像の
+ *                               data URL（requestCanvasIconThumbs の返事 canvasIconThumbs — setHoldThumbs(true) / releaseThumbs() で止める・返す）
+ *   setThumbBudget(n)           見本の画像の 1 回の返事で返す数（超えた分は deferred — host の返事の大きさの上限の代わり。null = 上限なし）
+ *   setIconPlaceStubs(map, opts?) 置く頼み（placeCanvasIcon）の返事: path → { src, label, icon } | { error }。無い path は一覧から
+ *                               images/<ファイル名>（同じ名前は -1, -2 … — host の空いた名前の代わり）。opts.hold = releaseIconPlace() まで返さない
  */
 
 const fs = require('fs');
@@ -123,8 +129,80 @@ const testCanvasHostBridge = `
             if (!api.holdCandidates) { api.replyLinkCandidates(); }
         },
         setCanvasViewState: function(view) { post({ type: 'setCanvasViewState', view: view }); },
+        // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」（host の listCanvasIconLibraries / placeCanvasIcon の代わり —
+        // setIconStubs の一覧を返し、置く頼みは host と同じく images/ の空いた名前（同じ名前は -1, -2 …）か setIconPlaceStubs の返事）
+        requestCanvasIcons: function(requestId) {
+            post({ type: 'requestCanvasIcons', requestId: requestId });
+            api.pendingIconRequests = (api.pendingIconRequests || []).concat([requestId]);
+            if (!api.holdIcons) { api.replyIcons(); }
+        },
+        // 見本の画像: 一覧の stub の thumb（data URL）を返す（無ければ url ''）。holdThumbs = releaseThumbs() まで返さない
+        requestCanvasIconThumbs: function(requestId, items) {
+            post({ type: 'requestCanvasIconThumbs', requestId: requestId, items: (items || []).slice() });
+            var data = api.iconStubs || { libraries: [], icons: [] };
+            var thumbs = (items || []).map(function(it) {
+                var url = '';
+                (data.icons || []).forEach(function(ic) {
+                    var l = (data.libraries || [])[ic.lib];
+                    if (!url && l && l.key === it.library && ic.path === it.path) { url = ic.thumb || ''; }
+                });
+                return { library: it.library, path: it.path, url: url };
+            });
+            // host の 1 回の返事の大きさの上限（ICON_THUMBS_MAX_TOTAL）の代わり: thumbBudget 件を超えた分は読まずに deferred
+            if (typeof api.thumbBudget === 'number') {
+                thumbs.forEach(function(th, i) { if (i >= api.thumbBudget) { th.url = ''; th.deferred = true; } });
+            }
+            var reply = { type: 'canvasIconThumbs', requestId: requestId, thumbs: thumbs };
+            if (api.holdThumbs) { api.pendingThumbs = (api.pendingThumbs || []).concat([reply]); return; }
+            deliver(reply);
+        },
+        placeCanvasIcon: function(requestId, library, iconPath) {
+            post({ type: 'placeCanvasIcon', requestId: requestId, library: library, path: iconPath });
+            var r = api.iconPlaceStubs && api.iconPlaceStubs[iconPath];
+            if (!r) {
+                var data = api.iconStubs || { libraries: [], icons: [] };
+                var lib = null, icon = null;
+                (data.icons || []).forEach(function(ic) {
+                    var l = (data.libraries || [])[ic.lib];
+                    if (!icon && l && l.key === library && ic.path === iconPath) { icon = ic; lib = l; }
+                });
+                if (!icon) { r = { error: 'not-found' }; }
+                else {
+                    var base = iconPath.split('/').pop(), dot = base.lastIndexOf('.');
+                    var stem = dot > 0 ? base.slice(0, dot) : base, ext = dot > 0 ? base.slice(dot) : '';
+                    var used = api.iconSrcsUsed = api.iconSrcsUsed || {};
+                    var name = base, i = 0;
+                    while (used[name]) { i++; name = stem + '-' + i + ext; }
+                    used[name] = true;
+                    r = { src: 'images/' + name, label: icon.name, icon: { library: lib.name, path: iconPath } };
+                }
+            }
+            var reply = Object.assign({ type: 'canvasIconPlaced', requestId: requestId }, r);
+            if (api.holdIconPlace) { api.pendingIconPlace = (api.pendingIconPlace || []).concat([reply]); return; }
+            deliver(reply);
+        },
+        openCanvasIconSettings: function() { post({ type: 'openCanvasIconSettings' }); },
         onMessage: function(handler) { window.__hostMessageHandler = handler; }
     };
+    api.iconStubs = { libraries: [], icons: [] };
+    /** アイコン集の一覧（canvasIcons の libraries / icons）。opts.hold = 返事を返さない（test が replyIcons() で返す — 読み込み中） */
+    api.setIconStubs = function(data, opts) { api.iconStubs = data || { libraries: [], icons: [] }; api.holdIcons = !!(opts && opts.hold); };
+    /** 見本の画像の返事を止める / 返す（読み込みの途中の見本） */
+    api.setHoldThumbs = function(hold) { api.holdThumbs = !!hold; };
+    /** 見本の画像の 1 回の返事で返す数（それを超えた分は deferred — host の返事の大きさの上限の代わり。null = 上限なし） */
+    api.setThumbBudget = function(n) { api.thumbBudget = typeof n === 'number' ? n : null; };
+    api.releaseThumbs = function() { var list = api.pendingThumbs || []; api.pendingThumbs = []; list.forEach(deliver); };
+    api.replyIcons = function() {
+        var ids = api.pendingIconRequests || [];
+        api.pendingIconRequests = [];
+        ids.forEach(function(id) {
+            var d = api.iconStubs || {};
+            deliver({ type: 'canvasIcons', requestId: id, libraries: (d.libraries || []).slice(), icons: (d.icons || []).slice(), omittedLibraries: d.omittedLibraries || 0 });
+        });
+    };
+    /** 置く頼みの返事（path → { src, label, icon } | { error }）。opts.hold = 返事を止める（releaseIconPlace() で返す） */
+    api.setIconPlaceStubs = function(map, opts) { api.iconPlaceStubs = map || {}; api.holdIconPlace = !!(opts && opts.hold); };
+    api.releaseIconPlace = function() { var list = api.pendingIconPlace || []; api.pendingIconPlace = []; list.forEach(deliver); };
     api.setLinkStubs = function(map) { api.linkStubs = map || {}; };
     api.setPathStubs = function(map) { api.pathStubs = map || {}; };
     api.setFileStubs = function(map) { api.fileStubs = map || {}; };

@@ -12,6 +12,8 @@ import {
     resolveCanvasLinks, resolveCanvasPastePaths, saveCanvasImageFile, saveCanvasFileData, resolveCanvasFileSrc, resolveCanvasFiles,
     listCanvasLinkCandidates, CANVAS_MAX_RESOLVE, CanvasLinkInfo, CanvasPathLink, CanvasPasteImageTarget, CanvasLinkCandidate,
 } from './shared/notes-canvas-host';
+// spec 20261207-1143-canvas-icon-libraries: アイコン集の正典（Notes の message handler と同じ関数）
+import { listCanvasIconLibraries, readCanvasIconThumbs, placeCanvasIcon } from './shared/canvas-icon-libraries';
 import { canonicalPath } from './shared/linkedfd-boundary';
 
 // 正典（src/shared の手書き JS）。extension.ts の parseFractalLink と同じく require で読む
@@ -295,6 +297,60 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         post({ type: 'canvasLinkCandidates', requestId, candidates });
                         break;
                     }
+
+                    case 'requestCanvasIcons': {
+                        // spec 20261207-1143-canvas-icon-libraries D1 / D4: パレットの「アイコン」の一覧（正典 listCanvasIconLibraries — Notes と同じ）
+                        const requestId = typeof message.requestId === 'string' ? message.requestId : null;
+                        let reply: { libraries: unknown[]; icons: unknown[] } = { libraries: [], icons: [] };
+                        try {
+                            reply = await listCanvasIconLibraries(vscode.workspace.getConfiguration('fractal').get<unknown>('canvas.iconLibraries', []));
+                        } catch (e) {
+                            console.error('[Canvas] requestCanvasIcons failed:', e);
+                        }
+                        post({ type: 'canvasIcons', requestId, ...reply });
+                        break;
+                    }
+
+                    case 'requestCanvasIconThumbs': {
+                        // D4 / D5: 一覧の見本の画像（data URL — 集のフォルダを localResourceRoots に足さない: options を変えると VS Code は
+                        // webview を読み込み直し、埋め込んだ古い中身で開き直す）。読むのは今の設定の集の一覧にあるものだけ（正典 readCanvasIconThumbs）
+                        const requestId = typeof message.requestId === 'string' ? message.requestId : null;
+                        let thumbs: unknown[] = [];
+                        try {
+                            thumbs = await readCanvasIconThumbs(vscode.workspace.getConfiguration('fractal').get<unknown>('canvas.iconLibraries', []), message.items);
+                        } catch (e) {
+                            console.error('[Canvas] requestCanvasIconThumbs failed:', e);
+                        }
+                        post({ type: 'canvasIconThumbs', requestId, thumbs });
+                        break;
+                    }
+
+                    case 'placeCanvasIcon': {
+                        // D2 / D5: 選んだアイコンを .out 単体と同じ規則の images/ へ写す（正典 placeCanvasIcon — 画像の貼り付けと同じ書き方）
+                        const requestId = typeof message.requestId === 'string' ? message.requestId : null;
+                        let r: Awaited<ReturnType<typeof placeCanvasIcon>>;
+                        try {
+                            r = await placeCanvasIcon(vscode.workspace.getConfiguration('fractal').get<unknown>('canvas.iconLibraries', []),
+                                { library: message.library, path: message.path },
+                                { canvasPath: document.uri.fsPath, imageDir: this.getImageDirPath(document) });
+                        } catch (e) {
+                            console.error('[Canvas] placeCanvasIcon failed:', e);
+                            r = { error: 'write-failed', detail: e instanceof Error ? e.message : String(e) };
+                        }
+                        if ('error' in r) {
+                            console.warn('[Canvas] placeCanvasIcon refused:', r.error, r.detail || '');
+                            // 読めない・書けない（権限・空き容量・空いた名前が無い・集が応答しない）: 画像の保存と同じ文で理由を知らせる
+                            if (r.error === 'write-failed' || r.error === 'read-failed') {
+                                vscode.window.showErrorMessage(`${msgOr('canvasImageSaveFailed', 'Could not save the image.')} ${r.detail || ''}`.trim());
+                            }
+                        }
+                        post({ type: 'canvasIconPlaced', requestId, ...r });
+                        break;
+                    }
+
+                    case 'openCanvasIconSettings':
+                        await vscode.commands.executeCommand('workbench.action.openSettings', 'fractal.canvas.iconLibraries');
+                        break;
                 }
             })
         );
@@ -342,6 +398,9 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                 }
                 if (e.affectsConfiguration('fractal.theme') || e.affectsConfiguration('fractal.language')) {
                     updateWebview();
+                } else if (e.affectsConfiguration('fractal.canvas.iconLibraries') && !showingBroken) {
+                    // spec 20261207-1143-canvas-icon-libraries: アイコン集の設定が変わった — webview はアイコンの一覧を出していれば頼み直す
+                    post({ type: 'canvasIconsChanged' });
                 }
             })
         );

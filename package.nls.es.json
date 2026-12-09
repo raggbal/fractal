@@ -1,4 +1,6 @@
 {
+  "command.cleanSyncBase.title": "Limpiar las bases de sincronización de S3",
+  "command.emptyS3SyncTrash.title": "Vaciar la papelera de sincronización de S3",
   "command.newCanvas.title": "New Canvas",
   "config.awsAccessKeyId.description": "Para la sincronización con S3 y la traducción (Amazon Translate). Deje vacíos el ID de clave de acceso y la clave de acceso secreta para usar las credenciales de la AWS CLI (variables de entorno, el perfil de ~/.aws, SSO).",
   "config.awsAccessKeyId.title": "ID de clave de acceso de AWS",
@@ -6,6 +8,8 @@
   "config.awsRegion.title": "Región de AWS",
   "config.awsSecretAccessKey.description": "Configúrela junto con el ID de clave de acceso. Se guarda tal cual en su archivo de configuración.",
   "config.awsSecretAccessKey.title": "Clave de acceso secreta de AWS",
+  "config.canvasIconLibraries.description": "Carpetas de iconos (SVG / PNG) para la lista de formas del lienzo → Iconos, por ejemplo los iconos de arquitectura de AWS, Azure, Google Cloud u OCI que haya descargado. Rutas absolutas o que empiecen por ~. Las subcarpetas se convierten en categorías. Las carpetas solo se leen; el icono que coloque se copia en images/ de la nota. Hasta 2 MB por icono.",
+  "config.canvasIconLibraries.title": "Lienzo: bibliotecas de iconos",
   "config.category.advanced": "Avanzado",
   "config.category.aws": "AWS (sincronización con S3 y traducción)",
   "config.category.display": "Pantalla",

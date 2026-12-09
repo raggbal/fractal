@@ -1,4 +1,6 @@
 {
+  "command.cleanSyncBase.title": "清理 S3 同步基準",
+  "command.emptyS3SyncTrash.title": "清空 S3 同步垃圾桶",
   "command.newCanvas.title": "New Canvas",
   "config.awsAccessKeyId.description": "用於 S3 同步與翻譯（Amazon Translate）。存取金鑰 ID 與秘密存取金鑰留空時，使用 AWS CLI 的憑證（環境變數、~/.aws 中的設定檔、SSO）。",
   "config.awsAccessKeyId.title": "AWS 存取金鑰 ID",
@@ -6,6 +8,8 @@
   "config.awsRegion.title": "AWS 區域",
   "config.awsSecretAccessKey.description": "請與存取金鑰 ID 一起設定。它會原樣儲存在設定檔中。",
   "config.awsSecretAccessKey.title": "AWS 秘密存取金鑰",
+  "config.canvasIconLibraries.description": "畫布形狀清單「圖示」中顯示的圖示（SVG / PNG）資料夾，例如下載的 AWS、Azure、Google Cloud 或 OCI 架構圖示。使用絕對路徑或以 ~ 開頭的路徑。子資料夾會成為分類。只讀取這些資料夾，放置的圖示會複製到筆記的 images/ 中。每個圖示最大 2 MB。",
+  "config.canvasIconLibraries.title": "畫布圖示庫",
   "config.category.advanced": "進階",
   "config.category.aws": "AWS（S3 同步與翻譯）",
   "config.category.display": "顯示",

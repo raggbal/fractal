@@ -19,6 +19,10 @@
 //   host.openCanvasFile(src)                          ファイルのカードのダブルクリック（round2 D3 — host が files/ の中か確かめて開く）
 //   host.resolveCanvasFiles(srcs[])                   ファイルのカードの実体があるか（無ければ「見つかりません」）
 //   host.requestCanvasLinkCandidates(requestId)       「リンクを置く」のポップアップの候補（round2 D5 — 絞る・置くのは canvas）
+//   host.requestCanvasIcons(requestId)                図形の一覧の「アイコン」の一覧（spec 20261207-1143-canvas-icon-libraries — 絞るのは canvas）
+//   host.requestCanvasIconThumbs(requestId, items[])  描いた見本の画像（items = [{ library, path }] — host が読んで data URL で返す）
+//   host.placeCanvasIcon(requestId, library, path)    選んだアイコンを images/ へ写す（host が集・一覧にあるかを確かめる）
+//   host.openCanvasIconSettings()                     設定 fractal.canvas.iconLibraries を開く（アイコンの一覧の「設定を開く」）
 //   host.setCanvasViewState(view)                     表示位置（任意。ファイルには入れない — D1）
 //   host.onMessage(handler)                           host → webview の受け口
 // ── host → webview（handler に渡る msg.type）──
@@ -36,6 +40,14 @@
 //   'canvasUndo' / 'canvasRedo' {}                            host の undo / redo（VS Code の Edit メニュー等）→ canvas の undo / redo
 //   'canvasLinkCandidates'     { requestId, candidates:[{ url, title, kind, sub, context }] }  「リンクを置く」の候補（round2 D5。
 //                              sub = .out の page・md のサブページ —「サブページも含める」を外すと出さない）
+//   'canvasIcons'              { requestId, libraries:[{ key, name, configured, status, count, truncated, capped }],
+//                              icons:[{ lib, path, name, category, ext }], omittedLibraries }  アイコン集の一覧（spec 20261207-1143 D1 / D4 —
+//                              status 'ok' 以外 = 使えない集（理由ごとに知らせる）・capped = 合計の上限で一部だけ・omittedLibraries = 集の
+//                              数の上限で読まなかった集の数）
+//   'canvasIconThumbs'         { requestId, thumbs:[{ library, path, url, deferred? }] }  見本の画像（url = data URL の SVG / PNG・'' = 出せない。
+//                              deferred = 返事の大きさの上限のために今回は読まなかった — 覚えずに頼み直す）
+//   'canvasIconPlaced'         { requestId, src, label, icon:{ library, path } } | { requestId, error }  写した先（label・icon つきの画像で置く）
+//   'canvasIconsChanged'       {}  設定 fractal.canvas.iconLibraries が変わった（アイコンの一覧を出していれば頼み直す）
 //
 // 右クリック（round2 D4 / D5）: 線の上 = 線のメニュー（矢印・向き・線の種類・太さ・色・ラベル・削除）、ほか = 置くものの横のメニュー。
 //   何も無い所（spec 20261208-1213-canvas-empty-context-insert D1 / D2）: 右クリックした所に、浮くパネルと同じ見た目の横のボタン（付箋・
@@ -95,6 +107,11 @@
 //     動き（movingIds）、生存線の幅を変えても点線の上に残る（resizeLifeline）。点線に付いた箱の大きさを変えても真ん中は点線（S.drag.lineOf）。
 //     生存線で見えているのは名前の箱と点線（画面で LIFELINE_HIT_PX）だけ — 線の端・候補・ロックの覆いの判定は itemCoversPoint、点線の
 //     当たる所の下の実行中の箱は押せる・つなげる（itemElAt）
+// アイコン（spec 20261207-1143-canvas-icon-libraries — 集を拾う・名前・写すのは host の正典 canvas-icon-libraries）:
+//   - 図形の一覧の「アイコン」のタブ: 集ごと・分類ごとの見本と検索欄（集が 2 つからは集を選ぶ欄）。見つからない集は「フォルダが見つかりません」
+//   - 押す・ドラッグ・つなぐ候補の「図形…」から選ぶと、host が note の images/ に写した画像を label（下に出す名前）・icon 付きで置く
+//   - アイコンも青丸・線・浮くパネル（名前を変える・最前面 / 最背面・削除）。名前はダブルクリック・Enter で書く（startEdit — 選んだまま
+//     打って書き始めるのは今までどおり付箋・テキスト・図形・フレームだけ）
 
 (function () {
     'use strict';
@@ -184,6 +201,8 @@
         shape: ['shape', 'color', 'front', 'back', 'layer', 'delete'],
         text: ['front', 'back', 'layer', 'delete'],
         image: ['front', 'back', 'layer', 'delete'],
+        // spec 20261207-1143-canvas-icon-libraries D6: アイコン（名前つきの画像）は名前・最前面 / 最背面・削除（floatPanelOpIds の kind 'icon'）
+        icon: ['rename', 'front', 'back', 'layer', 'delete'],
         frame: ['rename', 'layer', 'delete'],
         link: ['open', 'open-tab', 'layer', 'delete'],
         file: ['open', 'layer', 'delete'],
@@ -217,6 +236,38 @@
     var FLOAT_POPOVERS = { color: 1, 'edge-route': 1, 'edge-style': 1, 'edge-width': 1, 'edge-color': 1, layer: 1, shape: 1, 'edge-start-arrow': 1, 'edge-end-arrow': 1 };
     /** 図形の一覧からドラッグして置くとき、押した所から画面でこれだけ動いたらドラッグ（それまではクリック — 画面の真ん中に置く） */
     var PALETTE_DRAG_THRESHOLD = 4;
+    /** spec 20261207-1143-canvas-icon-libraries D2: 置いたアイコンの大きさ（長い辺の world px — 縦横比は一覧の見本の画像から） */
+    var ICON_ITEM_SIZE = 64;
+    /**
+     * D4: アイコンの一覧に一度に描く見本の数（数千件でも描くのを待たせない — 残りは検索欄・集で絞る。「リンクを置く」の
+     * LINK_PICKER_MAX_ROWS と同じ考え方）
+     */
+    var ICON_PANEL_MAX_TILES = 240;
+    /** 受け取るアイコンの上限（host の ICON_MAX_TOTAL と同じ） */
+    var ICONS_MAX = 20000;
+    /**
+     * 覚えておく見本の画像の上限（data URL の文字数の合計・件数 — 古く使ったものから捨てる。描く見本 240 × よくあるアイコン 5〜50KB の
+     * 数回分。捨てた見本は次に描いたときに頼み直す）
+     */
+    var ICON_THUMB_CACHE_MAX_CHARS = 24 * 1024 * 1024;
+    var ICON_THUMB_CACHE_MAX_ITEMS = 4000;
+    /**
+     * 名前の頭文字で探すとき（Simple Queue Service → sqs）に外す語（配布元の名前・つなぎの語 — Amazon / AWS などを外した頭文字と、付けた
+     * 頭文字の両方を検索に足す）
+     */
+    var ICON_NAME_VENDOR_WORDS = { amazon: 1, aws: 1, azure: 1, microsoft: 1, google: 1, gcp: 1, oci: 1, oracle: 1 };
+    var ICON_NAME_STOP_WORDS = { and: 1, for: 1, of: 1, the: 1, on: 1, with: 1, to: 1, a: 1, an: 1, in: 1 };
+    /** 頭文字にならないよく使う略称（名前の中にこの語が続いていれば、検索に略称を足す — S3 / EC2 / SSM / MSK / GCE / GKE / AKS / VNet） */
+    var ICON_NAME_ALIASES = [
+        [/\bsimple storage service\b/i, 's3'],
+        [/\belastic compute cloud\b/i, 'ec2'],
+        [/\bsystems manager\b/i, 'ssm'],
+        [/\bmanaged streaming for (?:apache )?kafka\b/i, 'msk'],
+        [/\bcompute engine\b/i, 'gce'],
+        [/\bkubernetes engine\b/i, 'gke'],
+        [/\bkubernetes services?\b/i, 'aks'],
+        [/\bvirtual networks?\b/i, 'vnet']
+    ];
     /** 実行中の箱を動かして離したとき、生存線の点線に吸い付く距離（画面の px — spec 20261207-1142-canvas-shapes-uml D4） */
     var ACTIVATION_SNAP_PX = 20;
     /**
@@ -1369,7 +1420,7 @@
     function startEdit(id, section) {
         if (S.readOnly) { return false; }
         var it = M.findItem(S.doc, id);
-        if (!it || TEXT_ITEM_TYPES.indexOf(it.type) < 0) { return false; }
+        if (!isTextEditable(it)) { return false; }
         var sec = M.isClassShape(it) ? Math.max(0, Math.min(2, Math.floor(Number(section) || 0))) : null;
         if (sec !== null && !M.isEditableClassSection(it, sec)) { return false; }
         cancelEdit();
@@ -1383,6 +1434,17 @@
         placeCaretAtEnd(t);
         updateFloatPanel();   // 書いている間は浮くパネルを隠す（ハンドルと同じ — 書き終えた render で戻る）
         return true;   // 書き始めた（選んだまま打った文字を足す — typeIntoItem）
+    }
+
+    /**
+     * 文字を書ける item か（startEdit — Enter・ダブルクリック・浮くパネルの「名前を変える」）: 付箋・テキスト・図形・フレーム（TEXT_ITEM_TYPES）と、
+     * アイコンの名前（spec 20261207-1143-canvas-icon-libraries D6 — label が文字か無いもの。知らない形の label は書かない）。選んだまま打って
+     * 書き始めるのは TEXT_ITEM_TYPES だけ（typeTarget — 画像はキーを外へ通す: spec 20261208-1200-canvas-type-to-edit D2）
+     */
+    function isTextEditable(it) {
+        if (!it) { return false; }
+        if (TEXT_ITEM_TYPES.indexOf(it.type) >= 0) { return true; }
+        return M.isIconImage(it) && (it.label === undefined || typeof it.label === 'string');
     }
 
     function makeEditable(t) {
@@ -1438,8 +1500,13 @@
                 return !!M.setClassSection(S.doc, ed.id, ed.section, text);
             }
             var cur = M.findItem(S.doc, ed.id);
-            if (!cur || (cur.text || '') === text) { return false; }
-            M.updateItem(S.doc, ed.id, { text: text });
+            if (!cur) { return false; }
+            // アイコンは下に出す名前（label — spec 20261207-1143-canvas-icon-libraries D6）。ほかは text
+            var key = cur.type === 'image' ? 'label' : 'text';
+            if ((typeof cur[key] === 'string' ? cur[key] : '') === text) { return false; }
+            var patch = {};
+            patch[key] = text;
+            M.updateItem(S.doc, ed.id, patch);
             return true;
         }
         var e = M.findEdge(S.doc, ed.id);
@@ -3257,9 +3324,11 @@
         S.dom.palettePop.hidden = true;
         showEdgeStylePop(false);
         var eg = t && t.closest ? t.closest('.canvas-edge') : null;
-        if (eg) { openEdgeMenu(eg.getAttribute('data-edge-id'), e.clientX, e.clientY); return; }
+        // spec 20261207-1143-canvas-icon-libraries D6: アイコンの名前の上を通る線より名前（アイコンのメニュー）
+        var labelItemEl = eg ? iconLabelElUnderEdge(e.clientX, e.clientY) : null;
+        if (eg && !labelItemEl) { openEdgeMenu(eg.getAttribute('data-edge-id'), e.clientX, e.clientY); return; }
         // item の右クリック（ロックのレイヤーの item はポインタを受けない — 下の item・何も無い所になる。生存線の点線の下の実行中の箱も）
-        var itemEl = itemElAt(t, e.clientX, e.clientY, null);
+        var itemEl = labelItemEl || itemElAt(t, e.clientX, e.clientY, null);
         openCanvasMenu(e.clientX, e.clientY, itemEl ? itemEl.getAttribute('data-id') : null);
     }
 
@@ -3306,7 +3375,8 @@
 
     /** 選んだもの（items・edges）でできる操作の id（FLOAT_GROUPS の並び）。複数なら全部にできるもの、読み取り専用は中身を変えないもの */
     function floatPanelOpIds(items, edges) {
-        var kinds = items.map(function (it) { return M.isKnownItemType(it.type) ? it.type : 'unknown'; });
+        // アイコン（名前つきの画像 — spec 20261207-1143-canvas-icon-libraries D6）は kind 'icon'（名前を変えられる）
+        var kinds = items.map(function (it) { return M.isKnownItemType(it.type) ? (M.isIconImage(it) ? 'icon' : it.type) : 'unknown'; });
         if (edges.length) { kinds.push('edge'); }
         if (!kinds.length) { return []; }
         var single = items.length + edges.length === 1;
@@ -3609,7 +3679,7 @@
             case 'front': bringSelectionToFront(); break;
             case 'back': sendSelectionToBack(); break;
             case 'delete': deleteSelection(); break;
-            case 'rename': startEdit(one.id); break;   // フレームの名前（ダブルクリックと同じ編集）
+            case 'rename': startEdit(one.id); break;   // フレーム・アイコンの名前（ダブルクリックと同じ編集）
             case 'open': if (one.type === 'link') { openLink(one.link, false); } else if (one.type === 'file') { openFileCard(one); } break;
             case 'open-tab': openLink(one.link, true); break;
             case 'edge-reverse': reverseSelectedEdges(); break;
@@ -4305,13 +4375,21 @@
         return String(id);
     }
 
-    /** 一覧の中身を作る（init で 1 度 — 見出し・選ぶ形の案内・検索欄・分類ごとの見本）。名前は textContent */
+    /**
+     * 一覧の中身を作る（init で 1 度 — 見出し（図形 / アイコンのタブ — spec 20261207-1143-canvas-icon-libraries D4）・選ぶ形の案内・検索欄・
+     * アイコン集を選ぶ欄・分類ごとの見本・アイコンの一覧の入れ物）。名前は textContent
+     */
     function buildShapesPanel() {
         var p = S.dom.shapesPanel;
         var header = el('div', 'canvas-shapes-header');
-        var title = el('span', 'canvas-shapes-title');
-        title.textContent = msg('canvasShapes', 'Shapes');
-        header.appendChild(title);
+        // D4: 図形 / アイコンのタブ（見出しの所。← → で × との間を動き Enter / Space で切り替える — onShapesPanelKey）
+        var tabs = el('div', 'canvas-palette-tabs', { role: 'tablist', 'aria-label': msg('canvasShapes', 'Shapes') });
+        [['shapes', msg('canvasShapes', 'Shapes')], ['icons', msg('canvasIcons', 'Icons')]].forEach(function (x) {
+            var tb = el('button', 'canvas-palette-tab', { type: 'button', role: 'tab', 'data-palette-tab': x[0], 'aria-selected': 'false', tabindex: '-1' });
+            tb.textContent = x[1];
+            tabs.appendChild(tb);
+        });
+        header.appendChild(tabs);
         var closeLabel = msg('canvasShapesClose', 'Close the shape list');
         var cb = el('button', 'canvas-layers-btn canvas-shapes-close', { type: 'button', 'data-shapes-action': 'close', title: closeLabel, 'aria-label': closeLabel });
         cb.appendChild(iconEl('close'));
@@ -4346,27 +4424,50 @@
         empty.textContent = msg('canvasShapesNoMatch', 'No shapes match');
         empty.hidden = true;
         list.appendChild(empty);
+        // spec 20261207-1143-canvas-icon-libraries D4: アイコン集を選ぶ欄（集が 2 つから）とアイコンの一覧（中身は renderIconsList）
+        var libSelect = el('select', 'canvas-icons-library', { 'aria-label': msg('canvasIconsLibrary', 'Icon library') });
+        libSelect.hidden = true;
+        var iconsList = el('div', 'canvas-icons-list');
+        iconsList.hidden = true;
         p.appendChild(header);
         p.appendChild(pick);
         p.appendChild(search);
+        p.appendChild(libSelect);
         p.appendChild(list);
+        p.appendChild(iconsList);
         S.dom.shapesSearch = search;
         S.dom.shapesList = list;
         S.dom.shapesPick = pick;
         S.dom.shapesEmpty = empty;
-        search.addEventListener('input', filterShapesPanel);
+        S.dom.paletteTabs = tabs;
+        S.dom.iconsLibrary = libSelect;
+        S.dom.iconsList = iconsList;
+        search.addEventListener('input', filterPalette);
+        libSelect.addEventListener('change', function () { if (S) { S.iconLibrary = libSelect.value; renderIconsList(); } });
+        syncPaletteTabs();
+        setPaletteHeaderStop(cb);
         filterShapesPanel();   // Tab の止まる見本（roving tabindex — 最初の見本）を決める
     }
 
     /** 見本の Tab の止まる所を t にする（ほかは tabindex -1 — Tab は検索欄 → 見本 1 つ → 一覧の外。見本の間は矢印キー） */
     function setShapeRoving(t) {
         shapeTiles(false).forEach(function (b) { b.setAttribute('tabindex', b === t ? '0' : '-1'); });
-        S.shapeRoving = t ? t.getAttribute('data-shape') : null;
+        S.shapeRoving = t ? paletteTileKey(t) : null;
     }
 
-    /** 一覧の見本（並び順。hidden = 検索で外れたもの） */
+    /**
+     * 見本の印（図形 = 形の値・アイコン = 'icon:' + 集の key + 改行 + path — spec 20261207-1143-canvas-icon-libraries。一覧の番号は使わない:
+     * 一覧を頼み直して並びが変わっても同じアイコンを指す）
+     */
+    function paletteTileKey(b) {
+        var shape = b.getAttribute('data-shape');
+        return shape !== null ? shape : 'icon:' + b.getAttribute('data-icon-key');
+    }
+
+    /** 今のタブの見本（並び順。hidden = 検索で外れたもの。アイコンは描いた見本 — renderIconsList） */
     function shapeTiles(visibleOnly) {
-        var all = Array.prototype.slice.call(S.dom.shapesList.querySelectorAll('.canvas-shape-tile'));
+        var icons = S.paletteTab === 'icons';
+        var all = Array.prototype.slice.call((icons ? S.dom.iconsList : S.dom.shapesList).querySelectorAll(icons ? '.canvas-icon-tile' : '.canvas-shape-tile'));
         return visibleOnly ? all.filter(function (b) { return !b.hidden; }) : all;
     }
 
@@ -4392,11 +4493,439 @@
         return best;
     }
 
-    /** 一覧の中の Tab の止まる所（並び順: × → 検索欄 → 見本 1 つ — roving tabindex）。選ぶ形の間の Tab はこの中を回る */
+    /**
+     * 一覧の中の Tab の止まる所（並び順: 見出し（× — ← → で図形 / アイコンのタブへ動いたらそのタブ）→ 検索欄 → アイコン集を選ぶ欄（出ていれば）→
+     * 見本 1 つ — roving tabindex）。選ぶ形の間の Tab はこの中を回る
+     */
     function shapesPanelFocusables() {
-        var close = S.dom.shapesPanel.querySelector('[data-shapes-action="close"]');
+        var head = paletteHeaderStop();
         var tile = shapeTiles(true).filter(function (b) { return b.getAttribute('tabindex') === '0'; })[0] || null;
-        return [close, S.dom.shapesSearch, tile].filter(function (n) { return !!n && !n.disabled; });
+        var lib = S.dom.iconsLibrary && !S.dom.iconsLibrary.hidden ? S.dom.iconsLibrary : null;
+        return [head, S.dom.shapesSearch, lib, tile].filter(function (n) { return !!n && !n.disabled; });
+    }
+
+    /** 見出しの Tab の止まる所（図形 / アイコンのタブ・× のうち tabindex 0 のもの — setPaletteHeaderStop。無ければ ×） */
+    function paletteHeaderStop() {
+        var close = S.dom.shapesPanel.querySelector('[data-shapes-action="close"]');
+        return headerButtons().filter(function (b) { return b.getAttribute('tabindex') === '0'; })[0] || close;
+    }
+
+    /** 見出しのボタン（並び順: 図形のタブ・アイコンのタブ・× — ← → で動く） */
+    function headerButtons() {
+        return Array.prototype.slice.call(S.dom.shapesPanel.querySelectorAll('.canvas-palette-tab, [data-shapes-action="close"]'));
+    }
+
+    /** 見出しの Tab の止まる所を b にする（ほかは tabindex -1） */
+    function setPaletteHeaderStop(b) {
+        headerButtons().forEach(function (x) { x.setAttribute('tabindex', x === b ? '0' : '-1'); });
+    }
+
+    // ── アイコン（spec 20261207-1143-canvas-icon-libraries D2〜D6）──
+    //   図形の一覧の「アイコン」のタブ。一覧は host（requestCanvasIcons → canvasIcons — 設定 fractal.canvas.iconLibraries の集を host が拾って
+    //   覚えたもの）。webview は文字の一致だけで絞り（数千件でも 100ms 以内 — 描くのは ICON_PANEL_MAX_TILES まで。残りは検索・集で絞る）、
+    //   集・分類ごとに見本を並べる。見本を押す・ドラッグする・つなぐ候補の「図形…」から選ぶと、host が note の images/ へ写した画像を
+    //   label（名前）・icon（どの集のどのファイルから来たか）つきの画像の item として置く（placeCanvasIcon → canvasIconPlaced — 1 回の undo）。
+    //   見本の画像は <img>（SVG の中の script は動かない — D5）
+
+    /** 検索欄の文字が変わった: 今のタブの一覧を絞る */
+    function filterPalette() {
+        if (!S) { return; }
+        if (S.paletteTab === 'icons') { renderIconsList(); } else { filterShapesPanel(); }
+    }
+
+    /** タブを切り替える（アイコンのタブを出すたびに host に一覧を頼む — host が覚えているので、設定・フォルダを変えたら次に出したときに入る） */
+    function setPaletteTab(tab) {
+        if (!S || (tab !== 'shapes' && tab !== 'icons')) { return; }
+        S.paletteTab = tab;
+        syncPaletteTabs();
+        if (tab === 'icons') { requestIcons(); renderIconsList(); } else { filterShapesPanel(); }
+    }
+
+    /** タブの押した状態・一覧の出し分け・検索欄の名前 */
+    function syncPaletteTabs() {
+        var icons = S.paletteTab === 'icons';
+        Array.prototype.forEach.call(S.dom.paletteTabs.querySelectorAll('.canvas-palette-tab'), function (b) {
+            b.setAttribute('aria-selected', b.getAttribute('data-palette-tab') === S.paletteTab ? 'true' : 'false');
+        });
+        S.dom.shapesList.hidden = icons;
+        S.dom.iconsList.hidden = !icons;
+        S.dom.iconsLibrary.hidden = !icons || S.dom.iconsLibrary.options.length < 3;   // 「すべて」+ 集が 2 つから
+        var label = icons ? msg('canvasIconsSearch', 'Search icons') : msg('canvasShapesSearch', 'Search shapes');
+        S.dom.shapesSearch.setAttribute('aria-label', label);
+        S.dom.shapesSearch.setAttribute('placeholder', label);
+    }
+
+    /** host にアイコンの一覧を頼む（返事は canvasIcons — onCanvasIcons。前の一覧は返事が来るまでそのまま出す） */
+    function requestIcons() {
+        if (!S.host || typeof S.host.requestCanvasIcons !== 'function') {
+            if (!S.icons) { S.icons = { libraries: [], icons: [], byKey: Object.create(null), omitted: 0 }; }
+            return;
+        }
+        var reqId = 'ic' + (++S.reqSeq);
+        S.iconsRequestId = reqId;
+        S.host.requestCanvasIcons(reqId);
+    }
+
+    function strOf(v) { return typeof v === 'string' ? v : ''; }
+
+    /** 設定のアイコン集が変わった（host の canvasIconsChanged）: アイコンの一覧を出していれば頼み直す（出していなければ次に出したときに頼む） */
+    function onIconsChanged() {
+        if (S.shapesOpen && S.paletteTab === 'icons') { requestIcons(); }
+    }
+
+    /**
+     * 検索に足す語（名前に略称の無いアイコンも略称で探せる — Amazon Simple Queue Service → sqs）: 名前の語の頭文字（配布元の名前・つなぎの語を
+     * 外したものと、配布元の名前を残したもの — AWS Identity and Access Management → iam・aiam）と、頭文字にならないよく使う略称
+     * （ICON_NAME_ALIASES — Simple Storage Service → s3）
+     */
+    function iconSearchExtras(name) {
+        var bare = '', withVendor = '';
+        String(name || '').split(/[^A-Za-z0-9]+/).forEach(function (w) {
+            var lw = w.toLowerCase();
+            if (!lw || ICON_NAME_STOP_WORDS[lw]) { return; }
+            withVendor += lw.charAt(0);
+            if (!ICON_NAME_VENDOR_WORDS[lw]) { bare += lw.charAt(0); }
+        });
+        var out = [];
+        if (bare.length >= 2) { out.push(bare); }
+        if (withVendor.length >= 2 && withVendor !== bare) { out.push(withVendor); }
+        ICON_NAME_ALIASES.forEach(function (a) { if (a[0].test(name)) { out.push(a[1]); } });
+        return out.join(' ');
+    }
+
+    /**
+     * host のアイコンの一覧（canvasIcons）。今の頼みへの返事だけを受ける。見本の印（集の key + 改行 + path — byKey）と検索に使う形（名前・分類・
+     * 集の名前・頭文字と略称 — iconSearchExtras）を作っておく。出せなかった見本の覚えは捨てる（一時的に読めなかっただけかもしれない — 次に
+     * 描いたときに頼み直す）
+     */
+    function onCanvasIcons(m) {
+        if (!m || m.requestId !== S.iconsRequestId) { return; }
+        S.iconsRequestId = null;
+        var libs = (Array.isArray(m.libraries) ? m.libraries : []).map(function (l) {
+            l = l && typeof l === 'object' ? l : {};
+            return {
+                key: strOf(l.key), name: strOf(l.name) || strOf(l.configured), configured: strOf(l.configured),
+                status: strOf(l.status), count: Number(l.count) || 0, truncated: l.truncated === true, capped: l.capped === true
+            };
+        });
+        var icons = [], byKey = Object.create(null);
+        (Array.isArray(m.icons) ? m.icons.slice(0, ICONS_MAX) : []).forEach(function (ic) {
+            if (!ic || typeof ic !== 'object' || typeof ic.path !== 'string' || !ic.path || !libs[ic.lib]) { return; }
+            var key = libs[ic.lib].key + '\n' + ic.path;
+            if (byKey[key]) { return; }
+            var name = strOf(ic.name) || ic.path, category = strOf(ic.category);
+            var entry = {
+                lib: ic.lib, path: ic.path, name: name, category: category, ext: ic.ext === 'png' ? 'png' : 'svg',
+                key: key,   // 見本の印（見本の画像の覚え・ドラッグ・Tab の止まる所 — 一覧の番号は使わない）
+                hay: searchKey(name + '\n' + category + '\n' + libs[ic.lib].name + '\n' + iconSearchExtras(name))
+            };
+            byKey[key] = entry;
+            icons.push(entry);
+        });
+        S.icons = { libraries: libs, icons: icons, byKey: byKey, omitted: Math.max(0, Math.floor(Number(m.omittedLibraries) || 0)) };
+        forgetFailedIconThumbs();
+        if (S.iconLibrary && !libs.some(function (l) { return l.key === S.iconLibrary && l.status === 'ok' && l.count > 0; })) { S.iconLibrary = ''; }
+        buildIconLibrarySelect();
+        syncPaletteTabs();
+        if (S.paletteTab === 'icons') { renderIconsList(); }
+    }
+
+    // 見本の画像の覚え（S.iconThumbs — 印 → data URL。'' = 出せない。Map の並び = 古く使った順 — ICON_THUMB_CACHE_MAX_* を超えたら古いものから捨てる）
+
+    function iconThumbGet(key) {
+        if (!S.iconThumbs.has(key)) { return undefined; }
+        var v = S.iconThumbs.get(key);
+        S.iconThumbs.delete(key);
+        S.iconThumbs.set(key, v);
+        return v;
+    }
+
+    function iconThumbPut(key, url) {
+        if (S.iconThumbs.has(key)) { S.iconThumbChars -= S.iconThumbs.get(key).length; S.iconThumbs.delete(key); }
+        S.iconThumbs.set(key, url);
+        S.iconThumbChars += url.length;
+        while (S.iconThumbs.size > 1 && (S.iconThumbChars > ICON_THUMB_CACHE_MAX_CHARS || S.iconThumbs.size > ICON_THUMB_CACHE_MAX_ITEMS)) {
+            var oldest = S.iconThumbs.keys().next().value;
+            S.iconThumbChars -= S.iconThumbs.get(oldest).length;
+            S.iconThumbs.delete(oldest);
+        }
+    }
+
+    /** 出せなかった見本の覚え（''）を捨てる（一覧を頼み直したとき — 読めるようになっていれば次に描いたときに入る） */
+    function forgetFailedIconThumbs() {
+        var failed = [];
+        S.iconThumbs.forEach(function (v, k) { if (!v) { failed.push(k); } });
+        failed.forEach(function (k) { S.iconThumbs.delete(k); });
+    }
+
+    /** アイコン集を選ぶ欄の中身（「すべて」+ アイコンのある集）。今選んでいる集を選んだまま */
+    function buildIconLibrarySelect() {
+        var sel = S.dom.iconsLibrary;
+        while (sel.firstChild) { sel.removeChild(sel.firstChild); }
+        var all = el('option', null, { value: '' });
+        all.textContent = msg('canvasIconsAllLibraries', 'All icon libraries');
+        sel.appendChild(all);
+        (S.icons ? S.icons.libraries : []).forEach(function (l) {
+            if (l.status !== 'ok' || !l.count) { return; }
+            var o = el('option', null, { value: l.key });
+            o.textContent = l.name + ' (' + l.count + ')';
+            sel.appendChild(o);
+        });
+        sel.value = S.iconLibrary || '';
+    }
+
+    /** 一覧の中の知らせの行（読み込み中・集が使えない・空・一部だけ・設定の案内）。text は textContent */
+    function iconsNote(text, kind, title) {
+        var n = el('div', 'canvas-icons-note' + (kind ? ' canvas-icons-note--' + kind : ''), { role: 'status' });
+        n.textContent = text;
+        if (title) { n.setAttribute('title', title); }
+        return n;
+    }
+
+    /**
+     * 集の知らせ { text, kind }（無ければ null）: 使えない集は理由ごと（絶対パスでない・無い・フォルダでない・読めない — kind 'missing'）、
+     * 合計の上限（host の ICON_MAX_TOTAL — 前の集で使い切った）で一部だけ / 1 つも出していない集（capped）、空の集、その集の上限で一部だけ
+     * 読んだ集（truncated）の順に 1 つ
+     */
+    function iconLibraryNotice(l) {
+        if (l.status !== 'ok') {
+            var why = l.status === 'invalid' ? msg('canvasIconsLibraryInvalid', 'Write an absolute path, or a path starting with ~/')
+                : l.status === 'not-folder' ? msg('canvasIconsLibraryNotFolder', 'Not a folder')
+                    : l.status === 'unreadable' ? msg('canvasIconsLibraryUnreadable', 'Cannot read the folder (no permission, or the drive is not responding)')
+                        : msg('canvasIconsLibraryMissing', 'Folder not found');
+            return { text: why, kind: 'missing' };
+        }
+        if (l.capped) {
+            return {
+                text: l.count ? msg('canvasIconsLibraryCapped', 'Too many icons in all — only some of this library are shown (remove other libraries to see all)')
+                    : msg('canvasIconsLibraryCappedNone', 'Too many icons in all — this library is not shown (remove other libraries to see it)'),
+                kind: 'capped'
+            };
+        }
+        if (!l.count) { return { text: msg('canvasIconsLibraryEmpty', 'No SVG or PNG icons in this folder'), kind: 'empty' }; }
+        if (l.truncated) { return { text: msg('canvasIconsLibraryTruncated', 'Too many files — only part of this folder was read'), kind: 'truncated' }; }
+        return null;
+    }
+
+    /**
+     * アイコンの一覧を描き直す（検索欄の文字・選んだ集で絞る — 語を空白で区切り、全部が名前・分類・集の名前・頭文字と略称に含まれるもの）。上に
+     * 集の知らせ（iconLibraryNotice — ほかの集は使える。設定の集が多すぎて読まなかった集の数も）、見本は集・分類ごと。ICON_PANEL_MAX_TILES を
+     * 超えた分は「ほかに N 件」。設定に集が無い・使えない集・読まなかった集があれば「設定を開く」
+     */
+    function renderIconsList() {
+        var box = S.dom.iconsList;
+        while (box.firstChild) { box.removeChild(box.firstChild); }
+        var data = S.icons;
+        if (!data) {
+            box.appendChild(iconsNote(msg('canvasLinkPickerLoading', 'Loading…'), 'loading'));
+            setShapeRoving(null);
+            return;
+        }
+        var libs = data.libraries;
+        var needSettings = !libs.length || data.omitted > 0;
+        libs.forEach(function (l) {
+            var note = iconLibraryNotice(l);
+            if (!note) { return; }
+            if (note.kind === 'missing') { needSettings = true; }
+            box.appendChild(iconsNote(l.name + ' — ' + note.text, note.kind, l.configured || l.key));
+        });
+        if (data.omitted > 0) {
+            box.appendChild(iconsNote(msg('canvasIconsLibrariesOmitted', 'Too many icon libraries in the setting — only the first {max} were read ({count} not read).')
+                .replace('{max}', String(libs.length)).replace('{count}', String(data.omitted)), 'omitted'));
+        }
+        if (!libs.length) {
+            box.appendChild(iconsNote(msg('canvasIconsNone', 'Add folders of icons (SVG / PNG) — e.g. the AWS, Azure, Google Cloud or OCI architecture icons — to the setting fractal.canvas.iconLibraries and they appear here.'), 'none'));
+        }
+        if (needSettings && S.host && typeof S.host.openCanvasIconSettings === 'function') {
+            var sb = el('button', 'canvas-icons-settings', { type: 'button', 'data-icons-action': 'settings' });
+            sb.textContent = msg('canvasIconsOpenSettings', 'Open settings');
+            box.appendChild(sb);
+        }
+        var terms = searchKey(S.dom.shapesSearch.value).split(/\s+/).filter(function (x) { return !!x; });
+        var shown = [];
+        for (var i = 0; i < data.icons.length; i++) {
+            var ic = data.icons[i];
+            if (S.iconLibrary && libs[ic.lib].key !== S.iconLibrary) { continue; }
+            var ok = true;
+            for (var j = 0; j < terms.length; j++) { if (ic.hay.indexOf(terms[j]) < 0) { ok = false; break; } }
+            if (ok) { shown.push(i); }
+        }
+        var n = Math.min(shown.length, ICON_PANEL_MAX_TILES);
+        var several = !S.iconLibrary && libs.filter(function (l) { return l.status === 'ok' && l.count > 0; }).length > 1;
+        var frag = document.createDocumentFragment();
+        var groupKey = null, grid = null;
+        for (var k = 0; k < n; k++) {
+            var idx = shown[k], icon = data.icons[idx], lib = libs[icon.lib];
+            var gk = icon.lib + '\n' + icon.category;
+            if (gk !== groupKey) {
+                groupKey = gk;
+                var titleText = [several || !icon.category ? lib.name : '', icon.category].filter(function (x) { return !!x; }).join(' · ');
+                var sec = el('section', 'canvas-shapes-group canvas-icons-group', { 'aria-label': titleText });
+                var gt = el('div', 'canvas-shapes-group-title');
+                gt.textContent = titleText;
+                grid = el('div', 'canvas-shapes-grid');
+                sec.appendChild(gt);
+                sec.appendChild(grid);
+                frag.appendChild(sec);
+            }
+            grid.appendChild(iconTile(icon));
+        }
+        box.appendChild(frag);
+        if (data.icons.length && !shown.length) {
+            box.appendChild(iconsNote(msg('canvasIconsNoMatch', 'No icons match'), 'nomatch'));
+        } else if (shown.length > n) {
+            box.appendChild(iconsNote(msg('canvasLinkPickerMore', '{count} more — type to narrow the list.').replace('{count}', String(shown.length - n)), 'more'));
+        }
+        var vis = shapeTiles(true);
+        setShapeRoving(vis.filter(function (b) { return paletteTileKey(b) === S.shapeRoving; })[0] || vis[0] || null);
+        requestIconThumbs(shown.slice(0, n).map(function (i) { return data.icons[i].key; }));
+    }
+
+    /**
+     * 見本（印 keys）のうち、まだ見本の画像の無いもの（覚えていない・頼んでいない）を host に頼む（requestCanvasIconThumbs → canvasIconThumbs —
+     * onIconThumbs。host が集の一覧にあるファイルを読んで data URL で返す — 集のフォルダを webview に読ませない）
+     */
+    function requestIconThumbs(keys) {
+        if (!S.host || typeof S.host.requestCanvasIconThumbs !== 'function' || !S.icons) { return; }
+        var items = [], asked = [];
+        keys.forEach(function (key) {
+            var icon = S.icons.byKey[key], lib = icon ? S.icons.libraries[icon.lib] : null;
+            if (!icon || !lib || S.iconThumbs.has(key) || S.iconThumbsPending[key]) { return; }
+            S.iconThumbsPending[key] = true;
+            items.push({ library: lib.key, path: icon.path });
+            asked.push(key);
+        });
+        if (!items.length) { return; }
+        var reqId = 'it' + (++S.reqSeq);
+        S.iconThumbRequests[reqId] = asked;
+        S.host.requestCanvasIconThumbs(reqId, items);
+    }
+
+    /**
+     * host の見本の画像（canvasIconThumbs）: 覚えて、描いている見本に入れる。data URL の SVG / PNG だけ（ほかは名前だけの見本のまま —
+     * 出せないと覚える）。deferred（返事の大きさの上限のために今回は読まなかった）は覚えず、この返事で読めたものがあれば（進んだ）描いている
+     * 見本の分をすぐ頼み直す（読むたびに 1 つ以上進むので必ず終わる）
+     */
+    function onIconThumbs(m) {
+        var list = m && Array.isArray(m.thumbs) ? m.thumbs : [];
+        // この頼みで頼んだものは、返事に無くても（host が読めなかった）頼み直せるようにする（次に描いたとき）
+        (S.iconThumbRequests[m && m.requestId] || []).forEach(function (k) { delete S.iconThumbsPending[k]; });
+        if (m) { delete S.iconThumbRequests[m.requestId]; }
+        var got = Object.create(null), later = [], answered = 0;
+        list.forEach(function (t) {
+            if (!t || typeof t.library !== 'string' || typeof t.path !== 'string') { return; }
+            var key = t.library + '\n' + t.path, url = strOf(t.url);
+            delete S.iconThumbsPending[key];
+            if (t.deferred === true && !url) { later.push(key); return; }
+            answered++;
+            url = /^data:image\/(svg\+xml|png);base64,/.test(url) ? url : '';
+            iconThumbPut(key, url);
+            if (url) { got[key] = url; }
+        });
+        if (!S.icons) { return; }
+        var drawn = Object.create(null);
+        Array.prototype.forEach.call(S.dom.iconsList.querySelectorAll('.canvas-icon-tile'), function (b) {
+            var key = b.getAttribute('data-icon-key'), img = b.querySelector('img'), url = got[key];
+            drawn[key] = true;
+            if (img && url && img.getAttribute('src') !== url) { img.src = url; }
+        });
+        if (answered && later.length && S.shapesOpen && S.paletteTab === 'icons') {
+            requestIconThumbs(later.filter(function (k) { return drawn[k]; }));
+        }
+    }
+
+    /** アイコンの見本。名前は textContent・属性だけ（印は data-icon-key）。画像は <img>（見本の画像を覚えていれば — 無ければ host に頼む: requestIconThumbs） */
+    function iconTile(icon) {
+        var label = icon.name || icon.path;
+        var tile = el('button', 'canvas-icon-tile', {
+            type: 'button', 'data-icon-key': icon.key, title: icon.category ? label + '\n' + icon.category : label, 'aria-label': label, tabindex: '-1'
+        });
+        var img = el('img', 'canvas-icon-thumb', { alt: '', draggable: 'false', decoding: 'async' });
+        var thumb = iconThumbGet(icon.key);
+        if (thumb) { img.src = thumb; }
+        tile.appendChild(img);
+        var tl = el('span', 'canvas-shape-tile-label');
+        tl.textContent = label;
+        tile.appendChild(tl);
+        return tile;
+    }
+
+    /** 描いている見本の要素（印 key）。無ければ null */
+    function iconTileEl(key) {
+        var tiles = S.dom.iconsList.querySelectorAll('.canvas-icon-tile');
+        for (var i = 0; i < tiles.length; i++) { if (tiles[i].getAttribute('data-icon-key') === key) { return tiles[i]; } }
+        return null;
+    }
+
+    /** 置くアイコンの大きさ: 長い辺を ICON_ITEM_SIZE に（縦横比は一覧の見本の画像の元の大きさ — 読めていなければ正方形） */
+    function iconItemSize(key) {
+        var tile = iconTileEl(key), img = tile ? tile.querySelector('img') : null;
+        var nw = img ? img.naturalWidth : 0, nh = img ? img.naturalHeight : 0;
+        if (!(nw > 0 && nh > 0)) { return { w: ICON_ITEM_SIZE, h: ICON_ITEM_SIZE }; }
+        var k = ICON_ITEM_SIZE / Math.max(nw, nh);
+        return { w: Math.max(16, Math.round(nw * k)), h: Math.max(16, Math.round(nh * k)) };
+    }
+
+    /**
+     * アイコンを選んだ（D2 — key = 見本の印: 集の key + 改行 + path）: 今の一覧から引き直し（一覧を頼み直して並びが変わっても同じアイコン。
+     * 無くなっていれば置かずに知らせる — 別のアイコンを置かない）、host に写させて（placeCanvasIcon — 返事の canvasIconPlaced で置く:
+     * onIconPlaced）、world（落とした所）か画面の真ん中（図形と同じく少しずらす）に置く。選ぶ形（つなぐ候補の「図形…」— S.shapePick）なら
+     * 候補の所に置いて元からつなぐ（落とした所ならそこに置いてつなぐ。右クリックの横のメニューからは右クリックした所に置くだけ）。選ぶ形の
+     * ために開いた一覧は閉じる
+     */
+    function chooseIcon(key, world) {
+        if (!S || S.readOnly || !S.icons || !S.host || typeof S.host.placeCanvasIcon !== 'function') { return null; }
+        var icon = S.icons.byKey[String(key)] || null;
+        var lib = icon ? S.icons.libraries[icon.lib] : null;
+        if (!icon || !lib) { showNotice(msg('canvasIconPlaceFailed', 'Could not place the icon.')); return null; }
+        var size = iconItemSize(icon.key);
+        var req = { world: world || null, connect: null, w: size.w, h: size.h };
+        var p = S.shapePick;
+        if (p) {
+            endShapePick();
+            var t = p.target;
+            if (t.mode === 'point') { req.world = world || t.world; }
+            else { req.connect = world ? { mode: 'drop', from: t.from, world: { x: world.x, y: world.y }, dir: null } : t; }
+            if (p.opened) { setShapesPanelOpen(false); }
+        } else {
+            setLineMode(false);
+            if (!req.world) {
+                var n = S.doc.items.length % 5, c = viewCenterWorld();
+                req.world = { x: c.x + n * 16, y: c.y + n * 16 };
+            }
+        }
+        var reqId = 'icon' + (++S.reqSeq);
+        S.iconRequests[reqId] = req;
+        S.host.placeCanvasIcon(reqId, lib.key, icon.path);
+        return reqId;
+    }
+
+    /** 見本を選んだ（押した・ドラッグで落とした・Enter）: 図形なら置く、アイコンなら host に写させて置く */
+    function choosePaletteTile(tile, world) {
+        if (tile.classList.contains('canvas-icon-tile')) { return chooseIcon(tile.getAttribute('data-icon-key'), world); }
+        return chooseShape(tile.getAttribute('data-shape'), world);
+    }
+
+    /**
+     * host がアイコンを写した（canvasIconPlaced）: その頼みの所に label・icon つきの画像を置く（1 回の undo）／元からつないで置く。
+     * 写せなかったら置かずに知らせる。頼みの後に読み取り専用になった・canvas を閉じた（頼みが無い）なら何もしない
+     */
+    function onIconPlaced(m) {
+        var req = m && S.iconRequests[m.requestId];
+        if (!req) { return; }
+        delete S.iconRequests[m.requestId];
+        if (!m.src || m.error) {
+            showNotice(m.error === 'too-large' ? msg('canvasIconTooLarge', 'The icon is too large (max 2 MB).') : msg('canvasIconPlaceFailed', 'Could not place the icon.'));
+            return;
+        }
+        if (S.readOnly) { return; }
+        var props = { src: String(m.src), w: req.w, h: req.h };
+        if (typeof m.label === 'string') { props.label = m.label; }
+        if (m.icon && typeof m.icon === 'object' && !Array.isArray(m.icon)) {
+            props.icon = { library: strOf(m.icon.library), path: strOf(m.icon.path) };
+        }
+        if (req.connect) { createConnected(req.connect, 'image', props); return; }
+        placeNewItem('image', props, req.world);
     }
 
     /** target がツールバーの「図形」（一覧の開け閉め）の中か */
@@ -4420,16 +4949,18 @@
             shown += n;
         });
         S.dom.shapesEmpty.hidden = shown > 0;
-        // Tab の止まる見本: 前の見本が見えていればそのまま、無ければ最初の見えている見本
+        // Tab の止まる見本: 前の見本が見えていればそのまま、無ければ最初の見えている見本（アイコンのタブを出しているときは見本の印を触らない）
+        if (S.paletteTab === 'icons') { return; }
         var vis = shapeTiles(true);
-        setShapeRoving(vis.filter(function (b) { return b.getAttribute('data-shape') === S.shapeRoving; })[0] || vis[0] || null);
+        setShapeRoving(vis.filter(function (b) { return paletteTileKey(b) === S.shapeRoving; })[0] || vis[0] || null);
     }
 
-    /** 検索欄を空にして全部の形を出す */
+    /** 検索欄を空にして全部の形（アイコンのタブなら全部のアイコン）を出す */
     function clearShapesSearch() {
         if (!S.dom.shapesSearch || !S.dom.shapesSearch.value) { return; }
         S.dom.shapesSearch.value = '';
         filterShapesPanel();
+        if (S.paletteTab === 'icons') { renderIconsList(); }
     }
 
     /** 一覧の開け閉め・選ぶ形の案内・押せるか（render のたび — 作り直さない） */
@@ -4459,6 +4990,7 @@
         var hadFocus = S.dom.shapesPanel.contains(document.activeElement);
         S.shapesOpen = open;
         if (!open) { endPaletteDrag(); } else { clearShapesSearch(); }   // 開くたびに全部の形から（前の検索の文字で形を隠さない）
+        if (open && S.paletteTab === 'icons') { requestIcons(); }        // アイコンのタブで開いた: 一覧を頼み直す（設定・フォルダの変更を入れる）
         renderShapesPanel();
         updateFloatPanel();
         if (hadFocus && !open) { (toolBtn('shapes') || S.dom.root).focus({ preventScroll: true }); }
@@ -4492,6 +5024,7 @@
         S.shapePick = { target: t, opened: opened };
         S.shapesOpen = true;
         clearShapesSearch();   // 選ぶ形は全部の形から（前の検索の文字で形を隠さない）
+        if (opened && S.paletteTab === 'icons') { requestIcons(); }   // アイコンのタブで開いた（アイコンからも選べる — spec 20261207-1143）
         renderShapesPanel();
         var from = t.from ? M.findItem(S.doc, t.from) : null;
         if (from && t.world) { drawTempLine(from, t.world); }
@@ -4552,10 +5085,21 @@
             if (e.detail !== 0) { settleFocusAfterFloatOp(); }
             return;
         }
-        var tile = t.closest('.canvas-shape-tile');
+        // spec 20261207-1143-canvas-icon-libraries D4: 図形 / アイコンのタブ・アイコンの一覧の「設定を開く」
+        var tabBtn = t.closest('.canvas-palette-tab');
+        if (tabBtn && S.dom.shapesPanel.contains(tabBtn)) {
+            setPaletteTab(tabBtn.getAttribute('data-palette-tab'));
+            if (e.detail === 0) { setPaletteHeaderStop(tabBtn); }   // キーボードで押した: 見出しの Tab の止まる所をそのタブに
+            return;
+        }
+        if (t.closest('[data-icons-action="settings"]')) {
+            if (S.host && typeof S.host.openCanvasIconSettings === 'function') { S.host.openCanvasIconSettings(); }
+            return;
+        }
+        var tile = t.closest('.canvas-shape-tile, .canvas-icon-tile');
         if (!tile || tile.disabled || !S.dom.shapesPanel.contains(tile)) { return; }
         var viaKey = e.detail === 0;
-        chooseShape(tile.getAttribute('data-shape'), null);
+        choosePaletteTile(tile, null);
         // マウス: focus は canvas のまま（押しても focus を取らない）。キーボード: 置いたものを続けて矢印・Delete で扱えるよう root へ。
         // 一覧を開いたツールバーの「図形」などツールバーに focus が残っているときも root へ（ボタンに残すと、選んだまま打つ最初のキーが IME を
         // 通らずローマ字のまま入る — root に来れば受け口へ: syncTypeReceiver。spec 20261208-1200-canvas-type-to-edit D1）
@@ -4567,10 +5111,16 @@
 
     function onShapesPanelPointerDown(e) {
         if (!S || e.button !== 0 || S.readOnly) { return; }
-        var tile = e.target && e.target.closest ? e.target.closest('.canvas-shape-tile') : null;
+        var tile = e.target && e.target.closest ? e.target.closest('.canvas-shape-tile, .canvas-icon-tile') : null;
         if (!tile || tile.disabled) { return; }
         endPaletteDrag();   // 前のドラッグが離されずに終わっていたら（window の外で離した など）見本を残さない
-        S.paletteDrag = { shape: tile.getAttribute('data-shape'), sx: e.clientX, sy: e.clientY, moved: false, ghost: null, canceled: false };
+        // アイコンの見本（spec 20261207-1143-canvas-icon-libraries D4）は icon = 見本の印（集の key + path — ドラッグの間に一覧が届いて並びが
+        // 変わっても同じアイコン。落とした所に host が写した画像を置く）
+        var isIcon = tile.classList.contains('canvas-icon-tile');
+        S.paletteDrag = {
+            shape: isIcon ? null : tile.getAttribute('data-shape'), icon: isIcon ? tile.getAttribute('data-icon-key') : null,
+            sx: e.clientX, sy: e.clientY, moved: false, ghost: null, canceled: false
+        };
     }
 
     /** ドラッグの途中の Esc: 置かずにやめる（離すまで覚えておき、離した後の click も「置く」にしない — onPaletteDragUp） */
@@ -4589,7 +5139,7 @@
         if (!d.moved) {
             if (Math.abs(e.clientX - d.sx) < PALETTE_DRAG_THRESHOLD && Math.abs(e.clientY - d.sy) < PALETTE_DRAG_THRESHOLD) { return; }
             d.moved = true;
-            var size = M.defaultSize('shape', { shape: d.shape });
+            var size = d.icon !== null && d.icon !== undefined ? iconItemSize(d.icon) : M.defaultSize('shape', { shape: d.shape });
             d.ghost = el('div', 'canvas-shape-ghost');
             d.ghost.style.width = Math.round(size.w * S.view.scale) + 'px';
             d.ghost.style.height = Math.round(size.h * S.view.scale) + 'px';
@@ -4610,7 +5160,8 @@
         S.suppressShapeClick = true;
         setTimeout(function () { if (S) { S.suppressShapeClick = false; } }, 0);
         if (d.canceled || e.type !== 'pointerup' || !inCanvasArea(e.clientX, e.clientY)) { return; }
-        chooseShape(d.shape, toWorld(e.clientX, e.clientY));
+        if (d.icon !== null && d.icon !== undefined) { chooseIcon(d.icon, toWorld(e.clientX, e.clientY)); }
+        else { chooseShape(d.shape, toWorld(e.clientX, e.clientY)); }
         S.dom.root.focus({ preventScroll: true });
     }
 
@@ -4657,7 +5208,7 @@
             if (k === 'Enter') {
                 consumeKey(e);
                 var top = shapeTiles(true)[0];
-                if (top) { chooseShape(top.getAttribute('data-shape'), null); S.dom.root.focus({ preventScroll: true }); }
+                if (top) { choosePaletteTile(top, null); S.dom.root.focus({ preventScroll: true }); }
                 return;
             }
             var appMod = IS_MAC ? e.metaKey : e.ctrlKey, key = String(k || '').toLowerCase();
@@ -4665,7 +5216,25 @@
             if (!passToApp) { e.stopPropagation(); }
             return;
         }
-        var tile = t && t.closest ? t.closest('.canvas-shape-tile') : null;
+        // spec 20261207-1143-canvas-icon-libraries D4: アイコン集を選ぶ欄のキー（↑↓ で選ぶ・Enter / Space で開く — 欄のもの。canvas に流さない）
+        if (t === S.dom.iconsLibrary) {
+            if (!(e.metaKey || e.ctrlKey) && k !== 'Tab') { e.stopPropagation(); }
+            return;
+        }
+        // 見出し（図形 / アイコンのタブ・×）: ← → で動く（Home / End で端へ）。Enter / Space はボタンの押下のまま（タブの切り替え・閉じる）
+        var headBtn = t && t.closest ? t.closest('.canvas-palette-tab, [data-shapes-action="close"]') : null;
+        if (headBtn && S.dom.shapesPanel.contains(headBtn) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            if (k === 'Enter' || k === ' ') { e.stopPropagation(); return; }
+            var hb = headerButtons(), hi = hb.indexOf(headBtn), hn = null;
+            if (k === 'ArrowRight') { hn = hb[hi + 1]; }
+            else if (k === 'ArrowLeft') { hn = hb[hi - 1]; }
+            else if (k === 'Home') { hn = hb[0]; }
+            else if (k === 'End') { hn = hb[hb.length - 1]; }
+            else { return; }
+            if (hn && hn !== headBtn) { consumeKey(e); setPaletteHeaderStop(hn); hn.focus({ preventScroll: true }); } else { e.stopPropagation(); }
+            return;
+        }
+        var tile = t && t.closest ? t.closest('.canvas-shape-tile, .canvas-icon-tile') : null;
         if (!tile || e.metaKey || e.ctrlKey || e.altKey) { return; }
         if (k === 'Enter' || k === ' ') { e.stopPropagation(); return; }   // ボタンの押下（click）のまま — canvas の「文字を書く」・パンにしない
         var tiles = shapeTiles(true), i = tiles.indexOf(tile), next = null;
@@ -4696,6 +5265,24 @@
      * その下に描かれている実行中の箱（点線の上に置くもの — 生存線が手前の並び・手前のレイヤーにあっても）を当たったものにする
      * （押す・ダブルクリック・右クリック・つなぐ先 — spec 20261207-1142-canvas-shapes-uml D4）。skipId の item・非表示 / ロックの item は飛ばす
      */
+    /**
+     * 線（item より手前に描く .canvas-edges）の当たる所を押した点 (cx, cy) で、線のすぐ下がアイコンの名前（.canvas-icon-label — 空でないもの）なら
+     * そのアイコンの要素（spec 20261207-1143-canvas-icon-libraries D6 — 名前の上を通る線より名前が先: 押す・ダブルクリックで書く・右クリック）。
+     * 線の下がほかのもの・何も無い所なら null（今までどおり線）。ロック・非表示のレイヤーのアイコンは数えない
+     */
+    function iconLabelElUnderEdge(cx, cy) {
+        if (!document.elementsFromPoint) { return null; }
+        var list = document.elementsFromPoint(cx, cy);
+        for (var i = 0; i < list.length; i++) {
+            var x = list[i];
+            if (!x.closest || x.closest('.canvas-edges')) { continue; }
+            var lab = x.closest('.canvas-icon-label');
+            var n = lab && lab.textContent ? itemElFrom(lab) : null;
+            return n && !n.classList.contains('canvas-item--locked') && !n.classList.contains('canvas-item--hidden') ? n : null;
+        }
+        return null;
+    }
+
     function itemElAt(target, cx, cy, skipId) {
         var n = itemElFrom(target);
         if (!n || !target.closest('.canvas-lifeline-hit') || !document.elementsFromPoint) { return n; }
@@ -4792,6 +5379,9 @@
             return;
         }
         var eg = t.closest && t.closest('.canvas-edge');
+        // spec 20261207-1143-canvas-icon-libraries D6: 線の当たる所がアイコンの名前の上を通っていたら、アイコンを押したことにする
+        var labelItemEl = eg ? iconLabelElUnderEdge(e.clientX, e.clientY) : null;
+        if (labelItemEl) { eg = null; }
         if (eg) {
             var eid = eg.getAttribute('data-edge-id');
             var collapse = null, shiftOffEdge = null;
@@ -4818,7 +5408,7 @@
             }
             return;
         }
-        var itemEl = itemElAt(t, e.clientX, e.clientY, null);   // 生存線の点線の下の実行中の箱も選べる（D4）
+        var itemEl = labelItemEl || itemElAt(t, e.clientX, e.clientY, null);   // 生存線の点線の下の実行中の箱も選べる（D4）
         if (itemEl) {
             var id = itemEl.getAttribute('data-id');
             var it = M.findItem(S.doc, id);
@@ -5463,7 +6053,10 @@
     function onDblClick(e) {
         if (S.editing && S.editing.el.contains(e.target)) { return; }
         var eg = e.target.closest && e.target.closest('.canvas-edge');
-        var itemEl = eg ? null : itemElAt(e.target, e.clientX, e.clientY, null);   // 生存線の点線の下の実行中の箱（D4）
+        // spec 20261207-1143-canvas-icon-libraries D6: アイコンの名前の上を通る線より名前（ダブルクリックで名前を書く）
+        var labelItemEl = eg ? iconLabelElUnderEdge(e.clientX, e.clientY) : null;
+        if (labelItemEl) { eg = null; }
+        var itemEl = eg ? null : (labelItemEl || itemElAt(e.target, e.clientX, e.clientY, null));   // 生存線の点線の下の実行中の箱（D4）
         // spec 20261207-1141-canvas-layers D5: 当たったもの（ロックの item の下の item・線・何も無い所）の上にロックの item が描かれて
         // いれば何もしない — 見えているのはロックの item（文字を書かない・付箋を作らない。隠れた所に文字を打たせない）
         var hitObj = eg ? M.findEdge(S.doc, eg.getAttribute('data-edge-id')) : (itemEl ? M.findItem(S.doc, itemEl.getAttribute('data-id')) : null);
@@ -6087,6 +6680,19 @@
             case 'canvasLinkCandidates':
                 onLinkCandidates(m);
                 break;
+            // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」の一覧・選んだアイコンを写した返事
+            case 'canvasIcons':
+                onCanvasIcons(m);
+                break;
+            case 'canvasIconThumbs':
+                onIconThumbs(m);
+                break;
+            case 'canvasIconPlaced':
+                onIconPlaced(m);
+                break;
+            case 'canvasIconsChanged':
+                onIconsChanged();
+                break;
         }
     }
 
@@ -6199,7 +6805,17 @@
             shapePick: null,     // つなぐ候補の「図形…」で形を選んでいる { target, opened }（startShapePick）
             paletteDrag: null,   // 図形の一覧の見本のドラッグ { shape, sx, sy, moved, ghost }（onShapesPanelPointerDown）
             suppressShapeClick: false,   // 見本のドラッグを離した直後の click を「置く」にしない
-            shapeRoving: null,   // 図形の一覧の Tab の止まる見本の形（setShapeRoving）
+            shapeRoving: null,   // 図形の一覧の Tab の止まる見本の印（setShapeRoving — 形の値・'icon:' + アイコンの番号）
+            // spec 20261207-1143-canvas-icon-libraries D4（どれもファイルには入れない）
+            paletteTab: 'shapes',   // 図形の一覧のタブ（'shapes' | 'icons' — setPaletteTab）
+            icons: null,         // host のアイコン集の一覧 { libraries, icons }（null = まだ届いていない — onCanvasIcons）
+            iconsRequestId: null,   // 返事を待っている一覧の頼み（requestIcons）
+            iconLibrary: '',     // 選んでいるアイコン集の key（'' = すべて）
+            iconRequests: {},    // 置く頼み requestId → { world, connect, w, h }（chooseIcon → onIconPlaced）
+            iconThumbs: new Map(),   // 見本の画像（集の key + '\n' + path → data URL。'' = 出せない）— canvas を開いている間だけ・古く使ったものから捨てる（iconThumbPut）
+            iconThumbChars: 0,   // iconThumbs の data URL の文字数の合計（ICON_THUMB_CACHE_MAX_CHARS）
+            iconThumbsPending: {},   // 頼んでいる見本の画像（同じものを 2 度頼まない — requestIconThumbs）
+            iconThumbRequests: {},   // 見本の画像の頼み requestId → 頼んだ覚えの key（返事が来たら頼み中を外す — onIconThumbs）
             // spec 20261208-1200-canvas-type-to-edit（どれもファイルには入れない）
             typeComposing: null, // 受け口で変換している { id: 書き始める相手, interrupted: 途中でほかを押した }（onTypeCompositionStart）
             typeKeyMod: false,   // 最後の keydown が Cmd / Ctrl / Alt と一緒（その文字は受け口から書き始めない — onTypeBeforeInput）
@@ -6278,11 +6894,13 @@
         // spec 20261207-1142-canvas-shapes-uml D2: 図形の一覧。押しても focus は動かさない（検索欄を除く — レイヤーの一覧と同じ）。
         // 見本のドラッグで落とした所に置く。既定の右クリックのメニューは検索欄だけ
         var sp = S.dom.shapesPanel;
-        on(sp, 'mousedown', function (e) { if (e.target !== S.dom.shapesSearch) { e.preventDefault(); } });
+        // アイコン集を選ぶ欄（spec 20261207-1143-canvas-icon-libraries D4）も検索欄と同じ（押して開く・選ぶ）
+        var ownsMouse = function (target) { return target === S.dom.shapesSearch || target === S.dom.iconsLibrary || (!!S.dom.iconsLibrary && S.dom.iconsLibrary.contains(target)); };
+        on(sp, 'mousedown', function (e) { if (!ownsMouse(e.target)) { e.preventDefault(); } });
         on(sp, 'click', onShapesPanelClick);
         on(sp, 'keydown', onShapesPanelKey);
         on(sp, 'pointerdown', onShapesPanelPointerDown);
-        on(sp, 'contextmenu', function (e) { if (e.target !== S.dom.shapesSearch) { e.preventDefault(); } e.stopPropagation(); });
+        on(sp, 'contextmenu', function (e) { if (!ownsMouse(e.target)) { e.preventDefault(); } e.stopPropagation(); });
         on(window, 'pointermove', onPaletteDragMove);
         on(window, 'pointerup', onPaletteDragUp);
         on(window, 'pointercancel', onPaletteDragUp);

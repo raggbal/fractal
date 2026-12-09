@@ -35,6 +35,7 @@ const SECRET_KEYS = new Set(['awsSecretAccessKey']);
 /** Fields with a "Choose…" button */
 const PICKS: Record<string, SettingPick> = {
     resourceRoots: 'folder',
+    'canvas.iconLibraries': 'folder', // spec 20261207-1143-canvas-icon-libraries D1: icon pack folders (AWS / Azure / Google Cloud / OCI …)
     pdfStyles: 'css',
     translateTerminology: 'terminology',
     pdfBrowserPath: 'browser',

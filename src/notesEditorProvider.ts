@@ -32,7 +32,8 @@ import { resolveResourceRoots, findOutOfRangeImages } from './shared/resource-ro
 import { NotesMdMainManager } from './shared/notesMdMainManager';
 import { isViewerTarget, VIEWER_SIZE_LIMIT, viewerViewType } from './shared/viewer-target';
 import { buildInAppFileLinkForFolder } from './shared/viewer-inapp-link';
-import { s3Sync, s3RemoteDeleteAndUpload, s3LocalDeleteAndDownload, S3SyncConfig } from './notes-s3-sync';
+import { s3Sync, s3RemoteDeleteAndUpload, s3LocalDeleteAndDownload, S3SyncConfig, S3SyncDeps, S3SyncProgress, s3SyncProgressText, s3SyncSummaryText, s3SyncErrorText, s3SkippedText } from './notes-s3-sync';
+import { pruneSyncBases, defaultSyncBaseRoot } from './s3-sync-base';
 import { awsCredentialSource, awsErrorMessage, readAwsSettings, resolveAwsRegion } from './shared/aws-settings';
 import { awsErrorTexts } from './shared/translate-host';
 import { getTranslateLangs, onDidChangeTranslateLangs } from './shared/translate-langs';
@@ -242,8 +243,10 @@ export class NotesEditorProvider {
         }
     }
 
-    private folderProvider?: { refresh(): void; getFolders(): string[]; getAllFolders(): string[] };
-    public setFolderProvider(fp: { refresh(): void; getFolders(): string[]; getAllFolders(): string[] }): void {
+    private folderProvider?: { refresh(): void; getFolders(): string[]; getAllFolders(): string[]; getRegistryStates?(): Array<{ error?: string }> };
+    /** spec 20261207-1238-s3-sync-merge: note ごとに最後に知らせた「飛ばしたもの」（同じなら同期のたびに通知を出さない） */
+    private readonly s3SkipNotice = new Map<string, string>();
+    public setFolderProvider(fp: { refresh(): void; getFolders(): string[]; getAllFolders(): string[]; getRegistryStates?(): Array<{ error?: string }> }): void {
         this.folderProvider = fp;
     }
 
@@ -1106,6 +1109,12 @@ export class NotesEditorProvider {
                 if (!canvasFilePath) { return ''; }
                 this.ensureResourceRootForFile(panel, canvasFilePath);
                 return panel.webview.asWebviewUri(vscode.Uri.file(path.dirname(canvasFilePath))).toString();
+            },
+            // spec 20261207-1143-canvas-icon-libraries D1: アイコン集の設定・設定を開く（見本の画像は host が読んで data URL で渡す —
+            // 集のフォルダを localResourceRoots に足さない: options を変えると VS Code は webview を読み込み直す）
+            getCanvasIconLibraries: () => vscode.workspace.getConfiguration('fractal').get<unknown>('canvas.iconLibraries', []),
+            openCanvasIconSettings: () => {
+                vscode.commands.executeCommand('workbench.action.openSettings', 'fractal.canvas.iconLibraries');
             },
             // 右クリック「リンクを置く」は canvas の中のポップアップ（spec 20261207-0011-canvas-round2 D5 — 候補は
             // notes-message-handler の notesCanvasLinkCandidates が正典 listCanvasLinkCandidates で返す。QuickPick は使わない）
@@ -3569,6 +3578,8 @@ export class NotesEditorProvider {
         // テーマ変更対応 (N-50b)
         disposables.push(
             vscode.workspace.onDidChangeConfiguration((e) => {
+                // spec 20261207-1143-canvas-icon-libraries: アイコン集の設定が変わった — 開いている canvas はアイコンの一覧を出していれば頼み直す
+                if (e.affectsConfiguration('fractal.canvas.iconLibraries')) { panel.webview.postMessage({ type: 'canvasIconsChanged' }); }
                 if (e.affectsConfiguration('fractal.language')) {
                     const langConfig = vscode.workspace.getConfiguration('fractal');
                     initLocale(langConfig.get<string>('language', 'default'), vscode.env.language);
@@ -3829,12 +3840,33 @@ export class NotesEditorProvider {
         const entry = this.openPanels.get(folderPath);
         const panel = entry?.panel;
 
-        const onProgress = (p: { phase: string; message: string; currentFile?: string; filesProcessed?: number }) => {
+        const postProgress = (p: { phase: string; message: string; currentFile?: string; filesProcessed?: number }) => {
             sender.postMessage({ type: 'notesS3Progress', ...p });
             // FR-OS3-08 / VSCode キャッシュ対策: webview overlay にも phase 表示
             if (panel) {
                 panel.webview.postMessage({ type: 'sync-progress', phase: p.phase, message: p.message });
             }
+        };
+        // spec 20261207-1238-s3-sync-merge D5: 同期の進捗は i18n の文で。終わりの知らせ（件数）は同期のあとにここで出す
+        const onProgress = (p: S3SyncProgress) => {
+            if (op === 's3Sync' && p.phase === 'complete') return;
+            postProgress(op === 's3Sync' ? { ...p, message: s3SyncProgressText(p, t) } : p);
+        };
+        // spec 20261207-1238-s3-sync-merge D4: 手元で消すのは OS のゴミ箱へ・消えたものが多ければ確かめる・競合の写しの名前
+        const deps: S3SyncDeps = {
+            trash: (absPath) => NotesFileManager.moveToTrash(absPath, false),
+            conflictLabel: t('s3SyncConflictLabel'),
+            confirmDeletes: async ({ goneLocally, goneOnS3 }) => {
+                const del = t('s3SyncConfirmDelete');
+                const restore = t('s3SyncConfirmRestore');
+                const pick = await vscode.window.showWarningMessage(
+                    t('s3SyncConfirmDeletes').replace('{local}', String(goneLocally)).replace('{remote}', String(goneOnS3)),
+                    { modal: true, detail: t('s3SyncConfirmDeletesDetail') },
+                    del,
+                    restore,
+                );
+                return pick === del ? 'delete' : pick === restore ? 'restore' : 'skip';
+            },
         };
 
         // VSCode キャッシュ対策: 全 NT-09 操作中は webview を lock
@@ -3845,20 +3877,45 @@ export class NotesEditorProvider {
 
         try {
             if (op === 's3Sync') {
-                await s3Sync(config, onProgress);
-                // 双方向 sync で local が変わった可能性 → revert + reinit
-                needsReinit = true;
+                needsReinit = true;   // 双方向 sync で local が変わった可能性（途中で止まっても）→ revert + reinit
+                const result = await s3Sync(config, onProgress, deps);
+                const summary = s3SyncSummaryText(result, t);
+                postProgress({ phase: 'complete', message: summary });
+                // 飛ばしたもの（名前・読めない・書き換わり続けた）は、前の通知と同じなら通知しない（パネルの文には毎回出る）
+                const skipKey = [...result.unsafeSkipped, ...result.caseSkipped, ...result.unreadableSkipped, ...result.busySkipped].sort().join('\n');
+                const skipChanged = skipKey !== '' && this.s3SkipNotice.get(folderPath) !== skipKey;
+                this.s3SkipNotice.set(folderPath, skipKey);
+                if (result.merged + result.keptBoth + result.deleted + result.deleteFailed + result.deletesDeclined > 0 || skipChanged) {
+                    if (result.keptBoth + result.deleteFailed + result.deletesDeclined > 0 || skipChanged) void vscode.window.showWarningMessage(summary);
+                    else void vscode.window.showInformationMessage(summary);
+                }
+                // 使われなくなったとはっきり分かる同期の基準（登録から外した note — すべての一覧を読めたとき・S3 の設定をはっきり空にした
+                // note）を消す（spec D1 — 失敗しても同期は終わっている）
+                try {
+                    const states = this.folderProvider?.getRegistryStates?.();
+                    pruneSyncBases(defaultSyncBaseRoot(), {
+                        registeredNotes: this.folderProvider?.getAllFolders() || [],
+                        registryComplete: !!states && states.every((s) => !s.error),
+                        keepNotes: [folderPath],
+                    });
+                } catch (pruneErr) {
+                    console.warn('[Notes] could not prune the S3 sync bases:', pruneErr);
+                }
             } else if (op === 's3RemoteDeleteAndUpload') {
-                await s3RemoteDeleteAndUpload(config, onProgress);
+                await s3RemoteDeleteAndUpload(config, onProgress, deps);
                 // local 不変 → reinit 不要、lock 解除のみ
             } else {
-                await s3LocalDeleteAndDownload(config, onProgress);
+                const ldd = await s3LocalDeleteAndDownload(config, onProgress, deps);
+                const skipped = s3SkippedText(ldd, t);
+                if (skipped.length > 0) void vscode.window.showWarningMessage(skipped.join(' '));
                 sender.postMessage({ type: 'notesS3Progress', phase: 'complete', message: 'Local delete & download complete. Reopening...' });
                 // local が完全置換 → panel を dispose して再生成
                 needsDisposeAndReopen = true;
             }
         } catch (e: unknown) {
-            sender.postMessage({ type: 'notesS3Progress', phase: 'error', message: awsErrorMessage(e, awsErrorTexts()) });
+            const message = s3SyncErrorText(e, t) ?? awsErrorMessage(e, awsErrorTexts());
+            sender.postMessage({ type: 'notesS3Progress', phase: 'error', message });
+            if (op === 's3Sync') void vscode.window.showErrorMessage(message);
         }
 
         // 後処理 (cache invalidation)

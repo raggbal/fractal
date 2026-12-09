@@ -124,6 +124,50 @@ export interface Messages {
   terminologyIsName: string;          // {name}
   awsCredentialsNotFound: string;
   awsKeysIncomplete: string;
+  // spec 20261207-1238-s3-sync-merge: S3 同期の進捗・知らせ（host t()。processed・total・file などのプレースあり）
+  s3SyncComparing: string;
+  s3SyncProgressUpload: string;
+  s3SyncProgressDownload: string;
+  s3SyncProgressMerge: string;
+  s3SyncProgressDelete: string;
+  s3SyncSummary: string;
+  s3SyncKeptBothFiles: string;
+  s3SyncDeleteFailed: string;
+  s3SyncNoBase: string;
+  s3SyncUnsafeSkipped: string;
+  s3SyncCaseSkipped: string;          // 〃 大文字小文字だけが違う名前（count・files）
+  s3SyncDeletedFiles: string;         // 〃 消したファイル（files）
+  s3SyncDeletesDeclined: string;      // 〃 確かめて消さなかった（count）
+  s3SyncUnreadableSkipped: string;    // 〃 読めなかったフォルダ・ファイル（count・files）
+  s3SyncBusySkipped: string;          // 〃 同期の間に書き換わり続けた（count・files）
+  s3SyncLocalUnreadable: string;      // 〃 note のフォルダが読めない（dir）
+  s3SyncRetryExhausted: string;
+  s3SyncBusy: string;
+  s3SyncConflictLabel: string;
+  s3SyncConfirmDeletes: string;
+  s3SyncConfirmDeletesDetail: string;
+  s3SyncConfirmDelete: string;
+  s3SyncConfirmRestore: string;
+  // spec 20261207-1238-s3-sync-merge AC-4: コマンド「同期の基準を掃除」
+  syncBaseCleanTitle: string;
+  syncBaseCleanPlaceholder: string;
+  syncBaseCleanItemDetail: string;
+  syncBaseCleanBusy: string;
+  syncBaseCleanNoteMissing: string;   // 〃 note のフォルダが見つからない（自動では消さない）
+  syncBaseCleanConfirm: string;
+  syncBaseCleanConfirmDetail: string;
+  syncBaseCleanDelete: string;
+  syncBaseCleanDone: string;
+  syncBaseCleanNone: string;
+  syncBaseCleanPruned: string;
+  // spec 20261207-1238-s3-sync-merge D4: コマンド「S3 の同期のゴミ箱を空にする」
+  s3TrashNoNote: string;
+  s3TrashNoBucket: string;
+  s3TrashEmpty: string;
+  s3TrashConfirm: string;
+  s3TrashConfirmDetail: string;
+  s3TrashDelete: string;
+  s3TrashDone: string;
   translateFailed: string;
   translateTerminologyMissing: string; // {name}
   settingsMigratedAwsTranslateKept: string;       // S3 用と翻訳用のキーが違ったときの見出し（modal）
@@ -528,6 +572,26 @@ export interface WebviewMessages {
   canvasShapeUmlStart: string;
   canvasShapeUmlEnd: string;
   canvasShapeUmlFork: string;
+  // spec 20261207-1143-canvas-icon-libraries: 図形の一覧の「アイコン」のタブ・検索欄・アイコン集を選ぶ欄（すべて）・集の知らせ（見つからない・
+  // 空・一部だけ）・設定の案内と「設定を開く」・当てはまらない・置けなかった（大きすぎる）
+  canvasIcons: string;
+  canvasIconsSearch: string;
+  canvasIconsLibrary: string;
+  canvasIconsAllLibraries: string;
+  canvasIconsLibraryMissing: string;
+  canvasIconsLibraryEmpty: string;
+  canvasIconsLibraryTruncated: string;
+  canvasIconsLibraryInvalid: string;      // spec 20261207-1143: 集の知らせを理由ごとに（絶対パスでない・フォルダでない・読めない）
+  canvasIconsLibraryNotFolder: string;
+  canvasIconsLibraryUnreadable: string;
+  canvasIconsLibraryCapped: string;       // 送るアイコンの合計の上限で一部だけ / 1 つも出していない集
+  canvasIconsLibraryCappedNone: string;
+  canvasIconsLibrariesOmitted: string;    // 設定の集の数の上限で読まなかった集（上限の数と読まなかった数を差し込む）
+  canvasIconsNone: string;
+  canvasIconsOpenSettings: string;
+  canvasIconsNoMatch: string;
+  canvasIconTooLarge: string;
+  canvasIconPlaceFailed: string;
   canvasEdgeHeadNone: string;
   canvasEdgeHeadArrow: string;
   canvasEdgeHeadTriangle: string;
@@ -546,6 +610,30 @@ export interface WebviewMessages {
   outlinerModeOutliner: string;
   outlinerModeDatabase: string;
   outlinerModeMindmap: string;
+  outlinerModeGantt: string;          // spec 20261207-1301-outliner-gantt: 4 つ目の表示モード
+  outlinerGanttTask: string;          // 〃 左の表の見出し
+  outlinerGanttColStart: string;      // 〃 新しく足す列の名前（開始日）
+  outlinerGanttColEnd: string;        // 〃 新しく足す列の名前（終了日）
+  outlinerGanttColAssignee: string;   // 〃 新しく足す列の名前（担当者）
+  outlinerGanttScaleDay: string;
+  outlinerGanttScaleWeek: string;
+  outlinerGanttScaleMonth: string;
+  outlinerGanttToday: string;
+  outlinerGanttColumns: string;       // 〃 使う列（開始日・終了日・担当者）を選ぶボタン
+  outlinerGanttNone: string;
+  outlinerGanttCycle: string;         // 〃 輪になるつなぎ方を断ったとき
+  outlinerGanttFamily: string;        // 〃 親と子をつなごうとしたとき
+  outlinerGanttClearDates: string;
+  outlinerGanttRemoveLink: string;
+  outlinerGanttSummaryHint: string;   // 〃 親のバーの説明（子から自動）
+  outlinerGanttLinkHint: string;      // 〃 バーの右端の取っ手の説明
+  outlinerGanttMonthNames: string;    // 〃 12 か月の名前（カンマ区切り）
+  outlinerGanttMonthYear: string;     // 〃 月と年の見出し（month と year のプレースあり）
+  outlinerGanttAddTask: string;       // 〃 左の表の下の「タスクを足す」
+  outlinerGanttWeekLabel: string;     // 〃 週の目盛り（{m} 月・{d} 日。fr / es は日/月）
+  outlinerGanttLinkFamilyUnused: string;   // 〃 使っていない依存関係の説明（親と子のあいだ）
+  outlinerGanttLinkCycleUnused: string;    // 〃 使っていない依存関係の説明（輪の上）
+  outlinerGanttUsingColumns: string;  // 〃 同じ名前の既にある列を使うときの知らせ（{columns}）
   outlinerSwitchMode: string;
   outlinerPickDate: string;      // spec 20261207-1300: データベースモードの Date のセルのカレンダーのボタン
   outlinerPickTime: string;      // 〃 Date & Time の時刻のボタン
@@ -595,6 +683,8 @@ export interface WebviewMessages {
   notesS3CredSettings: string;  // region のプレースあり
   notesS3CredAwsCli: string;    // region のプレースあり
   notesS3CredInvalid: string;
+  notesS3RemoteDeleteUploadConfirm: string;  // spec 20261207-1238-s3-sync-merge: 全消しの確かめ（path のプレースあり）
+  notesS3LocalDeleteDownloadConfirm: string; // 〃
   // MD-47: Insert Drawio Diagram (Cmd+/ palette)
   insertDrawioDiagram?: string;
   // TBE-14: Outliner Table editor (TASK-B7 + TASK-B5/B6 + TASK-C2)
@@ -626,6 +716,7 @@ export interface WebviewMessages {
   shortcutHudTitleOutliner?: string;
   shortcutHudTitleMindmap?: string;
   shortcutHudTitleTable?: string;
+  shortcutHudTitleGantt?: string;     // spec 20261207-1301-outliner-gantt
   shortcutCatEditing?: string;
   shortcutCatNavigation?: string;
   shortcutCatSearch?: string;

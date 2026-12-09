@@ -119,7 +119,9 @@ test('TC-VFB-04 i18n + バンドル不変 pin', async () => {
     // SEC-1（reviewer iter1）: label() は webview 側 __outlinerMessages（= WebviewMessages）を読む —
     // Messages（host 側）への誤登録では note/sidepanel 面が英語固定になる。**帰属ブロックまで**検査する
     const iface = fs.readFileSync(path.join(ROOT, 'src/i18n/messages.ts'), 'utf8');
-    const wvBlock = iface.slice(iface.indexOf('export interface WebviewMessages'), iface.indexOf('}', iface.indexOf('export interface WebviewMessages')));
+    // interface の終わり = 行頭の `}`（コメントの `{count}` などで途中の `}` に当たって切れないように — 2026-12-09）
+    const wvStart = iface.indexOf('export interface WebviewMessages');
+    const wvBlock = iface.slice(wvStart, iface.indexOf('\n}', wvStart));
     expect(wvBlock.includes('viewerFind'), 'viewerFind が WebviewMessages interface に無い（host 側 Messages への誤登録）').toBe(true);
     for (const loc of ['en', 'ja', 'es', 'fr', 'ko', 'zh-cn', 'zh-tw']) {
         const src = fs.readFileSync(path.join(ROOT, `src/i18n/locales/${loc}.ts`), 'utf8');

@@ -110,6 +110,9 @@ const mindmapRenderScript = fs.readFileSync(mindmapRenderJsPath, 'utf-8');
 const mindmapExportScript = fs.readFileSync(mindmapExportJsPath, 'utf-8');
 const mindmapInteractionsScript = fs.readFileSync(mindmapInteractionsJsPath, 'utf-8');
 const mindmapCss = fs.existsSync(mindmapCssPath) ? fs.readFileSync(mindmapCssPath, 'utf-8') : '';
+// Gantt Mode（spec 20261207-1301-outliner-gantt）: 本番 outlinerWebviewContent.ts と同じく outliner.js より前に読む
+const ganttScript = fs.readFileSync(path.join(__dirname, '../src/webview/outliner-gantt.js'), 'utf-8');
+const ganttCss = fs.readFileSync(path.join(__dirname, '../src/webview/outliner-gantt.css'), 'utf-8');
 
 // サイドパネルHTML生成
 const { generateSidePanelHtml } = require(editorBodyHtmlPath);
@@ -272,6 +275,7 @@ const html = `<!DOCTYPE html>
     <style>${stylesContent}</style>
     <style>${outlinerCss}</style>
     <style>${mindmapCss}</style>
+    <style>__GANTT_CSS__</style>
 </head>
 <body>
     <div class="outliner-container">
@@ -415,6 +419,9 @@ const html = `<!DOCTYPE html>
     __MINDMAP_INTERACTIONS_SCRIPT__
     </script>
     <script>
+    __GANTT_SCRIPT__
+    </script>
+    <script>
     __OUTLINER_SEARCH_SCRIPT__
     </script>
     <script>
@@ -494,6 +501,8 @@ result = safeReplace(result, '__MINDMAP_LAYOUT_SCRIPT__', mindmapLayoutScript);
 result = safeReplace(result, '__MINDMAP_RENDER_SCRIPT__', mindmapRenderScript);
 result = safeReplace(result, '__MINDMAP_EXPORT_SCRIPT__', mindmapExportScript);
 result = safeReplace(result, '__MINDMAP_INTERACTIONS_SCRIPT__', mindmapInteractionsScript);
+result = safeReplace(result, '__GANTT_SCRIPT__', ganttScript);
+result = safeReplace(result, '__GANTT_CSS__', ganttCss);
 result = safeReplace(result, '__OUTLINER_SEARCH_SCRIPT__', outlinerSearchScript);
 result = safeReplace(result, '__CLIP_SELECT_SCRIPT__', clipSelectScript);
 result = safeReplace(result, '__OUTLINER_SCRIPT__', outlinerScript);

@@ -47,6 +47,21 @@
             requestCanvasLinkCandidates: function (requestId) {
                 post({ type: 'requestCanvasLinkCandidates', requestId: requestId });
             },
+            // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」の一覧（返事は canvasIcons）・選んだアイコンを images/ へ写す
+            //（返事は canvasIconPlaced { requestId, src, label, icon } | { requestId, error }）・設定 fractal.canvas.iconLibraries を開く
+            requestCanvasIcons: function (requestId) {
+                post({ type: 'requestCanvasIcons', requestId: requestId });
+            },
+            // 一覧の見本の画像（items = [{ library, path }] — 返事は canvasIconThumbs { requestId, thumbs:[{ library, path, url }] }）
+            requestCanvasIconThumbs: function (requestId, items) {
+                post({ type: 'requestCanvasIconThumbs', requestId: requestId, items: (items || []).slice() });
+            },
+            placeCanvasIcon: function (requestId, library, iconPath) {
+                post({ type: 'placeCanvasIcon', requestId: requestId, library: String(library || ''), path: String(iconPath || '') });
+            },
+            openCanvasIconSettings: function () {
+                post({ type: 'openCanvasIconSettings' });
+            },
             setCanvasViewState: function (view) {
                 if (typeof opts.saveView === 'function') { opts.saveView(view); }
             },

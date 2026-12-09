@@ -135,6 +135,19 @@
                 requestCanvasLinkCandidates: function(requestId) {
                     if (typeof bridge.requestCanvasLinkCandidates === 'function') { bridge.requestCanvasLinkCandidates(fp, requestId); }
                 },
+                // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」の一覧・選んだアイコンを note の images/ へ写す・設定を開く
+                requestCanvasIcons: function(requestId) {
+                    if (typeof bridge.requestCanvasIcons === 'function') { bridge.requestCanvasIcons(fp, requestId); }
+                },
+                requestCanvasIconThumbs: function(requestId, items) {
+                    if (typeof bridge.requestCanvasIconThumbs === 'function') { bridge.requestCanvasIconThumbs(fp, requestId, items); }
+                },
+                placeCanvasIcon: function(requestId, library, iconPath) {
+                    if (typeof bridge.placeCanvasIcon === 'function') { bridge.placeCanvasIcon(fp, requestId, library, iconPath); }
+                },
+                openCanvasIconSettings: function() {
+                    if (typeof bridge.openCanvasIconSettings === 'function') { bridge.openCanvasIconSettings(); }
+                },
                 setCanvasViewState: function(view) {
                     if (view) { viewStates[fp] = { x: view.x, y: view.y, scale: view.scale }; }
                 },
@@ -267,7 +280,8 @@
             }
             if (msg.type === 'canvasLinksResolved' || msg.type === 'canvasPastePathsResolved' || msg.type === 'canvasImageSaved' || msg.type === 'canvasFilesResolved'
                 || msg.type === 'canvasInsertLinks' || msg.type === 'canvasRefreshLinks' || msg.type === 'canvasImageBaseUri'
-                || msg.type === 'canvasLinkCandidates') {
+                || msg.type === 'canvasLinkCandidates' || msg.type === 'canvasIcons' || msg.type === 'canvasIconThumbs' || msg.type === 'canvasIconPlaced'
+                || msg.type === 'canvasIconsChanged') {   // アイコン集の設定が変わった（filePath なし — 開いている canvas へ）
                 if (!filePath || !hostHandler) { return; }
                 if (msg.filePath && msg.filePath !== filePath) { return; }   // 前に開いていた canvas 宛ての返事
                 hostHandler(msg);

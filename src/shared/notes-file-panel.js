@@ -4614,9 +4614,10 @@ var notesFilePanel = (function() {
             remoteDeleteBtn.addEventListener('click', function() {
                 var bp = bucketInput.value.trim();
                 if (!bp || s3Operating) return;
+                // spec 20261207-1238-s3-sync-merge: ほかのコンピューターの次の同期では、そのコンピューターにしか無いファイルがゴミ箱へ移る
                 showS3ConfirmDialog(
-                    'Remote Delete & Upload',
-                    'This will DELETE all remote data in s3://' + bp + ' and upload local data.',
+                    i18n.notesS3RemoteDeleteUpload || 'Remote Delete & Upload',
+                    (i18n.notesS3RemoteDeleteUploadConfirm || 'This DELETES all data in s3://{path} and then uploads the files on this computer. On other computers, the next sync moves files that exist only there to the trash.').replace('{path}', function() { return bp; }),
                     function() {
                         s3Operating = true;
                         setS3ButtonsEnabled(false);
@@ -4635,8 +4636,8 @@ var notesFilePanel = (function() {
                 var bp = bucketInput.value.trim();
                 if (!bp || s3Operating) return;
                 showS3ConfirmDialog(
-                    'Local Delete & Download',
-                    'This will DELETE all local files and download from s3://' + bp + '.',
+                    i18n.notesS3LocalDeleteDownload || 'Local Delete & Download',
+                    (i18n.notesS3LocalDeleteDownloadConfirm || 'This DELETES all files of this note on this computer and then downloads s3://{path}.').replace('{path}', function() { return bp; }),
                     function() {
                         s3Operating = true;
                         setS3ButtonsEnabled(false);

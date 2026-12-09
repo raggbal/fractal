@@ -273,7 +273,7 @@ graph TB
         NFM[NotesFileManager<br/>outline.note CRUD]
         S3N[notes-s3-sync<br/>Note-level sync]
         S3O[outliner-s3-sync<br/>Outliner-level sync]
-        S3C[s3-per-file-sync<br/>mtime newer-wins engine]
+        S3C[s3-per-file-sync<br/>sync-baseline 3-way engine]
         TR[aws-translate<br/>AWS CLI spawn]
         DI[drop-import / markdown-import / file-import]
     end
@@ -340,7 +340,7 @@ graph TB
 | SidePanelManager | Side Panel の共通ロジック (watch/save/nav) | No (stateful) | SidePanelHost + config | ファイル保存, webview message |
 | DrawioWatcherRegistry | drawio ファイル外部変更の検知 | Yes (bookkeeping) | drawio path references | onChange callback |
 | NotesFileManager | outline.note の CRUD + 検索 | No (fs) | outline.note path | ファイル読み書き |
-| s3-per-file-sync | mtime newer-wins 双方向同期エンジン | Yes (決定ロジック) / No (AWS CLI) | ローカル/S3 ファイル一覧 | ファイル転送コマンド |
+| s3-per-file-sync | 同期の基準（前回の同期の中身）で 3-way に混ぜる双方向同期エンジン（ADR-0017。基準が無いときだけ mtime newer-wins） | Yes (決定ロジック) / No (AWS CLI) | ローカル/S3 ファイル一覧 | ファイル転送コマンド |
 | aws-translate | Markdown 翻訳 (segment 保護 + チャンク) | Yes (チャンク) / No (API) | MD テキスト + 言語設定 | 翻訳済みテキスト |
 | editor.js | WYSIWYG contenteditable エディタ | No (DOM操作) | postMessage + ユーザー入力 | postMessage (sync, save) |
 | outliner.js + outliner-model.js | ツリー操作 + データモデル | model: Yes / UI: No | postMessage + ユーザー入力 | postMessage (sync, save) |
@@ -847,7 +847,7 @@ interface NoteTreeFolder {
 ### §6.7 S3 Sync Engine
 
 **§6.7.1 Responsibilities:**
-- 双方向ファイル同期（mtime newer-wins）
+- 双方向ファイル同期（同期の基準で 3-way に混ぜ、削除も伝える — ADR-0017。基準が無いときだけ mtime newer-wins）
 - AWS CLI spawn (`aws s3 cp` / `aws s3 ls`)
 - バッチ処理 (BATCH_SIZE=500, argv 上限考慮)
 - コンフリクト検出 + ダイアログ（`confirm` モード時）
@@ -954,7 +954,7 @@ interface NoteTreeFolder {
 
 ### §7.3 Progress / source-of-truth
 
-ローカルファイルシステムが唯一の SoT。S3 はバックアップコピー（mtime newer-wins で同期）。
+ローカルファイルシステムが唯一の SoT。S3 はバックアップコピー（同期の基準で 3-way に混ぜて同期 — ADR-0017）。
 
 ### §7.4 Write owner per layer
 
@@ -968,7 +968,7 @@ interface NoteTreeFolder {
 ### §7.5 Backup / restore policy
 
 - S3 Sync（ユーザー任意、手動トリガー）。自動バックアップスケジュールなし。
-- リストアは S3 Sync の逆方向（S3→ローカル、mtime newer-wins）。
+- リストアは S3 Sync（同期の基準で混ぜる）か Local Delete & Download（S3 の内容で手元を作り直す）。
 
 ### §7.6 Encryption at rest
 

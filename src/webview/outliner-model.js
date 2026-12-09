@@ -79,11 +79,35 @@ var OutlinerModel = (function() {
      * @constructor
      * @param {Object} data - JSON からパースしたデータ
      */
-    /** 表示モードの値をそろえる: 'database'（と旧 'table'）→ 'database'、'mindmap' → 'mindmap'、それ以外・無し → 'outliner' */
+    /** 表示モードの値をそろえる: 'database'（と旧 'table'）→ 'database'、'mindmap' → 'mindmap'、'gantt' → 'gantt'、それ以外・無し → 'outliner' */
     function normalizeViewMode(v) {
         if (v === 'database' || v === 'table') { return 'database'; }
         if (v === 'mindmap') { return 'mindmap'; }
+        if (v === 'gantt') { return 'gantt'; }
         return 'outliner';
+    }
+
+    // --- Gantt Mode（spec 20261207-1301-outliner-gantt）の設定: どの列を開始日・終了日・担当者にするか・目盛り ---
+    //   { start: 列 id, end: 列 id, assignee: 列 id | null（「なし」を選んだ）, scale: 'week' | 'month' }。どれも省略できる。
+    //   scale の既定 'day' は書かない。知らないキー（次の版が足したもの）は捨てずに残す（L-20261203-old-version-drops-unknown-kind）。
+    //   知っているキーに知らない値（次の版の目盛り 'quarter' 等の文字）が入っていても残す（描くときだけ日として扱う — 同じ失敗）。
+    function normalizeGanttSettings(s) {
+        var out = {};
+        if (!s || typeof s !== 'object' || Array.isArray(s)) { return out; }
+        for (var k in s) {
+            if (!Object.prototype.hasOwnProperty.call(s, k)) { continue; }
+            var v = s[k];
+            if (k === 'start' || k === 'end') {
+                if (typeof v === 'string' && v) { out[k] = v; }
+            } else if (k === 'assignee') {
+                if ((typeof v === 'string' && v) || v === null) { out[k] = v; }
+            } else if (k === 'scale') {
+                if (typeof v === 'string' && v && v !== 'day') { out[k] = v; }
+            } else if (v !== undefined) {
+                out[k] = JSON.parse(JSON.stringify(v));
+            }
+        }
+        return out;
     }
 
     function Model(data) {
@@ -111,6 +135,8 @@ var OutlinerModel = (function() {
         // どちらも全 optional。旧ファイルを壊さず、全デフォルト時は serialize で省略する。
         this.viewMode = normalizeViewMode(data.viewMode);
         this.mindmap = normalizeMindmapSettings(data.mindmap);
+        // Gantt Mode: 列の割り当て・目盛り（無ければ {} = ガントを開いたときに列を足して決める）
+        this.gantt = normalizeGanttSettings(data.gantt);
 
         // nodes のマップ化
         if (data.nodes) {
@@ -640,6 +666,11 @@ var OutlinerModel = (function() {
         if (!isDefaultMindmapSettings(this.mindmap)) {
             data.mindmap = JSON.parse(JSON.stringify(this.mindmap));
         }
+        // Gantt Mode の設定は何か入っているときだけ出力（ガントを使わない .out は今までと同じ形）
+        var gantt = normalizeGanttSettings(this.gantt);
+        if (Object.keys(gantt).length > 0) {
+            data.gantt = gantt;
+        }
         return data;
     };
 
@@ -649,6 +680,7 @@ var OutlinerModel = (function() {
     Model.parseTags = parseTags;
 
     Model.normalizeViewMode = normalizeViewMode;
+    Model.normalizeGanttSettings = normalizeGanttSettings;
     return Model;
 })();
 

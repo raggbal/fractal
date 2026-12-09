@@ -8,9 +8,11 @@ import { NotesEditorProvider } from './notesEditorProvider';
 import { registerFileViewer } from './fileViewerProvider';
 import { initLocale, t } from './i18n/messages';
 import { runNotesCleanup } from './notesCleanupCommand';
+import { runSyncBaseCleanup, runEmptySyncTrash, resolveSyncTrashBucketPath } from './s3-sync-base-command';
+import { readNoteS3BucketPath } from './s3-sync-base';
 import { setRegisteredNotesProvider } from './shared/note-references';
 import { importTerminology } from './shared/aws-translate';
-import { readAwsSettings, awsErrorMessage } from './shared/aws-settings';
+import { readAwsSettings, awsErrorMessage, awsCredentialSource } from './shared/aws-settings';
 import { parseTerminologySetting } from './shared/translate-terminology';
 import { awsErrorTexts } from './shared/translate-host';
 import { initTranslateLangs, setTranslateLangs, TRANSLATE_LANGS_KEY } from './shared/translate-langs';
@@ -745,6 +747,39 @@ export function activate(context: vscode.ExtensionContext) {
                 allNoteFolders: notesFolderProvider.getAllFolders(),
                 flushPendingSaves: () => notesEditorProvider.flushPendingSaves(),
             });
+        })
+    );
+
+    // spec 20261207-1238-s3-sync-merge AC-4: 同期の基準を掃除（~/.fractal/sync-base — 大きさを見て選んで消す）
+    context.subscriptions.push(
+        vscode.commands.registerCommand('fractal.cleanSyncBase', () => runSyncBaseCleanup({
+            registeredNotes: notesFolderProvider.getAllFolders(),
+            registryComplete: notesFolderProvider.getRegistryStates().every((s) => !s.error),
+            t,
+            showQuickPick: async (items, o) => vscode.window.showQuickPick(items, { canPickMany: true, title: o.title, placeHolder: o.placeHolder }),
+            confirm: async (message, detail, button) => (await vscode.window.showWarningMessage(message, { modal: true, detail }, button)) === button,
+            showInformationMessage: (m) => { void vscode.window.showInformationMessage(m); },
+        }))
+    );
+    // spec 20261207-1238-s3-sync-merge D4: 開いている note の S3 の同期のゴミ箱（<prefix>.fractal-trash/）を、確かめてから空にする
+    context.subscriptions.push(
+        vscode.commands.registerCommand('fractal.emptyS3SyncTrash', async () => {
+            const aws = readAwsSettings((k) => vscode.workspace.getConfiguration('fractal').get(k));
+            if (awsCredentialSource(aws) === 'invalid') { vscode.window.showErrorMessage(t('awsKeysIncomplete')); return; }
+            const notePath = notesEditorProvider.getActiveMainFolderPath();
+            // 保存したパスが無ければ（Sync は入力欄のパスで動く）、その note を最後に同期した場所
+            const bucketPath = notePath ? resolveSyncTrashBucketPath(notePath, readNoteS3BucketPath(notePath)) : null;
+            try {
+                await runEmptySyncTrash({
+                    notePath,
+                    config: notePath && bucketPath ? { ...aws, bucketPath, localPath: notePath } : null,
+                    t,
+                    confirm: async (message, detail, button) => (await vscode.window.showWarningMessage(message, { modal: true, detail }, button)) === button,
+                    showInformationMessage: (m) => { void vscode.window.showInformationMessage(m); },
+                });
+            } catch (err) {
+                vscode.window.showErrorMessage(awsErrorMessage(err, awsErrorTexts()));
+            }
         })
     );
 }

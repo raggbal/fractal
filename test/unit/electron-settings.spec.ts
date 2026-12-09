@@ -27,7 +27,7 @@ test('TC-SET-01 カテゴリの順・日本語の文・欄の種類', () => {
     const keys = sections.flatMap((s) => s.fields.map((f) => f.key));
     expect(keys).toEqual([
         'theme', 'language', 'fontSize', 'imageMaxWidth', 'toolbarMode', 'showTranslateButtons', 'showOpenInTextEditor',
-        'resourceRoots', 'viewerHtmlAllowScripts',
+        'resourceRoots', 'viewerHtmlAllowScripts', 'canvas.iconLibraries',
         'pdfBrowserPath', 'pdfStyles',
         'awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology',
         'enableDebugLogging',
@@ -43,6 +43,8 @@ test('TC-SET-01 カテゴリの順・日本語の文・欄の種類', () => {
     expect(findField(sections, 'fontSize')).toMatchObject({ kind: 'number', min: 8, max: 40, defaultValue: 12 });
     expect(findField(sections, 'awsSecretAccessKey')).toMatchObject({ kind: 'secret', title: 'AWS のシークレットアクセスキー' });
     expect(findField(sections, 'resourceRoots')).toMatchObject({ kind: 'list', pick: 'folder' });
+    // spec 20261207-1143-canvas-icon-libraries D1: アイコン集のフォルダ（VS Code と同じ設定 — 「追加…」でフォルダを選ぶ）
+    expect(findField(sections, 'canvas.iconLibraries')).toMatchObject({ kind: 'list', pick: 'folder', title: 'キャンバスのアイコン集', defaultValue: [] });
     expect(findField(sections, 'pdfStyles')).toMatchObject({ kind: 'list', pick: 'css' });
     expect(findField(sections, 'translateTerminology')).toMatchObject({ kind: 'string', pick: 'terminology' });
     expect(findField(sections, 'pdfBrowserPath')).toMatchObject({ kind: 'string', pick: 'browser' });

@@ -1,4 +1,6 @@
 {
+  "command.cleanSyncBase.title": "清理 S3 同步基准",
+  "command.emptyS3SyncTrash.title": "清空 S3 同步废纸篓",
   "command.newCanvas.title": "New Canvas",
   "config.awsAccessKeyId.description": "用于 S3 同步和翻译（Amazon Translate）。访问密钥 ID 和秘密访问密钥留空时，使用 AWS CLI 的凭证（环境变量、~/.aws 中的配置文件、SSO）。",
   "config.awsAccessKeyId.title": "AWS 访问密钥 ID",
@@ -6,6 +8,8 @@
   "config.awsRegion.title": "AWS 区域",
   "config.awsSecretAccessKey.description": "请与访问密钥 ID 一起设置。它会原样保存在设置文件中。",
   "config.awsSecretAccessKey.title": "AWS 秘密访问密钥",
+  "config.canvasIconLibraries.description": "画布形状列表“图标”中显示的图标（SVG / PNG）文件夹，例如下载的 AWS、Azure、Google Cloud 或 OCI 架构图标。使用绝对路径或以 ~ 开头的路径。子文件夹会成为分类。只读取这些文件夹，放置的图标会复制到笔记的 images/ 中。每个图标最大 2 MB。",
+  "config.canvasIconLibraries.title": "画布图标库",
   "config.category.advanced": "高级",
   "config.category.aws": "AWS（S3 同步与翻译）",
   "config.category.display": "显示",

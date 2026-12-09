@@ -36,6 +36,9 @@
 //   - D8: item を消すと、それに付いていた線も消す。ただし片方だけ付いていた線（もう片方が点）は、消した側の端をその場の点にして残す
 //   - spec 20261207-1142-canvas-shapes-uml D3: 図形の sections = クラスの区画 [名前, 属性, 操作]（名前は text が正典）。sections だけを
 //     持つ図形（クラスから形を変えたもの）の canvas は version 2（rc.9 は知らない欄として残す）、新しい shape の値・矢じりの形は 3
+//   - spec 20261207-1143-canvas-icon-libraries D2: アイコン = アイコン集から置いた画像 { type:'image', src, label, icon: { library, path } }
+//     （label = 下に出す名前・icon = どの集のどのファイルから来たか）。label・icon を持つ canvas は version 2（rc.9 は知らない欄として
+//     残し、画像としては見える — IC-AC-2）
 //
 // 不変条件:
 //   - items・edges の id は 1 枚の中で一意（normalize で重複は振り直す）
@@ -120,7 +123,8 @@
 
     /** 書き出しのキー順（安定させる — diff を小さく保つ。この版が知らない欄はこの後ろに読んだ順で — D2） */
     var CANVAS_KEYS = ['version', 'id', 'title', 'items', 'edges'];
-    var ITEM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'sections', 'link', 'src', 'name', 'size'];
+    // label・icon（spec 20261207-1143-canvas-icon-libraries D2）は rc.9 が知らない欄として後ろに書く所と同じ並び（rc.9 で読んで書いても同じ文字列）
+    var ITEM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'sections', 'link', 'src', 'name', 'size', 'label', 'icon'];
     var EDGE_KEYS = ['id', 'from', 'fromAnchor', 'fromPoint', 'to', 'toAnchor', 'toPoint', 'label', 'color', 'fromEnd', 'toEnd', 'style', 'width', 'route'];
     /**
      * 種類ごとにこの版が知っている欄（createItem が作る欄）。ITEM_KEYS に載っていても、その種類が使わない欄（画像の text・name・size、
@@ -132,7 +136,8 @@
         text: ITEM_COMMON_KEYS.concat(['text']),
         shape: ITEM_COMMON_KEYS.concat(['text', 'shape', 'sections']),
         frame: ITEM_COMMON_KEYS.concat(['text']),
-        image: ITEM_COMMON_KEYS.concat(['src']),
+        // spec 20261207-1143-canvas-icon-libraries D2: アイコン（アイコン集から置いた画像）の名前と、どの集のどのファイルから来たか
+        image: ITEM_COMMON_KEYS.concat(['src', 'label', 'icon']),
         link: ITEM_COMMON_KEYS.concat(['link']),
         file: ITEM_COMMON_KEYS.concat(['src', 'name', 'size'])
     };
@@ -418,6 +423,41 @@
         return it;
     }
 
+    // ── アイコン（spec 20261207-1143-canvas-icon-libraries D2 / D6）──
+
+    /**
+     * アイコンか: アイコン集から置いた画像（image の item で icon がオブジェクト）か、名前（label — 文字）を持つ画像。下に名前を描き、
+     * 名前を書ける（webview の startEdit・浮くパネルの「名前を変える」）。icon・label の知らない形（新しい版の形）だけなら今までの画像
+     */
+    function isIconImage(it) {
+        return !!it && it.type === 'image' && (isPlainObject(it.icon) || typeof it.label === 'string');
+    }
+
+    /**
+     * D6: アイコンの名前は箱の下に描く（webview の .canvas-icon-label — 箱の下 ICON_LABEL_GAP・1 行 ICON_LABEL_LINE・折り返さない。行の数は
+     * label の改行の数）。線の端はこの帯の下で切る（下へつないだ線が名前を横切らない — 名前を押せる・書ける）: edgeEnd の band
+     */
+    var ICON_LABEL_GAP = 4;
+    var ICON_LABEL_LINE = 16;
+    /** 名前の下と線の端の間のすき間（矢じりの先が名前に触れない） */
+    var ICON_LABEL_CLEAR = 4;
+    var ICON_LABEL_MAX_LINES = 50;
+
+    /** アイコンの名前の帯の高さ（world px — 箱の下の辺から線の端まで）。名前が空・無いアイコン・アイコンでない item は 0 */
+    function iconLabelBand(it) {
+        if (!isIconImage(it) || typeof it.label !== 'string' || !it.label) { return 0; }
+        var lines = Math.min(ICON_LABEL_MAX_LINES, it.label.split('\n').length);
+        return ICON_LABEL_GAP + lines * ICON_LABEL_LINE + ICON_LABEL_CLEAR;
+    }
+
+    /**
+     * icon の欄に書く値（D2: { library: 集のフォルダの名前, path: 集のフォルダからの相対パス }）。オブジェクトなら写し（この版が知らない欄も残す）、
+     * ほかは undefined（作る・変えるでは書かない。読み・貼り付けで知らない形を残すのは keepUnknownItemValues）
+     */
+    function iconFieldValue(v) {
+        return isPlainObject(v) ? clone(v) : undefined;
+    }
+
     // ── 作る ──
 
     /** 空のキャンバス（D1）。version は BASE_VERSION（新しい種類・欄を使ったときに上がる — D2） */
@@ -467,6 +507,12 @@
         }
         if (type === 'link') { item.link = str(props.link); }
         if (type === 'image' || type === 'file') { item.src = str(props.src); }
+        if (type === 'image') {
+            // spec 20261207-1143-canvas-icon-libraries D2: アイコンの名前（label — 下に出す）・どの集のどのファイルから来たか（icon）
+            if (typeof props.label === 'string') { item.label = props.label; }
+            var icon = iconFieldValue(props.icon);
+            if (icon !== undefined) { item.icon = icon; }
+        }
         if (type === 'file') {
             // D1: name = 置いたときのファイル名（無ければ src の最後の段）・size = バイト数（分からなければ書かない）
             item.name = str(props.name) || srcBaseName(item.src);
@@ -597,7 +643,8 @@
      *  - 2: file の item・既定でない線の種類 / 太さ（round2 D2）・既定でない route（D1 — rc.9 は知らない欄として残す）・レイヤー
      *    （spec 20261207-1141-canvas-layers D1: canvas の layers・item / 線の layer — rc.9 は知らない欄として残す。rc.8 までは
      *    知らない欄を捨てるので 1 では書かない — rc.8 は version 2 を読み取り専用で開く）・図形の区画の欄 sections（spec
-     *    20261207-1142-canvas-shapes-uml D3 — クラスは形が 3 なので、2 になるのはクラスから形を変えた図形・貼った写しだけ）
+     *    20261207-1142-canvas-shapes-uml D3 — クラスは形が 3 なので、2 になるのはクラスから形を変えた図形・貼った写しだけ）・アイコンの
+     *    label・icon（spec 20261207-1143-canvas-icon-libraries D2 — rc.9 は知らない欄として残し、画像としては見える）
      *  - 無ければ BASE_VERSION
      * 知らない item・欄は数えない（書いた版が決めた version のまま — 読んだ version より下げないので残る）
      */
@@ -620,12 +667,13 @@
     /**
      * item 1 つを書くのに要る version（requiredVersion の item の分）: rc.9 が知らない図形の形（spec 20261207-1142-canvas-shapes-uml D1 —
      * rc.9 は四角に直して捨てる）= 3。file の item・レイヤーの layer・クラスの区画の欄 sections（D3 — rc.9 は知らない欄として残す。rc.8 までは
-     * 知らない欄を捨てるので 1 では書かない）= 2
+     * 知らない欄を捨てるので 1 では書かない）・画像の label・icon（spec 20261207-1143-canvas-icon-libraries D2 — 同じ）= 2
      */
     function itemVersion(it) {
         if (!it || typeof it !== 'object') { return BASE_VERSION; }
         if (it.type === 'shape' && isUnknownValue(it.shape, RC9_VALUES.shape)) { return 3; }
         if (it.type === 'file' || it.layer !== undefined || (it.type === 'shape' && it.sections !== undefined)) { return 2; }
+        if (it.type === 'image' && (it.label !== undefined || it.icon !== undefined)) { return 2; }
         return BASE_VERSION;
     }
 
@@ -806,6 +854,12 @@
         if (it && r && it.type === 'shape' && r.sections !== undefined && r.sections !== null && !isKnownSections(r.sections)) {
             it.sections = clone(r.sections);
         }
+        // spec 20261207-1143-canvas-icon-libraries D2: アイコンの label（文字でない）・icon（オブジェクトでない）の知らない形も残す（描くときは
+        // 今までの画像 — isIconImage）
+        if (it && r && it.type === 'image') {
+            if (r.label !== undefined && r.label !== null && typeof r.label !== 'string') { it.label = clone(r.label); }
+            if (r.icon !== undefined && r.icon !== null && !isPlainObject(r.icon)) { it.icon = clone(r.icon); }
+        }
         return it;
     }
 
@@ -891,6 +945,11 @@
                 var size = fileSizeValue(v);
                 if (size !== undefined) { it.size = size; } else if (v === undefined || v === null) { delete it.size; }
             }
+            else if (k === 'icon') {
+                // spec 20261207-1143-canvas-icon-libraries D2: どの集のどのファイルから来たか（オブジェクトだけ。null は欄を消す）
+                var iv = iconFieldValue(v);
+                if (iv !== undefined) { it.icon = iv; } else if (v === undefined || v === null) { delete it.icon; }
+            }
             else {
                 if (v === undefined || v === null) { delete it[k]; } else { it[k] = str(v); }
             }
@@ -900,6 +959,8 @@
             settleShapeItem(it);
             raiseVersion(canvas, itemVersion(it));
         }
+        // spec 20261207-1143-canvas-icon-libraries D2: アイコンの label・icon を書いた画像も要る version へ（2 — rc.8 までは読み取り専用）
+        if (known && it.type === 'image') { raiseVersion(canvas, itemVersion(it)); }
         return it;
     }
 
@@ -1596,9 +1657,38 @@
         var id = endIdOf(e[which]);
         var it = id !== '' ? byId[id] : null;
         if (it && isLifeline(it)) { return lifelineEnd(it, anchorValue(e[which + 'Anchor'])); }
-        if (it) { return { item: it, anchor: centerless(anchorValue(e[which + 'Anchor'])), point: null }; }
+        if (it) {
+            var end = { item: it, anchor: centerless(anchorValue(e[which + 'Anchor'])), point: null };
+            // spec 20261207-1143-canvas-icon-libraries D6: アイコンの端は名前の帯（band）の下で切る（clipEnd・endAnchorPoint・portOf）
+            var band = iconLabelBand(it);
+            if (band) { end.band = band; }
+            return end;
+        }
         var p = pointValue(e[which + 'Point']);
         return p ? { item: null, anchor: null, point: p } : null;
+    }
+
+    /**
+     * 付く位置の無い端の点（clipToBox）: 中心から (tx, ty) へ向かう線が item の箱の縁と交わる点。アイコン（end.band）は箱を下へ名前の帯の分
+     * 広げた縁（中心は絵の真ん中のまま — 横へつないだ線は絵の真ん中の高さ）
+     */
+    function clipEnd(end, tx, ty) {
+        if (!end.band) { return clipToBox(end.item, tx, ty); }
+        var it = end.item, c = boxCenter(it);
+        var dx = tx - c.x, dy = ty - c.y;
+        if (dx === 0 && dy === 0) { return c; }
+        var sx = dx !== 0 ? (it.w / 2) / Math.abs(dx) : Infinity;
+        var sy = dy > 0 ? (it.h / 2 + end.band) / dy : (dy < 0 ? (it.h / 2) / -dy : Infinity);
+        var s = Math.min(sx, sy);
+        if (s > 1) { s = 1; }
+        return { x: c.x + dx * s, y: c.y + dy * s };
+    }
+
+    /** 付く端の点（付く位置の割合 — anchorPoint）。アイコンの下の辺に付く端（y = 1）は名前の帯の下 */
+    function endAnchorPoint(end) {
+        var p = anchorPoint(end.item, end.anchor);
+        if (end.band && end.anchor.y >= 1) { p.y += end.band; }
+        return p;
     }
 
     /** 中心の付く位置は「付く位置なし」と同じ（null） */
@@ -1618,7 +1708,7 @@
     /** 端の基準の点（付く位置・中心・点）— もう片方の端の向きを決めるのに使う */
     function endRef(end) {
         if (end.point) { return end.point; }
-        return end.anchor ? anchorPoint(end.item, end.anchor) : boxCenter(end.item);
+        return end.anchor ? endAnchorPoint(end) : boxCenter(end.item);
     }
 
     /**
@@ -1702,8 +1792,8 @@
     function straightShape(A, B, lane, loIsA) {
         var ra = endRef(A), rb = endRef(B);
         if (!lane) {
-            var p1 = A.item && !A.anchor ? clipToBox(A.item, rb.x, rb.y) : ra;
-            var p2 = B.item && !B.anchor ? clipToBox(B.item, ra.x, ra.y) : rb;
+            var p1 = A.item && !A.anchor ? clipEnd(A, rb.x, rb.y) : ra;
+            var p2 = B.item && !B.anchor ? clipEnd(B, ra.x, ra.y) : rb;
             var hx = (p1.x + p2.x) / 2, hy = (p1.y + p2.y) / 2;
             return { kind: 'line', x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, cx: hx, cy: hy, curved: false, mx: hx, my: hy };
         }
@@ -1712,7 +1802,7 @@
         var nx = len > 1e-9 ? -dy / len : 0, ny = len > 1e-9 ? dx / len : -1;
         var off = 2 * lane * EDGE_LANE_STEP;
         var cx = (ra.x + rb.x) / 2 + nx * off, cy = (ra.y + rb.y) / 2 + ny * off;
-        var q1 = A.anchor ? ra : clipToBox(A.item, cx, cy), q2 = B.anchor ? rb : clipToBox(B.item, cx, cy);
+        var q1 = A.anchor ? ra : clipEnd(A, cx, cy), q2 = B.anchor ? rb : clipEnd(B, cx, cy);
         return {
             kind: 'quad', x1: q1.x, y1: q1.y, x2: q2.x, y2: q2.y, cx: cx, cy: cy, curved: true,
             mx: 0.25 * q1.x + 0.5 * cx + 0.25 * q2.x, my: 0.25 * q1.y + 0.5 * cy + 0.25 * q2.y
@@ -1746,10 +1836,11 @@
             var li = end.item, hh = Math.min(LIFELINE_HEAD, li.h);
             return portOf({ item: { x: li.x, y: li.y, w: li.w, h: hh }, anchor: { x: end.anchor.x, y: clamp01(end.anchor.y * li.h / hh) }, point: null }, toward);
         }
-        var it = end.item, box = { l: it.x, t: it.y, r: it.x + it.w, b: it.y + it.h };
+        // spec 20261207-1143-canvas-icon-libraries D6: アイコンの箱は下へ名前の帯の分広げる（折れ線・曲線も名前の下から出て、名前を避ける）
+        var it = end.item, band = end.band || 0, box = { l: it.x, t: it.y, r: it.x + it.w, b: it.y + it.h + band };
         var side, p;
         if (end.anchor) {
-            p = anchorPoint(it, end.anchor);
+            p = endAnchorPoint(end);
             vx = toward.x - p.x; vy = toward.y - p.y;
             var dist = { right: 1 - end.anchor.x, bottom: 1 - end.anchor.y, left: end.anchor.x, top: end.anchor.y };
             var best = Infinity, mag = Math.abs(vx) + Math.abs(vy) + 1;
@@ -1760,7 +1851,9 @@
         } else {
             var c = boxCenter(it);
             vx = toward.x - c.x; vy = toward.y - c.y;
-            side = Math.abs(vx) * it.h >= Math.abs(vy) * it.w ? (vx < 0 ? 'left' : 'right') : (vy < 0 ? 'top' : 'bottom');
+            // 中心から toward へ向かう線が先に出る辺（clipEnd と同じ — 下の辺はアイコンなら名前の帯の分遠い）
+            var hh = vy > 0 ? it.h + 2 * band : it.h;
+            side = Math.abs(vx) * hh >= Math.abs(vy) * it.w ? (vx < 0 ? 'left' : 'right') : (vy < 0 ? 'top' : 'bottom');
             p = side === 'left' ? { x: box.l, y: c.y } : side === 'right' ? { x: box.r, y: c.y } : side === 'top' ? { x: c.x, y: box.t } : { x: c.x, y: box.b };
         }
         var dir = SIDE_DIRS[side];
@@ -2182,7 +2275,7 @@
     // ── host 向けの補助 ──
 
     /**
-     * 検索する文字（タイトル・付箋 / テキスト / 図形 / フレームの文字・クラスの属性 / 操作の区画・矢印のラベル）を、どこの文字かと一緒に並びの順で返す。
+     * 検索する文字（タイトル・付箋 / テキスト / 図形 / フレームの文字・クラスの属性 / 操作の区画・アイコンの名前・矢印のラベル）を、どこの文字かと一緒に並びの順で返す。
      * [{ id, kind: 'title'|'item'|'edge', text }] — id は item / edge の id（タイトルは null）。
      * 検索の結果から当たった item を選ぶため（host の searchFilesStreaming・CLI の fractal-search が同じ並びで使う）。
      * 未知の version（読み取り専用）の中身も読む（形が今と違う欄は飛ばす）
@@ -2203,6 +2296,8 @@
                     if (typeof it.sections[i] === 'string' && it.sections[i]) { out.push({ id: iid, kind: 'item', text: it.sections[i] }); }
                 }
             }
+            // spec 20261207-1143-canvas-icon-libraries D2: アイコンの下に出す名前（label — EC2・S3 などで探せる）
+            if (it && it.type === 'image' && typeof it.label === 'string' && it.label) { out.push({ id: iid, kind: 'item', text: it.label }); }
         });
         (Array.isArray(canvas.edges) ? canvas.edges : []).forEach(function (e) {
             if (e && typeof e.label === 'string' && e.label) {
@@ -2310,6 +2405,8 @@
                 addExtras(it, isKnownItemType(it.type) ? KNOWN_ITEM_KEYS[it.type] : []);
                 // 図形の形・区画の欄の知らない形（spec 20261207-1142-canvas-shapes-uml D3 — 新しい版が区画に画像を足したかもしれない）
                 if (it.type === 'shape') { addObjectValues(it, ['shape', 'sections']); }
+                // アイコンの label・icon の中（spec 20261207-1143-canvas-icon-libraries D2 — 新しい版が足した欄の src も数える）
+                if (it.type === 'image') { addObjectValues(it, ['label', 'icon']); }
             }
         });
         (Array.isArray(canvas.edges) ? canvas.edges : []).forEach(function (e) {
@@ -2383,6 +2480,9 @@
         activationLifeline: activationLifeline,
         lifelineEndOffsets: lifelineEndOffsets,
         resizeLifeline: resizeLifeline,
+        // spec 20261207-1143-canvas-icon-libraries: アイコン（label・icon を持つ画像）・下の名前の帯の高さ（線の端・下の青丸）
+        isIconImage: isIconImage,
+        iconLabelBand: iconLabelBand,
         DEFAULTS: DEFAULTS,
         UPGRADERS: UPGRADERS,
         createCanvas: createCanvas,

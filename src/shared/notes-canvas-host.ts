@@ -12,6 +12,8 @@
  *   名前の決め方・'wx' で書くのは画像と同じ関数（writeNewAssetFile）。大きさの上限はツリーの添付の取り込みと同じ（CANVAS_MAX_FILE_BYTES）
  * - round2 D5: listCanvasLinkCandidates（「リンクを置く」のポップアップの候補 = その note のツリーの md・.out・canvas・添付 +
  *   .out の page + md のサブページ。絞るのは webview）。Notes の message handler と VS Code 単体の custom editor が同じ関数を呼ぶ
+ * - spec 20261207-1143-canvas-icon-libraries D2: writeCanvasImageData（アイコン集の SVG / PNG の中身を images/ へ書く — 書き方は画像と同じ
+ *   writeCanvasImageBuffer。集の検査・読む・名前は canvas-icon-libraries.ts）
  *
  * リンクは登録した全一覧の和集合で解決する（20261026-1555-fractal-notes-json#D10）。リンクの解決は読み取りだけで、outline.note は書かない
  * （NotesFileManager は構造を読むと outline.note を書き戻すことがあるので使わない。台帳から外れた canvas を戻すのは呼ぶ側 — prepare）。
@@ -751,16 +753,39 @@ export function resolveCanvasFiles(canvasAbs: string, fileDirs: string[], srcs: 
  * 拡張子だけ画像の別のファイル（symlink の先の秘密の鍵など）を note の images/ に写さない
  */
 function looksLikeImage(b: Buffer): boolean {
+    return imageKindOf(b) !== null;
+}
+
+/**
+ * 中身の画像の形（looksLikeImage の判定 — 'png' | 'jpeg' | 'gif' | 'webp' | 'bmp' | 'avif' | 'ico' | 'svg'）。画像の形でなければ null。
+ * アイコン集の見本の画像（spec 20261207-1143-canvas-icon-libraries — canvas-icon-libraries.readCanvasIconThumbs）も同じ判定
+ */
+export function imageKindOf(b: Buffer): string | null {
     const at = (i: number, s: string) => b.length >= i + s.length && b.toString('latin1', i, i + s.length) === s;
-    if (at(0, '\x89PNG\r\n\x1a\n')) { return true; }
-    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) { return true; }
-    if (at(0, 'GIF87a') || at(0, 'GIF89a')) { return true; }
-    if (at(0, 'RIFF') && at(8, 'WEBP')) { return true; }
-    if (at(0, 'BM') && b.length >= 18 && [12, 40, 52, 56, 64, 108, 124].indexOf(b.readUInt32LE(14)) >= 0) { return true; }
-    if (at(4, 'ftyp') && /avi[fs]/.test(b.toString('latin1', 8, Math.min(b.length, 64)))) { return true; }
-    if (b.length >= 6 && b[0] === 0 && b[1] === 0 && (b[2] === 1 || b[2] === 2) && b[3] === 0 && (b[4] | b[5]) !== 0) { return true; }
+    if (at(0, '\x89PNG\r\n\x1a\n')) { return 'png'; }
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) { return 'jpeg'; }
+    if (at(0, 'GIF87a') || at(0, 'GIF89a')) { return 'gif'; }
+    if (at(0, 'RIFF') && at(8, 'WEBP')) { return 'webp'; }
+    if (at(0, 'BM') && b.length >= 18 && [12, 40, 52, 56, 64, 108, 124].indexOf(b.readUInt32LE(14)) >= 0) { return 'bmp'; }
+    if (at(4, 'ftyp') && /avi[fs]/.test(b.toString('latin1', 8, Math.min(b.length, 64)))) { return 'avif'; }
+    if (b.length >= 6 && b[0] === 0 && b[1] === 0 && (b[2] === 1 || b[2] === 2) && b[3] === 0 && (b[4] | b[5]) !== 0) { return 'ico'; }
     const head = b.toString('utf8', 0, Math.min(b.length, 4096)).trimStart();   // trimStart は BOM（U+FEFF）も落とす
-    return head.startsWith('<') && /<svg[\s>]/i.test(head);
+    return head.startsWith('<') && /<svg[\s>]/i.test(head) ? 'svg' : null;
+}
+
+/**
+ * spec 20261207-1143-canvas-icon-libraries D2 / D5: 画像の中身（buffer — 呼ぶ側がアイコン集の中の普通のファイルから読んだもの。読むのは
+ * canvas-icon-libraries — 非同期・待ち時間の上限つき）を imageDir（note の images/）へ新しいファイルとして書き、canvas からの相対パス
+ * （item.src）を返す。中身の形が kinds（'svg' / 'png' など — imageKindOf）のどれかのものだけ。名前は fileName（元のファイル名）の stem +
+ * 拡張子。書き方は画像の貼り付けと同じ writeCanvasImageBuffer（同じ名前は空いた名前・lstat + 'wx' — L-20261207-symlink-dest-write /
+ * L-20261124-same-name-copy-overwrites-dest）。書けなければ write-failed と理由（detail — 権限・空き容量・空いた名前が無い）
+ */
+export function writeCanvasImageData(canvasAbs: string, imageDir: string, buffer: Buffer, opts: { kinds: string[]; fileName: string }):
+    { src: string } | { error: 'not-image' | 'write-failed'; detail?: string } {
+    const kind = imageKindOf(buffer);
+    if (!kind || opts.kinds.indexOf(kind) < 0) { return { error: 'not-image' }; }
+    const ext = path.extname(opts.fileName).slice(1).toLowerCase() || kind;
+    return writeCanvasImageBuffer(canvasAbs, imageDir, buffer, ext, opts.fileName);
 }
 
 /**

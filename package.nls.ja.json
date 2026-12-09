@@ -1,4 +1,6 @@
 {
+  "command.cleanSyncBase.title": "同期の基準を掃除",
+  "command.emptyS3SyncTrash.title": "S3 の同期のゴミ箱を空にする",
   "command.newCanvas.title": "キャンバスを新規作成",
   "config.awsAccessKeyId.description": "S3 同期と翻訳（Amazon Translate）に使います。アクセスキー ID とシークレットアクセスキーを空にすると、AWS CLI の認証（環境変数・~/.aws のプロファイル・SSO）を使います。",
   "config.awsAccessKeyId.title": "AWS のアクセスキー ID",
@@ -6,6 +8,8 @@
   "config.awsRegion.title": "AWS のリージョン",
   "config.awsSecretAccessKey.description": "アクセスキー ID と一緒に入れてください。設定ファイルにそのまま保存されます。",
   "config.awsSecretAccessKey.title": "AWS のシークレットアクセスキー",
+  "config.canvasIconLibraries.description": "キャンバスの図形の一覧の「アイコン」に出すアイコン（SVG・PNG）のフォルダ。配布元から落とした AWS・Azure・Google Cloud・OCI のアーキテクチャのアイコンなど。絶対パスか ~ で始まるパス。中のフォルダは分類になります。フォルダは読むだけで、置いたアイコンは note の images/ に写します。1 つ 2MB まで。",
+  "config.canvasIconLibraries.title": "キャンバスのアイコン集",
   "config.category.advanced": "詳細",
   "config.category.aws": "AWS（S3 同期・翻訳）",
   "config.category.display": "表示",

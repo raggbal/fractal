@@ -19,7 +19,7 @@
 ## Why Fractal Note
 
 - ✍️ **WYSIWYG Markdown** — Edit and read at the same time. No split preview, no raw markup. Tables (Excel-like editing, **cell merging included**), code blocks, Mermaid, math, draw.io — all rendered live.
-- 🌲 **A real outliner** — Dynalist / Workflowy-style tree editing, with tag management, smooth filtering, and three modes: **Outliner / Database / Mindmap**.
+- 🌲 **A real outliner** — Dynalist / Workflowy-style tree editing, with tag management, smooth filtering, and four modes: **Outliner / Database / Mindmap / Gantt**.
 - 📄 **Subpages** — Embed markdown pages as children of outline nodes or of other markdown pages. Build hierarchical documents like a Notion database.
 - 🤖 **AI-friendly by design** — External file changes are reflected on screen **in real time**. Let Claude Code, Cursor, or Kiro edit your notes while you keep working — your cursor position and in-progress edits are preserved.
 - 🗂 **Notes** — Organize by folder ("note"). Files stay flat on disk while a virtual folder/file tree keeps everything structured on screen — including **arbitrary file attachments** (PDF, Excel, …). Cross-file full-text search — **including inside attached PDF / Word / Excel / PowerPoint files and any text-based attachment (HTML, JSON, …)**, with page / slide / sheet-cell hit locations and backlinks to the referencing nodes — tabs and history, Daily Notes.
@@ -241,7 +241,7 @@ When an AI assistant (Claude Code, Cursor, Kiro, …) — or anything else — m
 ---
 
 ## 🌲 Outliner (.out)
-A Dynalist-like outliner. The same data from three perspectives.
+A Dynalist-like outliner. The same data from four perspectives.
 
 #### Outliner mode
 ![Outliner mode](assets/images/1785071590698.png)
@@ -252,12 +252,13 @@ A Dynalist-like outliner. The same data from three perspectives.
 #### Mindmap mode
 ![Mindmap mode](assets/images/1785071464193.png)
 
-### Three modes
+### Four modes
 The tag next to the search box shows the current mode (for example **Database Mode ⇄**); click it to switch to the next one:
 
 1. **Outliner mode** — Classic bullet tree. Unlimited nesting, collapse/expand, subtree scoping with breadcrumbs
 2. **Database mode** — Your outline as a Notion-like database (tree table). Text and tag (multi-select) columns, plus optional **Date / Date & Time columns** with a native date picker
 3. **Mindmap mode** — The same `.out` rendered as an SVG mindmap. Four layouts (radial / left / right / balanced), keyboard-centric editing (navigation, sibling/child insert, swap, type-to-edit, copy/cut/paste with descendants), node colors and shapes, boundaries (groups), relationship lines — plus image attach/delete and drag & drop of 📄/📎 nodes to and from the note tree and markdown editors
+4. **Gantt mode** — The shown nodes as rows with bars on a day / week / month time axis (and a line for today). Drag on a row to draw a bar, drag it to move, drag an end to stretch; the start / end dates and the assignee are ordinary Database columns (columns with the same name are used; new ones are added the first time you draw a bar or a link — just passing through Gantt mode changes nothing). Parent bars span their children. Drag from the end of a bar to another bar to link them ("when this finishes, that starts"): moving a task — or typing a later date in Database mode — pushes the tasks after it so they never overlap, and links that would go round in a circle are refused. A link that stops making sense later (the task was moved under the one it waits for, or two computers added opposite links) is drawn red and dashed and ignored; right-click it to remove it
 
 ### Organize with tags & search
 - `#tag` and `@tag` are auto-highlighted; click to filter instantly
@@ -323,8 +324,13 @@ Click an attached file anywhere — in the file tree, on an outliner 📎 node, 
 ### ☁️ S3 backup & restore
 With an AWS account, you can sync your notes to S3:
 
-- **Whole-note sync (Tools tab)** — Bidirectional newer-wins sync of the entire note folder, or upload-all / download-all / clean rebuild
-- Per-file, mtime-based newer-wins resolution: your local edits are never overwritten by older S3 content
+- **Whole-note sync (Tools tab)** — Bidirectional sync of the entire note folder, or upload-all / download-all / clean rebuild
+- **Edits from two places are merged, not lost** — each computer remembers the last synced state (the *sync baseline*, kept outside the note in `~/.fractal/sync-base/`). A file changed on one side is copied; a file changed on both sides is merged line by line (markdown), node by node (outliners, `outline.note`) or card by card (canvases). When both changed the same spot, both versions are kept. Images and other files changed on both sides keep the S3 version under the original name and yours as `name (conflict <date time>).ext`
+- **Deletes are synced too** — a file deleted on one side is deleted on the other: on this computer it goes to the OS trash; on S3 it is deleted when bucket versioning is on, otherwise it is first copied to `<prefix>/.fractal-trash/<date>/` under the note's prefix (never emptied automatically — use **Fractal Note: Empty S3 Sync Trash**). If many files disappeared since the last sync, everything disappeared on one side, or `outline.note` disappeared, Fractal asks first. Folders that cannot be read (permissions, an unplugged disk) are never treated as deleted. Without a baseline (first sync, or after **Fractal Note: Clean Up S3 Sync Baselines**) the newer copy wins and nothing is deleted
+- Uploads are conditional (`If-Match` / `If-None-Match`), so a change another computer made in the meantime is fetched and merged instead of overwritten. After each sync you see how many files were merged, kept both, and deleted, which files were deleted, and which were skipped (names pointing outside the note, names that differ only in upper/lower case, …)
+- **Update every computer that syncs the same note to this version** — older versions (up to 1.4.3-rc.12) do not sync deletes, so they upload the files you deleted again and download the S3 `.fractal-trash/` folder
+- **Remote Delete & Upload deletes on the other computers too** — it makes S3 the same as this computer, so the next sync on another computer moves files that exist only there to the trash (older versions uploaded them again)
+- The sync baseline keeps copies of the contents of markdown files, outliners, `outline.note` and canvases (not encrypted; readable only by you on macOS / Linux). Even for a note on an encrypted disk, the copies are stored in `~/.fractal/sync-base/` in your home folder. **Fractal Note: Clean Up S3 Sync Baselines** shows their sizes and deletes the ones you choose (baselines of unregistered notes and of notes whose S3 path was cleared are removed automatically; baselines of notes whose folder is missing are kept, because the disk may just be unplugged)
 
 ### 🌍 Translation
 Translate a selection or the whole document with **Amazon Translate**, including Custom Terminology support for better accuracy (`fractal.translateTerminology`: a CSV / TMX file — upload it with **Fractal: Update Translate Terminology** — or the name of a terminology already in Amazon Translate). The languages you pick last are remembered.
@@ -400,7 +406,7 @@ From an outliner, type `@page` at the end of a node (or press `Cmd+Enter`) to ha
 Right-click any `.md` → **"Open with Fractal Note"**. To make it the default: right-click → **Open With…** → **Configure default editor** → **Fractal Note**
 
 ### Learning the ropes
-- **`Cmd+Shift+/` (Ctrl+Shift+/ on Windows)** — toggles a shortcut overlay (HUD) for the current view (Markdown / Outliner / Mindmap / Database). Press again, hit Esc, or click anywhere to dismiss. This is the fastest way to discover features
+- **`Cmd+Shift+/` (Ctrl+Shift+/ on Windows)** — toggles a shortcut overlay (HUD) for the current view (Markdown / Outliner / Mindmap / Database / Gantt). Press again, hit Esc, or click anywhere to dismiss. This is the fastest way to discover features
 - `Cmd+/` in the markdown editor opens the **action palette** — every formatting and insert action, searchable
 - The full shortcut list is below
 
@@ -511,6 +517,19 @@ Date columns: type digits (`20261106` → `2026-11-06`) or use the calendar / cl
 
 Task Mode works in Mindmap too: click checkboxes to toggle completion, and use the header's Task Mode / Filter / Archive buttons while in Mindmap mode. With the completion filter on, completed nodes disappear from the map together with their subtrees and connector lines (same shared data as Outliner mode).
 
+### Gantt mode
+
+| Shortcut | Action |
+| --- | --- |
+| Drag on a row / drag a bar / drag an end | Draw a bar / move it / stretch it (an end stops at the other end) — one drag is one undo |
+| Drag from the round handle at the end of a bar | Link it to another bar ("when this finishes, that starts") |
+| `↑` / `↓` | Select the previous / next task |
+| `Enter` / `F2` / double-click | Rename the selected task |
+| Click an arrow, then `Delete` / `Backspace` | Remove the dependency (right-click works too) |
+| `Esc` | Cancel the drag / close the menu / deselect the arrow |
+| Right-click a bar | Clear its dates |
+| `Cmd+Z` / `Cmd+Shift+Z` | Undo / redo (the scale and the mode are not undone) |
+
 ### Markdown syntax shortcuts
 
 Type a markdown pattern and it converts in place: `# ` for headings, `- ` for lists, `- [ ] ` for tasks, `> ` for quotes, ````` ``` ````` for code blocks, `**bold**`, `*italic*`, ``` `code` ```, and more.
@@ -569,6 +588,9 @@ In VS Code: **Settings → Extensions → Fractal Note**. In the desktop app: **
 | --- | --- | --- |
 | `fractal.resourceRoots` | Folders the editor may load images/attachments from | `[]` (home directory) |
 | `fractal.viewerHtmlAllowScripts` | Run scripts in HTML files in the file viewer (sandboxed) | `true` |
+| `fractal.canvas.iconLibraries` | Folders of icons (SVG / PNG) for the canvas shape list → **Icons** (see below) | `[]` |
+
+**Canvas icon libraries (AWS / Azure / Google Cloud / OCI)** — Fractal ships no icons; download the vendor's set, unzip it and add the folder to `fractal.canvas.iconLibraries` (absolute paths or `~/…`; in the desktop app **Settings → Files → Add…**), e.g. `"fractal.canvas.iconLibraries": ["~/Icons/Asset-Package_07312025", "~/Icons/Azure_Public_Service_Icons"]`. Where to get them: [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) (the asset package), [Azure Architecture Icons](https://learn.microsoft.com/azure/architecture/icons/) (the SVG zip), [Google Cloud icons](https://cloud.google.com/icons) (the SVG and PNG zip), [OCI Architecture Diagram Toolkit](https://docs.oracle.com/en-us/iaas/Content/General/Reference/graphicsfordiagrams.htm) (PowerPoint / draw.io / Visio only — save the icons you need as SVG or PNG into a folder first; draw.io libraries are not read). In a canvas open **Shapes → Icons**: subfolders become categories, names come from the file names (`Arch_Amazon-EC2_64.svg` → *Amazon EC2*; the 16 / 32 / 48 / 64 sizes collapse into one, using the largest SVG), and the search box filters thousands of icons as you type (by name, category and library, and also by common abbreviations and initials such as `s3`, `sqs`, `iam` or `eks`). Library headings and search use the folder's name (the AWS asset package and the Azure folder show as *AWS* and *Azure*; rename any other folder to the name you want, e.g. `~/Icons/OCI`). A placed icon is copied into the note's `images/` (the library folder is only read; up to 2 MB per icon; SVGs are shown as images, so their scripts never run) and keeps its name under the picture — edit it with a double-click, connect it with the blue handles (a line going down starts below the name). The icon records the library folder's name and the path inside it (never an absolute path). A library that cannot be used is listed with the reason (not found, not a folder, unreadable, not an absolute path); the other libraries keep working. The vendors' own terms apply to their icons.
 
 **PDF export**
 

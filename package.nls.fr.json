@@ -1,4 +1,6 @@
 {
+  "command.cleanSyncBase.title": "Nettoyer les bases de synchronisation S3",
+  "command.emptyS3SyncTrash.title": "Vider la corbeille de synchronisation S3",
   "command.newCanvas.title": "New Canvas",
   "config.awsAccessKeyId.description": "Pour la synchronisation S3 et la traduction (Amazon Translate). Laissez vides l'ID de clé d'accès et la clé d'accès secrète pour utiliser les identifiants de l'AWS CLI (variables d'environnement, le profil de ~/.aws, SSO).",
   "config.awsAccessKeyId.title": "ID de clé d'accès AWS",
@@ -6,6 +8,8 @@
   "config.awsRegion.title": "Région AWS",
   "config.awsSecretAccessKey.description": "À définir avec l'ID de clé d'accès. Elle est enregistrée telle quelle dans votre fichier de réglages.",
   "config.awsSecretAccessKey.title": "Clé d'accès secrète AWS",
+  "config.canvasIconLibraries.description": "Dossiers d'icônes (SVG / PNG) pour la liste des formes du canevas → Icônes, par exemple les icônes d'architecture AWS, Azure, Google Cloud ou OCI que vous avez téléchargées. Chemins absolus ou commençant par ~. Les sous-dossiers deviennent des catégories. Les dossiers sont seulement lus ; l'icône placée est copiée dans images/ de la note. 2 Mo maximum par icône.",
+  "config.canvasIconLibraries.title": "Canevas : bibliothèques d'icônes",
   "config.category.advanced": "Avancé",
   "config.category.aws": "AWS (synchronisation S3 et traduction)",
   "config.category.display": "Affichage",

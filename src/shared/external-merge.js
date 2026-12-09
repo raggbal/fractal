@@ -176,6 +176,38 @@
 
     var OUT_TEXT_FIELDS = ['text', 'subtext'];
 
+    /** 集合の 3-way（並びは ours を土台に theirs が足したものを後ろへ）: どちらかが足したものは足し、どちらかが消したものは消す */
+    function mergeSetList(b, o, t) {
+        b = Array.isArray(b) ? b : []; o = Array.isArray(o) ? o : []; t = Array.isArray(t) ? t : [];
+        var inList = function (list, v) { for (var i = 0; i < list.length; i++) { if (deepEqual(list[i], v)) { return true; } } return false; };
+        var out = [];
+        o.forEach(function (v) { if (!(inList(b, v) && !inList(t, v)) && !inList(out, v)) { out.push(v); } });
+        t.forEach(function (v) { if (!inList(b, v) && !inList(out, v)) { out.push(v); } });
+        return out;
+    }
+    /**
+     * ノードの columnValues（列の値）と gantt（Gantt の依存関係 — spec 20261207-1301）の 3-way: 両方が変えたときは丸ごとで
+     * なくキーごと（同じノードの別の列・別の前のタスクを両側で変えても、片方が黙って消えない）。gantt.deps は集合として混ぜる。
+     * 同じキーを両方が別の値に変えたら ours（ほかの欄と同じ）。片方だけが変えた・形が object でないときは今までどおり丸ごと
+     */
+    function mergeNodeObjectField(name, b, o, t) {
+        var r = merge3Value(b, o, t);
+        var objOrNone = function (x) { return x === undefined || x === null || isPlainObject(x); };
+        if (!r.conflict || !objOrNone(b) || !objOrNone(o) || !objOrNone(t)) { return r.v; }
+        // 欄が無い（Gantt は依存関係が空になると node.gantt ごと消す）= 空の object として混ぜる
+        var bo = isPlainObject(b) ? b : {}, oo = isPlainObject(o) ? o : {}, to = isPlainObject(t) ? t : {};
+        var out = {};
+        var keys = unionKeys([bo, oo, to]);
+        for (var i = 0; i < keys.length; i++) {
+            var k = keys[i];
+            var lists = name === 'gantt' && k === 'deps' && [bo[k], oo[k], to[k]].every(function (x) { return x === undefined || x === null || Array.isArray(x); });
+            var v = lists ? mergeSetList(bo[k], oo[k], to[k]) : merge3Value(bo[k], oo[k], to[k]).v;
+            if (lists && v.length === 0) { v = undefined; }
+            if (v !== undefined) { out[k] = clone(v); }
+        }
+        return (Object.keys(out).length || isPlainObject(o)) ? out : undefined;
+    }
+
     /**
      * .out データ（parse 済み object）の 3-way マージ。
      * @returns {{ data: object, conflicts: string[] }} conflicts = 本文が衝突したノード id
@@ -209,6 +241,8 @@
                 var v;
                 if (name === 'children') {
                     v = mergeIdList(b.children, o.children, t.children);
+                } else if (name === 'columnValues' || name === 'gantt') {
+                    v = mergeNodeObjectField(name, b[name], o[name], t[name]);
                 } else {
                     var mr = merge3Value(b[name], o[name], t[name]);
                     v = mr.v;

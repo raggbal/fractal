@@ -234,6 +234,9 @@ export function getNotesWebviewContent(
         path.join(__dirname, 'webview', 'mindmap-interactions.js'), 'utf8');
     const mindmapCssPath = path.join(__dirname, 'webview', 'mindmap.css');
     const mindmapCss = fs.existsSync(mindmapCssPath) ? fs.readFileSync(mindmapCssPath, 'utf8') : '';
+    // Gantt Mode（spec 20261207-1301-outliner-gantt）: outliner.js より前に OutlinerGantt を用意（outlinerWebviewContent.ts と対）
+    const ganttScript = fs.readFileSync(path.join(__dirname, 'webview', 'outliner-gantt.js'), 'utf8');
+    const ganttCss = fs.readFileSync(path.join(__dirname, 'webview', 'outliner-gantt.css'), 'utf8');
 
     // Base64 encode JSON content
     const jsonToEncode = initData.jsonContent || '{"version":1,"rootIds":[],"nodes":{}}';
@@ -276,6 +279,7 @@ export function getNotesWebviewContent(
     <style>${editorStyles}</style>
     <style>${outlinerCss}</style>
     <style>${mindmapCss}</style>
+    <style>${ganttCss}</style>
     <style>${canvasCss}</style>
     <link rel="stylesheet" href="${katexCssUri}">
     <style>${notesCss}</style>
@@ -402,6 +406,7 @@ export function getNotesWebviewContent(
     <script nonce="${nonce}">${mindmapRenderScript}</script>
     <script nonce="${nonce}">${mindmapExportScript}</script>
     <script nonce="${nonce}">${mindmapInteractionsScript}</script>
+    <script nonce="${nonce}">${ganttScript}</script>
     <script nonce="${nonce}">${outlinerSearchScript}</script>
     <script nonce="${nonce}">${clipSelectScript}</script>
     <script nonce="${nonce}">${outlinerScript}</script>

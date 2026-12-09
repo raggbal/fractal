@@ -548,6 +548,105 @@ test.describe('canvas in Notes', () => {
         expect(await search.inputValue()).toBe('bar');
     });
 
+    test('IC-AC-2（spec 20261207-1143-canvas-icon-libraries）: Notes の canvas の 図形 → アイコン を本物の host で通す — 一覧・見本の画像（host が読んだ data URL）・押して置く（note の images/ に写り、label・icon つきの画像として .canvas に保存）。別の canvas 宛ての返事は捨て、設定が変わった知らせ（filePath なし）で頼み直す。送る message は本番の notes-host-bridge.js と同じ形', async ({ page }) => {
+        const env = await boot(page);
+        // アイコン集（AWS の asset package と同じ形の一時フォルダ）
+        const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-notes-icons-')));
+        dirs.push(parent);
+        const svgOf = (c: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" fill="${c}"/></svg>`;
+        const lib = path.join(parent, 'Asset-Package_07312025');
+        const EC2 = 'Architecture-Service-Icons_07312025/Arch_Compute/64/Arch_Amazon-EC2_64.svg';
+        const S3 = 'Architecture-Service-Icons_07312025/Arch_Storage/64/Arch_Amazon-Simple-Storage-Service_64.svg';
+        for (const [rel, c] of [[EC2, '#ED7100'], [S3, '#7AA116']]) {
+            fs.mkdirSync(path.dirname(path.join(lib, rel)), { recursive: true });
+            fs.writeFileSync(path.join(lib, rel), svgOf(c));
+        }
+        const lib2 = path.join(parent, 'Azure_Public_Service_Icons');
+        fs.mkdirSync(path.join(lib2, 'Icons', 'compute'), { recursive: true });
+        fs.writeFileSync(path.join(lib2, 'Icons', 'compute', '10021-icon-service-Virtual-Machine.svg'), svgOf('#0078D4'));
+        env.platform.getCanvasIconLibraries = () => [lib];
+
+        // 本番の notes-host-bridge.js（vm で動かす）— テストの bridge が積んだ message と同じ形か確かめる（写しの drift の番人）
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const vm = require('vm');
+        const realSent: any[] = [];
+        const win: any = { addEventListener: () => { /* noop */ }, __createSidePanelBridgeMethods: () => ({}) };
+        vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../src/shared/notes-host-bridge.js'), 'utf8'), {
+            window: win, console, setTimeout, clearTimeout, document: { addEventListener: () => { /* noop */ } },
+            acquireVsCodeApi: () => ({ postMessage: (m: unknown) => { realSent.push(JSON.parse(JSON.stringify(m))); }, getState: () => undefined, setState: () => undefined }),
+        });
+        const sameAsRealBridge = (msgs: any[]) => {
+            for (const m of msgs) {
+                realSent.length = 0;
+                if (m.type === 'notesCanvasIcons') { win.notesHostBridge.requestCanvasIcons(m.filePath, m.requestId); }
+                else if (m.type === 'notesCanvasIconThumbs') { win.notesHostBridge.requestCanvasIconThumbs(m.filePath, m.requestId, m.items); }
+                else if (m.type === 'notesPlaceCanvasIcon') { win.notesHostBridge.placeCanvasIcon(m.filePath, m.requestId, m.library, m.path); }
+                else { continue; }
+                expect(realSent, m.type).toEqual([m]);
+            }
+        };
+
+        const entry = await createCanvasViaTree(page, env, '構成図');
+        const cv = page.locator('.canvas-container');
+        await cv.locator('[data-canvas-action="shapes"]').click();
+        await cv.locator('.canvas-palette-tab[data-palette-tab="icons"]').click();
+        let handled = await env.pump();   // 一覧 → 描いた見本の画像 → 返事
+        sameAsRealBridge(handled);
+        expect(handled.filter((m) => m.type === 'notesCanvasIcons')).toEqual([{ type: 'notesCanvasIcons', filePath: entry.filePath, requestId: expect.any(String) }]);
+        expect(handled.find((m) => m.type === 'notesCanvasIconThumbs')).toMatchObject({ filePath: entry.filePath, items: [{ library: lib, path: EC2 }, { library: lib, path: S3 }] });
+        const tile = (name: string) => cv.locator(`.canvas-icon-tile[aria-label="${name}"]`);
+        await expect(cv.locator('.canvas-icon-tile')).toHaveCount(2);
+        // 分類 = 中のフォルダ（すべてに共通の上のフォルダは除く — host の正典）
+        await expect(cv.locator('.canvas-icons-list .canvas-shapes-group-title')).toHaveText(['Compute', 'Storage']);
+        await expect(tile('Amazon EC2').locator('img')).toHaveAttribute('src', 'data:image/svg+xml;base64,' + Buffer.from(svgOf('#ED7100')).toString('base64'));
+
+        // 押して置く: note の images/ に写り、label・icon つきの画像（version 2）として保存される
+        await tile('Amazon EC2').click();
+        handled = await env.pump();
+        sameAsRealBridge(handled);
+        expect(handled.find((m) => m.type === 'notesPlaceCanvasIcon')).toMatchObject({ filePath: entry.filePath, library: lib, path: EC2 });
+        await expect(cv.locator('.canvas-item .canvas-icon-label')).toHaveText(['Amazon EC2']);
+        expect(fs.readFileSync(path.join(env.note, 'images', 'Arch_Amazon-EC2_64.svg'), 'utf8')).toBe(svgOf('#ED7100'));
+        await expect.poll(async () => {
+            await env.pump();
+            const c = JSON.parse(fs.readFileSync(entry.filePath, 'utf8'));
+            return [c.version, c.items.map((it: any) => [it.type, it.src, it.label, it.icon])];
+        }).toEqual([2, [['image', 'images/Arch_Amazon-EC2_64.svg', 'Amazon EC2', { library: 'Asset-Package_07312025', path: EC2 }]]]);
+
+        // 別の canvas 宛ての返事（前に開いていた canvas — filePath が違う）は捨てる: 置いた返事・一覧の返事
+        const other = path.join(env.note, 'other.canvas');
+        const runHostRewriting = async (rewrite: (m: any) => any) => {
+            const msgs: any[] = await page.evaluate(() => (window as any).__testApi.notesMessages.splice(0));
+            sameAsRealBridge(msgs);
+            const replies: any[] = [];
+            const sender = { postMessage: (m: unknown) => { replies.push(JSON.parse(JSON.stringify(m))); } };
+            for (const m of msgs) { await H.mh.handleNotesMessage(m, env.fm, sender, env.platform); }
+            // host の返事は頼んだ canvas 宛て（filePath — 振り分けが前の canvas 宛ての返事を捨てる印）
+            for (const r of replies.filter((x) => /^canvasIcon/.test(x.type))) { expect(r.filePath, r.type).toBe(entry.filePath); }
+            for (const r of replies) { await page.evaluate((x) => (window as any).__testApi.emitHostMessage(x), rewrite(r)); }
+            return msgs;
+        };
+        await tile('Amazon Simple Storage Service').click();
+        const placeMsgs = await runHostRewriting((r) => (r.type === 'canvasIconPlaced' ? { ...r, filePath: other } : r));
+        expect(placeMsgs.map((m) => m.type)).toEqual(['notesPlaceCanvasIcon']);
+        await page.waitForTimeout(150);
+        await expect(cv.locator('.canvas-item')).toHaveCount(1);
+        await cv.locator('.canvas-palette-tab[data-palette-tab="shapes"]').click();
+        await cv.locator('.canvas-palette-tab[data-palette-tab="icons"]').click();
+        await runHostRewriting((r) => (r.type === 'canvasIcons' ? { ...r, filePath: other, libraries: [], icons: [] } : r));
+        await page.waitForTimeout(150);
+        await expect(cv.locator('.canvas-icon-tile')).toHaveCount(2);   // 捨てた（届いていれば集が無い案内になる）
+        expect(await cv.locator('.canvas-icons-note').count()).toBe(0);
+
+        // 設定が変わった（host の canvasIconsChanged — 宛先なし: 開いている canvas へ）: 一覧を出しているので頼み直し、足した集が入る
+        env.platform.getCanvasIconLibraries = () => [lib, lib2];
+        await page.evaluate(() => (window as any).__testApi.emitHostMessage({ type: 'canvasIconsChanged' }));
+        handled = await env.pump();
+        expect(handled.filter((m) => m.type === 'notesCanvasIcons')).toHaveLength(1);
+        await expect(cv.locator('.canvas-icon-tile')).toHaveCount(3);
+        await expect(tile('Virtual Machine')).toBeVisible();
+    });
+
     test('AC-5: 外で書き換えた canvas に、古い中身を元にした画面の編集が届いても外の変更を消さず、画面を外の中身で読み直す（D6 の楽観ロック）', async ({ page }) => {
         const env = await boot(page);
         const entry = await createCanvasViaTree(page, env, '共有');

@@ -3,6 +3,8 @@
  * to a new outliner (made by NotesFileManager.createFile — no viewMode): the new one is a plain outliner. Before the
  * fix the table's grid (inline display:grid and its column widths on the tree) stayed, so the lines became grid cells
  * side by side and Enter added the next one to the right; the header's view toggle still showed the table's.
+ * Gantt Mode (spec 20261207-1301-outliner-gantt) is the 4th mode: the same file switch from a Gantt .out (TC-VMS-05),
+ * and the mode tag goes Outliner → Database → Mindmap → Gantt → Outliner.
  */
 import { test, expect, type Page } from '@playwright/test';
 import * as fs from 'fs';
@@ -23,7 +25,7 @@ function newOutData(): Record<string, unknown> {
     }
 }
 
-const SHOWN = (viewMode: 'table' | 'mindmap') => ({
+const SHOWN = (viewMode: 'table' | 'mindmap' | 'gantt') => ({
     version: 1, title: 'Board', viewMode,
     columns: [
         { id: 'col_outliner', type: 'outliner', name: 'Outline', width: 360 },
@@ -36,7 +38,7 @@ const SHOWN = (viewMode: 'table' | 'mindmap') => ({
     },
 });
 
-async function open(page: Page, viewMode: 'table' | 'mindmap'): Promise<void> {
+async function open(page: Page, viewMode: 'table' | 'mindmap' | 'gantt'): Promise<void> {
     await page.goto('/standalone-outliner.html');
     await page.waitForFunction(() => (window as any).__testApi?.ready);
     await page.evaluate((d) => (window as any).__testApi.initOutliner(d, 'board.out'), SHOWN(viewMode));
@@ -44,16 +46,22 @@ async function open(page: Page, viewMode: 'table' | 'mindmap'): Promise<void> {
     await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', viewMode === 'table' ? 'database' : viewMode);
 }
 
-for (const from of ['table', 'mindmap'] as const) {
-    test(`TC-VMS-0${from === 'table' ? 1 : 2} ${from} → a new outliner (file switch): a plain outliner, lines one under another`, async ({ page }) => {
+const VMS_ID = { table: '01', mindmap: '02', gantt: '05' } as const;
+for (const from of ['table', 'mindmap', 'gantt'] as const) {
+    test(`TC-VMS-${VMS_ID[from]} ${from} → a new outliner (file switch): a plain outliner, lines one under another`, async ({ page }) => {
         await open(page, from);
         if (from === 'table') {
             expect(await page.$eval('.outliner-tree', (t) => (t as HTMLElement).style.display)).toBe('grid'); // the table's grid is on
+        }
+        if (from === 'gantt') {
+            await expect(page.locator('.outliner-gantt')).toHaveCount(1);
         }
         await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d, fileChangeId: 'vms-1', outFileKey: 'fresh.out' }), newOutData());
         const tree = page.locator('.outliner-tree');
         await expect(tree).toHaveAttribute('data-view-mode', 'outliner');
         expect(await tree.evaluate((t) => [(t as HTMLElement).style.display, (t as HTMLElement).style.gridTemplateColumns])).toEqual(['', '']);
+        await expect(page.locator('.outliner-gantt')).toHaveCount(0);
+        expect(await page.evaluate(() => (window as any).OutlinerGantt.isActive())).toBe(false);
         await expect(page.locator('.outliner-view-toggle-btn')).toHaveAttribute('title', 'Switch to Database Mode');
         await expect(page.locator('.outliner-view-toggle-btn .outliner-mode-label')).toHaveText('Outliner Mode');
 
@@ -69,14 +77,14 @@ for (const from of ['table', 'mindmap'] as const) {
     });
 }
 
-test('TC-VMS-03 the mode tag button: shows the current mode, one switch icon, a click goes Outliner → Database → Mindmap → Outliner', async ({ page }) => {
+test('TC-VMS-03 the mode tag button: shows the current mode, one switch icon, a click goes Outliner → Database → Mindmap → Gantt → Outliner', async ({ page }) => {
     await page.goto('/standalone-outliner.html');
     await page.waitForFunction(() => (window as any).__testApi?.ready);
     await page.evaluate((d) => (window as any).__testApi.initOutliner(d, 'fresh.out'), newOutData());
     const btn = page.locator('.outliner-view-toggle-btn');
     await expect(btn).toHaveClass(/outliner-mode-pill/);
     const icons: string[] = [];
-    for (const [mode, label, next] of [['outliner', 'Outliner Mode', 'Database Mode'], ['database', 'Database Mode', 'Mindmap Mode'], ['mindmap', 'Mindmap Mode', 'Outliner Mode'], ['outliner', 'Outliner Mode', 'Database Mode']] as const) {
+    for (const [mode, label, next] of [['outliner', 'Outliner Mode', 'Database Mode'], ['database', 'Database Mode', 'Mindmap Mode'], ['mindmap', 'Mindmap Mode', 'Gantt Mode'], ['gantt', 'Gantt Mode', 'Outliner Mode'], ['outliner', 'Outliner Mode', 'Database Mode']] as const) {
         await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', mode);
         await expect(btn.locator('.outliner-mode-label')).toHaveText(label);
         await expect(btn).toHaveAttribute('title', `Switch to ${next}`);
@@ -93,6 +101,8 @@ test('TC-VMS-04 Database mode is saved as viewMode "database"; a .out that says 
     const btn = page.locator('.outliner-view-toggle-btn');
     await btn.click(); // → mindmap
     await expect.poll(saved).toBe('mindmap');
+    await btn.click(); // → gantt (spec 20261207-1301: the 4th mode)
+    await expect.poll(saved).toBe('gantt');
     await btn.click(); // → outliner (the default: not written)
     await expect.poll(saved).toBeUndefined();
     await btn.click(); // → database

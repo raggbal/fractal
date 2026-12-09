@@ -218,6 +218,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 | `fileDir` | string \| undefined | ノードファイル添付の保存先 (top-level)。フラット移行済みは `"./files"`（共有）。未指定は共有 `<note>/files` |
 | `rootIds` | string[] | トップレベルノード ID 列（順序付き） |
 | `nodes` | Record<string, Node> | 全ノードの辞書 |
+| `viewMode` / `gantt` | string / object \| undefined | 表示モード（`"database"` / `"mindmap"` / `"gantt"`、無ければアウトライナー）と Gantt Mode の設定 `{ start, end, assignee, scale }`（開始日・終了日・担当者に使う Database Mode の列 `columns` の id。値はノードの `columnValues`）。依存関係はノードの `gantt.deps`（前のタスクのノード id の並び — spec 20261207-1301-outliner-gantt）。Gantt が足す列の id は `col_gantt_start` / `col_gantt_end` / `col_gantt_assignee`（初めて日付を書くときに足す）。親と子のあいだ・輪になる依存関係は予定の計算に使われない（画面では赤い破線）。MCP はどれも変えず、ノードを足しても残す |
 
 ### ノード ID 規約
 
@@ -307,6 +308,9 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 - `text` はプレーンテキスト（HTML として描かない）
 - **リンクカード**の `link` は In-App リンク（下の形）。カードに出すタイトル・冒頭はファイルに持たず、開くたびにリンク先から引く（先が無ければ「見つかりません」と出てカードは残る）
 - **画像**は note の共有 `images/` に置き、`src` は canvas からの相対パス（`images/<名前>`）
+- **アイコン**（spec 20261207-1143-canvas-icon-libraries）= アイコン集から置いた画像 `{ "type": "image", "src": "images/Arch_Amazon-EC2_64.svg", "label": "Amazon EC2", "icon": { "library": "<集のフォルダの名前 — 例 Asset-Package_07312025>", "path": "<集のフォルダからの相対パス>" } }`。`label` は絵の下に出す名前（検索に当たる）、`icon` はどの集のどのファイルから来たか（記録だけ — `library` は設定のフォルダの名前そのまま。画面の名前（AWS・Azure・同じ名前の 2 つ目の (2)）や集のフォルダの絶対パスは書かない）。実体は note の `images/` の写し。`label`・`icon` を持つ canvas は `"version": 2`（1.4.3-rc.9 は知らない欄として残し、画像として見える）
+  - アイコン集は設定 `fractal.canvas.iconLibraries`（フォルダの絶対パス / `~/…` の並び。VS Code の設定・デスクトップ版の 設定 → ファイル）。Fractal はアイコンを同梱しない — 配布元から落として展開したフォルダを足す: AWS Architecture Icons（https://aws.amazon.com/architecture/icons/ の asset package）・Azure Architecture Icons（https://learn.microsoft.com/azure/architecture/icons/ の SVG の zip）・Google Cloud（https://cloud.google.com/icons の SVG と PNG の zip）・OCI（https://docs.oracle.com/en-us/iaas/Content/General/Reference/graphicsfordiagrams.htm — PowerPoint / draw.io / Visio だけなので、使うアイコンを SVG / PNG でフォルダに保存してから。draw.io のライブラリは読まない）
+  - 拾うのは下までたどった `.svg` / `.png`（1 つ 2MB まで。隠しファイル・`__MACOSX`・symlink は飛ばす）。中のフォルダが分類（`16`・`64`・`SVG`・`PNG` だけのフォルダは除く）、名前はファイル名から（`_`・`-` を空白に、末尾の大きさ `_48`・よくある接頭辞 `Arch_`・`Res_`・Azure の番号と `icon-service-` を外す）、同じ名前の大きさ違いは 1 つにまとめていちばん大きい SVG。集の見出しと検索の語はフォルダの名前（AWS の asset package・Azure のフォルダは AWS・Azure — ほかはフォルダの名前を変えて付ける）。集のフォルダは読むだけ。MCP からアイコンを置く口は無い（キャンバスは読むだけ）
 - **ファイルのカード** `{ "type": "file", "src": "files/<名前>", "name": "<元の名前>", "size": <バイト数> }`（実体は note の共有 `files/`。ツリーの項目ではない）。線の `style`（`dashed` / `dotted`）・`width`（`thin` / `thick`）は任意（無ければ実線・ふつう）。これらを使った canvas は `"version": 2`（使っていなければ 1 — 点の端の線は 3。知らない種類の item・欄は Fractal が消さずに残す）。`fractal_get` の `files` にファイルのカードの `src` / `name` / `size` / `absPath` / `exists`（Fractal が開くのは note の `files/` の中の実体だけ — `files/` の外を指すものは `outside: true`、`..`・絶対パスは `unsafe: true`）
 - **未知の version** は読み取り専用で開き、上書きしない。**壊れた JSON** は「開けません」と出して上書きしない
 - 正典は `src/shared/canvas-model.js`（作る・読む・書き出す・検索する文字）。拡張機能・webview・MCP がこれを使う
@@ -324,7 +328,7 @@ In-App リンク（`fractal://`）の形:
 
 MCP でできること（MCP からはカード・矢印の追加や変更はしない。`.canvas` を直接書かない）:
 - **読む**: `fractal_get`（path に `.canvas`）→ `canvas`（正典で読んだ上の形）・`title`・`itemCount` / `edgeCount`・`images`（`src` / `absPath` / `exists`）・`readOnly`・`contentHash`。壊れた JSON は `INVALID`
-- **探す**: `fractal_search` がタイトル・付箋 / テキスト / 図形の文字・フレームの名前・矢印のラベルに当たる（`kind: "canvas"`・`canvasPath`・`matches[].itemId` = 当たった item / 矢印の id — `fractal_get` の `canvas.items` / `edges` の id。`scope: ["canvas"]` か `ext:canvas` で絞れる）。リンクカードのタイトルは当たらない
+- **探す**: `fractal_search` がタイトル・付箋 / テキスト / 図形の文字・フレームの名前・アイコンの名前（`label`）・矢印のラベルに当たる（`kind: "canvas"`・`canvasPath`・`matches[].itemId` = 当たった item / 矢印の id — `fractal_get` の `canvas.items` / `edges` の id。`scope: ["canvas"]` か `ext:canvas` で絞れる）。リンクカードのタイトルは当たらない
 - **ツリー操作**: `fractal_tree` の rename（中身の `title` も変わる）/ delete（ほかの項目が使っていない画像・ファイルのカードの実体もゴミ箱へ）/ move / duplicate・move-to-note（画像・ファイルのカードの実体も運び、同じ名前があれば空いた名前にして `src` を書き換える。リンクカードの先の文書は運ばない）
 
 ---
@@ -336,7 +340,7 @@ MCP でできること（MCP からはカード・矢印の追加や変更はし
 1. **`.out` のノード**: `text` と `subtext[:500]`
 2. **ルート直下 `.md`**: 本文
 3. **Page `.md`**: ただし「その `.out` の `nodes` を走査し、`pageId` を持つノードに対応する `<pageId>.md` だけ」を検索（ディレクトリ全列挙ではない）→ **未リンクページや他 outline 所有ページを混ぜないため**
-4. **キャンバス `.canvas`**: タイトル・付箋 / テキスト / 図形の文字・UML のクラスの属性と操作（`sections` — 形がクラスのときだけ）・フレームの名前・矢印のラベル（どれを当てるかは正典 `canvas-model.extractSearchText`。1 行ずつ）。リンクカードのタイトル・冒頭はファイルに無いので当たらない。壊れた JSON は飛ばす
+4. **キャンバス `.canvas`**: タイトル・付箋 / テキスト / 図形の文字・UML のクラスの属性と操作（`sections` — 形がクラスのときだけ）・フレームの名前・アイコンの名前（画像の `label`）・矢印のラベル（どれを当てるかは正典 `canvas-model.extractSearchText`。1 行ずつ）。リンクカードのタイトル・冒頭はファイルに無いので当たらない。壊れた JSON は飛ばす
 5. **添付 `files/`**: PDF / Office / テキストの中身
 
 `ext:md` / `ext:out` / `ext:canvas` / `ext:pdf` のように先頭に書くと、その種類だけに絞れる（`.out` = out、note md・page md = md、キャンバス = canvas、添付 = 実際の拡張子）。
@@ -357,6 +361,7 @@ MD 本文の検索前に、DOM レンダ後テキストと一致させるため�
 | `fractal.theme` | `auto` | テーマ (`light`/`dark`/`auto`) |
 | `fractal.language` | `default` | UI 言語 |
 | `fractal.showOpenInTextEditor` | `true` | Open in Text Editor ボタンの表示 |
+| `fractal.canvas.iconLibraries` | `[]` | キャンバスの図形の一覧の「アイコン」に出すアイコン集（SVG / PNG）のフォルダ（§6b — AWS / Azure / Google Cloud / OCI の配布元） |
 
 **画像/添付の保存先はグローバル設定では制御されない**（v0.212.0 で `fractal.imageDefaultDir` / `fileDefaultDir` / `forceRelative*` 撤廃）。保存先はフラット規約で固定（`<note>/images`・`<note>/files`）。fractal note 外の standalone md のみ、md 同フォルダの `.fractal.json` サイドカー（`{imageDir, fileDir}`）で上書き可（ADRL-0016）。`.out` 内 `pageDir` / `imageDir` / `fileDir` フィールドの per-file 上書きも引き続き有効。
 

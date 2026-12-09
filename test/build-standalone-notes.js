@@ -57,6 +57,9 @@ const stylesContent = fs.readFileSync(stylesPath, 'utf-8')
     .replace('__FONT_SIZE__', '14');
 const outlinerCss = fs.readFileSync(outlinerCssPath, 'utf-8')
     .replace('__FONT_SIZE__', '14');
+// Gantt Mode（spec 20261207-1301-outliner-gantt）: 本番 notesWebviewContent.ts と同じく outliner.js より前に読む
+const ganttCss = fs.readFileSync(path.join(__dirname, '../src/webview/outliner-gantt.css'), 'utf-8');
+const ganttScript = fs.readFileSync(path.join(__dirname, '../src/webview/outliner-gantt.js'), 'utf-8');
 const tokensCss = fs.existsSync(tokensCssPath) ? fs.readFileSync(tokensCssPath, 'utf-8') : '';
 const frBaseCss = fs.existsSync(frBaseCssPath) ? fs.readFileSync(frBaseCssPath, 'utf-8') : '';
 const frComponentsCss = fs.existsSync(frComponentsCssPath) ? fs.readFileSync(frComponentsCssPath, 'utf-8') : '';
@@ -609,6 +612,19 @@ const testNotesHostBridge = `
         requestCanvasLinkCandidates: function(filePath, requestId) {
             window.__testApi.notesMessages.push({ type: 'notesCanvasLinkCandidates', filePath: filePath, requestId: requestId });
         },
+        // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」（本番 notes-host-bridge.js と同じ）
+        requestCanvasIcons: function(filePath, requestId) {
+            window.__testApi.notesMessages.push({ type: 'notesCanvasIcons', filePath: filePath, requestId: requestId });
+        },
+        requestCanvasIconThumbs: function(filePath, requestId, items) {
+            window.__testApi.notesMessages.push({ type: 'notesCanvasIconThumbs', filePath: filePath, requestId: requestId, items: (items || []).slice() });
+        },
+        placeCanvasIcon: function(filePath, requestId, library, iconPath) {
+            window.__testApi.notesMessages.push({ type: 'notesPlaceCanvasIcon', filePath: filePath, requestId: requestId, library: String(library || ''), path: String(iconPath || '') });
+        },
+        openCanvasIconSettings: function() {
+            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasIconSettings' });
+        },
         s3Sync: function() {},
         s3RemoteDeleteAndUpload: function() {},
         s3LocalDeleteAndDownload: function() {},
@@ -637,6 +653,7 @@ const html = `<!DOCTYPE html>
     <style>${frComponentsCss}</style>
     <style>${stylesContent}</style>
     <style>${outlinerCss}</style>
+    <style>${ganttCss}</style>
     <style>${notesCss}</style>
     <style>${canvasCss}</style>
 </head>
@@ -791,6 +808,9 @@ const html = `<!DOCTYPE html>
     </script>
     <script>
     __OUTLINER_MODEL_SCRIPT__
+    </script>
+    <script>
+    __GANTT_SCRIPT__
     </script>
     <script>
     __OUTLINER_SEARCH_SCRIPT__
@@ -1093,6 +1113,7 @@ result = safeReplace(result, '__EDITOR_UTILS_SCRIPT__', editorUtilsScript);
 result = safeReplace(result, '__EDITOR_SCRIPT__', editorScript);
 result = safeReplace(result, '__OUTLINER_CELL_SCRIPT__', outlinerCellScript);
 result = safeReplace(result, '__OUTLINER_MODEL_SCRIPT__', outlinerModelScript);
+result = safeReplace(result, '__GANTT_SCRIPT__', ganttScript);
 result = safeReplace(result, '__OUTLINER_SEARCH_SCRIPT__', outlinerSearchScript);
 result = safeReplace(result, '__CLIP_SELECT_SCRIPT__', clipSelectScript);
 result = safeReplace(result, '__OUTLINER_SCRIPT__', outlinerScript);

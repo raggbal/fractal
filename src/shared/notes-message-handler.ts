@@ -39,6 +39,8 @@ import {
     saveCanvasFileData, resolveCanvasFileSrc, resolveCanvasFiles, listCanvasLinkCandidates,
     CanvasPasteImageTarget, CanvasPathLink, CanvasLinkCandidate,
 } from './notes-canvas-host';
+// spec 20261207-1143-canvas-icon-libraries: アイコン集の正典（VS Code 単体の canvas と同じ関数）
+import { listCanvasIconLibraries, readCanvasIconThumbs, placeCanvasIcon } from './canvas-icon-libraries';
 // spec 20261201-1713-canvas: canvas の正典（画像の src の一覧 — 中身だけ届いた D&D の件数）
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const canvasModelCjs = require('./canvas-model');
@@ -299,6 +301,10 @@ export interface NotesPlatformActions {
     getAllNoteFolders?(): string[];
     /** canvas の画像の相対パス（item.src）の基点 URL（webview から見た canvas の dir。末尾 / なし） */
     getCanvasImageBaseUri?(canvasFilePath: string): string;
+    /** spec 20261207-1143-canvas-icon-libraries D1: 設定 fractal.canvas.iconLibraries の値（中身の検査は正典 canvas-icon-libraries） */
+    getCanvasIconLibraries?(): unknown;
+    /** アイコンの一覧の「設定を開く」（設定 fractal.canvas.iconLibraries を開く） */
+    openCanvasIconSettings?(): void;
     // 「リンクを置く」の選択は canvas の中のポップアップ（round2 D5 — 候補は notesCanvasLinkCandidates。host の QuickPick は無い）
     /** リンク挿入ダイアログ表示 (サイドパネル editor 用) */
     requestInsertLink?(text: string, sender: NotesSender): void;
@@ -1964,6 +1970,67 @@ export async function handleNotesMessage(
             });
             break;
         }
+
+        // spec 20261207-1143-canvas-icon-libraries D1 / D4: パレットの「アイコン」の一覧（設定のアイコン集を正典 listCanvasIconLibraries で
+        // 拾う — 覚えた一覧はフォルダの更新時刻が変わるまで使う）
+        case 'notesCanvasIcons': {
+            let reply: { libraries: unknown[]; icons: unknown[] } = { libraries: [], icons: [] };
+            try {
+                reply = await listCanvasIconLibraries(platform.getCanvasIconLibraries?.());
+            } catch (e) {
+                console.error('[NotesMessageHandler] notesCanvasIcons failed:', e);
+            }
+            sender.postMessage({ type: 'canvasIcons', filePath: message.filePath || null, requestId: typeof message.requestId === 'string' ? message.requestId : null, ...reply });
+            break;
+        }
+
+        // D4 / D5: 一覧の見本の画像（webview が描く見本の分だけ — data URL。集のフォルダを webview の localResourceRoots に足さない:
+        // VS Code は options を変えると webview を読み込み直す）。読むのは今の設定の集の一覧にあるものだけ（正典 readCanvasIconThumbs）
+        case 'notesCanvasIconThumbs': {
+            let thumbs: unknown[] = [];
+            try {
+                thumbs = await readCanvasIconThumbs(platform.getCanvasIconLibraries?.(), message.items);
+            } catch (e) {
+                console.error('[NotesMessageHandler] notesCanvasIconThumbs failed:', e);
+            }
+            sender.postMessage({ type: 'canvasIconThumbs', filePath: message.filePath || null, requestId: typeof message.requestId === 'string' ? message.requestId : null, thumbs });
+            break;
+        }
+
+        // D2 / D5: 選んだアイコンを note の images/ へ写して item.src・label・icon を返す（集の検査・写し方は正典 placeCanvasIcon —
+        // 画像の貼り付けと同じ書き方）。台帳に無くても note の直下に実体があれば戻して続ける（notesSaveCanvasImage と同じ）
+        case 'notesPlaceCanvasIcon': {
+            const fp = String(message.filePath || '');
+            const requestId = typeof message.requestId === 'string' ? message.requestId : null;
+            const reg = isCanvasFilePath(fp) ? fileManager.ensureCanvasRegistered(fp) : null;
+            if (!reg) {
+                notifyCanvasNotSaved(platform, fp, 'not_registered');
+                sender.postMessage({ type: 'canvasIconPlaced', filePath: fp, requestId, error: 'not-registered' });
+                break;
+            }
+            if (reg === 'restored') { sendFileListWithStructure(fileManager, sender); }
+            let r: Awaited<ReturnType<typeof placeCanvasIcon>>;
+            try {
+                r = await placeCanvasIcon(platform.getCanvasIconLibraries?.(), { library: message.library, path: message.path },
+                    { canvasPath: fp, imageDir: fileManager.getMdImagesDirPath() });
+            } catch (e) {
+                console.error('[NotesMessageHandler] notesPlaceCanvasIcon failed:', e);
+                r = { error: 'write-failed', detail: e instanceof Error ? e.message : String(e) };
+            }
+            if ('error' in r) {
+                console.warn('[NotesMessageHandler] notesPlaceCanvasIcon refused:', r.error, r.detail || '');
+                // 読めない・書けない（権限・空き容量・空いた名前が無い・集が応答しない）: notesSaveCanvasImage と同じ文で理由を知らせる
+                if (r.error === 'write-failed' || r.error === 'read-failed') {
+                    platform.showErrorMessage?.(tOr('canvasImageSaveFailed', 'Could not save the image.') + (r.detail ? ' ' + r.detail : ''));
+                }
+            }
+            sender.postMessage({ type: 'canvasIconPlaced', filePath: fp, requestId, ...r });
+            break;
+        }
+
+        case 'notesOpenCanvasIconSettings':
+            platform.openCanvasIconSettings?.();
+            break;
 
         case 'notesDeleteFile': {
             const wasCurrent = fileManager.getCurrentFilePath() === message.filePath;

@@ -10,7 +10,7 @@
  * TC-SDK-02: headObject 404 → null / 200 → 値
  * TC-SDK-03: uploadFile 6MB 超で lib-storage Upload = multipart 経由 (Create/UploadPart/Complete)
  * TC-SDK-04: downloadToFile がネスト dest の親を mkdir し内容バイト一致
- * TC-SDK-05: DeleteObjects 唯一性 gate (deleteAllUnderPrefix 関数内のみ + sync 経路に 0)
+ * TC-SDK-05: Delete API の gate (deleteAllUnderPrefix と removeSyncedObject の関数内のみ + 同期のエンジンに 0 — ADR-0017)
  * TC-SDK-06: runWithConcurrency fail-fast (reject 後に新規 fn を開始しない・例外伝播)
  * TC-SDK-07: deleteAllUnderPrefix 1500 keys → DeleteObjects 2 batch (1000/500)
  */
@@ -136,42 +136,57 @@ test('TC-SDK-04 downloadToFile はネスト親 dir を mkdir し内容がバイ�
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('TC-SDK-05 DeleteObjects は deleteAllUnderPrefix 関数内のみ + sync 経路に Delete 0 (NFR-SDK-01 番人)', () => {
+test('TC-SDK-05 Delete API は deleteAllUnderPrefix / removeSyncedObject の関数内のみ + 同期のエンジンに Delete 0 (NFR-SDK-01 番人・ADR-0017)', () => {
     const clientSrc = fs.readFileSync(path.join(__dirname, '../../src/shared/s3-sdk-client.ts'), 'utf8');
 
-    // deleteAllUnderPrefix 関数ブロックの範囲を波括弧バランスで特定
-    const declIdx = clientSrc.indexOf('export async function deleteAllUnderPrefix');
-    expect(declIdx).toBeGreaterThanOrEqual(0);
-    const bodyStart = clientSrc.indexOf('{', declIdx);
-    expect(bodyStart).toBeGreaterThanOrEqual(0);
-    let depth = 0;
-    let bodyEnd = -1;
-    for (let i = bodyStart; i < clientSrc.length; i++) {
-        const ch = clientSrc[i];
-        if (ch === '{') depth++;
-        else if (ch === '}') {
-            depth--;
-            if (depth === 0) { bodyEnd = i; break; }
+    // 関数ブロックの範囲を波括弧バランスで特定
+    const bodyRange = (decl: string): [number, number] => {
+        const declIdx = clientSrc.indexOf(decl);
+        expect(declIdx, decl).toBeGreaterThanOrEqual(0);
+        // 引数の型（{ etag: string; ... }）の波括弧を飛ばすため、宣言の後の「) ... {」の最初の本体の { を探す
+        const sigEnd = clientSrc.indexOf('): Promise<', declIdx);
+        expect(sigEnd).toBeGreaterThan(declIdx);
+        const bodyStart = clientSrc.indexOf('{\n', clientSrc.indexOf('>', sigEnd));
+        expect(bodyStart).toBeGreaterThan(sigEnd);
+        let depth = 0;
+        let bodyEnd = -1;
+        for (let i = bodyStart; i < clientSrc.length; i++) {
+            const ch = clientSrc[i];
+            if (ch === '{') depth++;
+            else if (ch === '}') {
+                depth--;
+                if (depth === 0) { bodyEnd = i; break; }
+            }
         }
-    }
-    expect(bodyEnd).toBeGreaterThan(bodyStart);
+        expect(bodyEnd).toBeGreaterThan(bodyStart);
+        return [bodyStart, bodyEnd];
+    };
+    const allowed = [
+        bodyRange('export async function deleteAllUnderPrefix'),   // ユーザーが起こす全消し
+        bodyRange('export async function removeSyncedObject'),     // 同期の削除（バージョニング / .fractal-trash へ写してから — ADR-0017）
+    ];
 
-    // "DeleteObject" 文字列 (import 名 DeleteObjectsCommand 含む) の全出現位置が
-    // deleteAllUnderPrefix 関数ブロック [bodyStart, bodyEnd] 内に収まること
+    // "DeleteObject" 文字列 (import 名 DeleteObjectsCommand / DeleteObjectCommand 含む) の全出現位置が
+    // 上の 2 つの関数ブロックのどちらかに収まること
     const re = /DeleteObject/g;
     let m: RegExpExecArray | null;
     const positions: number[] = [];
     while ((m = re.exec(clientSrc)) !== null) positions.push(m.index);
     expect(positions.length).toBeGreaterThan(0); // 実装が存在する
     for (const pos of positions) {
-        expect(pos).toBeGreaterThan(bodyStart);
-        expect(pos).toBeLessThan(bodyEnd);
+        expect(allowed.some(([a, b]) => pos > a && pos < b), `DeleteObject at ${pos}`).toBe(true);
     }
+    // removeSyncedObject はバージョニングが無いとき写してから消す（CopyObject が DeleteObject より前）
+    const [rs, re2] = allowed[1];
+    const body = clientSrc.slice(rs, re2);
+    expect(body.indexOf('new CopyObjectCommand')).toBeGreaterThan(0);
+    expect(body.indexOf('new CopyObjectCommand')).toBeLessThan(body.indexOf('new DeleteObjectCommand'));
+    expect(body).toContain("opts.versioning !== 'enabled'");
 
-    // sync 経路 (s3-per-file-sync.ts / notes-s3-sync.ts) に Delete 系 0 件
-    for (const rel of ['../../src/s3-per-file-sync.ts', '../../src/notes-s3-sync.ts']) {
+    // 同期のエンジン (s3-per-file-sync.ts / notes-s3-sync.ts / s3-sync-base.ts) に Delete 系 0 件
+    for (const rel of ['../../src/s3-per-file-sync.ts', '../../src/notes-s3-sync.ts', '../../src/s3-sync-base.ts']) {
         const src = fs.readFileSync(path.join(__dirname, rel), 'utf8');
-        expect(src.includes('DeleteObject')).toBe(false);
+        expect(src.includes('DeleteObject'), rel).toBe(false);
     }
 });
 

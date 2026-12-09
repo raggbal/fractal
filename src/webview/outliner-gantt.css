@@ -1,0 +1,561 @@
+/*
+ * outliner-gantt.css — Gantt Mode（アウトライナーの 4 つ目の表示モード。spec 20261207-1301-outliner-gantt）
+ * 色はすべて --fr-* トークン（tokens.css）。VS Code のテーマの色（--vscode-*）は読まない（docs/design/modern-2026.md P7）。
+ * 行の高さ 28px・見出し 44px・バー 16px（親のバー 8px）は outliner-gantt.js の ROW_H / BAR_H / SUMMARY_H と対。
+ */
+
+/* 外側のスクロールは止め、ガントの中（.outliner-gantt-body）で縦横にスクロールする（左の表と見出しは sticky） */
+.outliner-container:has(.outliner-tree[data-view-mode="gantt"]) .outliner-scroll-content {
+    overflow: hidden;
+}
+.outliner-tree[data-view-mode="gantt"] {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border-top: none;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.outliner-gantt {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    outline: none;
+    user-select: none;
+    -webkit-user-select: none;
+    color: var(--fr-color-text-primary);
+    font-size: var(--fr-text-sm);
+}
+
+/* --- 目盛り・今日・列 --- */
+.outliner-gantt-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 4px var(--outliner-gutter, 29px) 6px;
+    flex-shrink: 0;
+}
+.outliner-gantt-scale {
+    display: inline-flex;
+    border: 1px solid var(--fr-color-border);
+    border-radius: var(--fr-radius-sm);
+    overflow: hidden;
+}
+.outliner-gantt-scale-btn,
+.outliner-gantt-tool-btn {
+    height: 24px;
+    padding: 0 10px;
+    border: none;
+    background: transparent;
+    color: var(--fr-color-text-secondary);
+    font-family: inherit;
+    font-size: var(--fr-text-xs);
+    font-weight: var(--fr-weight-medium);
+    cursor: pointer;
+    white-space: nowrap;
+}
+.outliner-gantt-scale-btn + .outliner-gantt-scale-btn {
+    border-left: 1px solid var(--fr-color-border);
+}
+.outliner-gantt-scale-btn:hover,
+.outliner-gantt-tool-btn:hover {
+    background: var(--fr-color-fill-hover);
+    color: var(--fr-color-text-primary);
+}
+.outliner-gantt-scale-btn.is-active {
+    background: var(--fr-color-primary-soft);
+    color: var(--fr-color-text-primary);
+    font-weight: var(--fr-weight-semibold);
+}
+.outliner-gantt-tool-btn {
+    border: 1px solid var(--fr-color-border);
+    border-radius: var(--fr-radius-sm);
+}
+
+/* 列の割り当て（開始日・終了日・担当者）の小さな面 */
+.outliner-gantt-colmap {
+    position: absolute;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    background: var(--fr-color-bg-elevated);
+    color: var(--fr-color-text-primary);
+    border: 1px solid var(--fr-color-border);
+    border-radius: var(--fr-radius-lg);
+    box-shadow: var(--fr-shadow-2);
+    user-select: auto;
+}
+.outliner-gantt-colmap-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: var(--fr-text-xs);
+    color: var(--fr-color-text-secondary);
+}
+.outliner-gantt-colmap-select {
+    min-width: 140px;
+    font-family: inherit;
+    font-size: var(--fr-text-xs);
+}
+
+/* --- 本体（縦横にスクロール） --- */
+.outliner-gantt-body {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border-top: 1px solid var(--fr-color-border);
+}
+.outliner-gantt-canvas {
+    position: relative;
+}
+.outliner-gantt-head {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    display: flex;
+    height: 44px;
+    background: var(--fr-color-bg-app);
+    border-bottom: 1px solid var(--fr-color-border);
+}
+.outliner-gantt-head-left,
+.outliner-gantt-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 84px 84px;
+    align-items: center;
+}
+.outliner-gantt.has-assignee .outliner-gantt-head-left,
+.outliner-gantt.has-assignee .outliner-gantt-row {
+    grid-template-columns: minmax(0, 1fr) 84px 84px 96px;
+}
+.outliner-gantt-head-left {
+    position: sticky;
+    left: 0;
+    z-index: 7;
+    flex: none;
+    box-sizing: border-box;
+    height: 44px;
+    background: var(--fr-color-bg-app);
+    border-right: 1px solid var(--fr-color-border);
+}
+.outliner-gantt-head-cell {
+    padding: 0 6px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: var(--fr-text-xs);
+    font-weight: var(--fr-weight-medium);
+    color: var(--fr-color-text-secondary);
+}
+.outliner-gantt-head-time {
+    position: relative;
+    flex: none;
+    height: 44px;
+}
+.outliner-gantt-tick-top,
+.outliner-gantt-tick {
+    position: absolute;
+    height: 22px;
+    line-height: 22px;
+    box-sizing: border-box;
+    overflow: hidden;
+    white-space: nowrap;
+    border-left: 1px solid var(--fr-color-divider);
+}
+.outliner-gantt-tick-top {
+    top: 0;
+    /* clip（hidden はスクロールの入れ物になり、中の名前の sticky が効かない） */
+    overflow: clip;
+    font-size: var(--fr-text-xs);
+    font-weight: var(--fr-weight-medium);
+    color: var(--fr-color-text-secondary);
+}
+.outliner-gantt-tick-label {
+    position: sticky;
+    padding: 0 6px;
+}
+.outliner-gantt-tick {
+    top: 22px;
+    text-align: center;
+    font-size: var(--fr-text-2xs);
+    color: var(--fr-color-text-tertiary);
+    font-variant-numeric: tabular-nums;
+}
+.outliner-gantt[data-scale="week"] .outliner-gantt-tick,
+.outliner-gantt[data-scale="month"] .outliner-gantt-tick {
+    text-align: left;
+    padding-left: 4px;
+}
+.outliner-gantt-tick.is-weekend {
+    color: var(--fr-color-text-muted);
+}
+.outliner-gantt-tick.is-today {
+    color: var(--fr-color-danger);
+    font-weight: var(--fr-weight-bold);
+}
+
+.outliner-gantt-main {
+    position: relative;
+    display: flex;
+}
+
+/* --- 左の表 --- */
+.outliner-gantt-left {
+    position: sticky;
+    left: 0;
+    z-index: 5;
+    flex: none;
+    box-sizing: border-box;
+    background: var(--fr-color-bg-app);
+    border-right: 1px solid var(--fr-color-border);
+}
+.outliner-gantt-row {
+    height: 28px;
+    box-sizing: border-box;
+    border-bottom: 1px solid var(--fr-color-divider);
+    cursor: default;
+}
+.outliner-gantt-row.is-selected {
+    background: var(--fr-color-selection-bg);
+}
+.outliner-gantt-row.is-match .outliner-gantt-name {
+    background: var(--fr-color-search-hit);
+    border-radius: var(--fr-radius-xs);
+}
+.outliner-gantt-cell {
+    min-width: 0;
+    padding: 0 6px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    box-sizing: border-box;
+}
+.outliner-gantt-cell-name {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.outliner-gantt-toggle {
+    flex: none;
+    width: 14px;
+    text-align: center;
+    font-size: var(--fr-text-xs);
+    color: var(--fr-color-text-tertiary);
+    cursor: pointer;
+}
+.outliner-gantt-toggle:hover {
+    color: var(--fr-color-text-primary);
+}
+.outliner-gantt-checkbox {
+    flex: none;
+    margin: 0;
+}
+.outliner-gantt-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.outliner-gantt-row.is-summary .outliner-gantt-name {
+    font-weight: var(--fr-weight-semibold);
+}
+.outliner-gantt-name-input {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    padding: 0 4px;
+    box-sizing: border-box;
+    font: inherit;
+    color: var(--fr-color-text-primary);
+    background: var(--fr-color-bg-app);
+    border: 1px solid var(--fr-color-focus-ring);
+    border-radius: var(--fr-radius-xs);
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+}
+.outliner-gantt-add {
+    display: block;
+    width: 100%;
+    height: 28px;
+    padding: 0 6px 0 26px;
+    border: none;
+    background: transparent;
+    color: var(--fr-color-text-tertiary);
+    font-family: inherit;
+    font-size: var(--fr-text-xs);
+    text-align: left;
+    cursor: pointer;
+}
+.outliner-gantt-add:hover {
+    background: var(--fr-color-fill-hover);
+    color: var(--fr-color-text-primary);
+}
+.outliner-gantt-row.is-done .outliner-gantt-name {
+    color: var(--fr-color-text-tertiary);
+    text-decoration: line-through;
+}
+.outliner-gantt-cell-date {
+    font-size: var(--fr-text-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--fr-color-text-secondary);
+}
+.outliner-gantt-row.is-summary .outliner-gantt-cell-date {
+    font-style: italic;
+    color: var(--fr-color-text-tertiary);
+}
+.outliner-gantt-cell-assignee .outliner-chip {
+    margin-right: 2px;
+}
+.outliner-gantt-splitter {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: -3px;
+    width: 6px;
+    z-index: 8;
+    cursor: col-resize;
+}
+.outliner-gantt-empty {
+    padding: 16px var(--outliner-gutter, 29px);
+    color: var(--fr-color-text-tertiary);
+}
+
+/* --- 時間軸 --- */
+.outliner-gantt-time {
+    position: relative;
+    flex: none;
+    overflow: visible;
+    touch-action: none;   /* ドラッグでバーを引く・動かす（スクロールに取られない） */
+}
+.outliner-gantt-grid,
+.outliner-gantt-lanes,
+.outliner-gantt-bars {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;
+    height: 0;
+}
+.outliner-gantt-grid {
+    pointer-events: none;
+}
+.outliner-gantt-gridline {
+    position: absolute;
+    top: 0;
+    width: 1px;
+    height: var(--outliner-gantt-h, 100%);
+    background: var(--fr-color-divider);
+}
+.outliner-gantt-weekend {
+    position: absolute;
+    top: 0;
+    height: var(--outliner-gantt-h, 100%);
+    background: var(--fr-color-fill-subtle);
+}
+.outliner-gantt-lane {
+    position: absolute;
+    left: 0;
+    width: var(--outliner-gantt-w, 100%);
+    height: 28px;
+    box-sizing: border-box;
+    border-bottom: 1px solid var(--fr-color-divider);
+}
+.outliner-gantt-lane.is-creatable {
+    cursor: crosshair;
+}
+.outliner-gantt-lane.is-selected {
+    background: var(--fr-color-selection-bg);
+}
+.outliner-gantt-today {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    z-index: 4;
+    background: var(--fr-color-danger);
+    opacity: 0.7;
+    pointer-events: none;
+}
+
+/* --- バー --- */
+.outliner-gantt-bar {
+    position: absolute;
+    z-index: 3;
+    box-sizing: border-box;
+    height: 16px;
+}
+.outliner-gantt-bar.is-task {
+    background: var(--fr-color-primary);
+    border-radius: var(--fr-radius-xs);
+    cursor: grab;
+}
+.outliner-gantt.is-dragging,
+.outliner-gantt.is-dragging .outliner-gantt-bar.is-task {
+    cursor: grabbing;
+}
+.outliner-gantt-bar.is-done {
+    opacity: 0.5;
+}
+/* 親のバー（子から自動・手では動かさない）: 細い帯と両端の小さな下向きの三角 */
+.outliner-gantt-bar.is-summary {
+    height: 8px;
+    background: var(--fr-color-text-secondary);
+    cursor: default;
+}
+.outliner-gantt-bar.is-summary::before,
+.outliner-gantt-bar.is-summary::after {
+    content: '';
+    position: absolute;
+    top: 8px;
+    border-style: solid;
+    border-color: var(--fr-color-text-secondary) transparent transparent transparent;
+}
+.outliner-gantt-bar.is-summary::before {
+    left: 0;
+    border-width: 5px 5px 0 0;
+}
+.outliner-gantt-bar.is-summary::after {
+    right: 0;
+    border-width: 5px 0 0 5px;
+    border-color: var(--fr-color-text-secondary) transparent transparent transparent;
+}
+.outliner-gantt-bar.is-selected {
+    box-shadow: 0 0 0 2px var(--fr-color-focus-ring);
+}
+.outliner-gantt-bar.is-drop-target {
+    box-shadow: 0 0 0 2px var(--fr-color-success);
+}
+.outliner-gantt-bar.is-drop-invalid {
+    box-shadow: 0 0 0 2px var(--fr-color-danger);
+}
+.outliner-gantt-bar-edge {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    cursor: ew-resize;
+}
+.outliner-gantt-bar-edge.is-start { left: 0; }
+.outliner-gantt-bar-edge.is-end { right: 0; }
+/* 依存関係をつなぐ取っ手: バーの右端のすぐ外（バーから途切れない 12px の幅。見えるのは中の丸） */
+.outliner-gantt-link-handle {
+    position: absolute;
+    top: 50%;
+    right: -12px;
+    width: 12px;
+    height: 12px;
+    margin-top: -6px;
+    cursor: crosshair;
+    opacity: 0;
+}
+.outliner-gantt-link-handle::after {
+    content: '';
+    position: absolute;
+    left: 3px;
+    top: 1px;
+    width: 10px;
+    height: 10px;
+    box-sizing: border-box;
+    border-radius: var(--fr-radius-full);
+    border: 2px solid var(--fr-color-primary);
+    background: var(--fr-color-bg-app);
+}
+.outliner-gantt-bar:hover .outliner-gantt-link-handle,
+.outliner-gantt-bar.is-selected .outliner-gantt-link-handle,
+.outliner-gantt.is-linking .outliner-gantt-link-handle {
+    opacity: 1;
+}
+.outliner-gantt-bar-assignee {
+    position: absolute;
+    z-index: 3;
+    height: 28px;
+    line-height: 28px;
+    white-space: nowrap;
+    font-size: var(--fr-text-2xs);
+    color: var(--fr-color-text-secondary);
+    pointer-events: none;
+}
+
+/* --- 依存関係の矢印（バーより下・線の上だけ押せる） --- */
+.outliner-gantt-links {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 2;
+    overflow: visible;
+    pointer-events: none;
+}
+.outliner-gantt-link {
+    fill: none;
+    stroke: var(--fr-color-connector);
+    stroke-width: 1.5px;
+}
+.outliner-gantt-link.is-selected {
+    stroke: var(--fr-color-primary);
+    stroke-width: 2px;
+}
+.outliner-gantt-arrowhead {
+    fill: var(--fr-color-connector);
+}
+.outliner-gantt-arrowhead.is-selected {
+    fill: var(--fr-color-primary);
+}
+/* 使っていない依存関係（親と子のあいだ・輪の上 — 予定の計算に入れない）: 赤い破線。右クリック / 選んで Delete で外せる */
+.outliner-gantt-link.is-invalid {
+    stroke: var(--fr-color-danger);
+    stroke-dasharray: 5 3;
+}
+.outliner-gantt-link.is-invalid.is-selected {
+    stroke: var(--fr-color-primary);
+    stroke-width: 2px;
+}
+.outliner-gantt-arrowhead.is-invalid {
+    fill: var(--fr-color-danger);
+}
+.outliner-gantt-link-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 10px;
+    pointer-events: stroke;
+    cursor: pointer;
+}
+.outliner-gantt-link-preview {
+    fill: none;
+    stroke: var(--fr-color-primary);
+    stroke-width: 1.5px;
+    stroke-dasharray: 4 3;
+    pointer-events: none;
+}
+
+/* --- 知らせ（輪になるつなぎ方を断ったとき等） --- */
+.outliner-gantt-toast {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    z-index: 30;
+    max-width: 80%;
+    padding: 6px 12px;
+    transform: translateX(-50%);
+    background: var(--fr-color-bg-inverse);
+    color: var(--fr-color-text-inverse);
+    border-radius: var(--fr-radius-md);
+    box-shadow: var(--fr-shadow-2);
+    font-size: var(--fr-text-sm);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--fr-duration-base) var(--fr-ease-standard);
+}
+.outliner-gantt-toast.is-visible {
+    opacity: 1;
+}
