@@ -21,6 +21,7 @@ export const messages = {
   folderViewTrashFailed: 'コピーは作成済みですが、元ファイルのゴミ箱への移動に失敗しました: ',
   folderViewMovePartialFail: 'コピーは作成しましたが一部の添付の複製に失敗したため、元ファイルは残しています: ',
   folderViewMoveCopyUnverified: 'コピーは作成しましたが、ゴミ箱が使えず、コピーが元ファイルと同じ中身の別のファイルだと確かめられなかったため、元ファイルは残しています: ',
+  folderViewRenameStranded: '名前を付け直せませんでした。いまは「{name}」という名前になっています。手で元の名前に戻してください。',
   // FR-OIF: Import folder（host の modal / 通知）
   importFolderConfirm: 'このフォルダから {count} 件を取り込みますか？',
   importFolderConfirmProceed: '取り込む',
@@ -466,6 +467,7 @@ export const webviewMessages = {
   canvasEdgeEditLabel: 'ラベルを編集',
   canvasEdgeMenuLabel: '矢印',
   canvasMenuLabel: 'キャンバス',
+  canvasInsertMenuLabel: 'ここに置く',
   canvasLinkPickerLabel: 'リンクを置く',
   canvasLinkPickerSearch: '名前で探す',
   canvasLinkPickerIncludeSub: 'サブページも含める',
@@ -478,6 +480,7 @@ export const webviewMessages = {
   canvasReloadedExternal: 'キャンバスが外で書き換えられたので読み直しました。直前の変更は保存していません。',
   // spec 20261207-0011-canvas-round2 D14: 選んだものの上に浮くパネル
   canvasFloatPanelLabel: '選んだものの操作',
+  canvasTypeToEdit: '文字を打つと、選んだものに書き足します',
   canvasRenameFrame: '名前を変える',
   canvasOpen: '開く',
   canvasOpenInNewTab: '新しいタブで開く',
@@ -509,6 +512,7 @@ export const webviewMessages = {
   canvasShapesSearch: '図形を探す',
   canvasShapesNoMatch: '当てはまる図形はありません',
   canvasShapesPickHint: 'つなぐ図形を選んでください（Esc でやめる）',
+  canvasShapesPickPlaceHint: '置く図形を選んでください（Esc でやめる）',
   canvasShapeMore: '図形…',
   canvasShapeKind: '形',
   canvasShapeGroupBasic: '基本',
@@ -558,6 +562,10 @@ export const webviewMessages = {
   outlinerModeDatabase: 'データベースモード',
   outlinerModeMindmap: 'マインドマップモード',
   outlinerSwitchMode: '{mode}に切り替え',
+  outlinerPickDate: '日付を選ぶ',   // spec 20261207-1300
+  outlinerPickTime: '時刻を選ぶ',
+  outlinerShowOptions: '候補をすべて表示',
+  outlinerNoOptions: '候補はまだありません（打つと作れます）',
   outlinerSearchPlaceholder: '検索...（例: #タグ・キーワード・is:page）',
   outlinerClearSearch: '検索をクリア',
   copy: 'コピー',

@@ -21,6 +21,7 @@ export const messages = {
   folderViewTrashFailed: 'Se creó la copia, pero no se pudo mover el original a la papelera: ',
   folderViewMovePartialFail: 'Se creó la copia, pero algunos adjuntos no se copiaron; se conservaron los archivos originales: ',
   folderViewMoveCopyUnverified: 'Se creó la copia, pero la papelera no está disponible y no se pudo comprobar que la copia sea un archivo distinto con el mismo contenido; se conservó el original: ',
+  folderViewRenameStranded: 'No se pudo terminar de cambiar el nombre. Ahora el elemento se llama "{name}". Vuelva a ponerle el nombre original a mano.',
   // FR-OIF: Import folder (modal / notificaciones del host)
   importFolderConfirm: '¿Importar {count} elementos de esta carpeta?',
   importFolderConfirmProceed: 'Importar',
@@ -420,6 +421,7 @@ export const webviewMessages = {
   canvasEdgeEditLabel: 'Editar etiqueta',
   canvasEdgeMenuLabel: 'Flecha',
   canvasMenuLabel: 'Lienzo',
+  canvasInsertMenuLabel: 'Colocar aquí',
   canvasLinkPickerLabel: 'Colocar enlace',
   canvasLinkPickerSearch: 'Buscar por nombre',
   canvasLinkPickerIncludeSub: 'Incluir subpáginas',
@@ -432,6 +434,7 @@ export const webviewMessages = {
   canvasReloadedExternal: 'El lienzo se modificó fuera de este editor y se volvió a cargar. Su último cambio no se guardó.',
   // spec 20261207-0011-canvas-round2 D14: 選んだものの上に浮くパネル
   canvasFloatPanelLabel: 'Acciones de la selección',
+  canvasTypeToEdit: 'Escribe para añadir texto al elemento seleccionado',
   canvasRenameFrame: 'Cambiar nombre',
   canvasOpen: 'Abrir',
   canvasOpenInNewTab: 'Abrir en una nueva pestaña',
@@ -463,6 +466,7 @@ export const webviewMessages = {
   canvasShapesSearch: 'Buscar formas',
   canvasShapesNoMatch: 'Ninguna forma coincide',
   canvasShapesPickHint: 'Elija una forma para colocarla y conectarla (Esc para cancelar)',
+  canvasShapesPickPlaceHint: 'Elija una forma para colocarla (Esc para cancelar)',
   canvasShapeMore: 'Formas…',
   canvasShapeKind: 'Forma',
   canvasShapeGroupBasic: 'Básicas',
@@ -512,6 +516,10 @@ export const webviewMessages = {
   outlinerModeDatabase: 'Modo base de datos',
   outlinerModeMindmap: 'Modo mapa mental',
   outlinerSwitchMode: 'Cambiar a {mode}',
+  outlinerPickDate: 'Elegir una fecha',   // spec 20261207-1300
+  outlinerPickTime: 'Elegir una hora',
+  outlinerShowOptions: 'Mostrar todas las opciones',
+  outlinerNoOptions: 'Aún no hay opciones: escribe para crear una',
   outlinerSearchPlaceholder: 'Buscar... (p. ej. #etiqueta, palabra clave, is:page)',
   outlinerClearSearch: 'Borrar búsqueda',
   copy: 'Copiar',

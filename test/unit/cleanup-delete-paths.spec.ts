@@ -1323,7 +1323,8 @@ test('CRS-AC-7 ゴミ箱が無いとき、移動先が元と同じ実体（大�
         expect.soft(env.errors, `${v.id}: 元を残したことを知らせていない`).toEqual([UNVERIFIED + path.basename(src)]);
     }
 
-    // (b) 本物の経路: 大文字小文字だけの名前の付け直し（folderViewRename = fs.rename。区別しない FS では同じ名前として断る）と同じ場所への
+    // (b) 本物の経路: 大文字小文字だけの名前の付け直し（folderViewRename = fs.rename。区別しない FS では一時の名前を経由した 2 回の rename —
+    //     spec 20261208-1354-fv-case-only-rename）と同じ場所への
     //     移動（folderViewMove = 何もしない）は写しと削除を通らない。同じフォルダを大文字小文字だけ違う名前で指した移動（Sub/Memo.md → 'sub'）は
     //     写しと削除を通るが、写しは uniquify で別の名前（Memo-1.md）= 別の実体。ゴミ箱があってもなくても中身を失わない
     for (const trashWorks of [true, false]) {

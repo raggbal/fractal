@@ -143,6 +143,10 @@
         --fr-chip-pink-bg:   #FCE7F3;  --fr-chip-pink-fg:   #BE185D;
         --fr-chip-zinc-bg:   #F1F1F3;  --fr-chip-zinc-fg:   #52525B;
 
+        /* Canvas の付箋の icon の塗り（ツールバー・つなぐ候補・右クリックのメニュー）= 付箋の既定の色 yellow と同じ値（notes-color-palette.js —
+           ユーザーが選ぶ中身の色なのでテーマで変えない。spec 20261208-1213-canvas-empty-context-insert D3） */
+        --fr-color-canvas-sticky: #EAB308;
+
         /* Elevation（浮く面は影 + 1px の border を組みにする） */
         --fr-shadow-1: 0 1px 2px rgba(17, 17, 20, 0.06);
         --fr-shadow-2: 0 1px 3px rgba(17, 17, 20, 0.06), 0 6px 16px rgba(17, 17, 20, 0.10);
@@ -274,6 +278,8 @@
         --fr-chip-pink-bg:   #48273A;  --fr-chip-pink-fg:   #F9A8D4;
         --fr-chip-zinc-bg:   #39393D;  --fr-chip-zinc-fg:   #D4D4D8;
 
+        --fr-color-canvas-sticky: #EAB308;   /* 付箋の色 yellow と同じ（dark の浮く面 #2A2A2E の上で 7.45:1・chrome #18181B の上で 9.24:1） */
+
         --fr-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.30);
         --fr-shadow-2: 0 1px 3px rgba(0, 0, 0, 0.30), 0 6px 16px rgba(0, 0, 0, 0.40);
         --fr-shadow-3: 0 2px 6px rgba(0, 0, 0, 0.30), 0 12px 32px rgba(0, 0, 0, 0.50);
@@ -401,6 +407,8 @@
             --fr-chip-purple-bg: #3D2B51;  --fr-chip-purple-fg: #D8B4FE;
             --fr-chip-pink-bg:   #48273A;  --fr-chip-pink-fg:   #F9A8D4;
             --fr-chip-zinc-bg:   #39393D;  --fr-chip-zinc-fg:   #D4D4D8;
+
+            --fr-color-canvas-sticky: #EAB308;
 
             --fr-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.30);
             --fr-shadow-2: 0 1px 3px rgba(0, 0, 0, 0.30), 0 6px 16px rgba(0, 0, 0, 0.40);

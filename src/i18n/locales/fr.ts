@@ -21,6 +21,7 @@ export const messages = {
   folderViewTrashFailed: 'Copie créée, mais impossible de déplacer l\'original vers la corbeille : ',
   folderViewMovePartialFail: 'Copie créée, mais certaines pièces jointes n’ont pas pu être copiées — les fichiers originaux ont été conservés : ',
   folderViewMoveCopyUnverified: 'Copie créée, mais la corbeille est indisponible et la copie n’a pas pu être vérifiée comme un fichier distinct au contenu identique — l’original a été conservé : ',
+  folderViewRenameStranded: 'Impossible de terminer le renommage. L’élément s’appelle maintenant « {name} ». Redonnez-lui son nom d’origine à la main.',
   // FR-OIF : Import folder (modal / notifications côté host)
   importFolderConfirm: 'Importer {count} éléments depuis ce dossier ?',
   importFolderConfirmProceed: 'Importer',
@@ -420,6 +421,7 @@ export const webviewMessages = {
   canvasEdgeEditLabel: 'Modifier le libellé',
   canvasEdgeMenuLabel: 'Flèche',
   canvasMenuLabel: 'Canevas',
+  canvasInsertMenuLabel: 'Placer ici',
   canvasLinkPickerLabel: 'Placer un lien',
   canvasLinkPickerSearch: 'Rechercher par nom',
   canvasLinkPickerIncludeSub: 'Inclure les sous-pages',
@@ -432,6 +434,7 @@ export const webviewMessages = {
   canvasReloadedExternal: 'Le canevas a été modifié en dehors de cet éditeur ; il a été rechargé. Votre dernière modification n’a pas été enregistrée.',
   // spec 20261207-0011-canvas-round2 D14: 選んだものの上に浮くパネル
   canvasFloatPanelLabel: 'Actions de la sélection',
+  canvasTypeToEdit: 'Tapez pour ajouter du texte à l’élément sélectionné',
   canvasRenameFrame: 'Renommer',
   canvasOpen: 'Ouvrir',
   canvasOpenInNewTab: 'Ouvrir dans un nouvel onglet',
@@ -463,6 +466,7 @@ export const webviewMessages = {
   canvasShapesSearch: 'Rechercher des formes',
   canvasShapesNoMatch: 'Aucune forme ne correspond',
   canvasShapesPickHint: 'Choisissez une forme à placer et relier (Échap pour annuler)',
+  canvasShapesPickPlaceHint: 'Choisissez une forme à placer (Échap pour annuler)',
   canvasShapeMore: 'Formes…',
   canvasShapeKind: 'Forme',
   canvasShapeGroupBasic: 'De base',
@@ -512,6 +516,10 @@ export const webviewMessages = {
   outlinerModeDatabase: 'Mode base de données',
   outlinerModeMindmap: 'Mode carte mentale',
   outlinerSwitchMode: 'Passer en {mode}',
+  outlinerPickDate: 'Choisir une date',   // spec 20261207-1300
+  outlinerPickTime: 'Choisir une heure',
+  outlinerShowOptions: 'Afficher toutes les options',
+  outlinerNoOptions: 'Aucune option pour l’instant — tapez pour en créer une',
   outlinerSearchPlaceholder: 'Rechercher... (ex. #tag, mot-clé, is:page)',
   outlinerClearSearch: 'Effacer la recherche',
   copy: 'Copier',

@@ -1084,18 +1084,24 @@
         return e;
     }
 
-    /** 線の点の端を dx, dy だけ動かす（spec 20261207-1140-canvas-lines: 線ごと動かす・矢印キー。付いている端は item に付いたまま）。動かした端の数を返す */
-    function moveEdges(canvas, ids, dx, dy) {
+    /**
+     * 線の点の端を dx, dy だけ動かす（spec 20261207-1140-canvas-lines: 線ごと動かす・矢印キー。付いている端は item に付いたまま）。動かした端の数を返す。
+     * base（{ 線の id: { from?: { x, y }, to?: { x, y } } } — 動かし始めたときの点）を渡すと、その点から dx, dy の所に置く（ドラッグの間に何度
+     * 置き直しても、足した端数が積もらない — spec 20261208-1204-canvas-shift-straighten: Shift で吸い付けた端数のある分だけ動かす）。base に
+     * 無い端は今の点から動かす
+     */
+    function moveEdges(canvas, ids, dx, dy, base) {
         assertWritable(canvas);
         var s = toSet(ids), n = 0;
         dx = num(dx, 0); dy = num(dy, 0);
         canvas.edges.forEach(function (e) {
             if (!s[e.id]) { return; }
+            var b = base && hasOwn(base, e.id) ? base[e.id] : null;
             ['from', 'to'].forEach(function (w) {
                 if (!isPointEnd(e, w)) { return; }
-                var p = e[w + 'Point'];
-                p.x = num(p.x, 0) + dx;
-                p.y = num(p.y, 0) + dy;
+                var p = e[w + 'Point'], o = b ? pointValue(b[w]) : null;
+                p.x = (o ? o.x : num(p.x, 0)) + dx;
+                p.y = (o ? o.y : num(p.y, 0)) + dy;
                 n++;
             });
         });
@@ -1940,6 +1946,19 @@
         return e ? edgeShape(itemMap(doc), e, 0) : null;
     }
 
+    /**
+     * 線 e の両端の基準の点（world）: 付く位置の点・中心（付く位置の無い端）・生存線の点線の上の付く高さ・点の端の点（無い端は null）。
+     * 2 つを結ぶ向きが線の向き（直線 — 付く位置の無い端は、この向きで箱の縁を切る）。折れ線の出口もこの点の高さ（横の辺）・横の位置（縦の
+     * 辺）なので、2 つを縦 / 横にそろえると曲がりが無くなる。spec 20261208-1204-canvas-shift-straighten: Shift で動かす item の線を水平 /
+     * 垂直にそろえる・Shift で引く線の端の角度を 0°・45°・90° に吸い付ける（webview）
+     * @returns {{ from: {x, y} | null, to: {x, y} | null }}
+     */
+    function edgeEndRefs(doc, e) {
+        var byId = itemMap(doc);
+        var a = e ? edgeEnd(byId, e, 'from') : null, b = e ? edgeEnd(byId, e, 'to') : null;
+        return { from: a ? endRef(a) : null, to: b ? endRef(b) : null };
+    }
+
     /** 形をなぞる点の並び（範囲・範囲選択に使う。曲線は segments 個に分ける） */
     function edgePathPoints(geo, segments) {
         if (!geo) { return []; }
@@ -2422,6 +2441,7 @@
         moveEdges: moveEdges,
         edgeGeometries: edgeGeometries,
         edgeGeometry: edgeGeometry,
+        edgeEndRefs: edgeEndRefs,
         edgePathPoints: edgePathPoints,
         edgeBounds: edgeBounds,
         freeEdgesInRect: freeEdgesInRect,

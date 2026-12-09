@@ -21,6 +21,7 @@ export const messages = {
   folderViewTrashFailed: '복사본은 생성되었지만 원본을 휴지통으로 이동하지 못했습니다: ',
   folderViewMovePartialFail: '복사본은 생성되었지만 일부 첨부 파일 복사에 실패하여 원본 파일을 유지했습니다: ',
   folderViewMoveCopyUnverified: '복사본은 생성되었지만 휴지통을 사용할 수 없고, 복사본이 내용이 같은 별도의 파일인지 확인하지 못해 원본 파일을 유지했습니다: ',
+  folderViewRenameStranded: '이름 바꾸기를 끝내지 못했습니다. 지금은 "{name}"(이)라는 이름으로 되어 있습니다. 직접 원래 이름으로 되돌려 주세요.',
   // FR-OIF: Import folder (호스트 모달 / 알림)
   importFolderConfirm: '이 폴더에서 {count}개 항목을 가져올까요?',
   importFolderConfirmProceed: '가져오기',
@@ -420,6 +421,7 @@ export const webviewMessages = {
   canvasEdgeEditLabel: '레이블 편집',
   canvasEdgeMenuLabel: '화살표',
   canvasMenuLabel: '캔버스',
+  canvasInsertMenuLabel: '여기에 배치',
   canvasLinkPickerLabel: '링크 배치',
   canvasLinkPickerSearch: '이름으로 찾기',
   canvasLinkPickerIncludeSub: '하위 페이지 포함',
@@ -432,6 +434,7 @@ export const webviewMessages = {
   canvasReloadedExternal: '캔버스가 이 편집기 밖에서 변경되어 다시 불러왔습니다. 마지막 변경은 저장되지 않았습니다.',
   // spec 20261207-0011-canvas-round2 D14: 選んだものの上に浮くパネル
   canvasFloatPanelLabel: '선택한 항목 작업',
+  canvasTypeToEdit: '입력하면 선택한 항목에 텍스트가 추가됩니다',
   canvasRenameFrame: '이름 바꾸기',
   canvasOpen: '열기',
   canvasOpenInNewTab: '새 탭에서 열기',
@@ -463,6 +466,7 @@ export const webviewMessages = {
   canvasShapesSearch: '도형 검색',
   canvasShapesNoMatch: '일치하는 도형이 없습니다',
   canvasShapesPickHint: '배치하고 연결할 도형을 선택하세요 (Esc로 취소)',
+  canvasShapesPickPlaceHint: '배치할 도형을 선택하세요 (Esc로 취소)',
   canvasShapeMore: '도형…',
   canvasShapeKind: '모양',
   canvasShapeGroupBasic: '기본',
@@ -512,6 +516,10 @@ export const webviewMessages = {
   outlinerModeDatabase: '데이터베이스 모드',
   outlinerModeMindmap: '마인드맵 모드',
   outlinerSwitchMode: '{mode}(으)로 전환',
+  outlinerPickDate: '날짜 선택',   // spec 20261207-1300
+  outlinerPickTime: '시간 선택',
+  outlinerShowOptions: '모든 옵션 표시',
+  outlinerNoOptions: '아직 옵션이 없습니다 — 입력하면 만들 수 있습니다',
   outlinerSearchPlaceholder: '검색... (예: #태그, 키워드, is:page)',
   outlinerClearSearch: '검색 지우기',
   copy: '복사',

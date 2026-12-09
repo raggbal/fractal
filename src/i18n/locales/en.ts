@@ -21,6 +21,7 @@ export const messages = {
   folderViewTrashFailed: 'Moved copy created, but failed to move the original to Trash: ',
   folderViewMovePartialFail: 'Moved copy created, but some attachments failed to copy — original files were kept: ',
   folderViewMoveCopyUnverified: 'Moved copy created, but Trash is unavailable and the copy could not be verified as a separate file with the same content, so the original was kept: ',
+  folderViewRenameStranded: 'Could not finish renaming. The item is now named "{name}". Rename it back by hand.',
   // FR-OIF: Import folder (host modal / notifications)
   importFolderConfirm: 'Import {count} items from this folder?',
   importFolderConfirmProceed: 'Import',
@@ -466,6 +467,7 @@ export const webviewMessages = {
   canvasEdgeEditLabel: 'Edit label',
   canvasEdgeMenuLabel: 'Arrow',
   canvasMenuLabel: 'Canvas',
+  canvasInsertMenuLabel: 'Place here',
   canvasLinkPickerLabel: 'Place link',
   canvasLinkPickerSearch: 'Search by name',
   canvasLinkPickerIncludeSub: 'Include subpages',
@@ -478,6 +480,7 @@ export const webviewMessages = {
   canvasReloadedExternal: 'The canvas was changed outside this editor, so it was reloaded. Your last change was not saved.',
   // spec 20261207-0011-canvas-round2 D14: 選んだものの上に浮くパネル
   canvasFloatPanelLabel: 'Selection actions',
+  canvasTypeToEdit: 'Type to add text to the selected item',
   canvasRenameFrame: 'Rename',
   canvasOpen: 'Open',
   canvasOpenInNewTab: 'Open in new tab',
@@ -509,6 +512,7 @@ export const webviewMessages = {
   canvasShapesSearch: 'Search shapes',
   canvasShapesNoMatch: 'No shapes match',
   canvasShapesPickHint: 'Choose a shape to place and connect (Esc to cancel)',
+  canvasShapesPickPlaceHint: 'Choose a shape to place (Esc to cancel)',
   canvasShapeMore: 'Shapes…',
   canvasShapeKind: 'Shape',
   canvasShapeGroupBasic: 'Basic',
@@ -558,6 +562,10 @@ export const webviewMessages = {
   outlinerModeDatabase: 'Database Mode',
   outlinerModeMindmap: 'Mindmap Mode',
   outlinerSwitchMode: 'Switch to {mode}',
+  outlinerPickDate: 'Pick a date',   // spec 20261207-1300
+  outlinerPickTime: 'Pick a time',
+  outlinerShowOptions: 'Show all options',
+  outlinerNoOptions: 'No options yet — type to add one',
   outlinerSearchPlaceholder: 'Search... (e.g. #tag, keyword, is:page)',
   outlinerClearSearch: 'Clear search',
   copy: 'Copy',

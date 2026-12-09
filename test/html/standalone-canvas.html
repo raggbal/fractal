@@ -143,6 +143,10 @@
         --fr-chip-pink-bg:   #FCE7F3;  --fr-chip-pink-fg:   #BE185D;
         --fr-chip-zinc-bg:   #F1F1F3;  --fr-chip-zinc-fg:   #52525B;
 
+        /* Canvas の付箋の icon の塗り（ツールバー・つなぐ候補・右クリックのメニュー）= 付箋の既定の色 yellow と同じ値（notes-color-palette.js —
+           ユーザーが選ぶ中身の色なのでテーマで変えない。spec 20261208-1213-canvas-empty-context-insert D3） */
+        --fr-color-canvas-sticky: #EAB308;
+
         /* Elevation（浮く面は影 + 1px の border を組みにする） */
         --fr-shadow-1: 0 1px 2px rgba(17, 17, 20, 0.06);
         --fr-shadow-2: 0 1px 3px rgba(17, 17, 20, 0.06), 0 6px 16px rgba(17, 17, 20, 0.10);
@@ -274,6 +278,8 @@
         --fr-chip-pink-bg:   #48273A;  --fr-chip-pink-fg:   #F9A8D4;
         --fr-chip-zinc-bg:   #39393D;  --fr-chip-zinc-fg:   #D4D4D8;
 
+        --fr-color-canvas-sticky: #EAB308;   /* 付箋の色 yellow と同じ（dark の浮く面 #2A2A2E の上で 7.45:1・chrome #18181B の上で 9.24:1） */
+
         --fr-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.30);
         --fr-shadow-2: 0 1px 3px rgba(0, 0, 0, 0.30), 0 6px 16px rgba(0, 0, 0, 0.40);
         --fr-shadow-3: 0 2px 6px rgba(0, 0, 0, 0.30), 0 12px 32px rgba(0, 0, 0, 0.50);
@@ -401,6 +407,8 @@
             --fr-chip-purple-bg: #3D2B51;  --fr-chip-purple-fg: #D8B4FE;
             --fr-chip-pink-bg:   #48273A;  --fr-chip-pink-fg:   #F9A8D4;
             --fr-chip-zinc-bg:   #39393D;  --fr-chip-zinc-fg:   #D4D4D8;
+
+            --fr-color-canvas-sticky: #EAB308;
 
             --fr-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.30);
             --fr-shadow-2: 0 1px 3px rgba(0, 0, 0, 0.30), 0 6px 16px rgba(0, 0, 0, 0.40);
@@ -683,6 +691,10 @@
 .canvas-icon { display: block; flex: 0 0 auto; width: 16px; height: 16px; stroke-width: 1.75; pointer-events: none; }
 .canvas-icon .canvas-icon-fill { fill: currentColor; fill-opacity: 0.3; }
 .canvas-icon .canvas-icon-nostroke { stroke: none; }
+/* spec 20261208-1213-canvas-empty-context-insert D3: 付箋の icon は付箋の既定の黄色で塗る（token は付箋の色 yellow と同じ値 — 暗いテーマでも
+   同じ黄色で浮く面の上で見える）。右下の折った所は線の色を薄く重ねる。四角の icon（rect）は枠だけのまま */
+.canvas-icon .canvas-icon-sticky { fill: var(--fr-color-canvas-sticky, #eab308); }
+.canvas-icon .canvas-icon-sticky-fold { fill: currentColor; fill-opacity: 0.3; }
 .canvas-zoom-label { min-width: 52px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .canvas-tool-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--fr-color-divider, rgba(0, 0, 0, 0.12)); }
 
@@ -1070,6 +1082,15 @@
     pointer-events: none;
 }
 .canvas-edge-temp { fill: none; stroke: var(--canvas-accent); stroke-width: 2; stroke-dasharray: 6 4; }
+/* spec 20261208-1204-canvas-shift-straighten D1: Shift で動かして線が水平 / 垂直に吸い付いている間の補助線（見えている所の端から端まで・
+   倍率によらず画面で 1px の破線 — 線・item より手前の .canvas-guides の中。位置は canvas.js の showSnapGuides） */
+.canvas-snap-guide {
+    fill: none;
+    stroke: var(--canvas-accent);
+    stroke-width: calc(1px * var(--canvas-inv-scale));
+    stroke-dasharray: calc(4px * var(--canvas-inv-scale)) calc(3px * var(--canvas-inv-scale));
+    pointer-events: none;
+}
 .canvas-edge-editor {
     position: absolute;
     z-index: 100002;
@@ -1272,8 +1293,10 @@
 .canvas-link-picker-status:empty { display: none; }
 
 /* --- 浮くパネル（round2 D14: 選んだものの上 — 上に余地が無ければ下 — に、選んだものでできる操作だけ。
-       docs/design/modern-2026.md §7.7 の浮く toolbar の形: ボタン 28 × 28・角 6px・icon 16px・群の区切り 1px × 16px） --- */
-.canvas-float-panel {
+       docs/design/modern-2026.md §7.7 の浮く toolbar の形: ボタン 28 × 28・角 6px・icon 16px・群の区切り 1px × 16px）。
+       何も無い所の右クリックの横のメニュー（spec 20261208-1213-canvas-empty-context-insert D1 — .canvas-context-menu--bar）も同じ見た目 --- */
+.canvas-float-panel,
+.canvas-context-menu.canvas-context-menu--bar {
     position: absolute;
     z-index: 6;   /* ヘッダーの toolbar（5）・ミニマップ（4）の上、候補・メニュー・ポップアップ（--fr-z-popup）の下 */
     display: flex;
@@ -1289,6 +1312,16 @@
     user-select: none;
     -webkit-user-select: none;
 }
+/* 横のメニューはメニュー（右クリックの縦のメニュー — .canvas-context-menu — と同じ高さ・横に並べる。縦のメニューの幅・高さの決まりは外す） */
+.canvas-context-menu.canvas-context-menu--bar {
+    z-index: var(--fr-z-popup, 400);
+    flex-direction: row;
+    min-width: 0;
+    max-height: none;
+    overflow: visible;
+}
+/* 横のメニューの今の項目（ポインタ・キーボード — focus はポインタに付いて動く）は hover と同じ塗り（縦のメニューと同じ決まり） */
+.canvas-context-menu--bar .canvas-float-btn:focus { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); color: var(--fr-color-text-primary, #18181b); }
 .canvas-float-panel[hidden], .canvas-float-pop[hidden] { display: none; }
 .canvas-float-btn {
     display: inline-flex;
@@ -2871,18 +2904,24 @@ if (typeof window !== 'undefined') {
         return e;
     }
 
-    /** 線の点の端を dx, dy だけ動かす（spec 20261207-1140-canvas-lines: 線ごと動かす・矢印キー。付いている端は item に付いたまま）。動かした端の数を返す */
-    function moveEdges(canvas, ids, dx, dy) {
+    /**
+     * 線の点の端を dx, dy だけ動かす（spec 20261207-1140-canvas-lines: 線ごと動かす・矢印キー。付いている端は item に付いたまま）。動かした端の数を返す。
+     * base（{ 線の id: { from?: { x, y }, to?: { x, y } } } — 動かし始めたときの点）を渡すと、その点から dx, dy の所に置く（ドラッグの間に何度
+     * 置き直しても、足した端数が積もらない — spec 20261208-1204-canvas-shift-straighten: Shift で吸い付けた端数のある分だけ動かす）。base に
+     * 無い端は今の点から動かす
+     */
+    function moveEdges(canvas, ids, dx, dy, base) {
         assertWritable(canvas);
         var s = toSet(ids), n = 0;
         dx = num(dx, 0); dy = num(dy, 0);
         canvas.edges.forEach(function (e) {
             if (!s[e.id]) { return; }
+            var b = base && hasOwn(base, e.id) ? base[e.id] : null;
             ['from', 'to'].forEach(function (w) {
                 if (!isPointEnd(e, w)) { return; }
-                var p = e[w + 'Point'];
-                p.x = num(p.x, 0) + dx;
-                p.y = num(p.y, 0) + dy;
+                var p = e[w + 'Point'], o = b ? pointValue(b[w]) : null;
+                p.x = (o ? o.x : num(p.x, 0)) + dx;
+                p.y = (o ? o.y : num(p.y, 0)) + dy;
                 n++;
             });
         });
@@ -3727,6 +3766,19 @@ if (typeof window !== 'undefined') {
         return e ? edgeShape(itemMap(doc), e, 0) : null;
     }
 
+    /**
+     * 線 e の両端の基準の点（world）: 付く位置の点・中心（付く位置の無い端）・生存線の点線の上の付く高さ・点の端の点（無い端は null）。
+     * 2 つを結ぶ向きが線の向き（直線 — 付く位置の無い端は、この向きで箱の縁を切る）。折れ線の出口もこの点の高さ（横の辺）・横の位置（縦の
+     * 辺）なので、2 つを縦 / 横にそろえると曲がりが無くなる。spec 20261208-1204-canvas-shift-straighten: Shift で動かす item の線を水平 /
+     * 垂直にそろえる・Shift で引く線の端の角度を 0°・45°・90° に吸い付ける（webview）
+     * @returns {{ from: {x, y} | null, to: {x, y} | null }}
+     */
+    function edgeEndRefs(doc, e) {
+        var byId = itemMap(doc);
+        var a = e ? edgeEnd(byId, e, 'from') : null, b = e ? edgeEnd(byId, e, 'to') : null;
+        return { from: a ? endRef(a) : null, to: b ? endRef(b) : null };
+    }
+
     /** 形をなぞる点の並び（範囲・範囲選択に使う。曲線は segments 個に分ける） */
     function edgePathPoints(geo, segments) {
         if (!geo) { return []; }
@@ -4209,6 +4261,7 @@ if (typeof window !== 'undefined') {
         moveEdges: moveEdges,
         edgeGeometries: edgeGeometries,
         edgeGeometry: edgeGeometry,
+        edgeEndRefs: edgeEndRefs,
         edgePathPoints: edgePathPoints,
         edgeBounds: edgeBounds,
         freeEdgesInRect: freeEdgesInRect,
@@ -5289,10 +5342,20 @@ if (typeof window !== 'undefined') {
 //   'canvasLinkCandidates'     { requestId, candidates:[{ url, title, kind, sub, context }] }  「リンクを置く」の候補（round2 D5。
 //                              sub = .out の page・md のサブページ —「サブページも含める」を外すと出さない）
 //
-// 右クリック（round2 D4 / D5）: 線の上 = 線のメニュー（矢印・向き・線の種類・太さ・色・ラベル・削除）、ほか = 「リンクを置く…」。
+// 右クリック（round2 D4 / D5）: 線の上 = 線のメニュー（矢印・向き・線の種類・太さ・色・ラベル・削除）、ほか = 置くものの横のメニュー。
+//   何も無い所（spec 20261208-1213-canvas-empty-context-insert D1 / D2）: 右クリックした所に、浮くパネルと同じ見た目の横のボタン（付箋・
+//   テキスト・四角・丸・ひし形・図形…・画像・ファイル・リンクを置く…）。選ぶと右クリックした所を真ん中にして今のレイヤーに置いて選ぶ
+//   （付箋・テキストはそのまま文字の入力・1 回の undo。図形… = 図形の一覧で選ぶ形 / 画像・ファイル = 選ぶ画面 / リンク = リンクのポップアップ
+//   の後に同じ所へ）。←→・Home / End・Enter・Esc でも選べ、出ている間のキーはメニューだけが受ける（openCanvasMenu — 右クリックの
+//   メニューと同じ口: openContextMenu の bar）。レイヤーが 2 枚からの item の上は今までどおり「リンクを置く…」+「レイヤーへ移す」
 // キー（round2 D7）: 矢印 = 10px（Shift 50px — 押し続けは 1 回の undo）/ Cmd+矢印（Windows・Linux は Ctrl）= その向きに足す候補
 //   （Cmd を押したまま 2 つの矢印 = 斜め）/ Option+矢印 = その向きのいちばん近い item / Tab・Shift+Tab = 次・前の item /
 //   Enter = 文字を書く / Esc = 書くのをやめて選んだまま。ポップアップ・メニューが出ている間のキーはそれだけが受ける。
+// 選んだまま書き始める（spec 20261208-1200-canvas-type-to-edit）: 文字を持つもの（付箋・テキスト・図形 — クラスは名前の区画・フレームの
+//   名前）を 1 つだけ選んでいて、修飾キー（Cmd / Ctrl / Alt）の無い文字のキー = 書き始めて末尾に足す。スペース（パン）・Delete /
+//   Backspace・Enter・L（線を引くモード — IME を通らないキー。IME が受けた L はほかの文字と同じく変換）は今までどおり。その間の focus は
+//   root の shadow の中の見えない受け口（contenteditable — 編集できない所に focus があると IME が働かない）。日本語の変換は受け口で
+//   始まり、確定した文字を item の末尾へ足す（変換の途中で focus を動かすと IME が変換をやめて最初の文字が消える — syncTypeReceiver）。
 // キー: canvas が処理したショートカット（undo / redo / 全選択 / ズーム / 削除・矢印）は外へ流さない（stopPropagation）。
 //   VS Code の webview は keydown を workbench に転送し、custom editor の 'undo' が TextDocument を戻す（二重の undo）。
 //   Notes では document の受け口（md editor の global shortcut 等）が隠れた面に効くのを防ぐ。
@@ -5350,6 +5413,12 @@ if (typeof window !== 'undefined') {
     var UNDO_LIMIT = 200;
     var DRAG_THRESHOLD = 3;
     /**
+     * spec 20261208-1204-canvas-shift-straighten D4: Shift で押した item・線は、画面でこれだけ動いて初めてドラッグにする（Shift+クリックの
+     * 押した手の揺れで動かさない — Shift のドラッグは線をそろえる所へ吸い付くので、3px の揺れでも大きく飛ぶ。動かさずに離せば今までの
+     * Shift+クリック: 選んでいるものは外し、選んでいないものは足す）
+     */
+    var SHIFT_DRAG_THRESHOLD = 8;
+    /**
      * spec 20261207-1140-canvas-lines D5: 端の丸は、押した所（と元の端）から画面でこれだけ離れて初めて付け直し・引きはがしにする
      * （丸は item の縁の上にあり、押しただけの揺れ・item を動かそうと掴んだ手元で付き方を変えない）
      */
@@ -5375,6 +5444,13 @@ if (typeof window !== 'undefined') {
     var IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
     /** 編集中（付箋・ラベル）に Cmd / Ctrl と組み合わせても編集欄が持つキー（文字の undo・コピー・カーソル移動） */
     var EDIT_OWNED_MOD_KEYS = { z: 1, y: 1, a: 1, c: 1, v: 1, x: 1, arrowleft: 1, arrowright: 1, arrowup: 1, arrowdown: 1, backspace: 1, delete: 1, home: 1, end: 1 };
+    /** 文字を書ける item の種類（Enter・ダブルクリック・選んだまま打つ — startEdit / typeTarget。フレームは名前・クラスは区画） */
+    var TEXT_ITEM_TYPES = ['sticky', 'text', 'shape', 'frame'];
+    /**
+     * 選んだまま書き始める受け口（spec 20261208-1200-canvas-type-to-edit — buildTypeReceiver）を入れる root の shadow root（container → shadow）。
+     * 同じ container で init し直しても attachShadow は 2 度できないので、最初のものを使い回す
+     */
+    var TYPE_RECEIVER_SHADOWS = typeof WeakMap === 'function' ? new WeakMap() : null;
     /** 矢印キーの向き（round2 D7） */
     var ARROW_DIRS = { ArrowLeft: { dx: -1, dy: 0 }, ArrowRight: { dx: 1, dy: 0 }, ArrowUp: { dx: 0, dy: -1 }, ArrowDown: { dx: 0, dy: 1 } };
     /** 矢印キーで動かす幅（round2 D7: 10px・Shift で 50px） */
@@ -5396,6 +5472,11 @@ if (typeof window !== 'undefined') {
     var LINK_CANDIDATES_MAX = 5000;
     /** つなぐハンドルの辺（CanvasRender.CONNECT_SIDES）→ クリックで足す向き（round2 D13 — Cmd+矢印の向きと同じ形） */
     var HANDLE_DIRS = { top: { dx: 0, dy: -1 }, right: { dx: 1, dy: 0 }, bottom: { dx: 0, dy: 1 }, left: { dx: -1, dy: 0 } };
+    /**
+     * 何も無い所の右クリックの横のメニューの並び（spec 20261208-1213-canvas-empty-context-insert D1 — 群の間に区切り。kind はつなぐ候補の
+     * connectChoices の kind）
+     */
+    var INSERT_MENU_GROUPS = [['sticky', 'text'], ['rect', 'ellipse', 'diamond', 'shapes'], ['image', 'file', 'link']];
 
     // 浮くパネル（round2 D14）
     /**
@@ -5490,8 +5571,11 @@ if (typeof window !== 'undefined') {
         startArrow: [['path', { d: 'M4 12h16' }], ['path', { d: 'M9 7l-5 5 5 5' }]],
         endArrow: [['path', { d: 'M4 12h16' }], ['path', { d: 'M15 7l5 5-5 5' }]],
         reverse: [['path', { d: 'M8 3 4 7l4 4' }], ['path', { d: 'M4 7h16' }], ['path', { d: 'm16 21 4-4-4-4' }], ['path', { d: 'M20 17H4' }]],
-        // つなぐ先の候補（Lucide sticky-note / type / square / circle / diamond）
-        sticky: [['path', { d: 'M15.5 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z' }], ['path', { d: 'M15 3v4a2 2 0 0 0 2 2h4' }]],
+        // つなぐ先の候補（Lucide sticky-note / type / square / circle / diamond）。spec 20261208-1213-canvas-empty-context-insert D3: 付箋は
+        // 付箋の既定の黄色で塗り（canvas.css の .canvas-icon-sticky — token --fr-color-canvas-sticky）、右下の角を折った形（Lucide sticky-note を
+        // 上下に返したもの。折った所は線の色を薄く重ねる）— 枠だけの四角（rect）と見分ける。ツールバー・つなぐ候補・右クリックのメニューで同じ
+        sticky: [['path', { d: 'M15.5 21H5a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2h14a2 2 0 0 1 2 2v10.5L15.5 21Z', 'class': 'canvas-icon-sticky' }],
+            ['path', { d: 'M15 21v-4a2 2 0 0 1 2-2h4', 'class': 'canvas-icon-sticky-fold' }]],
         text: [['path', { d: 'M4 7V4h16v3' }], ['path', { d: 'M9 20h6' }], ['path', { d: 'M12 4v16' }]],
         rect: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }]],
         ellipse: [['circle', { cx: '12', cy: '12', r: '10' }]],
@@ -5567,11 +5651,13 @@ if (typeof window !== 'undefined') {
             return b;
         }
         function sep() { toolbar.appendChild(el('span', 'canvas-tool-sep')); }
-        btn('add-sticky', '▢', msg('canvasAddSticky', 'Sticky note'), { 'data-edit': '1' });
-        btn('add-text', 'T', msg('canvasAddText', 'Text'), { 'data-edit': '1' });
-        btn('add-shape', '□', msg('canvasAddRect', 'Rectangle'), { 'data-shape': 'rect', 'data-edit': '1' });
-        btn('add-shape', '○', msg('canvasAddEllipse', 'Ellipse'), { 'data-shape': 'ellipse', 'data-edit': '1' });
-        btn('add-shape', '◇', msg('canvasAddDiamond', 'Diamond'), { 'data-shape': 'diamond', 'data-edit': '1' });
+        // spec 20261208-1213-canvas-empty-context-insert D3: 付箋・テキスト・四角・丸・ひし形はつなぐ候補・右クリックのメニューと同じ icon
+        // （ICONS — 付箋は黄色の塗りと折った角、四角は枠だけ。▢ と □ の文字では見分けがつかなかった）
+        iconBtn('add-sticky', 'sticky', msg('canvasAddSticky', 'Sticky note'), { 'data-edit': '1' });
+        iconBtn('add-text', 'text', msg('canvasAddText', 'Text'), { 'data-edit': '1' });
+        iconBtn('add-shape', 'rect', msg('canvasAddRect', 'Rectangle'), { 'data-shape': 'rect', 'data-edit': '1' });
+        iconBtn('add-shape', 'ellipse', msg('canvasAddEllipse', 'Ellipse'), { 'data-shape': 'ellipse', 'data-edit': '1' });
+        iconBtn('add-shape', 'diamond', msg('canvasAddDiamond', 'Diamond'), { 'data-shape': 'diamond', 'data-edit': '1' });
         // spec 20261207-1142-canvas-shapes-uml D2: 左の図形の一覧の開け閉め（押した状態 = 開いている。読み取り専用では置けないので押せない）
         iconBtn('shapes', 'shapes', msg('canvasShapes', 'Shapes'), { 'data-edit': '1', 'aria-pressed': 'false' });
         btn('add-frame', '⬚', msg('canvasAddFrame', 'Frame'), { 'data-edit': '1' });
@@ -5653,6 +5739,12 @@ if (typeof window !== 'undefined') {
         var guides = R.svgEl('svg', { 'class': 'canvas-guides', width: '1', height: '1' });
         var tempLine = R.svgEl('path', { 'class': 'canvas-edge-temp', d: '' });
         guides.appendChild(tempLine);
+        // spec 20261208-1204-canvas-shift-straighten D1: Shift で動かして線が縦（v — x をそろえた）/ 横（h — y をそろえた）に吸い付いている
+        // 間の補助線（showSnapGuides）
+        var snapGuideV = R.svgEl('line', { 'class': 'canvas-snap-guide canvas-snap-guide--v', display: 'none' });
+        var snapGuideH = R.svgEl('line', { 'class': 'canvas-snap-guide canvas-snap-guide--h', display: 'none' });
+        guides.appendChild(snapGuideV);
+        guides.appendChild(snapGuideH);
         var overlay = el('div', 'canvas-overlay');
         world.appendChild(itemsLayer);
         world.appendChild(svg);
@@ -5710,17 +5802,67 @@ if (typeof window !== 'undefined') {
         container.appendChild(body);
         container.appendChild(minimap);
         container.appendChild(notice);
+        // spec 20261208-1200-canvas-type-to-edit: 選んだまま書き始める受け口（root の shadow の中 — 作れなければ null: 文字のキーで書き始めるのは
+        // root の keydown のまま。IME は働かない）
+        var typeRx = buildTypeReceiver(container);
 
         return {
+            typeReceiver: typeRx ? typeRx.el : null, typeShadow: typeRx ? typeRx.shadow : null,
             root: container, toolbar: toolbar, colorBtn: colorBtn, palettePop: palettePop, fileInput: fileInput, anyFileInput: anyFileInput,
             edgeStylePop: edgeStylePop, zoomLabel: zoomLabel, banner: banner, notice: notice, viewport: viewport, world: world,
             itemsLayer: itemsLayer, svg: svg, edgesGroup: edgesGroup, tempLine: tempLine, guides: guides, overlay: overlay,
+            snapGuideV: snapGuideV, snapGuideH: snapGuideH,
             rubber: rubber, minimap: minimap, miniCanvas: miniCanvas, floatPanel: floatPanel, floatPop: floatPop,
             // レイヤー（spec 20261207-1141-canvas-layers）: 一覧・行の入れ物・並べ替えの線・線のレイヤーごとの svg（0 = buildDom の svg）
             layersPanel: layersPanel, layersList: layersList, layersDrop: layersDrop, edgeLayers: [{ svg: svg, group: edgesGroup }],
             // 図形の一覧（spec 20261207-1142-canvas-shapes-uml D2 — 中身は buildShapesPanel）
             shapesPanel: shapesPanel
         };
+    }
+
+    /**
+     * 選んだまま書き始める受け口（spec 20261208-1200-canvas-type-to-edit D1）: root の shadow root の中の見えない div。書き始める相手
+     * （typeTarget）を選んでいる間はここに focus を置く（syncTypeReceiver で contenteditable にする — 編集できない所に focus があると IME が
+     * 働かず、ローマ字がそのまま来る）。shadow の中なので document.activeElement・キーや clipboard のイベントの target は root のまま
+     * （今までの「root に focus」の判定・Tab・onCopy / onPaste はそのまま）。root の子は slot で今までどおり描く。shadow root を作れない
+     * container（別の shadow を持つ等）は null
+     */
+    function buildTypeReceiver(container) {
+        if (!TYPE_RECEIVER_SHADOWS || typeof container.attachShadow !== 'function') { return null; }
+        var shadow = TYPE_RECEIVER_SHADOWS.get(container);
+        if (!shadow) {
+            try { shadow = container.attachShadow({ mode: 'open' }); } catch (e) { return null; }
+            shadow.appendChild(document.createElement('slot'));
+            TYPE_RECEIVER_SHADOWS.set(container, shadow);
+        }
+        // 前の init の受け口（listener は destroy で外した）は残さない
+        var olds = shadow.querySelectorAll('.canvas-type-receiver');
+        for (var i = 0; i < olds.length; i++) { olds[i].parentNode.removeChild(olds[i]); }
+        var r = el('div', 'canvas-type-receiver', {
+            tabindex: '-1', spellcheck: 'false', autocapitalize: 'off', 'aria-label': msg('canvasTypeToEdit', 'Type to add text to the selected item')
+        });
+        // 見えない・押せない（document の CSS は shadow の中に効かないので style で）。変換の間だけ見せる（showTypeComposition）
+        var st = r.style;
+        st.position = 'absolute';
+        st.left = '0px';
+        st.top = '0px';
+        st.zIndex = '2147483000';
+        st.minWidth = '1px';
+        st.minHeight = '1em';
+        st.margin = '0';
+        st.padding = '0';
+        st.border = '0';
+        st.outline = 'none';
+        st.background = 'transparent';
+        st.whiteSpace = 'pre-wrap';
+        st.overflowWrap = 'anywhere';
+        st.opacity = '0';
+        st.pointerEvents = 'none';
+        st.caretColor = 'transparent';
+        st.userSelect = 'text';
+        st.webkitUserSelect = 'text';
+        shadow.appendChild(r);
+        return { shadow: shadow, el: r };
     }
 
     // ── 読み込み ──
@@ -5797,6 +5939,7 @@ if (typeof window !== 'undefined') {
         updateToolbar();
         requestLinkResolution();
         requestFileResolution();
+        syncTypeReceiver();   // 選んだまま書き始める受け口（spec 20261208-1200-canvas-type-to-edit）を選んだもの・読み取り専用に合わせる
     }
 
     /** 線を描く（レイヤーごとの svg へ — spec 20261207-1141-canvas-layers D6。doc = 描く中身 — 端の丸を動かしている間は写し） */
@@ -5861,6 +6004,7 @@ if (typeof window !== 'undefined') {
         R.renderSelectionOverlay(S.dom.overlay, S.doc, c);
         updateToolbar();
         updateFloatPanel();
+        syncTypeReceiver();
     }
 
     /** 表示位置・倍率を反映する。浮くパネルも付いていく（render もここを通る — 中身・状態もここで出し直す） */
@@ -5869,6 +6013,11 @@ if (typeof window !== 'undefined') {
         S.dom.world.style.transform = 'translate(' + v.x + 'px,' + v.y + 'px) scale(' + v.scale + ')';
         S.dom.root.style.setProperty('--canvas-inv-scale', String(1 / v.scale));
         S.dom.zoomLabel.textContent = Math.round(v.scale * 100) + '%';
+        if (S.snapGuides) { showSnapGuides(S.snapGuides); }   // 補助線は見えている所の端から端まで（spec 20261208-1204-canvas-shift-straighten D1）
+        // 選んだまま変換している途中（spec 20261208-1200-canvas-type-to-edit D1）: 変換中の文字を item の文字の末尾へ置き直す（パン・ズームで
+        // item が動く — 位置と、倍率に合わせた字の大きさ。受け口は root の座標なので world と一緒には動かない）
+        var tc = S.typeComposing && S.typeComposing.id ? M.findItem(S.doc, S.typeComposing.id) : null;
+        if (tc) { showTypeComposition(tc); }
         scheduleMinimap();
         scheduleViewSave();
         updateFloatPanel();
@@ -6519,24 +6668,26 @@ if (typeof window !== 'undefined') {
     /**
      * 文字を書き始める。section = クラスの区画（spec 20261207-1142-canvas-shapes-uml D3 — 0 = 名前・1 = 属性・2 = 操作。クラスでなければ
      * 使わない）。区画ごとに書く（Enter = 改行・Cmd+Enter / Esc で決める・Tab / Shift+Tab で次 / 前の区画 — onKeyDown）。この版が書けない
-     * 区画（新しい版の形の区画 — 正典 CanvasModel.isEditableClassSection。空に見える）では書き始めない（書くと中身が黙って消える）
+     * 区画（新しい版の形の区画 — 正典 CanvasModel.isEditableClassSection。空に見える）では書き始めない（書くと中身が黙って消える）。
+     * 書き始めたら true
      */
     function startEdit(id, section) {
-        if (S.readOnly) { return; }
+        if (S.readOnly) { return false; }
         var it = M.findItem(S.doc, id);
-        if (!it || ['sticky', 'text', 'shape', 'frame'].indexOf(it.type) < 0) { return; }
+        if (!it || TEXT_ITEM_TYPES.indexOf(it.type) < 0) { return false; }
         var sec = M.isClassShape(it) ? Math.max(0, Math.min(2, Math.floor(Number(section) || 0))) : null;
-        if (sec !== null && !M.isEditableClassSection(it, sec)) { return; }
+        if (sec !== null && !M.isEditableClassSection(it, sec)) { return false; }
         cancelEdit();
         var entry = S.itemCache[id];
         var t = sec !== null && entry ? entry.el.querySelector('.canvas-class-section[data-section="' + sec + '"]') : textElOf(id);
-        if (!t) { return; }
+        if (!t) { return false; }
         S.editing = { kind: 'item', id: id, el: t, section: sec };
         S.dom.overlay.textContent = '';
         S.itemCache[id].el.classList.add('canvas-item--editing');
         makeEditable(t);
         placeCaretAtEnd(t);
         updateFloatPanel();   // 書いている間は浮くパネルを隠す（ハンドルと同じ — 書き終えた render で戻る）
+        return true;   // 書き始めた（選んだまま打った文字を足す — typeIntoItem）
     }
 
     function makeEditable(t) {
@@ -6635,6 +6786,238 @@ if (typeof window !== 'undefined') {
         render();
         makeEditable(box);
         placeCaretAtEnd(box);
+    }
+
+    // ── 選んだまま書き始める（spec 20261208-1200-canvas-type-to-edit）──
+
+    /**
+     * 選んだまま打つと書き始める相手（D1 / D2）: 1 つだけ選んだ（線も選んでいない）、文字を書ける item（付箋・テキスト・図形・フレーム —
+     * TEXT_ITEM_TYPES）で、選べるレイヤーにあるもの（非表示・ロックは選べない — canPick）。読み取り専用・書いている間・線を引くモードの
+     * 間は null（リンクカード・画像・ファイルのカード・2 つ以上を選んでいるときも — キーは外へ通す）
+     */
+    function typeTarget() {
+        if (!S || S.readOnly || S.editing || S.lineMode) { return null; }
+        var ids = selectedIds();
+        if (ids.length !== 1 || Object.keys(S.selectedEdges).length) { return null; }
+        var it = M.findItem(S.doc, ids[0]);
+        if (!it || TEXT_ITEM_TYPES.indexOf(it.type) < 0 || !canPick(M.layerInfo(S.doc), it)) { return null; }
+        return it;
+    }
+
+    /** 受け口に focus があるか（document.activeElement は root のまま — shadow の中は shadow root で見る） */
+    function typeReceiverFocused() {
+        return !!(S && S.dom.typeReceiver && S.dom.typeShadow.activeElement === S.dom.typeReceiver);
+    }
+
+    /**
+     * 受け口の focus を選んだものに合わせる（D1）。canvas の面（root か受け口）に focus があるときだけ動かす — ツールバー・パネル・外の面
+     * （ツリーなど）の focus は奪わない。書き始める相手がある = 受け口（編集できる要素なので IME が働き、最初のキーから変換が受け口で
+     * 始まる）、無い = root（IME を働かせない — L・スペースなどのキーは今までどおり来る）。変換の途中は動かさない（focus を動かすと IME が
+     * 変換をやめて、打ち始めた文字が消える — 書き始めるのは確定した後: onTypeCompositionEnd）
+     */
+    function syncTypeReceiver() {
+        var rc = S && S.dom.typeReceiver;
+        if (!rc || S.typeComposing) { return; }
+        var it = typeTarget();
+        if (!it) {
+            if (typeReceiverFocused()) { S.dom.root.focus({ preventScroll: true }); }
+            if (rc.hasAttribute('contenteditable')) { rc.removeAttribute('contenteditable'); }
+            return;
+        }
+        if (document.activeElement !== S.dom.root) { return; }
+        placeTypeReceiver(it);
+        if (typeReceiverFocused()) { return; }
+        if (rc.getAttribute('contenteditable') !== 'true') { rc.setAttribute('contenteditable', 'true'); }
+        if (rc.firstChild) { rc.textContent = ''; }
+        try { rc.focus({ preventScroll: true }); } catch (e) { rc.focus(); }
+    }
+
+    /**
+     * 受け口を書き始める相手の文字の末尾へ置く（IME の候補の窓・変換中の文字がそこに出る）。root の見えている中に収める（外にあると
+     * 変換の間にブラウザが root をスクロールして見せようとする）
+     */
+    function placeTypeReceiver(it) {
+        var rc = S.dom.typeReceiver, t = it ? textElOf(it.id) : null;
+        if (!rc || !t) { return; }
+        var p = textEndPoint(t);
+        var root = S.dom.root, rr = root.getBoundingClientRect();
+        var w = root.clientWidth, h = root.clientHeight;
+        var x = Math.max(0, Math.min(p.x - rr.left - root.clientLeft, w - 2));
+        var y = Math.max(0, Math.min(p.y - rr.top - root.clientTop, h - p.h));
+        rc.style.left = x + 'px';
+        rc.style.top = y + 'px';
+        rc.style.maxWidth = Math.max(2, w - x) + 'px';
+    }
+
+    /** 文字の要素 t の末尾（カーソルを置く所）の画面の位置 { x, y = 行の上, h = 行の高さ }。空なら書き始めの所（左・真ん中・右の揃え） */
+    function textEndPoint(t) {
+        var cs = window.getComputedStyle(t), sc = S.view.scale;
+        var lh = parseFloat(cs.lineHeight);
+        var h = (isFinite(lh) ? lh : (parseFloat(cs.fontSize) || 14) * 1.4) * sc;
+        var node = t.lastChild;
+        while (node && node.nodeType !== 3) { node = node.lastChild; }
+        if (node && node.data.length) {
+            try {
+                var r = document.createRange();
+                r.setStart(node, node.data.length - 1);
+                r.setEnd(node, node.data.length);
+                var rects = r.getClientRects();
+                var b = rects.length ? rects[rects.length - 1] : null;
+                if (b && (b.width || b.height)) { return { x: b.right, y: b.top + b.height / 2 - h / 2, h: h }; }
+            } catch (e) { /* 下の書き始めの所 */ }
+        }
+        var eb = t.getBoundingClientRect(), align = cs.textAlign;
+        var x = align === 'center' ? eb.left + eb.width / 2
+            : (align === 'right' || align === 'end') ? eb.right - (parseFloat(cs.paddingRight) || 0) * sc
+                : eb.left + (parseFloat(cs.paddingLeft) || 0) * sc;
+        return { x: x, y: eb.top + (parseFloat(cs.paddingTop) || 0) * sc, h: h };
+    }
+
+    /** 変換の間だけ受け口を見せる（書き始める相手の文字と同じ字・大きさ — 変換中の文字が今の文字の末尾に続いて見える。D1） */
+    function showTypeComposition(it) {
+        var rc = S.dom.typeReceiver, t = textElOf(it.id);
+        if (t) {
+            var cs = window.getComputedStyle(t), sc = S.view.scale, lh = parseFloat(cs.lineHeight);
+            rc.style.fontFamily = cs.fontFamily;
+            rc.style.fontWeight = cs.fontWeight;
+            rc.style.fontStyle = cs.fontStyle;
+            rc.style.fontSize = ((parseFloat(cs.fontSize) || 14) * sc) + 'px';
+            rc.style.lineHeight = isFinite(lh) ? (lh * sc) + 'px' : 'normal';
+            rc.style.color = cs.color;
+        }
+        placeTypeReceiver(it);
+        rc.style.opacity = '1';
+        rc.style.caretColor = '';
+    }
+
+    function hideTypeComposition() {
+        var rc = S.dom.typeReceiver;
+        rc.style.opacity = '0';
+        rc.style.caretColor = 'transparent';
+    }
+
+    /** item（id）に書き始めて（カーソルは末尾）text を足す（D1 — 打った文字・確定した変換）。書き始められなければ false */
+    function typeIntoItem(id, text) {
+        if (!startEdit(id)) { return false; }
+        var ed = S.editing, done = false;
+        try { done = document.execCommand('insertText', false, text); } catch (e) { done = false; }
+        if (!done && S.editing === ed) {
+            ed.el.appendChild(document.createTextNode(text));
+            placeCaretAtEnd(ed.el);
+        }
+        return true;
+    }
+
+    /**
+     * 書き始めずに item の文字の末尾へ text を足す（1 回の undo）。変換の途中でほかを押した（focus が外へ移る）・相手が変わったとき —
+     * 確定した文字を失わない。クラスは名前の区画（= text）。足せる相手でなければ（canAppendTypedText）何もしない
+     */
+    function appendTypedText(id, text) {
+        var it = M.findItem(S.doc, id);
+        if (!it || S.readOnly || !canAppendTypedText(it)) { return; }
+        change(function () { applyEditedText({ kind: 'item', id: id, section: null }, (it.text || '') + text); });
+    }
+
+    /**
+     * 選んだまま打った・変換していた文字を、書き始めずに末尾へ足せる item か（appendTypedText・destroy）: 文字を書ける種類で、選べる
+     * レイヤーにある（変換の途中でロック・非表示になったレイヤーの item には書かない — 一覧の鍵・目・undo。ロックのレイヤーは書けない —
+     * spec 20261207-1141-canvas-layers D5）。読み取り専用は呼ぶ側で見る
+     */
+    function canAppendTypedText(it) {
+        return !!it && TEXT_ITEM_TYPES.indexOf(it.type) >= 0 && canPick(M.layerInfo(S.doc), it);
+    }
+
+    /**
+     * 受け口の変換をやめて、変換中の文字を捨てる（外の変更で読み直すとき — 書いている途中の文字を捨てるのと同じ: onHostMessage の
+     * updateData）。受け口から focus を外して IME の変換を終わらせる（確定は onTypeCompositionEnd が捨てる — typeComposing が null）。
+     * 外す先の無い blur（onTypeReceiverBlur は受け口に戻さない — 変換が確実に終わる）の後で root へ。書き始める相手を選んでいれば
+     * 受け口に戻る（onRootFocus・読み直した後の render の syncTypeReceiver — 新しい変換はそこから）
+     */
+    function discardTypeComposition() {
+        if (!S.typeComposing) { return; }
+        S.typeComposing = null;
+        var rc = S.dom.typeReceiver;
+        if (!rc) { return; }
+        hideTypeComposition();
+        if (typeReceiverFocused()) {
+            rc.blur();
+            S.dom.root.focus({ preventScroll: true });
+        }
+        if (rc.firstChild) { rc.textContent = ''; }
+    }
+
+    /** 押した keydown が Cmd / Ctrl / Alt と一緒か（AltGr で打つ文字 — Windows・Linux の Ctrl+Alt — は除く） */
+    function hasShortcutMod(e) {
+        if (e.metaKey) { return true; }
+        return !!((e.ctrlKey || e.altKey) && !(e.getModifierState && e.getModifierState('AltGraph')));
+    }
+
+    /** 文字のキー（D1）: 1 文字（スペース・制御文字を除く）で、Cmd / Ctrl / Alt を押していない */
+    function isTypedCharKey(e) {
+        var k = e.key;
+        if (typeof k !== 'string' || k === ' ' || hasShortcutMod(e)) { return false; }
+        if (k.length === 2) { return /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(k); }
+        return k.length === 1 && k.charCodeAt(0) >= 0x20 && k.charCodeAt(0) !== 0x7f;
+    }
+
+    /** root に focus が来た（押した・Tab・root.focus()。受け口から来たときは来ない — onTypeReceiverBlur）: 相手を選んでいれば受け口へ */
+    function onRootFocus() { if (S) { syncTypeReceiver(); } }
+
+    /**
+     * 受け口から focus が root（自分の host）へ移る（canvas の面を押した・root.focus()）: 書き始める相手を選んでいれば受け口に戻す（blur の
+     * 中で focus し直すと root への移動は止まる）。ほかへ移るとき（ツールバー・パネル・書き始めた item・外の面）はそのまま
+     */
+    function onTypeReceiverBlur(e) {
+        if (!S || e.relatedTarget !== S.dom.root || S.typeComposing || !typeTarget()) { return; }
+        var rc = S.dom.typeReceiver;
+        try { rc.focus({ preventScroll: true }); } catch (err) { rc.focus(); }
+    }
+
+    /** 受け口で変換が始まった（D1）: 書き始める相手を覚え、変換中の文字をその文字の末尾に見せる（focus は動かさない） */
+    function onTypeCompositionStart() {
+        var it = typeTarget();
+        S.typeComposing = { id: it ? it.id : null, interrupted: false };
+        if (it) { showTypeComposition(it); }
+    }
+
+    /**
+     * 受け口の変換が確定した・やめた（D1）: 確定した文字で書き始める（カーソルは末尾 — 続けて打てる）。変換の途中でほかを押した
+     * （interrupted — focus が外へ移る途中）・相手が変わったときは、書き始めずに末尾へ足すだけ（打った文字を失わない）。
+     * 受け口の中身は確定の処理が終わってから空にする（outliner の受け口と同じ）
+     */
+    function onTypeCompositionEnd(e) {
+        var c = S.typeComposing, rc = S.dom.typeReceiver;
+        S.typeComposing = null;
+        hideTypeComposition();
+        setTimeout(function () { if (S && S.dom.typeReceiver === rc && !S.typeComposing) { rc.textContent = ''; } }, 0);
+        var data = e && e.data ? String(e.data) : '';
+        if (data && c && c.id) {
+            var it = typeTarget();
+            if (!c.interrupted && it && it.id === c.id && typeReceiverFocused() && typeIntoItem(c.id, data)) { return; }
+            appendTypedText(c.id, data);
+        }
+        syncTypeReceiver();
+    }
+
+    /**
+     * 受け口に文字が入る経路（D1）: 変換（insertCompositionText — 止められない）のほかは受け口に入れない。keydown で扱わなかった文字の入力
+     * （絵文字の一覧・音声入力など）は書き始めて末尾に足す。Cmd / Ctrl / Alt と一緒に押したキーの文字（Option+文字）・空白だけ（スペースは
+     * パン — IME が先に受けて全角の空白を入れる環境）は何もしない（D1 / D2）
+     */
+    function onTypeBeforeInput(e) {
+        var t = e.inputType || '';
+        if (t === 'insertCompositionText' || S.typeComposing) { return; }
+        e.preventDefault();
+        if ((t === 'insertText' || t === 'insertReplacementText') && e.data && !/^\s+$/.test(e.data) && !S.typeKeyMod) {
+            var it = typeTarget();
+            if (it) { typeIntoItem(it.id, String(e.data)); }
+        }
+    }
+
+    /** 止められなかった入力で受け口に文字が残ったら消す（変換の間を除く） */
+    function onTypeInput() {
+        var rc = S.dom.typeReceiver;
+        if (!S.typeComposing && rc.firstChild) { rc.textContent = ''; }
     }
 
     // ── 消す・並べ替え・色 ──
@@ -7564,23 +7947,35 @@ if (typeof window !== 'undefined') {
 
     /**
      * つなぐ候補の「画像」「ファイル」（round2 D6）: ファイルを選ぶ画面を開く。選んだ 1 つは保存の返事（onImageSaved）で t の所に置いて
-     * 元からつなぐ（createConnected）。選ばずに閉じたら何もしない（takePendingPick）
+     * 元からつなぐ（createConnected）。選ばずに閉じたら何もしない（takePendingPick）。右クリックの横のメニューの「画像」「ファイル」
+     * （t.mode 'point' — spec 20261208-1213-canvas-empty-context-insert D2）は右クリックした所に置くだけ（つながない — pickedPlacement）
      */
     function pickFilesFor(t, kind) {
         var input = kind === 'image' ? S.dom.fileInput : S.dom.anyFileInput;
         S.pendingPick = { target: t, input: input };
-        input.multiple = false;   // つなぐのは 1 つ（置いたものと線で 1 回の undo）
+        // つなぐのは 1 つ（置いたものと線で 1 回の undo）。右クリックした所に置くのはツールバーと同じく何個でも（2 つ目からは少しずつずらす）
+        input.multiple = t.mode === 'point';
         input.value = '';
         S.dom.root.focus({ preventScroll: true });
         input.click();
     }
 
-    /** ファイルを選ぶ画面の結果（change / cancel）: つなぐ候補から開いたものなら置き方を返す（無ければ null）。複数選べる形に戻す */
+    /** ファイルを選ぶ画面の結果（change / cancel）: つなぐ候補・右クリックのメニューから開いたものなら置き方を返す（無ければ null）。複数選べる形に戻す */
     function takePendingPick(input) {
         var p = S.pendingPick;
         S.pendingPick = null;
         input.multiple = true;
         return p && p.input === input ? p.target : null;
+    }
+
+    /**
+     * 選んだファイルの置き方（takePendingPick の結果 → handleImageFiles / handlePickedFiles の world と connect）: 右クリックの横のメニュー
+     * から開いた（mode 'point'）= 右クリックした所を真ん中に置くだけ、つなぐ候補から開いた = 元からつなぐ、どちらでもない（ツールバー）=
+     * 画面の真ん中
+     */
+    function pickedPlacement(t) {
+        if (t && t.mode === 'point' && t.world) { return { world: { x: t.world.x, y: t.world.y }, connect: null }; }
+        return { world: null, connect: t || null };
     }
 
     /**
@@ -7852,12 +8247,28 @@ if (typeof window !== 'undefined') {
     /**
      * entries: { id, label, action, role?: 'menuitemcheckbox' | 'menuitemradio', checked?: 'true' | 'false' | 'mixed', icon?, preview?: [key, value],
      *   swatch?: hex | null（色の見本 — null = 既定の色）, danger? } / { header: 文字 } / { sep: true } / { row: [entry…], label }（横に並べる）
+     * opts.bar（spec 20261208-1213-canvas-empty-context-insert D1）: 横のボタンの並び — 浮くパネルと同じ見た目・同じボタン（floatButton の
+     *   icon だけ・名前は aria-label と tooltip）、{ sep: true } は群の区切り。選ぶ・キー・外のクリック / ホイール / undo で閉じるのは縦の
+     *   メニューと同じ（S.ctxMenu）。entries は { id, label, icon, action } と { sep: true } だけ
      */
-    function openContextMenu(kind, label, entries, clientX, clientY) {
+    function openContextMenu(kind, label, entries, clientX, clientY, opts) {
         closeContextMenu(false);
-        var menu = el('div', 'canvas-context-menu', { role: 'menu', 'aria-label': label, 'data-menu-kind': kind });
+        var bar = !!(opts && opts.bar);
+        var menu = el('div', 'canvas-context-menu' + (bar ? ' canvas-context-menu--bar' : ''), { role: 'menu', 'aria-label': label, 'data-menu-kind': kind });
+        if (bar) {
+            menu.setAttribute('aria-orientation', 'horizontal');
+            // 浮くパネルと同じく、押しても focus は動かさない（区切り・余白を押しても focus がメニューの外 — canvas の受け口 — へ出ない。
+            // 選ぶのは click）。既定の右クリックのメニューは出さない
+            menu.addEventListener('mousedown', function (ev) { ev.preventDefault(); });
+            menu.addEventListener('contextmenu', function (ev) { ev.preventDefault(); ev.stopPropagation(); });
+        }
         var buttons = [], actions = [];
         function addButton(parent, en) {
+            if (bar) {
+                var fb = floatButton({ id: en.id, label: en.label, icon: en.icon }, 'data-canvas-menu');
+                fb.setAttribute('role', 'menuitem');
+                return addItem(parent, fb, en);
+            }
             var isSwatch = en.swatch !== undefined;
             var b = el('button', 'canvas-context-menu-item' + (isSwatch ? ' canvas-context-menu-swatch' : '') + (en.danger ? ' canvas-context-menu-item--danger' : ''), {
                 type: 'button', role: en.role || 'menuitem', tabindex: '-1', 'data-canvas-menu': en.id
@@ -7875,6 +8286,10 @@ if (typeof window !== 'undefined') {
                 t.textContent = en.label;
                 b.appendChild(t);
             }
+            addItem(parent, b, en);
+        }
+        /** 項目のボタン b を並べ、押す・ポインタで選ぶ（focus はポインタに付いて動く）を付ける（縦のメニューと bar の共通） */
+        function addItem(parent, b, en) {
             var i = buttons.length;
             b.addEventListener('click', function (ev) { ev.preventDefault(); runContextMenuItem(i); });
             b.addEventListener('pointermove', function () { if (S && S.ctxMenu && S.ctxMenu.index !== i) { focusContextMenuItem(i); } });
@@ -7883,7 +8298,11 @@ if (typeof window !== 'undefined') {
             actions.push(en.action);
         }
         entries.forEach(function (en) {
-            if (en.sep) { menu.appendChild(el('div', 'canvas-context-menu-sep', { role: 'separator' })); return; }
+            if (en.sep) {
+                // bar は浮くパネルと同じ群の区切り（読み上げない）
+                menu.appendChild(bar ? el('span', 'canvas-float-sep', { 'aria-hidden': 'true' }) : el('div', 'canvas-context-menu-sep', { role: 'separator' }));
+                return;
+            }
             if (en.header) {
                 var h = el('div', 'canvas-context-menu-header', { role: 'presentation' });
                 h.textContent = en.header;
@@ -8023,23 +8442,61 @@ if (typeof window !== 'undefined') {
     }
 
     /**
-     * 何も無い所・item の右クリック（round2 D5）:「リンクを置く…」（選ぶとその点に置くポップアップ）。itemId（右クリックした item）が
-     * あり、レイヤーが 2 枚からは、その item を選び（選んでいるものの 1 つなら選んだまま）「レイヤーへ移す」も出す（spec
-     * 20261207-1141-canvas-layers D3 — 選んだもの全部に効く。レイヤーが 1 枚なら今までどおり選ばない）
+     * 何も無い所・item の右クリック。itemId（右クリックした item）があり、レイヤーが 2 枚からは、その item を選び（選んでいるものの 1 つなら
+     * 選んだまま）今までどおり縦のメニュー:「リンクを置く…」（選ぶとその点に置くポップアップ — round2 D5）+「レイヤーへ移す」（spec
+     * 20261207-1141-canvas-layers D3 — 選んだもの全部に効く）。ほか（何も無い所と、レイヤーが 1 枚の item の上 — 今までも何も無い所と同じ
+     * メニューで、選ばない）は置くものの横のメニュー（spec 20261208-1213-canvas-empty-context-insert D1 — insertMenuEntries）
      */
     function openCanvasMenu(clientX, clientY, itemId) {
         var world = toWorld(clientX, clientY);
-        var entries = [
-            { id: 'place-link', icon: 'link', label: msg('canvasPlaceLink', 'Place link…'),
-                action: function () { openLinkPicker({ mode: 'point', world: world, clientX: clientX, clientY: clientY }); } }
-        ];
-        var kind = 'canvas';
+        var target = { mode: 'point', world: world, clientX: clientX, clientY: clientY };
         if (itemId && M.findItem(S.doc, itemId) && M.layerInfo(S.doc).list.length > 1) {
             if (!S.selected[itemId]) { setSelection([itemId], []); }
+            var entries = [
+                { id: 'place-link', icon: 'link', label: msg('canvasPlaceLink', 'Place link…'), action: function () { openLinkPicker(target); } }
+            ];
             layerMenuEntries(selectedItems(), selectedEdgeList()).forEach(function (en) { entries.push(en); });
-            kind = 'item';
+            openContextMenu('item', msg('canvasMenuLabel', 'Canvas'), entries, clientX, clientY);
+            return;
         }
-        openContextMenu(kind, msg('canvasMenuLabel', 'Canvas'), entries, clientX, clientY);
+        openContextMenu('canvas', msg('canvasInsertMenuLabel', 'Place here'), insertMenuEntries(target), clientX, clientY, { bar: true });
+    }
+
+    /**
+     * 何も無い所の右クリックの横のメニューの項目（D1: 付箋・テキスト | 四角・丸・ひし形・図形… | 画像・ファイル・リンクを置く… — 群は
+     * INSERT_MENU_GROUPS。名前・icon・置く種類はつなぐ候補と同じ正典 connectChoices）。t = 置き方 { mode: 'point', world = 右クリックした所
+     * （置くものの真ん中）, clientX / clientY = 右クリックした画面の点（リンクのポップアップを出す所）}
+     */
+    function insertMenuEntries(t) {
+        var byKind = {};
+        connectChoices(false).forEach(function (c) { byKind[c.kind] = c; });
+        var out = [];
+        INSERT_MENU_GROUPS.forEach(function (g, gi) {
+            if (gi) { out.push({ sep: true }); }
+            g.forEach(function (kind) {
+                var c = byKind[kind];
+                // リンクは右クリックの「リンクを置く…」と同じ id（縦のメニュー・round2 D5 と同じ操作）
+                out.push({ id: kind === 'link' ? 'place-link' : 'insert-' + kind, icon: kind, label: c.label, action: function () { chooseInsert(c, t); } });
+            });
+        });
+        return out;
+    }
+
+    /**
+     * 横のメニューで選んだ（D2）: t.world（右クリックした所）を真ん中にして今のレイヤーに置き（change の adoptNewIntoActiveLayer）、置いた
+     * ものを選ぶ（1 回の undo — placeNewItem）。付箋・テキストはそのまま文字の入力（つなぐ候補と同じ — createConnected）。図形… = 図形の一覧で
+     * 選ぶ形（startShapePick の mode 'point' — 選んだ形を同じ所に）、画像・ファイル = 選ぶ画面の後に同じ所へ（pickFilesFor）、リンクを
+     * 置く… = リンクのポップアップ（openLinkPicker）。線を引くモードはやめる（ツールバーで置くときと同じ）
+     */
+    function chooseInsert(c, t) {
+        if (!S || S.readOnly || !c || !t) { return; }
+        setLineMode(false);
+        if (c.kind === 'shapes') { startShapePick(t); return; }
+        if (c.kind === 'link') { openLinkPicker(t); return; }
+        if (c.kind === 'image' || c.kind === 'file') { pickFilesFor(t, c.kind); return; }
+        var created = placeNewItem(c.type, c.shape ? { shape: c.shape } : {}, t.world);
+        if (created && (c.type === 'sticky' || c.type === 'text')) { startEdit(created.id); return; }
+        S.dom.root.focus({ preventScroll: true });   // 続けて Delete・矢印・Cmd+Z が置いたものに効く
     }
 
     // ── レイヤーへ移す（spec 20261207-1141-canvas-layers D3 — 右クリック・浮くパネル）──
@@ -8090,8 +8547,9 @@ if (typeof window !== 'undefined') {
     }
 
     /**
-     * viewport の右クリック: 線の上 = 線のメニュー、ほか = 「リンクを置く…」。文字の編集中（付箋・ラベルの編集欄）は既定のメニュー
-     * （コピー・貼り付け）のまま。読み取り専用では出さない（既定のメニュー）
+     * viewport の右クリック: 線の上 = 線のメニュー、ほか = 置くものの横のメニュー（レイヤーが 2 枚からの item の上は「リンクを置く…」+
+     * 「レイヤーへ移す」— openCanvasMenu）。文字の編集中（付箋・ラベルの編集欄）は既定のメニュー（コピー・貼り付け）のまま。読み取り専用
+     * では出さない（既定のメニュー — spec 20261208-1213-canvas-empty-context-insert D2）
      */
     function onContextMenu(e) {
         var t = e.target;
@@ -8297,11 +8755,16 @@ if (typeof window !== 'undefined') {
         return null;
     }
 
-    /** 1 つのボタン（名前は aria-label と title — 文字の glyph が無いので読み上げにも tooltip にも名前を渡す） */
-    function floatButton(v) {
-        var b = el('button', 'canvas-float-btn' + (v.danger ? ' canvas-float-btn--danger' : ''), {
-            type: 'button', tabindex: '-1', 'data-float-op': v.id, title: v.label, 'aria-label': v.label
-        });
+    /**
+     * 1 つのボタン（名前は aria-label と title — 文字の glyph が無いので読み上げにも tooltip にも名前を渡す）。idAttr = v.id を入れる属性
+     * （既定は data-float-op。右クリックの横のメニュー — openContextMenu の bar — は data-canvas-menu）
+     */
+    function floatButton(v, idAttr) {
+        var attrs = { type: 'button', tabindex: '-1' };
+        attrs[idAttr || 'data-float-op'] = v.id;
+        attrs.title = v.label;
+        attrs['aria-label'] = v.label;
+        var b = el('button', 'canvas-float-btn' + (v.danger ? ' canvas-float-btn--danger' : ''), attrs);
         if (v.pressed !== undefined) { b.setAttribute('aria-pressed', v.pressed); }
         if (v.popover) { b.setAttribute('aria-haspopup', 'true'); b.setAttribute('aria-expanded', 'false'); }
         if (v.disabled) { b.disabled = true; }
@@ -9104,7 +9567,8 @@ if (typeof window !== 'undefined') {
         return Object.prototype.hasOwnProperty.call(t, shape) ? t[shape] : String(shape);
     }
 
-    /** 形 → 名前（i18n の表 — 正典 CanvasModel.SHAPES の全部。キーは msg に文字のまま渡す — test/unit/canvas-i18n.spec.ts が数える） */
+    /** 形 → 名前（i18n の表 — 正典 CanvasModel.SHAPES の全部。キーは msg に文字のまま渡す — canvas の i18n の単体テスト（test/unit/canvas-i18n）が数える。
+     *  ファイル名を「i18n」+「.」の形で書かない — webview-i18n-coverage が i18n.<key> の読み出しと数える） */
     function shapeLabels() {
         return {
             rect: msg('canvasAddRect', 'Rectangle'),
@@ -9284,7 +9748,11 @@ if (typeof window !== 'undefined') {
         var picking = !!S.shapePick;
         p.classList.toggle('canvas-shapes--picking', picking);
         S.dom.shapesPick.hidden = !picking;
-        S.dom.shapesPick.textContent = picking ? msg('canvasShapesPickHint', 'Choose a shape to place and connect (Esc to cancel)') : '';
+        // 右クリックの横のメニューの「図形…」（spec 20261208-1213-canvas-empty-context-insert D2 — mode 'point'）は置くだけ（つながない）
+        var placeOnly = picking && S.shapePick.target && S.shapePick.target.mode === 'point';
+        S.dom.shapesPick.textContent = !picking ? ''
+            : (placeOnly ? msg('canvasShapesPickPlaceHint', 'Choose a shape to place (Esc to cancel)')
+                : msg('canvasShapesPickHint', 'Choose a shape to place and connect (Esc to cancel)'));
     }
 
     /** 一覧を開く / 閉じる。閉じるときは選ぶ形をやめ、一覧に focus があればツールバーの「図形」へ（読み取り専用では開かない） */
@@ -9319,7 +9787,9 @@ if (typeof window !== 'undefined') {
 
     /**
      * つなぐ候補の「図形…」（D2）: 一覧を開いて（閉じていれば — 選んだら閉じる）選ぶ形にする。候補の所までの仮の線を出したまま。
-     * 検索欄に focus（文字で絞って ↓・Enter で選べる）。Esc・一覧の外を押す・閉じる・undo で何もせずにやめる（cancelShapePick）
+     * 検索欄に focus（文字で絞って ↓・Enter で選べる）。Esc・一覧の外を押す・閉じる・undo で何もせずにやめる（cancelShapePick）。
+     * 右クリックの横のメニューの「図形…」（t.mode 'point' — spec 20261208-1213-canvas-empty-context-insert D2）も同じ（元が無いので仮の線は無い・
+     * 選んだ形は右クリックした所に置くだけ — finishShapePick）
      */
     function startShapePick(t) {
         if (S.readOnly || !t) { return; }
@@ -9343,13 +9813,22 @@ if (typeof window !== 'undefined') {
         updateFloatPanel();
     }
 
-    /** 選ぶ形で形を選んだ: 候補の所（world = 落とした所ならそこ）に置いて元からつなぐ（1 回の undo）。選ぶ形のために開いた一覧は閉じる */
+    /**
+     * 選ぶ形で形を選んだ: 候補の所（world = 落とした所ならそこ）に置いて元からつなぐ（1 回の undo）。右クリックの横のメニューから
+     * （mode 'point'）は右クリックした所（落とした所ならそこ）を真ん中に置いて選ぶだけ（1 回の undo — placeNewItem）。選ぶ形のために開いた
+     * 一覧は閉じる
+     */
     function finishShapePick(shape, world) {
         var p = S.shapePick;
         endShapePick();
-        var t = p.target;
-        if (world) { t = { mode: 'drop', from: t.from, world: { x: world.x, y: world.y }, dir: null }; }
-        var created = createConnected(t, 'shape', { shape: shape });
+        var t = p.target, created;
+        if (t.mode === 'point') {
+            created = placeNewItem('shape', { shape: shape }, world || t.world);
+            S.dom.root.focus({ preventScroll: true });   // 続けて Delete・矢印・Cmd+Z が置いたものに効く（つなぐ候補と同じ）
+        } else {
+            if (world) { t = { mode: 'drop', from: t.from, world: { x: world.x, y: world.y }, dir: null }; }
+            created = createConnected(t, 'shape', { shape: shape });
+        }
         if (p.opened) { setShapesPanelOpen(false); }
         return created;
     }
@@ -9382,8 +9861,11 @@ if (typeof window !== 'undefined') {
         if (!tile || tile.disabled || !S.dom.shapesPanel.contains(tile)) { return; }
         var viaKey = e.detail === 0;
         chooseShape(tile.getAttribute('data-shape'), null);
-        // マウス: focus は canvas のまま（押しても focus を取らない）。キーボード: 置いたものを続けて矢印・Delete で扱えるよう root へ
-        if (viaKey || !S.dom.root.contains(document.activeElement) || document.activeElement === document.body) { S.dom.root.focus({ preventScroll: true }); }
+        // マウス: focus は canvas のまま（押しても focus を取らない）。キーボード: 置いたものを続けて矢印・Delete で扱えるよう root へ。
+        // 一覧を開いたツールバーの「図形」などツールバーに focus が残っているときも root へ（ボタンに残すと、選んだまま打つ最初のキーが IME を
+        // 通らずローマ字のまま入る — root に来れば受け口へ: syncTypeReceiver。spec 20261208-1200-canvas-type-to-edit D1）
+        var ae = document.activeElement;
+        if (viaKey || !S.dom.root.contains(ae) || ae === document.body || S.dom.toolbar.contains(ae)) { S.dom.root.focus({ preventScroll: true }); }
     }
 
     // 見本のドラッグ（押して PALETTE_DRAG_THRESHOLD 動いたら — 落とした所に置く。viewport の外・ミニマップの上で離したら置かない）
@@ -9547,6 +10029,10 @@ if (typeof window !== 'undefined') {
         }
         if (e.button !== 0) { return; }
         var t = e.target;
+        // 押したものが上で描き直されて外れた（root.focus() で受け口の変換が確定して item の文字が足された — onTypeCompositionEnd・書いていた
+        // 文字を決めた — commitEdit。spec 20261208-1200-canvas-type-to-edit）: 同じ点で当たったものを引き直す（外れた要素の closest は何も
+        // 返さず、選んでいる item を押したのに何も無い所の範囲選択になって選択が外れる）
+        if (t && t.isConnected === false && document.elementFromPoint) { t = document.elementFromPoint(e.clientX, e.clientY) || t; }
 
         // spec 20261207-1140-canvas-lines D5: 選んだ線の端の丸 — 付け直し・引きはがし。線を引くモードの間は丸を出さない（押しても
         // 下の線を引く — 前の線の端から続けて引ける）。押した時の線の端（画面の位置）を覚える — そこへ戻して離したら変えない
@@ -9613,10 +10099,14 @@ if (typeof window !== 'undefined') {
         var eg = t.closest && t.closest('.canvas-edge');
         if (eg) {
             var eid = eg.getAttribute('data-edge-id');
-            var collapse = null;
+            var collapse = null, shiftOffEdge = null;
             if (e.shiftKey) {
-                if (S.selectedEdges[eid]) { delete S.selectedEdges[eid]; } else { S.selectedEdges[eid] = true; }
-                renderSelectionClasses();
+                // spec 20261208-1204-canvas-shift-straighten D4: 選んでいる線を Shift で押した — 動かせるもの（点の端を持つ線・item）を選んで
+                // いれば離すまで外さない（画面で SHIFT_DRAG_THRESHOLD 動かしたら Shift のドラッグ・それより少ない揺れで離したら外す — onPointerUp。
+                // Shift+クリックは今までどおり）
+                if (S.selectedEdges[eid] && !S.readOnly && (selectedFreeEdgeIds().length || selectedIds().length)) { shiftOffEdge = eid; }
+                else if (S.selectedEdges[eid]) { delete S.selectedEdges[eid]; } else { S.selectedEdges[eid] = true; }
+                if (!shiftOffEdge) { renderSelectionClasses(); }
                 if (!S.selectedEdges[eid]) { return; }
             } else if (!S.selectedEdges[eid]) {
                 setSelection([], [eid]);
@@ -9626,7 +10116,7 @@ if (typeof window !== 'undefined') {
             // spec 20261207-1140-canvas-lines: 点の端を持つ線は線ごと動かせる（一緒に選んだ item も）。動かすものが無ければ今までどおり
             if (!S.readOnly && (selectedFreeEdgeIds().length || selectedIds().length)) {
                 e.preventDefault();
-                startMoveDrag(e, { clickEdge: collapse });
+                startMoveDrag(e, { clickEdge: collapse, shiftOffEdge: shiftOffEdge });
                 capture(e);
             } else if (collapse) {
                 setSelection([], [collapse]);
@@ -9643,10 +10133,16 @@ if (typeof window !== 'undefined') {
                 openLink(it.link, true);
                 return;
             }
+            var shiftOff = null;
             if (e.shiftKey) {
-                if (S.selected[id]) { delete S.selected[id]; renderSelectionClasses(); return; }
-                S.selected[id] = true;
-                renderSelectionClasses();
+                // spec 20261208-1204-canvas-shift-straighten D4: 選んでいるものを Shift で押した — 離すまで外さない（画面で SHIFT_DRAG_THRESHOLD
+                // 動かしたら選んだもの全部を Shift のドラッグで — D1 / D2、それより少ない揺れで離したら外す — onPointerUp。Shift+クリックは
+                // 今までどおり — 選んでいないものを足すときの揺れでも動かさない）。読み取り専用は今までどおり
+                if (S.selected[id] && S.readOnly) { delete S.selected[id]; renderSelectionClasses(); return; }
+                if (S.selected[id]) { shiftOff = id; } else {
+                    S.selected[id] = true;
+                    renderSelectionClasses();
+                }
             } else if (!S.selected[id]) {
                 setSelection([id]);
             } else if (Object.keys(S.selectedEdges).length) {
@@ -9658,7 +10154,8 @@ if (typeof window !== 'undefined') {
             }
             e.preventDefault();
             if (S.readOnly) { return; }
-            startMoveDrag(e, null);
+            // 押した item = Shift で線をまっすぐにそろえる item（spec 20261208-1204-canvas-shift-straighten D1 — 選んだほかのものは一緒に動く）
+            startMoveDrag(e, { primary: String(id), shiftOff: shiftOff });
             capture(e);
             return;
         }
@@ -9733,18 +10230,169 @@ if (typeof window !== 'undefined') {
         return Object.keys(set);
     }
 
-    /** 動かす drag を始める（item は押した時の位置から・線の点の端は動かした分だけ。1 回の undo は動かし終えたとき — finishDirectChange） */
+    /**
+     * 動かす drag を始める（item・線の点の端は押した時の位置から — 線の点は edgeBase。1 回の undo は動かし終えたとき — finishDirectChange）。
+     * extra: primary = 押した item（Shift で線をまっすぐにそろえる item — spec 20261208-1204-canvas-shift-straighten D1）、clickEdge・
+     * shiftOff / shiftOffEdge = 動かさずに離したときの選び方（onPointerUp）
+     */
     function startMoveDrag(e, extra) {
         S.drag = Object.assign({
-            mode: 'move', sx: e.clientX, sy: e.clientY, started: false, ids: movingIds(), edgeIds: movingEdgeIds(), orig: {}, applied: { dx: 0, dy: 0 }
+            mode: 'move', sx: e.clientX, sy: e.clientY, started: false, ids: movingIds(), edgeIds: movingEdgeIds(), orig: {}, applied: { dx: 0, dy: 0 },
+            primary: null, links: null, lockAxis: null,
+            // Shift で押した: 押した手の揺れ（Shift+クリック）をドラッグにしない（SHIFT_DRAG_THRESHOLD — spec 20261208-1204-canvas-shift-straighten D4）
+            threshold: e.shiftKey ? SHIFT_DRAG_THRESHOLD : DRAG_THRESHOLD
         }, extra || {});
         S.drag.ids.forEach(function (mid) {
             var m = M.findItem(S.doc, mid);
             if (m) { S.drag.orig[mid] = { x: m.x, y: m.y }; }
         });
+        S.drag.edgeBase = edgePointBase(S.drag.edgeIds);
         // 実行中の箱 1 つだけを動かす: 近くの生存線の点線に吸い付く（spec 20261207-1142-canvas-shapes-uml D4 — onPointerMove）
         var only = S.drag.ids.length === 1 ? M.findItem(S.doc, S.drag.ids[0]) : null;
         S.drag.snapAct = M.isActivation(only) ? only.id : null;
+    }
+
+    /** 線（ids）の点の端の今の位置（{ 線の id: { from?, to? } } — CanvasModel.moveEdges の base: 置き直しても端数が積もらない） */
+    function edgePointBase(ids) {
+        var base = {};
+        (ids || []).forEach(function (id) {
+            var e = M.findEdge(S.doc, id);
+            if (!e) { return; }
+            var b = {};
+            ['from', 'to'].forEach(function (w) {
+                if (M.isPointEnd(e, w)) { b[w] = { x: Number(e[w + 'Point'].x), y: Number(e[w + 'Point'].y) }; }
+            });
+            base[id] = b;
+        });
+        return base;
+    }
+
+    // ── Shift でまっすぐにする（spec 20261208-1204-canvas-shift-straighten）──
+
+    /** 45° ごとの向き（D3 — 0°・45°・90°…。画面の下向きが y の正） */
+    var ANGLE_DIRS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+
+    /** 浮動小数の端数のごみ（0.1 + 0.2 の類）を落とす（小数 6 桁に丸めて 1e-10 も変わらないときだけ — そろえた位置はそのまま） */
+    function cleanNum(v) {
+        var r = Math.round(v * 1e6) / 1e6;
+        return Math.abs(r - v) < 1e-10 ? r : v;
+    }
+
+    /**
+     * D1: Shift で動かす item（押したもの — d.primary）に付いた線のうち、もう片方の端が動かないもの（一緒に動く item・線ごと動く線・
+     * 自分へのループ・描かない線 — 非表示のレイヤー — は数えない）。端の基準の点（正典 CanvasModel.edgeEndRefs — 付く位置・中心・生存線の
+     * 点線の上・点）を、primary の側は item の左上からのずれ（動かしても変わらない）、相手の側は world の点で持つ。最初に Shift で動かした
+     * ときに 1 度だけ求める
+     */
+    function straightenLinks(d) {
+        if (d.links) { return d.links; }
+        var links = [];
+        var p = d.primary && d.orig[d.primary] ? M.findItem(S.doc, d.primary) : null;
+        if (p) {
+            var pid = String(p.id), moving = {}, movingEdges = {};
+            d.ids.forEach(function (id) { moving[id] = true; });
+            (d.edgeIds || []).forEach(function (id) { movingEdges[id] = true; });
+            var geoms = R.edgeGeometries(S.doc);
+            S.doc.edges.forEach(function (e) {
+                if (!e || !geoms[e.id] || movingEdges[e.id]) { return; }
+                var f = attachedId(e, 'from'), t = attachedId(e, 'to');
+                if ((f === pid) === (t === pid)) { return; }   // 付いていない・自分へのループ
+                var other = f === pid ? t : f;
+                if (other && moving[other]) { return; }       // 相手も一緒に動く（線の向きは変わらない）
+                var refs = M.edgeEndRefs(S.doc, e);
+                var mine = f === pid ? refs.from : refs.to, theirs = f === pid ? refs.to : refs.from;
+                if (mine && theirs) { links.push({ ox: mine.x - p.x, oy: mine.y - p.y, qx: theirs.x, qy: theirs.y }); }
+            });
+        }
+        d.links = links;
+        return links;
+    }
+
+    /**
+     * D1 / D2: Shift で動かすときに動かす分（world）。dx, dy = ポインタのままの分（world の 1px に丸めた — 今までの動かし方）、mdx, mdy =
+     * 画面のポインタの動き。
+     *  - primary に付いた線がある（straightenLinks）: primary をその線が水平 / 垂直になる所へ。線ごとに、ポインタのままの位置での向きに近い
+     *    ほう（横に近い = y・縦に近い = x をそろえる）。縦・横それぞれで、いちばん少なく動かす線にそろえる（相手が複数なら x と y を別々に）。
+     *    そろえた位置は端数もそのまま（線をちょうどまっすぐに — 折れ線は曲がりが無くなる）。一緒に動くものは同じだけ
+     *  - 無い: 横だけ / 縦だけ（Shift で動かし始めたときの向き — d.lockAxis。Shift を離すまで変えない）
+     * @returns {{ dx, dy, guides: { x, y } | null }} guides = 補助線（そろえた縦の線の x・横の線の y — world。そろえない向きは null）
+     */
+    function shiftMoveDelta(d, dx, dy, mdx, mdy) {
+        var links = straightenLinks(d);
+        if (!links.length) {
+            if (!d.lockAxis) { d.lockAxis = Math.abs(mdx) >= Math.abs(mdy) ? 'x' : 'y'; }
+            return d.lockAxis === 'x' ? { dx: dx, dy: 0, guides: null } : { dx: 0, dy: dy, guides: null };
+        }
+        var o = d.orig[d.primary], px = o.x + dx, py = o.y + dy, bx = null, by = null;
+        links.forEach(function (l) {
+            var vx = l.qx - (px + l.ox), vy = l.qy - (py + l.oy);
+            if (Math.abs(vx) >= Math.abs(vy)) {
+                if (!by || Math.abs(vy) < Math.abs(by.c)) { by = { c: vy, l: l }; }
+            } else if (!bx || Math.abs(vx) < Math.abs(bx.c)) { bx = { c: vx, l: l }; }
+        });
+        return {
+            dx: bx ? cleanNum(bx.l.qx - bx.l.ox - o.x) : dx,
+            dy: by ? cleanNum(by.l.qy - by.l.oy - o.y) : dy,
+            guides: { x: bx ? bx.l.qx : null, y: by ? by.l.qy : null }
+        };
+    }
+
+    /**
+     * D3: world の点 w を、ref（もう片方の端の基準の点 — world）から見て 0°・45°・90°…（45° ごと）のいちばん近い向きの上へ写した点。
+     * 水平 / 垂直は ref と同じ y / x（端数もそのまま — ちょうどまっすぐ）で、もう一方は world の 1px に丸める。斜めは横と縦に同じだけ
+     * （1px に丸めた長さ）。ref が無ければ null
+     */
+    function snapAngleWorld(ref, w) {
+        if (!ref || !w) { return null; }
+        var vx = w.x - ref.x, vy = w.y - ref.y;
+        var u = ANGLE_DIRS[((Math.round(Math.atan2(vy, vx) / (Math.PI / 4)) % 8) + 8) % 8];
+        if (!u[1]) { return { x: Math.round(w.x), y: cleanNum(ref.y) }; }
+        if (!u[0]) { return { x: cleanNum(ref.x), y: Math.round(w.y) }; }
+        var t = Math.round((vx * u[0] + vy * u[1]) / 2);
+        return { x: cleanNum(ref.x + u[0] * t), y: cleanNum(ref.y + u[1] * t) };
+    }
+
+    /**
+     * 線を引くモードの今の端（D3）: Shift なら始点の基準の点から見た角度を 0°・45°・90°… に吸い付けた点（その点で離したのと同じ — 付く先・
+     * 線にならない・外）。{ cx, cy（画面）, at（world — 吸い付けたときだけ。lineEndAt の at） }
+     */
+    function lineDragPoint(d, cx, cy, shift) {
+        var at = shift ? snapAngleWorld(lineEndRef(d.start), toWorld(cx, cy)) : null;
+        if (!at) { return { cx: cx, cy: cy, at: null }; }
+        var c = toClient(at);
+        return { cx: c.x, cy: c.y, at: at };
+    }
+
+    /**
+     * D1: Shift で吸い付いている間の補助線（g = { x: そろえた縦の線の x, y: そろえた横の線の y } — world。null・両方 null なら消す）。
+     * 見えている所の端から端まで（倍率によらず画面で 1px の破線 — canvas.css）。パン・ズームしたら引き直す（applyView）
+     */
+    function showSnapGuides(g) {
+        var on = !!g && (g.x !== null || g.y !== null);
+        S.snapGuides = on ? { x: g.x, y: g.y } : null;
+        var v = on ? visibleWorldRect() : null;
+        setGuideLine(S.dom.snapGuideV, on && g.x !== null ? [g.x, v.y, g.x, v.y + v.h] : null);
+        setGuideLine(S.dom.snapGuideH, on && g.y !== null ? [v.x, g.y, v.x + v.w, g.y] : null);
+    }
+
+    function setGuideLine(node, c) {
+        if (!node) { return; }
+        if (!c) { if (node.getAttribute('display') !== 'none') { node.setAttribute('display', 'none'); } return; }
+        node.setAttribute('x1', String(c[0]));
+        node.setAttribute('y1', String(c[1]));
+        node.setAttribute('x2', String(c[2]));
+        node.setAttribute('y2', String(c[3]));
+        node.removeAttribute('display');
+    }
+
+    /**
+     * Shift を押した・離した（D1〜D3）: 動かしている・線を引いている・端の丸を動かしている途中なら、最後のポインタの位置で置き直す（マウスを
+     * 動かさなくても吸い付く・戻る）。キーは止めない（修飾キーだけ — 外へ通す。L-20261202-key-routing-across-panes）
+     */
+    function refreshShiftDrag(shift) {
+        var d = S.drag;
+        if (!d || typeof d.lastX !== 'number' || (d.mode !== 'move' && d.mode !== 'line' && d.mode !== 'edge-end')) { return; }
+        onPointerMove({ clientX: d.lastX, clientY: d.lastY, shiftKey: !!shift });
     }
 
     /**
@@ -9752,10 +10400,11 @@ if (typeof window !== 'undefined') {
      * （中心の近くは中心・ほかは離した所の割合 — 正典 CanvasModel.anchorAt）、無ければその場の点。exceptId（もう片方の端の item）の上は
      * 点（自分へのループは作らない — 呼ぶ側が「線にならない」として引かない・変えない: degenerateLine）。stickId（端の丸の、元の端が
      * 付いていた item）の箱のすぐ外（画面で EDGE_END_STICK 以内）で、ほかの item の上でもなければ、その item に付く（割合は縁に丸める —
-     * 縁に沿って動かした端が、縁の内か外かで付いたり外れたりしない）。el = 付く item の要素（印を付ける）
+     * 縁に沿って動かした端が、縁の内か外かで付いたり外れたりしない）。el = 付く item の要素（印を付ける）。
+     * at = (cx, cy) の world の点（Shift で角度を吸い付けた点 — spec 20261208-1204-canvas-shift-straighten D3。点の端は 1px に丸めずにこの点）
      */
-    function lineEndAt(cx, cy, exceptId, stickId) {
-        var w = toWorld(cx, cy);
+    function lineEndAt(cx, cy, exceptId, stickId, at) {
+        var w = at || toWorld(cx, cy);
         var n = connectTargetAt(cx, cy, null);
         var it = n ? M.findItem(S.doc, n.getAttribute('data-id')) : null;
         if (it && it.id !== exceptId) { return { item: it.id, anchor: M.anchorAt(it, w.x, w.y), point: null, el: n }; }
@@ -9768,7 +10417,7 @@ if (typeof window !== 'undefined') {
                 return { item: st.id, anchor: M.anchorAt(st, w.x, w.y), point: null, el: S.itemCache[st.id] ? S.itemCache[st.id].el : null };
             }
         }
-        return { item: null, anchor: null, point: { x: Math.round(w.x), y: Math.round(w.y) }, el: null };
+        return { item: null, anchor: null, point: at ? { x: at.x, y: at.y } : { x: Math.round(w.x), y: Math.round(w.y) }, el: null };
     }
 
     /** 形（正典 CanvasModel.edgePathPoints — 曲線は 16 に分ける）の長さ（world） */
@@ -9814,17 +10463,22 @@ if (typeof window !== 'undefined') {
      * 端の丸のドラッグ（D5）: 今の点 (cx, cy) で離したときの線を、doc を変えずに写しで作る（離すまでの見た目・離したときの付け替え）。
      * 次のときは変えない（change: false — 元の端のまま）: viewport の外・ミニマップの上（inCanvasArea）・押した所か元の端から画面で
      * EDGE_END_DRAG_THRESHOLD 未満（押しただけの揺れ — 丸は item の縁の上にある）・線にならない（もう片方の端の item の上・その箱の中の
-     * 点・短すぎる — degenerateLine）。元の端が付いていた item のすぐ外で離したら、その item に付いたまま（lineEndAt の stickId）
+     * 点・短すぎる — degenerateLine）。元の端が付いていた item のすぐ外で離したら、その item に付いたまま（lineEndAt の stickId）。
+     * shift（spec 20261208-1204-canvas-shift-straighten D3）: もう片方の端の基準の点から見た角度を 0°・45°・90°… に吸い付けた点で離したのと
+     * 同じ（押しただけの揺れはポインタのままで見る）
      * @returns {{ doc, end, change } | null} doc = 線だけ写して付け替えた中身（変えないときは S.doc）・end = lineEndAt の返り値
      */
-    function edgeEndPreview(d, cx, cy) {
+    function edgeEndPreview(d, cx, cy, shift) {
         var e = M.findEdge(S.doc, d.id);
         if (!e) { return null; }
         var keep = { doc: S.doc, end: null, change: false };
-        var near = function (x, y) { return Math.sqrt((cx - x) * (cx - x) + (cy - y) * (cy - y)) < EDGE_END_DRAG_THRESHOLD; };
-        if (!inCanvasArea(cx, cy) || near(d.sx, d.sy) || near(d.ex, d.ey)) { return keep; }
+        var near = function (px, py, x, y) { return Math.sqrt((px - x) * (px - x) + (py - y) * (py - y)) < EDGE_END_DRAG_THRESHOLD; };
+        if (near(cx, cy, d.sx, d.sy)) { return keep; }
+        var at = shift ? snapAngleWorld(M.edgeEndRefs(S.doc, e)[d.which === 'from' ? 'to' : 'from'], toWorld(cx, cy)) : null;
+        if (at) { var ac = toClient(at); cx = ac.x; cy = ac.y; }
+        if (!inCanvasArea(cx, cy) || near(cx, cy, d.ex, d.ey)) { return keep; }
         var idOf = function (w) { var v = e[w]; return M.isPointEnd(e, w) || v === undefined || v === null || v === '' ? null : String(v); };
-        var end = lineEndAt(cx, cy, idOf(d.which === 'from' ? 'to' : 'from'), idOf(d.which));
+        var end = lineEndAt(cx, cy, idOf(d.which === 'from' ? 'to' : 'from'), idOf(d.which), at);
         var tmp = { version: S.doc.version, id: S.doc.id, items: S.doc.items, edges: S.doc.edges.map(function (x) { return x.id === d.id ? M.clone(x) : x; }), layers: S.doc.layers };
         var ne = M.setEdgeEnd(tmp, d.id, d.which, end.item ? { item: end.item, anchor: end.anchor } : { point: end.point });
         if (!ne || degenerateLine(tmp, ne)) { return keep; }
@@ -9843,26 +10497,44 @@ if (typeof window !== 'undefined') {
             S.view.y = d.vy + (e.clientY - d.sy);
             applyView();
         } else if (d.mode === 'move') {
+            d.lastX = e.clientX;   // Shift を押した・離したときに置き直す所（refreshShiftDrag）
+            d.lastY = e.clientY;
             var mdx = e.clientX - d.sx, mdy = e.clientY - d.sy;
             if (!d.started) {
-                if (Math.abs(mdx) < DRAG_THRESHOLD && Math.abs(mdy) < DRAG_THRESHOLD) { return; }
+                if (Math.abs(mdx) < d.threshold && Math.abs(mdy) < d.threshold) { return; }
                 d.started = true;
                 d.before = snapshot();
                 updateFloatPanel();   // 動かしている間は浮くパネルを隠す（round2 D14 — 離した render で戻る）
             }
-            var dx = Math.round(mdx / S.view.scale), dy = Math.round(mdy / S.view.scale);
+            var dx = Math.round(mdx / S.view.scale), dy = Math.round(mdy / S.view.scale), guides = null;
+            // spec 20261208-1204-canvas-shift-straighten D1 / D2: Shift を押している間は、押した item の線が水平 / 垂直になる所へ（線が無ければ
+            // 横だけ / 縦だけ）。離すとポインタのまま（今までどおり）
+            if (e.shiftKey) {
+                var sm = shiftMoveDelta(d, dx, dy, mdx, mdy);
+                dx = sm.dx;
+                dy = sm.dy;
+                guides = sm.guides;
+            } else {
+                d.lockAxis = null;
+            }
             var moved = {};
             d.ids.forEach(function (id) {
                 var o = d.orig[id];
                 if (o) { M.updateItem(S.doc, id, { x: o.x + dx, y: o.y + dy }); moved[id] = true; }
             });
-            if (d.snapAct) { snapActivation(M.findItem(S.doc, d.snapAct)); }   // D4: 点線に吸い付く（離した所がそのまま置く所）
-            // 線の点の端（spec 20261207-1140-canvas-lines: 線ごと動かす）— 前に動かした分との差だけ
+            if (d.snapAct) {
+                snapActivation(M.findItem(S.doc, d.snapAct));   // D4: 点線に吸い付く（離した所がそのまま置く所）
+                // 生存線の点線に吸い付いて横へずれたら、縦にそろえた補助線は出さない（そろっていない）
+                var sa = guides && guides.x !== null ? M.findItem(S.doc, d.snapAct) : null;
+                if (sa && d.orig[sa.id] && sa.x !== d.orig[sa.id].x + dx) { guides.x = null; }
+            }
+            // 線の点の端（spec 20261207-1140-canvas-lines: 線ごと動かす）— 押した時の位置から（Shift で吸い付けた端数の分も積もらない）
             if (d.edgeIds && d.edgeIds.length && (dx !== d.applied.dx || dy !== d.applied.dy)) {
-                M.moveEdges(S.doc, d.edgeIds, dx - d.applied.dx, dy - d.applied.dy);
+                M.moveEdges(S.doc, d.edgeIds, dx, dy, d.edgeBase);
                 d.applied = { dx: dx, dy: dy };
             }
             renderPositions(moved);
+            showSnapGuides(guides);
         } else if (d.mode === 'resize') {
             var rdx = (e.clientX - d.sx) / S.view.scale, rdy = (e.clientY - d.sy) / S.view.scale;
             // 小さい形（同期バー・実行中の箱 — spec 20261207-1142-canvas-shapes-uml）は今の大きさより小さくしない範囲で（20px に跳ねない）
@@ -9903,6 +10575,8 @@ if (typeof window !== 'undefined') {
         } else if (d.mode === 'line' || d.mode === 'edge-end') {
             // spec 20261207-1140-canvas-lines D4 / D5: 線を引く・端の丸を動かす（離す所の item に印 — その item に付く）。端の丸は押した所から
             // 画面で EDGE_END_DRAG_THRESHOLD 離れるまでは何もしない（押しただけの揺れ・縁の上の丸を掴んだ手元で付き方を変えない）
+            d.lastX = e.clientX;   // Shift を押した・離したときに引き直す所（refreshShiftDrag）
+            d.lastY = e.clientY;
             if (!d.moved) {
                 var ddx = e.clientX - d.sx, ddy = e.clientY - d.sy;
                 if (d.mode === 'edge-end' ? Math.sqrt(ddx * ddx + ddy * ddy) < EDGE_END_DRAG_THRESHOLD
@@ -9911,14 +10585,16 @@ if (typeof window !== 'undefined') {
                 updateFloatPanel();   // 引いている間は浮くパネルを隠す（round2 D14）
             }
             if (d.mode === 'line') {
+                // spec 20261208-1204-canvas-shift-straighten D3: Shift なら始点から見た角度を 0°・45°・90°… に（lineDragPoint）
+                var lp = lineDragPoint(d, e.clientX, e.clientY, e.shiftKey);
                 // viewport の外・ミニマップの上では引かない（離しても作らない — finishLineDrag）: 仮の線と印を消す
-                if (!inCanvasArea(e.clientX, e.clientY)) { S.dom.tempLine.setAttribute('d', ''); markConnectTarget(null); return; }
-                var en = lineEndAt(e.clientX, e.clientY, d.start.item);
-                drawTempSegment(lineEndRef(d.start), toWorld(e.clientX, e.clientY));
+                if (!inCanvasArea(lp.cx, lp.cy)) { S.dom.tempLine.setAttribute('d', ''); markConnectTarget(null); return; }
+                var en = lineEndAt(lp.cx, lp.cy, d.start.item, undefined, lp.at);
+                drawTempSegment(lineEndRef(d.start), lp.at || toWorld(e.clientX, e.clientY));
                 markConnectTarget(en.el);
             } else {
-                // 離したときの形（変えないときは今の形 — edgeEndPreview）
-                var pv = edgeEndPreview(d, e.clientX, e.clientY);
+                // 離したときの形（変えないときは今の形 — edgeEndPreview。Shift なら角度を吸い付けた形 — D3）
+                var pv = edgeEndPreview(d, e.clientX, e.clientY, e.shiftKey);
                 if (!pv) { return; }
                 var pc = ctx();
                 drawEdges(pv.doc, pc);
@@ -9978,11 +10654,17 @@ if (typeof window !== 'undefined') {
         var d = S.drag;
         S.drag = null;
         S.dom.root.classList.remove('canvas-root--panning');
+        if (S.snapGuides) { showSnapGuides(null); }   // Shift で吸い付いていた補助線を消す（spec 20261208-1204-canvas-shift-straighten D1）
         if (!d) { return; }
         if (d.mode === 'move' && d.started) {
             finishDirectChange(d.before);
         } else if (d.mode === 'move' && d.clickEdge) {
             setSelection([], [d.clickEdge]);   // 選んでいる線を押して動かさずに離した: その線だけを選ぶ（今までのクリック）
+        } else if (d.mode === 'move' && (d.shiftOff || d.shiftOffEdge)) {
+            // 選んでいたものを Shift で押して動かさずに離した: それを外す（今までの Shift+クリック — spec 20261208-1204-canvas-shift-straighten D4）
+            if (d.shiftOff) { delete S.selected[d.shiftOff]; }
+            if (d.shiftOffEdge) { delete S.selectedEdges[d.shiftOffEdge]; }
+            renderSelectionClasses();
         } else if (d.mode === 'line') {
             finishLineDrag(d, e);
         } else if (d.mode === 'edge-end') {
@@ -10027,8 +10709,11 @@ if (typeof window !== 'undefined') {
     function finishLineDrag(d, e) {
         S.dom.tempLine.setAttribute('d', '');
         markConnectTarget(null);
-        if (!d.moved || e.type !== 'pointerup' || !inCanvasArea(e.clientX, e.clientY)) { return; }
-        var st = d.start, en = lineEndAt(e.clientX, e.clientY, st.item);
+        if (!d.moved || e.type !== 'pointerup') { return; }
+        // spec 20261208-1204-canvas-shift-straighten D3: Shift で離したら、始点から見た角度を 0°・45°・90°… に吸い付けた点で離したのと同じ
+        var lp = lineDragPoint(d, e.clientX, e.clientY, e.shiftKey);
+        if (!inCanvasArea(lp.cx, lp.cy)) { return; }
+        var st = d.start, en = lineEndAt(lp.cx, lp.cy, st.item, undefined, lp.at);
         var props = { fromAnchor: st.anchor, fromPoint: st.point, toAnchor: en.anchor, toPoint: en.point };
         if (degenerateLine(S.doc, M.createEdge(st.item, en.item, props))) { return; }
         var edge = change(function () { return M.addEdge(S.doc, st.item, en.item, props); });
@@ -10043,7 +10728,7 @@ if (typeof window !== 'undefined') {
     function finishEdgeEndDrag(d, e) {
         markConnectTarget(null);
         if (!d.moved || e.type !== 'pointerup') { render(); return; }
-        var pv = edgeEndPreview(d, e.clientX, e.clientY);
+        var pv = edgeEndPreview(d, e.clientX, e.clientY, e.shiftKey);   // Shift = 角度を吸い付けた点（spec 20261208-1204-canvas-shift-straighten D3）
         if (!pv || !pv.change) { render(); return; }
         change(function () {
             return M.setEdgeEnd(S.doc, d.id, d.which, pv.end.item ? { item: pv.end.item, anchor: pv.end.anchor } : { point: pv.end.point });
@@ -10068,6 +10753,8 @@ if (typeof window !== 'undefined') {
         }
         if (S.dom && S.dom.overlay && S.doc) { R.renderSelectionOverlay(S.dom.overlay, S.doc, ctx()); }
         if (S.dom && S.dom.toolbar) { setToolPressed('line-tool', on ? 'true' : 'false'); }
+        // モードの間は選んだまま書き始めない（受け口から root へ — 文字のキーは今までどおり。spec 20261208-1200-canvas-type-to-edit）
+        if (S.dom && S.doc) { syncTypeReceiver(); }
     }
 
     /** ドラッグ中に直接書き換えた doc を 1 回の undo にまとめる */
@@ -10134,6 +10821,10 @@ if (typeof window !== 'undefined') {
 
     function onKeyDown(e) {
         var mod = e.metaKey || e.ctrlKey;
+        // 受け口に入る文字が修飾キーと一緒に押したキーのものか（Option+文字 — onTypeBeforeInput は書き始めない。spec 20261208-1200 D1）
+        S.typeKeyMod = hasShortcutMod(e);
+        // 動かしている・線を引いている途中に Shift を押した: その場で吸い付ける（spec 20261208-1204-canvas-shift-straighten — キーは外へ通す）
+        if (e.key === 'Shift') { refreshShiftDrag(e.shiftKey); }
         // 押している矢印（Cmd を押したまま 2 つの矢印 = 斜め — round2 D7）。押し続けの repeat の時刻は macOS の「押したまま」の根拠（arrowHeld）
         if (ARROW_DIRS[e.key]) {
             S.arrowsDown[e.key] = true;
@@ -10191,8 +10882,21 @@ if (typeof window !== 'undefined') {
             return;
         }
         var k = e.key;
-        // IME の変換中（root に focus があるときは普通は来ない）は canvas の操作にしない（L-20261202-ime-composition-ends-edit）
-        if (e.isComposing || e.keyCode === 229) { return; }
+        // IME の変換中は canvas の操作にしない（L-20261202-ime-composition-ends-edit）。選んだまま書き始める受け口（spec 20261208-1200 D1）で
+        // 変換を始める・変換しているキーは文字の入力（外の面・VS Code に渡さない — 書いている間と同じ）。IME が受けた L も文字（ピンインの
+        // lai・かな入力の「り」— 線を引くモードにすると最初の文字を落とす）。L で線を引くのは IME を通らないキー（下の L）とツールバーの「線」
+        if (e.isComposing || e.keyCode === 229) {
+            if (!typeReceiverFocused()) { return; }
+            // 変換していないときのスペースを IME が先に受ける環境（Windows の IME など）: 今までどおりパン（入る空白は onTypeBeforeInput が捨てる）
+            if (!e.isComposing && !S.typeComposing && e.code === 'Space' && !mod) {
+                S.spaceDown = true;
+                S.dom.root.classList.add('canvas-root--space');
+                e.preventDefault();
+                return;
+            }
+            e.stopPropagation();
+            return;
+        }
         if (k === ' ' && !mod) {
             S.spaceDown = true;
             S.dom.root.classList.add('canvas-root--space');
@@ -10273,6 +10977,14 @@ if (typeof window !== 'undefined') {
             if (S.readOnly) { return; }
             consumeKey(e);
             if (!e.repeat) { setLineMode(!S.lineMode); }
+            return;
+        }
+        // spec 20261208-1200-canvas-type-to-edit D1: 文字を持つものを 1 つだけ選んでいて、修飾キー（Cmd / Ctrl / Alt）の無い文字のキー →
+        // そのまま書き始め（カーソルは末尾）、打った文字を足す。スペース（パン）・Delete / Backspace・L（線）・Enter は上 / 下で今までどおり。
+        // 読み取り専用・リンクカード・画像・ファイルのカード・2 つ以上を選んでいるときは何もしない（キーは外へ通す — D2）
+        if (isTypedCharKey(e)) {
+            var tt = typeTarget();
+            if (tt && typeIntoItem(tt.id, k)) { consumeKey(e); }
             return;
         }
         if (k === 'Enter') {
@@ -10394,13 +11106,17 @@ if (typeof window !== 'undefined') {
     }
 
     function onKeyUp(e) {
-        if (e.key === ' ') {
+        S.typeKeyMod = false;   // 離したあとに来る文字（絵文字の一覧など）は書き始める（onTypeBeforeInput）
+        // IME が受けたスペース（受け口 — key が 'Process' の環境）を離したときも
+        if (e.key === ' ' || e.code === 'Space') {
             S.spaceDown = false;
             S.dom.root.classList.remove('canvas-root--space');
         }
         if (ARROW_DIRS[e.key]) { delete S.arrowsDown[e.key]; }
         // macOS は Cmd を押している間に離したキーの keyup が来ない — Cmd / Ctrl を離したら押している矢印を忘れる
         if (e.key === 'Meta' || e.key === 'Control') { S.arrowsDown = {}; }
+        // 動かしている・線を引いている途中に Shift を離した: ポインタのままに戻す（spec 20261208-1204-canvas-shift-straighten）
+        if (e.key === 'Shift') { refreshShiftDrag(e.shiftKey); }
     }
 
     /** 「リンクを置く」の検索欄・チェックの中の clipboard（文字のコピー・切り取り・貼り付け）は検索欄のもの — canvas の操作にしない */
@@ -10574,8 +11290,14 @@ if (typeof window !== 'undefined') {
         var at = { x: c.x + n * 16, y: c.y + n * 16 };
         if (a === 'add-sticky') { var st = placeNewItem('sticky', {}, at); if (st) { startEdit(st.id); } }
         else if (a === 'add-text') { var tx = placeNewItem('text', {}, at); if (tx) { startEdit(tx.id); } }
-        else if (a === 'add-shape') { placeNewItem('shape', { shape: b.getAttribute('data-shape') || 'rect' }, at); }
-        else if (a === 'add-frame') { placeNewItem('frame', { text: msg('canvasFrameDefaultName', 'Frame') }, at); }
+        // 図形・フレームは置いて選ぶだけ。マウスで押したら focus は canvas へ（押したボタンに残すと、選んだまま打つ最初のキーが IME を
+        // 通らずローマ字のまま入る — root に来れば受け口へ: onRootFocus → syncTypeReceiver。spec 20261208-1200-canvas-type-to-edit D1）。
+        // キーボードで押したら（e.detail === 0）ボタンのまま（続けてツールバーを Tab で回れる）
+        else if (a === 'add-shape' || a === 'add-frame') {
+            var placed = a === 'add-shape' ? placeNewItem('shape', { shape: b.getAttribute('data-shape') || 'rect' }, at)
+                : placeNewItem('frame', { text: msg('canvasFrameDefaultName', 'Frame') }, at);
+            if (placed && e.detail !== 0) { S.dom.root.focus({ preventScroll: true }); }
+        }
         else if (a === 'add-image') { takePendingPick(S.dom.fileInput); S.dom.fileInput.value = ''; S.dom.fileInput.click(); }
         else if (a === 'add-file') { takePendingPick(S.dom.anyFileInput); S.dom.anyFileInput.value = ''; S.dom.anyFileInput.click(); }
         else if (a === 'color') { showEdgeStylePop(false); S.dom.palettePop.hidden = !S.dom.palettePop.hidden; }
@@ -10619,6 +11341,9 @@ if (typeof window !== 'undefined') {
                 clearTimeout(S.saveTimer);
                 S.saveTimer = 0;
                 if (S.editing) { endEditDom(); }
+                // 選んだまま変換している途中の文字も捨てる（書いている途中の文字と同じ — 外の変更が勝つ。読み直した中身では書けない
+                // ロック・非表示のレイヤーにあるかもしれない。spec 20261208-1200-canvas-type-to-edit）
+                discardTypeComposition();
                 // 動かしている途中（移動・リサイズ・矢印・範囲選択・パン）はやめる — 続けると古い doc の位置を新しい doc に書き、
                 // pointerup で古い snapshot を undo に積む（次の undo が外の変更を黙って戻す）
                 cancelInteraction();
@@ -10676,6 +11401,7 @@ if (typeof window !== 'undefined') {
         S.miniDrag = false;
         if (S.dom.rubber) { S.dom.rubber.hidden = true; }
         if (S.dom.tempLine) { S.dom.tempLine.setAttribute('d', ''); }
+        showSnapGuides(null);   // Shift で吸い付いていた補助線（spec 20261208-1204-canvas-shift-straighten D1）
         markConnectTarget(null);
         // つなぐ先の候補・メニュー・ポップアップも閉じる（元の item・線が無くなっているかもしれない）
         closePopups();
@@ -10707,11 +11433,18 @@ if (typeof window !== 'undefined') {
             endEditDom();
             if (!S.readOnly && M.isWritable(S.doc)) { applyEditedText(ed, text); }
         }
+        // 選んだまま打ち始めて変換している途中の文字も残す（書いている途中の文字と同じ — spec 20261208-1200-canvas-type-to-edit）。変換の
+        // 途中でロック・非表示になったレイヤーの item には書かない（canAppendTypedText — 確定したときと同じ）
+        var rx = S.dom.typeReceiver, comp = S.typeComposing, compText = rx ? rx.textContent : '';
+        S.typeComposing = null;
+        var compIt = comp && comp.id && compText && !S.readOnly && M.isWritable(S.doc) ? M.findItem(S.doc, comp.id) : null;
+        if (compIt && canAppendTypedText(compIt)) { applyEditedText({ kind: 'item', id: comp.id, section: null }, (compIt.text || '') + compText); }
         clearTimeout(S.cutFallbackTimer);
         clearTimeout(S.pasteFallbackTimer);
         endPaletteDrag();   // 図形の一覧からのドラッグの見本を残さない（spec 20261207-1142-canvas-shapes-uml）
         flushSave();
         S.listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); });
+        if (rx && rx.parentNode) { rx.parentNode.removeChild(rx); }   // listener の無い受け口に focus・文字を残さない
         if (S.resizeObserver) { S.resizeObserver.disconnect(); }
         clearTimeout(S.saveTimer);
         S = null;
@@ -10772,6 +11505,11 @@ if (typeof window !== 'undefined') {
             paletteDrag: null,   // 図形の一覧の見本のドラッグ { shape, sx, sy, moved, ghost }（onShapesPanelPointerDown）
             suppressShapeClick: false,   // 見本のドラッグを離した直後の click を「置く」にしない
             shapeRoving: null,   // 図形の一覧の Tab の止まる見本の形（setShapeRoving）
+            // spec 20261208-1200-canvas-type-to-edit（どれもファイルには入れない）
+            typeComposing: null, // 受け口で変換している { id: 書き始める相手, interrupted: 途中でほかを押した }（onTypeCompositionStart）
+            typeKeyMod: false,   // 最後の keydown が Cmd / Ctrl / Alt と一緒（その文字は受け口から書き始めない — onTypeBeforeInput）
+            // spec 20261208-1204-canvas-shift-straighten（ファイルには入れない）
+            snapGuides: null,    // Shift で吸い付いている間の補助線 { x, y }（world — showSnapGuides。パン・ズームで引き直す）
             resizeObserver: null // viewport の大きさが変わったら浮くパネルを置き直す（Notes の側のパネルの開け閉め）
         };
         S.dom = buildDom(container);
@@ -10794,9 +11532,28 @@ if (typeof window !== 'undefined') {
         on(S.dom.root, 'copy', onCopy);
         on(S.dom.root, 'cut', onCut);
         on(S.dom.root, 'paste', onPaste);
+        // spec 20261208-1200-canvas-type-to-edit: 選んだまま書き始める受け口（キー・clipboard のイベントは root の口がそのまま受ける）
+        on(S.dom.root, 'focus', onRootFocus);
+        if (S.dom.typeReceiver) {
+            var rx = S.dom.typeReceiver;
+            on(rx, 'blur', onTypeReceiverBlur);
+            on(rx, 'compositionstart', onTypeCompositionStart);
+            on(rx, 'compositionend', onTypeCompositionEnd);
+            on(rx, 'beforeinput', onTypeBeforeInput);
+            on(rx, 'input', onTypeInput);
+        }
+        // root は overflow: hidden でもスクロールはできる（変換中の文字・カーソルを見せようとしたブラウザが動かす）— いつも 0 に戻す
+        on(S.dom.root, 'scroll', function () { if (S && (S.dom.root.scrollTop || S.dom.root.scrollLeft)) { S.dom.root.scrollTop = 0; S.dom.root.scrollLeft = 0; } });
         on(S.dom.toolbar, 'click', onToolbarClick);
-        on(S.dom.fileInput, 'change', function () { handleImageFiles(S.dom.fileInput.files, null, takePendingPick(S.dom.fileInput)); });
-        on(S.dom.anyFileInput, 'change', function () { handlePickedFiles(S.dom.anyFileInput.files, null, takePendingPick(S.dom.anyFileInput)); });
+        // 置き方: ツールバー = 画面の真ん中 / つなぐ候補 = 元からつなぐ / 右クリックの横のメニュー = 右クリックした所（pickedPlacement）
+        on(S.dom.fileInput, 'change', function () {
+            var p = pickedPlacement(takePendingPick(S.dom.fileInput));
+            handleImageFiles(S.dom.fileInput.files, p.world, p.connect);
+        });
+        on(S.dom.anyFileInput, 'change', function () {
+            var p = pickedPlacement(takePendingPick(S.dom.anyFileInput));
+            handlePickedFiles(S.dom.anyFileInput.files, p.world, p.connect);
+        });
         // ファイルを選ばずに閉じた（つなぐ候補の「画像」「ファイル」から開いたなら、何も置かない）
         on(S.dom.fileInput, 'cancel', function () { takePendingPick(S.dom.fileInput); });
         on(S.dom.anyFileInput, 'cancel', function () { takePendingPick(S.dom.anyFileInput); });
@@ -10845,6 +11602,9 @@ if (typeof window !== 'undefined') {
             // 図形の一覧で形を選んでいる間（つなぐ候補の「図形…」）に一覧の外を押した: 何も置かずにやめる（spec 20261207-1142-canvas-shapes-uml D2）。
             // ツールバーの「図形」は除く — その click が一覧を閉じ、選ぶ形もやめる（setShapesPanelOpen。ここで先に閉じると click が開き直す）
             if (S && S.shapePick && !S.dom.shapesPanel.contains(e.target) && !isShapesToolButton(e.target)) { cancelShapePick(false); }
+            // 受け口で変換している途中にどこかを押した: focus が動く途中で来る確定は書き始めずに末尾へ足すだけ（onTypeCompositionEnd —
+            // spec 20261208-1200-canvas-type-to-edit）
+            if (S && S.typeComposing) { S.typeComposing.interrupted = true; }
         }, true);
         // webview から focus が出た・閉じる: 編集中の文字ごと保存する（D6）
         on(window, 'blur', function () { if (S) { S.spaceDown = false; S.arrowsDown = {}; endPaletteDrag(); saveEditingTextNow(); } });
@@ -10913,7 +11673,7 @@ if (typeof window !== 'undefined') {
             container: document.getElementById('canvasHost'),
             host: window.hostBridge,
             content: data === undefined ? '' : data,
-            messages: opts.messages || {"folderLinkAdd":"フォルダをリンク","folderLinkRelink":"リンク先を再指定","folderLinkRemove":"リンクを解除","folderLinkBroken":"リンク先フォルダが見つかりません。再指定してください。","folderViewOpenFailed":"フォルダを読み取れません。","folderViewSearchPlaceholder":"名前で絞り込み...","folderViewRefresh":"再読み込み","notesShowHiddenFiles":"隠しファイルを表示","folderViewTruncated":"結果が多すぎます — クエリを絞ってください。","folderViewNoMatch":"一致するものがありません。","folderViewEmpty":"（空のフォルダ）","importFolderMenu":"フォルダを取り込む...","exportFolderMenu":"フォルダを書き出す...","importMdFilesMenu":".md ファイルを取り込む...","importFilesMenu":"ファイルを取り込む...","folderViewNewMarkdown":"新規 Markdown","folderViewNewFolder":"新規フォルダ","folderViewNoFolderDrop":"フォルダはここにドロップできません。","folderViewMoveInUnsupported":"ここへ移動できるのは md / file アイテムのみです。","sendToOutlinerMenu":"Outliner に送る","sendToLinkedfdMenu":"linkedfd に送る","sendToLinkedfdNoLinks":"リンクフォルダがありません。先にノートツリーから追加してください。","sendToOutlinerNoOutlines":"このノートにアウトライン（.out）がありません。先に作成してください。","batchDndFoldersSkipped":"{count} 件のフォルダをスキップしました — フォルダは「Outliner に送る」を使ってください。","batchDndOutSkipped":"{count} 件のアウトライン（.out）をスキップしました — .out はここへドロップできません。","batchDndCanvasSkipped":"{count} 件のキャンバス（.canvas）をスキップしました — キャンバスはここへドロップできません。","batchDndTreeFoldersSkipped":"{count} 件のフォルダをスキップしました — フォルダとフォルダリンクはここへドロップできません。","closeOutline":"アウトラインを閉じる","openOutline":"アウトラインを開く","openInTextEditor":"テキストエディタで開く","toggleSourceMode":"ソースモード切替","copyPath":"パスをコピー","bold":"太字 (Ctrl+B)","italic":"斜体 (Ctrl+I)","strikethrough":"取り消し線 (Ctrl+Shift+S)","heading1":"見出し1 (Ctrl+1)","heading2":"見出し2 (Ctrl+2)","heading3":"見出し3 (Ctrl+3)","heading4":"見出し4 (Ctrl+4)","heading5":"見出し5 (Ctrl+5)","heading6":"見出し6 (Ctrl+6)","unorderedList":"箇条書き (Ctrl+Shift+U)","orderedList":"番号付きリスト (Ctrl+Shift+O)","taskList":"タスクリスト (Ctrl+Shift+X)","blockquote":"引用 (Ctrl+Shift+Q)","inlineCode":"インラインコード (Ctrl+`)","textColor":"文字色","textColorNone":"なし","codeBlock":"コードブロック (Ctrl+Shift+K)","codeBlockWrap":"折り返し","insertLink":"リンク挿入","insertImage":"画像挿入 (Ctrl+Shift+I)","setImageDir":"画像ディレクトリ設定","setFileDir":"ファイルディレクトリ設定","insertTable":"テーブル挿入 (Ctrl+T)","horizontalRule":"水平線 (Ctrl+Shift+-)","mermaidBlock":"Mermaidダイアグラム","mathBlock":"数式ブロック","searchPlaceholder":"検索...","replacePlaceholder":"置換...","searchPrev":"前へ (Shift+Enter)","searchNext":"次へ (Enter)","toggleReplace":"置換を表示","closeSearch":"閉じる (Esc)","replace":"置換","replaceAll":"全置換","caseSensitive":"大文字小文字を区別","wholeWord":"単語単位","regex":"正規表現","addColLeft":"左に列を追加","addColRight":"右に列を追加","deleteCol":"列を削除","addRowAbove":"上に行を追加","addRowBelow":"下に行を追加","deleteRow":"行を削除","alignLeft":"左寄せ","alignCenter":"中央寄せ","alignRight":"右寄せ","tableToggleHeader":"ヘッダー行の表示/非表示","tableMergeCells":"セルを結合","tableUnmergeCells":"結合を解除","tableFilterRows":"行を絞り込み","words":"単語数","characters":"文字数","lines":"行数","linesCount":"行","livePreviewMode":"ライブプレビューモード","sourceMode":"ソースモード","relativePath":"相対パス","externalChangeToast":"ファイルが外部で変更されました。編集中は反映されません。エディタ外をクリックしてフォーカスを外すと反映されます。","undo":"元に戻す (Ctrl+Z)","redo":"やり直す (Ctrl+Shift+Z)","imageDirLabel":"画像保存先:","saveDirChoose":"フォルダを選ぶ…","saveDirReset":"デフォルトに戻す（images/ · files/）","recentFilesLabel":"最近開いたファイル","toggleRecent":"履歴パネルの開閉","notesHistoryBack":"戻る（最近開いたファイル）","notesHistoryForward":"進む（最近開いたファイル）","imageDirSourceFile":"by ファイル個別設定","imageDirSourceSettings":"by 設定","imageDirSourceDefault":"by デフォルト","fileDirLabel":"ファイル保存先:","fileDirSourceFile":"by ファイル個別設定","fileDirSourceSettings":"by 設定","fileDirSourceDefault":"by デフォルト","resourceAccessOutOfRange":"許可フォルダ外の画像があり表示できません。","resourceAccessOutOfRangeCount":"許可フォルダ外で表示できない画像が {count} 件あります（例: {sample}）。","resourceAccessOpenSettings":"許可フォルダを変更","commandPaletteFilter":"入力して絞り込み...","commandPalettePage":"ページ","commandPaletteInline":"インライン","commandPaletteHeadings":"見出し","commandPaletteLists":"リスト","commandPaletteBlocks":"ブロック","commandPaletteInsert":"挿入","addPage":"サブページ挿入 (Ctrl+N)","addPageAuto":"サブページ追加","addPageAtPath":"パス指定でサブページ追加","addPageAtPathTitle":"パスを入力 (.md)","confirmLinkName":"リンク名","actionPanelConfirm":"確定","actionPanelCancel":"キャンセル","outlinerNoItems":"アイテムがありません","outlinerAddHint":"Enterキーでアイテムを追加","outlinerFocusMode":"フォーカスモード: マッチノード＋子のみ","outlinerTreeMode":"ツリーモード: ルートまで表示","outlinerScope":"スコープ","outlinerSearchInScope":"スコープ内を検索","outlinerClearScope":"スコープ解除","outlinerTop":"TOP","outlinerRemovePage":"ページ解除","outlinerDeletePage":"ページ削除","outlinerOpenPage":"ページを開く","outlinerCopyPagePath":"md パスをコピー","outlinerCopyPath":"パスをコピー","outlinerDuplicate":"複製","mdCopyLinkPath":"パスをコピー","mdCopyFullPath":"コピー（ファイルリンクをフルパスで）","mdDuplicateLink":"複製","notesNewLinkFolder":"新規リンクフォルダ","notesAddFile":"ファイルを追加","notesDuplicateItem":"複製","outlinerMakePage":"ページ化","outlinerOpenFile":"ファイルを開く","outlinerRemoveFile":"ファイル添付を解除","outlinerCopyFilePath":"ファイルパスをコピー","outlinerCopyLlmsTxtMd":"llms.txt 風に配下の MD 構成をコピー","outlinerCopyLlmsTxtFile":"llms.txt 風に配下のファイル構成をコピー","outlinerCopyLlmsTxtBoth":"llms.txt 風に配下の MD + ファイル構成をコピー","outlinerExportBundle":"バンドルをエクスポート","outlinerAddToPinnedTags":"固定タグに追加","outlinerAddSibling":"兄弟ノードを追加","outlinerAddChild":"子ノードを追加","outlinerIndent":"インデント","outlinerDedent":"デインデント","outlinerRemoveCheckbox":"チェックボックス解除","outlinerAddCheckbox":"チェックボックス追加","taskModeOn":"タスクモードを有効化","taskModeOff":"タスクモードを無効化","taskFilterAllShown":"すべてのタスクを表示中 (クリックで処理中のみ表示)","taskFilterActiveShown":"処理中のみ表示中 (クリックで全て表示)","archiveCompleted":"完了タスクを Daily Notes へアーカイブ","archiveNoneFound":"アーカイブする完了タスクはありません","archiveNotSupported":"アーカイブは Notes モードでのみ利用可能です","taskScopePopupTitle":"タスク化する範囲","taskScopeTopOnly":"トップレベルのみ","taskScopeAll":"全てのノード","shortcutHudTitleMd":"Markdown ショートカット","shortcutHudTitleOutliner":"アウトライナー ショートカット","shortcutHudTitleMindmap":"マインドマップ ショートカット","shortcutHudTitleTable":"データベース ショートカット","shortcutCatEditing":"編集","shortcutCatNavigation":"ナビゲーション","shortcutCatSearch":"検索","shortcutCatTask":"タスク","shortcutCatOther":"その他","outlinerEditSubtext":"サブテキスト編集","outlinerAddSubtext":"サブテキスト追加","outlinerMoveUp":"上へ移動","outlinerMoveDown":"下へ移動","outlinerDelete":"削除","outlinerDeleteNode":"ノードを削除","copyInAppLink":"アプリ内リンクをコピー","overflowMenuTitle":"その他の操作","contextCut":"切り取り","contextCopy":"コピー","contextPaste":"貼り付け","contextRenameLink":"リンク名変更","promptRenameLink":"新しいリンク名を入力してください","outlineEmpty":"見出しがありません","notesTabNotes":"ノート","notesTabSearch":"検索","notesTabTools":"ツール","notesTabResults":"検索結果","notesNewFolder":"新規フォルダ","notesOpenInNewTab":"新しいタブで開く","outlinerOpenPageInNewTab":"ページを新しいタブで開く","outlinerOpenFileInNewTab":"ファイルを新しいタブで開く","tabOpenInStandalone":"スタンドアロンで開く","tabOpenInOsDefaultApp":"OS の既定アプリで開く","tabDuplicate":"タブを複製","tabCloseOthers":"他のタブを閉じる","tabCloseAria":"タブを閉じる","tabNewAria":"新しいタブ（現在のタブを複製）","tabUntitled":"無題","notesNewOutline":"新規アウトライン","notesNewMarkdownHere":"新規マークダウン","notesNewCanvas":"新規キャンバス","notesNewCanvasHere":"新規キャンバス","notesCanvasTitlePlaceholder":"キャンバスの名前...","canvasPlaceLink":"リンクを置く…","canvasAddSticky":"付箋","canvasAddText":"テキスト","canvasAddRect":"四角","canvasAddEllipse":"丸","canvasAddDiamond":"ひし形","canvasAddFrame":"フレーム","canvasAddImage":"画像","canvasColor":"色","canvasBringToFront":"最前面へ","canvasSendToBack":"最背面へ","canvasDelete":"削除","canvasUndo":"元に戻す","canvasRedo":"やり直す","canvasZoomOut":"縮小","canvasZoomReset":"100% に戻す","canvasZoomIn":"拡大","canvasFit":"画面に合わせる","canvasCannotOpen":"このキャンバスは開けません。","canvasReadOnlyVersion":"このキャンバスは新しい版で作られています。読み取り専用で開きました。","canvasImageTooLarge":"画像が大きすぎます（最大 20MB）。","canvasImageSaveFailed":"画像を保存できませんでした。","canvasFrameDefaultName":"フレーム","canvasLinkNotFound":"見つかりません","canvasLinkKindMd":"Markdown","canvasLinkKindOut":"アウトライン","canvasLinkKindNode":"ノード","canvasLinkKindPage":"ページ","canvasLinkKindFile":"ファイル","canvasLinkKindCanvas":"キャンバス","canvasLinkKindLink":"リンク","canvasImageMissing":"画像を表示できません","canvasAddFile":"ファイル","canvasFileTooLarge":"ファイルが大きすぎます（最大 50MB）。","canvasFileSaveFailed":"ファイルを保存できませんでした。","canvasFileMissing":"ファイルが見つかりません","canvasItemUnsupported":"この版では表示できません","canvasConnectHint":"ドラッグでつなぐ・クリックで作ってつなぐ","canvasConnectMenuLabel":"ここに作ってつなぐ","canvasEdgeStartArrow":"始点の矢印","canvasEdgeEndArrow":"終点の矢印","canvasEdgeReverse":"矢印の向きを反対にする","canvasEdgeLineStyle":"線の種類","canvasEdgeStyleSolid":"実線","canvasEdgeStyleDashed":"破線","canvasEdgeStyleDotted":"点線","canvasEdgeWidth":"太さ","canvasEdgeWidthThin":"細い","canvasEdgeWidthNormal":"ふつう","canvasEdgeWidthThick":"太い","canvasEdgeColorDefault":"既定の色","canvasEdgeEditLabel":"ラベルを編集","canvasEdgeMenuLabel":"矢印","canvasMenuLabel":"キャンバス","canvasLinkPickerLabel":"リンクを置く","canvasLinkPickerSearch":"名前で探す","canvasLinkPickerIncludeSub":"サブページも含める","canvasLinkPickerEmpty":"このノートには置けるものがありません。","canvasLinkPickerNoMatch":"一致するものがありません","canvasLinkPickerLoading":"読み込んでいます…","canvasLinkPickerMore":"ほかに {count} 件あります。名前で絞り込んでください。","canvasLinkKindSubpage":"サブページ","canvasDropSkipped":"{count} 件をスキップしました — フォルダはキャンバスに置けません。","canvasReloadedExternal":"キャンバスが外で書き換えられたので読み直しました。直前の変更は保存していません。","canvasFloatPanelLabel":"選んだものの操作","canvasRenameFrame":"名前を変える","canvasOpen":"開く","canvasOpenInNewTab":"新しいタブで開く","canvasLineTool":"線（L）","canvasLineOnly":"線だけ","canvasEdgeRoute":"線の形","canvasEdgeRouteStraight":"直線","canvasEdgeRouteElbow":"折れ線","canvasEdgeRouteCurve":"曲線","canvasEdgeEndHint":"ドラッグして、ものの上で離すと付け直す・何も無い所で離すと外す","canvasLayers":"レイヤー","canvasLayersClose":"レイヤーの一覧を閉じる","canvasLayerAdd":"レイヤーを足す","canvasLayerHide":"非表示","canvasLayerLock":"ロック","canvasLayerDelete":"レイヤーを消す","canvasLayerName":"レイヤーの名前","canvasLayerRowHint":"クリックで選ぶ（新しく置くものはここへ）・ダブルクリックで名前を変える・ドラッグで並べ替える","canvasLayerDefaultName":"レイヤー {n}","canvasMoveToLayer":"レイヤーへ移す","canvasLayerShownForNew":"置いたものが見えるように、レイヤー「{name}」を表示してロックを外しました","canvasLayerShownOnlyForNew":"置いたものが見えるように、レイヤー「{name}」を表示しました","canvasLayerUnlockedForNew":"置いたものを選べるように、レイヤー「{name}」のロックを外しました","canvasLayerEdgesKept":"非表示・ロックのレイヤーの線 {count} 本は、消したものから切り離して残しました","canvasShapes":"図形","canvasShapesClose":"図形の一覧を閉じる","canvasShapesSearch":"図形を探す","canvasShapesNoMatch":"当てはまる図形はありません","canvasShapesPickHint":"つなぐ図形を選んでください（Esc でやめる）","canvasShapeMore":"図形…","canvasShapeKind":"形","canvasShapeGroupBasic":"基本","canvasShapeGroupFlowchart":"フローチャート","canvasShapeGroupUml":"UML","canvasShapeRounded":"角丸の四角","canvasShapeTriangle":"三角","canvasShapeParallelogram":"平行四辺形","canvasShapeHexagon":"六角形","canvasShapeCylinder":"円柱","canvasShapeCloud":"雲","canvasShapeCallout":"吹き出し","canvasShapeFlowProcess":"処理","canvasShapeFlowDecision":"判断","canvasShapeFlowTerminator":"端子","canvasShapeFlowData":"データ","canvasShapeFlowDocument":"書類","canvasShapeFlowDatabase":"データベース","canvasShapeUmlClass":"クラス","canvasShapeUmlInterface":"インターフェース","canvasShapeUmlActor":"アクター","canvasShapeUmlUsecase":"ユースケース","canvasShapeUmlComponent":"コンポーネント","canvasShapeUmlPackage":"パッケージ","canvasShapeUmlNote":"ノート","canvasShapeUmlLifeline":"生存線","canvasShapeUmlActivation":"実行中の箱","canvasShapeUmlStart":"開始","canvasShapeUmlEnd":"終了","canvasShapeUmlFork":"同期バー","canvasEdgeHeadNone":"なし","canvasEdgeHeadArrow":"矢印","canvasEdgeHeadTriangle":"白抜きの三角（汎化）","canvasEdgeHeadDiamond":"白抜きのひし形（集約）","canvasEdgeHeadDiamondFilled":"塗りのひし形（コンポジション）","canvasEdgeStartHead":"始点の矢じりの形…","canvasEdgeEndHead":"終点の矢じりの形…","canvasClassName":"クラス名","canvasClassAttributes":"属性","canvasClassOperations":"操作","canvasLifelineLengthHint":"上下にドラッグで生存線の長さを変える","notesFavorite":"☆ お気に入りに追加","notesUnfavorite":"★ お気に入りから外す","notesFavorites":"お気に入り","notesMoveOtherNote":"別のノートへ移動…","outlinerModeOutliner":"アウトライナーモード","outlinerModeDatabase":"データベースモード","outlinerModeMindmap":"マインドマップモード","outlinerSwitchMode":"{mode}に切り替え","outlinerSearchPlaceholder":"検索...（例: #タグ・キーワード・is:page）","outlinerClearSearch":"検索をクリア","copy":"コピー","copied":"コピーしました","expandCodeBlock":"全画面","imageDirLockedTitle":"画像ディレクトリは固定です（アウトライナーのページの規約）","fileDirLockedTitle":"ファイルディレクトリは固定です（アウトライナーのページの規約）","outlinerSetPageDir":"ページディレクトリ設定...","outlinerSetImageDir":"画像ディレクトリ設定...","outlinerSetFileDir":"ファイルディレクトリ設定...","outlinerPinnedTags":"ピン留めしたタグ","outlinerRevealInFinder":"Finder で表示","folderTransferExcluded":"{count} 件は移動先で扱えない種別のため除外しました。","notesAddOutliner":"アウトライナを追加 (.out)","notesToday":"今日","notesCollapsePanel":"パネルを折りたたむ","notesSearchPlaceholder":"検索...","notesMatchCase":"大文字小文字を区別","notesWholeWord":"単語単位","notesUseRegex":"正規表現","notesSearching":"検索中...","notesResults":"件","notesSearchExploreResults":"Notes Exploreの検索結果","notesSearchOutlinerResults":"Outlinerの検索結果","notesSearchMarkdownResults":"Markdownの検索結果","notesSearchFilesResults":"ファイルの検索結果","notesSearchCanvasResults":"キャンバスの検索結果","notesSearchCopyLink":"リンクをコピー","notesSearchCopyFile":"ファイルをコピー","notesSearchReferencedBy":"参照元","notesRename":"名前変更","notesOpen":"開く","notesRevealInFinder":"Finder で表示","notesAttachTooLarge":"ファイルが大きすぎます（スキップ、最大 50MB） — VS Code エクスプローラから Shift+ドラッグ、または +file ボタンならサイズ上限なしで追加できます: ","notesDelete":"削除","notesDeleteFolder":"フォルダを削除","notesUntitled":"無題","notesS3Save":"保存","notesS3Sync":"S3 同期","notesS3RemoteDeleteUpload":"リモート削除＆アップロード","notesS3LocalDeleteDownload":"ローカル削除＆ダウンロード","notesS3Cancel":"キャンセル","notesS3Continue":"続行","notesS3CredSettings":"設定のアクセスキーを使います（{region}）","notesS3CredAwsCli":"AWS CLI の認証を使います（{region}）","notesS3CredInvalid":"設定のアクセスキー ID とシークレットアクセスキーは両方入れてください（両方空なら AWS CLI の認証を使います）。","notesCleanNotes":"ノート整理","notesCleanUnusedAllNotes":"全ノートの未参照ファイルをクリーンアップ","notesCleanUnusedAllNotesTooltip":"登録された全ノートをスキャンして未参照ファイルを検出","notesCleanUnusedCurrentNote":"自ノートの未参照ファイルをクリーンアップ","notesCleanUnusedCurrentNoteTooltip":"現在開いているノートをスキャンして未参照ファイルを検出","notesSetColor":"色を設定","notesColorNone":"なし","insertDrawioDiagram":"Drawio ダイアグラムを挿入","tableAddColumn":"列を追加","tableRemoveColumn":"列を削除","tableConfirmRemoveColumn":"列「{name}」を削除しますか?","tableSearchOrCreate":"検索 または 新規作成...","tableCreateOption":"+「{label}」を作成","tableColumnNameLabel":"列名","tableColumnTypeLabel":"列タイプ","tableColumnTypeText":"テキスト","tableColumnTypeMultiselect":"マルチセレクト","tableColumnTypeOutliner":"アウトライン","tableSearchPlaceholder":"検索...","themeMigrationNotice":"テーマ設定 '{old}' → '{new}' に自動移行しました。","viewerOpenInNewTab":"新しいタブで開く","viewerCopyPath":"パスをコピー","viewerCopyInAppLink":"アプリ内リンクをコピー","viewerExportFile":"エクスポート","viewerCopyInAppLinkFailed":"このファイルは note に属していないため、アプリ内リンクを作成できません。","viewerAllowScripts":"スクリプトを許可（このファイルのみ）","viewerOpenExternal":"OS で開く","viewerFind":"検索","viewerOpenInStandalone":"Open in Standalone","viewerZoomIn":"拡大","viewerZoomReset":"ズームをリセット","viewerZoomOut":"縮小","viewerFit":"フィット","viewerActualSize":"等倍","viewerProtectedFile":"パスワード保護されたファイルは表示できません","viewerTooLargeToRender":"ファイルが大きすぎて表示できません","viewerBinaryFile":"テキストとして表示できません","viewerLayoutApprox":"レイアウトは近似表示です","viewerUnsupportedChart":"グラフ（未対応）","viewerUnsupportedSmartArt":"SmartArt（未対応）","viewerUnsupportedImageFmt":"未対応の画像形式","viewerUnsupportedMath":"[数式]","viewerSheetHidden":"非表示シート","viewerVerticalTextApprox":"縦書き文書のため表示が原本と異なります","viewerDrawioPage":"ページ","viewerDrawioLayers":"レイヤー","viewerDrawioLoading":"図を準備中…","viewerDrawioRenderFailed":"この図を表示できませんでした","drawioOpenInViewer":"ビューアで開く","viewerExpand":"最大化","viewerClose":"閉じる"},
+            messages: opts.messages || {"folderLinkAdd":"フォルダをリンク","folderLinkRelink":"リンク先を再指定","folderLinkRemove":"リンクを解除","folderLinkBroken":"リンク先フォルダが見つかりません。再指定してください。","folderViewOpenFailed":"フォルダを読み取れません。","folderViewSearchPlaceholder":"名前で絞り込み...","folderViewRefresh":"再読み込み","notesShowHiddenFiles":"隠しファイルを表示","folderViewTruncated":"結果が多すぎます — クエリを絞ってください。","folderViewNoMatch":"一致するものがありません。","folderViewEmpty":"（空のフォルダ）","importFolderMenu":"フォルダを取り込む...","exportFolderMenu":"フォルダを書き出す...","importMdFilesMenu":".md ファイルを取り込む...","importFilesMenu":"ファイルを取り込む...","folderViewNewMarkdown":"新規 Markdown","folderViewNewFolder":"新規フォルダ","folderViewNoFolderDrop":"フォルダはここにドロップできません。","folderViewMoveInUnsupported":"ここへ移動できるのは md / file アイテムのみです。","sendToOutlinerMenu":"Outliner に送る","sendToLinkedfdMenu":"linkedfd に送る","sendToLinkedfdNoLinks":"リンクフォルダがありません。先にノートツリーから追加してください。","sendToOutlinerNoOutlines":"このノートにアウトライン（.out）がありません。先に作成してください。","batchDndFoldersSkipped":"{count} 件のフォルダをスキップしました — フォルダは「Outliner に送る」を使ってください。","batchDndOutSkipped":"{count} 件のアウトライン（.out）をスキップしました — .out はここへドロップできません。","batchDndCanvasSkipped":"{count} 件のキャンバス（.canvas）をスキップしました — キャンバスはここへドロップできません。","batchDndTreeFoldersSkipped":"{count} 件のフォルダをスキップしました — フォルダとフォルダリンクはここへドロップできません。","closeOutline":"アウトラインを閉じる","openOutline":"アウトラインを開く","openInTextEditor":"テキストエディタで開く","toggleSourceMode":"ソースモード切替","copyPath":"パスをコピー","bold":"太字 (Ctrl+B)","italic":"斜体 (Ctrl+I)","strikethrough":"取り消し線 (Ctrl+Shift+S)","heading1":"見出し1 (Ctrl+1)","heading2":"見出し2 (Ctrl+2)","heading3":"見出し3 (Ctrl+3)","heading4":"見出し4 (Ctrl+4)","heading5":"見出し5 (Ctrl+5)","heading6":"見出し6 (Ctrl+6)","unorderedList":"箇条書き (Ctrl+Shift+U)","orderedList":"番号付きリスト (Ctrl+Shift+O)","taskList":"タスクリスト (Ctrl+Shift+X)","blockquote":"引用 (Ctrl+Shift+Q)","inlineCode":"インラインコード (Ctrl+`)","textColor":"文字色","textColorNone":"なし","codeBlock":"コードブロック (Ctrl+Shift+K)","codeBlockWrap":"折り返し","insertLink":"リンク挿入","insertImage":"画像挿入 (Ctrl+Shift+I)","setImageDir":"画像ディレクトリ設定","setFileDir":"ファイルディレクトリ設定","insertTable":"テーブル挿入 (Ctrl+T)","horizontalRule":"水平線 (Ctrl+Shift+-)","mermaidBlock":"Mermaidダイアグラム","mathBlock":"数式ブロック","searchPlaceholder":"検索...","replacePlaceholder":"置換...","searchPrev":"前へ (Shift+Enter)","searchNext":"次へ (Enter)","toggleReplace":"置換を表示","closeSearch":"閉じる (Esc)","replace":"置換","replaceAll":"全置換","caseSensitive":"大文字小文字を区別","wholeWord":"単語単位","regex":"正規表現","addColLeft":"左に列を追加","addColRight":"右に列を追加","deleteCol":"列を削除","addRowAbove":"上に行を追加","addRowBelow":"下に行を追加","deleteRow":"行を削除","alignLeft":"左寄せ","alignCenter":"中央寄せ","alignRight":"右寄せ","tableToggleHeader":"ヘッダー行の表示/非表示","tableMergeCells":"セルを結合","tableUnmergeCells":"結合を解除","tableFilterRows":"行を絞り込み","words":"単語数","characters":"文字数","lines":"行数","linesCount":"行","livePreviewMode":"ライブプレビューモード","sourceMode":"ソースモード","relativePath":"相対パス","externalChangeToast":"ファイルが外部で変更されました。編集中は反映されません。エディタ外をクリックしてフォーカスを外すと反映されます。","undo":"元に戻す (Ctrl+Z)","redo":"やり直す (Ctrl+Shift+Z)","imageDirLabel":"画像保存先:","saveDirChoose":"フォルダを選ぶ…","saveDirReset":"デフォルトに戻す（images/ · files/）","recentFilesLabel":"最近開いたファイル","toggleRecent":"履歴パネルの開閉","notesHistoryBack":"戻る（最近開いたファイル）","notesHistoryForward":"進む（最近開いたファイル）","imageDirSourceFile":"by ファイル個別設定","imageDirSourceSettings":"by 設定","imageDirSourceDefault":"by デフォルト","fileDirLabel":"ファイル保存先:","fileDirSourceFile":"by ファイル個別設定","fileDirSourceSettings":"by 設定","fileDirSourceDefault":"by デフォルト","resourceAccessOutOfRange":"許可フォルダ外の画像があり表示できません。","resourceAccessOutOfRangeCount":"許可フォルダ外で表示できない画像が {count} 件あります（例: {sample}）。","resourceAccessOpenSettings":"許可フォルダを変更","commandPaletteFilter":"入力して絞り込み...","commandPalettePage":"ページ","commandPaletteInline":"インライン","commandPaletteHeadings":"見出し","commandPaletteLists":"リスト","commandPaletteBlocks":"ブロック","commandPaletteInsert":"挿入","addPage":"サブページ挿入 (Ctrl+N)","addPageAuto":"サブページ追加","addPageAtPath":"パス指定でサブページ追加","addPageAtPathTitle":"パスを入力 (.md)","confirmLinkName":"リンク名","actionPanelConfirm":"確定","actionPanelCancel":"キャンセル","outlinerNoItems":"アイテムがありません","outlinerAddHint":"Enterキーでアイテムを追加","outlinerFocusMode":"フォーカスモード: マッチノード＋子のみ","outlinerTreeMode":"ツリーモード: ルートまで表示","outlinerScope":"スコープ","outlinerSearchInScope":"スコープ内を検索","outlinerClearScope":"スコープ解除","outlinerTop":"TOP","outlinerRemovePage":"ページ解除","outlinerDeletePage":"ページ削除","outlinerOpenPage":"ページを開く","outlinerCopyPagePath":"md パスをコピー","outlinerCopyPath":"パスをコピー","outlinerDuplicate":"複製","mdCopyLinkPath":"パスをコピー","mdCopyFullPath":"コピー（ファイルリンクをフルパスで）","mdDuplicateLink":"複製","notesNewLinkFolder":"新規リンクフォルダ","notesAddFile":"ファイルを追加","notesDuplicateItem":"複製","outlinerMakePage":"ページ化","outlinerOpenFile":"ファイルを開く","outlinerRemoveFile":"ファイル添付を解除","outlinerCopyFilePath":"ファイルパスをコピー","outlinerCopyLlmsTxtMd":"llms.txt 風に配下の MD 構成をコピー","outlinerCopyLlmsTxtFile":"llms.txt 風に配下のファイル構成をコピー","outlinerCopyLlmsTxtBoth":"llms.txt 風に配下の MD + ファイル構成をコピー","outlinerExportBundle":"バンドルをエクスポート","outlinerAddToPinnedTags":"固定タグに追加","outlinerAddSibling":"兄弟ノードを追加","outlinerAddChild":"子ノードを追加","outlinerIndent":"インデント","outlinerDedent":"デインデント","outlinerRemoveCheckbox":"チェックボックス解除","outlinerAddCheckbox":"チェックボックス追加","taskModeOn":"タスクモードを有効化","taskModeOff":"タスクモードを無効化","taskFilterAllShown":"すべてのタスクを表示中 (クリックで処理中のみ表示)","taskFilterActiveShown":"処理中のみ表示中 (クリックで全て表示)","archiveCompleted":"完了タスクを Daily Notes へアーカイブ","archiveNoneFound":"アーカイブする完了タスクはありません","archiveNotSupported":"アーカイブは Notes モードでのみ利用可能です","taskScopePopupTitle":"タスク化する範囲","taskScopeTopOnly":"トップレベルのみ","taskScopeAll":"全てのノード","shortcutHudTitleMd":"Markdown ショートカット","shortcutHudTitleOutliner":"アウトライナー ショートカット","shortcutHudTitleMindmap":"マインドマップ ショートカット","shortcutHudTitleTable":"データベース ショートカット","shortcutCatEditing":"編集","shortcutCatNavigation":"ナビゲーション","shortcutCatSearch":"検索","shortcutCatTask":"タスク","shortcutCatOther":"その他","outlinerEditSubtext":"サブテキスト編集","outlinerAddSubtext":"サブテキスト追加","outlinerMoveUp":"上へ移動","outlinerMoveDown":"下へ移動","outlinerDelete":"削除","outlinerDeleteNode":"ノードを削除","copyInAppLink":"アプリ内リンクをコピー","overflowMenuTitle":"その他の操作","contextCut":"切り取り","contextCopy":"コピー","contextPaste":"貼り付け","contextRenameLink":"リンク名変更","promptRenameLink":"新しいリンク名を入力してください","outlineEmpty":"見出しがありません","notesTabNotes":"ノート","notesTabSearch":"検索","notesTabTools":"ツール","notesTabResults":"検索結果","notesNewFolder":"新規フォルダ","notesOpenInNewTab":"新しいタブで開く","outlinerOpenPageInNewTab":"ページを新しいタブで開く","outlinerOpenFileInNewTab":"ファイルを新しいタブで開く","tabOpenInStandalone":"スタンドアロンで開く","tabOpenInOsDefaultApp":"OS の既定アプリで開く","tabDuplicate":"タブを複製","tabCloseOthers":"他のタブを閉じる","tabCloseAria":"タブを閉じる","tabNewAria":"新しいタブ（現在のタブを複製）","tabUntitled":"無題","notesNewOutline":"新規アウトライン","notesNewMarkdownHere":"新規マークダウン","notesNewCanvas":"新規キャンバス","notesNewCanvasHere":"新規キャンバス","notesCanvasTitlePlaceholder":"キャンバスの名前...","canvasPlaceLink":"リンクを置く…","canvasAddSticky":"付箋","canvasAddText":"テキスト","canvasAddRect":"四角","canvasAddEllipse":"丸","canvasAddDiamond":"ひし形","canvasAddFrame":"フレーム","canvasAddImage":"画像","canvasColor":"色","canvasBringToFront":"最前面へ","canvasSendToBack":"最背面へ","canvasDelete":"削除","canvasUndo":"元に戻す","canvasRedo":"やり直す","canvasZoomOut":"縮小","canvasZoomReset":"100% に戻す","canvasZoomIn":"拡大","canvasFit":"画面に合わせる","canvasCannotOpen":"このキャンバスは開けません。","canvasReadOnlyVersion":"このキャンバスは新しい版で作られています。読み取り専用で開きました。","canvasImageTooLarge":"画像が大きすぎます（最大 20MB）。","canvasImageSaveFailed":"画像を保存できませんでした。","canvasFrameDefaultName":"フレーム","canvasLinkNotFound":"見つかりません","canvasLinkKindMd":"Markdown","canvasLinkKindOut":"アウトライン","canvasLinkKindNode":"ノード","canvasLinkKindPage":"ページ","canvasLinkKindFile":"ファイル","canvasLinkKindCanvas":"キャンバス","canvasLinkKindLink":"リンク","canvasImageMissing":"画像を表示できません","canvasAddFile":"ファイル","canvasFileTooLarge":"ファイルが大きすぎます（最大 50MB）。","canvasFileSaveFailed":"ファイルを保存できませんでした。","canvasFileMissing":"ファイルが見つかりません","canvasItemUnsupported":"この版では表示できません","canvasConnectHint":"ドラッグでつなぐ・クリックで作ってつなぐ","canvasConnectMenuLabel":"ここに作ってつなぐ","canvasEdgeStartArrow":"始点の矢印","canvasEdgeEndArrow":"終点の矢印","canvasEdgeReverse":"矢印の向きを反対にする","canvasEdgeLineStyle":"線の種類","canvasEdgeStyleSolid":"実線","canvasEdgeStyleDashed":"破線","canvasEdgeStyleDotted":"点線","canvasEdgeWidth":"太さ","canvasEdgeWidthThin":"細い","canvasEdgeWidthNormal":"ふつう","canvasEdgeWidthThick":"太い","canvasEdgeColorDefault":"既定の色","canvasEdgeEditLabel":"ラベルを編集","canvasEdgeMenuLabel":"矢印","canvasMenuLabel":"キャンバス","canvasInsertMenuLabel":"ここに置く","canvasLinkPickerLabel":"リンクを置く","canvasLinkPickerSearch":"名前で探す","canvasLinkPickerIncludeSub":"サブページも含める","canvasLinkPickerEmpty":"このノートには置けるものがありません。","canvasLinkPickerNoMatch":"一致するものがありません","canvasLinkPickerLoading":"読み込んでいます…","canvasLinkPickerMore":"ほかに {count} 件あります。名前で絞り込んでください。","canvasLinkKindSubpage":"サブページ","canvasDropSkipped":"{count} 件をスキップしました — フォルダはキャンバスに置けません。","canvasReloadedExternal":"キャンバスが外で書き換えられたので読み直しました。直前の変更は保存していません。","canvasFloatPanelLabel":"選んだものの操作","canvasTypeToEdit":"文字を打つと、選んだものに書き足します","canvasRenameFrame":"名前を変える","canvasOpen":"開く","canvasOpenInNewTab":"新しいタブで開く","canvasLineTool":"線（L）","canvasLineOnly":"線だけ","canvasEdgeRoute":"線の形","canvasEdgeRouteStraight":"直線","canvasEdgeRouteElbow":"折れ線","canvasEdgeRouteCurve":"曲線","canvasEdgeEndHint":"ドラッグして、ものの上で離すと付け直す・何も無い所で離すと外す","canvasLayers":"レイヤー","canvasLayersClose":"レイヤーの一覧を閉じる","canvasLayerAdd":"レイヤーを足す","canvasLayerHide":"非表示","canvasLayerLock":"ロック","canvasLayerDelete":"レイヤーを消す","canvasLayerName":"レイヤーの名前","canvasLayerRowHint":"クリックで選ぶ（新しく置くものはここへ）・ダブルクリックで名前を変える・ドラッグで並べ替える","canvasLayerDefaultName":"レイヤー {n}","canvasMoveToLayer":"レイヤーへ移す","canvasLayerShownForNew":"置いたものが見えるように、レイヤー「{name}」を表示してロックを外しました","canvasLayerShownOnlyForNew":"置いたものが見えるように、レイヤー「{name}」を表示しました","canvasLayerUnlockedForNew":"置いたものを選べるように、レイヤー「{name}」のロックを外しました","canvasLayerEdgesKept":"非表示・ロックのレイヤーの線 {count} 本は、消したものから切り離して残しました","canvasShapes":"図形","canvasShapesClose":"図形の一覧を閉じる","canvasShapesSearch":"図形を探す","canvasShapesNoMatch":"当てはまる図形はありません","canvasShapesPickHint":"つなぐ図形を選んでください（Esc でやめる）","canvasShapesPickPlaceHint":"置く図形を選んでください（Esc でやめる）","canvasShapeMore":"図形…","canvasShapeKind":"形","canvasShapeGroupBasic":"基本","canvasShapeGroupFlowchart":"フローチャート","canvasShapeGroupUml":"UML","canvasShapeRounded":"角丸の四角","canvasShapeTriangle":"三角","canvasShapeParallelogram":"平行四辺形","canvasShapeHexagon":"六角形","canvasShapeCylinder":"円柱","canvasShapeCloud":"雲","canvasShapeCallout":"吹き出し","canvasShapeFlowProcess":"処理","canvasShapeFlowDecision":"判断","canvasShapeFlowTerminator":"端子","canvasShapeFlowData":"データ","canvasShapeFlowDocument":"書類","canvasShapeFlowDatabase":"データベース","canvasShapeUmlClass":"クラス","canvasShapeUmlInterface":"インターフェース","canvasShapeUmlActor":"アクター","canvasShapeUmlUsecase":"ユースケース","canvasShapeUmlComponent":"コンポーネント","canvasShapeUmlPackage":"パッケージ","canvasShapeUmlNote":"ノート","canvasShapeUmlLifeline":"生存線","canvasShapeUmlActivation":"実行中の箱","canvasShapeUmlStart":"開始","canvasShapeUmlEnd":"終了","canvasShapeUmlFork":"同期バー","canvasEdgeHeadNone":"なし","canvasEdgeHeadArrow":"矢印","canvasEdgeHeadTriangle":"白抜きの三角（汎化）","canvasEdgeHeadDiamond":"白抜きのひし形（集約）","canvasEdgeHeadDiamondFilled":"塗りのひし形（コンポジション）","canvasEdgeStartHead":"始点の矢じりの形…","canvasEdgeEndHead":"終点の矢じりの形…","canvasClassName":"クラス名","canvasClassAttributes":"属性","canvasClassOperations":"操作","canvasLifelineLengthHint":"上下にドラッグで生存線の長さを変える","notesFavorite":"☆ お気に入りに追加","notesUnfavorite":"★ お気に入りから外す","notesFavorites":"お気に入り","notesMoveOtherNote":"別のノートへ移動…","outlinerModeOutliner":"アウトライナーモード","outlinerModeDatabase":"データベースモード","outlinerModeMindmap":"マインドマップモード","outlinerSwitchMode":"{mode}に切り替え","outlinerPickDate":"日付を選ぶ","outlinerPickTime":"時刻を選ぶ","outlinerShowOptions":"候補をすべて表示","outlinerNoOptions":"候補はまだありません（打つと作れます）","outlinerSearchPlaceholder":"検索...（例: #タグ・キーワード・is:page）","outlinerClearSearch":"検索をクリア","copy":"コピー","copied":"コピーしました","expandCodeBlock":"全画面","imageDirLockedTitle":"画像ディレクトリは固定です（アウトライナーのページの規約）","fileDirLockedTitle":"ファイルディレクトリは固定です（アウトライナーのページの規約）","outlinerSetPageDir":"ページディレクトリ設定...","outlinerSetImageDir":"画像ディレクトリ設定...","outlinerSetFileDir":"ファイルディレクトリ設定...","outlinerPinnedTags":"ピン留めしたタグ","outlinerRevealInFinder":"Finder で表示","folderTransferExcluded":"{count} 件は移動先で扱えない種別のため除外しました。","notesAddOutliner":"アウトライナを追加 (.out)","notesToday":"今日","notesCollapsePanel":"パネルを折りたたむ","notesSearchPlaceholder":"検索...","notesMatchCase":"大文字小文字を区別","notesWholeWord":"単語単位","notesUseRegex":"正規表現","notesSearching":"検索中...","notesResults":"件","notesSearchExploreResults":"Notes Exploreの検索結果","notesSearchOutlinerResults":"Outlinerの検索結果","notesSearchMarkdownResults":"Markdownの検索結果","notesSearchFilesResults":"ファイルの検索結果","notesSearchCanvasResults":"キャンバスの検索結果","notesSearchCopyLink":"リンクをコピー","notesSearchCopyFile":"ファイルをコピー","notesSearchReferencedBy":"参照元","notesRename":"名前変更","notesOpen":"開く","notesRevealInFinder":"Finder で表示","notesAttachTooLarge":"ファイルが大きすぎます（スキップ、最大 50MB） — VS Code エクスプローラから Shift+ドラッグ、または +file ボタンならサイズ上限なしで追加できます: ","notesDelete":"削除","notesDeleteFolder":"フォルダを削除","notesUntitled":"無題","notesS3Save":"保存","notesS3Sync":"S3 同期","notesS3RemoteDeleteUpload":"リモート削除＆アップロード","notesS3LocalDeleteDownload":"ローカル削除＆ダウンロード","notesS3Cancel":"キャンセル","notesS3Continue":"続行","notesS3CredSettings":"設定のアクセスキーを使います（{region}）","notesS3CredAwsCli":"AWS CLI の認証を使います（{region}）","notesS3CredInvalid":"設定のアクセスキー ID とシークレットアクセスキーは両方入れてください（両方空なら AWS CLI の認証を使います）。","notesCleanNotes":"ノート整理","notesCleanUnusedAllNotes":"全ノートの未参照ファイルをクリーンアップ","notesCleanUnusedAllNotesTooltip":"登録された全ノートをスキャンして未参照ファイルを検出","notesCleanUnusedCurrentNote":"自ノートの未参照ファイルをクリーンアップ","notesCleanUnusedCurrentNoteTooltip":"現在開いているノートをスキャンして未参照ファイルを検出","notesSetColor":"色を設定","notesColorNone":"なし","insertDrawioDiagram":"Drawio ダイアグラムを挿入","tableAddColumn":"列を追加","tableRemoveColumn":"列を削除","tableConfirmRemoveColumn":"列「{name}」を削除しますか?","tableSearchOrCreate":"検索 または 新規作成...","tableCreateOption":"+「{label}」を作成","tableColumnNameLabel":"列名","tableColumnTypeLabel":"列タイプ","tableColumnTypeText":"テキスト","tableColumnTypeMultiselect":"マルチセレクト","tableColumnTypeOutliner":"アウトライン","tableSearchPlaceholder":"検索...","themeMigrationNotice":"テーマ設定 '{old}' → '{new}' に自動移行しました。","viewerOpenInNewTab":"新しいタブで開く","viewerCopyPath":"パスをコピー","viewerCopyInAppLink":"アプリ内リンクをコピー","viewerExportFile":"エクスポート","viewerCopyInAppLinkFailed":"このファイルは note に属していないため、アプリ内リンクを作成できません。","viewerAllowScripts":"スクリプトを許可（このファイルのみ）","viewerOpenExternal":"OS で開く","viewerFind":"検索","viewerOpenInStandalone":"Open in Standalone","viewerZoomIn":"拡大","viewerZoomReset":"ズームをリセット","viewerZoomOut":"縮小","viewerFit":"フィット","viewerActualSize":"等倍","viewerProtectedFile":"パスワード保護されたファイルは表示できません","viewerTooLargeToRender":"ファイルが大きすぎて表示できません","viewerBinaryFile":"テキストとして表示できません","viewerLayoutApprox":"レイアウトは近似表示です","viewerUnsupportedChart":"グラフ（未対応）","viewerUnsupportedSmartArt":"SmartArt（未対応）","viewerUnsupportedImageFmt":"未対応の画像形式","viewerUnsupportedMath":"[数式]","viewerSheetHidden":"非表示シート","viewerVerticalTextApprox":"縦書き文書のため表示が原本と異なります","viewerDrawioPage":"ページ","viewerDrawioLayers":"レイヤー","viewerDrawioLoading":"図を準備中…","viewerDrawioRenderFailed":"この図を表示できませんでした","drawioOpenInViewer":"ビューアで開く","viewerExpand":"最大化","viewerClose":"閉じる"},
             imageBaseUri: opts.imageBaseUri || 'https://canvas.test/base',
             initialView: opts.initialView || { x: 0, y: 0, scale: 1 },
             newCanvasDefaults: opts.newCanvasDefaults || null

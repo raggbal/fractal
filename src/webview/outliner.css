@@ -1971,6 +1971,17 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
     outline: none;
     box-shadow: none;
 }
+/* spec 20261207-1300 D1 / D2: 選択肢のセルの右端の ▾（候補をすべて出す）。選択モードのアクティブなセルと編集中のセルにだけ付く
+   （outliner.js createMultiselectOptionsButton）。見た目は Date のカレンダーのボタンと同じ */
+.outliner-cell-multiselect-btn {
+    margin-left: auto; align-self: center; flex: 0 0 auto;
+    display: inline-flex; align-items: center; border: none; border-radius: 4px; padding: 1px 3px;
+    background: transparent; color: inherit; opacity: 0.5; line-height: 0; cursor: pointer; font: inherit;
+}
+.outliner-cell-multiselect-btn:hover,
+.outliner-cell-multiselect-btn.is-open { opacity: 1; background: var(--outliner-hover-bg); }
+/* ▾ を押したが選択肢がまだ無いときの一行（打てば作れる） */
+.outliner-multiselect-empty { padding: 4px 6px; font-size: var(--fr-text-xs); color: var(--fr-color-text-tertiary); }
 .outliner-cell-multiselect-placeholder {
     color: var(--fr-color-text-tertiary);
     font-style: italic;

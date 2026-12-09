@@ -21,6 +21,7 @@ export const messages = {
   folderViewTrashFailed: '已创建副本，但无法将原文件移至废纸篓：',
   folderViewMovePartialFail: '已创建副本，但部分附件复制失败——原文件已保留：',
   folderViewMoveCopyUnverified: '已创建副本，但废纸篓不可用，且无法确认副本是内容相同的另一个文件——原文件已保留：',
+  folderViewRenameStranded: '未能完成重命名。该项目现在名为“{name}”。请手动改回原来的名称。',
   // FR-OIF: Import folder（宿主端的模态框 / 通知）
   importFolderConfirm: '要从该文件夹导入 {count} 个项目吗？',
   importFolderConfirmProceed: '导入',
@@ -420,6 +421,7 @@ export const webviewMessages = {
   canvasEdgeEditLabel: '编辑标签',
   canvasEdgeMenuLabel: '箭头',
   canvasMenuLabel: '画布',
+  canvasInsertMenuLabel: '放在这里',
   canvasLinkPickerLabel: '放置链接',
   canvasLinkPickerSearch: '按名称查找',
   canvasLinkPickerIncludeSub: '包括子页面',
@@ -432,6 +434,7 @@ export const webviewMessages = {
   canvasReloadedExternal: '画布已在此编辑器之外被修改，已重新加载。您最后的更改未保存。',
   // spec 20261207-0011-canvas-round2 D14: 選んだものの上に浮くパネル
   canvasFloatPanelLabel: '所选内容的操作',
+  canvasTypeToEdit: '输入文字即可添加到所选项目',
   canvasRenameFrame: '重命名',
   canvasOpen: '打开',
   canvasOpenInNewTab: '在新标签页打开',
@@ -463,6 +466,7 @@ export const webviewMessages = {
   canvasShapesSearch: '搜索形状',
   canvasShapesNoMatch: '没有匹配的形状',
   canvasShapesPickHint: '选择要放置并连接的形状（按 Esc 取消）',
+  canvasShapesPickPlaceHint: '选择要放置的形状（按 Esc 取消）',
   canvasShapeMore: '形状…',
   canvasShapeKind: '形状',
   canvasShapeGroupBasic: '基本',
@@ -512,6 +516,10 @@ export const webviewMessages = {
   outlinerModeDatabase: '数据库模式',
   outlinerModeMindmap: '思维导图模式',
   outlinerSwitchMode: '切换到{mode}',
+  outlinerPickDate: '选择日期',   // spec 20261207-1300
+  outlinerPickTime: '选择时间',
+  outlinerShowOptions: '显示所有选项',
+  outlinerNoOptions: '还没有选项——输入即可创建',
   outlinerSearchPlaceholder: '搜索...（如 #标签、关键词、is:page）',
   outlinerClearSearch: '清除搜索',
   copy: '复制',

@@ -57,13 +57,17 @@ const picker = (page: Page) => page.locator('.canvas-link-picker');
 const rows = (page: Page) => picker(page).locator('[role="option"]');
 const titles = (page: Page) => picker(page).locator('.canvas-link-picker-title');
 
-/** 何も無い所（viewport の (x, y)）を右クリックして「リンクを置く…」を選ぶ（loaded なら host の候補が届くまで待つ） */
+/**
+ * 何も無い所（viewport の (x, y)）を右クリックして「リンクを置く…」を選ぶ（loaded なら host の候補が届くまで待つ）。右クリックのメニューは
+ * 置くものの横のメニュー（spec 20261208-1213-canvas-empty-context-insert D1 — 「リンクを置く…」は最後。icon だけで名前は aria-label）
+ */
 async function openPickerAt(page: Page, x: number, y: number, loaded = true) {
     const vp = (await page.locator('.canvas-viewport').boundingBox())!;
     await page.mouse.click(vp.x + x, vp.y + y, { button: 'right' });
     const menu = page.locator('.canvas-context-menu[data-menu-kind="canvas"]');
     await expect(menu).toBeVisible();
-    await expect(menu.locator('[data-canvas-menu="place-link"]')).toHaveText('リンクを置く…');
+    await expect(menu.locator('[data-canvas-menu="place-link"]')).toHaveAttribute('aria-label', 'リンクを置く…');
+    await page.keyboard.press('End');
     await expect(menu.locator('[data-canvas-menu="place-link"]')).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(menu).toHaveCount(0);

@@ -62,6 +62,10 @@
 .canvas-icon { display: block; flex: 0 0 auto; width: 16px; height: 16px; stroke-width: 1.75; pointer-events: none; }
 .canvas-icon .canvas-icon-fill { fill: currentColor; fill-opacity: 0.3; }
 .canvas-icon .canvas-icon-nostroke { stroke: none; }
+/* spec 20261208-1213-canvas-empty-context-insert D3: 付箋の icon は付箋の既定の黄色で塗る（token は付箋の色 yellow と同じ値 — 暗いテーマでも
+   同じ黄色で浮く面の上で見える）。右下の折った所は線の色を薄く重ねる。四角の icon（rect）は枠だけのまま */
+.canvas-icon .canvas-icon-sticky { fill: var(--fr-color-canvas-sticky, #eab308); }
+.canvas-icon .canvas-icon-sticky-fold { fill: currentColor; fill-opacity: 0.3; }
 .canvas-zoom-label { min-width: 52px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .canvas-tool-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--fr-color-divider, rgba(0, 0, 0, 0.12)); }
 
@@ -449,6 +453,15 @@
     pointer-events: none;
 }
 .canvas-edge-temp { fill: none; stroke: var(--canvas-accent); stroke-width: 2; stroke-dasharray: 6 4; }
+/* spec 20261208-1204-canvas-shift-straighten D1: Shift で動かして線が水平 / 垂直に吸い付いている間の補助線（見えている所の端から端まで・
+   倍率によらず画面で 1px の破線 — 線・item より手前の .canvas-guides の中。位置は canvas.js の showSnapGuides） */
+.canvas-snap-guide {
+    fill: none;
+    stroke: var(--canvas-accent);
+    stroke-width: calc(1px * var(--canvas-inv-scale));
+    stroke-dasharray: calc(4px * var(--canvas-inv-scale)) calc(3px * var(--canvas-inv-scale));
+    pointer-events: none;
+}
 .canvas-edge-editor {
     position: absolute;
     z-index: 100002;
@@ -651,8 +664,10 @@
 .canvas-link-picker-status:empty { display: none; }
 
 /* --- 浮くパネル（round2 D14: 選んだものの上 — 上に余地が無ければ下 — に、選んだものでできる操作だけ。
-       docs/design/modern-2026.md §7.7 の浮く toolbar の形: ボタン 28 × 28・角 6px・icon 16px・群の区切り 1px × 16px） --- */
-.canvas-float-panel {
+       docs/design/modern-2026.md §7.7 の浮く toolbar の形: ボタン 28 × 28・角 6px・icon 16px・群の区切り 1px × 16px）。
+       何も無い所の右クリックの横のメニュー（spec 20261208-1213-canvas-empty-context-insert D1 — .canvas-context-menu--bar）も同じ見た目 --- */
+.canvas-float-panel,
+.canvas-context-menu.canvas-context-menu--bar {
     position: absolute;
     z-index: 6;   /* ヘッダーの toolbar（5）・ミニマップ（4）の上、候補・メニュー・ポップアップ（--fr-z-popup）の下 */
     display: flex;
@@ -668,6 +683,16 @@
     user-select: none;
     -webkit-user-select: none;
 }
+/* 横のメニューはメニュー（右クリックの縦のメニュー — .canvas-context-menu — と同じ高さ・横に並べる。縦のメニューの幅・高さの決まりは外す） */
+.canvas-context-menu.canvas-context-menu--bar {
+    z-index: var(--fr-z-popup, 400);
+    flex-direction: row;
+    min-width: 0;
+    max-height: none;
+    overflow: visible;
+}
+/* 横のメニューの今の項目（ポインタ・キーボード — focus はポインタに付いて動く）は hover と同じ塗り（縦のメニューと同じ決まり） */
+.canvas-context-menu--bar .canvas-float-btn:focus { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); color: var(--fr-color-text-primary, #18181b); }
 .canvas-float-panel[hidden], .canvas-float-pop[hidden] { display: none; }
 .canvas-float-btn {
     display: inline-flex;

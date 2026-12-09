@@ -18,6 +18,7 @@ import { sourceCleanupWarnings } from './cleanup-reasons';
 import { checkBatchLimit, BatchLimitVerdict, FOLDER_IMPORT_MAX_FILES, FOLDER_IMPORT_MAX_DEPTH, computeHtmlClosure, hasNonClosureDescendant, FolderImportEntry, walkFolderForImport } from './folder-import';
 import { safeResolveUnderDir, safeResolveUnderFolderRoot } from './path-safety';
 import { readFolderViewExpanded, saveFolderViewExpanded, readFolderViewShowHidden, saveFolderViewShowHidden } from './folderview-state';
+import { classifyRenameTarget, renameThroughFreeName } from './case-only-rename';
 import { isViewerTarget } from './viewer-target';
 import { resolveFilesDir, resolveFilesDirForMd, resolveImagesDir, resolveImagesDirForMd, resolvePagesDir } from './flat-layout';
 import { handleExportMindmap } from './mindmap-export-host';
@@ -6547,7 +6548,8 @@ export async function folderViewCreate(
 }
 
 /** FR-FLV-15/28 (#10): rename（同名エラー中断・元名維持）。newName は webview インライン編集で確定済み
- *（FR-FLV-28 再オープン① — showInputBox 方式は廃止。空・不変は no-op）。 */
+ *（FR-FLV-28 再オープン① — showInputBox 方式は廃止。空・不変は no-op）。
+ * spec 20261208-1354-fv-case-only-rename: 大文字小文字（と NFC / NFD）だけを変える付け直し（Memo.md → memo.md）は同名衝突に数えない。 */
 export async function folderViewRename(
     fileManager: NotesFileManager,
     folderLinkId: string,
@@ -6572,16 +6574,39 @@ export async function folderViewRename(
         deps.showErrorMessage(deps.t('folderViewInvalidName') || 'Invalid name.');
         return false;
     }
-    if (fs.existsSync(absDst)) {
+    // spec 20261208-1354 D1: 新しい名前の空きは lstat で見る（symlink はたどらない。壊れた symlink は上の clamp が先に断る）。
+    // 'alias' = 大文字小文字（と NFC / NFD）だけ違う綴りで元の項目そのものに当たる（大文字小文字を区別しない APFS・NTFS など）→ 断らず、
+    // 同じフォルダの空いている一時の名前を経由して 2 回 rename する（2 回目が失敗したら元の名前に戻す）。
+    // 'taken' = 別の実体がある → 今までどおり断る。'free'（大文字小文字を区別する Linux などの Memo.md → memo.md も）→ 今までどおり 1 回
+    const target = classifyRenameTarget(absSrc, absDst);
+    if (target === 'taken') {
         deps.showErrorMessage(deps.t('folderViewNameConflict') || 'An entry with the same name already exists.');
         return false;
     }
-    try {
-        deps.renameFs(absSrc, absDst);
-    } catch (e) {
-        notifyOperationFailed(deps, e);
-        return false;
+    if (target === 'alias') {
+        const moved = renameThroughFreeName(absSrc, absDst, (from, to) => deps.renameFs(from, to));
+        if (!moved.ok) {
+            if (moved.strandedAt) {
+                // 元の名前にも戻せなかった（ほとんど起きない）: 中身は一時の名前で残っている。その名前を知らせ、一覧も今の名前に合わせる
+                const stranded = path.basename(moved.strandedAt);
+                deps.showErrorMessage((deps.t('folderViewRenameStranded') || 'Could not finish renaming. The item is now named "{name}". Rename it back by hand.')
+                    .replace('{name}', () => stranded));
+                sendFolderViewList(fileManager, folderLinkId, parentRel, sender);
+            } else {
+                notifyOperationFailed(deps, moved.error);   // 元の名前のまま
+            }
+            return false;
+        }
+    } else {
+        try {
+            deps.renameFs(absSrc, absDst);
+        } catch (e) {
+            notifyOperationFailed(deps, e);
+            return false;
+        }
     }
+    // D2: 付け直しの後は 1 回の rename と同じ（一覧を送り直す。フォルダビューの rename が書き換えるものはこれだけ —
+    // md の中のリンク・ツリーの台帳・開閉の状態は 1 回の rename でも書き換えていない）
     sendFolderViewList(fileManager, folderLinkId, parentRel, sender);
     return true;
 }

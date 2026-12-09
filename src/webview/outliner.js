@@ -2399,6 +2399,8 @@ var Outliner = (function() {
         if (VIEW_MODE !== 'database' && (tableSel || (tableSelProxy && document.activeElement === tableSelProxy))) {
             endTableSelectMode();
         }
+        // 選択肢の一覧（document.body 直下 — 描き直しで消えない）も table 以外では閉じる（spec 20261207-1300 / L-20261109-view-mode-residue-on-switch）
+        if (VIEW_MODE !== 'database' && activeDropdownEl) { closeMultiselectDropdown({ refocus: false }); }
         // table 以外を描くときは、table の格子（renderTableMode が treeEl に付ける inline の display:grid と列の幅）を外す。
         // VIEW_MODE が setViewMode を通らずに変わったとき（table の .out から新規 outliner へのファイル切替など）に残ると、
         // 行が格子のマスになって横に並び、Enter で右のマスに増えていた（2026-11-09）
@@ -3245,7 +3247,9 @@ var Outliner = (function() {
         if (!t || !t.closest) return null;
         var c = t.closest('.outliner-bullet, .outliner-page-icon, .outliner-file-icon, .outliner-images');
         if (c && cellEl.contains(c)) return { el: c, drag: true };
-        c = t.closest('.outliner-checkbox, .outliner-scope-btn, .outliner-chip-remove');
+        // spec 20261207-1300: 右端のボタン（カレンダー・時刻・▾）も。選択モードで押しても focus は受け口のまま（mousedown を止める）。
+        // 止めても click は届き、native の picker は開く（Chromium で実測。showPicker() は使わない — L-20261106-native-date-input）
+        c = t.closest('.outliner-checkbox, .outliner-scope-btn, .outliner-chip-remove, .outliner-cell-date-picker, .outliner-cell-multiselect-btn');
         if (c && cellEl.contains(c)) return { el: c, drag: false };
         c = t.closest('a[href]');
         if (c && cellEl.contains(c)) return { el: c, link: true };
@@ -3301,9 +3305,16 @@ var Outliner = (function() {
         if (!treeEl) return;
         var olds = treeEl.querySelectorAll('.is-cell-selected');
         for (var i = 0; i < olds.length; i++) {
-            if (olds[i] !== cellEl) olds[i].classList.remove('is-cell-selected');
+            if (olds[i] !== cellEl) { olds[i].classList.remove('is-cell-selected'); setTableCellSelTools(olds[i], false); }
         }
-        if (cellEl) cellEl.classList.add('is-cell-selected');
+        if (cellEl) { cellEl.classList.add('is-cell-selected'); setTableCellSelTools(cellEl, true); }
+    }
+
+    /** spec 20261207-1300 D1: 選択モードのセルの右端のボタン（Date・Date & Time = カレンダー・時刻 / 選択肢 = ▾）。
+     *  枠と同じ所（paintTableSel）で付け外しする = 枠の無いセル・編集中のセルには残らない */
+    function setTableCellSelTools(cellEl, on) {
+        var api = cellEl && cellEl._tableCellApi;
+        if (api && typeof api.selTools === 'function') api.selTools(on);
     }
 
     /** 選択モードを抜ける（枠を外す）。focus は動かさない */
@@ -3599,6 +3610,10 @@ var Outliner = (function() {
         if (e.isComposing) return;   // 受け口で IME の変換中（Date の数字など。確定は compositionend）
         var cellEl = currentTableSelCell();
         if (!cellEl) { clearTableSel(); return; }
+        // spec 20261207-1300 D1: ▾ で開いた一覧（選択モードのまま）: ↑↓ で一覧の中・Enter で付け外し・Esc で閉じる。
+        // ほかのキーは一覧を閉じて今どおり（文字 = 編集を始めて絞る・←→ = 隣のセル など）
+        if (activeDropdownCtl && activeDropdownCtl.selKey && activeDropdownReturnFocusEl === cellEl
+            && !NON_TEXT_KEYS[e.key || ''] && activeDropdownCtl.selKey(e)) return;
         var kind = tableCellKind(cellEl);
         var key = e.key || '';
         var mod = e.metaKey || e.ctrlKey;
@@ -4256,8 +4271,9 @@ var Outliner = (function() {
         }
         /** カレンダー / 時刻の picker。ボタンの上に透明の native の date / time を重ね、その picker の印（indicator）を
          *  ボタン全体に広げる。クリックするとブラウザが自分で picker を開く（VS Code の webview は cross-origin の iframe なので
-         *  input.showPicker() は SecurityError で開けない — 実機 2026-11-06）。選んだ時点で保存し、文字の欄へ focus を戻す */
-        function makePicker(kind) {
+         *  input.showPicker() は SecurityError で開けない — 実機 2026-11-06）。選んだ時点で保存し、文字の欄へ focus を戻す。
+         *  sel = 選択モードのボタン（spec 20261207-1300 D1）: 文字の欄は無く、focus は受け口のまま。選んだら保存して選択モードを続ける */
+        function makePicker(kind, sel) {
             var wrap = document.createElement('span');
             wrap.className = 'outliner-cell-date-picker outliner-cell-date-picker--' + kind;
             var btn = document.createElement('span');
@@ -4270,7 +4286,7 @@ var Outliner = (function() {
             nat.type = kind;
             nat.tabIndex = -1;
             nat.className = 'outliner-cell-date-native';
-            nat.title = kind === 'date' ? 'Pick a date' : 'Pick a time';
+            nat.title = kind === 'date' ? (i18n.outlinerPickDate || 'Pick a date') : (i18n.outlinerPickTime || 'Pick a time');
             if (kind === 'date') { nat.min = '0001-01-01'; nat.max = '9999-12-31'; }
             if (kind === 'time') { nat.step = '60'; }
             /** picker を開く前に、今の値を native に入れておく（picker が今の日付・時刻から始まる） */
@@ -4280,26 +4296,39 @@ var Outliner = (function() {
             }
             function backToText() {
                 setTimeout(function () {
+                    // 選択モードのボタン: 選択モードのまま（受け口の中身を新しい値にする）。picker の外を押して閉じたときは
+                    // 押した所の処理が先に走る（ほかのセルを選んだ・検索欄へ移った）ので、このセルが選ばれたままのときだけ
+                    if (sel) {
+                        if (!inputActive && VIEW_MODE === 'database' && tableSel && currentTableSelCell() === el) selectTableCell(el);
+                        return;
+                    }
                     if (!textInput) return;
                     textInput.focus();
                     try { textInput.setSelectionRange(textInput.value.length, textInput.value.length); } catch (e) {}
                 }, 0);
             }
             function apply() {
-                if (!nat.value || !textInput) return;
-                var cur = textToValue(textInput.value);
-                var curStr = (cur && cur !== null) ? cur : (getCellValue(node.id, col.id, col.type) || '');
+                if (!nat.value || (!textInput && !sel)) return;
+                var cur = textInput ? textToValue(textInput.value) : null;
+                var curStr = cur ? cur : (getCellValue(node.id, col.id, col.type) || '');
                 var datePart = curStr ? curStr.slice(0, 10) : '';
                 var timePart = (isDateTime && curStr && curStr.indexOf('T') > 0) ? curStr.slice(11, 16) : '';
                 var v;
                 if (kind === 'date') { v = isDateTime ? nat.value + 'T' + (timePart || '00:00') : nat.value; }
-                else { v = (datePart || todayStr()) + 'T' + nat.value; }
-                textInput.value = valueToText(v);
+                else { v = (datePart || todayStr()) + 'T' + nat.value.slice(0, 5); }   // 時刻は HH:MM（step=60。秒は持たない）
+                // native の値も自前の欄と同じ検証を通す（6 桁の年など、欄で打てない値は保存しない — L-20261106-native-date-input）
+                if (textToValue(valueToText(v)) !== v) return;
+                if (textInput) textInput.value = valueToText(v);
                 store(v);
             }
             nat.addEventListener('pointerdown', syncFromText);
-            nat.addEventListener('input', apply);
+            // 選択モードは確定（change = Enter・日を押す・外を押して閉じる）だけで保存する。picker の中の ←→↑↓ は下見の input が来て、
+            // Esc で元に戻る（Chromium で実測）— 下見は保存しない（文字の欄が無いので、閉じ方によって下見の値が残らないように）
+            if (!sel) nat.addEventListener('input', apply);
             nat.addEventListener('change', function () { apply(); backToText(); });
+            wrap.appendChild(btn);
+            wrap.appendChild(nat);
+            if (sel) return wrap;   // 選択モードのボタンは focus を受けない（押しても mousedown を止める — tableCellControlOf）
             // picker を閉じたあと native に focus が残ったとき: ↑↓ はセル移動（数字を変えない）、ほかのキーは文字の欄へ戻す
             nat.addEventListener('keydown', function (e) {
                 var tableArrow = handleTableCellArrowKey(nat, e);
@@ -4315,14 +4344,27 @@ var Outliner = (function() {
                 if (e.key === 'Escape') { backToText(); return; }
                 backToText();
             });
-            wrap.appendChild(btn);
-            wrap.appendChild(nat);
             if (kind === 'date') nativeDate = nat; else nativeTime = nat;
             return wrap;
         }
 
+        /** spec 20261207-1300 D1: 選択モードの右端のカレンダー（と時刻）のボタン（paintTableSel が付け外し）。編集中は入力欄の横のボタンのまま */
+        var selTools = [];
+        function showSelTools(on) {
+            if (on && !inputActive) {
+                if (selTools.length && selTools[0].parentNode === el) return;   // 付いている（押した mousedown の間に作り直さない）
+                selTools = [makePicker('date', true)];
+                if (isDateTime) selTools.push(makePicker('time', true));
+                for (var i = 0; i < selTools.length; i++) el.appendChild(selTools[i]);
+                return;
+            }
+            for (var j = 0; j < selTools.length; j++) { if (selTools[j].parentNode) selTools[j].parentNode.removeChild(selTools[j]); }
+            selTools = [];
+        }
+
         function activateInput() {
             if (inputActive) return;
+            showSelTools(false);
             inputActive = true;
             activating = true;
             textInput = document.createElement('input');
@@ -4415,7 +4457,8 @@ var Outliner = (function() {
                 if (!/[0-9]/.test(s)) return null;
                 return textToValue(s);
             },
-            refresh: refreshDisplay
+            refresh: refreshDisplay,
+            selTools: showSelTools
         };
 
         return el;
@@ -4429,12 +4472,13 @@ var Outliner = (function() {
         el.dataset.colId = col.id;
         el.tabIndex = 0;   // focus 可能に（セルそのものの focus は選択モードに替わる — onTableCellFocusin）
         applyRowStateClasses(el, node, searchQuery);
+        var optsBtn = null;   // spec 20261207-1300: 右端の ▾（候補をすべて出す）。選択モードのアクティブなセル・編集中のセルにだけ付ける
 
-        /** chip を描き直す（編集中のセルの中の入力欄 = カーソルは残し、その前に並べる） */
+        /** chip を描き直す（編集中のセルの中の入力欄 = カーソル・右端の ▾ は残し、その前に並べる） */
         function renderChips() {
             var olds = el.querySelectorAll('.outliner-chip');
             for (var oi = 0; oi < olds.length; oi++) { olds[oi].parentNode.removeChild(olds[oi]); }
-            var before = el.querySelector('.outliner-multiselect-input');
+            var before = el.querySelector('.outliner-multiselect-input') || ((optsBtn && optsBtn.parentNode === el) ? optsBtn : null);
             var selectedOptIds = (getCellValue(node.id, col.id, 'multiselect') || []).slice();
             // 空セル: 何も表示しない (placeholder 廃止)
             for (var i = 0; i < selectedOptIds.length; i++) {
@@ -4450,6 +4494,7 @@ var Outliner = (function() {
                         setCellValue(node.id, col.id, current);
                         // このセルだけ描き直す（選択モード・編集中の入力欄を保つ）
                         renderChips();
+                        if (activeDropdownCtl && activeDropdownReturnFocusEl === el) activeDropdownCtl.refresh();   // 一覧の ☑ も合わせる
                         scheduleSyncToHost();
                     }
                 }), before);
@@ -4457,15 +4502,56 @@ var Outliner = (function() {
         }
         renderChips();
 
+        /** ▾ を付ける（いつも右端 = 最後）/ 外す */
+        function showOptsBtn(on) {
+            if (!on) { if (optsBtn && optsBtn.parentNode) optsBtn.parentNode.removeChild(optsBtn); return; }
+            if (!optsBtn) optsBtn = createMultiselectOptionsButton(el, node, col);
+            if (el.lastChild !== optsBtn) el.appendChild(optsBtn);
+        }
+
         // 20261106-1700 D2: 1 回のクリック = 選択（セル選択モード）、ダブルクリック = 編集（treeEl の mousedown / dblclick）。
         // 選択モードのキー（Enter / F2 / 文字 / Delete / Cmd+C 等）は受け口（onTableSelKeydown）が扱い、ここの口を呼ぶ
         el._tableCellApi = {
             /** 編集モード（D10: セルの中のカーソル。opts.text = 打った文字を入れて一覧を出す） */
             beginEdit: function (opts) { openMultiselectDropdown(el, node, col, opts); },
-            refresh: renderChips
+            refresh: renderChips,
+            /** 選択モードの右端の ▾（paintTableSel が付け外し）。外すときは ▾ で開いた一覧も閉じる。編集中は編集の ▾ のまま */
+            selTools: function (on) {
+                if (el.classList.contains('is-editing')) return;
+                if (!on && activeDropdownReturnFocusEl === el) closeMultiselectDropdown({ refocus: false });
+                showOptsBtn(on);
+            },
+            optsBtn: showOptsBtn
         };
 
         return el;
+    }
+
+    /** spec 20261207-1300 D1 / D2: 選択肢のセルの右端の ▾。押すと何も打っていなくても全部の候補を出す（もう一度押すと閉じる）。
+     *  押しても focus は動かさない（選択モードは受け口・編集中はセルの中の入力欄のまま） */
+    function createMultiselectOptionsButton(cellEl, node, col) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'outliner-cell-multiselect-btn';
+        btn.tabIndex = -1;
+        btn.title = i18n.outlinerShowOptions || 'Show all options';
+        btn.setAttribute('aria-label', btn.title);
+        btn.setAttribute('aria-haspopup', 'listbox');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.innerHTML = ICON_COL_MENU;
+        btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (VIEW_MODE !== 'database' || !cellEl.isConnected) return;
+            // 開いている一覧（このセルの）: 編集中は全部の候補を出す / 隠す。選択モードの一覧は閉じる
+            if (activeDropdownCtl && activeDropdownReturnFocusEl === cellEl) { activeDropdownCtl.toggleAll(); return; }
+            if (isTableCellEditing(cellEl)) return;
+            // 選択モード: 入力欄を出さずに一覧だけ（選択モードのまま — D1）
+            selectTableCell(cellEl);
+            openMultiselectDropdown(cellEl, node, col, { listOnly: true, showAll: true });
+        });
+        return btn;
     }
 
     function createChip(opt, onRemove) {
@@ -4502,10 +4588,13 @@ var Outliner = (function() {
         return span;
     }
 
-    // 選択肢の編集モード（20261106-1700 D10）: セルの中の入力欄（= カーソル）+ その下の一覧（文字を打つまで出さない）
+    // 選択肢の編集モード（20261106-1700 D10）: セルの中の入力欄（= カーソル）+ その下の一覧（文字を打つまで出さない）。
+    // spec 20261207-1300 D1 / D2: 右端の ▾ で、何も打っていなくても全部の候補を出す（打つと今までどおり絞る）。選択モードで ▾ を
+    // 押したときは入力欄を出さない（選択モードのまま。キーは受け口から selKey へ）— 選ぶと付け外しを保存して一覧を閉じる
     var activeDropdownEl = null;              // 一覧（document.body 直下の fixed）
-    var activeDropdownReturnFocusEl = null;   // 編集しているセル
-    var activeDropdownInput = null;           // セルの中の入力欄
+    var activeDropdownReturnFocusEl = null;   // 編集しているセル（選択モードの一覧では選んでいるセル）
+    var activeDropdownInput = null;           // セルの中の入力欄（選択モードの一覧では null）
+    var activeDropdownCtl = null;             // { toggleAll, refresh, selKey } — ▾・chip の ×・受け口のキーから一覧を動かす口
     function closeMultiselectDropdown(opts) {
         var dd = activeDropdownEl;
         var input = activeDropdownInput;
@@ -4513,10 +4602,16 @@ var Outliner = (function() {
         activeDropdownEl = null;
         activeDropdownInput = null;
         activeDropdownReturnFocusEl = null;
+        activeDropdownCtl = null;
         if (dd && dd.__outsideHandler) { document.removeEventListener('mousedown', dd.__outsideHandler, true); }
         if (dd && dd.parentNode) { dd.parentNode.removeChild(dd); }
         if (input && input.parentNode) { input.parentNode.removeChild(input); }
-        if (cellEl) { cellEl.classList.remove('is-editing'); }
+        if (cellEl) {
+            cellEl.classList.remove('is-editing');
+            markMultiselectOptionsOpen(cellEl, false);
+            // 編集を終えたら ▾ も外す（選択モードの同じセルへ戻るときは選択モードの ▾ として付け直る）。選択モードの一覧は ▾ を残す
+            if (input && cellEl._tableCellApi && cellEl._tableCellApi.optsBtn) cellEl._tableCellApi.optsBtn(false);
+        }
         // 抜けたら選択モードの同じセルへ（Esc / Enter — D7 / D10）。外側のクリック等（refocus: false）は戻さない
         if (cellEl && (!opts || opts.refocus !== false)) {
             var target = cellEl.isConnected ? cellEl : findTableCellEl(tableCellKey(cellEl));
@@ -4524,23 +4619,39 @@ var Outliner = (function() {
         }
     }
 
-    /** 選択肢のセルを編集モードにする（D10）。opts.text = 打った文字（D4: 入力欄に入れて一覧を出す） */
+    /** ▾ の「開いている」の印（一覧が出ている間） */
+    function markMultiselectOptionsOpen(cellEl, on) {
+        var btn = cellEl && cellEl.querySelector(':scope > .outliner-cell-multiselect-btn');
+        if (!btn) return;
+        btn.classList.toggle('is-open', !!on);
+        btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+    }
+
+    /** 選択肢のセルを編集モードにする（D10）。opts.text = 打った文字（D4: 入力欄に入れて一覧を出す）/
+     *  opts.showAll = 何も打っていなくても全部の候補を出す（▾ — spec 20261207-1300 D2）/
+     *  opts.listOnly = 選択モードのまま一覧だけ出す（入力欄を出さない・focus は受け口のまま — D1） */
     function openMultiselectDropdown(cellEl, node, col, opts) {
         opts = opts || {};
         closeMultiselectDropdown({ refocus: false });
         ensureColumnOptions(col);
-        if (tableSel) { clearTableSel(); }   // 編集モード = 選択の枠は出さない
+        var listOnly = !!opts.listOnly;
+        var showAll = !!opts.showAll;
+        if (tableSel && !listOnly) { clearTableSel(); }   // 編集モード = 選択の枠は出さない
         activeDropdownReturnFocusEl = cellEl;
 
-        // セルの中のカーソル: chip の後ろに枠なしの入力欄を置く
-        var input = document.createElement('input');
-        input.type = 'text';
-        input.className = 'outliner-multiselect-input';
-        input.autocomplete = 'off';
-        input.spellcheck = false;
-        cellEl.appendChild(input);
-        cellEl.classList.add('is-editing');
-        activeDropdownInput = input;
+        // セルの中のカーソル: chip の後ろに枠なしの入力欄を置く（右端の ▾ はその後ろ）
+        var input = null;
+        if (!listOnly) {
+            input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'outliner-multiselect-input';
+            input.autocomplete = 'off';
+            input.spellcheck = false;
+            cellEl.appendChild(input);
+            cellEl.classList.add('is-editing');
+            if (cellEl._tableCellApi && cellEl._tableCellApi.optsBtn) cellEl._tableCellApi.optsBtn(true);
+            activeDropdownInput = input;
+        }
 
         // 一覧: セルの下に出す。文字を打つまで出さない
         var dropdown = document.createElement('div');
@@ -4569,14 +4680,16 @@ var Outliner = (function() {
             list.innerHTML = '';
             // refreshList で items が再生成されるので highlight index リセット
             highlightedIdx = -1;
-            var filterRaw = (input.value || '').trim();
-            // 文字を打つまで一覧は出さない（D10）
-            if (!filterRaw) {
+            var filterRaw = input ? (input.value || '').trim() : '';
+            // 文字を打つまで一覧は出さない（D10）。▾ を押したら何も打っていなくても全部の候補（spec 20261207-1300 D2）
+            if (!filterRaw && !showAll) {
                 dropdown.style.display = 'none';
+                markMultiselectOptionsOpen(cellEl, false);
                 return;
             }
             dropdown.style.display = '';
             placeDropdown();
+            markMultiselectOptionsOpen(cellEl, true);
             var filter = filterRaw.toLowerCase();
             // フィルタは prefix # / @ を無視して match
             var filterCore = filter.replace(/^[#@]/, '');
@@ -4628,14 +4741,23 @@ var Outliner = (function() {
                         setCellValue(node.id, col.id, arr);
                         scheduleSyncToHost();
                         refreshCell();
+                        // 選択モードの一覧（▾）: 選んだら保存して閉じ、選択モードを続ける（spec 20261207-1300 D1）
+                        if (listOnly) { closeMultiselectDropdown(); return; }
                         refreshList();
                     });
                     list.appendChild(item);
                 })(matched[i]);
             }
 
-            // フィルタにマッチする option が無い時のみ「+ Create」を表示
-            if (!findOptionByLabel(col, filterRaw)) {
+            // ▾ を押したが選択肢がまだ 1 つも無い: 打てば作れる（空の箱を出さない）
+            if (!filterRaw && matched.length === 0) {
+                var empty = document.createElement('div');
+                empty.className = 'outliner-multiselect-empty';
+                empty.textContent = i18n.outlinerNoOptions || 'No options yet — type to add one';
+                list.appendChild(empty);
+            }
+            // フィルタにマッチする option が無い時のみ「+ Create」を表示（何も打っていないときは出さない）
+            if (filterRaw && !findOptionByLabel(col, filterRaw)) {
                 var willBe = normalizeTagLabel(filterRaw);
                 var createItem = document.createElement('div');
                 createItem.className = 'outliner-multiselect-create';
@@ -4673,9 +4795,46 @@ var Outliner = (function() {
             }
             highlightedIdx = idx;
         }
+        /** 選んでいる（↑↓ で光らせた）項目の付け外し（項目の mousedown の処理を使う）。項目が無ければ false */
+        function pickHighlighted() {
+            var navItems = getNavItems();
+            if (!listShown() || highlightedIdx < 0 || !navItems[highlightedIdx]) return false;
+            var evt;
+            try {
+                evt = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+            } catch (err) {
+                evt = document.createEvent('MouseEvents');
+                evt.initMouseEvent('mousedown', true, true, window, 0, 0, 0, 0, 0, false, false, false, false, 0, null);
+            }
+            navItems[highlightedIdx].dispatchEvent(evt);
+            return true;
+        }
+        /** 選択モードの一覧（▾）のキー（受け口の keydown = onTableSelKeydown から）。扱ったら true。
+         *  ↑↓ = 一覧の中 / Enter = 付け外し（保存して閉じる）/ Esc = 閉じる。ほかのキーは一覧を閉じて false（受け口が今どおり扱う） */
+        function onListOnlyKeydown(e) {
+            var plain = !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey);
+            if (plain && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                e.preventDefault();
+                var n = getNavItems().length;
+                if (n) setHighlight(e.key === 'ArrowDown' ? Math.min(highlightedIdx + 1, n - 1) : Math.max(highlightedIdx - 1, -1));
+                return true;
+            }
+            if (plain && e.key === 'Enter') {
+                e.preventDefault();
+                if (!pickHighlighted()) closeMultiselectDropdown();
+                return true;
+            }
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();   // 一覧を閉じるだけ（検索・サイドパネルは閉じない）
+                closeMultiselectDropdown();
+                return true;
+            }
+            closeMultiselectDropdown({ refocus: false });
+            return false;
+        }
 
-        input.addEventListener('input', refreshList);
-        input.addEventListener('keydown', function (e) {
+        function onInputKeydown(e) {
             if (e.isComposing || e.keyCode === 229) return;   // IME の変換中は IME に任せる
             if (e.key === 'Escape') {
                 // D10: Esc で抜ける（選択モードの同じセルへ）
@@ -4713,18 +4872,8 @@ var Outliner = (function() {
             }
             if (e.key === 'Enter') {
                 e.preventDefault();
-                var navItems = getNavItems();
-                if (listShown() && highlightedIdx >= 0 && navItems[highlightedIdx]) {
-                    // mousedown を dispatch して既存 toggle / create logic を再利用
-                    var evt;
-                    try {
-                        evt = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
-                    } catch (err) {
-                        evt = document.createEvent('MouseEvents');
-                        evt.initMouseEvent('mousedown', true, true, window, 0, 0, 0, 0, 0, false, false, false, false, 0, null);
-                    }
-                    navItems[highlightedIdx].dispatchEvent(evt);
-                }
+                // mousedown を dispatch して既存 toggle / create logic を再利用
+                pickHighlighted();
                 // 閉じて選択モードの同じセルへ（D7）
                 closeMultiselectDropdown();
                 return;
@@ -4736,23 +4885,46 @@ var Outliner = (function() {
                 closeMultiselectDropdown({ refocus: false });
                 selectTableCell((side && side.isConnected) ? side : cellEl);
             }
-        });
+        }
         // focus がほかへ移ったら閉じる（一覧の項目の mousedown は preventDefault なので入力欄の focus は残る）。
         // ウィンドウ / webview ごと focus を失ったときは閉じない（date の入力欄と同じ。戻れば続けられる）
-        input.addEventListener('blur', function () {
+        function onInputBlur() {
             setTimeout(function () {
                 if (activeDropdownInput !== input || document.activeElement === input) return;
                 if (!document.hasFocus()) return;
                 closeMultiselectDropdown({ refocus: false });
             }, 0);
-        });
+        }
 
         document.body.appendChild(dropdown);
         activeDropdownEl = dropdown;
-        if (opts.text) { input.value = opts.text; }
-        // すぐ focus する（IME の打ち始めで呼ばれたとき、続く変換がこの入力欄で始まるように）
-        try { input.focus({ preventScroll: true }); } catch (e1) { input.focus(); }
-        try { input.setSelectionRange(input.value.length, input.value.length); } catch (e2) {}
+        activeDropdownCtl = {
+            /** ▾: 編集中は全部の候補を出す / 隠す（入力欄のまま）。選択モードの一覧は閉じる */
+            toggleAll: function () {
+                if (listOnly) { closeMultiselectDropdown(); return; }
+                if (listShown()) {
+                    showAll = false;
+                    dropdown.style.display = 'none';
+                    highlightedIdx = -1;
+                    markMultiselectOptionsOpen(cellEl, false);
+                } else {
+                    showAll = true;
+                    refreshList();
+                }
+            },
+            /** セルの値が一覧の外で変わった（chip の ×）: 出ている一覧の ☑ を合わせる */
+            refresh: function () { if (listShown()) refreshList(); },
+            selKey: listOnly ? onListOnlyKeydown : null
+        };
+        if (input) {
+            input.addEventListener('input', refreshList);
+            input.addEventListener('keydown', onInputKeydown);
+            input.addEventListener('blur', onInputBlur);
+            if (opts.text) { input.value = opts.text; }
+            // すぐ focus する（IME の打ち始めで呼ばれたとき、続く変換がこの入力欄で始まるように）
+            try { input.focus({ preventScroll: true }); } catch (e1) { input.focus(); }
+            try { input.setSelectionRange(input.value.length, input.value.length); } catch (e2) {}
+        }
         refreshList();
 
         // 外側クリックで close（このセル・一覧の中のクリックは閉じない）。外側 click は cell に focus 戻さない

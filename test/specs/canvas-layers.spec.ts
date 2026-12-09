@@ -529,7 +529,7 @@ test.describe('canvas のレイヤー（spec 20261207-1141-canvas-layers）', ()
         expect(await page.evaluate(() => document.querySelectorAll('.canvas-root img').length)).toBe(0);
         expect(await page.evaluate(() => (window as any).__xss)).toBeUndefined();
 
-        // レイヤーが 1 枚なら「レイヤーへ移す」は出さない（右クリックは今までの「リンクを置く…」だけ・選ばない）
+        // レイヤーが 1 枚なら「レイヤーへ移す」は出さない（右クリックは何も無い所と同じ置くものの横のメニュー — spec 20261208-1213-canvas-empty-context-insert・選ばない）
         await setup(page, canvasOf([shape('a', 100, 100)]));
         await itemEl(page, 'a').click();
         await expect(floatPanel(page)).toBeVisible();

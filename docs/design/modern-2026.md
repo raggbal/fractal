@@ -480,6 +480,7 @@ chip の 8 色は §3.11（light 4.93–6.85、dark 6.82–8.46）。
 - **大きさ**: 14px が標準（toolbar・tree の行・menu・入力欄・sidepanel・viewer）。16px は浮く toolbar・dialog の閉じる・空の状態。12px は chevron・chip や tag の中。押せる範囲は 24 × 24 以上（ヘッダーは今の 26 × 25 のまま）。ヘッダーの ≡（☰ の文字 15px）と < >（14px）は固定（TC-HHN-06・outline-ui）
 - **色**: `currentColor`。休み = `text-secondary` 相当、hover = `text-primary`、ON = `primary-strong`、無効 = 不透明度 .3。色を test が固定している所（viewer のボタン = `text-primary`、TC-FV-74）は「色 `text-primary` × 不透明度 .62」で同じ見え方にする（白の上で約 4.9:1、sidebar の上で約 4.8:1、dark の本文の上で約 6.2:1）
 - 塗りの icon は状態を示すときだけ（お気に入りの星、check）
+  - 例外: canvas の付箋の icon（ツールバー・つなぐ候補・右クリックの置くメニュー）は付箋の既定の黄色で塗り、右下の角を折った形にする（枠だけの四角の icon と見分けがつかなかった — spec 20261208-1213-canvas-empty-context-insert D3）。色は token `--fr-color-canvas-sticky`（`#EAB308` = 付箋の色 yellow — `notes-color-palette.js` と同じ値。ユーザーが選ぶ中身の色なので light / dark で変えない。dark の浮く面 `#2A2A2E` の上で 7.45:1、輪郭は `currentColor`）
 - emoji の icon は決まっている所だけ残す（linkedfd の 📄/📎 — ユーザー裁定と test、tree と検索結果の file の glyph 📕📗、outliner の page の 📄）。新しく emoji を icon に使わない
 - 文字の glyph のボタンは固定されたもの（☰、Outline の ×）だけ残し、他（viewer の ✕、submenu の ▶）は Lucide の x / chevron-right（12px、tertiary）にする
 

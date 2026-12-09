@@ -35,6 +35,7 @@ export interface Messages {
   folderViewTrashFailed: string;
   folderViewMovePartialFail: string;
   folderViewMoveCopyUnverified: string; // spec 20261207-1323 CRS-AC-7: ゴミ箱が無く、移動先の写しを確かめられなかったので元を残した
+  folderViewRenameStranded: string;     // spec 20261208-1354: 大文字小文字だけの付け直しの途中で失敗し、元の名前にも戻せなかった（{name} = 今の名前）
   // FR-OIF (sprint 20260827-172802): outliner「Import folder...」の host 側 modal / 通知。
   // 消費側は host の t() なので Messages 側に置く（webview label() が読む importFolderMenu は
   // WebviewMessages 側 — generator_failures 2026-08-22 の interface 帰属ミスを避ける）。
@@ -445,6 +446,7 @@ export interface WebviewMessages {
   canvasEdgeEditLabel: string;
   canvasEdgeMenuLabel: string;
   canvasMenuLabel: string;
+  canvasInsertMenuLabel: string;   // spec 20261208-1213-canvas-empty-context-insert D1: 何も無い所の右クリックの横のメニュー（置くもの）の名前
   canvasLinkPickerLabel: string;
   canvasLinkPickerSearch: string;
   canvasLinkPickerIncludeSub: string;
@@ -457,6 +459,7 @@ export interface WebviewMessages {
   canvasReloadedExternal: string;
   // spec 20261207-0011-canvas-round2 D14: 選んだものの上に浮くパネル（名前・フレームの名前を変える・リンクカード / ファイルのカードを開く）
   canvasFloatPanelLabel: string;
+  canvasTypeToEdit: string;   // spec 20261208-1200-canvas-type-to-edit: 選んだまま書き始める受け口（見えない入力欄）の読み上げの名前
   canvasRenameFrame: string;
   canvasOpen: string;
   canvasOpenInNewTab: string;
@@ -494,6 +497,7 @@ export interface WebviewMessages {
   canvasShapesSearch: string;
   canvasShapesNoMatch: string;
   canvasShapesPickHint: string;
+  canvasShapesPickPlaceHint: string;   // spec 20261208-1213-canvas-empty-context-insert D2: 右クリックのメニューの「図形…」で置く形を選ぶ案内（つながない）
   canvasShapeMore: string;
   canvasShapeKind: string;
   canvasShapeGroupBasic: string;
@@ -543,6 +547,10 @@ export interface WebviewMessages {
   outlinerModeDatabase: string;
   outlinerModeMindmap: string;
   outlinerSwitchMode: string;
+  outlinerPickDate: string;      // spec 20261207-1300: データベースモードの Date のセルのカレンダーのボタン
+  outlinerPickTime: string;      // 〃 Date & Time の時刻のボタン
+  outlinerShowOptions: string;   // 〃 選択肢のセルの ▾（候補をすべて出す）
+  outlinerNoOptions: string;     // 〃 ▾ を押したが選択肢がまだ無い
   outlinerSearchPlaceholder: string;
   outlinerClearSearch: string;
   copy: string;
