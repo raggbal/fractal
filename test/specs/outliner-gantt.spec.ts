@@ -8,6 +8,11 @@
  *          高さ・位置がそろう。境目のドラッグで幅を変えられ、縦のスクロールがそろう
  * GDB-AC-3 バーの中にノードの文字が出て、入りきらなければ右へはみ出す。依存関係の線は直角に折れ（曲線なし）、すぐ翌日のタスクでも ┗→
  *          の形で後ろの頭へ入る
+ * GDB-AC-5 依存関係の線は ┗→（前のバーの下の辺から降りて右へ曲がり、後ろの頭へ →）で、翌日のタスクでも折り返さない（D5 の改め —
+ *          前の実装は翌日を「右へ出る → 下 → 左へ戻る → 下 → 右」の折り返しにしていた）。親のバーは普通のバーと同じ高さで文字が中に入り、
+ *          両端に下向きの印（D7）
+ * GDB-AC-6 バーを選んで Delete を押すと開始日・終了日が空になりバーが消え（ノードは残る）、undo 1 回で戻る。依存関係は残り、日付を戻すと
+ *          また描かれる。親のバーは Delete で消えない（D8）
  * GT-AC-1〜3（spec 20261207-1301 の受入基準）は今の形（データベースビューの表 + 右の欄）に移した: 列の割り当て・同じ名前の列・
  *          バーを引く / 動かす / 伸ばす・目盛り・親のバー・依存関係・後ろをずらす・輪を断る・使っていない依存関係・undo
  *
@@ -1873,8 +1878,42 @@ test.describe('GDB-AC-2 Notes (the production DOM with .outliner-scroll-content)
 
 // ─────────────────────────────── GDB-AC-3 ───────────────────────────────
 
+/** 直角の線だけ（M のあとは H / V だけ — 曲線 C / Q / A / S / T・斜めの L は無い） */
+const ORTHO = /^M-?[\d.]+,-?[\d.]+( [HV]-?[\d.]+)+$/;
+/**
+ * 依存関係の線の形と、前・後ろのバー・行の帯の位置（時間軸の座標 = 線の座標）。segs = d を区切った M / H / V と値、
+ * end = 線の終わり、beforeEnd = 終わりの 1px 手前（終わりへ入る向き = 矢じりの向き — marker は orient="auto"）
+ */
+async function linkGeo(page: Page, from: string, to: string) {
+    return page.evaluate(({ f, t }) => {
+        const p = document.querySelector(`path.outliner-gantt-link[data-from="${f}"][data-to="${t}"]`) as SVGPathElement;
+        const d = p.getAttribute('d') || '';
+        const time = document.querySelector('.outliner-gantt-time')!.getBoundingClientRect();
+        const rect = (sel: string) => { const r = document.querySelector(sel)!.getBoundingClientRect(); return { left: r.left - time.left, right: r.right - time.left, top: r.top - time.top, bottom: r.bottom - time.top, mid: r.top - time.top + r.height / 2 }; };
+        const len = p.getTotalLength();
+        const e = p.getPointAtLength(len), b = p.getPointAtLength(Math.max(0, len - 1));
+        return {
+            d, marker: p.getAttribute('marker-end'),
+            segs: d.split(' ').map((c) => ({ k: c[0], v: c.slice(1).split(',').map(Number) })),
+            end: { x: e.x, y: e.y }, beforeEnd: { x: b.x, y: b.y },
+            from: rect(`.outliner-gantt-bar[data-gantt-id="${f}"]`), to: rect(`.outliner-gantt-bar[data-gantt-id="${t}"]`),
+            fromLane: rect(`.outliner-gantt-lane[data-gantt-id="${f}"]`), toLane: rect(`.outliner-gantt-lane[data-gantt-id="${t}"]`),
+        };
+    }, { f: from, t: to });
+}
+type LinkGeo = Awaited<ReturnType<typeof linkGeo>>;
+const kindsOf = (g: LinkGeo) => g.segs.map((c) => c.k).join('');
+/** 横の線が左へ戻る所（x が減る H）があるか */
+const goesBack = (g: LinkGeo) => {
+    let x = g.segs[0].v[0];
+    for (const s of g.segs.slice(1)) {
+        if (s.k === 'H') { if (s.v[0] < x - 0.01) { return true; } x = s.v[0]; }
+    }
+    return false;
+};
+
 test.describe('GDB-AC-3 text on the bars, and dependency lines with right angles', () => {
-    test('GDB-AC-3 a bar shows its node\'s text inside (set as text — markdown marks and link URLs are removed, HTML is not read); text longer than a short bar runs past its right end; a parent bar shows it after the bar', async ({ page }) => {
+    test('GDB-AC-3 a bar shows its node\'s text inside (set as text — markdown marks and link URLs are removed, HTML is not read); text longer than a short bar runs past its right end; a parent bar shows it inside too (D7)', async ({ page }) => {
         const data: any = shown(plan({ dates: { c: ['2026-12-15', '2026-12-15'] } }));
         data.nodes.b.text = '**Build** [spec](https://example.com/spec)\nsecond line';
         data.nodes.c.text = 'A long task name on a one-day bar';
@@ -1902,9 +1941,11 @@ test.describe('GDB-AC-3 text on the bars, and dependency lines with right angles
         expect(gc.overflow).toBe('visible');
         expect(Math.abs(gc.labMid - gc.barMid)).toBeLessThan(2);
         await expect(label('c')).toBeVisible();
-        // 親のバー（細い）: 文字はバーの右に
+        // 親のバー: 文字は普通のバーと同じく中に（D7 — 前は細いバーの右に出していた。形の細部は GDB-AC-5）
         const gp = await geo('p');
-        expect(gp.labLeft).toBeGreaterThan(gp.barRight);
+        expect(gp.labLeft).toBeGreaterThan(gp.barLeft);
+        expect(gp.labRight).toBeLessThanOrEqual(gp.barRight);
+        expect(Math.abs(gp.labMid - gp.barMid)).toBeLessThan(2);
         await expect(barOf(page, 'p').locator('.outliner-gantt-bar-text')).toHaveText('Phase 1');
         // 名前を変えるとバーの文字も（表で打つ）
         await outlineCell(page, 'd').locator('.outliner-text').dblclick();
@@ -1913,70 +1954,44 @@ test.describe('GDB-AC-3 text on the bars, and dependency lines with right angles
         await expect(barOf(page, 'd').locator('.outliner-gantt-bar-text')).toHaveText('Release <b>now</b> #web v2');
     });
 
-    test('GDB-AC-3 dependency lines are made of horizontal and vertical segments only (no curves): a successor well after its predecessor gets right → down → right into its start; one that starts the next day gets ┗→ (right a little, down to the boundary above its row, left to a little before its start, down to its middle, right into its start with the arrowhead)', async ({ page }) => {
-        // b は a の翌日（12/09 → 12/10）、d は c の 3 日あと（12/17 → 12/21）
+    test('GDB-AC-3 dependency lines are made of horizontal and vertical segments only (no curves): a successor that starts the next day or days later gets ┗→ (down from under the predecessor bar, then right into its start with the arrowhead — no zig-zag back to the left); a line made by dragging has the same shape', async ({ page }) => {
+        // b は a の翌日（12/09 → 12/10）、d は c の 3 日あと（12/17 → 12/21）。形の寸法は GDB-AC-5
         await boot(page, shown(plan({ deps: { b: ['a'], d: ['c'] }, dates: { d: ['2026-12-21', '2026-12-22'] } })));
-        const GAP = await page.evaluate(() => (window as any).OutlinerGantt.LINK_GAP);
-        const segs = async (from: string, to: string) => page.evaluate(({ f, t }) => {
-            const p = document.querySelector(`path.outliner-gantt-link[data-from="${f}"][data-to="${t}"]`) as SVGPathElement;
-            const d = p.getAttribute('d') || '';
-            const time = document.querySelector('.outliner-gantt-time')!.getBoundingClientRect();
-            const rect = (sel: string) => { const r = document.querySelector(sel)!.getBoundingClientRect(); return { left: r.left - time.left, right: r.right - time.left, top: r.top - time.top, bottom: r.bottom - time.top, mid: r.top - time.top + r.height / 2 }; };
-            return {
-                d, marker: p.getAttribute('marker-end'),
-                from: rect(`.outliner-gantt-bar[data-gantt-id="${f}"]`), to: rect(`.outliner-gantt-bar[data-gantt-id="${t}"]`),
-                fromLane: rect(`.outliner-gantt-lane[data-gantt-id="${f}"]`), toLane: rect(`.outliner-gantt-lane[data-gantt-id="${t}"]`),
-            };
-        }, { f: from, t: to });
-        const ORTHO = /^M-?[\d.]+,-?[\d.]+( [HV]-?[\d.]+)+$/;
-        const parse = (d: string) => d.split(' ').map((c) => ({ k: c[0], v: c.slice(1).split(',').map(Number) }));
-        const near = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(1.5);
-
-        // すぐ翌日: ┗→
-        const ab = await segs('a', 'b');
-        expect(ab.d).toMatch(ORTHO);
-        expect(ab.marker).toContain('outliner-gantt-arrowhead');
-        let p = parse(ab.d);
-        expect(p.map((c) => c.k).join('')).toBe('MHVHVH');
-        near(p[0].v[0], ab.from.right); near(p[0].v[1], ab.fromLane.mid);   // 前のバーの右端・行の真ん中から
-        near(p[1].v[0], ab.from.right + GAP);                                // 右へ少し
-        near(p[2].v[0], ab.toLane.top);                                      // 後ろの行の上の境目まで下へ
-        near(p[3].v[0], ab.to.left - GAP);                                   // 後ろの頭の少し手前まで左へ
-        near(p[4].v[0], ab.toLane.mid);                                      // 後ろの行の真ん中まで下へ
-        near(p[5].v[0], ab.to.left);                                         // 右へ後ろの頭まで（→ で入る）
-        expect(p[3].v[0]).toBeLessThan(p[1].v[0]);                           // いったん左へ戻る
-        expect(p[5].v[0]).toBeGreaterThan(p[3].v[0]);
-        // 間があく: 右 → 下 → 右
-        const cd = await segs('c', 'd');
-        expect(cd.d).toMatch(ORTHO);
-        p = parse(cd.d);
-        expect(p.map((c) => c.k).join('')).toBe('MHVH');
-        near(p[0].v[0], cd.from.right); near(p[0].v[1], cd.fromLane.mid);
-        near(p[1].v[0], cd.from.right + GAP);
-        near(p[2].v[0], cd.toLane.mid);
-        near(p[3].v[0], cd.to.left);
-        // つないで出来た線も同じ形（x にバーを引いてから、c → 下の行の x へ）
+        const near = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(1);
+        for (const [f, t] of [['a', 'b'], ['c', 'd']]) {
+            const g = await linkGeo(page, f, t);
+            expect(g.d).toMatch(ORTHO);
+            expect(g.marker).toBe('url(#outliner-gantt-arrowhead)');
+            expect(kindsOf(g)).toBe('MVH');                 // 縦 1 本 → 横 1 本
+            near(g.segs[0].v[1], g.from.bottom);            // 前のバーの下の辺から
+            near(g.segs[1].v[0], g.toLane.mid);             // 後ろの行の真ん中まで降りて
+            near(g.segs[2].v[0], g.to.left);                // 右へ後ろの頭まで（→ で入る）
+            expect(goesBack(g)).toBe(false);
+        }
+        // つないで出来た線も同じ形（x にバーを引いてから、c → 下の行の x へ — 12/17 → 12/18 の翌日）
         const yx = await rowY(page, 'x');
         await drag(page, { x: await dayX(page, '2026-12-18'), y: yx }, { x: await dayX(page, '2026-12-19'), y: yx });
         await barOf(page, 'c').hover();
         const h = (await page.locator('.outliner-gantt-bar[data-gantt-id="c"] .outliner-gantt-link-handle').boundingBox())!;
         const tx = (await barOf(page, 'x').boundingBox())!;
         await drag(page, { x: h.x + h.width / 2, y: h.y + h.height / 2 }, { x: tx.x + Math.min(tx.width / 2, 20), y: tx.y + tx.height / 2 });
-        const cx = await segs('c', 'x');
+        const cx = await linkGeo(page, 'c', 'x');
         expect(cx.d).toMatch(ORTHO);
-        p = parse(cx.d);
-        expect(p.map((c) => c.k).join('')).toBe('MHVHVH');   // 12/17 → 12/18（翌日）: ┗→
-        near(p[2].v[0], cx.toLane.top);
-        near(p[5].v[0], cx.to.left);
+        expect(kindsOf(cx)).toBe('MVH');
+        near(cx.segs[0].v[1], cx.from.bottom);
+        near(cx.segs[1].v[0], cx.toLane.mid);
+        near(cx.segs[2].v[0], cx.to.left);
+        expect(goesBack(cx)).toBe(false);
         // どの線にも曲線（C / Q / A / S / T）・斜めの線（L）は無い
         const all = await page.evaluate(() => Array.from(document.querySelectorAll('path.outliner-gantt-link, path.outliner-gantt-link-hit')).map((e) => e.getAttribute('d') || ''));
         expect(all.length).toBeGreaterThanOrEqual(6);
         for (const d of all) { expect(d).toMatch(ORTHO); }
     });
 
-    test('GDB-AC-3 text that runs past a short bar has a halo of the background colour and is drawn above the lines, so a dependency line that turns down right after the bar does not cross the letters', async ({ page }) => {
-        // c は 1 日のバー（文字が右へはみ出す）。c → d は翌日なので ┗→（c の右端から 12px で下へ折れる — はみ出した文字の下）
-        const data: any = shown(plan({ dates: { c: ['2026-12-15', '2026-12-15'], d: ['2026-12-16', '2026-12-17'] }, deps: { d: ['c'] } }));
+    test('GDB-AC-3 text that runs past a short bar has a halo of the background colour and is drawn above the lines, so a dependency line to a row further down — its vertical part crosses the rows in between — does not hide the letters', async ({ page }) => {
+        // c は 1 日のバー（文字が右へはみ出す）。b → d は c の行をまたぐ ┗→: b の下の辺（b の終わりの 8px 手前）から d の行まで縦に
+        // 降りる線が、c のはみ出した文字の上を通る
+        const data: any = shown(plan({ dates: { c: ['2026-12-12', '2026-12-12'], d: ['2026-12-16', '2026-12-17'] }, deps: { d: ['b'] } }));
         data.nodes.c.text = 'A long task name on a one-day bar';
         await boot(page, data);
         const r = await page.evaluate(() => {
@@ -1984,9 +1999,10 @@ test.describe('GDB-AC-3 text on the bars, and dependency lines with right angles
             const bar = document.querySelector('.outliner-gantt-bar[data-gantt-id="c"]') as HTMLElement;
             const label = bar.querySelector('.outliner-gantt-bar-label') as HTMLElement;
             const lr = label.getBoundingClientRect();
-            const path = document.querySelector('path.outliner-gantt-link[data-from="c"][data-to="d"]') as SVGPathElement;
+            const path = document.querySelector('path.outliner-gantt-link[data-from="b"][data-to="d"]') as SVGPathElement;
             const segs = (path.getAttribute('d') || '').split(' ');
-            const turnX = parseFloat(segs[1].slice(1)) + time.left;   // 右へ出てから下へ折れる x
+            const [mx, my] = segs[0].slice(1).split(',').map(Number);
+            const downX = mx + time.left, y1 = my + time.top, y2 = parseFloat(segs[1].slice(1)) + time.top;   // 縦の線（降りる x・上端・下端）
             const probe = document.createElement('div');
             probe.style.color = 'var(--fr-color-bg-app)';
             document.body.appendChild(probe);
@@ -1994,14 +2010,283 @@ test.describe('GDB-AC-3 text on the bars, and dependency lines with right angles
             probe.remove();
             const links = document.querySelector('.outliner-gantt-links') as HTMLElement;
             return {
-                crosses: turnX > lr.left && turnX < lr.right,   // 線の縦の部分が、はみ出した文字の範囲を通る
+                shape: segs.map((s) => s[0]).join(''),
+                // 線の縦の部分が、はみ出した文字の範囲を上から下まで通る
+                crosses: downX > lr.left && downX < lr.right && y1 < lr.top && y2 > lr.bottom,
                 shadow: getComputedStyle(label).textShadow, bg,
                 above: +getComputedStyle(bar).zIndex > +getComputedStyle(links).zIndex,
             };
         });
+        expect(r.shape).toBe('MVH');
         expect(r.crosses).toBe(true);
         expect(r.above).toBe(true);
         expect(r.shadow).not.toBe('none');
         expect(r.shadow).toContain(r.bg);   // 縁取りは地の色（テーマに合わせる — --fr-color-bg-app）
+    });
+});
+
+// ─────────────────────────────── GDB-AC-5（D5 の改め・D7） ───────────────────────────────
+
+/**
+ * ┗→ の寸法（D5 の改め）: 縦 1 本 → 横 1 本だけ。前のバーの下の辺（up = 後ろの行が上: 上の辺）の dropX（前のバーの中）から縦に後ろの行の
+ * 真ん中まで → 右へ後ろの頭まで。線の終わり = 後ろのバーの左端・行の真ん中で、右向きに入る（矢じり）。左へ戻る横の線は無い
+ */
+function expectElbow(g: LinkGeo, dropX: number, up = false): void {
+    const near = (a: number, b: number, what: string) => expect(Math.abs(a - b), `${what}: ${a} vs ${b} (${g.d})`).toBeLessThan(0.6);
+    expect(g.d).toMatch(ORTHO);
+    expect(kindsOf(g), g.d).toBe('MVH');
+    const [m, v, h] = g.segs;
+    near(m.v[0], dropX, 'drops at');
+    expect(m.v[0]).toBeGreaterThanOrEqual(g.from.left - 0.01);   // 前のバーの中から
+    expect(m.v[0]).toBeLessThanOrEqual(g.from.right + 0.01);
+    near(m.v[1], up ? g.from.top : g.from.bottom, up ? 'from the top edge of the predecessor bar' : 'from the bottom edge of the predecessor bar');
+    near(v.v[0], g.toLane.mid, 'to the middle of the successor row');
+    near(h.v[0], g.to.left, 'right into the successor start');
+    expect(h.v[0] - m.v[0]).toBeGreaterThanOrEqual(8 - 0.01);   // 横の線に矢じり（8px）が入る
+    expect(goesBack(g)).toBe(false);
+    near(g.end.x, g.to.left, 'ends at the successor start');
+    near(g.end.y, g.toLane.mid, 'ends at the middle of the successor row');
+    expect(g.beforeEnd.x).toBeLessThan(g.end.x);                  // 右向きに入る（矢じりは線の向き — orient="auto"）
+    near(g.beforeEnd.y, g.end.y, 'enters horizontally');
+    expect(g.marker).toBe('url(#outliner-gantt-arrowhead)');
+}
+
+test.describe('GDB-AC-5 dependency lines are ┗→, and parent bars look like summary bars', () => {
+    test('GDB-AC-5 a dependency line goes down from the bottom edge of the predecessor bar 8px before the successor\'s start (inside the predecessor bar), then right into the successor\'s start with the arrowhead: the next day, a gap of several days (it drops 8px before the predecessor\'s end) and a successor several rows down — nothing goes back to the left', async ({ page }) => {
+        // a → b: 翌日（12/09 → 12/10）・すぐ下の行 / c → d: 3 日あく（12/17 → 12/21）/ b → x: 翌日（12/14 → 12/15）・3 行下（c・d の行をまたぐ）
+        await boot(page, shown(plan({
+            deps: { b: ['a'], d: ['c'], x: ['b'] },
+            dates: { d: ['2026-12-21', '2026-12-22'], x: ['2026-12-15', '2026-12-16'] },
+        })));
+        expect(await page.evaluate(() => (window as any).OutlinerGantt.ARROW_LEN)).toBe(8);
+        // 翌日: 前の終わり = 後ろの頭。後ろの頭の 8px 手前（= 前の終わりの 8px 手前・前のバーの中）から降り、横は矢じりの 8px
+        const ab = await linkGeo(page, 'a', 'b');
+        expect(Math.abs(ab.from.right - ab.to.left)).toBeLessThan(0.6);
+        expectElbow(ab, ab.to.left - 8);
+        // 何日もあく: 後ろの頭の 8px 手前は前のバーの外 → 前のバーの中に収める（前の終わりの 8px 手前 — 翌日の線と同じ所）
+        const cd = await linkGeo(page, 'c', 'd');
+        expect(cd.to.left - cd.from.right).toBeGreaterThan(3 * 28 - 1);
+        expectElbow(cd, cd.from.right - 8);
+        // 何行も下: 縦の線が間の行（c・d）をまたいで、x の行の真ん中で右へ
+        const bx = await linkGeo(page, 'b', 'x');
+        expectElbow(bx, bx.to.left - 8);
+        const between = await page.evaluate(() => ['c', 'd'].map((id) => {
+            const r = document.querySelector(`.outliner-gantt-lane[data-gantt-id="${id}"]`)!.getBoundingClientRect();
+            const t = document.querySelector('.outliner-gantt-time')!.getBoundingClientRect();
+            return { top: r.top - t.top, bottom: r.bottom - t.top };
+        }));
+        expect(bx.segs[0].v[1]).toBeLessThan(between[0].top);
+        expect(bx.segs[1].v[0]).toBeGreaterThan(between[1].bottom);
+        // 矢じりの先 = 線の終わり（refX = 8）・向きは線に合わせる・太さで大きさを変えない
+        expect(await page.evaluate(() => {
+            const m = document.querySelector('#outliner-gantt-arrowhead')!;
+            return [m.getAttribute('refX'), m.getAttribute('orient'), m.getAttribute('markerUnits')];
+        })).toEqual(['8', 'auto', 'userSpaceOnUse']);
+    });
+
+    test('GDB-AC-5 a successor in a row above its predecessor gets the same shape upward (┏→ — up from the top edge of the predecessor bar, then right into its start), the next day and with a gap; only a backward link (the successor starts left of the predecessor\'s start + 8px) takes the other right-angled route, still entering its start from the left', async ({ page }) => {
+        // d → c: c は d の上の行・翌日（12/12 → 12/13）/ y → x: x は y の上の行・4 日あく（12/02 → 12/07）/ b → a: a は b より前に始まる（後ろ向き）
+        await boot(page, shown(plan({
+            deps: { c: ['d'], x: ['y'], a: ['b'] },
+            dates: { d: ['2026-12-10', '2026-12-12'], c: ['2026-12-13', '2026-12-15'], y: ['2026-12-01', '2026-12-02'], x: ['2026-12-07', '2026-12-08'] },
+        })));
+        const dc = await linkGeo(page, 'd', 'c');
+        expect(dc.toLane.bottom).toBeLessThanOrEqual(dc.fromLane.top + 0.6);   // 後ろの行が上
+        expectElbow(dc, dc.to.left - 8, true);
+        expect(dc.segs[1].v[0]).toBeLessThan(dc.segs[0].v[1]);                 // 上へ
+        const yx = await linkGeo(page, 'y', 'x');
+        expect(yx.toLane.bottom).toBeLessThanOrEqual(yx.fromLane.top + 0.6);
+        expectElbow(yx, yx.from.right - 8, true);
+        // 後ろ向き（日付が食い違った依存関係）だけ別の直角の折れ線: 前の終わりから右へ出て、後ろの頭の手前まで左へ戻り、右向きに入る
+        const ba = await linkGeo(page, 'b', 'a');
+        expect(ba.to.left).toBeLessThan(ba.from.left + 8);
+        expect(ba.d).toMatch(ORTHO);
+        expect(kindsOf(ba)).toBe('MHVHVH');
+        expect(goesBack(ba)).toBe(true);
+        expect(Math.abs(ba.end.x - ba.to.left)).toBeLessThan(0.6);
+        expect(Math.abs(ba.end.y - ba.toLane.mid)).toBeLessThan(0.6);
+        expect(ba.beforeEnd.x).toBeLessThan(ba.end.x);
+        expect(ba.marker).toBe('url(#outliner-gantt-arrowhead)');
+    });
+
+    test('GDB-AC-5 a parent bar (set from its children) is as tall as the other bars with its text inside (running past its right end when the bar is short) and a small downward notch at both ends; a click on it — also on a notch — selects it with the highlight; a 1-day parent keeps its 1-day width with notches that fit; the today line stays above it', async ({ page }) => {
+        const data: any = shown(plan());
+        // 2 つ目の親 q: 子は今日（12/09）の 1 日だけ — 親のバーも 1 日（短い・今日の線が通る）
+        data.rootIds.push('q');
+        data.nodes.q = N('q', null, ['q1'], 'Phase 2 with a long name', {});
+        data.nodes.q1 = N('q1', 'q', [], 'Tiny', { columnValues: { c_s: '2026-12-09', c_e: '2026-12-09' } });
+        await boot(page, data);
+        await expect(barOf(page, 'p')).toHaveClass(/is-summary/);
+        await expect(barOf(page, 'q')).toHaveClass(/is-summary/);
+        const geo = (id: string) => page.evaluate((nid) => {
+            const bar = document.querySelector(`.outliner-gantt-bar[data-gantt-id="${nid}"]`) as HTMLElement;
+            const lane = document.querySelector(`.outliner-gantt-lane[data-gantt-id="${nid}"]`) as HTMLElement;
+            const lab = bar.querySelector('.outliner-gantt-bar-label') as HTMLElement;
+            const a = bar.getBoundingClientRect(), b = lab.getBoundingClientRect(), l = lane.getBoundingClientRect();
+            const cs = getComputedStyle(bar);
+            const notch = (which: string) => { const s = getComputedStyle(bar, which); return { content: s.content, size: s.borderTopWidth, color: s.borderTopColor }; };
+            const hit = (x: number, y: number) => {
+                const e = document.elementFromPoint(x, y) as HTMLElement | null;
+                const owner = e && (e.closest('.outliner-gantt-bar') || e.closest('.outliner-gantt-lane'));
+                return owner ? (owner.classList.contains('outliner-gantt-bar') ? 'bar' : 'lane') + ':' + owner.getAttribute('data-gantt-id') : String(e && e.className);
+            };
+            return {
+                left: a.left, right: a.right, top: a.top, bottom: a.bottom, width: a.width, height: a.height, mid: a.top + a.height / 2,
+                laneMid: l.top + l.height / 2, labLeft: b.left, labRight: b.right, labMid: b.top + b.height / 2,
+                border: cs.borderTopColor, z: cs.zIndex, before: notch('::before'), after: notch('::after'),
+                // 下の辺のすぐ下: 両端（三角）はバー、真ん中は行の帯
+                hits: [hit(a.left + 1, a.bottom + 2), hit(a.right - 1.5, a.bottom + 2), hit(a.left + a.width / 2, a.bottom + 2)],
+            };
+        }, id);
+        const task = await geo('b');
+        let p = await geo('p'), q = await geo('q');
+        for (const [id, g] of [['p', p], ['q', q]] as const) {
+            expect(Math.abs(g.height - task.height), id).toBeLessThan(0.5);    // 普通のバーと同じ高さ（前は 8px の細い帯）
+            expect(Math.abs(g.mid - g.laneMid), id).toBeLessThan(1);           // 行の真ん中
+            expect(g.labLeft, id).toBeGreaterThan(g.left);                      // 文字はバーの中から
+            expect(g.labLeft, id).toBeLessThan(g.left + 10);
+            expect(Math.abs(g.labMid - g.mid), id).toBeLessThan(1.5);
+            expect(g.before, id).toEqual({ content: '""', size: '6px', color: g.border });   // 両端に下向きの三角（縁の色）
+            expect(g.after, id).toEqual({ content: '""', size: '6px', color: g.border });
+            expect(g.hits, id).toEqual([`bar:${id}`, `bar:${id}`, `lane:${id}`]);          // 三角もバー（押せる）、真ん中の下は行の帯
+        }
+        await expect(barOf(page, 'q').locator('.outliner-gantt-bar-text')).toHaveText('Phase 2 with a long name');
+        expect(p.labRight).toBeLessThanOrEqual(p.right);       // 入りきる
+        expect(q.labRight).toBeGreaterThan(q.right + 40);      // 入りきらない: 右へはみ出す
+        // 今日の線は親のバーの上（重なる所でも隠れない）
+        const today = await page.evaluate(() => {
+            const t = document.querySelector('.outliner-gantt-today') as HTMLElement;
+            const r = t.getBoundingClientRect();
+            return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, z: getComputedStyle(t).zIndex };
+        });
+        expect(today.left).toBeGreaterThan(q.left);
+        expect(today.right).toBeLessThan(q.right);
+        expect(today.top).toBeLessThan(q.top);
+        expect(today.bottom).toBeGreaterThan(q.bottom);
+        expect(+today.z).toBeGreaterThan(+q.z);
+        expect(q.z).toBe(task.z);
+        // 押すと選べる（選んだ印）— 三角の上でも
+        await page.mouse.click(p.left + p.width / 2, p.mid);
+        await expect(barOf(page, 'p')).toHaveClass(/is-selected/);
+        await expect(laneOf(page, 'p')).toHaveClass(/is-selected/);
+        expect(await barOf(page, 'p').evaluate((b) => getComputedStyle(b).boxShadow)).not.toBe('none');
+        await page.mouse.click(q.right - 1.5, q.bottom + 2);
+        await expect(barOf(page, 'q')).toHaveClass(/is-selected/);
+        await expect(barOf(page, 'p')).not.toHaveClass(/is-selected/);
+        // 月の目盛り（1 日 = 4px）: 1 日の親も 1 日の幅のまま（最小の幅 2px より広い）、三角はバーの幅の半分まで（両端が重ならない）
+        await page.locator('.outliner-gantt-scale-btn[data-scale="month"]').click();
+        await expect(page.locator('.outliner-gantt')).toHaveAttribute('data-scale', 'month');
+        p = await geo('p');
+        q = await geo('q');
+        expect(q.width).toBeCloseTo(4, 0);
+        expect(Math.abs(q.height - task.height)).toBeLessThan(0.5);
+        expect([q.before.size, q.after.size]).toEqual(['2px', '2px']);
+        expect(p.width).toBeCloseTo(8 * 4, 0);
+        expect([p.before.size, p.after.size]).toEqual(['6px', '6px']);
+    });
+});
+
+// ─────────────────────────────── GDB-AC-6（D8） ───────────────────────────────
+
+test.describe('GDB-AC-6 Delete on a selected bar clears its dates', () => {
+    /** バーの真ん中を押して選ぶ（欄に focus） */
+    async function selectBar(page: Page, id: string): Promise<void> {
+        const b = (await barOf(page, id).boundingBox())!;
+        await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+        await expect(barOf(page, id)).toHaveClass(/is-selected/);
+    }
+
+    test('GDB-AC-6 select a bar and press Delete: its start and end dates are cleared, the bar disappears and the node stays; one undo brings them back; its dependencies are kept — not drawn while it has no dates, drawn again when it gets dates; Backspace does the same; a parent bar is not cleared', async ({ page }) => {
+        await boot(page, shown(plan({ deps: { c: ['b'], d: ['c'] } })));
+        await expect(arrow(page, 'b', 'c')).toHaveCount(1);
+        await expect(arrow(page, 'c', 'd')).toHaveCount(1);
+        await selectBar(page, 'c');
+        await page.keyboard.press('Delete');
+        expect(await datesOf(page, 'c')).toEqual(['', '']);
+        await expect(barOf(page, 'c')).toHaveCount(0);
+        await expect(laneOf(page, 'c')).toHaveCount(1);                                  // 行（ノード）は残る
+        await expect(outlineCell(page, 'c').locator('.outliner-text')).toHaveText('Test');
+        let d = await saved(page);
+        expect(d.nodes.c.text).toBe('Test');
+        expect(d.nodes.c.gantt).toEqual({ deps: ['b'] });                                // 依存関係は残す
+        expect(d.nodes.d.gantt).toEqual({ deps: ['c'] });
+        await expect(arrow(page, 'b', 'c')).toHaveCount(0);                             // 日付の無い間は描かない
+        await expect(arrow(page, 'c', 'd')).toHaveCount(0);
+        expect(await datesOf(page, 'b')).toEqual(['2026-12-10', '2026-12-14']);         // ほかのタスクは動かない
+        expect(await datesOf(page, 'd')).toEqual(['2026-12-18', '2026-12-19']);
+        // undo 1 回で両方の日付が戻り、線もまた描く
+        await undo(page);
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-17']);
+        await expect(barOf(page, 'c')).toHaveCount(1);
+        await expect(arrow(page, 'b', 'c')).toHaveCount(1);
+        await expect(arrow(page, 'c', 'd')).toHaveCount(1);
+        await page.keyboard.press('ControlOrMeta+Shift+z');                              // redo でまた消える
+        expect(await datesOf(page, 'c')).toEqual(['', '']);
+        await undo(page);
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-17']);
+        // Backspace も同じ。行の上をドラッグして日付を入れ直すと、残っていた依存関係の線がまた出る
+        await selectBar(page, 'c');
+        await page.keyboard.press('Backspace');
+        expect(await datesOf(page, 'c')).toEqual(['', '']);
+        await expect(barOf(page, 'c')).toHaveCount(0);
+        await expect(arrow(page, 'c', 'd')).toHaveCount(0);
+        const y = await rowY(page, 'c');
+        await drag(page, { x: await dayX(page, '2026-12-16'), y }, { x: await dayX(page, '2026-12-17'), y });
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-16', '2026-12-17']);
+        await expect(arrow(page, 'b', 'c')).toHaveCount(1);
+        await expect(arrow(page, 'c', 'd')).toHaveCount(1);
+        d = await saved(page);
+        expect(d.nodes.c.gantt).toEqual({ deps: ['b'] });
+        expect(d.nodes.d.gantt).toEqual({ deps: ['c'] });
+        // 親のバー（子から自動）は Delete / Backspace で消さない
+        const before = await saved(page);
+        await selectBar(page, 'p');
+        await page.keyboard.press('Delete');
+        await page.keyboard.press('Backspace');
+        await expect(barOf(page, 'p')).toHaveClass(/is-summary/);
+        await expect(barOf(page, 'p')).toHaveAttribute('data-start', '2026-12-07');
+        expect(await saved(page)).toEqual(before);
+    });
+
+    test('GDB-AC-6 the chart takes Delete / Backspace only while a bar is selected and it has the focus: with no bar selected (a row without dates) the keys go on unhandled; with the focus elsewhere (the search box) a selected bar is not cleared; while an input method is composing nothing happens', async ({ page }) => {
+        await boot(page, shown(plan()));
+        // document の bubble の段で見る（欄が受け取って止めたキーはここに来ない — L-20261202-key-routing-across-panes）
+        await page.evaluate(() => {
+            const w = window as any;
+            w.__keysSeen = [];
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Delete' || e.key === 'Backspace') { w.__keysSeen.push({ key: e.key, prevented: e.defaultPrevented }); }
+            });
+        });
+        const seen = () => page.evaluate(() => (window as any).__keysSeen.splice(0));
+        const passed = [{ key: 'Delete', prevented: false }, { key: 'Backspace', prevented: false }];
+        // バーの無い行（y — 日付なし）を選んで Delete / Backspace: 何もせず、キーは外へ通す
+        const before = await saved(page);
+        await laneOf(page, 'y').click({ position: { x: 30, y: 5 } });
+        await expect(laneOf(page, 'y')).toHaveClass(/is-selected/);
+        await page.keyboard.press('Delete');
+        await page.keyboard.press('Backspace');
+        expect(await seen()).toEqual(passed);
+        expect(await saved(page)).toEqual(before);
+        // バーを選んでも、IME の変換中（isComposing / keyCode 229）のキーでは何もしない（止めもしない）
+        await selectBar(page, 'c');
+        await page.evaluate(() => {
+            const pane = document.querySelector('.outliner-gantt') as HTMLElement;
+            pane.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', isComposing: true, bubbles: true, cancelable: true }));
+            pane.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', keyCode: 229, bubbles: true, cancelable: true }));
+        });
+        expect(await seen()).toEqual(passed);
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-17']);
+        // focus が欄の外（検索の欄）なら、選んだバーがあっても消さない
+        await page.locator('.outliner-search-input').click();
+        await page.keyboard.press('Delete');
+        await page.keyboard.press('Backspace');
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-17']);
+        await seen();
+        // 欄に focus を戻して選んだバーで Delete: 欄が受け取る（外へ流さない）
+        await selectBar(page, 'c');
+        await page.keyboard.press('Delete');
+        expect(await datesOf(page, 'c')).toEqual(['', '']);
+        expect(await seen()).toEqual([]);
     });
 });

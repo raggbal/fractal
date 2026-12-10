@@ -682,10 +682,11 @@ var OutlinerGantt = (function () {
     var PX_PER_DAY = { day: 28, week: 12, month: 4 };
     var HEAD_H = 44;           // 目盛りの見出しの高さ（表の見出しの行も CSS で同じ高さにする — outliner-gantt.css）
     var TICK_H = 22;           // 目盛りの下の段（日・週・月）
-    var BAR_H = 18;
-    var SUMMARY_H = 8;
+    var BAR_H = 18;            // バーの高さ（親のバーも同じ — D7）
+    var SUMMARY_NOTCH = 6;     // 親のバーの両端の下向きの三角の幅と高さ（D7。細いバーではバーの幅の半分まで — 両端の三角が重ならない）
     var DRAG_THRESHOLD = 3;
-    // 依存関係の線（D5）: 前の終わりから右へ出る長さ・後ろの頭の手前で曲がる長さ。矢じり（ARROW_LEN）が入る長さにする
+    // 依存関係の線（D5 の改め）: ARROW_LEN = 矢じりの長さ。┗→ は後ろの頭の ARROW_LEN 手前で前のバーから降りる（矢じりが入る長さ）。
+    // LINK_GAP = 使えない向き（後ろが前の頭より左）の折れ線だけが使う、前の終わりから右へ出る長さ・後ろの頭の手前で曲がる長さ
     var LINK_GAP = 12;
     var ARROW_LEN = 8;
     var MIN_LEFT_W = 160;      // 表の欄の最小の幅
@@ -1452,17 +1453,32 @@ var OutlinerGantt = (function () {
         bar.__g = { summary: !!summary, lab: lab, name: name, who: null };
         return bar;
     }
+    /**
+     * バーの箱（時間軸の座標。行の真ん中に BAR_H — 親のバーも同じ高さ — D7）。依存関係の線（linkPath）もこの箱の辺から出す
+     * （描いたバーと線の出る所が食い違わない）
+     */
+    function barBox(sp, row) {
+        var left = xOf(sp.start);
+        var width = Math.max(2, (sp.end - sp.start + 1) * S.px);
+        var top = row.top + (row.height - BAR_H) / 2;
+        return { left: left, width: width, right: left + width, top: top, bottom: top + BAR_H };
+    }
     /** バーを今の範囲・行・印に合わせる（変わった所だけ書く — ドラッグの下見で全部のバーを作り直さない） */
     function updateBar(bar, id, sp, row, extra) {
         var g = bar.__g;
         var node = nodeOf(S.model, id);
-        var h = sp.summary ? SUMMARY_H : BAR_H;
-        var left = xOf(sp.start) + 'px';
-        var width = Math.max(2, (sp.end - sp.start + 1) * S.px) + 'px';
-        var top = (row.top + (row.height - h) / 2) + 'px';
+        var box = barBox(sp, row);
+        var left = box.left + 'px';
+        var width = box.width + 'px';
+        var top = box.top + 'px';
         if (g.left !== left) { bar.style.left = left; g.left = left; }
         if (g.width !== width) { bar.style.width = width; g.width = width; }
         if (g.top !== top) { bar.style.top = top; g.top = top; }
+        if (g.summary) {
+            // 親のバーの両端の三角（D7）: 細いバー（月の目盛りの 1 日など）では幅の半分まで（両端の三角が重ならない）
+            var notch = Math.max(1, Math.min(SUMMARY_NOTCH, Math.floor(box.width / 2))) + 'px';
+            if (g.notch !== notch) { bar.style.setProperty('--outliner-gantt-notch', notch); g.notch = notch; }
+        }
         var ds = formatDay(sp.start), de = formatDay(sp.end);
         if (g.ds !== ds) { bar.setAttribute('data-start', ds); g.ds = ds; }
         if (g.de !== de) { bar.setAttribute('data-end', de); g.de = de; }
@@ -1563,23 +1579,31 @@ var OutlinerGantt = (function () {
     }
 
     /**
-     * 依存関係の線（D5）: 直角に折れる線だけ（曲線は使わない）。前のバーの右端（終わりの次の日の左端）の行の真ん中から出て、
-     * 後ろのバーの左端へ → で入る。
-     *  - 後ろが前の終わりより十分あと: 右へ少し → 後ろの行の高さまで縦 → 右へ後ろの頭まで
-     *  - すぐ翌日（間が狭い）・重なる: 右へ少し → 後ろの行との境目まで縦 → 後ろの頭の少し手前まで左 → 後ろの行の真ん中まで縦 →
-     *    右へ後ろの頭まで（┗→ の形）
+     * 依存関係の線（D5 の改め — 2026-12-10）: 直角に折れる線だけ（曲線は使わない）。後ろのバーの左端（後ろの頭）へ → で入る。
+     *  - 後ろが前の頭から ARROW_LEN 以上あとに始まる（翌日 = 前の終わりと後ろの頭が同じ x・何日もあと・前と重なっていても前の頭より
+     *    右）: ┗→ の 2 本だけ。前のバーの下の辺（後ろの行が上なら上の辺 — ┏→）の「後ろの頭の ARROW_LEN 手前」から縦に後ろの行の
+     *    真ん中まで → 右へ後ろの頭まで（横の線 = ARROW_LEN 以上・矢じりが入る。左へ戻る線は無い）。降りる所は前のバーの中に収める:
+     *    後ろが前の終わりより後に始まるなら、前の終わりの ARROW_LEN 手前（翌日の線と同じ所 — 角の丸み・親のバーの三角に掛からない）。
+     *    矢じりより細いバー（月の目盛りの 1 日）はバーの真ん中から
+     *  - 後ろが前の頭より左（ARROW_LEN 未満あと）に始まる（使えない・日付が食い違った依存関係）だけ: 前の終わりから右へ少し →
+     *    後ろの行との境目まで縦 → 後ろの頭の少し手前まで左 → 後ろの行の真ん中まで縦 → 右へ後ろの頭まで
      * rp / rs = 前・後ろの行（表の行を測った top / height）
      */
     function linkPath(sp, ss, rp, rs) {
-        var x1 = xOf(sp.end + 1), y1 = rp.top + rp.height / 2;
+        var a = barBox(sp, rp);
         var x2 = xOf(ss.start), y2 = rs.top + rs.height / 2;
-        var g = LINK_GAP;
-        if (x2 - x1 >= 2 * g) {
-            return 'M' + x1 + ',' + y1 + ' H' + (x1 + g) + ' V' + y2 + ' H' + x2;
+        if (x2 >= a.left + ARROW_LEN || x2 >= a.right) {
+            var lo = a.left, hi = a.right - ARROW_LEN;
+            if (hi < lo) { lo = hi = a.left + a.width / 2; }
+            var x = Math.min(Math.max(x2 - ARROW_LEN, lo), hi);
+            var y1 = (rs.top < rp.top) ? a.top : a.bottom;
+            return 'M' + x + ',' + y1 + ' V' + y2 + ' H' + x2;
         }
+        var x1 = a.right, ym = rp.top + rp.height / 2;
+        var g = LINK_GAP;
         // 後ろの行が下なら後ろの行の上の境目、上なら後ろの行の下の境目を通る（行の真ん中のバーに線が重ならない）
         var midY = (rs.top > rp.top) ? rs.top : (rs.top + rs.height);
-        return 'M' + x1 + ',' + y1 + ' H' + (x1 + g) + ' V' + midY + ' H' + (x2 - g) + ' V' + y2 + ' H' + x2;
+        return 'M' + x1 + ',' + ym + ' H' + (x1 + g) + ' V' + midY + ' H' + (x2 - g) + ' V' + y2 + ' H' + x2;
     }
 
     /**
@@ -1930,9 +1954,15 @@ var OutlinerGantt = (function () {
             return;
         }
         if ((e.key === 'Delete' || e.key === 'Backspace') && plain) {
-            // 欄の Delete は依存関係の矢印だけ（選んだ行の文字・日付は消さない — 表のセルの選択の Delete とは別）
+            // D8: 選んだバーの開始日・終了日を空にする（バーが消える。ノードは消さない・undo 1 回 — 右クリックの「日付を消す」と
+            // 同じ clearDates）。依存関係は残す（日付の無い間は描かず、日付が戻るとまた描く）。親のバー（子から自動）は消さない。
+            // キーを止めるのはバーを選んでいるときだけ。バーを選んでいなければ外へ通す（L-20261202-key-routing-across-panes）
+            var sel = S.selectedId;
+            var sp = (sel && has(S.rowIndex, sel)) ? S.spans[sel] : null;
+            if (!sp) { return; }
             e.preventDefault();
             e.stopPropagation();
+            if (!sp.summary) { clearDates(sel); }
             return;
         }
         if ((e.key === 'Enter' || e.key === 'F2') && plain && !e.shiftKey && S.selectedId && has(S.rowIndex, S.selectedId)) {
@@ -2192,6 +2222,10 @@ var OutlinerGantt = (function () {
         S.ctx.rerender();
     }
 
+    /**
+     * バーの日付を消す（右クリックの「日付を消す」・バーを選んで Delete — D8）。ノードは残し、1 回の undo。依存関係（node.gantt.deps と、
+     * ほかのノードの deps のこのノード）は消さない — 日付の無い間は線を描かず、日付が戻るとまた描く
+     */
     function clearDates(id) {
         if (!S || !S.cols.start || !S.cols.end) { return; }
         var node = nodeOf(S.model, id);
@@ -2377,6 +2411,7 @@ var OutlinerGantt = (function () {
         COLUMN_IDS: COLUMN_IDS,
         PX_PER_DAY: PX_PER_DAY,
         LINK_GAP: LINK_GAP,
+        ARROW_LEN: ARROW_LEN,
         // テスト・調べもの用: 操作の間だけ document に付けるリスナー・表を包んだ入れ物（と observer）が残っていないか
         _hasDocumentListeners: function () { return !!(_docHandlers || _menuOutside || _splitterUp); },
         _hasShell: function () { return !!_shell; }

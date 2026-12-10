@@ -5875,7 +5875,8 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
  * outliner-gantt.css — データベースビューのガントチャートの欄（spec 20261210-1832-gantt-in-database-view。
  * もとは 4 つ目の表示モード — spec 20261207-1301-outliner-gantt）
  * 色はすべて --fr-* トークン（tokens.css）。VS Code のテーマの色（--vscode-*）は読まない（docs/design/modern-2026.md P7）。
- * 見出し 44px・目盛りの下の段 22px・バー 18px（親のバー 8px）は outliner-gantt.js の HEAD_H / TICK_H / BAR_H / SUMMARY_H と対。
+ * 見出し 44px・目盛りの下の段 22px・バー 18px（親のバーも同じ高さ — D7。その両端の三角 6px）は outliner-gantt.js の
+ * HEAD_H / TICK_H / BAR_H / SUMMARY_NOTCH と対。
  * 行の高さは表の行を測る（表の行と同じ）。
  *
  * 欄を出している間の形（outliner-gantt.js の ensureShell が表を包む）:
@@ -6197,17 +6198,13 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
     font-size: var(--fr-text-xs);
     color: var(--fr-color-text-primary);
     pointer-events: none;
-    /* 地の色の縁取り: 短いバーから右へはみ出した文字の上を依存関係の線（前のバーの右端・行の真ん中から出て、すぐ下へ折れる — D5）が
-       通っても、文字が読める（線は文字の下を通るように見える） */
+    /* 地の色の縁取り: 短いバーから右へはみ出した文字の上を依存関係の線（前のバーの下の辺から降りる ┗→ — D5 の改め。離れた行への
+       線は間の行を縦に通る）が通っても、文字が読める（線は文字の下を通るように見える） */
     text-shadow: 0 0 2px var(--fr-color-bg-app), 0 0 2px var(--fr-color-bg-app), 0 0 1px var(--fr-color-bg-app);
 }
-/* 親のバー（細い）: 文字はバーの右に（右端の取っ手の丸の外から） */
+/* 親のバー: 文字は普通のバーと同じく中に（入りきらなければ右へはみ出す — D7）。太字でまとめのバーと分かるように */
 .outliner-gantt-bar.is-summary .outliner-gantt-bar-label {
-    left: calc(100% + 18px);
-    top: 50%;
-    transform: translateY(-50%);
     font-weight: var(--fr-weight-semibold);
-    color: var(--fr-color-text-secondary);
 }
 .outliner-gantt-bar-assignee {
     margin-left: 8px;
@@ -6242,10 +6239,11 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
 .outliner-gantt-bar.is-done {
     opacity: 0.5;
 }
-/* 親のバー（子から自動・手では動かさない）: 細い帯と両端の小さな下向きの三角 */
+/* 親のバー（子から自動・手では動かさない — D7）: 普通のバーと同じ高さ（文字は中に）。四角い端と、両端から下へ少し出る三角
+   （まとめのバーの印）。地は不透明（普通のバーと同じく、下を通る依存関係の線を隠す） */
 .outliner-gantt-bar.is-summary {
-    height: 8px;
-    background: var(--fr-color-text-secondary);
+    background: linear-gradient(var(--fr-color-fill-active), var(--fr-color-fill-active)), var(--fr-color-bg-app);
+    border: 1px solid var(--fr-color-text-secondary);
     border-radius: 0;
     cursor: default;
 }
@@ -6253,18 +6251,20 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
 .outliner-gantt-bar.is-summary::after {
     content: '';
     position: absolute;
-    top: 8px;
+    top: 100%;   /* 下の縁に重ねて、その下へ出す */
+    width: 0;
+    height: 0;
     border-style: solid;
     border-color: var(--fr-color-text-secondary) transparent transparent transparent;
 }
+/* 三角の幅と高さ = --outliner-gantt-notch（outliner-gantt.js の SUMMARY_NOTCH。細いバーではバーの幅の半分まで）。外の辺はバーの縁にそろえる */
 .outliner-gantt-bar.is-summary::before {
-    left: 0;
-    border-width: 5px 5px 0 0;
+    left: -1px;
+    border-width: var(--outliner-gantt-notch, 6px) var(--outliner-gantt-notch, 6px) 0 0;
 }
 .outliner-gantt-bar.is-summary::after {
-    right: 0;
-    border-width: 5px 0 0 5px;
-    border-color: var(--fr-color-text-secondary) transparent transparent transparent;
+    right: -1px;
+    border-width: var(--outliner-gantt-notch, 6px) 0 0 var(--outliner-gantt-notch, 6px);
 }
 .outliner-gantt-bar.is-selected {
     box-shadow: 0 0 0 2px var(--fr-color-focus-ring);
@@ -7540,7 +7540,8 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
     text-align: left;
 }
 .canvas-item--shape .canvas-class-section--0 { flex: 0 0 auto; min-height: 1.4em; padding: 6px 8px; border-top: none; font-weight: 600; text-align: center; }
-/* D4: 生存線は名前の箱と点線の上の細い所だけが当たる（箱の中の何も無い所は下のもの・範囲選択へ — フレームと同じ考え方）。
+/* D4: 生存線は名前の箱と点線の上の細い所だけが当たる（箱の中の何も無い所は下のもの・範囲選択へ — 枠の中がポインタを受けないフレームと
+   同じ考え方。ただしフレームは枠の中のクリックでも選ぶ — canvas.js の frameAtWorld。生存線の箱の中のクリックでは生存線を選ばない）。
    点線の当たる所は画面で 16px（倍率によらず一定 — ほかのハンドルと同じ。canvas.js の LIFELINE_HIT_PX と同じ値） */
 .canvas-item--shape[data-shape="uml-lifeline"] { pointer-events: none; }
 .canvas-item--shape[data-shape="uml-lifeline"] .canvas-shape-label { pointer-events: auto; }
@@ -7554,6 +7555,9 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
 .canvas-item.canvas-item--locked .canvas-shape-label,
 .canvas-item.canvas-item--locked .canvas-lifeline-hit { pointer-events: none; }
 
+/* フレームの枠の中はポインタを受けない（中・下の item、線を押せる・つなげる・ダブルクリックで付箋を作れる）。受けるのは名前だけ。
+   枠の中の何も無い所のクリックでフレームを選ぶ・選んだフレームを動かすのは canvas.js が world の箱で引く（frameAtWorld —
+   spec 20261211-0014-canvas-frame-click-select。ここを pointer-events: auto にすると中の範囲選択・下の item に届かなくなる） */
 .canvas-item--frame {
     border: 1.5px dashed var(--fr-color-border-strong, rgba(0, 0, 0, 0.3));
     border-radius: var(--fr-radius-md, 6px);
@@ -13507,7 +13511,7 @@ var SHORTCUTS_GANTT = [
         { keys: 'Drag a bar / its end', desc: 'Move it / stretch it (an end stops at the other end)' },
         { keys: 'Drag from the end of a bar', desc: 'Link to another bar: when this finishes, that starts' },
         { keys: 'Enter / F2', desc: 'Rename the selected task (edit its row in the table)' },
-        { keys: 'Delete / Backspace', desc: 'Remove the selected dependency arrow' },
+        { keys: 'Delete / Backspace', desc: 'Remove the selected dependency arrow / clear the selected bar\'s dates (the task stays)' },
         { keys: 'Esc', desc: 'Cancel the drag / close the menu / deselect the arrow' },
         { keys: 'Right-click', desc: 'Bar: clear dates / arrow: remove dependency' },
     ] },
@@ -40859,10 +40863,11 @@ var OutlinerGantt = (function () {
     var PX_PER_DAY = { day: 28, week: 12, month: 4 };
     var HEAD_H = 44;           // 目盛りの見出しの高さ（表の見出しの行も CSS で同じ高さにする — outliner-gantt.css）
     var TICK_H = 22;           // 目盛りの下の段（日・週・月）
-    var BAR_H = 18;
-    var SUMMARY_H = 8;
+    var BAR_H = 18;            // バーの高さ（親のバーも同じ — D7）
+    var SUMMARY_NOTCH = 6;     // 親のバーの両端の下向きの三角の幅と高さ（D7。細いバーではバーの幅の半分まで — 両端の三角が重ならない）
     var DRAG_THRESHOLD = 3;
-    // 依存関係の線（D5）: 前の終わりから右へ出る長さ・後ろの頭の手前で曲がる長さ。矢じり（ARROW_LEN）が入る長さにする
+    // 依存関係の線（D5 の改め）: ARROW_LEN = 矢じりの長さ。┗→ は後ろの頭の ARROW_LEN 手前で前のバーから降りる（矢じりが入る長さ）。
+    // LINK_GAP = 使えない向き（後ろが前の頭より左）の折れ線だけが使う、前の終わりから右へ出る長さ・後ろの頭の手前で曲がる長さ
     var LINK_GAP = 12;
     var ARROW_LEN = 8;
     var MIN_LEFT_W = 160;      // 表の欄の最小の幅
@@ -41629,17 +41634,32 @@ var OutlinerGantt = (function () {
         bar.__g = { summary: !!summary, lab: lab, name: name, who: null };
         return bar;
     }
+    /**
+     * バーの箱（時間軸の座標。行の真ん中に BAR_H — 親のバーも同じ高さ — D7）。依存関係の線（linkPath）もこの箱の辺から出す
+     * （描いたバーと線の出る所が食い違わない）
+     */
+    function barBox(sp, row) {
+        var left = xOf(sp.start);
+        var width = Math.max(2, (sp.end - sp.start + 1) * S.px);
+        var top = row.top + (row.height - BAR_H) / 2;
+        return { left: left, width: width, right: left + width, top: top, bottom: top + BAR_H };
+    }
     /** バーを今の範囲・行・印に合わせる（変わった所だけ書く — ドラッグの下見で全部のバーを作り直さない） */
     function updateBar(bar, id, sp, row, extra) {
         var g = bar.__g;
         var node = nodeOf(S.model, id);
-        var h = sp.summary ? SUMMARY_H : BAR_H;
-        var left = xOf(sp.start) + 'px';
-        var width = Math.max(2, (sp.end - sp.start + 1) * S.px) + 'px';
-        var top = (row.top + (row.height - h) / 2) + 'px';
+        var box = barBox(sp, row);
+        var left = box.left + 'px';
+        var width = box.width + 'px';
+        var top = box.top + 'px';
         if (g.left !== left) { bar.style.left = left; g.left = left; }
         if (g.width !== width) { bar.style.width = width; g.width = width; }
         if (g.top !== top) { bar.style.top = top; g.top = top; }
+        if (g.summary) {
+            // 親のバーの両端の三角（D7）: 細いバー（月の目盛りの 1 日など）では幅の半分まで（両端の三角が重ならない）
+            var notch = Math.max(1, Math.min(SUMMARY_NOTCH, Math.floor(box.width / 2))) + 'px';
+            if (g.notch !== notch) { bar.style.setProperty('--outliner-gantt-notch', notch); g.notch = notch; }
+        }
         var ds = formatDay(sp.start), de = formatDay(sp.end);
         if (g.ds !== ds) { bar.setAttribute('data-start', ds); g.ds = ds; }
         if (g.de !== de) { bar.setAttribute('data-end', de); g.de = de; }
@@ -41740,23 +41760,31 @@ var OutlinerGantt = (function () {
     }
 
     /**
-     * 依存関係の線（D5）: 直角に折れる線だけ（曲線は使わない）。前のバーの右端（終わりの次の日の左端）の行の真ん中から出て、
-     * 後ろのバーの左端へ → で入る。
-     *  - 後ろが前の終わりより十分あと: 右へ少し → 後ろの行の高さまで縦 → 右へ後ろの頭まで
-     *  - すぐ翌日（間が狭い）・重なる: 右へ少し → 後ろの行との境目まで縦 → 後ろの頭の少し手前まで左 → 後ろの行の真ん中まで縦 →
-     *    右へ後ろの頭まで（┗→ の形）
+     * 依存関係の線（D5 の改め — 2026-12-10）: 直角に折れる線だけ（曲線は使わない）。後ろのバーの左端（後ろの頭）へ → で入る。
+     *  - 後ろが前の頭から ARROW_LEN 以上あとに始まる（翌日 = 前の終わりと後ろの頭が同じ x・何日もあと・前と重なっていても前の頭より
+     *    右）: ┗→ の 2 本だけ。前のバーの下の辺（後ろの行が上なら上の辺 — ┏→）の「後ろの頭の ARROW_LEN 手前」から縦に後ろの行の
+     *    真ん中まで → 右へ後ろの頭まで（横の線 = ARROW_LEN 以上・矢じりが入る。左へ戻る線は無い）。降りる所は前のバーの中に収める:
+     *    後ろが前の終わりより後に始まるなら、前の終わりの ARROW_LEN 手前（翌日の線と同じ所 — 角の丸み・親のバーの三角に掛からない）。
+     *    矢じりより細いバー（月の目盛りの 1 日）はバーの真ん中から
+     *  - 後ろが前の頭より左（ARROW_LEN 未満あと）に始まる（使えない・日付が食い違った依存関係）だけ: 前の終わりから右へ少し →
+     *    後ろの行との境目まで縦 → 後ろの頭の少し手前まで左 → 後ろの行の真ん中まで縦 → 右へ後ろの頭まで
      * rp / rs = 前・後ろの行（表の行を測った top / height）
      */
     function linkPath(sp, ss, rp, rs) {
-        var x1 = xOf(sp.end + 1), y1 = rp.top + rp.height / 2;
+        var a = barBox(sp, rp);
         var x2 = xOf(ss.start), y2 = rs.top + rs.height / 2;
-        var g = LINK_GAP;
-        if (x2 - x1 >= 2 * g) {
-            return 'M' + x1 + ',' + y1 + ' H' + (x1 + g) + ' V' + y2 + ' H' + x2;
+        if (x2 >= a.left + ARROW_LEN || x2 >= a.right) {
+            var lo = a.left, hi = a.right - ARROW_LEN;
+            if (hi < lo) { lo = hi = a.left + a.width / 2; }
+            var x = Math.min(Math.max(x2 - ARROW_LEN, lo), hi);
+            var y1 = (rs.top < rp.top) ? a.top : a.bottom;
+            return 'M' + x + ',' + y1 + ' V' + y2 + ' H' + x2;
         }
+        var x1 = a.right, ym = rp.top + rp.height / 2;
+        var g = LINK_GAP;
         // 後ろの行が下なら後ろの行の上の境目、上なら後ろの行の下の境目を通る（行の真ん中のバーに線が重ならない）
         var midY = (rs.top > rp.top) ? rs.top : (rs.top + rs.height);
-        return 'M' + x1 + ',' + y1 + ' H' + (x1 + g) + ' V' + midY + ' H' + (x2 - g) + ' V' + y2 + ' H' + x2;
+        return 'M' + x1 + ',' + ym + ' H' + (x1 + g) + ' V' + midY + ' H' + (x2 - g) + ' V' + y2 + ' H' + x2;
     }
 
     /**
@@ -42107,9 +42135,15 @@ var OutlinerGantt = (function () {
             return;
         }
         if ((e.key === 'Delete' || e.key === 'Backspace') && plain) {
-            // 欄の Delete は依存関係の矢印だけ（選んだ行の文字・日付は消さない — 表のセルの選択の Delete とは別）
+            // D8: 選んだバーの開始日・終了日を空にする（バーが消える。ノードは消さない・undo 1 回 — 右クリックの「日付を消す」と
+            // 同じ clearDates）。依存関係は残す（日付の無い間は描かず、日付が戻るとまた描く）。親のバー（子から自動）は消さない。
+            // キーを止めるのはバーを選んでいるときだけ。バーを選んでいなければ外へ通す（L-20261202-key-routing-across-panes）
+            var sel = S.selectedId;
+            var sp = (sel && has(S.rowIndex, sel)) ? S.spans[sel] : null;
+            if (!sp) { return; }
             e.preventDefault();
             e.stopPropagation();
+            if (!sp.summary) { clearDates(sel); }
             return;
         }
         if ((e.key === 'Enter' || e.key === 'F2') && plain && !e.shiftKey && S.selectedId && has(S.rowIndex, S.selectedId)) {
@@ -42369,6 +42403,10 @@ var OutlinerGantt = (function () {
         S.ctx.rerender();
     }
 
+    /**
+     * バーの日付を消す（右クリックの「日付を消す」・バーを選んで Delete — D8）。ノードは残し、1 回の undo。依存関係（node.gantt.deps と、
+     * ほかのノードの deps のこのノード）は消さない — 日付の無い間は線を描かず、日付が戻るとまた描く
+     */
     function clearDates(id) {
         if (!S || !S.cols.start || !S.cols.end) { return; }
         var node = nodeOf(S.model, id);
@@ -42554,6 +42592,7 @@ var OutlinerGantt = (function () {
         COLUMN_IDS: COLUMN_IDS,
         PX_PER_DAY: PX_PER_DAY,
         LINK_GAP: LINK_GAP,
+        ARROW_LEN: ARROW_LEN,
         // テスト・調べもの用: 操作の間だけ document に付けるリスナー・表を包んだ入れ物（と observer）が残っていないか
         _hasDocumentListeners: function () { return !!(_docHandlers || _menuOutside || _splitterUp); },
         _hasShell: function () { return !!_shell; }
@@ -67703,6 +67742,13 @@ if (typeof module !== 'undefined' && module.exports) {
 //   （付箋・テキストはそのまま文字の入力・1 回の undo。図形… = 図形の一覧で選ぶ形 / 画像・ファイル = 選ぶ画面 / リンク = リンクのポップアップ
 //   の後に同じ所へ）。←→・Home / End・Enter・Esc でも選べ、出ている間のキーはメニューだけが受ける（openCanvasMenu — 右クリックの
 //   メニューと同じ口: openContextMenu の bar）。レイヤーが 2 枚からの item の上は今までどおり「リンクを置く…」+「レイヤーへ移す」
+// フレームの中の何も無い所（spec 20261211-0014-canvas-frame-click-select）: 枠の中はポインタを受けない（canvas.css — 中・下の item に
+//   当たる）ので、何も無い所に当たった点がフレームの中かを world の箱で引く（frameAtWorld — 入れ子は内側・重なり順によらない。非表示・
+//   ロックのレイヤーのフレームは数えない — D2）。押して動かさずに（ドラッグのしきい値の中で）離すとそのフレームを選び（Shift なら足す）、
+//   そこからのドラッグは今までどおり範囲選択（D1）。選んでいるフレームの中は、選んだフレームを押したのと同じ（ドラッグ = 中に収まって
+//   いるものごと動かす — movingIds。動かさずに離せばそこのいちばん内側のフレームを選ぶ・Shift は item と同じ）。右クリックは、選んで
+//   いるフレームの中 = そのフレーム（選んだもの）の縦のメニュー、選んでいないフレームの中 = 今までどおり置くものの横のメニュー（選ばない
+//   — フレームの中へ置ける。D3）。ダブルクリックは今までどおり付箋を作る（名前を書くのは名前のダブルクリック）
 // キー（round2 D7）: 矢印 = 10px（Shift 50px — 押し続けは 1 回の undo）/ Cmd+矢印（Windows・Linux は Ctrl）= その向きに足す候補
 //   （Cmd を押したまま 2 つの矢印 = 斜め）/ Option+矢印 = その向きのいちばん近い item / Tab・Shift+Tab = 次・前の item /
 //   Enter = 文字を書く / Esc = 書くのをやめて選んだまま。ポップアップ・メニューが出ている間のキーはそれだけが受ける。
@@ -70982,8 +71028,9 @@ if (typeof module !== 'undefined' && module.exports) {
 
     /**
      * viewport の右クリック: 線の上 = 線のメニュー、ほか = 置くものの横のメニュー（レイヤーが 2 枚からの item の上は「リンクを置く…」+
-     * 「レイヤーへ移す」— openCanvasMenu）。文字の編集中（付箋・ラベルの編集欄）は既定のメニュー（コピー・貼り付け）のまま。読み取り専用
-     * では出さない（既定のメニュー — spec 20261208-1213-canvas-empty-context-insert D2）
+     * 「レイヤーへ移す」— openCanvasMenu。選んでいるフレームの中の何も無い所はそのフレームの上と同じ — spec 20261211-0014-canvas-frame-click-select）。
+     * 文字の編集中（付箋・ラベルの編集欄）は既定のメニュー（コピー・貼り付け）のまま。読み取り専用では出さない（既定のメニュー — spec
+     * 20261208-1213-canvas-empty-context-insert D2）
      */
     function onContextMenu(e) {
         var t = e.target;
@@ -71001,7 +71048,12 @@ if (typeof module !== 'undefined' && module.exports) {
         if (eg && !labelItemEl) { openEdgeMenu(eg.getAttribute('data-edge-id'), e.clientX, e.clientY); return; }
         // item の右クリック（ロックのレイヤーの item はポインタを受けない — 下の item・何も無い所になる。生存線の点線の下の実行中の箱も）
         var itemEl = labelItemEl || itemElAt(t, e.clientX, e.clientY, null);
-        openCanvasMenu(e.clientX, e.clientY, itemEl ? itemEl.getAttribute('data-id') : null);
+        // spec 20261211-0014-canvas-frame-click-select D3: 選んでいるフレームの中の何も無い所 = そのフレーム（選んだもの）の右クリック（縦の
+        // メニュー — 押せばフレームを動かすのと同じく、フレームの上として扱う）。選んでいないフレームの中は今までどおり何も無い所（置くものの
+        // 横のメニュー・選ばない — フレームの中へ置ける。クリックで選んでから右クリックすればフレームのメニュー）
+        var cw = itemEl ? null : toWorld(e.clientX, e.clientY);
+        var selFrame = cw ? frameAtWorld(cw.x, cw.y, true) : null;
+        openCanvasMenu(e.clientX, e.clientY, itemEl ? itemEl.getAttribute('data-id') : (selFrame ? String(selFrame.id) : null));
     }
 
     /** 出ている候補・メニュー・ポップアップを全部閉じる（何も作らない — undo / redo・外の変更・ホイール） */
@@ -73212,6 +73264,31 @@ if (typeof module !== 'undefined' && module.exports) {
         return n;
     }
 
+    /**
+     * spec 20261211-0014-canvas-frame-click-select D2: world の点 (wx, wy) を中に含む（縁も）フレームのうち、いちばん内側のもの（無ければ
+     * null）。フレームの枠の中はポインタを受けない（canvas.css — 中・下の item に当たる）ので、何も無い所に当たった点からここで引く。
+     * 非表示・ロックのレイヤーのフレームは数えない（canPick — spec 20261207-1141-canvas-layers D4 / D5。外側に選べるフレームがあればそれ）。
+     * いちばん内側 = ほかの候補をすっぽり含まないもの（重なり順では決めない — 置いたフレームは一番奥へ入る: placeNewItem。後から置いた
+     * 内側のフレームは外側より奥に描かれる）。内側どうし（一部だけ重なる・同じ箱）は手前に描かれている方（レイヤーの順が先・同じレイヤーの
+     * 中は items の並び — 正典 CanvasModel.layerOrderedItems）。onlySelected = 選んでいるフレームだけから
+     */
+    function frameAtWorld(wx, wy, onlySelected) {
+        var info = M.layerInfo(S.doc), hits = [];
+        M.layerOrderedItems(S.doc).forEach(function (f) {
+            if (!f || f.type !== 'frame' || (onlySelected && !S.selected[f.id]) || !canPick(info, f)) { return; }
+            if (wx >= f.x && wx <= f.x + f.w && wy >= f.y && wy <= f.y + f.h) { hits.push(f); }
+        });
+        var inner = hits.filter(function (f) {
+            return !hits.some(function (g) { return g !== f && rectWithin(g, f) && !rectWithin(f, g); });
+        });
+        return inner.length ? inner[inner.length - 1] : null;
+    }
+
+    /** world の箱 a（{ x, y, w, h }）が箱 b の中に収まっているか（縁も — 同じ箱どうしは互いに収まる） */
+    function rectWithin(a, b) {
+        return a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
+    }
+
     function onPointerDown(e) {
         if (S.editing && S.editing.el.contains(e.target)) { return; }
         if (S.editing) { commitEdit(); }
@@ -73361,14 +73438,51 @@ if (typeof module !== 'undefined' && module.exports) {
             capture(e);
             return;
         }
-        // 空いた所: 範囲選択（点の端を持つ線も、全体が入れば選ぶ — spec 20261207-1140-canvas-lines）
         e.preventDefault();
         var w = toWorld(e.clientX, e.clientY);
+        // spec 20261211-0014-canvas-frame-click-select D1 / D2: フレームの中の何も無い所（枠の中はポインタを受けない — 中・下の item・線に
+        // 当たらなかった点）。そこのいちばん内側のフレーム（frameAtWorld — 非表示・ロックのレイヤーのものは数えない）
+        var frameHit = frameAtWorld(w.x, w.y, false);
+        var selFrame = frameHit ? frameAtWorld(w.x, w.y, true) : null;
+        if (selFrame) {
+            // 選んでいるフレームの中: 選んだフレームを押したのと同じ（ドラッグ = 選んだものを、選んだフレームの中に収まっているものごと動かす
+            // — startMoveDrag の movingIds）。動かさずに離したら、そこのいちばん内側のフレーム（選んでいない中のフレーム）を選ぶ（onPointerUp の
+            // frameClick）。Shift は item と同じ（選んでいないフレームは足す・選んでいるフレームは動かさずに離したら外す — shiftOff）
+            var fid = String(frameHit.id), frameClick = null, frameOff = null;
+            if (e.shiftKey) {
+                if (S.selected[fid] && S.readOnly) { delete S.selected[fid]; renderSelectionClasses(); return; }
+                if (S.selected[fid]) { frameOff = fid; } else {
+                    S.selected[fid] = true;
+                    renderSelectionClasses();
+                }
+            } else {
+                if (!S.selected[fid]) { frameClick = fid; }
+                if (Object.keys(S.selectedEdges).length) {
+                    // 選んでいる item を押したときと同じ: 両端とも item に付いた線の選択は外す（点の端を持つ線は選んだまま — 一緒に動かす）
+                    var keepFreeOfFrame = {};
+                    selectedFreeEdgeIds().forEach(function (fe) { keepFreeOfFrame[fe] = true; });
+                    S.selectedEdges = keepFreeOfFrame;
+                    renderSelectionClasses();
+                }
+            }
+            if (S.readOnly) { if (frameClick) { setSelection([frameClick]); } return; }
+            // Shift で線をまっすぐにそろえる item（spec 20261208-1204-canvas-shift-straighten D1）= 押した所のフレーム（選んでいなければ外側の選んだフレーム）
+            startMoveDrag(e, { primary: S.selected[fid] ? fid : String(selFrame.id), shiftOff: frameOff, frameClick: frameClick });
+            capture(e);
+            return;
+        }
+        // 空いた所（選んでいないフレームの中も）: 範囲選択（点の端を持つ線も、全体が入れば選ぶ — spec 20261207-1140-canvas-lines）。
+        // フレームの中から押したら、押した時にそのフレームを選び（Shift なら足す）、ドラッグのしきい値を越えるまでは範囲選択にしない
+        // （動かさずに離す = フレームのクリック — onPointerMove の frameClick）
         var baseEdges = {};
         if (e.shiftKey) { selectedFreeEdgeIds().forEach(function (bid) { baseEdges[bid] = true; }); }
         S.drag = { mode: 'rubber', sx: e.clientX, sy: e.clientY, wx: w.x, wy: w.y, additive: e.shiftKey,
-            base: e.shiftKey ? Object.assign({}, S.selected) : {}, baseEdges: baseEdges, geoms: null };
-        if (!e.shiftKey) { setSelection([]); } else { updateFloatPanel(); }   // 範囲選択の間は浮くパネルを隠す（round2 D14）
+            base: e.shiftKey ? Object.assign({}, S.selected) : {}, baseEdges: baseEdges, geoms: null,
+            frameClick: frameHit ? String(frameHit.id) : null, moved: false };
+        // 範囲選択の間は浮くパネルを隠す（round2 D14 — 押した時に選んだフレームのパネルも、離したときに出す: onPointerUp）
+        if (!e.shiftKey) { setSelection(frameHit ? [frameHit.id] : []); }
+        else if (frameHit) { S.selected[String(frameHit.id)] = true; renderSelectionClasses(); }
+        else { updateFloatPanel(); }
         capture(e);
     }
 
@@ -73804,6 +73918,12 @@ if (typeof module !== 'undefined' && module.exports) {
                 markConnectTarget(pv.change ? pv.end.el : null);
             }
         } else if (d.mode === 'rubber') {
+            // spec 20261211-0014-canvas-frame-click-select D1: フレームの中から押したときは、ドラッグのしきい値を越えるまで範囲選択にしない
+            // （押しただけの揺れはクリック — 押した時に選んだフレームのまま。越えたら今までどおりの範囲選択）
+            if (d.frameClick && !d.moved) {
+                if (Math.abs(e.clientX - d.sx) < DRAG_THRESHOLD && Math.abs(e.clientY - d.sy) < DRAG_THRESHOLD) { return; }
+                d.moved = true;
+            }
             var r = viewportRect();
             var x1 = Math.min(d.sx, e.clientX) - r.left, y1 = Math.min(d.sy, e.clientY) - r.top;
             var rb = S.dom.rubber;
@@ -73867,6 +73987,10 @@ if (typeof module !== 'undefined' && module.exports) {
             if (d.shiftOff) { delete S.selected[d.shiftOff]; }
             if (d.shiftOffEdge) { delete S.selectedEdges[d.shiftOffEdge]; }
             renderSelectionClasses();
+        } else if (d.mode === 'move' && d.frameClick) {
+            // spec 20261211-0014-canvas-frame-click-select D2: 選んでいるフレームの中の何も無い所を動かさずに離した — そこのいちばん内側の
+            // フレーム（選んでいなかった中のフレーム）を選ぶ（pointercancel では選び直さない）
+            if (e.type === 'pointerup') { setSelection([d.frameClick]); }
         } else if (d.mode === 'line') {
             finishLineDrag(d, e);
         } else if (d.mode === 'edge-end') {

@@ -199,7 +199,7 @@ var SHORTCUTS_GANTT = [
         { keys: 'Drag a bar / its end', desc: 'Move it / stretch it (an end stops at the other end)' },
         { keys: 'Drag from the end of a bar', desc: 'Link to another bar: when this finishes, that starts' },
         { keys: 'Enter / F2', desc: 'Rename the selected task (edit its row in the table)' },
-        { keys: 'Delete / Backspace', desc: 'Remove the selected dependency arrow' },
+        { keys: 'Delete / Backspace', desc: 'Remove the selected dependency arrow / clear the selected bar\'s dates (the task stays)' },
         { keys: 'Esc', desc: 'Cancel the drag / close the menu / deselect the arrow' },
         { keys: 'Right-click', desc: 'Bar: clear dates / arrow: remove dependency' },
     ] },

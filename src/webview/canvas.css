@@ -231,7 +231,8 @@
     text-align: left;
 }
 .canvas-item--shape .canvas-class-section--0 { flex: 0 0 auto; min-height: 1.4em; padding: 6px 8px; border-top: none; font-weight: 600; text-align: center; }
-/* D4: 生存線は名前の箱と点線の上の細い所だけが当たる（箱の中の何も無い所は下のもの・範囲選択へ — フレームと同じ考え方）。
+/* D4: 生存線は名前の箱と点線の上の細い所だけが当たる（箱の中の何も無い所は下のもの・範囲選択へ — 枠の中がポインタを受けないフレームと
+   同じ考え方。ただしフレームは枠の中のクリックでも選ぶ — canvas.js の frameAtWorld。生存線の箱の中のクリックでは生存線を選ばない）。
    点線の当たる所は画面で 16px（倍率によらず一定 — ほかのハンドルと同じ。canvas.js の LIFELINE_HIT_PX と同じ値） */
 .canvas-item--shape[data-shape="uml-lifeline"] { pointer-events: none; }
 .canvas-item--shape[data-shape="uml-lifeline"] .canvas-shape-label { pointer-events: auto; }
@@ -245,6 +246,9 @@
 .canvas-item.canvas-item--locked .canvas-shape-label,
 .canvas-item.canvas-item--locked .canvas-lifeline-hit { pointer-events: none; }
 
+/* フレームの枠の中はポインタを受けない（中・下の item、線を押せる・つなげる・ダブルクリックで付箋を作れる）。受けるのは名前だけ。
+   枠の中の何も無い所のクリックでフレームを選ぶ・選んだフレームを動かすのは canvas.js が world の箱で引く（frameAtWorld —
+   spec 20261211-0014-canvas-frame-click-select。ここを pointer-events: auto にすると中の範囲選択・下の item に届かなくなる） */
 .canvas-item--frame {
     border: 1.5px dashed var(--fr-color-border-strong, rgba(0, 0, 0, 0.3));
     border-radius: var(--fr-radius-md, 6px);

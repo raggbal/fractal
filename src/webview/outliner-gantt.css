@@ -2,7 +2,8 @@
  * outliner-gantt.css — データベースビューのガントチャートの欄（spec 20261210-1832-gantt-in-database-view。
  * もとは 4 つ目の表示モード — spec 20261207-1301-outliner-gantt）
  * 色はすべて --fr-* トークン（tokens.css）。VS Code のテーマの色（--vscode-*）は読まない（docs/design/modern-2026.md P7）。
- * 見出し 44px・目盛りの下の段 22px・バー 18px（親のバー 8px）は outliner-gantt.js の HEAD_H / TICK_H / BAR_H / SUMMARY_H と対。
+ * 見出し 44px・目盛りの下の段 22px・バー 18px（親のバーも同じ高さ — D7。その両端の三角 6px）は outliner-gantt.js の
+ * HEAD_H / TICK_H / BAR_H / SUMMARY_NOTCH と対。
  * 行の高さは表の行を測る（表の行と同じ）。
  *
  * 欄を出している間の形（outliner-gantt.js の ensureShell が表を包む）:
@@ -324,17 +325,13 @@
     font-size: var(--fr-text-xs);
     color: var(--fr-color-text-primary);
     pointer-events: none;
-    /* 地の色の縁取り: 短いバーから右へはみ出した文字の上を依存関係の線（前のバーの右端・行の真ん中から出て、すぐ下へ折れる — D5）が
-       通っても、文字が読める（線は文字の下を通るように見える） */
+    /* 地の色の縁取り: 短いバーから右へはみ出した文字の上を依存関係の線（前のバーの下の辺から降りる ┗→ — D5 の改め。離れた行への
+       線は間の行を縦に通る）が通っても、文字が読める（線は文字の下を通るように見える） */
     text-shadow: 0 0 2px var(--fr-color-bg-app), 0 0 2px var(--fr-color-bg-app), 0 0 1px var(--fr-color-bg-app);
 }
-/* 親のバー（細い）: 文字はバーの右に（右端の取っ手の丸の外から） */
+/* 親のバー: 文字は普通のバーと同じく中に（入りきらなければ右へはみ出す — D7）。太字でまとめのバーと分かるように */
 .outliner-gantt-bar.is-summary .outliner-gantt-bar-label {
-    left: calc(100% + 18px);
-    top: 50%;
-    transform: translateY(-50%);
     font-weight: var(--fr-weight-semibold);
-    color: var(--fr-color-text-secondary);
 }
 .outliner-gantt-bar-assignee {
     margin-left: 8px;
@@ -369,10 +366,11 @@
 .outliner-gantt-bar.is-done {
     opacity: 0.5;
 }
-/* 親のバー（子から自動・手では動かさない）: 細い帯と両端の小さな下向きの三角 */
+/* 親のバー（子から自動・手では動かさない — D7）: 普通のバーと同じ高さ（文字は中に）。四角い端と、両端から下へ少し出る三角
+   （まとめのバーの印）。地は不透明（普通のバーと同じく、下を通る依存関係の線を隠す） */
 .outliner-gantt-bar.is-summary {
-    height: 8px;
-    background: var(--fr-color-text-secondary);
+    background: linear-gradient(var(--fr-color-fill-active), var(--fr-color-fill-active)), var(--fr-color-bg-app);
+    border: 1px solid var(--fr-color-text-secondary);
     border-radius: 0;
     cursor: default;
 }
@@ -380,18 +378,20 @@
 .outliner-gantt-bar.is-summary::after {
     content: '';
     position: absolute;
-    top: 8px;
+    top: 100%;   /* 下の縁に重ねて、その下へ出す */
+    width: 0;
+    height: 0;
     border-style: solid;
     border-color: var(--fr-color-text-secondary) transparent transparent transparent;
 }
+/* 三角の幅と高さ = --outliner-gantt-notch（outliner-gantt.js の SUMMARY_NOTCH。細いバーではバーの幅の半分まで）。外の辺はバーの縁にそろえる */
 .outliner-gantt-bar.is-summary::before {
-    left: 0;
-    border-width: 5px 5px 0 0;
+    left: -1px;
+    border-width: var(--outliner-gantt-notch, 6px) var(--outliner-gantt-notch, 6px) 0 0;
 }
 .outliner-gantt-bar.is-summary::after {
-    right: 0;
-    border-width: 5px 0 0 5px;
-    border-color: var(--fr-color-text-secondary) transparent transparent transparent;
+    right: -1px;
+    border-width: var(--outliner-gantt-notch, 6px) 0 0 var(--outliner-gantt-notch, 6px);
 }
 .outliner-gantt-bar.is-selected {
     box-shadow: 0 0 0 2px var(--fr-color-focus-ring);

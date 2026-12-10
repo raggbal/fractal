@@ -69,6 +69,13 @@
 //   （付箋・テキストはそのまま文字の入力・1 回の undo。図形… = 図形の一覧で選ぶ形 / 画像・ファイル = 選ぶ画面 / リンク = リンクのポップアップ
 //   の後に同じ所へ）。←→・Home / End・Enter・Esc でも選べ、出ている間のキーはメニューだけが受ける（openCanvasMenu — 右クリックの
 //   メニューと同じ口: openContextMenu の bar）。レイヤーが 2 枚からの item の上は今までどおり「リンクを置く…」+「レイヤーへ移す」
+// フレームの中の何も無い所（spec 20261211-0014-canvas-frame-click-select）: 枠の中はポインタを受けない（canvas.css — 中・下の item に
+//   当たる）ので、何も無い所に当たった点がフレームの中かを world の箱で引く（frameAtWorld — 入れ子は内側・重なり順によらない。非表示・
+//   ロックのレイヤーのフレームは数えない — D2）。押して動かさずに（ドラッグのしきい値の中で）離すとそのフレームを選び（Shift なら足す）、
+//   そこからのドラッグは今までどおり範囲選択（D1）。選んでいるフレームの中は、選んだフレームを押したのと同じ（ドラッグ = 中に収まって
+//   いるものごと動かす — movingIds。動かさずに離せばそこのいちばん内側のフレームを選ぶ・Shift は item と同じ）。右クリックは、選んで
+//   いるフレームの中 = そのフレーム（選んだもの）の縦のメニュー、選んでいないフレームの中 = 今までどおり置くものの横のメニュー（選ばない
+//   — フレームの中へ置ける。D3）。ダブルクリックは今までどおり付箋を作る（名前を書くのは名前のダブルクリック）
 // キー（round2 D7）: 矢印 = 10px（Shift 50px — 押し続けは 1 回の undo）/ Cmd+矢印（Windows・Linux は Ctrl）= その向きに足す候補
 //   （Cmd を押したまま 2 つの矢印 = 斜め）/ Option+矢印 = その向きのいちばん近い item / Tab・Shift+Tab = 次・前の item /
 //   Enter = 文字を書く / Esc = 書くのをやめて選んだまま。ポップアップ・メニューが出ている間のキーはそれだけが受ける。
@@ -3348,8 +3355,9 @@
 
     /**
      * viewport の右クリック: 線の上 = 線のメニュー、ほか = 置くものの横のメニュー（レイヤーが 2 枚からの item の上は「リンクを置く…」+
-     * 「レイヤーへ移す」— openCanvasMenu）。文字の編集中（付箋・ラベルの編集欄）は既定のメニュー（コピー・貼り付け）のまま。読み取り専用
-     * では出さない（既定のメニュー — spec 20261208-1213-canvas-empty-context-insert D2）
+     * 「レイヤーへ移す」— openCanvasMenu。選んでいるフレームの中の何も無い所はそのフレームの上と同じ — spec 20261211-0014-canvas-frame-click-select）。
+     * 文字の編集中（付箋・ラベルの編集欄）は既定のメニュー（コピー・貼り付け）のまま。読み取り専用では出さない（既定のメニュー — spec
+     * 20261208-1213-canvas-empty-context-insert D2）
      */
     function onContextMenu(e) {
         var t = e.target;
@@ -3367,7 +3375,12 @@
         if (eg && !labelItemEl) { openEdgeMenu(eg.getAttribute('data-edge-id'), e.clientX, e.clientY); return; }
         // item の右クリック（ロックのレイヤーの item はポインタを受けない — 下の item・何も無い所になる。生存線の点線の下の実行中の箱も）
         var itemEl = labelItemEl || itemElAt(t, e.clientX, e.clientY, null);
-        openCanvasMenu(e.clientX, e.clientY, itemEl ? itemEl.getAttribute('data-id') : null);
+        // spec 20261211-0014-canvas-frame-click-select D3: 選んでいるフレームの中の何も無い所 = そのフレーム（選んだもの）の右クリック（縦の
+        // メニュー — 押せばフレームを動かすのと同じく、フレームの上として扱う）。選んでいないフレームの中は今までどおり何も無い所（置くものの
+        // 横のメニュー・選ばない — フレームの中へ置ける。クリックで選んでから右クリックすればフレームのメニュー）
+        var cw = itemEl ? null : toWorld(e.clientX, e.clientY);
+        var selFrame = cw ? frameAtWorld(cw.x, cw.y, true) : null;
+        openCanvasMenu(e.clientX, e.clientY, itemEl ? itemEl.getAttribute('data-id') : (selFrame ? String(selFrame.id) : null));
     }
 
     /** 出ている候補・メニュー・ポップアップを全部閉じる（何も作らない — undo / redo・外の変更・ホイール） */
@@ -5578,6 +5591,31 @@
         return n;
     }
 
+    /**
+     * spec 20261211-0014-canvas-frame-click-select D2: world の点 (wx, wy) を中に含む（縁も）フレームのうち、いちばん内側のもの（無ければ
+     * null）。フレームの枠の中はポインタを受けない（canvas.css — 中・下の item に当たる）ので、何も無い所に当たった点からここで引く。
+     * 非表示・ロックのレイヤーのフレームは数えない（canPick — spec 20261207-1141-canvas-layers D4 / D5。外側に選べるフレームがあればそれ）。
+     * いちばん内側 = ほかの候補をすっぽり含まないもの（重なり順では決めない — 置いたフレームは一番奥へ入る: placeNewItem。後から置いた
+     * 内側のフレームは外側より奥に描かれる）。内側どうし（一部だけ重なる・同じ箱）は手前に描かれている方（レイヤーの順が先・同じレイヤーの
+     * 中は items の並び — 正典 CanvasModel.layerOrderedItems）。onlySelected = 選んでいるフレームだけから
+     */
+    function frameAtWorld(wx, wy, onlySelected) {
+        var info = M.layerInfo(S.doc), hits = [];
+        M.layerOrderedItems(S.doc).forEach(function (f) {
+            if (!f || f.type !== 'frame' || (onlySelected && !S.selected[f.id]) || !canPick(info, f)) { return; }
+            if (wx >= f.x && wx <= f.x + f.w && wy >= f.y && wy <= f.y + f.h) { hits.push(f); }
+        });
+        var inner = hits.filter(function (f) {
+            return !hits.some(function (g) { return g !== f && rectWithin(g, f) && !rectWithin(f, g); });
+        });
+        return inner.length ? inner[inner.length - 1] : null;
+    }
+
+    /** world の箱 a（{ x, y, w, h }）が箱 b の中に収まっているか（縁も — 同じ箱どうしは互いに収まる） */
+    function rectWithin(a, b) {
+        return a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
+    }
+
     function onPointerDown(e) {
         if (S.editing && S.editing.el.contains(e.target)) { return; }
         if (S.editing) { commitEdit(); }
@@ -5727,14 +5765,51 @@
             capture(e);
             return;
         }
-        // 空いた所: 範囲選択（点の端を持つ線も、全体が入れば選ぶ — spec 20261207-1140-canvas-lines）
         e.preventDefault();
         var w = toWorld(e.clientX, e.clientY);
+        // spec 20261211-0014-canvas-frame-click-select D1 / D2: フレームの中の何も無い所（枠の中はポインタを受けない — 中・下の item・線に
+        // 当たらなかった点）。そこのいちばん内側のフレーム（frameAtWorld — 非表示・ロックのレイヤーのものは数えない）
+        var frameHit = frameAtWorld(w.x, w.y, false);
+        var selFrame = frameHit ? frameAtWorld(w.x, w.y, true) : null;
+        if (selFrame) {
+            // 選んでいるフレームの中: 選んだフレームを押したのと同じ（ドラッグ = 選んだものを、選んだフレームの中に収まっているものごと動かす
+            // — startMoveDrag の movingIds）。動かさずに離したら、そこのいちばん内側のフレーム（選んでいない中のフレーム）を選ぶ（onPointerUp の
+            // frameClick）。Shift は item と同じ（選んでいないフレームは足す・選んでいるフレームは動かさずに離したら外す — shiftOff）
+            var fid = String(frameHit.id), frameClick = null, frameOff = null;
+            if (e.shiftKey) {
+                if (S.selected[fid] && S.readOnly) { delete S.selected[fid]; renderSelectionClasses(); return; }
+                if (S.selected[fid]) { frameOff = fid; } else {
+                    S.selected[fid] = true;
+                    renderSelectionClasses();
+                }
+            } else {
+                if (!S.selected[fid]) { frameClick = fid; }
+                if (Object.keys(S.selectedEdges).length) {
+                    // 選んでいる item を押したときと同じ: 両端とも item に付いた線の選択は外す（点の端を持つ線は選んだまま — 一緒に動かす）
+                    var keepFreeOfFrame = {};
+                    selectedFreeEdgeIds().forEach(function (fe) { keepFreeOfFrame[fe] = true; });
+                    S.selectedEdges = keepFreeOfFrame;
+                    renderSelectionClasses();
+                }
+            }
+            if (S.readOnly) { if (frameClick) { setSelection([frameClick]); } return; }
+            // Shift で線をまっすぐにそろえる item（spec 20261208-1204-canvas-shift-straighten D1）= 押した所のフレーム（選んでいなければ外側の選んだフレーム）
+            startMoveDrag(e, { primary: S.selected[fid] ? fid : String(selFrame.id), shiftOff: frameOff, frameClick: frameClick });
+            capture(e);
+            return;
+        }
+        // 空いた所（選んでいないフレームの中も）: 範囲選択（点の端を持つ線も、全体が入れば選ぶ — spec 20261207-1140-canvas-lines）。
+        // フレームの中から押したら、押した時にそのフレームを選び（Shift なら足す）、ドラッグのしきい値を越えるまでは範囲選択にしない
+        // （動かさずに離す = フレームのクリック — onPointerMove の frameClick）
         var baseEdges = {};
         if (e.shiftKey) { selectedFreeEdgeIds().forEach(function (bid) { baseEdges[bid] = true; }); }
         S.drag = { mode: 'rubber', sx: e.clientX, sy: e.clientY, wx: w.x, wy: w.y, additive: e.shiftKey,
-            base: e.shiftKey ? Object.assign({}, S.selected) : {}, baseEdges: baseEdges, geoms: null };
-        if (!e.shiftKey) { setSelection([]); } else { updateFloatPanel(); }   // 範囲選択の間は浮くパネルを隠す（round2 D14）
+            base: e.shiftKey ? Object.assign({}, S.selected) : {}, baseEdges: baseEdges, geoms: null,
+            frameClick: frameHit ? String(frameHit.id) : null, moved: false };
+        // 範囲選択の間は浮くパネルを隠す（round2 D14 — 押した時に選んだフレームのパネルも、離したときに出す: onPointerUp）
+        if (!e.shiftKey) { setSelection(frameHit ? [frameHit.id] : []); }
+        else if (frameHit) { S.selected[String(frameHit.id)] = true; renderSelectionClasses(); }
+        else { updateFloatPanel(); }
         capture(e);
     }
 
@@ -6170,6 +6245,12 @@
                 markConnectTarget(pv.change ? pv.end.el : null);
             }
         } else if (d.mode === 'rubber') {
+            // spec 20261211-0014-canvas-frame-click-select D1: フレームの中から押したときは、ドラッグのしきい値を越えるまで範囲選択にしない
+            // （押しただけの揺れはクリック — 押した時に選んだフレームのまま。越えたら今までどおりの範囲選択）
+            if (d.frameClick && !d.moved) {
+                if (Math.abs(e.clientX - d.sx) < DRAG_THRESHOLD && Math.abs(e.clientY - d.sy) < DRAG_THRESHOLD) { return; }
+                d.moved = true;
+            }
             var r = viewportRect();
             var x1 = Math.min(d.sx, e.clientX) - r.left, y1 = Math.min(d.sy, e.clientY) - r.top;
             var rb = S.dom.rubber;
@@ -6233,6 +6314,10 @@
             if (d.shiftOff) { delete S.selected[d.shiftOff]; }
             if (d.shiftOffEdge) { delete S.selectedEdges[d.shiftOffEdge]; }
             renderSelectionClasses();
+        } else if (d.mode === 'move' && d.frameClick) {
+            // spec 20261211-0014-canvas-frame-click-select D2: 選んでいるフレームの中の何も無い所を動かさずに離した — そこのいちばん内側の
+            // フレーム（選んでいなかった中のフレーム）を選ぶ（pointercancel では選び直さない）
+            if (e.type === 'pointerup') { setSelection([d.frameClick]); }
         } else if (d.mode === 'line') {
             finishLineDrag(d, e);
         } else if (d.mode === 'edge-end') {
