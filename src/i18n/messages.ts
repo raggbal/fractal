@@ -507,6 +507,7 @@ export interface WebviewMessages {
   canvasRenameFrame: string;
   canvasOpen: string;
   canvasOpenInNewTab: string;
+  canvasOpenInSidePanel: string;   // spec 20261211-0047-canvas-sidepanel-open D1: リンクカード・ファイルのカードをサイドパネルで開く
   // spec 20261207-1140-canvas-lines: ツールバーの「線」（L キー）・候補の「線だけ」・線の形（直線・折れ線・曲線）・線の端の丸の tooltip
   canvasLineTool: string;
   canvasLineOnly: string;

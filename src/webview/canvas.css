@@ -247,8 +247,9 @@
 .canvas-item.canvas-item--locked .canvas-lifeline-hit { pointer-events: none; }
 
 /* フレームの枠の中はポインタを受けない（中・下の item、線を押せる・つなげる・ダブルクリックで付箋を作れる）。受けるのは名前だけ。
-   枠の中の何も無い所のクリックでフレームを選ぶ・選んだフレームを動かすのは canvas.js が world の箱で引く（frameAtWorld —
-   spec 20261211-0014-canvas-frame-click-select。ここを pointer-events: auto にすると中の範囲選択・下の item に届かなくなる） */
+   枠の中の何も無い所のクリック・ドラッグでフレームを選ぶ・動かす（選んでいなくても — 図形と同じ）のと、Option（Alt）+ドラッグの枠の
+   中の範囲選択は canvas.js が world の箱で引く（frameAtWorld — spec 20261211-0014-canvas-frame-click-select。ここを pointer-events: auto に
+   すると中の範囲選択・下の item に届かなくなる） */
 .canvas-item--frame {
     border: 1.5px dashed var(--fr-color-border-strong, rgba(0, 0, 0, 0.3));
     border-radius: var(--fr-radius-md, 6px);

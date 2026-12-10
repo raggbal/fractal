@@ -117,6 +117,19 @@
                     if (typeof bridge.openCanvasLinkInNewTab === 'function') { bridge.openCanvasLinkInNewTab(url); }
                     else if (typeof bridge.openCanvasLink === 'function') { bridge.openCanvasLink(url); }
                 },
+                // spec 20261211-0047-canvas-sidepanel-open D1 / D2: サイドパネルで開く（リンクカード = md・ツリーの添付 / ファイルのカード）・
+                // ファイルのカードの新しいタブ（webview 内のタブ）。サイドパネルは Notes にだけある — canvas.js はこの口のある面にだけ
+                // 「サイドパネルで開く」と Cmd/Ctrl+/ を出す（VS Code 単体の canvas の bridge には無い）
+                openLinkInSidePanel: function(url) {
+                    if (!FRACTAL_LINK_RE.test(String(url || ''))) { return; }
+                    if (typeof bridge.openCanvasLinkInSidePanel === 'function') { bridge.openCanvasLinkInSidePanel(url); }
+                },
+                openCanvasFileInNewTab: function(src) {
+                    if (typeof bridge.openCanvasFileInNewTab === 'function') { bridge.openCanvasFileInNewTab(fp, src); }
+                },
+                openCanvasFileInSidePanel: function(src) {
+                    if (typeof bridge.openCanvasFileInSidePanel === 'function') { bridge.openCanvasFileInSidePanel(fp, src); }
+                },
                 // opts.asFile = 画像でないファイル（round2 D1: host が note の files/ へ写してファイルのカードの src を返す）
                 saveCanvasImage: function(requestId, dataUrl, fileName, opts) {
                     if (typeof bridge.saveCanvasImage === 'function') { bridge.saveCanvasImage(fp, requestId, dataUrl, fileName, opts); }

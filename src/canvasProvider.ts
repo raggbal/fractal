@@ -260,7 +260,10 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         break;
                     }
 
-                    case 'openCanvasFile': {
+                    case 'openCanvasFile':
+                    // spec 20261211-0047-canvas-sidepanel-open D1: ファイルのカードの「新しいタブで開く」も同じ（単体の画面の「開く」はもともと
+                    // VS Code の新しいタブ — canvas のタブは残る）
+                    case 'openCanvasFileInNewTab': {
                         // round2 D3: ファイルのカードのダブルクリック。src は中身から来る値（L-20261202-content-links-open-external）—
                         // この canvas の files/ の中の普通のファイルだけを、.out 単体の 📎 と同じ開き方（Fractal のビューア / それ以外は OS の既定）で開く
                         const abs = resolveCanvasFileSrc(document.uri.fsPath, [this.getFileDirPath(document)], message.src);
@@ -272,7 +275,9 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         let tooLarge = false;
                         try { tooLarge = fs.statSync(abs).size > VIEWER_SIZE_LIMIT; } catch { tooLarge = false; }
                         if (vk && !tooLarge) {
-                            await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(abs), viewerViewType(vk));
+                            // 新しいタブで開く: 仮のタブ（preview）にしない — canvas が仮のタブでも置き換えずに、canvas のタブを残す
+                            const newTab: unknown[] = message.type === 'openCanvasFileInNewTab' ? [{ preview: false }] : [];
+                            await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(abs), viewerViewType(vk), ...newTab);
                             break;
                         }
                         await vscode.env.openExternal(vscode.Uri.file(abs));

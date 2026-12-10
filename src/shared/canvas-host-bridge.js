@@ -40,6 +40,12 @@
             openCanvasFile: function (src) {
                 post({ type: 'openCanvasFile', src: String(src || '') });
             },
+            // spec 20261211-0047-canvas-sidepanel-open D1: ファイルのカードの「新しいタブで開く」（VS Code のタブ — 単体の canvas の「開く」と同じ
+            // 開き方）。サイドパネルの口（openLinkInSidePanel / openCanvasFileInSidePanel）は無い — 単体の画面にサイドパネルは無いので、
+            // canvas.js は「サイドパネルで開く」と Cmd/Ctrl+/ を出さない
+            openCanvasFileInNewTab: function (src) {
+                post({ type: 'openCanvasFileInNewTab', src: String(src || '') });
+            },
             resolveCanvasFiles: function (srcs) {
                 post({ type: 'resolveCanvasFiles', srcs: (srcs || []).slice() });
             },

@@ -149,8 +149,9 @@ test.describe('navigateToLink のルーティング（FR-FV-09 受信側 / TC-FV
         const posted: any[] = [];
         const revealed: any[] = [];
         const webviewUris: string[] = [];
+        const recorded: Array<[string, string]> = [];   // spec 20261211-0047-back-forward-browser-like D1: file リンクの Recent の記録
         return {
-            posted, revealed, webviewUris,
+            posted, revealed, webviewUris, recorded,
             entry: {
                 panel: {
                     reveal: (col: any) => { revealed.push(col); },
@@ -166,6 +167,11 @@ test.describe('navigateToLink のルーティング（FR-FV-09 受信側 / TC-FV
                     getTreeFilePath: (_id: string) => resolvedFilePath,
                     getMainFolderPath: () => noteDir,
                     getMdFilePath: (id: string) => path.join(noteDir, `${id}.md`),
+                    // spec 20261211-0047 D1: file リンクは Recent に記録して画面へ送り直す（notesFileListChanged の材料）
+                    recordViewerFileHistory: (p: string, pane: string) => { recorded.push([p, pane]); },
+                    listFiles: () => [],
+                    getStructureForWebview: () => ({ version: 1, rootIds: [], items: {}, history: [] }),
+                    getCurrentFilePath: () => null,
                 },
             },
         };
@@ -222,17 +228,22 @@ test.describe('navigateToLink のルーティング（FR-FV-09 受信側 / TC-FV
             expect(r1.posted.some((m) => m.type === 'notesNavigateInAppLink'),
                 'file link は md/node 経路（notesNavigateInAppLink）に流れない').toBe(false);
             expect(v.externals.length, 'viewer 対象は openExternal に落ちない').toBe(0);
+            // spec 20261211-0047-back-forward-browser-like D1: ツリーの添付の click と同じく Recent に main で記録し、画面へ送り直す
+            expect(r1.recorded).toEqual([[htmlPath, 'main']]);
+            expect(r1.posted.map((m) => m.type)).toEqual(['showNoteViewer', 'notesFileListChanged']);
 
             // ② viewer 対象外（.zip）→ 従来の openExternal 縮退（FR-FV-07 / ARCH-5）
             const r2 = makeEntry(noteDir, zipPath);
             await nav.call(makeThis(r2.entry), noteDir, { fileId: 'uuid-2' });
             expect(r2.posted.filter((m) => m.type === 'showNoteViewer').length, '対象外は viewer を開かない').toBe(0);
             expect(v.externals, '対象外は openExternal に縮退').toEqual([zipPath]);
+            expect(r2.recorded, '外のアプリで開いても記録する（FR-RCT-03）').toEqual([[zipPath, 'main']]);
 
             // ③ 実体が無い fileId → 警告のみ（viewer も openExternal も呼ばない）
             const r3 = makeEntry(noteDir, path.join(noteDir, 'files', 'missing.html'));
             await nav.call(makeThis(r3.entry), noteDir, { fileId: 'uuid-3' });
             expect(r3.posted.length, '不在 file は何も post しない').toBe(0);
+            expect(r3.recorded, '不在 file は記録しない').toEqual([]);
             expect(v.warnings.length, '警告が出る').toBe(1);
             expect(v.externals.length, '不在 file で openExternal しない').toBe(1);   // ② の 1 件のまま
 

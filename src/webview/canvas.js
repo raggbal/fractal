@@ -17,6 +17,11 @@
 //                                                     （round2 D1: host が note の files/ へ写してファイルのカードの src を返す）
 //   host.resolveCanvasPastePaths(requestId, paths[])  貼った / 落としたファイルパスを In-App リンク・画像・ファイルへ（D8・round2 D1）
 //   host.openCanvasFile(src)                          ファイルのカードのダブルクリック（round2 D3 — host が files/ の中か確かめて開く）
+//   host.openCanvasFileInNewTab(src)                  ファイルのカードの「新しいタブで開く」（spec 20261211-0047-canvas-sidepanel-open D1 — Notes =
+//                                                     webview の中のタブ・VS Code 単体 = VS Code のタブ。無い host には出さない）
+//   host.openLinkInSidePanel(url)                     リンクカード（md・page・ビューアで見られるツリーの添付）の「サイドパネルで開く」・Cmd/Ctrl+/
+//   host.openCanvasFileInSidePanel(src)               ファイルのカード（ビューアで見られるもの）の「サイドパネルで開く」・Cmd/Ctrl+/（D1 / D2 —
+//                                                     サイドパネルは Notes にだけある: この 2 つの口が無い host = VS Code 単体では出さない）
 //   host.resolveCanvasFiles(srcs[])                   ファイルのカードの実体があるか（無ければ「見つかりません」）
 //   host.requestCanvasLinkCandidates(requestId)       「リンクを置く」のポップアップの候補（round2 D5 — 絞る・置くのは canvas）
 //   host.requestCanvasIcons(requestId)                図形の一覧の「アイコン」の一覧（spec 20261207-1143-canvas-icon-libraries — 絞るのは canvas）
@@ -32,14 +37,16 @@
 //   host.onMessage(handler)                           host → webview の受け口
 // ── host → webview（handler に渡る msg.type）──
 //   'updateData'               { content }                   外の変更（自分が送った内容と同じなら無視）
-//   'canvasLinksResolved'      { results:[{url,title,excerpt,kind,missing}] }
+//   'canvasLinksResolved'      { results:[{url,title,excerpt,kind,missing,viewer?}] }（viewer = ツリーの添付を Fractal のビューアで見られる —
+//                              「サイドパネルで開く」を出す。拡張子の表は host の viewer-target だけ）
 //   'canvasRefreshLinks'       {}                            リンク先が変わったかもしれない → 引き直す（ファイルのカードの実体も）
 //   'canvasImageSaved'         { requestId, src } | { requestId, error }（asFile のときは { requestId, asFile, src, name, size }）
 //   'canvasPastePathsResolved' { requestId, results:[{ path, link|null, imageSrc?, imageError?, fileSrc?, fileName?, fileSize?, fileError? }] }
 //                              link = md・.out の In-App リンク / imageSrc = 画像のファイルを images/ へ写した先（item.src）/
 //                              fileSrc = 画像でないファイルを files/ へ写した先（ファイルのカード — round2 D1）/
 //                              imageError・fileError = 写せなかった（その行は置かずに知らせる）/ どれも無い = 文字の付箋
-//   'canvasFilesResolved'      { results:[{ src, missing, size? }] }  ファイルのカードの実体（resolveCanvasFiles の返事）
+//   'canvasFilesResolved'      { results:[{ src, missing, size?, viewer? }] }  ファイルのカードの実体（resolveCanvasFiles の返事。viewer は
+//                              canvasLinksResolved と同じ）
 //   'canvasInsertLinks'        { urls[], clientX?, clientY? }  ツリーの D&D・右クリック「リンクを置く」・ツリーのコピーの貼り付け（round2 D11）
 //   'canvasImageBaseUri'       { uri }
 //   'canvasUndo' / 'canvasRedo' {}                            host の undo / redo（VS Code の Edit メニュー等）→ canvas の undo / redo
@@ -71,9 +78,11 @@
 //   メニューと同じ口: openContextMenu の bar）。レイヤーが 2 枚からの item の上は今までどおり「リンクを置く…」+「レイヤーへ移す」
 // フレームの中の何も無い所（spec 20261211-0014-canvas-frame-click-select）: 枠の中はポインタを受けない（canvas.css — 中・下の item に
 //   当たる）ので、何も無い所に当たった点がフレームの中かを world の箱で引く（frameAtWorld — 入れ子は内側・重なり順によらない。非表示・
-//   ロックのレイヤーのフレームは数えない — D2）。押して動かさずに（ドラッグのしきい値の中で）離すとそのフレームを選び（Shift なら足す）、
-//   そこからのドラッグは今までどおり範囲選択（D1）。選んでいるフレームの中は、選んだフレームを押したのと同じ（ドラッグ = 中に収まって
-//   いるものごと動かす — movingIds。動かさずに離せばそこのいちばん内側のフレームを選ぶ・Shift は item と同じ）。右クリックは、選んで
+//   ロックのレイヤーのフレームは数えない — D2）。そこを押すのは、そのフレームを押したのと同じ（D1 の改め — 図形と同じ・選んでいなくても:
+//   pressItem）: 動かさずに（ドラッグのしきい値の中で）離せばそのフレームを選び、そのままドラッグすれば選んで中に収まっているものごと
+//   動かす（movingIds・1 回の undo）。Shift は item と同じ（足す・選んでいるものは動かさずに離したら外す・ドラッグは横だけ / 縦だけ — 線が
+//   付いていれば線をまっすぐに: spec 20261208-1204-canvas-shift-straighten）。Option（Alt）を押していれば枠の中も何も無い所と同じ:
+//   ドラッグはフレームの中の範囲選択（押した所を囲むフレームは選ばない — 中のものだけ。Shift も押せば足す）・クリックは外す。右クリックは、選んで
 //   いるフレームの中 = そのフレーム（選んだもの）の縦のメニュー、選んでいないフレームの中 = 今までどおり置くものの横のメニュー（選ばない
 //   — フレームの中へ置ける。D3）。ダブルクリックは今までどおり付箋を作る（名前を書くのは名前のダブルクリック）
 // キー（round2 D7）: 矢印 = 10px（Shift 50px — 押し続けは 1 回の undo）/ Cmd+矢印（Windows・Linux は Ctrl）= その向きに足す候補
@@ -91,6 +100,11 @@
 //   候補。クリックだけ = その向きに足す候補を青丸の横に出す（選ぶと Cmd+矢印と同じ置き方 — openDirectionMenu / placeInDirection）。
 // 浮くパネル（round2 D14）: 選んだものの上（上に余地が無ければ下）に、選んだものでできる操作だけを並べる（updateFloatPanel）。
 //   操作はヘッダーの toolbar・線のメニューと同じ関数。押しても focus は canvas のまま（続けて Delete・Cmd+Z・矢印が効く）。
+// カードを開く（spec 20261211-0047-canvas-sidepanel-open）: リンクカード = 開く・新しいタブで開く（md・page・ビューアで見られるツリーの
+//   添付はサイドパネルで開くも）、ファイルのカード = 開く・新しいタブで開く（ビューアで見られるものはサイドパネルで開くも）。浮くパネルと
+//   カードの右クリック（選んでいなくても縦のメニュー — openMenuEntries。読み取り専用でも開く操作だけのメニュー）が同じ操作。Cmd/Ctrl+/ =
+//   選んだ 1 つのカードをサイドパネルで開く（開けないカード・サイドパネルの無い面では処理しない — キーは外へ通す。押し続けた repeat では
+//   開き直さない）。新しいタブ・サイドパネルで開いても canvas は今のタブに残る
 // 線（spec 20261207-1140-canvas-lines）: 線の端は item に付く（付く位置つき）か点（正典 CanvasModel）。
 //   - 青丸のドラッグは今のまま（item の上で離す = 中心どうしでつなぐ・何も無い所 = 候補）。候補に「線だけ」（先の空いた線 — D3）
 //   - ツールバーの「線」・L キー = 線を引くモード（setLineMode — どこからでもドラッグで引く。始点・終点が item の上なら付く —
@@ -226,8 +240,10 @@
         // spec 20261207-1143-canvas-icon-libraries D6: アイコン（名前つきの画像）は名前・最前面 / 最背面・削除（floatPanelOpIds の kind 'icon'）
         icon: ['rename', 'front', 'back', 'layer', 'delete', 'more'],
         frame: ['rename', 'layer', 'delete', 'more'],
-        link: ['open', 'open-tab', 'layer', 'delete', 'more'],
-        file: ['open', 'layer', 'delete', 'more'],
+        // spec 20261211-0047-canvas-sidepanel-open D1: サイドパネルで開く（md・page・ビューアで見られる添付のリンクカード / ビューアで見られる
+        // ファイルのカード — sidePanelTarget）・ファイルのカードの新しいタブ（canOpenInNewTab）
+        link: ['open', 'open-tab', 'open-side', 'layer', 'delete', 'more'],
+        file: ['open', 'open-tab', 'open-side', 'layer', 'delete', 'more'],
         unknown: ['front', 'back', 'layer', 'delete', 'more'],
         // spec 20261207-1140-canvas-lines D6: 線の形（直線・折れ線・曲線）も
         edge: ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'layer', 'delete', 'more']
@@ -243,15 +259,17 @@
         ['edge-route', 'edge-style', 'edge-width', 'edge-color'],
         ['edge-label'],
         ['rename'],
-        ['open', 'open-tab'],
+        ['open', 'open-tab', 'open-side'],
         ['front', 'back', 'layer'],
         ['delete'],
         ['more']
     ];
     /** 1 つだけを選んでいるときの操作（名前・開く・ラベルは 1 つのもの — 複数を選んだら出さない） */
-    var FLOAT_SINGLE_OPS = { rename: 1, open: 1, 'open-tab': 1, 'edge-label': 1 };
+    var FLOAT_SINGLE_OPS = { rename: 1, open: 1, 'open-tab': 1, 'open-side': 1, 'edge-label': 1 };
     /** 中身を変えない操作（読み取り専用の canvas でも出す — リンクカード・ファイルのカードを開く） */
-    var FLOAT_READONLY_OPS = { open: 1, 'open-tab': 1 };
+    var FLOAT_READONLY_OPS = { open: 1, 'open-tab': 1, 'open-side': 1 };
+    /** カードを開く操作（spec 20261211-0047-canvas-sidepanel-open D1 — 右クリックの縦のメニューにも浮くパネルと同じ並びで出す: openMenuEntries） */
+    var OPEN_OPS = ['open', 'open-tab', 'open-side'];
     /**
      * 押すと選択肢（色・線の形・線の種類・太さ・線の色・移す先のレイヤー）を出すボタン。spec 20261207-1142-canvas-shapes-uml: 図形の形
      * （D6 — 分類つきで全部）・始点 / 終点の矢じりの形（D5 — なし・矢印・白抜きの三角・白抜きのひし形・塗りのひし形）も
@@ -372,6 +390,8 @@
         lineWidth: [['path', { d: 'M3 5h18', 'stroke-width': '1' }], ['path', { d: 'M3 12h18', 'stroke-width': '2' }], ['path', { d: 'M3 19h18', 'stroke-width': '3.5' }]],
         open: [['path', { d: 'M7 7h10v10' }], ['path', { d: 'M7 17 17 7' }]],
         openTab: [['rect', { x: '2', y: '4', width: '20', height: '16', rx: '2' }], ['path', { d: 'M10 4v4' }], ['path', { d: 'M2 8h20' }], ['path', { d: 'M6 4v4' }]],
+        // spec 20261211-0047-canvas-sidepanel-open D1: サイドパネルで開く（Lucide panel-right — 右のサイドパネル）
+        openSide: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }], ['path', { d: 'M15 3v18' }]],
         // spec 20261207-1140-canvas-lines: ツールバーの「線」（両端に点のある線）・候補の「線だけ」（先の空いた線）・線の形（直線・折れ線・曲線）
         lineTool: [['circle', { cx: '5', cy: '19', r: '2' }], ['path', { d: 'm6.5 17.5 11-11' }], ['circle', { cx: '19', cy: '5', r: '2' }]],
         line: [['path', { d: 'M4 20 15.5 8.5' }], ['circle', { cx: '18', cy: '6', r: '3' }]],
@@ -1389,7 +1409,8 @@
                 title: r.title ? String(r.title) : '',
                 excerpt: r.excerpt ? String(r.excerpt) : '',
                 kind: r.kind ? String(r.kind) : '',
-                missing: !!r.missing
+                missing: !!r.missing,
+                viewer: r.viewer === true   // ツリーの添付を Fractal のビューアで見られる（サイドパネルで開く — sidePanelTarget）
             };
         });
         render();
@@ -1426,7 +1447,8 @@
         (results || []).forEach(function (r) {
             if (!r || typeof r.src !== 'string') { return; }
             delete S.filePending[r.src];
-            S.fileInfo[r.src] = { missing: !!r.missing, size: typeof r.size === 'number' ? r.size : undefined };
+            // viewer = Fractal のビューアで見られる（サイドパネルで開く — sidePanelTarget。spec 20261211-0047-canvas-sidepanel-open D1）
+            S.fileInfo[r.src] = { missing: !!r.missing, size: typeof r.size === 'number' ? r.size : undefined, viewer: r.viewer === true };
         });
         render();
     }
@@ -1438,6 +1460,70 @@
     function openFileCard(it) {
         if (!it || !it.src || !S.host || typeof S.host.openCanvasFile !== 'function') { return; }
         S.host.openCanvasFile(String(it.src));
+    }
+
+    // ── カードを新しいタブ・サイドパネルで開く（spec 20261211-0047-canvas-sidepanel-open）──
+
+    /**
+     * D1: 「新しいタブで開く」を出すカードか。リンクカード = いつも（無い host は openLink — 今までと同じ）、ファイルのカード = host に口が
+     * あるときだけ（Notes = webview の中のタブ・VS Code 単体 = VS Code のタブ。ビューアで見られないものは host が OS の既定で開く）
+     */
+    function canOpenInNewTab(it) {
+        if (!it) { return false; }
+        if (it.type === 'file') { return !!S.host && typeof S.host.openCanvasFileInNewTab === 'function'; }
+        return it.type === 'link';
+    }
+
+    /** ファイルのカードを新しいタブで開く（D1 — host が files/ の中か確かめて開く。webview は src を渡すだけ） */
+    function openFileCardInNewTab(it) {
+        if (!it || !it.src || !canOpenInNewTab(it)) { return; }
+        S.host.openCanvasFileInNewTab(String(it.src));
+    }
+
+    /**
+     * D1 / D2: サイドパネルで開けるカードか — md・page のリンクカード・Fractal のビューアで見られるツリーの添付のリンクカード・ファイルの
+     * カード（見られるかは host が引いた viewer — 拡張子の表は host の viewer-target だけ。リンクの kind が分かるまでは出さない）。
+     * サイドパネルの無い面（host にサイドパネルの口が無い — VS Code 単体の canvas）では false。見つからないカードも出す（押せば host が知らせる）
+     */
+    function sidePanelTarget(it) {
+        if (!it || !S.host) { return false; }
+        if (it.type === 'link') {
+            if (typeof S.host.openLinkInSidePanel !== 'function' || !FRACTAL_LINK_RE.test(String(it.link || ''))) { return false; }
+            var info = S.linkInfo[it.link];
+            return !!info && (info.kind === 'md' || info.kind === 'page' || (info.kind === 'file' && info.viewer === true));
+        }
+        if (it.type === 'file') {
+            var fi = it.src ? S.fileInfo[it.src] : null;
+            return typeof S.host.openCanvasFileInSidePanel === 'function' && !!fi && fi.viewer === true;
+        }
+        return false;
+    }
+
+    /** サイドパネルで開く（D1 / D2 — host が実体を引いて開く。canvas は今のタブのまま）。開けないカードは何もしない（false） */
+    function openInSidePanel(it) {
+        if (!sidePanelTarget(it)) { return false; }
+        if (it.type === 'link') { S.host.openLinkInSidePanel(String(it.link)); }
+        else { S.host.openCanvasFileInSidePanel(String(it.src)); }
+        return true;
+    }
+
+    /** D2: Cmd/Ctrl+/（Windows・Linux は Ctrl — Shift は付けない: Cmd+Shift+/ はショートカットの一覧） */
+    function isSidePanelKey(e) {
+        // e.key だけで見る（md のアクションパレットの Cmd+/ と同じ — 位置の e.code 'Slash' は配列によって別の字: ドイツ語の配列では '-' = 縮小）
+        return (IS_MAC ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === '/';
+    }
+
+    /** D2: 選んでいるのがカード 1 つだけ（線は選んでいない）で、サイドパネルで開けるならそのカード（ほかは null） */
+    function sidePanelSelection() {
+        var ids = selectedIds();
+        if (ids.length !== 1 || Object.keys(S.selectedEdges).length) { return null; }
+        var it = M.findItem(S.doc, ids[0]);
+        return sidePanelTarget(it) ? it : null;
+    }
+
+    /** D2: 選んでいるカードをサイドパネルで開く（sidePanelSelection）。開いたら true（キーを止める） */
+    function openSelectionInSidePanel() {
+        return openInSidePanel(sidePanelSelection());
     }
 
     // ── 文字の編集 ──
@@ -3248,18 +3334,22 @@
      * 20261207-1141-canvas-layers D3 — 選んだもの全部に効く）。ほか（何も無い所と、レイヤーが 1 枚の item の上 — 今までも何も無い所と同じ
      * メニューで、選ばない）は置くものの横のメニュー（spec 20261208-1213-canvas-empty-context-insert D1 — insertMenuEntries）。
      * spec 20261208-1211-canvas-selection-image D1: 縦のメニューには「画像としてコピー」「画像として保存…」も入り、選んでいる item の上の
-     * 右クリックはレイヤーが 1 枚でも縦のメニュー（選んでいない item の上は今までどおり横のメニュー・選ばない）
+     * 右クリックはレイヤーが 1 枚でも縦のメニュー（選んでいない item の上は今までどおり横のメニュー・選ばない）。
+     * spec 20261211-0047-canvas-sidepanel-open D1: リンクカード・ファイルのカードの上は、選んでいなくても（レイヤーが 1 枚でも）そのカードを
+     * 選んで縦のメニュー — 先頭に浮くパネルと同じ開く操作（開く・新しいタブで開く・サイドパネルで開く — openMenuEntries）
      */
     function openCanvasMenu(clientX, clientY, itemId) {
         var world = toWorld(clientX, clientY);
         var target = { mode: 'point', world: world, clientX: clientX, clientY: clientY };
         // spec 20261208-1211-canvas-selection-image D1: 選んでいる item の上の右クリックは、レイヤーが 1 枚でも縦のメニュー（選んだものを画像に）
         var onSelected = !!(itemId && S.selected[itemId]);
-        if (itemId && M.findItem(S.doc, itemId) && (M.layerInfo(S.doc).list.length > 1 || onSelected)) {
+        var hit = itemId ? M.findItem(S.doc, itemId) : null;
+        var isCard = !!(hit && (hit.type === 'link' || hit.type === 'file'));
+        if (hit && (M.layerInfo(S.doc).list.length > 1 || onSelected || isCard)) {
             if (!S.selected[itemId]) { setSelection([itemId], []); }
-            var entries = [
-                { id: 'place-link', icon: 'link', label: msg('canvasPlaceLink', 'Place link…'), action: function () { openLinkPicker(target); } }
-            ];
+            var entries = openMenuEntries();
+            if (entries.length) { entries.push({ sep: true }); }
+            entries.push({ id: 'place-link', icon: 'link', label: msg('canvasPlaceLink', 'Place link…'), action: function () { openLinkPicker(target); } });
             var shots = exportImageChoices();
             if (shots.length) { entries.push({ sep: true }); shots.forEach(function (c) { entries.push(c); }); }
             layerMenuEntries(selectedItems(), selectedEdgeList()).forEach(function (en) { entries.push(en); });
@@ -3267,6 +3357,18 @@
             return;
         }
         openContextMenu('canvas', msg('canvasInsertMenuLabel', 'Place here'), insertMenuEntries(target), clientX, clientY, { bar: true });
+    }
+
+    /**
+     * spec 20261211-0047-canvas-sidepanel-open D1: 右クリックの縦のメニューの開く操作 — 今の選択で浮くパネルに出す開く操作（floatPanelOpIds の
+     * OPEN_OPS — 同じ判定・同じ名前・同じ関数 runFloatOp。1 つのカードを選んでいるときだけ）
+     */
+    function openMenuEntries() {
+        var items = selectedItems(), edges = selectedEdgeList();
+        return floatPanelOpIds(items, edges).filter(function (id) { return OPEN_OPS.indexOf(id) >= 0; }).map(function (id) {
+            var v = floatOpView(id, items, edges);
+            return { id: id, icon: v.icon, label: v.label, action: function () { runFloatOp(id); } };
+        });
     }
 
     /**
@@ -3362,7 +3464,20 @@
     function onContextMenu(e) {
         var t = e.target;
         if (t && t.closest && t.closest('[contenteditable]:not([contenteditable="false"]), textarea, input')) { return; }
-        if (S.readOnly) { return; }
+        if (S.readOnly) {
+            // spec 20261211-0047-canvas-sidepanel-open D1: 読み取り専用でも、カード（リンク・ファイル）の上の右クリックはそのカードだけを選んで
+            // 開く操作（浮くパネルと同じ — openMenuEntries）だけの縦のメニュー。中身を変える操作（リンクを置く・レイヤー）や画像は出さない（浮く
+            // パネルの FLOAT_READONLY_OPS と同じ）。ほか（何も無い所・線・ほかの item）は今までどおり既定のメニュー
+            var roEl = (t && t.closest && t.closest('.canvas-edge')) ? null : itemElAt(t, e.clientX, e.clientY, null);
+            var roIt = roEl ? M.findItem(S.doc, roEl.getAttribute('data-id')) : null;
+            if (!roIt || (roIt.type !== 'link' && roIt.type !== 'file')) { return; }
+            e.preventDefault();
+            e.stopPropagation();
+            if (selectedIds().length !== 1 || !S.selected[roIt.id] || Object.keys(S.selectedEdges).length) { setSelection([roIt.id], []); }
+            var roEntries = openMenuEntries();
+            if (roEntries.length) { openContextMenu('item', msg('canvasMenuLabel', 'Canvas'), roEntries, e.clientX, e.clientY); }
+            return;
+        }
         e.preventDefault();
         e.stopPropagation();
         closeConnectMenu();
@@ -3673,6 +3788,10 @@
                 if (S.readOnly && !FLOAT_READONLY_OPS[id]) { return; }
                 if (id === 'layer' && !layered) { return; }   // レイヤーへ移す = レイヤーが 2 枚から（spec 20261207-1141-canvas-layers D3）
                 if (id === 'more' && !canExportImage()) { return; }   // 画像に（spec 20261208-1211-canvas-selection-image D9）
+                // spec 20261211-0047-canvas-sidepanel-open D1: 新しいタブ（ファイルのカードは host に口があるときだけ）・サイドパネル（開けるカード
+                // だけ — Notes の md・page・ビューアで見られる添付）。どちらも 1 つだけ選んでいるとき（FLOAT_SINGLE_OPS）
+                if (id === 'open-tab' && !canOpenInNewTab(items[0])) { return; }
+                if (id === 'open-side' && !sidePanelTarget(items[0])) { return; }
                 if (kinds.every(function (k) { return FLOAT_OPS_BY_KIND[k].indexOf(id) >= 0; })) { out.push(id); }
             });
         });
@@ -3710,6 +3829,8 @@
             case 'rename': v.icon = 'label'; v.label = msg('canvasRenameFrame', 'Rename'); break;
             case 'open': v.icon = 'open'; v.label = msg('canvasOpen', 'Open'); break;
             case 'open-tab': v.icon = 'openTab'; v.label = msg('canvasOpenInNewTab', 'Open in new tab'); break;
+            // spec 20261211-0047-canvas-sidepanel-open D1 / D2: サイドパネルで開く（Cmd/Ctrl+/ と同じ）
+            case 'open-side': v.icon = 'openSide'; v.label = msg('canvasOpenInSidePanel', 'Open in side panel'); break;
             // spec 20261207-1142-canvas-shapes-uml D5: 始点 / 終点の矢じりの形（押すと なし・矢印・白抜きの三角・白抜きのひし形・塗りのひし形）。
             // 見本は今の形（選んだ線で混ざっていれば最初の線の形）
             case 'edge-start-arrow':
@@ -3969,7 +4090,8 @@
             case 'delete': deleteSelection(); break;
             case 'rename': startEdit(one.id); break;   // フレーム・アイコンの名前（ダブルクリックと同じ編集）
             case 'open': if (one.type === 'link') { openLink(one.link, false); } else if (one.type === 'file') { openFileCard(one); } break;
-            case 'open-tab': openLink(one.link, true); break;
+            case 'open-tab': if (one.type === 'link') { openLink(one.link, true); } else if (one.type === 'file') { openFileCardInNewTab(one); } break;
+            case 'open-side': openInSidePanel(one); break;   // spec 20261211-0047-canvas-sidepanel-open D1
             case 'edge-reverse': reverseSelectedEdges(); break;
             case 'edge-label': startEdgeEdit(edges[0].id); break;
         }
@@ -5600,15 +5722,25 @@
      * 中は items の並び — 正典 CanvasModel.layerOrderedItems）。onlySelected = 選んでいるフレームだけから
      */
     function frameAtWorld(wx, wy, onlySelected) {
+        var hits = framesAtWorld(wx, wy, onlySelected);
+        var inner = hits.filter(function (f) {
+            return !hits.some(function (g) { return g !== f && rectWithin(g, f) && !rectWithin(f, g); });
+        });
+        return inner.length ? inner[inner.length - 1] : null;
+    }
+
+    /**
+     * world の点 (wx, wy) を中に含む（縁も）フレームの全部（入れ子なら外側も。奥から手前の順 — layerOrderedItems）。非表示・ロックの
+     * レイヤーのフレームは数えない（canPick）。onlySelected = 選んでいるフレームだけ。frameAtWorld・Option で押したフレームの中の範囲選択
+     * （押した所を囲むフレームは選ばない — onPointerDown の within）
+     */
+    function framesAtWorld(wx, wy, onlySelected) {
         var info = M.layerInfo(S.doc), hits = [];
         M.layerOrderedItems(S.doc).forEach(function (f) {
             if (!f || f.type !== 'frame' || (onlySelected && !S.selected[f.id]) || !canPick(info, f)) { return; }
             if (wx >= f.x && wx <= f.x + f.w && wy >= f.y && wy <= f.y + f.h) { hits.push(f); }
         });
-        var inner = hits.filter(function (f) {
-            return !hits.some(function (g) { return g !== f && rectWithin(g, f) && !rectWithin(f, g); });
-        });
-        return inner.length ? inner[inner.length - 1] : null;
+        return hits;
     }
 
     /** world の箱 a（{ x, y, w, h }）が箱 b の中に収まっているか（縁も — 同じ箱どうしは互いに収まる） */
@@ -5739,77 +5871,64 @@
                 openLink(it.link, true);
                 return;
             }
-            var shiftOff = null;
-            if (e.shiftKey) {
-                // spec 20261208-1204-canvas-shift-straighten D4: 選んでいるものを Shift で押した — 離すまで外さない（画面で SHIFT_DRAG_THRESHOLD
-                // 動かしたら選んだもの全部を Shift のドラッグで — D1 / D2、それより少ない揺れで離したら外す — onPointerUp。Shift+クリックは
-                // 今までどおり — 選んでいないものを足すときの揺れでも動かさない）。読み取り専用は今までどおり
-                if (S.selected[id] && S.readOnly) { delete S.selected[id]; renderSelectionClasses(); return; }
-                if (S.selected[id]) { shiftOff = id; } else {
-                    S.selected[id] = true;
-                    renderSelectionClasses();
-                }
-            } else if (!S.selected[id]) {
-                setSelection([id]);
-            } else if (Object.keys(S.selectedEdges).length) {
-                // 両端とも item に付いた線の選択は外す（今までどおり）。点の端を持つ線は選んだまま（一緒に動かす — spec 20261207-1140-canvas-lines）
-                var keepFree = {};
-                selectedFreeEdgeIds().forEach(function (fid) { keepFree[fid] = true; });
-                S.selectedEdges = keepFree;
-                renderSelectionClasses();
-            }
-            e.preventDefault();
-            if (S.readOnly) { return; }
-            // 押した item = Shift で線をまっすぐにそろえる item（spec 20261208-1204-canvas-shift-straighten D1 — 選んだほかのものは一緒に動く）
-            startMoveDrag(e, { primary: String(id), shiftOff: shiftOff });
-            capture(e);
+            pressItem(e, String(id));
             return;
         }
         e.preventDefault();
         var w = toWorld(e.clientX, e.clientY);
-        // spec 20261211-0014-canvas-frame-click-select D1 / D2: フレームの中の何も無い所（枠の中はポインタを受けない — 中・下の item・線に
-        // 当たらなかった点）。そこのいちばん内側のフレーム（frameAtWorld — 非表示・ロックのレイヤーのものは数えない）
-        var frameHit = frameAtWorld(w.x, w.y, false);
-        var selFrame = frameHit ? frameAtWorld(w.x, w.y, true) : null;
-        if (selFrame) {
-            // 選んでいるフレームの中: 選んだフレームを押したのと同じ（ドラッグ = 選んだものを、選んだフレームの中に収まっているものごと動かす
-            // — startMoveDrag の movingIds）。動かさずに離したら、そこのいちばん内側のフレーム（選んでいない中のフレーム）を選ぶ（onPointerUp の
-            // frameClick）。Shift は item と同じ（選んでいないフレームは足す・選んでいるフレームは動かさずに離したら外す — shiftOff）
-            var fid = String(frameHit.id), frameClick = null, frameOff = null;
-            if (e.shiftKey) {
-                if (S.selected[fid] && S.readOnly) { delete S.selected[fid]; renderSelectionClasses(); return; }
-                if (S.selected[fid]) { frameOff = fid; } else {
-                    S.selected[fid] = true;
-                    renderSelectionClasses();
-                }
-            } else {
-                if (!S.selected[fid]) { frameClick = fid; }
-                if (Object.keys(S.selectedEdges).length) {
-                    // 選んでいる item を押したときと同じ: 両端とも item に付いた線の選択は外す（点の端を持つ線は選んだまま — 一緒に動かす）
-                    var keepFreeOfFrame = {};
-                    selectedFreeEdgeIds().forEach(function (fe) { keepFreeOfFrame[fe] = true; });
-                    S.selectedEdges = keepFreeOfFrame;
-                    renderSelectionClasses();
-                }
-            }
-            if (S.readOnly) { if (frameClick) { setSelection([frameClick]); } return; }
-            // Shift で線をまっすぐにそろえる item（spec 20261208-1204-canvas-shift-straighten D1）= 押した所のフレーム（選んでいなければ外側の選んだフレーム）
-            startMoveDrag(e, { primary: S.selected[fid] ? fid : String(selFrame.id), shiftOff: frameOff, frameClick: frameClick });
-            capture(e);
+        // spec 20261211-0014-canvas-frame-click-select D1 の改め / D2: フレームの中の何も無い所（枠の中はポインタを受けない — 中・下の item・
+        // 線に当たらなかった点）は、そこのいちばん内側のフレーム（frameAtWorld — 非表示・ロックのレイヤーのものは数えない）を押したのと
+        // 同じ（図形と同じ — 選んでいなくても: クリック = 選ぶ・ドラッグ = 選んで中に収まっているものごと動かす・Shift は足す / 横だけ・縦だけ）。
+        // Option（Alt）を押していたら、フレームの中も何も無い所と同じ（下の範囲選択 — ドラッグはフレームの中の範囲選択・クリックは外す）
+        var frameHit = e.altKey ? null : frameAtWorld(w.x, w.y, false);
+        if (frameHit) {
+            pressItem(e, String(frameHit.id));
             return;
         }
-        // 空いた所（選んでいないフレームの中も）: 範囲選択（点の端を持つ線も、全体が入れば選ぶ — spec 20261207-1140-canvas-lines）。
-        // フレームの中から押したら、押した時にそのフレームを選び（Shift なら足す）、ドラッグのしきい値を越えるまでは範囲選択にしない
-        // （動かさずに離す = フレームのクリック — onPointerMove の frameClick）
-        var baseEdges = {};
+        // 空いた所・Option で押したフレームの中: 範囲選択（点の端を持つ線も、全体が入れば選ぶ — spec 20261207-1140-canvas-lines）。押した所を
+        // 囲むフレーム（入れ子なら外側も — framesAtWorld）は選ばない: Option のフレームの中の範囲選択は中のものだけを選ぶ（範囲の枠はいつも
+        // 囲むフレームに掛かる — 選べばフレームごと動き・消える。ほかの範囲選択では空 — フレームの中なら上でフレームを押したことにしている）
+        var baseEdges = {}, within = {};
         if (e.shiftKey) { selectedFreeEdgeIds().forEach(function (bid) { baseEdges[bid] = true; }); }
+        framesAtWorld(w.x, w.y, false).forEach(function (f) { within[f.id] = true; });
         S.drag = { mode: 'rubber', sx: e.clientX, sy: e.clientY, wx: w.x, wy: w.y, additive: e.shiftKey,
-            base: e.shiftKey ? Object.assign({}, S.selected) : {}, baseEdges: baseEdges, geoms: null,
-            frameClick: frameHit ? String(frameHit.id) : null, moved: false };
-        // 範囲選択の間は浮くパネルを隠す（round2 D14 — 押した時に選んだフレームのパネルも、離したときに出す: onPointerUp）
-        if (!e.shiftKey) { setSelection(frameHit ? [frameHit.id] : []); }
-        else if (frameHit) { S.selected[String(frameHit.id)] = true; renderSelectionClasses(); }
-        else { updateFloatPanel(); }
+            base: e.shiftKey ? Object.assign({}, S.selected) : {}, baseEdges: baseEdges, geoms: null, within: within };
+        // 範囲選択の間は浮くパネルを隠す（round2 D14 — 離したときに出す: onPointerUp）
+        if (!e.shiftKey) { setSelection([]); } else { updateFloatPanel(); }
+        capture(e);
+    }
+
+    /**
+     * item（id — 文字列）を押した（onPointerDown）: 選んで、動かす drag を始める（ドラッグのしきい値を越えたら選んだものを動かす — 選んだ
+     * フレームは中に収まっているものごと: movingIds。1 回の undo）。フレームの中の何も無い所を押したときも、そのフレームでここ（spec
+     * 20261211-0014-canvas-frame-click-select D1 の改め — 図形と同じ）
+     *  - Shift なし: 選んでいなければそれだけを選ぶ。選んでいれば選んだまま（両端とも item に付いた線の選択は外す・点の端を持つ線は選んだまま
+     *    — 一緒に動かす: spec 20261207-1140-canvas-lines）
+     *  - Shift（spec 20261208-1204-canvas-shift-straighten D4）: 選んでいないものは足す。選んでいるものは離すまで外さない（画面で
+     *    SHIFT_DRAG_THRESHOLD 動かしたら選んだもの全部を Shift のドラッグで — D1 / D2、それより少ない揺れで離したら外す — onPointerUp の
+     *    shiftOff。選んでいないものを足すときの揺れでも動かさない）
+     *  - 読み取り専用: 選ぶだけ（Shift で選んでいるものはすぐ外す）
+     * 押した item = Shift で線をまっすぐにそろえる item（startMoveDrag の primary — D1。選んだほかのものは一緒に動く）
+     */
+    function pressItem(e, id) {
+        var shiftOff = null;
+        if (e.shiftKey) {
+            if (S.selected[id] && S.readOnly) { delete S.selected[id]; renderSelectionClasses(); return; }
+            if (S.selected[id]) { shiftOff = id; } else {
+                S.selected[id] = true;
+                renderSelectionClasses();
+            }
+        } else if (!S.selected[id]) {
+            setSelection([id]);
+        } else if (Object.keys(S.selectedEdges).length) {
+            var keepFree = {};
+            selectedFreeEdgeIds().forEach(function (fid) { keepFree[fid] = true; });
+            S.selectedEdges = keepFree;
+            renderSelectionClasses();
+        }
+        e.preventDefault();
+        if (S.readOnly) { return; }
+        startMoveDrag(e, { primary: id, shiftOff: shiftOff });
         capture(e);
     }
 
@@ -6245,12 +6364,6 @@
                 markConnectTarget(pv.change ? pv.end.el : null);
             }
         } else if (d.mode === 'rubber') {
-            // spec 20261211-0014-canvas-frame-click-select D1: フレームの中から押したときは、ドラッグのしきい値を越えるまで範囲選択にしない
-            // （押しただけの揺れはクリック — 押した時に選んだフレームのまま。越えたら今までどおりの範囲選択）
-            if (d.frameClick && !d.moved) {
-                if (Math.abs(e.clientX - d.sx) < DRAG_THRESHOLD && Math.abs(e.clientY - d.sy) < DRAG_THRESHOLD) { return; }
-                d.moved = true;
-            }
             var r = viewportRect();
             var x1 = Math.min(d.sx, e.clientX) - r.left, y1 = Math.min(d.sy, e.clientY) - r.top;
             var rb = S.dom.rubber;
@@ -6261,8 +6374,9 @@
             rb.style.height = Math.abs(e.clientY - d.sy) + 'px';
             var w2 = toWorld(e.clientX, e.clientY);
             var rect = { x: d.wx, y: d.wy, w: w2.x - d.wx, h: w2.y - d.wy };
-            // 非表示・ロックのレイヤーのものは入れない（spec 20261207-1141-canvas-layers D4 / D5 — pickableIds）
-            var hit = pickableIds(M.itemsInRect(S.doc, rect, false), false);
+            // 非表示・ロックのレイヤーのものは入れない（spec 20261207-1141-canvas-layers D4 / D5 — pickableIds）。押した所を囲むフレームも
+            // 入れない（Option で押したフレームの中の範囲選択 — spec 20261211-0014-canvas-frame-click-select D1 の改め: d.within）
+            var hit = pickableIds(M.itemsInRect(S.doc, rect, false), false).filter(function (id) { return !(d.within && d.within[id]); });
             S.selected = Object.assign({}, d.base);
             hit.forEach(function (id) { S.selected[id] = true; });
             // 点の端を持つ線は全体が入ると選ぶ（両端とも item に付いた線は今までどおり選ばない）。形は範囲選択の間変わらない — 1 度だけ求める
@@ -6314,10 +6428,6 @@
             if (d.shiftOff) { delete S.selected[d.shiftOff]; }
             if (d.shiftOffEdge) { delete S.selectedEdges[d.shiftOffEdge]; }
             renderSelectionClasses();
-        } else if (d.mode === 'move' && d.frameClick) {
-            // spec 20261211-0014-canvas-frame-click-select D2: 選んでいるフレームの中の何も無い所を動かさずに離した — そこのいちばん内側の
-            // フレーム（選んでいなかった中のフレーム）を選ぶ（pointercancel では選び直さない）
-            if (e.type === 'pointerup') { setSelection([d.frameClick]); }
         } else if (d.mode === 'line') {
             finishLineDrag(d, e);
         } else if (d.mode === 'edge-end') {
@@ -6607,6 +6717,16 @@
         if (mod && (k === '0')) { consumeKey(e); zoomCenter(1); return; }
         if (mod && (k === '=' || k === '+')) { consumeKey(e); zoomCenter(S.view.scale * 1.2); return; }
         if (mod && k === '-') { consumeKey(e); zoomCenter(S.view.scale / 1.2); return; }
+        // spec 20261211-0047-canvas-sidepanel-open D2: Cmd+/（Windows・Linux は Ctrl+/）= 選んだ 1 つのカード（md・page・ビューアで見られる添付の
+        // リンクカード / ビューアで見られるファイルのカード）をサイドパネルで開く（アウトライナー・マインドマップの Cmd+/ と同じ）。開けないカード・
+        // 2 つ以上・何も選んでいない・サイドパネルの無い面（VS Code 単体）では処理しない — キーは外へ通す（L-20261202-key-routing-across-panes）。
+        // 中身を変えないので読み取り専用でも開く。押し続けた repeat はキーを止めるだけで開き直さない（開くたびに host がサイドパネルの md を
+        // 読み直して作り直し、サイドパネルの戻る履歴を消していた — L キーの !e.repeat と同じ）
+        if (isSidePanelKey(e)) {
+            if (e.repeat) { if (sidePanelSelection()) { consumeKey(e); } return; }
+            if (openSelectionInSidePanel()) { consumeKey(e); }
+            return;
+        }
         if (k === 'Delete' || k === 'Backspace') {
             if (S.readOnly) { return; }
             consumeKey(e);

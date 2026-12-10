@@ -8,7 +8,8 @@ import { isHtmlFileName, htmlDestForNote, isRealPathUnderRoots } from './html-as
 import type { HtmlTransferResult } from './html-asset-transfer';
 import { buildUniqueDrawioName } from './drawioTemplate';
 import { safeResolveUnderDir } from './path-safety';
-import { HistoryEntry, HistoryPane, historyPaneOf, pushHistoryEntry } from './history-store';
+import { HistoryEntry, HistoryPane, historyPaneOf, historyRowKey, pushHistoryEntry } from './history-store';
+import { isViewerTarget, VIEWER_SIZE_LIMIT } from './viewer-target';
 import { extractFirstH1, parseAtxHeadingText, setFirstH1, writeFileIfChanged } from './md-h1-utils';
 import { DocExtractCache } from './doc-extract-cache';
 import { DocBacklinksResolver, BacklinkRef } from './doc-backlinks';
@@ -305,6 +306,12 @@ export class NotesFileManager {
     private canvasPlacementMemo = new Map<string, { placement: TreePlacement | null; item: NoteTreeFile }>();
     /** 同上: 外が台帳から外した canvas を戻したときの通知口（provider が登録。引数 = 戻した canvas の title） */
     private canvasRestoredListener: ((titles: string[]) => void) | null = null;
+    /**
+     * spec 20261211-0047-back-forward-browser-like D3: この NotesFileManager（= この画面）が pushHistory で記録した Recent の行の鍵
+     * （historyRowKey）。メモリだけ（保存しない）。送るときに openedHere を付ける — 同期・ほかの画面が足した行と見分ける。
+     * Recent に残っている行の分だけ持つ（上限 HISTORY_MAX）
+     */
+    private openedHereKeys = new Set<string>();
 
     private static SAVE_DEBOUNCE_MS = 1000;
 
@@ -1400,6 +1407,13 @@ export class NotesFileManager {
     pushHistory(entry: HistoryEntry): void {
         const structure = this.getStructure();
         structure.history = pushHistoryEntry(structure.history, entry);
+        // spec 20261211-0047 D3: この画面で記録した行を覚える（Recent に残っている行の分だけ）
+        const keep = new Set<string>();
+        for (const e of structure.history) {
+            const k = historyRowKey(e);
+            if (e === entry || this.openedHereKeys.has(k)) { keep.add(k); }
+        }
+        this.openedHereKeys = keep;
         this.saveStructure();
     }
     getHistory(): HistoryEntry[] {
@@ -1414,12 +1428,15 @@ export class NotesFileManager {
      * 解決不可（ファイル無し等）は stored title/id にフォールバック。
      * spec 20261027-1142-recent-history-nav: pane を正規化（無い旧 entry は main = D2）し、開けない entry
      * （消えたファイル / 消えた folder link）に missing:true を付ける（D5: Back / Forward が飛ばす。保存はしない派生値）。
+     * spec 20261211-0047-back-forward-browser-like D3: この画面で記録した行に openedHere、Fractal のビューアで見られない file
+     * （対象外・50MB 超 — tryShowNoteViewer と同じ判定）に externalApp を付ける（どちらも保存しない派生値 — webview の道が使う）。
      */
     getHistoryWithFreshTitles(): HistoryEntry[] {
         const history = this.getStructure().history || [];
         return history.map((entry) => {
             let fresh: string | null = null;
             let missing = false;
+            let externalApp = false;
             try {
                 if (entry.kind === 'folder') {
                     // FR-RCT-01: folder link は items の現在 title（rename 追従）
@@ -1429,6 +1446,10 @@ export class NotesFileManager {
                 } else if (entry.kind === 'file') {
                     // FR-RCT-02: file は保存 title（basename）のまま — 読み込み不要
                     missing = !fs.existsSync(entry.id);
+                    // spec 20261211-0047 D3: 開くと OS の既定のアプリ（判定は viewer-target の唯一の判定点）
+                    if (!missing) {
+                        externalApp = !isViewerTarget(path.basename(entry.id)) || fs.statSync(entry.id).size > VIEWER_SIZE_LIMIT;
+                    }
                 } else if (entry.kind === 'canvas') {
                     // spec 20261201-1713-canvas: 台帳の title（保存のたびに中身の title から同期）→ 中身の title
                     missing = !fs.existsSync(entry.id);
@@ -1458,6 +1479,8 @@ export class NotesFileManager {
             // fresh が取れたらそれを、無ければ stored title（さらに無ければ id）
             const out: HistoryEntry = { ...entry, title: fresh || entry.title || entry.id, pane: historyPaneOf(entry) };
             if (missing) { out.missing = true; } else { delete out.missing; }
+            if (externalApp) { out.externalApp = true; } else { delete out.externalApp; }
+            if (this.openedHereKeys.has(historyRowKey(entry))) { out.openedHere = true; } else { delete out.openedHere; }
             return out;
         });
     }

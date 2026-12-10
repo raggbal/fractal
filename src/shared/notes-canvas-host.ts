@@ -29,7 +29,7 @@ import { safeResolveUnderDir } from './path-safety';
 import { canonicalPath } from './linkedfd-boundary';
 import { extractFirstH1 } from './md-h1-utils';
 import { parseDataUrl, generateUniqueImageName } from './data-url-image-extractor';
-import { isImageFileName } from './viewer-target';
+import { isImageFileName, isViewerTarget, VIEWER_SIZE_LIMIT } from './viewer-target';
 import { extractAllAssetRefs } from './paste-asset-handler';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const InAppLink = require('./inapp-link-utils');
@@ -43,6 +43,19 @@ export interface CanvasLinkInfo {
     excerpt: string;
     kind: string;
     missing: boolean;
+    /**
+     * ツリーの添付（kind 'file'）を Fractal のビューアで見られるか（spec 20261211-0047-canvas-sidepanel-open D1 — webview はこれが true の
+     * カードにだけ「サイドパネルで開く」を出す。拡張子の表は viewer-target だけ — webview に写さない）
+     */
+    viewer?: boolean;
+}
+
+/**
+ * spec 20261211-0047-canvas-sidepanel-open D1: Fractal のビューア（サイドパネル）で見られるか — 拡張子（viewer-target の唯一の表）と、
+ * 実体の大きさ（50MB 超はビューアを開かない — VIEWER_SIZE_LIMIT。size 無し = 実体が無い・まだ分からない: 拡張子だけで決める）
+ */
+function viewableInSidePanel(name: string, size?: number): boolean {
+    return isViewerTarget(name) !== null && !(typeof size === 'number' && size > VIEWER_SIZE_LIMIT);
 }
 
 /** 画像のファイルのパスを写せなかった理由（webview はその行を置かずに知らせる） */
@@ -135,6 +148,15 @@ function plainNodeText(text: unknown): string {
     return String(text || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * page の md の場所（.out の中身の pageDir などの hint → 正典 resolvePagesDir。pageId は safeResolveUnderDir で page の置き場に収める）。
+ * resolveCanvasLinks の page（タイトル・冒頭）と resolveCanvasPageLinkPath（サイドパネルで開く — spec 20261211-0047-canvas-sidepanel-open）の共通
+ */
+function canvasPageMdPath(outPath: string | null, data: any, pageId: string): string | null {
+    const hints = { pageDir: data.pageDir, imageDir: data.imageDir, fileDir: data.fileDir };
+    return safeResolveUnderDir(flatLayout.resolvePagesDir(outPath, undefined, hints), `${pageId}.md`);
+}
+
 type NoteItems = Record<string, { type?: string; ext?: string; title?: string; filename?: string }>;
 
 function makeItemsReader(): (folder: string) => NoteItems {
@@ -192,8 +214,11 @@ export function resolveCanvasLinks(folders: string[], urls: string[]): CanvasLin
             const item = items[id];
             if (!item || item.ext !== 'file' || !item.filename) { return { ...miss, kind: 'file' }; }
             const p = safeResolveUnderDir(flatLayout.resolveMdFilesDir(folder), item.filename);
-            if (!p || !fs.existsSync(p)) { return { ...miss, kind: 'file' }; }
-            return { url, kind: 'file', missing: false, title: item.title || item.filename, excerpt: '' };
+            // spec 20261211-0047-canvas-sidepanel-open D1: 見つからない添付も拡張子でビューアの可否を返す（開く操作は出し、押したら知らせる）
+            if (!p || !fs.existsSync(p)) { return { ...miss, kind: 'file', viewer: viewableInSidePanel(String(item.filename)) }; }
+            let size: number | undefined;
+            try { size = fs.statSync(p).size; } catch { size = undefined; }
+            return { url, kind: 'file', missing: false, title: item.title || item.filename, excerpt: '', viewer: viewableInSidePanel(String(item.filename), size) };
         }
         if (parsed.outFileId) {
             const outId = String(parsed.outFileId);
@@ -205,9 +230,7 @@ export function resolveCanvasLinks(folders: string[], urls: string[]): CanvasLin
             const nodes = (data.nodes && typeof data.nodes === 'object') ? data.nodes : {};
             if (parsed.pageId) {
                 const pageId = String(parsed.pageId);
-                const hints = { pageDir: data.pageDir, imageDir: data.imageDir, fileDir: data.fileDir };
-                const pageDir = flatLayout.resolvePagesDir(outPath, undefined, hints);
-                const md = readText(safeResolveUnderDir(pageDir, `${pageId}.md`));
+                const md = readText(canvasPageMdPath(outPath, data, pageId));
                 if (md === null) { return { ...miss, kind }; }
                 const owner = Object.values(nodes).find((n: any) => n && n.pageId === pageId) as any;
                 return { url, kind, missing: false, title: extractFirstH1(md) || (owner ? plainNodeText(owner.text) : '') || outTitle, excerpt: mdExcerpt(md) };
@@ -401,6 +424,42 @@ export function resolveCanvasLinkTargetPath(folders: string[], url: string): { f
         return exists(p) ? { filePath: p, kind: 'out' } : null;
     }
     return null;
+}
+
+/**
+ * spec 20261211-0047-canvas-sidepanel-open D1: ツリーの添付の In-App リンク（fractal://note/{folder}/file/{id}）の実体（新しいタブ・サイド
+ * パネルで開く用）。filePath = その note の files/ の中の普通のファイル（台帳の filename を safeResolveUnderDir で収める — resolveCanvasLinks の
+ * file と同じ解決）・folder = リンクの note のフォルダ。file のリンクでない・note / 台帳の項目 / 実体が無い・files/ の外は null
+ */
+export function resolveCanvasFileLinkPath(folders: string[], url: string): { filePath: string; folder: string } | null {
+    let parsed: any = null;
+    try { parsed = InAppLink.parseFractalLink(String(url)); } catch { parsed = null; }
+    if (!parsed || !parsed.fileId) { return null; }
+    const folder = folders.find(f => path.basename(f) === parsed.noteFolderName);
+    if (!folder) { return null; }
+    const item = makeItemsReader()(folder)[String(parsed.fileId)];
+    if (!item || item.ext !== 'file' || typeof item.filename !== 'string' || !item.filename) { return null; }
+    const p = safeResolveUnderDir(flatLayout.resolveMdFilesDir(folder), item.filename);
+    try { return p && fs.statSync(p).isFile() ? { filePath: p, folder } : null; } catch { return null; }
+}
+
+/**
+ * spec 20261211-0047-canvas-sidepanel-open D1 / D2: page の In-App リンク（fractal://note/{folder}/{outFileId}/page/{pageId}）の md の実体
+ * （サイドパネルで開く用 — 送ってきた panel のサイドパネルに開くため、host の navigateInAppLink = 見えている最初の panel に回さない）。
+ * 解き方は resolveCanvasLinks の page と同じ（canvasPageMdPath）。page のリンクでない・note / .out / md の実体が無いものは null
+ */
+export function resolveCanvasPageLinkPath(folders: string[], url: string): string | null {
+    let parsed: any = null;
+    try { parsed = InAppLink.parseFractalLink(String(url)); } catch { parsed = null; }
+    if (!parsed || !parsed.outFileId || !parsed.pageId) { return null; }
+    const folder = folders.find(f => path.basename(f) === parsed.noteFolderName);
+    if (!folder) { return null; }
+    const outId = String(parsed.outFileId);
+    const outPath = /[/\\]/.test(outId) ? null : safeResolveUnderDir(folder, `${outId}.out`);
+    const data = readJson(outPath);
+    if (!outPath || !data || typeof data !== 'object') { return null; }
+    const p = canvasPageMdPath(outPath, data, String(parsed.pageId));
+    try { return p && fs.statSync(p).isFile() ? p : null; } catch { return null; }
 }
 
 // ── 「リンクを置く」の候補（spec 20261207-0011-canvas-round2 D5）──
@@ -741,12 +800,19 @@ export function classifyCanvasFileSrc(canvasAbs: string, fileDirs: string[], src
     return isFile ? { status: 'ok', abs } : { status: 'missing', abs };
 }
 
-/** round2 D1: ファイルのカードの実体があるか（webview の「見つかりません」）。開けない src（resolveCanvasFileSrc が null）も missing */
-export function resolveCanvasFiles(canvasAbs: string, fileDirs: string[], srcs: unknown[]): Array<{ src: string; missing: boolean; size?: number }> {
+/**
+ * round2 D1: ファイルのカードの実体があるか（webview の「見つかりません」）。開けない src（resolveCanvasFileSrc が null）も missing。
+ * spec 20261211-0047-canvas-sidepanel-open D1: viewer = Fractal のビューア（サイドパネル）で見られるか（webview はこれが true のカードに
+ * だけ「サイドパネルで開く」を出す。見つからないものも拡張子で決める — 開く操作は出し、押したら host が知らせる）
+ */
+export function resolveCanvasFiles(canvasAbs: string, fileDirs: string[], srcs: unknown[]): Array<{ src: string; missing: boolean; size?: number; viewer: boolean }> {
     return srcs.slice(0, CANVAS_MAX_RESOLVE).filter((s): s is string => typeof s === 'string').map((src) => {
         const abs = resolveCanvasFileSrc(canvasAbs, fileDirs, src);
-        if (!abs) { return { src, missing: true }; }
-        try { return { src, missing: false, size: fs.statSync(abs).size }; } catch { return { src, missing: true }; }
+        if (!abs) { return { src, missing: true, viewer: viewableInSidePanel(src) }; }
+        try {
+            const size = fs.statSync(abs).size;
+            return { src, missing: false, size, viewer: viewableInSidePanel(abs, size) };
+        } catch { return { src, missing: true, viewer: viewableInSidePanel(src) }; }
     });
 }
 

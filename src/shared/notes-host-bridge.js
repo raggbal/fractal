@@ -634,6 +634,12 @@
         openCanvasLinkInNewTab: function(href) {
             api.postMessage({ type: 'notesOpenCanvasLinkInNewTab', href: href });
         },
+        // spec 20261211-0047-canvas-sidepanel-open D1 / D2: リンクカードの「サイドパネルで開く」・Cmd/Ctrl+/（md = サイドパネルの md・
+        // ツリーの添付 = サイドパネルのビューア — host が実体を引く）。fractal:// だけ（D2 と同じ）
+        openCanvasLinkInSidePanel: function(href) {
+            if (!/^fractal:\/\//.test(String(href || ''))) { return; }
+            api.postMessage({ type: 'notesOpenCanvasLinkInSidePanel', href: href });
+        },
         // opts.asFile（spec 20261207-0011-canvas-round2 D1）= 画像でないファイル — host が note の files/ へ写してファイルのカードにする
         saveCanvasImage: function(filePath, requestId, dataUrl, fileName, opts) {
             var m = { type: 'notesSaveCanvasImage', filePath: filePath, requestId: requestId, dataUrl: dataUrl, fileName: fileName };
@@ -646,6 +652,14 @@
         // round2 D3: ファイルのカードのダブルクリック（src は canvas の中身 — host が note の files/ の中か確かめてから開く）
         openCanvasFile: function(filePath, src) {
             api.postMessage({ type: 'notesOpenCanvasFile', filePath: filePath, src: String(src || '') });
+        },
+        // spec 20261211-0047-canvas-sidepanel-open D1 / D2: ファイルのカードの「新しいタブで開く」（webview 内のタブ）・「サイドパネルで開く」・
+        // Cmd/Ctrl+/（サイドパネルのビューア）。src の検査は notesOpenCanvasFile と同じ（host — canvasFileCardTarget）
+        openCanvasFileInNewTab: function(filePath, src) {
+            api.postMessage({ type: 'notesOpenCanvasFileInNewTab', filePath: filePath, src: String(src || '') });
+        },
+        openCanvasFileInSidePanel: function(filePath, src) {
+            api.postMessage({ type: 'notesOpenCanvasFileInSidePanel', filePath: filePath, src: String(src || '') });
         },
         // round2: ファイルのカードの実体があるか（返事は canvasFilesResolved）
         resolveCanvasFiles: function(filePath, srcs) {

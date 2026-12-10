@@ -334,8 +334,8 @@ export const webviewMessages = {
   saveDirReset: 'デフォルトに戻す（images/ · files/）',
   recentFilesLabel: '最近開いたファイル',
   toggleRecent: '履歴パネルの開閉',
-  notesHistoryBack: '戻る（最近開いたファイル）',
-  notesHistoryForward: '進む（最近開いたファイル）',
+  notesHistoryBack: '戻る',
+  notesHistoryForward: '進む',
   imageDirSourceFile: 'by ファイル個別設定',
   imageDirSourceSettings: 'by 設定',
   imageDirSourceDefault: 'by デフォルト',
@@ -529,6 +529,7 @@ export const webviewMessages = {
   canvasRenameFrame: '名前を変える',
   canvasOpen: '開く',
   canvasOpenInNewTab: '新しいタブで開く',
+  canvasOpenInSidePanel: 'サイドパネルで開く',
   // spec 20261207-1140-canvas-lines: 線の道具・線だけ・線の形・線の端の丸
   canvasLineTool: '線（L）',
   canvasLineOnly: '線だけ',

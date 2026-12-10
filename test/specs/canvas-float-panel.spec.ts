@@ -138,7 +138,8 @@ test.describe('浮くパネル（round2 D14）', () => {
             ['この版が知らない種類（round2 D2: 重なり順と削除だけ）', () => clickItem(page, 'u'), ['front', 'back', 'delete', 'more']],
             ['フレーム', () => clickFrame(page, 'f'), ['rename', 'delete', 'more']],
             ['リンクカード', () => clickItem(page, 'l'), ['open', 'open-tab', 'delete', 'more']],
-            ['ファイルのカード', () => clickItem(page, 'd'), ['open', 'delete', 'more']],
+            // spec 20261211-0047-canvas-sidepanel-open D1: ファイルのカードにも「新しいタブで開く」（サイドパネルは Notes だけ — このハーネスは VS Code 単体の口）
+            ['ファイルのカード', () => clickItem(page, 'd'), ['open', 'open-tab', 'delete', 'more']],
             ['線', () => clickEdge(page, 'e1'), EDGE_OPS],
             ['線 2 本（ラベルは 1 本のときだけ）', async () => { await clickEdge(page, 'e1'); await clickEdge(page, 'e2', true); }, EDGE_OPS.filter((o) => o !== 'edge-label')],
             ['付箋 + 図形', async () => { await clickItem(page, 's'); await clickItem(page, 'p', true); }, ['color', 'front', 'back', 'delete', 'more']],
@@ -181,7 +182,7 @@ test.describe('浮くパネル（round2 D14）', () => {
         await clickItem(page, 'l');
         expect(await panelLabels(page)).toEqual(['開く', '新しいタブで開く', '削除', 'ほかの操作']);
         await clickItem(page, 'd');
-        expect(await panelLabels(page)).toEqual(['開く', '削除', 'ほかの操作']);
+        expect(await panelLabels(page)).toEqual(['開く', '新しいタブで開く', '削除', 'ほかの操作']);
         await clickEdge(page, 'e1');
         expect(await panelLabels(page)).toEqual(['始点の矢印', '終点の矢印', '矢印の向きを反対にする', '線の形', '線の種類', '太さ', '色', 'ラベルを編集', '削除', 'ほかの操作']);
         // 始点・終点の矢じりは形の選択肢のボタン（今の形の見本 — 始点なし・終点に矢印。spec 20261207-1142-canvas-shapes-uml D5）
@@ -196,7 +197,7 @@ test.describe('浮くパネル（round2 D14）', () => {
         await expect(p).toBeVisible();
         expect(await panelOps(page)).toEqual(['open', 'open-tab']);
         await clickItem(page, 'd');
-        expect(await panelOps(page)).toEqual(['open']);
+        expect(await panelOps(page)).toEqual(['open', 'open-tab']);
         await clickItem(page, 's');
         await expect(p).toBeHidden();
     });

@@ -316,8 +316,8 @@ export const webviewMessages = {
   saveDirReset: '重置为默认（images/ · files/）',
   recentFilesLabel: '最近打开',
   toggleRecent: '切换最近文件',
-  notesHistoryBack: '后退（最近打开）',
-  notesHistoryForward: '前进（最近打开）',
+  notesHistoryBack: '后退',
+  notesHistoryForward: '前进',
   imageDirSourceFile: '按文件设置',
   imageDirSourceSettings: '按设置',
   imageDirSourceDefault: '按默认',
@@ -483,6 +483,7 @@ export const webviewMessages = {
   canvasRenameFrame: '重命名',
   canvasOpen: '打开',
   canvasOpenInNewTab: '在新标签页打开',
+  canvasOpenInSidePanel: '在侧边栏中打开',
   // spec 20261207-1140-canvas-lines: 線の道具・線だけ・線の形・線の端の丸
   canvasLineTool: '线条 (L)',
   canvasLineOnly: '仅线条',

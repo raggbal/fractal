@@ -109,6 +109,8 @@ const testCanvasHostBridge = `
         },
         // round2 D3: ファイルのカードを開く（host が files/ の中か確かめる — ここは記録だけ）
         openCanvasFile: function(src) { post({ type: 'openCanvasFile', src: src }); },
+        // spec 20261211-0047-canvas-sidepanel-open D1: 新しいタブ（本番 canvas-host-bridge.js と同じ — VS Code 単体にサイドパネルの口は無い）
+        openCanvasFileInNewTab: function(src) { post({ type: 'openCanvasFileInNewTab', src: src }); },
         resolveCanvasFiles: function(srcs) {
             post({ type: 'resolveCanvasFiles', srcs: srcs.slice() });
             deliver({ type: 'canvasFilesResolved', results: srcs.map(function(s) {

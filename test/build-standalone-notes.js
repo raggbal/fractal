@@ -60,6 +60,11 @@ const outlinerCss = fs.readFileSync(outlinerCssPath, 'utf-8')
 // ガントチャートの欄（spec 20261210-1832 / 20261207-1301）: 本番 notesWebviewContent.ts と同じく outliner.js より前に読む
 const ganttCss = fs.readFileSync(path.join(__dirname, '../src/webview/outliner-gantt.css'), 'utf-8');
 const ganttScript = fs.readFileSync(path.join(__dirname, '../src/webview/outliner-gantt.js'), 'utf-8');
+// マインドマップ（本番 notesWebviewContent.ts と同じく outliner-model の後・gantt の前に読む — spec 20261211-0047-canvas-sidepanel-open の
+// Notes のマインドマップの Cmd+/ を本物の host まで通すため）
+const mindmapScripts = ['mindmap-model', 'mindmap-layout', 'mindmap-render', 'mindmap-export', 'mindmap-interactions']
+    .map((n) => fs.readFileSync(path.join(__dirname, '../src/webview/' + n + '.js'), 'utf-8')).join('\n;\n');
+const mindmapCss = fs.readFileSync(path.join(__dirname, '../src/webview/mindmap.css'), 'utf-8');
 const tokensCss = fs.existsSync(tokensCssPath) ? fs.readFileSync(tokensCssPath, 'utf-8') : '';
 const frBaseCss = fs.existsSync(frBaseCssPath) ? fs.readFileSync(frBaseCssPath, 'utf-8') : '';
 const frComponentsCss = fs.existsSync(frComponentsCssPath) ? fs.readFileSync(frComponentsCssPath, 'utf-8') : '';
@@ -602,6 +607,11 @@ const testNotesHostBridge = `
         openCanvasLinkInNewTab: function(href) {
             window.__testApi.notesMessages.push({ type: 'notesOpenCanvasLinkInNewTab', href: href });
         },
+        // spec 20261211-0047-canvas-sidepanel-open（本番 notes-host-bridge.js と同じ — fractal:// だけ）
+        openCanvasLinkInSidePanel: function(href) {
+            if (String(href || '').indexOf('fractal://') !== 0) { return; }
+            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasLinkInSidePanel', href: href });
+        },
         saveCanvasImage: function(filePath, requestId, dataUrl, fileName, opts) {
             var m = { type: 'notesSaveCanvasImage', filePath: filePath, requestId: requestId, dataUrl: dataUrl, fileName: fileName };
             if (opts && opts.asFile) { m.asFile = true; }   // round2 D1（本番 notes-host-bridge.js と同じ）
@@ -612,6 +622,13 @@ const testNotesHostBridge = `
         },
         openCanvasFile: function(filePath, src) {
             window.__testApi.notesMessages.push({ type: 'notesOpenCanvasFile', filePath: filePath, src: String(src || '') });
+        },
+        // spec 20261211-0047-canvas-sidepanel-open（本番 notes-host-bridge.js と同じ）
+        openCanvasFileInNewTab: function(filePath, src) {
+            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasFileInNewTab', filePath: filePath, src: String(src || '') });
+        },
+        openCanvasFileInSidePanel: function(filePath, src) {
+            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasFileInSidePanel', filePath: filePath, src: String(src || '') });
         },
         resolveCanvasFiles: function(filePath, srcs) {
             window.__testApi.notesMessages.push({ type: 'notesResolveCanvasFiles', filePath: filePath, srcs: (srcs || []).slice() });
@@ -670,6 +687,7 @@ const html = `<!DOCTYPE html>
     <style>${stylesContent}</style>
     <style>${outlinerCss}</style>
     <style>${ganttCss}</style>
+    <style>${mindmapCss}</style>
     <style>${notesCss}</style>
     <style>${canvasCss}</style>
 </head>
@@ -824,6 +842,11 @@ const html = `<!DOCTYPE html>
     </script>
     <script>
     __OUTLINER_MODEL_SCRIPT__
+    </script>
+    <script src="vendor/d3-hierarchy.min.js"></script>
+    <script src="vendor/d3-flextree.min.js"></script>
+    <script>
+    __MINDMAP_SCRIPTS__
     </script>
     <script>
     __GANTT_SCRIPT__
@@ -1094,7 +1117,8 @@ const html = `<!DOCTYPE html>
                     : document.querySelector('.markdown-container .editor-wrapper');
             },
             bridge: {
-                openFile: function(fp) { window.__testApi.messages.push({ type: 'notesOpenFile', filePath: fp }); },
+                // 本番（notesWebviewContent.ts）と同じく opts を host まで通す（opts.noHistory = Recent の Back / Forward — 記録しない）
+                openFile: function(fp, opts) { window.__testApi.messages.push({ type: 'notesOpenFile', filePath: fp, noHistory: (opts && opts.noHistory) ? true : undefined }); },
                 flushActive: function() { window.__testApi.messages.push({ type: 'notesFlushActive' }); },
                 restoreSidePanel: function(fp) { window.__testApi.messages.push({ type: 'notesRestoreSidePanel', filePath: fp }); },
                 closeSidePanel: function() { window.__testApi.messages.push({ type: 'sidePanelClosed' }); },
@@ -1132,6 +1156,7 @@ result = safeReplace(result, '__EDITOR_UTILS_SCRIPT__', editorUtilsScript);
 result = safeReplace(result, '__EDITOR_SCRIPT__', editorScript);
 result = safeReplace(result, '__OUTLINER_CELL_SCRIPT__', outlinerCellScript);
 result = safeReplace(result, '__OUTLINER_MODEL_SCRIPT__', outlinerModelScript);
+result = safeReplace(result, '__MINDMAP_SCRIPTS__', mindmapScripts);
 result = safeReplace(result, '__GANTT_SCRIPT__', ganttScript);
 result = safeReplace(result, '__OUTLINER_SEARCH_SCRIPT__', outlinerSearchScript);
 result = safeReplace(result, '__CLIP_SELECT_SCRIPT__', clipSelectScript);

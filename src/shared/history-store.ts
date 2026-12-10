@@ -33,6 +33,22 @@ export interface HistoryEntry {
      * （NotesFileManager.getHistoryWithFreshTitles）。Back / Forward はこの entry を飛ばす。
      */
     missing?: boolean;
+    /**
+     * spec 20261211-0047-back-forward-browser-like D3: この画面（panel の NotesFileManager）が記録した行。webview は前の描画の後に
+     * 積まれた行のうち、これの付いた行だけを Back / Forward の道に足す（同期・ほかの画面が足した行は足さない）。missing と同じく
+     * 送るときに host が付ける派生値で、outline.note には保存しない（NotesFileManager.getHistoryWithFreshTitles）
+     */
+    openedHere?: boolean;
+    /**
+     * spec 20261211-0047-back-forward-browser-like D3: Fractal のビューアで見られない file（対象外・50MB 超 — 開くと OS の既定の
+     * アプリ）。Recent には残すが、Back / Forward の道には載せない（ブラウザのダウンロードと同じ）。派生値（保存しない）
+     */
+    externalApp?: boolean;
+}
+
+/** spec 20261211-0047 D3: Recent の 1 行を見分ける鍵（同じもの（kind・id）でも開いた時刻 ts で別の行） */
+export function historyRowKey(entry: Pick<HistoryEntry, 'kind' | 'id' | 'ts'>): string {
+    return entry.kind + '|' + entry.id + '|' + entry.ts;
 }
 
 /** D1: 上限 50（却下: 20 — 同じものも積むので戻れる範囲が短くなる）。 */

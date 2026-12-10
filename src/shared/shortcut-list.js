@@ -96,6 +96,8 @@ var SHORTCUTS_OUTLINER = [
     ] },
     { category: 'navigation', items: [
         { keys: 'Cmd+Enter', desc: 'Open the page (creates if missing)' },
+        // spec 20261211-0047-canvas-sidepanel-open D3: page・添付をサイドパネルで（作らない）
+        { keys: 'Cmd+/', desc: 'Open the page / attached file in the side panel' },
         { keys: '↑ / ↓', desc: 'Move between nodes' },
         { keys: 'Shift+↑/↓', desc: 'Extend multi-selection' },
         { keys: '← / →', desc: 'Collapse / expand (at line start / end)' },
@@ -150,6 +152,8 @@ var SHORTCUTS_MINDMAP = [
         { keys: '↑↓←→', desc: 'Move between nodes (spatial)' },
         { keys: 'Cmd+Shift+L', desc: 'Cycle layout (radial → right → left → balanced)' },
         { keys: 'Cmd+Enter', desc: 'Open / create the page' },
+        // spec 20261211-0047-canvas-sidepanel-open D3: page・添付をサイドパネルで（作らない）
+        { keys: 'Cmd+/', desc: 'Open the page / attached file in the side panel' },
         { keys: 'Cmd+Wheel', desc: 'Zoom (toolbar +/−/Fit too)' },
         { keys: 'Drag', desc: 'Blank: pan / node: reparent (top=elder, bottom=younger, middle=child)' },
     ] },

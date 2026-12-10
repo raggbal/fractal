@@ -2614,6 +2614,9 @@ var Outliner = (function() {
                     setFocusedNodeId: function (id) { focusedNodeId = id; },
                     getFocusedNodeId: function () { return focusedNodeId; },
                     openPage: function (nodeId) { if (typeof openPage === 'function') openPage(nodeId); },
+                    // spec 20261211-0047-canvas-sidepanel-open: 添付のファイルを開く（📎・Cmd+Enter・Cmd+/）= アウトライナーの 📎 と同じ
+                    // openAttachedFileFromNode（開いた元のノードを覚え、ビューアを ✗ / Esc で閉じたらそのノードへ focus を戻す — focusOriginNode）
+                    openAttachedFile: function (nodeId) { openAttachedFileFromNode(nodeId); },
                     // cmd+enter で md 未添付 node を @page 相当で md 作成+添付する（sidepanel は openPage で開く）
                     makePage: function (nodeId) { if (typeof makePage === 'function') makePage(nodeId); },
                     // FR-MM-FD: mindmap の外部ファイル D&D は outliner の drop 機構を ctx フックで共有する
@@ -9256,6 +9259,21 @@ var Outliner = (function() {
             }
             if (fileNodeIds.length > 0 && host.copyAttachedFilePaths) {
                 host.copyAttachedFilePaths(fileNodeIds);
+            }
+            return;
+        }
+
+        // spec 20261211-0047-canvas-sidepanel-open D3: Cmd+/（Windows・Linux は Ctrl+/）= この node の page（md）・添付のファイルをサイドパネルで
+        // 開く（マインドマップ・キャンバスの Cmd+/ と同じキー。page = openPage = サイドパネルの md・ファイル = openAttachedFileFromNode = Fractal の
+        // ビューアで見られるものはサイドパネルのビューア — Cmd+Enter と同じ開き方）。Cmd+Enter と違って page を作らない。どちらも無い node では
+        // 何もしない（キーは外へ通す — L-20261202-key-routing-across-panes）。押し続けた repeat はキーを止めるだけで開き直さない（開くたびに
+        // サイドパネルの md を読み直して作り直し、戻る履歴を消していた）
+        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === '/') {   // e.key だけ（md のアクションパレットと同じ — e.code は配列で別の字）
+            if ((node.isPage && node.pageId) || node.filePath) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.repeat) { return; }
+                if (node.isPage && node.pageId) { openPage(nodeId); } else { openAttachedFileFromNode(nodeId); }
             }
             return;
         }

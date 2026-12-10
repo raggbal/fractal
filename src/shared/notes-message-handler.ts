@@ -38,6 +38,7 @@ import {
     resolveCanvasLinks, resolveCanvasPastePaths, resolveCanvasLinkTargetPath, saveCanvasImageFile,
     saveCanvasFileData, resolveCanvasFileSrc, resolveCanvasFiles, listCanvasLinkCandidates,
     CanvasPasteImageTarget, CanvasPathLink, CanvasLinkCandidate, readCanvasExportImages,
+    resolveCanvasFileLinkPath, resolveCanvasPageLinkPath,
 } from './notes-canvas-host';
 // spec 20261208-1211-canvas-selection-image: 選んだものの画像のコピー / 保存（VS Code 単体の canvas と同じ関数）
 import { handleCanvasImageExport, defaultNotesExportDir } from './canvas-image-export-host';
@@ -219,6 +220,11 @@ export interface NotesPlatformActions {
     openTreeFileInTab?(id: string, sender: NotesSender): void | Promise<void>;
     /** FR-ONT-02: outliner node の 📎 file 添付を kind='file' タブで開く（nodeId のみ受ける）。 */
     openNodeFileInTab?(nodeId: string, outFilePath: string, sender: NotesSender): void | Promise<void>;
+    /**
+     * spec 20261211-0047-canvas-sidepanel-open D1 / D2: ファイル（絶対パス — 呼ぶ側が note の中の実体か確かめたもの）をサイドパネルの
+     * ビューアで開く（outliner の 📎 と同じ sidePanel.tryOpenViewerPanel。見られないもの・50MB 超は OS の既定のアプリ）
+     */
+    openFileInSidePanel?(absPath: string, sender: NotesSender): void | Promise<void>;
     /** outliner node subtree の Export bundle（FR-EB）。dialog + 出力は export-bundle-host */
     exportOutlinerNodesBundle?(args: { nodeId: string; nodes: unknown[]; srcOutDir: string; srcPagesDir: string; srcFileDir: string }): void;
     /** サイドパネルの sendToChat を処理（テキストエディタで開いて行選択） */
@@ -642,6 +648,26 @@ function canvasNoteFolders(fileManager: NotesFileManager, platform: NotesPlatfor
     const self = fileManager.getMainFolderPath();
     if (!all.some((f) => path.resolve(f) === path.resolve(self))) { all.unshift(self); }
     return all;
+}
+
+/**
+ * spec 20261207-0011-canvas-round2 D3（spec 20261211-0047-canvas-sidepanel-open D1 の新しいタブ・サイドパネルも同じ検査）: ファイルの
+ * カードの src を開ける実体にする。src は canvas の中身（外から作れる — L-20261202-content-links-open-external）なので、この note の直下の
+ * canvas の src が note の files/ の中の普通のファイルのときだけ（`..`・絶対パス・スキームは開かない — resolveCanvasFileSrc）。
+ * 開けなければログ・知らせて null。rel = files/ からの相対パス（'/' 区切り）
+ */
+function canvasFileCardTarget(fileManager: NotesFileManager, platform: NotesPlatformActions, message: any): { abs: string; rel: string } | null {
+    const fp = String(message.filePath || '');
+    const filesDir = fileManager.getMdFilesDirPath();
+    const abs = canvasInThisNote(fileManager, fp) ? resolveCanvasFileSrc(fp, [filesDir], message.src) : null;
+    const rel = abs ? path.relative(filesDir, abs) : '';
+    if (!abs || !rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        // src は中身から来る文字 — 改行などはそのままログに入れない（JSON の文字列にして短く）
+        console.warn(`[NotesMessageHandler] ${String(message.type)} refused (not in the note files/ or missing):`, JSON.stringify(String(message.src ?? '').slice(0, 200)));
+        platform.showErrorMessage?.(tOr('fileNotFoundOrUnsafe', 'File not found or path is unsafe'));
+        return null;
+    }
+    return { abs, rel: rel.split(path.sep).join('/') };
 }
 
 /**
@@ -1758,6 +1784,9 @@ export async function handleNotesMessage(
                     platform.saveLastOpenedFile(filePath);
                 }
                 const data = JSON.parse(content);
+                // spec 20261211-0047-back-forward-browser-like D3: 作ったものもメインペインに開いたものとして Recent に記録する
+                //（notesCreateCanvasFile と同じ。Back / Forward の道はこれで伸びる）
+                fileManager.recordFileHistory(filePath, 'main');
                 sendFileListWithStructure(fileManager, sender, filePath);
                 sender.postMessage({ type: 'updateData', kind: 'out', data, fileChangeId: fileManager.getFileChangeId(), outFileKey: fileManager.getCurrentFilePath() });
             }
@@ -1772,6 +1801,7 @@ export async function handleNotesMessage(
                 if (platform.saveLastOpenedFile) {
                     platform.saveLastOpenedFile(filePath);
                 }
+                fileManager.recordFileHistory(filePath, 'main');   // spec 20261211-0047 D3（notesCreateFile と同じ）
                 sendFileListWithStructure(fileManager, sender, filePath);
                 sender.postMessage({
                     type: 'updateData',
@@ -1938,18 +1968,41 @@ export async function handleNotesMessage(
         // L-20261202-content-links-open-external）なので、この note の直下の canvas の src が note の files/ の中の普通のファイルのときだけ
         //（`..`・絶対パス・スキームは開かない — resolveCanvasFileSrc）、ツリーの添付と同じ開き方（Fractal のビューア / それ以外は OS の既定）で開く
         case 'notesOpenCanvasFile': {
-            const fp = String(message.filePath || '');
-            const filesDir = fileManager.getMdFilesDirPath();
-            const abs = canvasInThisNote(fileManager, fp) ? resolveCanvasFileSrc(fp, [filesDir], message.src) : null;
-            const rel = abs ? path.relative(filesDir, abs) : '';
-            if (!abs || !rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-                // src は中身から来る文字 — 改行などはそのままログに入れない（JSON の文字列にして短く）
-                console.warn('[NotesMessageHandler] notesOpenCanvasFile refused (not in the note files/ or missing):', JSON.stringify(String(message.src ?? '').slice(0, 200)));
-                platform.showErrorMessage?.(tOr('fileNotFoundOrUnsafe', 'File not found or path is unsafe'));
+            const target = canvasFileCardTarget(fileManager, platform, message);
+            if (!target) { break; }
+            if (typeof platform.openNoteFilesExternal === 'function') {
+                await platform.openNoteFilesExternal(target.rel, sender);
+            }
+            break;
+        }
+
+        // spec 20261211-0047-canvas-sidepanel-open D1: ファイルのカードの「新しいタブで開く」= ツリーの添付の「新しいタブで開く」と同じ
+        //（webview 内の kind 'file' のタブ — openFileInWebviewTab。Recent は main — openTreeFileInTab と同じ）。タブで見られないもの（ビューアの
+        // 対象外・50MB 超 — openFileInWebviewTab が false）は「開く」と同じ開き方（OS の既定）。どちらも canvas は今のタブに残る
+        case 'notesOpenCanvasFileInNewTab': {
+            const target = canvasFileCardTarget(fileManager, platform, message);
+            if (!target) { break; }
+            fileManager.flushSave();
+            if (platform.openFileInWebviewTab?.(target.abs, 'file') === true) {
+                fileManager.recordViewerFileHistory(target.abs, 'main');
+                sendFileListWithStructure(fileManager, sender);
                 break;
             }
             if (typeof platform.openNoteFilesExternal === 'function') {
-                await platform.openNoteFilesExternal(rel.split(path.sep).join('/'), sender);
+                await platform.openNoteFilesExternal(target.rel, sender);
+            }
+            break;
+        }
+
+        // spec 20261211-0047-canvas-sidepanel-open D1 / D2: ファイルのカードの「サイドパネルで開く」・Cmd/Ctrl+/ = サイドパネルのビューア
+        //（outliner の 📎 と同じ — openFileInSidePanel。Recent は side — sidePanel の記録の 1 か所）。canvas はメインペインに残る
+        case 'notesOpenCanvasFileInSidePanel': {
+            const target = canvasFileCardTarget(fileManager, platform, message);
+            if (!target) { break; }
+            if (typeof platform.openFileInSidePanel === 'function') {
+                await platform.openFileInSidePanel(target.abs, sender);
+            } else if (typeof platform.openNoteFilesExternal === 'function') {
+                await platform.openNoteFilesExternal(target.rel, sender);   // サイドパネルの無い面: 「開く」と同じ
             }
             break;
         }
@@ -1966,19 +2019,69 @@ export async function handleNotesMessage(
         }
 
         // D7: リンクカードの Cmd/Ctrl+クリック = webview 内の新しいタブで開く（md / .out / canvas。node・page はその .out）。
-        // 開けないもの（file リンク・見つからない）は通常の openLink（In-App リンクの解決）に回す
+        // spec 20261211-0047-canvas-sidepanel-open D1: この note のツリーの添付のリンクは kind 'file' のタブ（ファイルのカードと同じ —
+        // 今までは通常の開き方 = canvas の今のタブに出していた）。開けないもの（タブで見られない添付・別の note・見つからない）は
+        // 通常の openLink（In-App リンクの解決）に回す
         case 'notesOpenCanvasLinkInNewTab': {
             const href = String(message.href || '');
             // D2: リンクカードは In-App リンクだけ。ほかの scheme（file:// の .app・vscode:// など）は OS に渡さない
             //（中身は canvas のファイル・貼った clip から来る — 外から作れる）
             if (!href.startsWith('fractal://')) { break; }
-            const target = resolveCanvasLinkTargetPath(canvasNoteFolders(fileManager, platform), href);
+            const folders = canvasNoteFolders(fileManager, platform);
+            const target = resolveCanvasLinkTargetPath(folders, href);
             const sameNote = !!target && path.resolve(path.dirname(target.filePath)) === path.resolve(fileManager.getMainFolderPath());
+            const fileTarget = target ? null : resolveCanvasFileLinkPath(folders, href);
+            const sameNoteFile = !!fileTarget && path.resolve(fileTarget.folder) === path.resolve(fileManager.getMainFolderPath());
             if (target && sameNote) {
                 fileManager.flushSave();
                 sender.postMessage({ type: 'openInWebviewTab', filePath: target.filePath, kind: target.kind });
+                break;
+            }
+            if (fileTarget && sameNoteFile) {
+                fileManager.flushSave();
+                if (platform.openFileInWebviewTab?.(fileTarget.filePath, 'file') === true) {
+                    fileManager.recordViewerFileHistory(fileTarget.filePath, 'main');   // ファイルのカードの新しいタブと同じ
+                    sendFileListWithStructure(fileManager, sender);
+                    break;
+                }
+            }
+            platform.navigateInAppLink?.(href);
+            break;
+        }
+
+        // spec 20261211-0047-canvas-sidepanel-open D1 / D2: リンクカードの「サイドパネルで開く」・Cmd/Ctrl+/ = 送ってきた panel のサイドパネル
+        //（canvas はメインペインに残る）。登録したどの note のものも。md・page = サイドパネルの md（アウトライナーの page と同じ
+        // openPageInSidePanel — page も host の navigateInAppLink には回さない: あれは見えている最初の panel に開く）・ツリーの添付 = サイドパネルの
+        // ビューア（openFileInSidePanel）。見つからないもの（登録していない note も）は知らせるだけ（navigateInAppLink に回すと、知らせる前に
+        // サイドパネルを閉じてメインペインで開こうとし、別の note なら画面をその note に切り替えていた）。.out・node・canvas はサイドパネルに
+        // 出せない（webview は出さない）— 何もしない
+        case 'notesOpenCanvasLinkInSidePanel': {
+            const href = String(message.href || '');
+            if (!href.startsWith('fractal://')) { break; }   // D2（L-20261202-content-links-open-external）
+            let parsed: any = null;
+            try { parsed = InAppLinkCjs.parseFractalLink(href); } catch { parsed = null; }
+            const folders = canvasNoteFolders(fileManager, platform);
+            if (parsed && parsed.fileId) {
+                const fileTarget = resolveCanvasFileLinkPath(folders, href);
+                if (fileTarget && typeof platform.openFileInSidePanel === 'function') {
+                    await platform.openFileInSidePanel(fileTarget.filePath, sender);
+                } else if (fileTarget) {
+                    platform.navigateInAppLink?.(href);   // サイドパネルの無い面: 通常の開き方（実体はある）
+                } else {
+                    platform.showErrorMessage?.(tOr('fileNotFound', 'File not found'));
+                }
+                break;
+            }
+            if (!parsed || (!parsed.mdFileId && !parsed.pageId)) {
+                console.warn('[NotesMessageHandler] notesOpenCanvasLinkInSidePanel ignored (not an md / page / file link):', JSON.stringify(href.slice(0, 200)));
+                break;
+            }
+            const target = parsed.mdFileId ? resolveCanvasLinkTargetPath(folders, href) : null;
+            const mdPath = parsed.mdFileId ? (target && target.kind === 'md' ? target.filePath : null) : resolveCanvasPageLinkPath(folders, href);
+            if (mdPath) {
+                platform.openPageInSidePanel(mdPath);
             } else {
-                platform.navigateInAppLink?.(href);
+                platform.showErrorMessage?.(tOr('fileNotFound', 'File not found'));
             }
             break;
         }
@@ -2655,6 +2758,8 @@ export async function handleNotesMessage(
             // Recent click はメインで開く（D4）。D3: Back / Forward からの open（noHistory）は記録しない
             if (!message.noHistory) { fileManager.recordViewerFileHistory(histAbs, 'main'); }
             await platform.historyOpenFile?.(histAbs, sender);
+            // spec 20261211-0047-back-forward-browser-like D1: 記録した Recent を画面へ（webview の Back / Forward の道はこれで伸びる）
+            if (!message.noHistory) { sendFileListWithStructure(fileManager, sender); }
             break;
         }
         case 'historyOpenInSidePanel': {

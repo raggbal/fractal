@@ -306,7 +306,7 @@ Fractal Note organizes information into **notes**. Just register any folder from
 - **Full-text search** — Search across every outline, subpage, and standalone markdown file in the note — **and inside attached PDF / Word / Excel / PowerPoint files, plus any text-based attachment (HTML, JSON, CSV, source code, …)** — with page / slide / sheet-cell hit locations and backlinks to the referencing nodes. Streaming results, click to jump
 - **Filter by file type** — start the query with `ext:` to narrow the search: `ext:pdf invoice` searches only PDFs, `ext:pdf,docx report` covers both, `ext:md` / `ext:out` limit to markdown or outlines. Case and a leading dot don't matter (`ext:PDF` = `ext:.pdf`); put `ext:` anywhere else in the query and it's treated as literal text. The same syntax works in the `fractal-search` CLI (combines with `--scope`)
 - **Tabs** — Switch between outliners and markdown files inside a note with browser-like tabs. Tab names follow the title / H1, and you can right-click an md tab to open it as a VS Code tab as well
-- **Recent** — Jump back to a recently opened file with one click — markdowns and outlines, plus linked folders (🔗) and viewer/attachment files (📎)
+- **Recent** — Jump back to a recently opened file with one click — markdowns and outlines, plus linked folders (🔗) and viewer/attachment files (📎). The `<` `>` at the top of the Notes panel work like a browser's Back / Forward: go back, open something else, and Back returns to where you were (the forward part is dropped; the Recent list still keeps everything you opened). Like a browser's downloads, files that open in another app (ones Fractal can't show) stay in Recent but aren't Back / Forward steps
 - **Daily Notes** — One-click daily journal. Auto-creates a year/month/day hierarchy, with `<` `>` navigation and a calendar picker
 - **In-app links** — Copy a link to any node or page (right-click a node / tree item → **Copy In-App Link**, or 🔗 in the side-panel header) and paste it anywhere in Fractal Note. Click to jump
 - **Cross-note copy & paste with assets** — Copy markdown containing images, 📎 attachments, or subpage links and paste it into another note (md or outliner): the linked files are duplicated into the destination note and links keep working. Pasting into an outliner turns whole-line links into proper attachment / image / page nodes
@@ -458,6 +458,7 @@ Tables have an Excel-like **select mode** (click a cell to enter it):
 | `Shift+Cmd+Enter` | Open / close subtext (note) |
 | `Tab` / `Shift+Tab` | Indent / outdent (multi-select supported) |
 | `Cmd+Enter` | Open the page (creates one if missing; file attachments open in an external app) |
+| `Cmd+/` | Open the page or the attached file in the side panel (never creates a page; files Fractal can't show open in their app) |
 | `↑` / `↓`, `Shift+↑/↓` | Move between nodes / extend multi-selection |
 | `Cmd+Shift+↑/↓` | Move node up / down |
 | `←` / `→` | Collapse / expand (at start / end of line) |
@@ -506,6 +507,7 @@ Date columns: type digits (`20261106` → `2026-11-06`) or use the calendar / cl
 | `Option+↑/↓` | Swap with sibling |
 | `Cmd+Shift+L` | Cycle layout (radial → right → left → balanced) |
 | `Cmd+Enter` | Open / create the page |
+| `Cmd+/` | Open the page / attached file in the side panel |
 | `Cmd+Shift+X` / `Cmd+Shift+Option+X` | Add / toggle checkbox — remove checkbox |
 | `Cmd+C` / `Cmd+X` / `Cmd+V` | Copy / cut the node with all descendants / paste as children of the focused node (same asset rules as the outliner) |
 | `Cmd+V` (image in clipboard) | Attach a pasted image to the node |

@@ -223,13 +223,15 @@ test.describe('AC-3 Back / Forward（webview）', () => {
         expect(await state(page)).toMatchObject({ back: true, fwd: false, current: 0 });
     });
 
-    test('AC-3 新しく開くと先頭に足されて位置が先頭に戻る（先の履歴は消さない）', async ({ page }) => {
+    // 「先の履歴は消さない」は Back / Forward の道について superseded by 20261211-0047-back-forward-browser-like D1（道は
+    // back-forward-browser-like.spec.ts）。ここは Recent の一覧が消えないことと、位置が新しく開いたものに移ること
+    test('AC-3 新しく開くと先頭に足されて位置が先頭に戻る（Recent の一覧は消さない）', async ({ page }) => {
         await setupPage(page);
         await page.locator('#notesHistoryBack').click();
         await page.locator('#notesHistoryBack').click();
         expect((await state(page)).current).toBe(3);
-        // host が新しい open を記録して再描画（先頭に e.md）
-        const next = [{ kind: 'note-md', id: '/n/e.md', title: 'e', ts: 9, pane: 'main' }, ...H];
+        // host が新しい open を記録して再描画（先頭に e.md。この画面で記録した行には host が openedHere を付ける — 20261211-0047 D3）
+        const next = [{ kind: 'note-md', id: '/n/e.md', title: 'e', ts: 9, pane: 'main', openedHere: true }, ...H];
         await page.evaluate((h) => { (window as any).__notesHistoryPanel.render(h); }, next);
         expect(await state(page)).toEqual({ back: true, fwd: false, current: 0, currentCount: 1 });
         expect(await page.locator('#sidePanelHistoryList .side-panel-history-item').count()).toBe(6);
@@ -253,7 +255,7 @@ test.describe('AC-3 Back / Forward（webview）', () => {
     test('AC-3 0 件 / 1 件では Back / Forward とも disabled', async ({ page }) => {
         await setupPage(page, []);
         expect(await state(page)).toMatchObject({ back: false, fwd: false });
-        await page.evaluate(() => { (window as any).__notesHistoryPanel.render([{ kind: 'note-md', id: '/n/a.md', title: 'a', ts: 1, pane: 'main' }]); });
+        await page.evaluate(() => { (window as any).__notesHistoryPanel.render([{ kind: 'note-md', id: '/n/a.md', title: 'a', ts: 1, pane: 'main', openedHere: true }]); });
         expect(await state(page)).toMatchObject({ back: false, fwd: false, current: 0 });
     });
 });

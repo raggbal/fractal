@@ -815,9 +815,11 @@ export class NotesEditorProvider {
                     if (await sidePanel.tryOpenViewerPanel(absPath)) { return; }
                 } catch { /* 縮退 */ }
                 await openLocalFileSmart(absPath); // viewer 不能時は外部起動（remote はダウンロード）に縮退
+                postHistoryRefresh();   // spec 20261211-0047 D1: folderViewOpen が記録した Recent を画面へ（viewer で開けば onViewerOpened が送る）
             },
             openExternal: async (absPath) => {
                 await openLocalFileSmart(absPath);
+                postHistoryRefresh();   // spec 20261211-0047 D1（同上 — 外のアプリで開いたとき）
             },
             ensureResourceRoot: (rootAbs) => {
                 // ensureResourceRootForFile は dirname(filePath) を union するため、
@@ -2202,7 +2204,8 @@ export class NotesEditorProvider {
                     }
                     await openNotesMdAttachmentViaSidePanel({
                         tryOpenSidePanelViewer: (abs) => sidePanel.tryOpenViewerPanel(abs),
-                        openExternal: (abs) => { void openLocalFileSmart(abs); },
+                        // spec 20261211-0047 D1: viewer で開けば onViewerOpened が画面へ送る。外のアプリで開いたときはここで送る
+                        openExternal: (abs) => { void openLocalFileSmart(abs); postHistoryRefresh(); },
                     }, resolvedUri.fsPath);
                 }
             },
@@ -2754,6 +2757,7 @@ export class NotesEditorProvider {
                     return;
                 }
                 fileManager.recordViewerFileHistory(p, 'main'); // FR-RCT-02/03: tree file open を Recent に記録（note 面 viewer = main）
+                postHistoryRefresh();   // spec 20261211-0047-back-forward-browser-like D1: 記録した Recent を画面へ（Back / Forward の道はこれで伸びる）
                 if (this.tryShowNoteViewer(panel, senderRef, p)) { return; }
                 await openLocalFileSmart(p);
             },
@@ -2767,6 +2771,7 @@ export class NotesEditorProvider {
                     return;
                 }
                 fileManager.recordViewerFileHistory(p, 'main'); // 既存 openTreeFileExternal と同じ Recent 記録（file タブ = main）
+                postHistoryRefresh();   // spec 20261211-0047 D1（openTreeFileExternal と同じ）
                 if (openFileInWebviewTabImpl(p, 'file')) { return; }
                 await openLocalFileSmart(p);
             },
@@ -2788,8 +2793,25 @@ export class NotesEditorProvider {
                     vscode.window.showErrorMessage(t('fileNotFound'));
                     return;
                 }
+                fileManager.recordViewerFileHistory(safeFilePath, 'main'); // openTreeFileInTab と同じ Recent 記録（file タブ = main）
+                postHistoryRefresh();   // spec 20261211-0047 D1（openTreeFileInTab と同じ。外のアプリで開くものは webview の道に載らない — D3）
                 if (openFileInWebviewTabImpl(safeFilePath, 'file')) { return; }
                 await openLocalFileSmart(safeFilePath);
+            },
+            // spec 20261211-0047-canvas-sidepanel-open D1 / D2: キャンバスのファイルのカード・ツリーの添付のリンクカードをサイドパネルの
+            // ビューアで開く（outliner の 📎 と同じ tryOpenViewerPanel — Recent の記録は onViewerOpened の 1 か所）。見られないもの（対象外・
+            // 50MB 超）・例外は OS の既定のアプリ（remote はダウンロード）。別の note の添付もあるので resource root を足してから
+            //（historyOpenInSidePanel と同じ）。absPath は nmh が note の files/ の中の実体と確かめたもの
+            openFileInSidePanel: async (absPath: string, _senderRef: NotesSender) => {
+                if (!absPath || !fs.existsSync(absPath)) {
+                    vscode.window.showErrorMessage(t('fileNotFound'));
+                    return;
+                }
+                this.ensureResourceRootForFile(panel, absPath);
+                try {
+                    if (await sidePanel.tryOpenViewerPanel(absPath)) { return; }
+                } catch { /* 縮退 — ARCH-5 */ }
+                await openLocalFileSmart(absPath);
             },
             // FR-RCT-02/03: Recent click（kind='file'）— clamp は nmh 側（note/link root 配下のみ）
             historyOpenFile: async (absPath: string, senderRef: NotesSender) => {
@@ -2821,6 +2843,7 @@ export class NotesEditorProvider {
                     return;
                 }
                 fileManager.recordViewerFileHistory(p, 'main'); // FR-RCT-02/03: 検索ヒット open を Recent に記録（note 面 viewer = main）
+                postHistoryRefresh();   // spec 20261211-0047 D1（openTreeFileExternal と同じ。canvas のファイルのカードもここ）
                 if (this.tryShowNoteViewer(panel, senderRef, p, { findQuery, locHint })) { return; }
                 await openLocalFileSmart(p);
             },
@@ -4165,10 +4188,20 @@ export class NotesEditorProvider {
                 vscode.window.showWarningMessage('Invalid in-app link (path outside note folder)');
                 return;
             }
+            // spec 20261211-0047-back-forward-browser-like D1: ツリーの添付の click（openTreeFileExternal）と同じく Recent に記録し（note 面の
+            // viewer = main。外のアプリで開いても記録 — FR-RCT-03）、画面へ送る（webview の Back / Forward の道は Recent に積まれたもので伸びる）
+            entry.fileManager.recordViewerFileHistory(filePath, 'main');
             // viewer 対象なら note 面 viewer（例外/50MB 超/対象外は openExternal に縮退 — FR-FV-07/ARCH-5）
             if (!this.tryShowNoteViewer(entry.panel, entry, filePath)) {
                 await vscode.env.openExternal(vscode.Uri.file(filePath));
             }
+            entry.postMessage({
+                type: 'notesFileListChanged',
+                fileList: entry.fileManager.listFiles(),
+                structure: entry.fileManager.getStructureForWebview(),
+                currentFile: entry.fileManager.getCurrentFilePath(),
+                noteFolderName: path.basename(folderPath),
+            });
             return;
         }
         if (params.mdFileId) {

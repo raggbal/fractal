@@ -422,6 +422,22 @@ class EditorInstance {
         return EditorInstance.instances[0]; // fallback: main
     }
 
+    /**
+     * spec 20261211-0047-canvas-sidepanel-open: keydown の target が md の editor のものか — どれかの instance の container の中・その instance が
+     * 入っているサイドパネルの枠（.side-panel — ヘッダーのボタン・目次は container の外）の中・その instance が body に足したパレット /
+     * パネルの中、または focus の無い body（VS Code のキーの転送の間 — getActiveInstance の fallback と同じ）。
+     * ほかの面（キャンバス・アウトライナー・マインドマップ）の中なら false
+     */
+    static ownsKeyTarget(target) {
+        if (!target || target === document || target === document.body || target === document.documentElement) return true;
+        return EditorInstance.instances.some(function(inst) {
+            var frame = inst.container && typeof inst.container.closest === 'function' ? inst.container.closest('.side-panel') : null;
+            return [inst.container, frame, inst._commandPaletteEl, inst._actionPanelEl, inst._tableToolbarEl].some(function(el) {
+                return !!el && typeof el.contains === 'function' && el.contains(target);
+            });
+        });
+    }
+
     // ===== Constructor =====
     constructor(container, hostBridge, options = {}) {
         this.container = container;
@@ -18417,6 +18433,12 @@ class EditorInstance {
                 + ' activeElement=' + document.activeElement.tagName + '.' + document.activeElement.className
                 + ' _lastKnownActive=' + (EditorInstance._lastKnownActive ? EditorInstance.instances.indexOf(EditorInstance._lastKnownActive) : 'null'));
         }
+        // spec 20261211-0047-canvas-sidepanel-open D2 / D3: ほかの面（キャンバス・アウトライナー・マインドマップ）に focus がある修飾キー
+        //（Cmd/Ctrl+/・+N・+B・+1・+T …。_handleGlobalShortcut のショートカットは全部 Cmd/Ctrl つき）は md の editor に効かせない。
+        // その面が処理しなかったキーを、focus の無いサイドパネル・隠れた面の md が拾って（getActiveInstance が focus の無い instance に倒れる）
+        // パレット・アクションパネルを出したり、ほかの面の contenteditable に書式を当てたりしていた（L-20261202-key-routing-across-panes —
+        // document の受け口は focus が自分にあるかを見る）。focus の無い body（VS Code のキーの転送の間）は今までどおり通す — ownsKeyTarget
+        if ((e.ctrlKey || e.metaKey) && !EditorInstance.ownsKeyTarget(e.target)) return;
         if (inst && inst._handleGlobalShortcut) inst._handleGlobalShortcut(e);
     });
 

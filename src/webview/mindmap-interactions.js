@@ -561,10 +561,14 @@ var MindmapInteractions = (function() {
             //   [J] isPage (md 添付) → openPage = side panel md editor で開く (既存)。
             //   [I] filePath (file 添付) → host.openAttachedFile = 外部アプリで開く (新規追加)。
             //   isPage と filePath は相互排他 (data-model §4.2)。
+            // spec 20261211-0047-canvas-sidepanel-open: 添付は ctx.openAttachedFile（outliner の 📎 と同じ openAttachedFileFromNode — 開いた元の
+            // ノードを覚え、ビューアを ✗ / Esc で閉じたらそのノードへ focus を戻す）。ctx に無い面は host を直接（今までどおり）
+            var openAttached = ctx.openAttachedFile ? ctx.openAttachedFile
+                : (host && typeof host.openAttachedFile === 'function' ? function (id) { host.openAttachedFile(id); } : null);
             if (mod && e.key === 'Enter') {
                 e.preventDefault();
                 if (node && node.isPage && ctx.openPage) { ctx.openPage(nodeId); }
-                else if (node && node.filePath && host && typeof host.openAttachedFile === 'function') { host.openAttachedFile(nodeId); }
+                else if (node && node.filePath && openAttached) { openAttached(nodeId); }
                 else if (node && ctx.makePage && ctx.openPage) {
                     // md もファイルも添付なし → @page 相当で md を作成+添付し sidepanel で開く
                     // (outliner と同挙動, sprint 20260721-134546)。画像だけの node でも md 化する。
@@ -572,6 +576,21 @@ var MindmapInteractions = (function() {
                     // + renderTree）。host メッセージ FIFO で直後の openPage(openPageInSidePanel)は md 作成後に届く。
                     ctx.makePage(nodeId);
                     ctx.openPage(nodeId);
+                }
+                return;
+            }
+            // spec 20261211-0047-canvas-sidepanel-open D3: Cmd+/（Windows・Linux は Ctrl+/）= 選んだノードの page（md）・添付のファイルを
+            // サイドパネルで開く（アウトライナー・キャンバスの Cmd+/ と同じ。page = openPage = サイドパネルの md・ファイル = openAttached =
+            // Fractal のビューアで見られるものはサイドパネルのビューア — Cmd+Enter・📎 と同じ開き方）。Cmd+Enter と違って page を作らない。
+            // どちらも無いノード・中心（タイトル）では何もしない（キーは外へ通す — L-20261202-key-routing-across-panes）。
+            // 押し続けた repeat はキーを止めるだけで開き直さない（開くたびにサイドパネルの md を読み直して作り直し、戻る履歴を消していた）
+            if (mod && !e.shiftKey && !e.altKey && e.key === '/') {   // e.key だけ（md のアクションパレットと同じ — e.code は配列で別の字）
+                var openSide = (node && node.isPage && node.pageId && ctx.openPage) ? function () { ctx.openPage(nodeId); }
+                    : (node && node.filePath && openAttached) ? function () { openAttached(nodeId); } : null;
+                if (openSide) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) { openSide(); }
                 }
                 return;
             }

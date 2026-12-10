@@ -267,11 +267,12 @@ test.describe('R2-AC-2 host: ファイルのカードを開く', () => {
 
         // 実体があるか（「見つかりません」— 開けない src も missing）
         await e.send({ type: 'notesResolveCanvasFiles', filePath: e.cv, srcs: ['files/報告書.pdf', 'files/none.pdf', `../${secret}`, 'files/Tool.app', 7] });
+        // spec 20261211-0047-canvas-sidepanel-open D1: viewer = Fractal のビューア（サイドパネル）で見られるか（見つからないものも拡張子で）
         expect(e.reply('canvasFilesResolved').results).toEqual([
-            { src: 'files/報告書.pdf', missing: false, size: PDF.length },
-            { src: 'files/none.pdf', missing: true },
-            { src: `../${secret}`, missing: true },
-            { src: 'files/Tool.app', missing: true },
+            { src: 'files/報告書.pdf', missing: false, size: PDF.length, viewer: true },
+            { src: 'files/none.pdf', missing: true, viewer: true },
+            { src: `../${secret}`, missing: true, viewer: true },
+            { src: 'files/Tool.app', missing: true, viewer: false },
         ]);
         expect(e.reply('canvasFilesResolved').filePath).toBe(e.cv);
         await e.send({ type: 'notesResolveCanvasFiles', filePath: path.join(other, 'x.canvas'), srcs: ['files/報告書.pdf'] });
@@ -382,7 +383,8 @@ test.describe('R2-AC-2 host: VS Code 単体の canvas', () => {
 
         await env.state.receive!({ type: 'resolveCanvasFiles', srcs: ['files/a.pdf', 'files/none.pdf', '../board.canvas'] });
         expect(env.state.posted.find((m) => m.type === 'canvasFilesResolved').results).toEqual([
-            { src: 'files/a.pdf', missing: false, size: PDF.length }, { src: 'files/none.pdf', missing: true }, { src: '../board.canvas', missing: true },
+            { src: 'files/a.pdf', missing: false, size: PDF.length, viewer: true }, { src: 'files/none.pdf', missing: true, viewer: true },
+            { src: '../board.canvas', missing: true, viewer: false },
         ]);
     });
 });

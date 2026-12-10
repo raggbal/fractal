@@ -486,6 +486,10 @@ var MindmapRender = (function() {
                 iconEl.style.cursor = 'pointer';
                 iconEl.addEventListener('click', function(ev) {
                     ev.stopPropagation();
+                    // spec 20261211-0047-canvas-sidepanel-open: outliner の 📎 と同じ openAttachedFileFromNode（ctx.openAttachedFile — 開いた元の
+                    // ノードを覚え、ビューアを ✗ / Esc で閉じたらそのノードへ focus を戻す）。ctx に無い面は host を直接（今までどおり）
+                    var c = _lastCtx && _lastCtx.ctx;
+                    if (c && typeof c.openAttachedFile === 'function') { c.openAttachedFile(nid); return; }
                     var h = _lastCtx && _lastCtx.host;
                     if (h && typeof h.openAttachedFile === 'function') { h.openAttachedFile(nid); }
                 });
