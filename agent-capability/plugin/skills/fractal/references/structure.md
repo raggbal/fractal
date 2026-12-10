@@ -219,6 +219,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 | `rootIds` | string[] | トップレベルノード ID 列（順序付き） |
 | `nodes` | Record<string, Node> | 全ノードの辞書 |
 | `viewMode` / `gantt` | string / object \| undefined | 表示モード（`"database"` / `"mindmap"` / `"gantt"`、無ければアウトライナー）と Gantt Mode の設定 `{ start, end, assignee, scale }`（開始日・終了日・担当者に使う Database Mode の列 `columns` の id。値はノードの `columnValues`）。依存関係はノードの `gantt.deps`（前のタスクのノード id の並び — spec 20261207-1301-outliner-gantt）。Gantt が足す列の id は `col_gantt_start` / `col_gantt_end` / `col_gantt_assignee`（初めて日付を書くときに足す）。親と子のあいだ・輪になる依存関係は予定の計算に使われない（画面では赤い破線）。MCP はどれも変えず、ノードを足しても残す |
+| `columns`（DB リンク列） | object[] \| undefined | Database Mode の列。`type: "dblink"` の列（試験中 — spec 20261207-1302-outliner-db-link）は `{ id, type: "dblink", name, width, target }` で、`target` は相手の `.out` の In-App リンク（`fractal://note/<note>/<outId>`。自分自身の `.out` でもよい）。セルはノードの `columnValues[列の id]` = 相手のノード id の並び（文字は持たない）。**ノードの id はほかの `.out` の DB リンク列から指されることがある**ので、ノードを動かすときは id を保つ操作（move）を使い、消して足し直さない（指していたセルは「見つかりません」になる）。MCP は columns と columnValues をそのまま写す |
 
 ### ノード ID 規約
 

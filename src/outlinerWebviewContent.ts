@@ -107,6 +107,10 @@ export function getOutlinerWebviewContent(
     // （window.__batchPayload）。notes-file-panel / notes-folder-view / outliner が消費するため前に注入。
     const batchPayloadScript = fs.readFileSync(
         path.join(__dirname, 'shared', 'batch-payload.js'), 'utf8');
+    // spec 20261207-1302-outliner-db-link: In-App リンクの正典（window.InAppLinkUtils）。outliner.js が自分の .out のリンク
+    // （自分自身が相手の DB リンク列か）を作るのに使う。Notes の notesWebviewContent.ts と同じもの。ハーネス build-standalone-outliner.js にも登録
+    const inAppLinkUtilsScript = fs.readFileSync(
+        path.join(__dirname, 'shared', 'inapp-link-utils.js'), 'utf8');
 
     const linkParserScript = fs.readFileSync(
         path.join(__dirname, 'shared', 'markdown-link-parser.js'), 'utf8');
@@ -280,6 +284,7 @@ export function getOutlinerWebviewContent(
     <script nonce="${nonce}">${dragEnterAcceptScript}</script>
     <script nonce="${nonce}">${menuPlacementScript}</script>
     <script nonce="${nonce}">${batchPayloadScript}</script>
+    <script nonce="${nonce}">${inAppLinkUtilsScript}</script>
     <script nonce="${nonce}">${htmlMdConverterScript}</script>
     <script src="${mermaidUri}"></script>
     <script src="${katexJsUri}"></script>

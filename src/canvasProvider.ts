@@ -11,7 +11,10 @@ import { isViewerTarget, VIEWER_SIZE_LIMIT, viewerViewType } from './shared/view
 import {
     resolveCanvasLinks, resolveCanvasPastePaths, saveCanvasImageFile, saveCanvasFileData, resolveCanvasFileSrc, resolveCanvasFiles,
     listCanvasLinkCandidates, CANVAS_MAX_RESOLVE, CanvasLinkInfo, CanvasPathLink, CanvasPasteImageTarget, CanvasLinkCandidate,
+    readCanvasExportImages,
 } from './shared/notes-canvas-host';
+// spec 20261208-1211-canvas-selection-image: 選んだものの画像のコピー / 保存（Notes の message handler と同じ関数）
+import { handleCanvasImageExport } from './shared/canvas-image-export-host';
 // spec 20261207-1143-canvas-icon-libraries: アイコン集の正典（Notes の message handler と同じ関数）
 import { listCanvasIconLibraries, readCanvasIconThumbs, placeCanvasIcon } from './shared/canvas-icon-libraries';
 import { canonicalPath } from './shared/linkedfd-boundary';
@@ -351,6 +354,29 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                     case 'openCanvasIconSettings':
                         await vscode.commands.executeCommand('workbench.action.openSettings', 'fractal.canvas.iconLibraries');
                         break;
+
+                    case 'requestCanvasExportImages': {
+                        // spec 20261208-1211-canvas-selection-image D6: 書き出しに埋め込む画像。読むのは webview が見られる範囲（この .canvas の
+                        // フォルダ・画像のフォルダ — localResourceRoots と同じ）の実体で、中身が画像の形のものだけ（正典 readCanvasExportImages）
+                        const requestId = typeof message.requestId === 'string' ? message.requestId : null;
+                        let images: unknown[] = [];
+                        try {
+                            images = await readCanvasExportImages(document.uri.fsPath, [path.dirname(document.uri.fsPath), this.getImageDirPath(document)],
+                                Array.isArray(message.srcs) ? message.srcs : []);
+                        } catch (e) {
+                            console.error('[Canvas] requestCanvasExportImages failed:', e);
+                        }
+                        post({ type: 'canvasExportImages', requestId, images });
+                        break;
+                    }
+
+                    case 'exportCanvasImage': {
+                        // D2 / D4 / D8: コピー（OS の clipboard — 写せなければ webview が保存を勧める）・保存（保存の画面 — 既定は .canvas のフォルダ）
+                        const requestId = typeof message.requestId === 'string' ? message.requestId : null;
+                        const result = await handleCanvasImageExport(message, { defaultDir: path.dirname(document.uri.fsPath), fallbackName: stem });
+                        post({ type: 'canvasImageExported', requestId, ...result });
+                        break;
+                    }
                 }
             })
         );

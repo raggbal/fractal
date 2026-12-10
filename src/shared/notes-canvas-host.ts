@@ -14,6 +14,8 @@
  *   .out の page + md のサブページ。絞るのは webview）。Notes の message handler と VS Code 単体の custom editor が同じ関数を呼ぶ
  * - spec 20261207-1143-canvas-icon-libraries D2: writeCanvasImageData（アイコン集の SVG / PNG の中身を images/ へ書く — 書き方は画像と同じ
  *   writeCanvasImageBuffer。集の検査・読む・名前は canvas-icon-libraries.ts）
+ * - spec 20261208-1211-canvas-selection-image D6: readCanvasExportImages（選んだものの書き出しに埋め込む画像を、canvas のフォルダの中の
+ *   実体・中身が画像の形のものだけ data URL で返す）
  *
  * リンクは登録した全一覧の和集合で解決する（20261026-1555-fractal-notes-json#D10）。リンクの解決は読み取りだけで、outline.note は書かない
  * （NotesFileManager は構造を読むと outline.note を書き戻すことがあるので使わない。台帳から外れた canvas を戻すのは呼ぶ側 — prepare）。
@@ -824,4 +826,166 @@ function readCanvasImageSource(abs: string): { buffer: Buffer } | { error: 'not-
     const r = readRegularFileLimited(abs, CANVAS_MAX_IMAGE_BYTES);
     if ('error' in r) { return r; }
     return looksLikeImage(r.buffer) ? r : { error: 'not-image' };
+}
+
+// ── 選んだものを画像に（spec 20261208-1211-canvas-selection-image D6）──
+
+/**
+ * 書き出しに埋め込む画像の合わせた大きさの上限（読んだバイト。1 枚は CANVAS_MAX_IMAGE_BYTES — 貼り付けと同じ 20MB）。webview へは base64（約
+ * 1.33 倍）の 1 回の返事で送り、webview はそれを SVG の文字・PNG にする SVG の base64・保存する SVG と何重にも持つ（読んだ大きさの数倍）。
+ * 拡張ホストと webview を固めない大きさとして 32MB（写真なら数枚・画面のスクリーンショットなら十数枚。2026-12-10 の見直しで 100MB から下げた —
+ * 100MB では webview が 1GB 近くを使う）。超える分は読まずに too-large（webview は枠だけ描いて知らせる）
+ */
+export const CANVAS_EXPORT_MAX_IMAGE_TOTAL = 32 * 1024 * 1024;
+/**
+ * 書き出しに埋め込む画像を読む時間の上限（1 回の頼みの全体。webview は 15 秒 — EXPORT_IMAGES_TIMEOUT_MS — で待つのをやめて枠だけ描くので、
+ * その前に返す）。超えたら読んでいる 1 枚と残りは読まずに read-failed（応答しないネットワークのドライブ・iCloud の取り寄せで待ち続けない）
+ */
+export const CANVAS_EXPORT_READ_DEADLINE_MS = 10000;
+
+const EXPORT_IMAGE_MIME: Record<string, string> = {
+    png: 'image/png', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif', ico: 'image/x-icon', svg: 'image/svg+xml',
+};
+
+export type CanvasExportImageError = 'unsafe' | 'missing' | 'outside' | 'not-image' | 'too-large' | 'read-failed';
+
+/** abs（実体）が root（実体）の中か（root そのものは入れない） */
+function isUnderReal(root: string, abs: string): boolean {
+    const rel = path.relative(root, abs);
+    return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+function exportReadTimeout(): NodeJS.ErrnoException {
+    return Object.assign(new Error('reading the image did not finish in time'), { code: 'ETIMEDOUT' });
+}
+
+/** p を deadline（時刻）まで待つ（過ぎたら ETIMEDOUT で reject）。間に合わなかった後に返ってきた値は late で片付ける（開いたファイル） */
+function untilDeadline<T>(p: Promise<T>, deadline: number, late?: (v: T) => void): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        let done = false;
+        const timer = setTimeout(() => {
+            if (done) { return; }
+            done = true;
+            reject(exportReadTimeout());
+        }, Math.max(0, deadline - Date.now()));
+        p.then((v) => {
+            if (done) { if (late) { try { late(v); } catch { /* noop */ } } return; }
+            done = true;
+            clearTimeout(timer);
+            resolve(v);
+        }, (e) => {
+            if (done) { return; }
+            done = true;
+            clearTimeout(timer);
+            reject(e);
+        });
+    });
+}
+
+/** 実体のパス（macOS / Windows は大文字小文字もディスクのまま — fs.promises.realpath は realpath.native と同じ）。無ければ null */
+async function realPathAsync(p: string, deadline: number): Promise<string | null> {
+    try {
+        return await untilDeadline(fs.promises.realpath(p), deadline);
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ETIMEDOUT') { throw e; }
+        return null;
+    }
+}
+
+/**
+ * 書き出しに埋め込む画像のファイル（実体）を非同期に読む: 読む前に大きさを見て maxBytes（1 枚の上限と残りの予算の小さい方）を超えるなら
+ * 開かない。普通のファイルだけ（FIFO を開いて止まらないように O_NONBLOCK で開き、開いたものを fstat で確かめ直す）・読む量も maxBytes まで。
+ * 中身が画像の形でなければ not-image。deadline を過ぎたら ETIMEDOUT
+ */
+async function readExportImageFile(abs: string, maxBytes: number, deadline: number):
+    Promise<{ buffer: Buffer } | { error: 'not-file' | 'not-image' | 'too-large' | 'read-failed' }> {
+    let st: fs.Stats;
+    try {
+        st = await untilDeadline(fs.promises.stat(abs), deadline);
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ETIMEDOUT') { throw e; }
+        return { error: 'not-file' };
+    }
+    if (!st.isFile()) { return { error: 'not-file' }; }
+    if (st.size > maxBytes) { return { error: 'too-large' }; }
+    let fh: fs.promises.FileHandle;
+    try {
+        fh = await untilDeadline(fs.promises.open(abs, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0)), deadline,
+            (late) => { late.close().catch(() => undefined); });
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ETIMEDOUT') { throw e; }
+        return { error: 'read-failed' };
+    }
+    try {
+        const fst = await untilDeadline(fh.stat(), deadline);
+        if (!fst.isFile()) { return { error: 'not-file' }; }
+        if (fst.size > maxBytes) { return { error: 'too-large' }; }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for (;;) {
+            // 読むのは maxBytes + 1 まで（超えたら too-large — 読んでいる間に大きくなったファイルを読み切らない）
+            const chunk = Buffer.allocUnsafe(Math.min(1024 * 1024, maxBytes + 1 - total));
+            const { bytesRead } = await untilDeadline(fh.read(chunk, 0, chunk.length, null), deadline);
+            if (bytesRead <= 0) { break; }
+            total += bytesRead;
+            if (total > maxBytes) { return { error: 'too-large' }; }
+            chunks.push(chunk.subarray(0, bytesRead));
+        }
+        const buffer = Buffer.concat(chunks, total);
+        return looksLikeImage(buffer) ? { buffer } : { error: 'not-image' };
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ETIMEDOUT') { throw e; }
+        return { error: 'read-failed' };
+    } finally {
+        fh.close().catch(() => undefined);   // 読んでいる途中（間に合わなかった）なら、その読みが終わってから閉じる
+    }
+}
+
+/**
+ * 選んだものの書き出しに埋め込む画像（item.src — canvas のフォルダからの相対パス）を data URL で返す（D6）。webview は画像の
+ * 画素を読めない（別 origin）・fetch できない（connect-src 'none'）ので host が読む。読むのは:
+ *  - src が正典 canvasModel.isSafeFileSrc を通る（`..`・絶対パス・スキームを含まない — webview の resolveImageSrc と同じ範囲）
+ *  - 実体（realpath — symlink の先）が roots（canvas のフォルダ・画像のフォルダ）の実体の中（L-20261124-textual-containment-symlink）
+ *  - 普通のファイルで中身が画像の形（imageKindOf — 拡張子だけ画像の別のファイルは読まない）、1 枚 CANVAS_MAX_IMAGE_BYTES まで・合わせて
+ *    CANVAS_EXPORT_MAX_IMAGE_TOTAL まで（大きさは読む前に見る — 予算を超えるものは開かない）
+ * どれかに当たらなければ { src, error }（webview は枠だけ描いて知らせる）。同じ src は 1 回だけ・CANVAS_MAX_RESOLVE 件まで。
+ * 読むのは非同期に 1 枚ずつ（拡張ホストを止めない — fs の呼び出しは同時に 1 つ）・全体で deadlineMs（既定 CANVAS_EXPORT_READ_DEADLINE_MS）まで
+ */
+export async function readCanvasExportImages(canvasAbs: string, roots: string[], srcs: unknown[], opts?: { deadlineMs?: number }):
+    Promise<Array<{ src: string; dataUrl?: string; error?: CanvasExportImageError }>> {
+    const deadline = Date.now() + (opts && typeof opts.deadlineMs === 'number' ? opts.deadlineMs : CANVAS_EXPORT_READ_DEADLINE_MS);
+    const out: Array<{ src: string; dataUrl?: string; error?: CanvasExportImageError }> = [];
+    const realRoots: string[] = [];
+    let late = false;   // 時間の上限を過ぎた（残りは読まない）
+    for (const r of roots) {
+        try {
+            const real = await realPathAsync(path.resolve(r), deadline);
+            if (real) { realRoots.push(real); }
+        } catch { late = true; }
+    }
+    const seen = new Set<string>();
+    let total = 0;
+    for (const s of (Array.isArray(srcs) ? srcs : []).slice(0, CANVAS_MAX_RESOLVE)) {
+        if (typeof s !== 'string' || seen.has(s)) { continue; }
+        seen.add(s);
+        if (!canvasModel.isSafeFileSrc(s)) { out.push({ src: s, error: 'unsafe' }); continue; }
+        if (late || Date.now() >= deadline) { late = true; out.push({ src: s, error: 'read-failed' }); continue; }
+        try {
+            const real = await realPathAsync(path.resolve(path.dirname(canvasAbs), s), deadline);
+            if (!real) { out.push({ src: s, error: 'missing' }); continue; }
+            if (!realRoots.some((root) => isUnderReal(root, real))) { out.push({ src: s, error: 'outside' }); continue; }
+            const r = await readExportImageFile(real, Math.min(CANVAS_MAX_IMAGE_BYTES, CANVAS_EXPORT_MAX_IMAGE_TOTAL - total), deadline);
+            if ('error' in r) {
+                out.push({ src: s, error: r.error === 'not-file' ? 'missing' : r.error });
+                continue;
+            }
+            total += r.buffer.length;
+            const kind = imageKindOf(r.buffer) || 'png';
+            out.push({ src: s, dataUrl: `data:${EXPORT_IMAGE_MIME[kind] || 'image/png'};base64,${r.buffer.toString('base64')}` });
+        } catch {
+            late = true;   // 間に合わなかった（ETIMEDOUT）— この 1 枚と残りは読まない
+            out.push({ src: s, error: 'read-failed' });
+        }
+    }
+    return out;
 }

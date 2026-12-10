@@ -148,6 +148,14 @@
                 openCanvasIconSettings: function() {
                     if (typeof bridge.openCanvasIconSettings === 'function') { bridge.openCanvasIconSettings(); }
                 },
+                // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（host がこの note の canvas のフォルダの中から読む）・
+                // 選んだものの画像のコピー / 保存（host の画像のクリップボードの口・保存の画面）
+                requestCanvasExportImages: function(requestId, srcs) {
+                    if (typeof bridge.requestCanvasExportImages === 'function') { bridge.requestCanvasExportImages(fp, requestId, srcs); }
+                },
+                exportCanvasImage: function(requestId, payload) {
+                    if (typeof bridge.exportCanvasImage === 'function') { bridge.exportCanvasImage(fp, requestId, payload); }
+                },
                 setCanvasViewState: function(view) {
                     if (view) { viewStates[fp] = { x: view.x, y: view.y, scale: view.scale }; }
                 },
@@ -281,6 +289,7 @@
             if (msg.type === 'canvasLinksResolved' || msg.type === 'canvasPastePathsResolved' || msg.type === 'canvasImageSaved' || msg.type === 'canvasFilesResolved'
                 || msg.type === 'canvasInsertLinks' || msg.type === 'canvasRefreshLinks' || msg.type === 'canvasImageBaseUri'
                 || msg.type === 'canvasLinkCandidates' || msg.type === 'canvasIcons' || msg.type === 'canvasIconThumbs' || msg.type === 'canvasIconPlaced'
+                || msg.type === 'canvasExportImages' || msg.type === 'canvasImageExported'   // spec 20261208-1211-canvas-selection-image
                 || msg.type === 'canvasIconsChanged') {   // アイコン集の設定が変わった（filePath なし — 開いている canvas へ）
                 if (!filePath || !hostHandler) { return; }
                 if (msg.filePath && msg.filePath !== filePath) { return; }   // 前に開いていた canvas 宛ての返事

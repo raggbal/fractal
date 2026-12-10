@@ -30,6 +30,9 @@
  *   setThumbBudget(n)           見本の画像の 1 回の返事で返す数（超えた分は deferred — host の返事の大きさの上限の代わり。null = 上限なし）
  *   setIconPlaceStubs(map, opts?) 置く頼み（placeCanvasIcon）の返事: path → { src, label, icon } | { error }。無い path は一覧から
  *                               images/<ファイル名>（同じ名前は -1, -2 … — host の空いた名前の代わり）。opts.hold = releaseIconPlace() まで返さない
+ *   setExportImageStubs(map, opts?) 書き出しに埋め込む画像（spec 20261208-1211-canvas-selection-image — requestCanvasExportImages の返事）:
+ *                               src → data URL | { error }（無い src は missing）。opts.hold = releaseExportImages() まで返さない
+ *   setExportReply(r)           コピー / 保存（exportCanvasImage）の返事 canvasImageExported に重ねる値（関数なら payload から。既定 { ok: true }）
  */
 
 const fs = require('fs');
@@ -182,8 +185,29 @@ const testCanvasHostBridge = `
             deliver(reply);
         },
         openCanvasIconSettings: function() { post({ type: 'openCanvasIconSettings' }); },
+        // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（setExportImageStubs の src → data URL | { error }。無い src は
+        // missing。opts.hold = releaseExportImages() まで返さない）・選んだものの画像のコピー / 保存（setExportReply の結果 — 既定は ok）
+        requestCanvasExportImages: function(requestId, srcs) {
+            post({ type: 'requestCanvasExportImages', requestId: requestId, srcs: (srcs || []).slice() });
+            var stubs = api.exportImageStubs || {};
+            var reply = { type: 'canvasExportImages', requestId: requestId, images: (srcs || []).map(function(s) {
+                var v = stubs[s];
+                return typeof v === 'string' ? { src: s, dataUrl: v } : { src: s, error: (v && v.error) || 'missing' };
+            }) };
+            if (api.holdExportImages) { api.pendingExportImages = (api.pendingExportImages || []).concat([reply]); return; }
+            deliver(reply);
+        },
+        exportCanvasImage: function(requestId, payload) {
+            var p = payload || {};
+            post({ type: 'exportCanvasImage', requestId: requestId, mode: p.mode, png: p.png, svg: p.svg, name: p.name });
+            var r = typeof api.exportReply === 'function' ? api.exportReply(p) : (api.exportReply || {});
+            deliver(Object.assign({ type: 'canvasImageExported', requestId: requestId, mode: p.mode, ok: true }, p.mode === 'save' ? { fileName: 'canvas.png' } : {}, r));
+        },
         onMessage: function(handler) { window.__hostMessageHandler = handler; }
     };
+    api.setExportImageStubs = function(map, opts) { api.exportImageStubs = map || {}; api.holdExportImages = !!(opts && opts.hold); };
+    api.releaseExportImages = function() { var list = api.pendingExportImages || []; api.pendingExportImages = []; list.forEach(deliver); };
+    api.setExportReply = function(r) { api.exportReply = r || null; };
     api.iconStubs = { libraries: [], icons: [] };
     /** アイコン集の一覧（canvasIcons の libraries / icons）。opts.hold = 返事を返さない（test が replyIcons() で返す — 読み込み中） */
     api.setIconStubs = function(data, opts) { api.iconStubs = data || { libraries: [], icons: [] }; api.holdIcons = !!(opts && opts.hold); };

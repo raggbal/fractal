@@ -152,13 +152,14 @@ test.describe('「リンクを置く」のポップアップ（round2）', () =>
         await rows(page).nth(3).click();
         await expect(picker(page)).toHaveCount(0);
         await expect.poll(async () => (await saved(page))?.items?.map((i: any) => i.link)).toEqual([L.buildMdLink(F, 's1')]);
-        // Esc: 何も置かずに閉じる（root に focus を戻す）
-        await openPickerAt(page, 500, 300);
+        // Esc: 何も置かずに閉じる（root に focus を戻す）。置いたカード（選んだまま）の上の右クリックは選んだもののメニューになる
+        //（spec 20261208-1211-canvas-selection-image D1）ので、何も無い所で開く
+        await openPickerAt(page, 300, 500);
         await page.keyboard.press('Escape');
         await expect(picker(page)).toHaveCount(0);
         expect(await page.evaluate(() => document.activeElement === document.querySelector('.canvas-root'))).toBe(true);
         // 外のクリック: 閉じる
-        await openPickerAt(page, 500, 300);
+        await openPickerAt(page, 300, 500);
         const vp = (await page.locator('.canvas-viewport').boundingBox())!;
         await page.mouse.click(vp.x + 1000, vp.y + 600);
         await expect(picker(page)).toHaveCount(0);

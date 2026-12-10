@@ -62,6 +62,15 @@
             openCanvasIconSettings: function () {
                 post({ type: 'openCanvasIconSettings' });
             },
+            // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（返事は canvasExportImages）・選んだものの画像のコピー / 保存
+            //（payload = { mode: 'copy' | 'save', png, svg?, name } — 返事は canvasImageExported）
+            requestCanvasExportImages: function (requestId, srcs) {
+                post({ type: 'requestCanvasExportImages', requestId: requestId, srcs: (srcs || []).slice() });
+            },
+            exportCanvasImage: function (requestId, payload) {
+                var p = payload || {};
+                post({ type: 'exportCanvasImage', requestId: requestId, mode: p.mode, png: p.png, svg: p.svg, name: p.name });
+            },
             setCanvasViewState: function (view) {
                 if (typeof opts.saveView === 'function') { opts.saveView(view); }
             },

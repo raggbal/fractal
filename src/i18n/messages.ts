@@ -603,6 +603,19 @@ export interface WebviewMessages {
   canvasClassAttributes: string;
   canvasClassOperations: string;
   canvasLifelineLengthHint: string;
+  // spec 20261208-1211-canvas-selection-image: 選んだものを画像に（右クリック・浮くパネルの「…」・知らせ）。
+  // canvasImageSavedAs と canvasImageSaveExists は name、canvasImageScaledDown は scale、canvasImageSomeMissing は count のプレースあり
+  canvasCopyAsImage: string;
+  canvasSaveAsImage: string;
+  canvasMoreActions: string;
+  canvasImageExporting: string;
+  canvasImageCopied: string;
+  canvasImageSavedAs: string;
+  canvasImageCopyFailed: string;
+  canvasImageExportFailed: string;
+  canvasImageScaledDown: string;
+  canvasImageSomeMissing: string;
+  canvasImageSaveExists: string;
   notesFavorite: string;
   notesUnfavorite: string;
   notesFavorites: string;
@@ -639,6 +652,30 @@ export interface WebviewMessages {
   outlinerPickTime: string;      // 〃 Date & Time の時刻のボタン
   outlinerShowOptions: string;   // 〃 選択肢のセルの ▾（候補をすべて出す）
   outlinerNoOptions: string;     // 〃 ▾ を押したが選択肢がまだ無い
+  outlinerDbLinkType: string;          // spec 20261207-1302-outliner-db-link: 列の種類「DB リンク」（実験）
+  outlinerDbLinkTarget: string;        // 〃 列を作るときの相手のアウトラインの見出し
+  outlinerDbLinkTargetSearch: string;  // 〃 相手を名前で探す欄の placeholder
+  outlinerDbLinkLoading: string;       // 〃 host の答えを待っている
+  outlinerDbLinkNotInNote: string;     // 〃 note の外の .out（相手を選べない）
+  outlinerDbLinkNoTargets: string;     // 〃 note に選べる .out が無い
+  outlinerDbLinkNoMatch: string;       // 〃 絞り込みに合うものが無い
+  outlinerDbLinkPickTarget: string;    // 〃 相手を選ばずに追加を押した
+  outlinerDbLinkSelf: string;          // 〃 候補のうち開いているアウトライン自身の印
+  outlinerDbLinkMissing: string;       // 〃 相手・ノードが無い（id は残す）
+  outlinerDbLinkEmptyNode: string;     // 〃 文字の無いノード
+  outlinerDbLinkShowNodes: string;     // 〃 セルの右端のボタン（ノードをすべて出す）
+  outlinerDbLinkMore: string;          // 〃 一覧に出しきれない数（count のプレースあり）
+  outlinerDbLinkTargetMissing: string; // 〃 一覧を開いたが相手のアウトラインが無い
+  outlinerDbLinkNoNodes: string;       // 〃 相手にノードが無い
+  outlinerDbLinkRemove: string;        // 〃 chip の ×
+  outlinerDbLinkUnavailable: string;   // 〃 相手を読み込めない chip（見つからないのではない）
+  outlinerDbLinkTooLarge: string;      // 〃 読み込めない理由: 相手が大きすぎる
+  outlinerDbLinkTimeout: string;       // 〃 読み込めない理由: 拡張機能が答えない
+  outlinerDbLinkTruncated: string;     // 〃 読み込めない理由: 相手のノードが多すぎて送っていない所
+  tableColumnTypeDate: string;         // 〃 「列を追加」の種類 Date（ダイアログの文字を画面の言葉に揃える）
+  tableColumnTypeDateTime: string;     // 〃 種類 Date and Time
+  tableAddColumnCancel: string;        // 〃 「列を追加」のキャンセル
+  tableAddColumnSubmit: string;        // 〃 「列を追加」の追加のボタン
   outlinerSearchPlaceholder: string;
   outlinerClearSearch: string;
   copy: string;

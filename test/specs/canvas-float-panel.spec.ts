@@ -118,7 +118,9 @@ const board = () => ({
 });
 const ORDER = ['s', 'p', 't', 'i', 'u', 'f', 'l', 'd'];
 // 'edge-route'（線の形 — 直線・折れ線・曲線）は spec 20261207-1140-canvas-lines D6 で足した（切り替えは canvas-lines.spec.ts の LN-AC-5）
-const EDGE_OPS = ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'delete'];
+// 'more'（「…」— 画像としてコピー・画像として保存…）は spec 20261208-1211-canvas-selection-image D1 で足した（どの種類にも。読み取り専用では出さない —
+// 中身は canvas-selection-image.spec.ts の CSI-AC-2）
+const EDGE_OPS = ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'delete', 'more'];
 
 test.describe('浮くパネル（round2 D14）', () => {
     test('R2-AC-10: 選ぶと選んだものの上に浮くパネルが出て、付箋・図形・テキスト・画像・フレーム・リンクカード・ファイルのカード・線・混ざった複数でそれぞれできる操作だけが並ぶ（名前は aria-label と tooltip）', async ({ page }) => {
@@ -128,23 +130,23 @@ test.describe('浮くパネル（round2 D14）', () => {
         await expect(p).toHaveAttribute('role', 'toolbar');
         await expect(p).toHaveAttribute('aria-label', '選んだものの操作');
         const cases: Array<[string, () => Promise<void>, string[]]> = [
-            ['付箋', () => clickItem(page, 's'), ['color', 'front', 'back', 'delete']],
+            ['付箋', () => clickItem(page, 's'), ['color', 'front', 'back', 'delete', 'more']],
             // 図形の「形」は 1 つのボタン（押すと分類つきで全部の形 — spec 20261207-1142-canvas-shapes-uml D6）
-            ['図形', () => clickItem(page, 'p'), ['shape', 'color', 'front', 'back', 'delete']],
-            ['テキスト', () => clickItem(page, 't'), ['front', 'back', 'delete']],
-            ['画像', () => clickItem(page, 'i'), ['front', 'back', 'delete']],
-            ['この版が知らない種類（round2 D2: 重なり順と削除だけ）', () => clickItem(page, 'u'), ['front', 'back', 'delete']],
-            ['フレーム', () => clickFrame(page, 'f'), ['rename', 'delete']],
-            ['リンクカード', () => clickItem(page, 'l'), ['open', 'open-tab', 'delete']],
-            ['ファイルのカード', () => clickItem(page, 'd'), ['open', 'delete']],
+            ['図形', () => clickItem(page, 'p'), ['shape', 'color', 'front', 'back', 'delete', 'more']],
+            ['テキスト', () => clickItem(page, 't'), ['front', 'back', 'delete', 'more']],
+            ['画像', () => clickItem(page, 'i'), ['front', 'back', 'delete', 'more']],
+            ['この版が知らない種類（round2 D2: 重なり順と削除だけ）', () => clickItem(page, 'u'), ['front', 'back', 'delete', 'more']],
+            ['フレーム', () => clickFrame(page, 'f'), ['rename', 'delete', 'more']],
+            ['リンクカード', () => clickItem(page, 'l'), ['open', 'open-tab', 'delete', 'more']],
+            ['ファイルのカード', () => clickItem(page, 'd'), ['open', 'delete', 'more']],
             ['線', () => clickEdge(page, 'e1'), EDGE_OPS],
             ['線 2 本（ラベルは 1 本のときだけ）', async () => { await clickEdge(page, 'e1'); await clickEdge(page, 'e2', true); }, EDGE_OPS.filter((o) => o !== 'edge-label')],
-            ['付箋 + 図形', async () => { await clickItem(page, 's'); await clickItem(page, 'p', true); }, ['color', 'front', 'back', 'delete']],
-            ['付箋 + テキスト', async () => { await clickItem(page, 's'); await clickItem(page, 't', true); }, ['front', 'back', 'delete']],
-            ['テキスト + 画像', async () => { await clickItem(page, 't'); await clickItem(page, 'i', true); }, ['front', 'back', 'delete']],
-            ['付箋 + フレーム', async () => { await clickItem(page, 's'); await clickFrame(page, 'f', true); }, ['delete']],
-            ['リンクカード 2 枚分（リンクカード + ファイルのカード — 開くは 1 つのときだけ）', async () => { await clickItem(page, 'l'); await clickItem(page, 'd', true); }, ['delete']],
-            ['付箋 + 線', async () => { await clickItem(page, 's'); await clickEdge(page, 'e1', true); }, ['delete']],
+            ['付箋 + 図形', async () => { await clickItem(page, 's'); await clickItem(page, 'p', true); }, ['color', 'front', 'back', 'delete', 'more']],
+            ['付箋 + テキスト', async () => { await clickItem(page, 's'); await clickItem(page, 't', true); }, ['front', 'back', 'delete', 'more']],
+            ['テキスト + 画像', async () => { await clickItem(page, 't'); await clickItem(page, 'i', true); }, ['front', 'back', 'delete', 'more']],
+            ['付箋 + フレーム', async () => { await clickItem(page, 's'); await clickFrame(page, 'f', true); }, ['delete', 'more']],
+            ['リンクカード 2 枚分（リンクカード + ファイルのカード — 開くは 1 つのときだけ）', async () => { await clickItem(page, 'l'); await clickItem(page, 'd', true); }, ['delete', 'more']],
+            ['付箋 + 線', async () => { await clickItem(page, 's'); await clickEdge(page, 'e1', true); }, ['delete', 'more']],
         ];
         for (const [name, select, ops] of cases) {
             await page.keyboard.press('Escape');
@@ -163,30 +165,30 @@ test.describe('浮くパネル（round2 D14）', () => {
         // 名前（本物の ja の表）・群の区切り・押した状態・押せるか（ヘッダーの toolbar と同じ判定）
         await page.keyboard.press('Escape');
         await clickItem(page, 's');
-        expect(await panelLabels(page)).toEqual(['色', '最前面へ', '最背面へ', '削除']);
-        await expect(p.locator('.canvas-float-sep')).toHaveCount(2);
+        expect(await panelLabels(page)).toEqual(['色', '最前面へ', '最背面へ', '削除', 'ほかの操作']);
+        await expect(p.locator('.canvas-float-sep')).toHaveCount(3);
         await expect(opBtn(page, 'back')).toBeDisabled();   // もう一番奥
         await expect(opBtn(page, 'front')).toBeEnabled();
         await expect(opBtn(page, 'color')).toHaveAttribute('aria-haspopup', 'true');
         await expect(opBtn(page, 'color')).toHaveAttribute('aria-expanded', 'false');
         await clickItem(page, 'p');
-        expect(await panelLabels(page)).toEqual(['形', '色', '最前面へ', '最背面へ', '削除']);
+        expect(await panelLabels(page)).toEqual(['形', '色', '最前面へ', '最背面へ', '削除', 'ほかの操作']);
         // 「形」は選択肢のボタン（今の形の見本 — 四角）
         await expect(opBtn(page, 'shape')).toHaveAttribute('aria-haspopup', 'true');
         await expect(opBtn(page, 'shape').locator('svg')).toHaveAttribute('data-shape', 'rect');
         await clickFrame(page, 'f');
-        expect(await panelLabels(page)).toEqual(['名前を変える', '削除']);
+        expect(await panelLabels(page)).toEqual(['名前を変える', '削除', 'ほかの操作']);
         await clickItem(page, 'l');
-        expect(await panelLabels(page)).toEqual(['開く', '新しいタブで開く', '削除']);
+        expect(await panelLabels(page)).toEqual(['開く', '新しいタブで開く', '削除', 'ほかの操作']);
         await clickItem(page, 'd');
-        expect(await panelLabels(page)).toEqual(['開く', '削除']);
+        expect(await panelLabels(page)).toEqual(['開く', '削除', 'ほかの操作']);
         await clickEdge(page, 'e1');
-        expect(await panelLabels(page)).toEqual(['始点の矢印', '終点の矢印', '矢印の向きを反対にする', '線の形', '線の種類', '太さ', '色', 'ラベルを編集', '削除']);
+        expect(await panelLabels(page)).toEqual(['始点の矢印', '終点の矢印', '矢印の向きを反対にする', '線の形', '線の種類', '太さ', '色', 'ラベルを編集', '削除', 'ほかの操作']);
         // 始点・終点の矢じりは形の選択肢のボタン（今の形の見本 — 始点なし・終点に矢印。spec 20261207-1142-canvas-shapes-uml D5）
         await expect(opBtn(page, 'edge-start-arrow')).toHaveAttribute('aria-haspopup', 'true');
         await expect(opBtn(page, 'edge-start-arrow').locator('svg')).toHaveAttribute('data-head', 'none');
         await expect(opBtn(page, 'edge-end-arrow').locator('svg')).toHaveAttribute('data-head', 'arrow');
-        await expect(p.locator('.canvas-float-sep')).toHaveCount(3);
+        await expect(p.locator('.canvas-float-sep')).toHaveCount(4);
 
         // 読み取り専用（この版より新しい version）: 中身を変えない操作（開く）だけ。ほかは出さない
         await setup(page, { ...board(), version: 99 });
@@ -416,7 +418,7 @@ test.describe('浮くパネル（round2 D14）', () => {
         await page.mouse.up();
         await expect(p).toBeVisible();
         expect((await selection(page)).items.sort()).toEqual(['p', 's']);
-        expect(await panelOps(page)).toEqual(['color', 'front', 'back', 'delete']);
+        expect(await panelOps(page)).toEqual(['color', 'front', 'back', 'delete', 'more']);
 
         // 矢印を引く（下の青丸から何も無い所へ）: 押しただけでは隠さない・引いている間は隠す・候補が出ている間も隠す・Esc で戻る
         await page.keyboard.press('Escape');   // 範囲選択の複数を外して付箋だけを選ぶ（青丸は 1 つを選んだときだけ）

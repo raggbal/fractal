@@ -815,6 +815,12 @@
     text-overflow: ellipsis;
 }
 .canvas-float-option-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+/* spec 20261208-1211-canvas-selection-image D1: 浮くパネルの「…」の選択肢（画像としてコピー・画像として保存…）— icon と名前を 1 行ずつ */
+.canvas-float-pop--more .canvas-float-option.canvas-float-option--text { gap: 8px; }
+/* 書き出しの見た目を読む間（canvas.js の withExportLook — 同じ task の中だけ。画面には出ない）は transition を止める: transition のある要素は、
+   明るいテーマに替えた直後の計算済みの色が前の色（暗いテーマ・選んだ印）のままになり、そのまま書き出されてしまう */
+.canvas-root.canvas-root--exporting,
+.canvas-root.canvas-root--exporting * { transition: none !important; }
 
 /* --- レイヤーの一覧（spec 20261207-1141-canvas-layers D2: 右に開け閉めする。上ほど手前。docs/design/modern-2026.md §7.1 / §7.2 の
        一覧の形 — 地 bg-panel・左の縁 divider・行 28px・角 6px・icon ボタン 24 × 24・今のレイヤー = fill-active + 500） --- */

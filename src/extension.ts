@@ -118,7 +118,8 @@ export function activate(context: vscode.ExtensionContext) {
     );
 
     // Register the outliner provider for .out files
-    const outlinerProvider = new OutlinerProvider(context);
+    // spec 20261207-1302-outliner-db-link: DB リンク列の相手を解く note（thunk — canvas と同じく、メッセージを受けたときに評価する）
+    const outlinerProvider = new OutlinerProvider(context, { getNoteFolders: () => notesFolderProvider.getAllFolders() });
     context.subscriptions.push(
         vscode.window.registerCustomEditorProvider(
             'fractal.outliner',

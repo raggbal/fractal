@@ -95,6 +95,8 @@ const dragEnterAcceptScript = fs.readFileSync(path.join(__dirname, '../src/share
 const menuPlacementScript = fs.readFileSync(path.join(__dirname, '../src/shared/menu-placement.js'), 'utf-8');
 // FR-MSEL-02/04 (TASK-30): 複数選択 payload の正規化（本番 inline と対で 6 点登録）
 const batchPayloadScript = fs.readFileSync(path.join(__dirname, '../src/shared/batch-payload.js'), 'utf-8');
+// spec 20261207-1302-outliner-db-link: In-App リンクの正典（window.InAppLinkUtils — 本番 outlinerWebviewContent.ts と対で登録）
+const inAppLinkUtilsScript = fs.readFileSync(path.join(__dirname, '../src/shared/inapp-link-utils.js'), 'utf-8');
 const linkParserScript = fs.readFileSync(linkParserPath, 'utf-8');
 const clipSelectScript = fs.readFileSync(clipSelectPath, 'utf-8');
 const outlinerCellScript = fs.readFileSync(outlinerCellJsPath, 'utf-8');
@@ -167,6 +169,14 @@ const testOutlinerHostBridge = `
         },
         setPageDir: function() {
             window.__testApi.messages.push({ type: 'setPageDir' });
+        },
+        // spec 20261207-1302-outliner-db-link: 本番 outliner-host-bridge.js と同じ type で記録する（spec が node 側の正典
+        // resolveDbLinkTargets / listDbLinkCandidates に渡し、返事を __hostMessageHandler で返す）
+        requestDbLinkCandidates: function(requestId, selfPath) {
+            window.__testApi.messages.push({ type: 'outlinerDbLinkCandidates', requestId: requestId, selfPath: selfPath || null });
+        },
+        resolveDbLinkTargets: function(requestId, urls, known, selfPath) {
+            window.__testApi.messages.push({ type: 'outlinerDbLinkResolve', requestId: requestId, urls: (urls || []).slice(), known: JSON.parse(JSON.stringify(known || {})), selfPath: selfPath || null });
         },
         openPageInSidePanel: function(nodeId, pageId) {
             window.__testApi.messages.push({ type: 'openPageInSidePanel', nodeId: nodeId, pageId: pageId });
@@ -491,7 +501,7 @@ result = safeReplace(result, '__SHORTCUT_LIST_SCRIPT__', shortcutListScript);
 result = safeReplace(result, '__SHORTCUT_HUD_SCRIPT__', shortcutHudScript);
 result = safeReplace(result, '__SIDEPANEL_OVERFLOW_SCRIPT__', sidePanelOverflowScript);
 result = safeReplace(result, '__EDITOR_SCRIPT__', editorScript);
-result = safeReplace(result, '__LINK_PARSER_SCRIPT__', dragEnterAcceptScript + '\n' + menuPlacementScript + '\n' + batchPayloadScript + '\n' + linkParserScript);
+result = safeReplace(result, '__LINK_PARSER_SCRIPT__', dragEnterAcceptScript + '\n' + menuPlacementScript + '\n' + batchPayloadScript + '\n' + inAppLinkUtilsScript + '\n' + linkParserScript);
 result = safeReplace(result, '__SIDEPANEL_BRIDGE__', sidePanelBridgeScript);
 result = safeReplace(result, '__TEST_HOST_BRIDGE__', testOutlinerHostBridge);
 result = safeReplace(result, '__OUTLINER_CELL_SCRIPT__', outlinerCellScript);

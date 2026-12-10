@@ -1791,6 +1791,7 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
 .outliner-tree[data-view-mode="database"] > .outliner-node,
 .outliner-tree[data-view-mode="database"] > .outliner-cell-text,
 .outliner-tree[data-view-mode="database"] > .outliner-cell-multiselect,
+.outliner-tree[data-view-mode="database"] > .outliner-cell-dblink,
 .outliner-tree[data-view-mode="database"] > .outliner-cell-date {
     box-sizing: border-box;
     padding: 4px 7px;
@@ -1847,11 +1848,13 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
  * --fr-color-selection-bg と --fr-bg-selection を黄色にしないことで波及を防ぐ = TC-OSM-34)。 */
 .outliner-cell-text.is-focused,
 .outliner-cell-multiselect.is-focused,
+.outliner-cell-dblink.is-focused,
 .outliner-cell-date.is-focused {
     background: var(--fr-color-selection-bg, var(--outliner-active, #d8e8f8));
 }
 .outliner-cell-text.is-selected,
 .outliner-cell-multiselect.is-selected,
+.outliner-cell-dblink.is-selected,
 .outliner-cell-date.is-selected {
     background: var(--outliner-selection-bg);
 }
@@ -1859,6 +1862,7 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
  * is-row-hover class は残るが背景反転なし */
 .outliner-cell-text.is-search-match,
 .outliner-cell-multiselect.is-search-match,
+.outliner-cell-dblink.is-search-match,
 .outliner-cell-date.is-search-match {
     background: var(--outliner-match-bg);
 }
@@ -1973,13 +1977,16 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
 }
 /* spec 20261207-1300 D1 / D2: 選択肢のセルの右端の ▾（候補をすべて出す）。選択モードのアクティブなセルと編集中のセルにだけ付く
    （outliner.js createMultiselectOptionsButton）。見た目は Date のカレンダーのボタンと同じ */
-.outliner-cell-multiselect-btn {
+.outliner-cell-multiselect-btn,
+.outliner-cell-dblink-btn {
     margin-left: auto; align-self: center; flex: 0 0 auto;
     display: inline-flex; align-items: center; border: none; border-radius: 4px; padding: 1px 3px;
     background: transparent; color: inherit; opacity: 0.5; line-height: 0; cursor: pointer; font: inherit;
 }
 .outliner-cell-multiselect-btn:hover,
-.outliner-cell-multiselect-btn.is-open { opacity: 1; background: var(--outliner-hover-bg); }
+.outliner-cell-multiselect-btn.is-open,
+.outliner-cell-dblink-btn:hover,
+.outliner-cell-dblink-btn.is-open { opacity: 1; background: var(--outliner-hover-bg); }
 /* ▾ を押したが選択肢がまだ無いときの一行（打てば作れる） */
 .outliner-multiselect-empty { padding: 4px 6px; font-size: var(--fr-text-xs); color: var(--fr-color-text-tertiary); }
 .outliner-cell-multiselect-placeholder {
@@ -2094,6 +2101,125 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
     color: var(--fr-color-primary-strong);
     font-style: italic;
 }
+
+/* spec 20261207-1302-outliner-db-link: DB リンクのセル（相手のノードの chip — セルには id だけ、文字はそのつど相手から）。
+   形は選択肢のセルと同じ（chip を並べ、右端に ▾）。相手・ノードが無い chip は「見つかりません」を枠だけで出す */
+.outliner-cell-dblink {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: flex-start;
+    align-content: flex-start;
+    cursor: pointer;
+    min-height: 22px;
+    min-width: 0;
+    outline: none;
+}
+.outliner-cell-dblink:focus { outline: none; box-shadow: none; }
+.outliner-dblink-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 1px 8px;
+    border-radius: var(--fr-radius-full);
+    font-size: var(--fr-text-xs);
+    font-weight: 500;
+    line-height: 1.26;
+    user-select: none;
+    background: var(--fr-chip-blue-bg);
+    color: var(--fr-chip-blue-fg);
+}
+.outliner-dblink-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outliner-dblink-chip.is-missing {
+    background: transparent;
+    color: var(--fr-color-text-secondary);
+    box-shadow: inset 0 0 0 1px var(--fr-color-border-strong);
+    font-style: italic;
+}
+.outliner-dblink-chip.is-loading { background: var(--fr-color-fill-subtle); color: var(--fr-color-text-secondary); }
+/* 読み込めない（大きすぎる・拡張機能が答えない — 見つからないのではない）: 枠を点線にして「見つかりません」と見分ける */
+.outliner-dblink-chip.is-error {
+    background: transparent;
+    color: var(--fr-color-text-secondary);
+    border: 1px dashed var(--fr-color-border-strong);
+    font-style: italic;
+}
+.outliner-dblink-chip-remove { cursor: pointer; opacity: 0.8; font-size: var(--fr-text-sm, 12px); line-height: 1; }
+.outliner-dblink-chip-remove:hover { opacity: 1; }
+/* 編集モードのセルの中の入力欄（= カーソル）。選択肢の入力欄と同じ */
+.outliner-dblink-input {
+    flex: 1 0 24px;
+    min-width: 24px;
+    align-self: center;
+    background: transparent;
+    color: inherit;
+    border: none;
+    outline: none;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    font-size: 11px;
+    line-height: 1.26;
+}
+.outliner-dblink-input:focus,
+.outliner-dblink-input:focus-visible { outline: none; box-shadow: none; }
+/* 一覧の項目: 名前（絞っていないときは深さで字下げ）+ 絞ったときは祖先の名前 */
+.outliner-dblink-item-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.outliner-dblink-item-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outliner-dblink-item-path {
+    font-size: 10px;
+    color: var(--fr-color-text-tertiary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+/* 「列を追加」の相手のアウトラインの欄（検索欄 + この note の .out の一覧） */
+.outliner-add-col-dblink { display: flex; flex-direction: column; gap: 6px; }
+.outliner-add-col-dblink-label { font-size: var(--fr-text-sm); color: var(--fr-color-text-secondary); }
+.outliner-add-col-dblink-search {
+    width: 100%;
+    height: 28px;
+    background: var(--fr-color-fill-subtle);
+    color: var(--fr-color-text-primary);
+    border: 1px solid transparent;
+    padding: 0 8px;
+    border-radius: var(--fr-radius-sm);
+    box-sizing: border-box;
+    font-size: var(--fr-text-base);
+    font-family: inherit;
+    outline: none;
+}
+.outliner-add-col-dblink-search:focus {
+    background: var(--fr-color-bg-elevated);
+    border-color: var(--fr-color-focus-ring);
+    box-shadow: var(--fr-shadow-focus);
+}
+.outliner-add-col-dblink-list {
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid var(--fr-color-border);
+    border-radius: var(--fr-radius-sm);
+    padding: 2px;
+}
+.outliner-add-col-dblink-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px;
+    border-radius: var(--fr-radius-sm);
+    cursor: pointer;
+    font-size: var(--fr-text-sm);
+}
+.outliner-add-col-dblink-item:hover,
+.outliner-add-col-dblink-item.is-highlighted { background: var(--fr-color-fill-hover); }
+.outliner-add-col-dblink-item.is-chosen { background: var(--fr-color-primary-soft); color: var(--fr-color-primary-strong); font-weight: 600; }
+.outliner-add-col-dblink-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outliner-add-col-dblink-self { flex: 0 0 auto; font-size: var(--fr-text-xs); color: var(--fr-color-text-tertiary); }
+.outliner-add-col-dblink-status { font-size: var(--fr-text-xs); color: var(--fr-color-text-secondary); }
+.outliner-add-col-dblink-status.is-warning { color: var(--fr-color-warning-text); }
 
 /* column context menu */
 /* column context menu — menu の共通の形（docs/design/modern-2026.md §7.6） */

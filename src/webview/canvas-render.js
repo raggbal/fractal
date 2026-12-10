@@ -1001,6 +1001,823 @@
         return { scale: s, ox: ox, oy: oy };
     }
 
+    // ── 書き出し（spec 20261208-1211-canvas-selection-image D5）──
+    //   画面に描いた item・線の DOM（renderItems / renderEdges が描いたもの）を、計算済みの見た目のまま純粋な SVG に描き直す
+    //   （foreignObject を使わない — 保存した SVG をほかのアプリでも開ける）。白地・明るいテーマ・選んだ印なしの見た目にするのは
+    //   呼ぶ側（canvas.js の withExportLook — 読む間だけ root を明るいテーマにする）。
+    //   箱 = 地の色・縁（実線 / 破線 / 点線・辺ごとの太さと色・角の丸み）・影・overflow の切り抜き・不透明度。文字 = 画面の行のまま
+    //   （Range で 1 文字ずつの位置を読み、行ごとの text。省略記号・行数の制限も）。画像 = host が読んだ data URL（読めなければ枠だけ）。
+    //   図形・ファイルのアイコン・線 = svg の中身を計算済みの塗り・線で写す（矢じりは線の色ごとの marker — SVG 1.1 の orient="auto"）。
+    //   🔴 XSS / 壊れた XML: 文字は全部エスケープし、XML に入れられない文字を落とす（item の文字・id はファイルの中身 — 外から作れる）。
+    //   path の d・points などは数と記号だけのものを写す
+
+    var EXPORT_BG = '#ffffff';
+    var EXPORT_SAFE_GEO = /^[0-9eE+\-.,\s%MmLlHhVvCcSsQqTtAaZz]*$/;
+    var EXPORT_SAFE_TRANSFORM = /^[A-Za-z0-9\s(),.+\-]*$/;
+    /**
+     * 埋め込む画像の href の形（全体 — base64 の文字だけ。属性のまま xlink:href="…" に入れる — 引用符・< を通さない）。CanvasRender.exportSvg は
+     * 公開の口なので、呼ぶ側（canvas.js の EXPORT_DATA_URL_RE）の検査に頼らずここでも確かめる（保存した SVG はブラウザで開くと script が動く文書）
+     */
+    var EXPORT_IMAGE_HREF = /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+\/]*={0,2}$/i;
+
+    /** XML の文字にできないもの（制御文字・対になっていないサロゲート・U+FFFE / U+FFFF）を落とす */
+    function xmlSafe(v) {
+        var s = String(v === undefined || v === null ? '' : v);
+        if (!/[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/.test(s)) { return s; }
+        var out = '';
+        for (var i = 0; i < s.length; i++) {
+            var c = s.charCodeAt(i);
+            if (c >= 0xD800 && c <= 0xDBFF) {
+                var d = s.charCodeAt(i + 1);
+                if (d >= 0xDC00 && d <= 0xDFFF) { out += s.charAt(i) + s.charAt(i + 1); i++; }
+                continue;
+            }
+            if (c >= 0xDC00 && c <= 0xDFFF) { continue; }
+            if ((c < 0x20 && c !== 0x09 && c !== 0x0A && c !== 0x0D) || c === 0xFFFE || c === 0xFFFF) { continue; }
+            out += s.charAt(i);
+        }
+        return out;
+    }
+
+    function escText(v) { return xmlSafe(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+    function escAttr(v) { return escText(v).replace(/"/g, '&quot;').replace(/[\t\n\r]/g, ' '); }
+
+    /** 数を SVG に書く形（小数 2 桁・-0 は 0・数でなければ 0） */
+    function fx(n) {
+        var v = Math.round(Number(n) * 100) / 100;
+        return isFinite(v) && v !== 0 ? String(v) : '0';
+    }
+
+    function pxOf(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+
+    /** CSS の長さ（px か % — % は base に対して） */
+    function lenOf(v, base) {
+        var s = String(v || '');
+        var n = parseFloat(s);
+        if (!isFinite(n)) { return 0; }
+        return /%$/.test(s) ? n / 100 * base : n;
+    }
+
+    var _exportColorCtx = null;
+
+    /** 0〜255 を 2 桁の 16 進に */
+    function hex2(n) {
+        var v = Math.max(0, Math.min(255, Math.round(n)));
+        return (v < 16 ? '0' : '') + v.toString(16);
+    }
+
+    function alphaOf(v) {
+        if (v === undefined || v === null || v === '') { return 1; }
+        var s = String(v);
+        var n = parseFloat(s);
+        if (!isFinite(n)) { return 1; }
+        return /%$/.test(s) ? n / 100 : n;
+    }
+
+    /**
+     * 計算済みの色（rgb() / rgba() / color(srgb …) / #hex、ほかは 1 画素に塗って読む）→ { hex: '#rrggbb', a: 0〜1 }。
+     * 透明・none・読めない色は null（塗らない）
+     */
+    function parseCssColor(v) {
+        var s = String(v || '').trim();
+        if (!s || s === 'none' || s === 'transparent' || /^url\(/i.test(s) || /^context-/i.test(s)) { return null; }
+        var r, g, b, a = 1, m;
+        if ((m = /^rgba?\(\s*([-\d.]+)[\s,]+([-\d.]+)[\s,]+([-\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(s))) {
+            r = +m[1]; g = +m[2]; b = +m[3]; a = alphaOf(m[4]);
+        } else if ((m = /^color\(\s*srgb\s+([-\d.e]+)\s+([-\d.e]+)\s+([-\d.e]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/i.exec(s))) {
+            r = +m[1] * 255; g = +m[2] * 255; b = +m[3] * 255; a = alphaOf(m[4]);
+        } else if ((m = /^#([0-9a-f]{3,8})$/i.exec(s))) {
+            var h = m[1];
+            if (h.length === 3 || h.length === 4) { h = h.split('').map(function (c) { return c + c; }).join(''); }
+            r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16);
+            a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+        } else {
+            // ほかの色の書き方（oklch など）: 1 画素に塗って読む（sRGB の canvas）
+            try {
+                if (!_exportColorCtx) {
+                    var cv = document.createElement('canvas');
+                    cv.width = 1; cv.height = 1;
+                    _exportColorCtx = cv.getContext('2d', { willReadFrequently: true });
+                }
+                var x = _exportColorCtx;
+                if (!x) { return null; }
+                x.clearRect(0, 0, 1, 1);
+                x.fillStyle = 'rgba(0, 0, 0, 0)';
+                x.fillStyle = s;
+                x.fillRect(0, 0, 1, 1);
+                var px = x.getImageData(0, 0, 1, 1).data;
+                r = px[0]; g = px[1]; b = px[2]; a = px[3] / 255;
+            } catch (e) { return null; }
+        }
+        if (![r, g, b, a].every(isFinite) || !(a > 0.001)) { return null; }
+        return { hex: '#' + hex2(r) + hex2(g) + hex2(b), a: Math.round(Math.min(1, a) * 1000) / 1000 };
+    }
+
+    /** 塗り / 線の属性（a < 1 なら opacity も） */
+    function paintOf(kind, c) {
+        if (!c) { return ' ' + kind + '="none"'; }
+        return ' ' + kind + '="' + c.hex + '"' + (c.a < 1 ? ' ' + kind + '-opacity="' + c.a + '"' : '');
+    }
+
+    /** 角ごとの丸み（{ x, y } の 4 つ — 左上・右上・右下・左下）。辺より長ければ全部を同じ割合で縮める（CSS の決まり） */
+    function cornerRadii(cs, r) {
+        var out = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map(function (n) {
+            var v = String(cs['border' + n + 'Radius'] || '0').trim().split(/\s+/);
+            var cx = Math.max(0, lenOf(v[0], r.w)), cy = Math.max(0, lenOf(v.length > 1 ? v[1] : v[0], r.h));
+            return cx > 0 && cy > 0 ? { x: cx, y: cy } : { x: 0, y: 0 };
+        });
+        var lim = function (len, a, b) { return a + b > 0 ? len / (a + b) : Infinity; };
+        var f = Math.min(1, lim(r.w, out[0].x, out[1].x), lim(r.w, out[3].x, out[2].x), lim(r.h, out[0].y, out[3].y), lim(r.h, out[1].y, out[2].y));
+        if (f < 1) { out.forEach(function (c) { c.x *= f; c.y *= f; }); }
+        return out;
+    }
+
+    /** 縁の内側の丸み（外の丸み − 縁の太さ） */
+    function innerRadii(c, bt, br, bb, bl) {
+        var k = function (o, w, h) { var x = Math.max(0, o.x - w), y = Math.max(0, o.y - h); return x > 0 && y > 0 ? { x: x, y: y } : { x: 0, y: 0 }; };
+        return [k(c[0], bl, bt), k(c[1], br, bt), k(c[2], br, bb), k(c[3], bl, bb)];
+    }
+
+    /** 角ごとに丸めた四角の path（c が無い・どの角も 0 なら角のある四角） */
+    function roundedRectPath(x, y, w, h, c) {
+        if (!(w > 0) || !(h > 0)) { return ''; }
+        if (!c || c.every(function (k) { return !k.x; })) {
+            return 'M' + fx(x) + ',' + fx(y) + 'H' + fx(x + w) + 'V' + fx(y + h) + 'H' + fx(x) + 'Z';
+        }
+        var tl = c[0], tr = c[1], br = c[2], bl = c[3];
+        var arc = function (k, ex, ey) { return k.x ? 'A' + fx(k.x) + ',' + fx(k.y) + ' 0 0 1 ' + fx(ex) + ',' + fx(ey) : ''; };
+        return 'M' + fx(x + tl.x) + ',' + fx(y) +
+            'H' + fx(x + w - tr.x) + arc(tr, x + w, y + tr.y) +
+            'V' + fx(y + h - br.y) + arc(br, x + w - br.x, y + h) +
+            'H' + fx(x + bl.x) + arc(bl, x, y + h - bl.y) +
+            'V' + fx(y + tl.y) + arc(tl, x + tl.x, y) + 'Z';
+    }
+
+    /**
+     * 書き出しの途中の状態: out = 本体の部品・defs = clipPath / filter / marker・bounds = 描いたものの world の範囲・
+     * wr = .canvas-world の client の左上（client → world の変換）・scale = 表示の倍率
+     */
+    function newExportCtx(o) {
+        return {
+            out: [], defs: [], seq: 0, bounds: null, clip: null, markers: {}, metrics: {}, mctx: null, missing: 0,
+            prefix: 'fx' + Math.random().toString(36).slice(2, 7) + '-',
+            wr: o.world.getBoundingClientRect(), scale: o.scale > 0 ? o.scale : 1,
+            imageHref: typeof o.imageHref === 'function' ? o.imageHref : function () { return null; },
+            frameColor: parseCssColor(o.frameColor) || { hex: '#d1d1d6', a: 1 }
+        };
+    }
+
+    /** client の矩形 → world の矩形 { x, y, w, h } */
+    function toWorldRect(X, r) {
+        return { x: (r.left - X.wr.left) / X.scale, y: (r.top - X.wr.top) / X.scale, w: r.width / X.scale, h: r.height / X.scale };
+    }
+
+    /** 描いたものの範囲に足す（overflow で切る箱の中なら、その箱で切った分だけ — 切られて見えない文字の行で範囲を広げない） */
+    function addBounds(X, x, y, w, h) {
+        if (![x, y, w, h].every(isFinite)) { return; }
+        var c = X.clip;
+        if (c) {
+            var x1 = Math.min(x + w, c.x + c.w), y1 = Math.min(y + h, c.y + c.h);
+            x = Math.max(x, c.x); y = Math.max(y, c.y);
+            w = x1 - x; h = y1 - y;
+            if (w < 0 || h < 0) { return; }
+        }
+        var b = X.bounds;
+        if (!b) { X.bounds = { minX: x, minY: y, maxX: x + w, maxY: y + h }; return; }
+        b.minX = Math.min(b.minX, x); b.minY = Math.min(b.minY, y);
+        b.maxX = Math.max(b.maxX, x + w); b.maxY = Math.max(b.maxY, y + h);
+    }
+
+    function nextId(X, kind) { return X.prefix + kind + (X.seq++); }
+
+    /** 計算済みの box-shadow（色が先 — Chromium の形）→ [{ dx, dy, blur, color }]。inset は描かない */
+    function parseShadows(v) {
+        var s = String(v || '').trim();
+        if (!s || s === 'none') { return []; }
+        var parts = [], depth = 0, cur = '';
+        for (var i = 0; i < s.length; i++) {
+            var ch = s.charAt(i);
+            if (ch === '(') { depth++; } else if (ch === ')') { depth--; }
+            if (ch === ',' && !depth) { parts.push(cur); cur = ''; } else { cur += ch; }
+        }
+        parts.push(cur);
+        var out = [];
+        parts.forEach(function (p) {
+            p = p.trim();
+            if (!p || /\binset\b/i.test(p)) { return; }
+            var cm = /(rgba?\([^)]*\)|color\([^)]*\)|#[0-9a-f]{3,8}\b)/i.exec(p);
+            var col = parseCssColor(cm ? cm[1] : 'rgb(0, 0, 0)');
+            if (!col) { return; }
+            var lens = (cm ? p.replace(cm[1], ' ') : p).trim().split(/\s+/).map(pxOf);
+            out.push({ dx: lens[0] || 0, dy: lens[1] || 0, blur: Math.max(0, lens[2] || 0), color: col });
+        });
+        return out;
+    }
+
+    /** 影の filter（SVG 1.1 の部品だけ — ほかのアプリでも出る）。CSS と同じく最初の影がいちばん上 */
+    function shadowFilter(X, shadows, r) {
+        var m = 0;
+        shadows.forEach(function (s) { m = Math.max(m, Math.abs(s.dx) + Math.abs(s.dy) + s.blur * 2); });
+        var id = nextId(X, 'f');
+        var f = '<filter id="' + id + '" filterUnits="userSpaceOnUse" x="' + fx(r.x - m) + '" y="' + fx(r.y - m) + '" width="' + fx(r.w + 2 * m) +
+            '" height="' + fx(r.h + 2 * m) + '" color-interpolation-filters="sRGB">';
+        shadows.forEach(function (s, i) {
+            f += '<feGaussianBlur in="SourceAlpha" stdDeviation="' + fx(s.blur / 2) + '" result="b' + i + '"/>' +
+                '<feOffset in="b' + i + '" dx="' + fx(s.dx) + '" dy="' + fx(s.dy) + '" result="o' + i + '"/>' +
+                '<feFlood flood-color="' + s.color.hex + '" flood-opacity="' + s.color.a + '" result="k' + i + '"/>' +
+                '<feComposite in="k' + i + '" in2="o' + i + '" operator="in" result="s' + i + '"/>';
+        });
+        f += '<feMerge>';
+        for (var j = shadows.length - 1; j >= 0; j--) { f += '<feMergeNode in="s' + j + '"/>'; }
+        X.defs.push(f + '</feMerge></filter>');
+        return id;
+    }
+
+    /** 箱の縁（辺ごと { w, style, color }）を描く。4 辺が同じなら 1 つの輪（破線・点線は真ん中の線）、違えば辺ごとの台形で切った輪 */
+    function exportBorders(X, r, radii, sides) {
+        var t = sides[0], rt = sides[1], b = sides[2], l = sides[3];
+        var same = sides.every(function (s) { return !!s.color && s.w === t.w && s.style === t.style && s.color.hex === t.color.hex && s.color.a === t.color.a; });
+        if (same && (t.style === 'dashed' || t.style === 'dotted')) {
+            var hw = t.w / 2;
+            var mid = roundedRectPath(r.x + hw, r.y + hw, r.w - t.w, r.h - t.w, radii.map(function (c) {
+                var x = Math.max(0, c.x - hw), y = Math.max(0, c.y - hw);
+                return x > 0 && y > 0 ? { x: x, y: y } : { x: 0, y: 0 };
+            }));
+            if (!mid) { return; }
+            var dash = t.style === 'dashed' ? fx(t.w * 3) + ' ' + fx(t.w * 3) : '0 ' + fx(t.w * 2);
+            X.out.push('<path d="' + mid + '" fill="none"' + paintOf('stroke', t.color) + ' stroke-width="' + fx(t.w) + '" stroke-dasharray="' + dash + '"' +
+                (t.style === 'dotted' ? ' stroke-linecap="round"' : '') + '/>');
+            return;
+        }
+        var outer = roundedRectPath(r.x, r.y, r.w, r.h, radii);
+        var inner = roundedRectPath(r.x + l.w, r.y + t.w, r.w - l.w - rt.w, r.h - t.w - b.w, innerRadii(radii, t.w, rt.w, b.w, l.w));
+        var ring = outer + inner;
+        if (same) { X.out.push('<path d="' + ring + '" fill-rule="evenodd"' + paintOf('fill', t.color) + '/>'); return; }
+        var x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h, ix0 = x0 + l.w, iy0 = y0 + t.w, ix1 = x1 - rt.w, iy1 = y1 - b.w;
+        var polys = [
+            [[x0, y0], [x1, y0], [ix1, iy0], [ix0, iy0]],
+            [[x1, y0], [x1, y1], [ix1, iy1], [ix1, iy0]],
+            [[x1, y1], [x0, y1], [ix0, iy1], [ix1, iy1]],
+            [[x0, y1], [x0, y0], [ix0, iy0], [ix0, iy1]]
+        ];
+        // 細い辺を先に（角で重なる所は太い辺が上 — リンクカードの左の太い縁）
+        [0, 1, 2, 3].sort(function (p, q) { return sides[p].w - sides[q].w; }).forEach(function (i) {
+            var s = sides[i];
+            if (!s.color || !(s.w > 0)) { return; }
+            var cid = nextId(X, 'c');
+            X.defs.push('<clipPath id="' + cid + '"><polygon points="' + polys[i].map(function (p) { return fx(p[0]) + ',' + fx(p[1]); }).join(' ') + '"/></clipPath>');
+            X.out.push('<path d="' + ring + '" fill-rule="evenodd" clip-path="url(#' + cid + ')"' + paintOf('fill', s.color) + '/>');
+        });
+    }
+
+    /** 箱（HTML の要素）の影・地の色・縁。描くものが無ければ何もしない。範囲は呼ぶ側（文字・item の箱）が数える */
+    function exportBox(X, r, cs) {
+        if (!(r.w > 0) || !(r.h > 0)) { return; }
+        var bg = parseCssColor(cs.backgroundColor);
+        var sides = ['Top', 'Right', 'Bottom', 'Left'].map(function (s) {
+            var st = cs['border' + s + 'Style'], w = pxOf(cs['border' + s + 'Width']);
+            var col = st === 'none' || st === 'hidden' || !(w > 0) ? null : parseCssColor(cs['border' + s + 'Color']);
+            return { w: col ? w : 0, style: st, color: col };
+        });
+        var shadows = parseShadows(cs.boxShadow);
+        var bordered = sides.some(function (s) { return !!s.color; });
+        if (!bg && !bordered && !shadows.length) { return; }
+        var radii = cornerRadii(cs, r);
+        var outer = roundedRectPath(r.x, r.y, r.w, r.h, radii);
+        if (shadows.length) { X.out.push('<path d="' + outer + '" fill="#000000" filter="url(#' + shadowFilter(X, shadows, r) + ')"/>'); }
+        if (bg) { X.out.push('<path d="' + outer + '"' + paintOf('fill', bg) + '/>'); }
+        if (bordered) { exportBorders(X, r, radii, sides); }
+    }
+
+    /** overflow で切る要素の切り抜き（縁の内側 — 内側の丸み）。id を返す */
+    function exportClip(X, r, cs) {
+        var bt = pxOf(cs.borderTopWidth), br = pxOf(cs.borderRightWidth), bb = pxOf(cs.borderBottomWidth), bl = pxOf(cs.borderLeftWidth);
+        var w = Math.max(0, r.w - bl - br), h = Math.max(0, r.h - bt - bb);
+        var d = roundedRectPath(r.x + bl, r.y + bt, w, h, innerRadii(cornerRadii(cs, r), bt, br, bb, bl));
+        var id = nextId(X, 'c');
+        X.defs.push('<clipPath id="' + id + '">' + (d ? '<path d="' + d + '"/>' : '<rect x="0" y="0" width="0" height="0"/>') + '</clipPath>');
+        return id;
+    }
+
+    var _graphemeSegmenter = null;
+
+    /** 文字を書記素（絵文字・結合文字を割らない）ごとに: [{ i, j, s }]（Intl.Segmenter が無ければコードポイントごと） */
+    function graphemesOf(text) {
+        var out = [];
+        if (_graphemeSegmenter === null) {
+            try { _graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : false; } catch (e) { _graphemeSegmenter = false; }
+        }
+        if (_graphemeSegmenter) {
+            var it = _graphemeSegmenter.segment(text)[Symbol.iterator]();
+            for (var r = it.next(); !r.done; r = it.next()) { out.push({ i: r.value.index, j: r.value.index + r.value.segment.length, s: r.value.segment }); }
+            return out;
+        }
+        for (var i = 0; i < text.length; i++) {
+            var c = text.charCodeAt(i), n = c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length ? 2 : 1;
+            out.push({ i: i, j: i + n, s: text.substr(i, n) });
+            i += n - 1;
+        }
+        return out;
+    }
+
+    /**
+     * 文字の書き方の属性と、行の上端から基準線までの割合（ratio — 1 行の文字の箱の高さに対して。font の ascent / (ascent + descent)）・
+     * 省略記号の幅。同じ書き方は 1 回だけ測る
+     */
+    function exportFont(X, cs) {
+        var key = cs.fontStyle + '|' + cs.fontWeight + '|' + cs.fontSize + '|' + cs.fontFamily + '|' + cs.letterSpacing;
+        if (X.metrics[key]) { return X.metrics[key]; }
+        var size = pxOf(cs.fontSize), ratio = 0.8, ell = size;
+        try {
+            var ctx = X.mctx || (X.mctx = document.createElement('canvas').getContext('2d'));
+            if (ctx) {
+                ctx.font = (cs.fontStyle || 'normal') + ' ' + (cs.fontWeight || '400') + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+                var m = ctx.measureText('Hg');
+                var a = m.fontBoundingBoxAscent, d = m.fontBoundingBoxDescent;
+                if (isFinite(a) && isFinite(d) && a + d > 0) { ratio = a / (a + d); }
+                ell = ctx.measureText('…').width;
+            }
+        } catch (e) { /* 既定の割合のまま */ }
+        var ls = cs.letterSpacing === 'normal' ? 0 : pxOf(cs.letterSpacing);
+        var w = String(cs.fontWeight || '400');
+        var attrs = ' font-family="' + escAttr(cs.fontFamily) + '" font-size="' + fx(size) + '"' +
+            (w !== '400' && w !== 'normal' ? ' font-weight="' + escAttr(w) + '"' : '') +
+            (cs.fontStyle && cs.fontStyle !== 'normal' ? ' font-style="' + escAttr(cs.fontStyle) + '"' : '') +
+            (ls ? ' letter-spacing="' + fx(ls) + '"' : '');
+        var css = (cs.fontStyle || 'normal') + ' ' + (cs.fontWeight || '400') + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+        return (X.metrics[key] = { ratio: ratio, ellipsis: ell + ls, attrs: attrs, css: css, spacing: ls });
+    }
+
+    /** font で測った文字の幅（字間を足す）— 画面で省略して隠した文字の位置は当てにならない（0 幅の箱のことがある）ので、省略する行はこれで詰める */
+    function measureWidth(X, font, str) {
+        var ctx = X.mctx;
+        if (!ctx) { return str.length * 8; }
+        if (ctx.font !== font.css) { ctx.font = font.css; }
+        return ctx.measureText(str).width + font.spacing * Array.from(str).length;
+    }
+
+    /** 文字の箱（内容の右の端 — 省略記号を入れる所）: client の矩形から縁・余白を除く */
+    function contentRight(X, el, cs) {
+        var r = toWorldRect(X, el.getBoundingClientRect());
+        return r.x + r.w - pxOf(cs.borderRightWidth) - pxOf(cs.paddingRight);
+    }
+
+    /**
+     * 文字の node を画面の行のまま text にする: 1 書記素ずつの位置（Range — 画面に描いた行の折り返し・中央寄せ・字間のまま）を行に
+     * まとめ、行ごとに 1 つの text（基準線 = 行の文字の箱の上端 + 高さ × ratio）。text-align が中央・右の行は真ん中・右の端を基準に
+     * （ほかの font で開いてもずれない）。1 行で省略（text-overflow: ellipsis）・行数の制限（-webkit-line-clamp）は画面と同じく … を付ける
+     */
+    function exportTextNode(X, node) {
+        var text = node.nodeValue;
+        var el = node.parentElement;
+        if (!text || !el) { return; }
+        var cs = getComputedStyle(el);
+        if (cs.visibility === 'hidden') { return; }
+        var color = parseCssColor(cs.color);
+        if (!color) { return; }
+        var keepBreaks = /^(pre|pre-wrap|pre-line|break-spaces)$/.test(cs.whiteSpace);
+        var range = document.createRange();
+        var lines = [], cur = null, forceNew = false;
+        // 横書きの行は上から順に並ぶ — 切り抜き（overflow）の下の端より下に来た字からは見えないので測らない（長い文の残りを 1 字ずつ測らない）
+        var clipBottom = X.clip && /^horizontal/.test(cs.writingMode || 'horizontal-tb') ? X.clip.y + X.clip.h : Infinity;
+        var gs = graphemesOf(text);
+        for (var gi = 0; gi < gs.length; gi++) {
+            var g = gs[gi];
+            if (keepBreaks && /^[\r\n]+$/.test(g.s)) { forceNew = true; continue; }
+            range.setStart(node, g.i);
+            range.setEnd(node, g.j);
+            var rs = range.getClientRects();
+            if (!rs.length) { continue; }
+            var w = toWorldRect(X, rs[rs.length - 1]);
+            if (!(w.h > 0)) { continue; }
+            if (w.y >= clipBottom) { break; }
+            var overlap = cur ? Math.min(cur.top + cur.h, w.y + w.h) - Math.max(cur.top, w.y) : 0;
+            if (!cur || forceNew || overlap < Math.min(cur.h, w.h) * 0.5) {
+                cur = { top: w.y, h: w.h, glyphs: [] };
+                lines.push(cur);
+                forceNew = false;
+            }
+            cur.glyphs.push({ s: g.s, x: w.x, r: w.x + w.w, space: /^\s+$/.test(g.s), tab: g.s.indexOf('\t') >= 0 });
+        }
+        if (!lines.length) { return; }
+        var font = exportFont(X, cs);
+        var ta = String(cs.textAlign || '');
+        var anchor = /center/.test(ta) ? 'middle' : (/right|end/.test(ta) ? 'end' : 'start');
+        var clamp = parseInt(cs.webkitLineClamp || cs.getPropertyValue('-webkit-line-clamp'), 10);
+        var oneLineEllipsis = cs.textOverflow === 'ellipsis' && /^(nowrap|pre)$/.test(cs.whiteSpace) && cs.overflowX !== 'visible';
+        // 1 行で省略している（はみ出している）か: 要素の中身の幅で見る（省略で隠した文字の箱の位置は当てにならない）
+        var overflowing = oneLineEllipsis && el.scrollWidth > el.clientWidth + 0.5;
+        var limitRight = oneLineEllipsis || clamp > 0 ? contentRight(X, el, cs) : Infinity;
+        if (clamp > 0 && lines.length > clamp) {
+            lines = lines.slice(0, clamp);
+            lines[clamp - 1].clamped = true;
+        }
+        var upper = cs.textTransform === 'uppercase', lower = cs.textTransform === 'lowercase';
+        lines.forEach(function (ln) {
+            var gl = ln.glyphs, end = gl.length, start = 0;
+            while (end > 0 && gl[end - 1].space) { end--; }   // 行の末の空白は描かない（pre-wrap ではみ出してぶら下がる）
+            if (anchor !== 'start') { while (start < end && gl[start].space) { start++; } }
+            if (start >= end) { return; }
+            var cl = X.clip;
+            if (cl && (ln.top >= cl.y + cl.h || ln.top + ln.h <= cl.y)) { return; }   // 切られて見えない行（はみ出した文字）は描かない
+            var parts = gl.slice(start, end);
+            var cut = ln.clamped || (oneLineEllipsis && (overflowing || parts[parts.length - 1].r > limitRight + 0.5));
+            var str = '', left = parts[0].x, right = parts[0].x, chunks = null;
+            var cased = function (t) { return upper ? t.toUpperCase() : (lower ? t.toLowerCase() : t); };
+            if (cut) {
+                // 省略記号が入る所まで（行の頭から font で測って詰める）+ …
+                var avail = limitRight - font.ellipsis - left, acc = 0;
+                for (var k = 0; k < parts.length; k++) {
+                    var mw = measureWidth(X, font, parts[k].s);
+                    if (acc + mw > avail + 0.01) { break; }
+                    acc += mw;
+                    str += parts[k].s;
+                }
+                str = str.replace(/\s+$/, '') + '…';
+                right = Math.min(limitRight, left + acc + font.ellipsis);
+            } else {
+                for (var i = 0; i < parts.length; i++) {
+                    str += parts[i].s;
+                    right = Math.max(right, parts[i].r);
+                }
+                if (parts.some(function (p) { return p.tab; })) {
+                    // タブ（pre-wrap の文字 — 画面は tab-size の幅）は SVG では空白 1 つ分になる → タブの所で区切り、続きの字を画面の位置から
+                    // 書く（区切った塊ごとの tspan x — 行の揃え方に依らず画面の位置。タブそのものは描かない）
+                    chunks = [];
+                    var chunk = null;
+                    parts.forEach(function (p) {
+                        if (p.tab) { chunk = null; return; }
+                        if (!chunk) { chunk = { x: p.x, s: '' }; chunks.push(chunk); }
+                        chunk.s += p.s;
+                    });
+                }
+            }
+            var y = fx(ln.top + ln.h * font.ratio);
+            if (chunks) {
+                X.out.push('<text y="' + y + '"' + font.attrs + paintOf('fill', color) + ' xml:space="preserve">' + chunks.map(function (c) {
+                    return '<tspan x="' + fx(c.x) + '">' + escText(cased(c.s)) + '</tspan>';
+                }).join('') + '</text>');
+            } else {
+                var x = anchor === 'middle' ? (left + right) / 2 : (anchor === 'end' ? right : left);
+                X.out.push('<text x="' + fx(x) + '" y="' + y + '"' + font.attrs + paintOf('fill', color) +
+                    (anchor !== 'start' ? ' text-anchor="' + anchor + '"' : '') + ' xml:space="preserve">' + escText(cased(str)) + '</text>');
+            }
+            addBounds(X, left, ln.top, right - left, ln.h);
+        });
+    }
+
+    /**
+     * 画像の要素（img）: host が読んだ data URL を埋め込む（object-fit の contain = meet・cover = slice — 箱で切る）。
+     * 読めなかった画像は箱の枠だけ（D3 のエッジケース — 書き出しは続ける。数は X.missing）
+     */
+    function exportImg(X, img, cs, it) {
+        var r = toWorldRect(X, img.getBoundingClientRect());
+        if (!(r.w > 0) || !(r.h > 0)) { return; }
+        addBounds(X, r.x, r.y, r.w, r.h);
+        var href = it ? X.imageHref(it.src) : null;
+        if (typeof href !== 'string' || !EXPORT_IMAGE_HREF.test(href)) {
+            X.missing++;
+            X.out.push('<rect x="' + fx(r.x + 0.5) + '" y="' + fx(r.y + 0.5) + '" width="' + fx(Math.max(0, r.w - 1)) + '" height="' + fx(Math.max(0, r.h - 1)) +
+                '" fill="none"' + paintOf('stroke', X.frameColor) + ' stroke-width="1"/>');
+            return;
+        }
+        var fit = cs.objectFit;
+        var par = fit === 'cover' ? 'xMidYMid slice' : (fit === 'fill' ? 'none' : 'xMidYMid meet');
+        var geo = ' x="' + fx(r.x) + '" y="' + fx(r.y) + '" width="' + fx(r.w) + '" height="' + fx(r.h) + '"';
+        var tag = '<image' + geo + ' preserveAspectRatio="' + par + '" xlink:href="' + href + '"/>';
+        if (fit === 'cover') {
+            var cid = nextId(X, 'c');
+            X.defs.push('<clipPath id="' + cid + '"><rect' + geo + '/></clipPath>');
+            tag = '<g clip-path="url(#' + cid + ')">' + tag + '</g>';
+        }
+        X.out.push(tag);
+    }
+
+    /** marker の中の塗り・線（context-stroke = 線の色。ほかは計算済みの色） */
+    function markerPaint(v, lineColor) {
+        if (/^context-stroke$/i.test(String(v || '').trim())) { return lineColor; }
+        return parseCssColor(v);
+    }
+
+    /**
+     * 線の矢じり（marker-start / marker-end の計算済みの値 url(#id)）を、線の色ごとの marker にする（SVG 1.1: orient="auto" —
+     * 始点の auto-start-reverse は中身を ref の点で 180° 回す）。id を返す（無い・読めない marker は null）
+     */
+    function exportMarker(X, value, which, lineColor) {
+        var m = /url\(\s*["']?[^"')#]*#([^"')\s]+)["']?\s*\)/.exec(String(value || ''));
+        var mk = m ? document.getElementById(m[1]) : null;
+        if (!mk || mk.localName !== 'marker') { return null; }
+        var col = lineColor || { hex: '#000000', a: 1 };
+        var key = m[1] + '|' + col.hex + '|' + col.a + '|' + which;
+        if (X.markers[key]) { return X.markers[key]; }
+        var num = function (a, d) { var v = mk.getAttribute(a); return v !== null && /^-?[\d.]+$/.test(v.trim()) ? v.trim() : d; };
+        var refX = num('refX', '0'), refY = num('refY', '0');
+        var vb = mk.getAttribute('viewBox');
+        var orient = String(mk.getAttribute('orient') || '0').trim();
+        var units = mk.getAttribute('markerUnits') === 'userSpaceOnUse' ? 'userSpaceOnUse' : 'strokeWidth';
+        var inner = '';
+        Array.prototype.forEach.call(mk.children, function (p) {
+            var geo = EXPORT_SHAPE_ATTRS[p.localName];
+            if (!geo) { return; }
+            var pcs = getComputedStyle(p);
+            var f = markerPaint(pcs.fill, col), s = markerPaint(pcs.stroke, col), sw = pxOf(pcs.strokeWidth);
+            if (!f && !(s && sw > 0)) { return; }
+            inner += '<' + p.localName + geoAttrs(p, geo) + paintOf('fill', f) +
+                (s && sw > 0 ? paintOf('stroke', s) + ' stroke-width="' + fx(sw) + '"' + (pcs.strokeLinejoin && pcs.strokeLinejoin !== 'miter' ? ' stroke-linejoin="' + escAttr(pcs.strokeLinejoin) + '"' : '') : '') + '/>';
+        });
+        if (!inner) { return null; }
+        if (orient === 'auto-start-reverse') {
+            if (which === 'start') { inner = '<g transform="rotate(180 ' + refX + ' ' + refY + ')">' + inner + '</g>'; }
+            orient = 'auto';
+        } else if (orient !== 'auto' && !/^-?[\d.]+(deg)?$/.test(orient)) { orient = 'auto'; }
+        var id = nextId(X, 'm');
+        X.defs.push('<marker id="' + id + '"' + (vb && EXPORT_SAFE_GEO.test(vb) ? ' viewBox="' + vb + '"' : '') + ' refX="' + refX + '" refY="' + refY +
+            '" markerWidth="' + num('markerWidth', '3') + '" markerHeight="' + num('markerHeight', '3') + '" orient="' + orient + '" markerUnits="' + units +
+            '" overflow="visible">' + inner + '</marker>');
+        X.markers[key] = id;
+        return id;
+    }
+
+    /** svg の形の要素ごとに写す形の属性（数と記号だけのもの — EXPORT_SAFE_GEO） */
+    var EXPORT_SHAPE_ATTRS = {
+        path: ['d'], polygon: ['points'], polyline: ['points'], circle: ['cx', 'cy', 'r'], ellipse: ['cx', 'cy', 'rx', 'ry'],
+        rect: ['x', 'y', 'width', 'height', 'rx', 'ry'], line: ['x1', 'y1', 'x2', 'y2']
+    };
+
+    function geoAttrs(n, names) {
+        var s = '';
+        names.forEach(function (a) {
+            var v = n.getAttribute(a);
+            if (v !== null && v !== '' && EXPORT_SAFE_GEO.test(v)) { s += ' ' + a + '="' + v.replace(/\s+/g, ' ').trim() + '"'; }
+        });
+        return s;
+    }
+
+    /** svg の中の文字（線のラベル）: 縁取り（paint-order: stroke — 下に線の色で太く）を先に、上に塗りの文字 */
+    function exportSvgText(X, n, cs) {
+        var str = n.textContent || '';
+        if (!/\S/.test(str)) { return; }
+        var x = n.getAttribute('x'), y = n.getAttribute('y');
+        if (!/^-?[\d.eE+-]+$/.test(String(x)) || !/^-?[\d.eE+-]+$/.test(String(y))) { return; }
+        var fill = parseCssColor(cs.fill), stroke = parseCssColor(cs.stroke), sw = pxOf(cs.strokeWidth);
+        var anchor = cs.textAnchor === 'middle' || cs.textAnchor === 'end' ? cs.textAnchor : 'start';
+        var base = ' x="' + fx(x) + '" y="' + fx(y) + '"' + exportFont(X, cs).attrs + (anchor !== 'start' ? ' text-anchor="' + anchor + '"' : '') + ' xml:space="preserve"';
+        if (stroke && sw > 0) {
+            X.out.push('<text' + base + paintOf('fill', stroke) + paintOf('stroke', stroke) + ' stroke-width="' + fx(sw) + '" stroke-linejoin="round">' + escText(str) + '</text>');
+        }
+        if (fill) { X.out.push('<text' + base + paintOf('fill', fill) + '>' + escText(str) + '</text>'); }
+        var br = n.getBoundingClientRect();
+        if (br.width || br.height) { var w = toWorldRect(X, br); addBounds(X, w.x - sw / 2, w.y - sw / 2, w.w + sw, w.h + sw); }
+    }
+
+    /**
+     * svg の中の 1 つの要素を写す（g は transform ごと中へ・形は計算済みの塗り・線・破線・端・矢じり・不透明度で・文字は exportSvgText）。
+     * t.scale = この svg の中の 1 単位が world の何 px か（vector-effect: non-scaling-stroke の線の太さを戻す）
+     */
+    function exportSvgNode(X, n, t) {
+        if (!n || n.nodeType !== 1) { return; }
+        var tag = n.localName;
+        if (tag !== 'g' && tag !== 'text' && !EXPORT_SHAPE_ATTRS[tag]) { return; }   // defs・marker・foreignObject・script などは写さない
+        var cs = getComputedStyle(n);
+        if (cs.display === 'none' || cs.visibility === 'hidden') { return; }
+        var op = parseFloat(cs.opacity);
+        if (isFinite(op) && op <= 0) { return; }
+        var opAttr = isFinite(op) && op < 1 ? ' opacity="' + fx(op) + '"' : '';
+        if (tag === 'g') {
+            var tr = n.getAttribute('transform');
+            X.out.push('<g' + (tr && EXPORT_SAFE_TRANSFORM.test(tr) ? ' transform="' + tr + '"' : '') + opAttr + '>');
+            for (var c = n.firstElementChild; c; c = c.nextElementSibling) { exportSvgNode(X, c, t); }
+            X.out.push('</g>');
+            return;
+        }
+        if (tag === 'text') { exportSvgText(X, n, cs); return; }
+        var fill = parseCssColor(cs.fill), stroke = parseCssColor(cs.stroke), sw = pxOf(cs.strokeWidth);
+        if (cs.vectorEffect === 'non-scaling-stroke' && t.scale > 0) { sw = sw / t.scale; }
+        if (!(sw > 0)) { stroke = null; }
+        if (!fill && !stroke) { return; }   // 当たり判定だけの透明な線（canvas-edge-hit）など
+        var s = '<' + tag + geoAttrs(n, EXPORT_SHAPE_ATTRS[tag]) + paintOf('fill', fill) + (fill && cs.fillRule === 'evenodd' ? ' fill-rule="evenodd"' : '');
+        if (stroke) {
+            s += paintOf('stroke', stroke) + ' stroke-width="' + fx(sw) + '"';
+            var dash = String(cs.strokeDasharray || 'none');
+            if (dash !== 'none') {
+                var ds = (dash.match(/[\d.]+/g) || []).map(function (v) { return fx(cs.vectorEffect === 'non-scaling-stroke' && t.scale > 0 ? parseFloat(v) / t.scale : parseFloat(v)); });
+                if (ds.length) { s += ' stroke-dasharray="' + ds.join(' ') + '"'; }
+            }
+            if (cs.strokeLinecap && cs.strokeLinecap !== 'butt') { s += ' stroke-linecap="' + escAttr(cs.strokeLinecap) + '"'; }
+            if (cs.strokeLinejoin && cs.strokeLinejoin !== 'miter') { s += ' stroke-linejoin="' + escAttr(cs.strokeLinejoin) + '"'; }
+        }
+        var mPad = 0;
+        if (stroke && (tag === 'path' || tag === 'line' || tag === 'polyline' || tag === 'polygon')) {
+            [['start', cs.markerStart], ['end', cs.markerEnd]].forEach(function (mv) {
+                var id = mv[1] && mv[1] !== 'none' ? exportMarker(X, mv[1], mv[0], stroke) : null;
+                if (id) {
+                    s += ' marker-' + mv[0] + '="url(#' + id + ')"';
+                    mPad = Math.max(mPad, 10 * sw);   // 矢じりの幅（marker の大きさ × 線の太さ — 範囲に入れる目安。半分を四方へ）
+                }
+            });
+        }
+        X.out.push(s + opAttr + '/>');
+        var br = n.getBoundingClientRect();
+        if (br.width || br.height) {
+            var w = toWorldRect(X, br), pad = (stroke ? sw * t.scale / 2 : 0) + mPad * t.scale / 2;
+            addBounds(X, w.x - pad, w.y - pad, w.w + 2 * pad, w.h + 2 * pad);
+        }
+    }
+
+    /**
+     * インラインの svg（図形の形・ファイルのアイコン）: viewBox と preserveAspectRatio から world への変換を求め、中身を写す。
+     * overflow が見える svg の外へはみ出た線もそのまま（図形の縁の線）
+     */
+    function exportInlineSvg(X, svg) {
+        var r = toWorldRect(X, svg.getBoundingClientRect());
+        var sx = 1, sy = 1, tx = r.x, ty = r.y;
+        var vb = svg.viewBox && svg.viewBox.baseVal;
+        if (vb && vb.width > 0 && vb.height > 0) {
+            sx = r.w / vb.width; sy = r.h / vb.height;
+            var par = svg.preserveAspectRatio && svg.preserveAspectRatio.baseVal;
+            var align = par ? par.align : 6;   // 1 = none、2〜10 = xMinYMin 〜 xMaxYMax（6 = xMidYMid）
+            if (align !== 1) {
+                var k = par && par.meetOrSlice === 2 ? Math.max(sx, sy) : Math.min(sx, sy);
+                var ax = (align - 2) % 3, ay = Math.floor((align - 2) / 3);
+                tx += (r.w - vb.width * k) * ax / 2;
+                ty += (r.h - vb.height * k) * ay / 2;
+                sx = sy = k;
+            }
+            tx -= vb.x * sx;
+            ty -= vb.y * sy;
+        }
+        if (!isFinite(sx) || !isFinite(sy) || !(sx > 0) || !(sy > 0)) { return; }
+        X.out.push('<g transform="matrix(' + fx(sx) + ' 0 0 ' + fx(sy) + ' ' + fx(tx) + ' ' + fx(ty) + ')">');
+        var t = { scale: Math.sqrt(sx * sy) };
+        for (var c = svg.firstElementChild; c; c = c.nextElementSibling) { exportSvgNode(X, c, t); }
+        X.out.push('</g>');
+    }
+
+    /** HTML の要素（item とその中）を写す: 箱（影・地・縁）→ overflow の切り抜きの中に子（文字・画像・svg・子の要素）。不透明度は g */
+    function exportHtml(X, node, it) {
+        if (node.nodeType === 3) { exportTextNode(X, node); return; }
+        if (node.nodeType !== 1) { return; }
+        if (node.namespaceURI === SVG_NS) {
+            if (node.localName === 'svg' && getComputedStyle(node).display !== 'none') { exportInlineSvg(X, node); }
+            return;
+        }
+        var cs = getComputedStyle(node);
+        if (cs.display === 'none') { return; }
+        if (node.localName === 'img') { if (cs.visibility !== 'hidden') { exportImg(X, node, cs, it); } return; }
+        var op = parseFloat(cs.opacity);
+        if (isFinite(op) && op <= 0) { return; }
+        var r = toWorldRect(X, node.getBoundingClientRect());
+        var open = 0, outerClip = X.clip;
+        if (isFinite(op) && op < 1) { X.out.push('<g opacity="' + fx(op) + '">'); open++; }
+        if (cs.visibility !== 'hidden') { exportBox(X, r, cs); }
+        if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+            X.out.push('<g clip-path="url(#' + exportClip(X, r, cs) + ')">');
+            open++;
+            // 子の範囲はこの箱の縁の内側で切る（外の箱の切り抜きとも重ねる）
+            var bl = pxOf(cs.borderLeftWidth), bt = pxOf(cs.borderTopWidth);
+            var inner = { x: r.x + bl, y: r.y + bt, w: Math.max(0, r.w - bl - pxOf(cs.borderRightWidth)), h: Math.max(0, r.h - bt - pxOf(cs.borderBottomWidth)) };
+            if (outerClip) {
+                var ix = Math.max(inner.x, outerClip.x), iy = Math.max(inner.y, outerClip.y);
+                inner = { x: ix, y: iy, w: Math.max(0, Math.min(inner.x + inner.w, outerClip.x + outerClip.w) - ix), h: Math.max(0, Math.min(inner.y + inner.h, outerClip.y + outerClip.h) - iy) };
+            }
+            X.clip = inner;
+        }
+        for (var c = node.firstChild; c; c = c.nextSibling) { exportHtml(X, c, it); }
+        X.clip = outerClip;
+        while (open-- > 0) { X.out.push('</g>'); }
+    }
+
+    /** 線（renderEdges が描いた g.canvas-edge）を写す。線の svg（.canvas-edges）は world の原点に置いてある — その位置へ */
+    function exportEdgeEl(X, g) {
+        var svg = g.ownerSVGElement;
+        var r = svg ? toWorldRect(X, svg.getBoundingClientRect()) : { x: 0, y: 0 };
+        var moved = Math.abs(r.x) > 0.01 || Math.abs(r.y) > 0.01;
+        if (moved) { X.out.push('<g transform="translate(' + fx(r.x) + ',' + fx(r.y) + ')">'); }
+        exportSvgNode(X, g, { scale: 1 });
+        if (moved) { X.out.push('</g>'); }
+    }
+
+    /**
+     * 選んだもの（items — 正典の重なり順に並べ直す・edges）を SVG の部品にする（spec 20261208-1211-canvas-selection-image D1 / D3 / D5）。
+     * 重なりは画面と同じ: レイヤーごとに、そのレイヤーの item（並びの順）→ そのレイヤーの線。範囲は item の箱・はみ出した文字（フレームの
+     * 名前・アイコンの名前）・線（矢じり・ラベル）を合わせ、まわりに pad（world px — 整数にそろえる）。影は範囲に入れない（余白に出る）
+     * @param {object} o { doc, itemIds, edgeIds, itemEl(id) → 画面の item の要素, edgeEl(id) → 画面の線の g, world: .canvas-world,
+     *                     scale: 表示の倍率, imageHref(src) → data URL | null, frameColor: 読めない画像の枠の色, pad }
+     * @returns {{ x, y, width, height, defs, body, missingImages }} | null（描くものが無い）
+     */
+    function exportSvg(o) {
+        var M = window.CanvasModel, doc = o.doc, info = M.layerInfo(doc);
+        var X = newExportCtx(o);
+        var want = Object.create(null), wantE = Object.create(null);
+        (o.itemIds || []).forEach(function (id) { want[id] = true; });
+        (o.edgeIds || []).forEach(function (id) { wantE[id] = true; });
+        var slots = [];
+        var slot = function (k) { return slots[k] || (slots[k] = { items: [], edges: [] }); };
+        M.layerOrderedItems(doc).forEach(function (it) { if (it && want[it.id]) { slot(M.layerIndexOf(info, it)).items.push(it); } });
+        (doc.edges || []).forEach(function (e) { if (e && wantE[e.id]) { slot(M.layerIndexOf(info, e)).edges.push(e); } });
+        slots.forEach(function (L) {
+            if (!L) { return; }
+            L.items.forEach(function (it) {
+                var el = o.itemEl(it.id);
+                if (!el) { return; }
+                X.out.push('<g data-item-id="' + escAttr(it.id) + '">');
+                addBounds(X, Number(it.x), Number(it.y), Number(it.w), Number(it.h));
+                exportHtml(X, el, it);
+                X.out.push('</g>');
+            });
+            L.edges.forEach(function (e) {
+                var g = o.edgeEl(e.id);
+                if (!g) { return; }
+                X.out.push('<g data-edge-id="' + escAttr(e.id) + '">');
+                exportEdgeEl(X, g);
+                X.out.push('</g>');
+            });
+        });
+        if (!X.bounds) { return null; }
+        var pad = typeof o.pad === 'number' ? o.pad : 16;
+        var x0 = Math.floor(X.bounds.minX) - pad, y0 = Math.floor(X.bounds.minY) - pad;
+        var x1 = Math.ceil(X.bounds.maxX) + pad, y1 = Math.ceil(X.bounds.maxY) + pad;
+        return { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0), defs: X.defs.join(''), body: X.out.join(''), missingImages: X.missing };
+    }
+
+    /** exportSvg の部品を 1 つの SVG の文書にする（白地 — D2）。width / height = 画素の大きさ（保存は world の大きさ・PNG は倍率を掛けた大きさ） */
+    function exportSvgString(part, width, height) {
+        var vb = part.x + ' ' + part.y + ' ' + part.width + ' ' + part.height;
+        return '<svg xmlns="' + SVG_NS + '" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="' + Math.max(1, Math.round(width)) +
+            '" height="' + Math.max(1, Math.round(height)) + '" viewBox="' + vb + '">' +
+            (part.defs ? '<defs>' + part.defs + '</defs>' : '') +
+            '<rect x="' + part.x + '" y="' + part.y + '" width="' + part.width + '" height="' + part.height + '" fill="' + EXPORT_BG + '"/>' +
+            part.body + '</svg>';
+    }
+
+    /** 文字（UTF-8）を base64 に（大きな SVG でも btoa に渡せる大きさに分けて） */
+    function utf8Base64(s) {
+        var bytes = new TextEncoder().encode(s), bin = '';
+        for (var i = 0; i < bytes.length; i += 0x8000) { bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); }
+        return btoa(bin);
+    }
+
+    /** data URL（base64）→ Blob（toBlob の無い canvas の代わり） */
+    function dataUrlToBlob(url) {
+        var m = /^data:([^;,]+);base64,(.*)$/.exec(String(url || ''));
+        if (!m) { throw new Error('not a base64 data URL'); }
+        var bin = atob(m[2]), bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+        return new Blob([bytes], { type: m[1] });
+    }
+
+    /** Blob → data URL（host へ送る PNG） */
+    function blobToDataUrl(blob) {
+        return new Promise(function (resolve, reject) {
+            var fr = new FileReader();
+            fr.onload = function () { resolve(String(fr.result || '')); };
+            fr.onerror = function () { reject(fr.error || new Error('png read failed')); };
+            fr.readAsDataURL(blob);
+        });
+    }
+
+    /**
+     * SVG の文書を width × height の PNG（Blob — webview のクリップボードへそのまま渡せる）にする（白地）。SVG は data: URL の img で読む（blob: URL
+     * の SVG は canvas を汚して書き出せない — Chromium）。中の画像（data URL）が描けるのを待ってから描く（decode）。失敗は reject
+     */
+    function rasterizeSvgBlob(svgText, width, height) {
+        return new Promise(function (resolve, reject) {
+            var img = new Image();
+            var draw = function () {
+                try {
+                    var c = document.createElement('canvas');
+                    c.width = width; c.height = height;
+                    var g = c.getContext('2d');
+                    if (!g) { reject(new Error('no 2d context')); return; }
+                    g.fillStyle = EXPORT_BG;
+                    g.fillRect(0, 0, width, height);
+                    g.drawImage(img, 0, 0, width, height);
+                    if (typeof c.toBlob !== 'function') { resolve(dataUrlToBlob(c.toDataURL('image/png'))); return; }
+                    c.toBlob(function (blob) {
+                        if (!blob) { reject(new Error('png encode failed')); return; }
+                        resolve(blob);
+                    }, 'image/png');
+                } catch (e) { reject(e); }
+            };
+            img.onload = function () {
+                if (typeof img.decode === 'function') { img.decode().then(draw, draw); } else { draw(); }
+            };
+            img.onerror = function () { reject(new Error('svg load failed')); };
+            try { img.src = 'data:image/svg+xml;base64,' + utf8Base64(svgText); } catch (e) { reject(e); }
+        });
+    }
+
+    /** rasterizeSvgBlob の PNG を data URL で */
+    function rasterizeSvg(svgText, width, height) {
+        return rasterizeSvgBlob(svgText, width, height).then(blobToDataUrl);
+    }
+
+    /** 画面の線の g（renderEdges の覚え — 書き出し・選んだ印を外すとき） */
+    function edgeElementOf(group0, id) {
+        var cache = group0 && group0.__canvasEdgeCache;
+        return cache && cache[id] ? cache[id].g : null;
+    }
+
     window.CanvasRender = {
         SVG_NS: SVG_NS,
         palette: palette,
@@ -1023,6 +1840,15 @@
         shapeGeometry: shapeGeometry,
         shapeIconSvg: shapeIconSvg,
         headIconSvg: headIconSvg,
-        headMarkerId: headMarkerId
+        headMarkerId: headMarkerId,
+        // spec 20261208-1211-canvas-selection-image D5: 選んだものの書き出し（純粋な SVG・PNG）
+        EXPORT_BG: EXPORT_BG,
+        exportSvg: exportSvg,
+        exportSvgString: exportSvgString,
+        rasterizeSvg: rasterizeSvg,
+        rasterizeSvgBlob: rasterizeSvgBlob,
+        blobToDataUrl: blobToDataUrl,
+        edgeElementOf: edgeElementOf,
+        parseCssColor: parseCssColor
     };
 })();

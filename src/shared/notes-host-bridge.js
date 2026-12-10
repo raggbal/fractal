@@ -131,6 +131,14 @@
         setPageDir: function() {
             api.postMessage({ type: 'setPageDir' });
         },
+        // spec 20261207-1302-outliner-db-link: DB リンク列の相手の候補（返事は outlinerDbLinkCandidatesResult）と、列の相手のノードの一覧
+        // （known = 覚えた stamp・selfPath = この outliner の .out。返事は outlinerDbLinkResolved）。outliner-host-bridge.js と同じ口
+        requestDbLinkCandidates: function(requestId, selfPath) {
+            api.postMessage({ type: 'outlinerDbLinkCandidates', requestId: requestId, selfPath: selfPath || null });
+        },
+        resolveDbLinkTargets: function(requestId, urls, known, selfPath) {
+            api.postMessage({ type: 'outlinerDbLinkResolve', requestId: requestId, urls: urls || [], known: known || {}, selfPath: selfPath || null });
+        },
 
         requestInsertLink: function(text) {
             api.postMessage({ type: 'insertLink', text: text });
@@ -661,6 +669,14 @@
         },
         openCanvasIconSettings: function() {
             api.postMessage({ type: 'notesOpenCanvasIconSettings' });
+        },
+        // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（返事は canvasExportImages）・選んだものの画像のコピー / 保存（返事は canvasImageExported）
+        requestCanvasExportImages: function(filePath, requestId, srcs) {
+            api.postMessage({ type: 'notesCanvasExportImages', filePath: filePath, requestId: requestId, srcs: (srcs || []).slice() });
+        },
+        exportCanvasImage: function(filePath, requestId, payload) {
+            var p = payload || {};
+            api.postMessage({ type: 'notesExportCanvasImage', filePath: filePath, requestId: requestId, mode: p.mode, png: p.png, svg: p.svg, name: p.name });
         },
         deleteFile: function(filePath) {
             api.postMessage({ type: 'notesDeleteFile', filePath: filePath });

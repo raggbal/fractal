@@ -5305,6 +5305,7 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
 .outliner-tree[data-view-mode="database"] > .outliner-node,
 .outliner-tree[data-view-mode="database"] > .outliner-cell-text,
 .outliner-tree[data-view-mode="database"] > .outliner-cell-multiselect,
+.outliner-tree[data-view-mode="database"] > .outliner-cell-dblink,
 .outliner-tree[data-view-mode="database"] > .outliner-cell-date {
     box-sizing: border-box;
     padding: 4px 7px;
@@ -5361,11 +5362,13 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
  * --fr-color-selection-bg と --fr-bg-selection を黄色にしないことで波及を防ぐ = TC-OSM-34)。 */
 .outliner-cell-text.is-focused,
 .outliner-cell-multiselect.is-focused,
+.outliner-cell-dblink.is-focused,
 .outliner-cell-date.is-focused {
     background: var(--fr-color-selection-bg, var(--outliner-active, #d8e8f8));
 }
 .outliner-cell-text.is-selected,
 .outliner-cell-multiselect.is-selected,
+.outliner-cell-dblink.is-selected,
 .outliner-cell-date.is-selected {
     background: var(--outliner-selection-bg);
 }
@@ -5373,6 +5376,7 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
  * is-row-hover class は残るが背景反転なし */
 .outliner-cell-text.is-search-match,
 .outliner-cell-multiselect.is-search-match,
+.outliner-cell-dblink.is-search-match,
 .outliner-cell-date.is-search-match {
     background: var(--outliner-match-bg);
 }
@@ -5487,13 +5491,16 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
 }
 /* spec 20261207-1300 D1 / D2: 選択肢のセルの右端の ▾（候補をすべて出す）。選択モードのアクティブなセルと編集中のセルにだけ付く
    （outliner.js createMultiselectOptionsButton）。見た目は Date のカレンダーのボタンと同じ */
-.outliner-cell-multiselect-btn {
+.outliner-cell-multiselect-btn,
+.outliner-cell-dblink-btn {
     margin-left: auto; align-self: center; flex: 0 0 auto;
     display: inline-flex; align-items: center; border: none; border-radius: 4px; padding: 1px 3px;
     background: transparent; color: inherit; opacity: 0.5; line-height: 0; cursor: pointer; font: inherit;
 }
 .outliner-cell-multiselect-btn:hover,
-.outliner-cell-multiselect-btn.is-open { opacity: 1; background: var(--outliner-hover-bg); }
+.outliner-cell-multiselect-btn.is-open,
+.outliner-cell-dblink-btn:hover,
+.outliner-cell-dblink-btn.is-open { opacity: 1; background: var(--outliner-hover-bg); }
 /* ▾ を押したが選択肢がまだ無いときの一行（打てば作れる） */
 .outliner-multiselect-empty { padding: 4px 6px; font-size: var(--fr-text-xs); color: var(--fr-color-text-tertiary); }
 .outliner-cell-multiselect-placeholder {
@@ -5608,6 +5615,125 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
     color: var(--fr-color-primary-strong);
     font-style: italic;
 }
+
+/* spec 20261207-1302-outliner-db-link: DB リンクのセル（相手のノードの chip — セルには id だけ、文字はそのつど相手から）。
+   形は選択肢のセルと同じ（chip を並べ、右端に ▾）。相手・ノードが無い chip は「見つかりません」を枠だけで出す */
+.outliner-cell-dblink {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: flex-start;
+    align-content: flex-start;
+    cursor: pointer;
+    min-height: 22px;
+    min-width: 0;
+    outline: none;
+}
+.outliner-cell-dblink:focus { outline: none; box-shadow: none; }
+.outliner-dblink-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 1px 8px;
+    border-radius: var(--fr-radius-full);
+    font-size: var(--fr-text-xs);
+    font-weight: 500;
+    line-height: 1.26;
+    user-select: none;
+    background: var(--fr-chip-blue-bg);
+    color: var(--fr-chip-blue-fg);
+}
+.outliner-dblink-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outliner-dblink-chip.is-missing {
+    background: transparent;
+    color: var(--fr-color-text-secondary);
+    box-shadow: inset 0 0 0 1px var(--fr-color-border-strong);
+    font-style: italic;
+}
+.outliner-dblink-chip.is-loading { background: var(--fr-color-fill-subtle); color: var(--fr-color-text-secondary); }
+/* 読み込めない（大きすぎる・拡張機能が答えない — 見つからないのではない）: 枠を点線にして「見つかりません」と見分ける */
+.outliner-dblink-chip.is-error {
+    background: transparent;
+    color: var(--fr-color-text-secondary);
+    border: 1px dashed var(--fr-color-border-strong);
+    font-style: italic;
+}
+.outliner-dblink-chip-remove { cursor: pointer; opacity: 0.8; font-size: var(--fr-text-sm, 12px); line-height: 1; }
+.outliner-dblink-chip-remove:hover { opacity: 1; }
+/* 編集モードのセルの中の入力欄（= カーソル）。選択肢の入力欄と同じ */
+.outliner-dblink-input {
+    flex: 1 0 24px;
+    min-width: 24px;
+    align-self: center;
+    background: transparent;
+    color: inherit;
+    border: none;
+    outline: none;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    font-size: 11px;
+    line-height: 1.26;
+}
+.outliner-dblink-input:focus,
+.outliner-dblink-input:focus-visible { outline: none; box-shadow: none; }
+/* 一覧の項目: 名前（絞っていないときは深さで字下げ）+ 絞ったときは祖先の名前 */
+.outliner-dblink-item-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.outliner-dblink-item-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outliner-dblink-item-path {
+    font-size: 10px;
+    color: var(--fr-color-text-tertiary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+/* 「列を追加」の相手のアウトラインの欄（検索欄 + この note の .out の一覧） */
+.outliner-add-col-dblink { display: flex; flex-direction: column; gap: 6px; }
+.outliner-add-col-dblink-label { font-size: var(--fr-text-sm); color: var(--fr-color-text-secondary); }
+.outliner-add-col-dblink-search {
+    width: 100%;
+    height: 28px;
+    background: var(--fr-color-fill-subtle);
+    color: var(--fr-color-text-primary);
+    border: 1px solid transparent;
+    padding: 0 8px;
+    border-radius: var(--fr-radius-sm);
+    box-sizing: border-box;
+    font-size: var(--fr-text-base);
+    font-family: inherit;
+    outline: none;
+}
+.outliner-add-col-dblink-search:focus {
+    background: var(--fr-color-bg-elevated);
+    border-color: var(--fr-color-focus-ring);
+    box-shadow: var(--fr-shadow-focus);
+}
+.outliner-add-col-dblink-list {
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid var(--fr-color-border);
+    border-radius: var(--fr-radius-sm);
+    padding: 2px;
+}
+.outliner-add-col-dblink-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px;
+    border-radius: var(--fr-radius-sm);
+    cursor: pointer;
+    font-size: var(--fr-text-sm);
+}
+.outliner-add-col-dblink-item:hover,
+.outliner-add-col-dblink-item.is-highlighted { background: var(--fr-color-fill-hover); }
+.outliner-add-col-dblink-item.is-chosen { background: var(--fr-color-primary-soft); color: var(--fr-color-primary-strong); font-weight: 600; }
+.outliner-add-col-dblink-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outliner-add-col-dblink-self { flex: 0 0 auto; font-size: var(--fr-text-xs); color: var(--fr-color-text-tertiary); }
+.outliner-add-col-dblink-status { font-size: var(--fr-text-xs); color: var(--fr-color-text-secondary); }
+.outliner-add-col-dblink-status.is-warning { color: var(--fr-color-warning-text); }
 
 /* column context menu */
 /* column context menu — menu の共通の形（docs/design/modern-2026.md §7.6） */
@@ -34738,6 +34864,136 @@ if (!window.__SKIP_EDITOR_AUTO_INIT__) {
     };
 })();
 
+// In-App link (fractal://) の生成・解析の共有純関数（FR-B11 / sprint 20260804-145603）
+//
+// 文法の単一真実（生成と parse を同一ファイルに置き 2 実装非対称を防ぐ）:
+//   page link: fractal://note/{folder}/{outFileId}/page/{pageId}
+//   md   link: fractal://note/{folder}/md/{mdFileId}          （FR-B11 追加）
+//   file link: fractal://note/{folder}/file/{fileId}          （FR-FV-09 追加）
+//   canvas link: fractal://note/{folder}/canvas/{canvasId}    （canvas D4 追加）
+//   node link: fractal://note/{folder}/{outFileId}/{nodeId}
+//   out  link: fractal://note/{folder}/{outFileId}            （FR-B11 追加・2 セグメント）
+//
+// parse は最長一致順 page → md → file → canvas → node → out。md/file/canvas link は node link と同じ
+// 3 セグメント形（outFileId 位置がリテラル 'md'/'file'）なので、md/file を node より先に
+// 判定する（この順を崩すと md/file link が outFileId='md'/'file' の node link に誤解釈される）。
+// outFileId は生成 id なので 'md'/'file' と衝突する現実的リンクは存在しない
+// （FR-B11 で許容済み・FR-FV-09 も同前提 — design §11 / ADRL-0068）。
+//
+// encode 規則: セグメントごとの encodeURIComponent（outliner.js:7054/:7427 の既存生成と同一）。
+
+function buildNodeLink(folderName, outFileId, nodeId) {
+    return 'fractal://note/' +
+        encodeURIComponent(folderName) + '/' +
+        encodeURIComponent(outFileId) + '/' +
+        encodeURIComponent(nodeId);
+}
+
+function buildPageLink(folderName, outFileId, pageId) {
+    return 'fractal://note/' +
+        encodeURIComponent(folderName) + '/' +
+        encodeURIComponent(outFileId) + '/page/' +
+        encodeURIComponent(pageId);
+}
+
+function buildOutLink(folderName, outFileId) {
+    return 'fractal://note/' +
+        encodeURIComponent(folderName) + '/' +
+        encodeURIComponent(outFileId);
+}
+
+function buildMdLink(folderName, mdFileId) {
+    return 'fractal://note/' +
+        encodeURIComponent(folderName) + '/md/' +
+        encodeURIComponent(mdFileId);
+}
+
+function buildFileLink(folderName, fileId) {
+    return 'fractal://note/' +
+        encodeURIComponent(folderName) + '/file/' +
+        encodeURIComponent(fileId);
+}
+
+function buildCanvasLink(folderName, canvasId) {
+    return 'fractal://note/' +
+        encodeURIComponent(folderName) + '/canvas/' +
+        encodeURIComponent(canvasId);
+}
+
+function parseFractalLink(url) {
+    // Page link: fractal://note/{folder}/{outFileId}/page/{pageId}
+    var pageMatch = url.match(/^fractal:\/\/note\/([^/]+)\/([^/]+)\/page\/([^/?]+)$/);
+    if (pageMatch) {
+        return {
+            noteFolderName: decodeURIComponent(pageMatch[1]),
+            outFileId: decodeURIComponent(pageMatch[2]),
+            pageId: decodeURIComponent(pageMatch[3]),
+        };
+    }
+    // Md link: fractal://note/{folder}/md/{mdFileId}（node link より先に判定）
+    var mdMatch = url.match(/^fractal:\/\/note\/([^/]+)\/md\/([^/?]+)$/);
+    if (mdMatch) {
+        return {
+            noteFolderName: decodeURIComponent(mdMatch[1]),
+            mdFileId: decodeURIComponent(mdMatch[2]),
+        };
+    }
+    // File link: fractal://note/{folder}/file/{fileId}（FR-FV-09 — node link より先に判定。
+    // md 分岐と同前提: outFileId は生成 id なので 'file' と衝突する現実的リンクは存在しない）
+    var fileMatch = url.match(/^fractal:\/\/note\/([^/]+)\/file\/([^/?]+)$/);
+    if (fileMatch) {
+        return {
+            noteFolderName: decodeURIComponent(fileMatch[1]),
+            fileId: decodeURIComponent(fileMatch[2]),
+        };
+    }
+    // Canvas link: fractal://note/{folder}/canvas/{canvasId}（canvas D4 — node link より先に判定。
+    // md / file 分岐と同前提: outFileId は生成 id なので 'canvas' と衝突しない）
+    var canvasMatch = url.match(/^fractal:\/\/note\/([^/]+)\/canvas\/([^/?]+)$/);
+    if (canvasMatch) {
+        return {
+            noteFolderName: decodeURIComponent(canvasMatch[1]),
+            canvasId: decodeURIComponent(canvasMatch[2]),
+        };
+    }
+    // Node link: fractal://note/{folder}/{outFileId}/{nodeId}
+    var nodeMatch = url.match(/^fractal:\/\/note\/([^/]+)\/([^/]+)\/([^/?]+)$/);
+    if (nodeMatch) {
+        return {
+            noteFolderName: decodeURIComponent(nodeMatch[1]),
+            outFileId: decodeURIComponent(nodeMatch[2]),
+            nodeId: decodeURIComponent(nodeMatch[3]),
+        };
+    }
+    // Out link: fractal://note/{folder}/{outFileId}（2 セグメント・jump なし）
+    var outMatch = url.match(/^fractal:\/\/note\/([^/]+)\/([^/?]+)$/);
+    if (outMatch) {
+        return {
+            noteFolderName: decodeURIComponent(outMatch[1]),
+            outFileId: decodeURIComponent(outMatch[2]),
+        };
+    }
+    return null;
+}
+
+var _api = {
+    buildNodeLink: buildNodeLink,
+    buildPageLink: buildPageLink,
+    buildOutLink: buildOutLink,
+    buildMdLink: buildMdLink,
+    buildFileLink: buildFileLink,
+    buildCanvasLink: buildCanvasLink,
+    parseFractalLink: parseFractalLink,
+};
+
+// CommonJS + global 両対応（webview では window.InAppLinkUtils として使用）
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = _api;
+}
+if (typeof window !== 'undefined') {
+    window.InAppLinkUtils = _api;
+}
+
 'use strict';
 /**
  * Markdown link/image parser (balanced paren 対応)
@@ -35376,6 +35632,14 @@ window.__createSidePanelBridgeMethods = function(postFn) {
         },
         setPageDir: function() {
             window.__testApi.messages.push({ type: 'setPageDir' });
+        },
+        // spec 20261207-1302-outliner-db-link: 本番 outliner-host-bridge.js と同じ type で記録する（spec が node 側の正典
+        // resolveDbLinkTargets / listDbLinkCandidates に渡し、返事を __hostMessageHandler で返す）
+        requestDbLinkCandidates: function(requestId, selfPath) {
+            window.__testApi.messages.push({ type: 'outlinerDbLinkCandidates', requestId: requestId, selfPath: selfPath || null });
+        },
+        resolveDbLinkTargets: function(requestId, urls, known, selfPath) {
+            window.__testApi.messages.push({ type: 'outlinerDbLinkResolve', requestId: requestId, urls: (urls || []).slice(), known: JSON.parse(JSON.stringify(known || {})), selfPath: selfPath || null });
         },
         openPageInSidePanel: function(nodeId, pageId) {
             window.__testApi.messages.push({ type: 'openPageInSidePanel', nodeId: nodeId, pageId: pageId });
@@ -45665,7 +45929,7 @@ var Outliner = (function() {
             if (!t || t.nodeType !== 1) return;
             // outline cell の text は既存経路 (focusNodeEl 等) で setFocusedNode 済 → 重複ガード
             // それ以外の cell (text / multiselect / date) で focus 入った時に row 全体を highlight
-            var cellEl = t.closest && t.closest('.outliner-cell-text, .outliner-cell-multiselect, .outliner-cell-date');
+            var cellEl = t.closest && t.closest('.outliner-cell-text, .outliner-cell-multiselect, .outliner-cell-date, .outliner-cell-dblink');
             if (cellEl) {
                 var nodeId = cellEl.dataset.nodeId;
                 if (nodeId) setFocusedNode(nodeId);
@@ -46517,6 +46781,9 @@ var Outliner = (function() {
         }
         // 選択肢の一覧（document.body 直下 — 描き直しで消えない）も table 以外では閉じる（spec 20261207-1300 / L-20261109-view-mode-residue-on-switch）
         if (VIEW_MODE !== 'database' && activeDropdownEl) { closeMultiselectDropdown({ refocus: false }); }
+        // 「列を追加」のダイアログ（DB リンクの相手の候補を host に頼んでいる — spec 20261207-1302）も table 以外・開いたときと
+        // 違うファイルでは閉じる（同じ失敗）
+        closeStaleAddColumnDialog();
         // table 以外を描くときは、table の格子（renderTableMode が treeEl に付ける inline の display:grid と列の幅）を外す。
         // VIEW_MODE が setViewMode を通らずに変わったとき（table の .out から新規 outliner へのファイル切替など）に残ると、
         // 行が格子のマスになって横に並び、Enter で右のマスに増えていた（2026-11-09）
@@ -46935,15 +47202,16 @@ var Outliner = (function() {
         }
     }
 
-    /** node.columnValues[colId] を読む。値が無ければ default を返す。 */
+    /** node.columnValues[colId] を読む。値が無ければ default を返す（multiselect・dblink は配列）。 */
     function getCellValue(nodeId, colId, colType) {
+        var isArr = (colType === 'multiselect' || colType === 'dblink');
         var node = model.getNode(nodeId);
         if (!node || !node.columnValues) {
-            return colType === 'multiselect' ? [] : '';
+            return isArr ? [] : '';
         }
         var v = node.columnValues[colId];
         if (v === undefined || v === null) {
-            return colType === 'multiselect' ? [] : '';
+            return isArr ? [] : '';
         }
         return v;
     }
@@ -47089,6 +47357,8 @@ var Outliner = (function() {
                 cellEl = createMultiselectCellElement(node, col, searchQuery);
             } else if (col.type === 'date' || col.type === 'datetime') {
                 cellEl = createDateCellElement(node, col, searchQuery);
+            } else if (col.type === 'dblink') {
+                cellEl = createDbLinkCellElement(node, col, searchQuery);
             } else {
                 cellEl = document.createElement('div');
                 cellEl.className = 'outliner-cell-unknown';
@@ -47121,6 +47391,8 @@ var Outliner = (function() {
                     cellEl = createMultiselectCellElement(node, col, searchQuery);
                 } else if (col.type === 'date' || col.type === 'datetime') {
                     cellEl = createDateCellElement(node, col, searchQuery);
+                } else if (col.type === 'dblink') {
+                    cellEl = createDbLinkCellElement(node, col, searchQuery);
                 } else {
                     cellEl = document.createElement('div');
                     cellEl.className = 'outliner-cell-unknown';
@@ -47227,7 +47499,8 @@ var Outliner = (function() {
                 c.classList.contains('outliner-node') ||
                 c.classList.contains('outliner-cell-text') ||
                 c.classList.contains('outliner-cell-multiselect') ||
-                c.classList.contains('outliner-cell-date')
+                c.classList.contains('outliner-cell-date') ||
+                c.classList.contains('outliner-cell-dblink')
             );
         });
         var cols = model.columns || [];
@@ -47273,8 +47546,8 @@ var Outliner = (function() {
         } else if (cellEl.classList.contains('outliner-cell-text')) {
             cellEl.focus();
             place(cellEl);
-        } else if (cellEl.classList.contains('outliner-cell-multiselect')) {
-            // 20261106-1700 D9 / D10: 編集のまま来たら選択肢もセルの中のカーソル（一覧は文字を打つまで出さない）
+        } else if (cellEl.classList.contains('outliner-cell-multiselect') || cellEl.classList.contains('outliner-cell-dblink')) {
+            // 20261106-1700 D9 / D10: 編集のまま来たら選択肢もセルの中のカーソル（一覧は文字を打つまで出さない）。DB リンクも同じ
             if (cellEl._tableCellApi) { cellEl._tableCellApi.beginEdit({}); }
         } else if (cellEl.classList.contains('outliner-cell-date')) {
             // 20261106-1700 D9: 編集のまま来たら Date / Date & Time も入力欄（カレンダーは開かない）。
@@ -47339,9 +47612,10 @@ var Outliner = (function() {
         var cellEl = el;
         if (!cellEl.classList.contains('outliner-cell-text') &&
             !cellEl.classList.contains('outliner-cell-multiselect') &&
-            !cellEl.classList.contains('outliner-cell-date')) {
+            !cellEl.classList.contains('outliner-cell-date') &&
+            !cellEl.classList.contains('outliner-cell-dblink')) {
             cellEl = el.closest(
-                '.outliner-cell-text, .outliner-cell-multiselect, .outliner-cell-date, .outliner-node'
+                '.outliner-cell-text, .outliner-cell-multiselect, .outliner-cell-date, .outliner-cell-dblink, .outliner-node'
             );
         }
         if (!cellEl) return false;
@@ -47391,7 +47665,7 @@ var Outliner = (function() {
     var tableSelEl = null;      // 選んだセルの要素（検索の focus モードで同じ行が 2 回出るとき、選んだ方を覚える）
     var tableSelProxy = null;   // キーボードの受け口（contenteditable の div）
 
-    var TABLE_CELL_SELECTOR = '.outliner-node.outliner-cell-outliner, .outliner-cell-text, .outliner-cell-date, .outliner-cell-multiselect';
+    var TABLE_CELL_SELECTOR = '.outliner-node.outliner-cell-outliner, .outliner-cell-text, .outliner-cell-date, .outliner-cell-multiselect, .outliner-cell-dblink';
 
     /** table の outline 列の id */
     function tableOutlinerColId() {
@@ -47413,13 +47687,14 @@ var Outliner = (function() {
         return (c && c.parentNode === treeEl) ? c : null;
     }
 
-    /** セルの種類: 'outline' | 'text' | 'date' | 'multiselect' | null */
+    /** セルの種類: 'outline' | 'text' | 'date' | 'multiselect' | 'dblink' | null */
     function tableCellKind(cellEl) {
         if (!cellEl || !cellEl.classList) return null;
         if (cellEl.classList.contains('outliner-cell-outliner')) return 'outline';
         if (cellEl.classList.contains('outliner-cell-text')) return 'text';
         if (cellEl.classList.contains('outliner-cell-date')) return 'date';
         if (cellEl.classList.contains('outliner-cell-multiselect')) return 'multiselect';
+        if (cellEl.classList.contains('outliner-cell-dblink')) return 'dblink';
         return null;
     }
 
@@ -47484,7 +47759,7 @@ var Outliner = (function() {
         if (c && cellEl.contains(c)) return { el: c, drag: true };
         // spec 20261207-1300: 右端のボタン（カレンダー・時刻・▾）も。選択モードで押しても focus は受け口のまま（mousedown を止める）。
         // 止めても click は届き、native の picker は開く（Chromium で実測。showPicker() は使わない — L-20261106-native-date-input）
-        c = t.closest('.outliner-checkbox, .outliner-scope-btn, .outliner-chip-remove, .outliner-cell-date-picker, .outliner-cell-multiselect-btn');
+        c = t.closest('.outliner-checkbox, .outliner-scope-btn, .outliner-chip-remove, .outliner-cell-date-picker, .outliner-cell-multiselect-btn, .outliner-dblink-chip-remove, .outliner-cell-dblink-btn');
         if (c && cellEl.contains(c)) return { el: c, drag: false };
         c = t.closest('a[href]');
         if (c && cellEl.contains(c)) return { el: c, link: true };
@@ -47695,7 +47970,7 @@ var Outliner = (function() {
             else if (text === ' ') { beginTableCellEdit(cellEl, {}); }
             return;
         }
-        if (kind === 'multiselect') {
+        if (kind === 'multiselect' || kind === 'dblink') {
             beginTableCellEdit(cellEl, { text: text.trim() ? text : '' });
             return;
         }
@@ -47724,6 +47999,11 @@ var Outliner = (function() {
                 }
             }
             return labels.join(' ');
+        }
+        if (kind === 'dblink') {
+            // DB リンク: 今の相手の文字を「, 」でつなぐ。読み込み中・見つからないもの（「…」「見つかりません」は相手の文字でない）は
+            // 入れない。id は copy のときに別に持たせる（dbLinkClipboardMeta — 貼り付けで文字から合わせ直さない）
+            return dbLinkCopyLabels(node, col).join(', ');
         }
         return '';
     }
@@ -47760,17 +48040,19 @@ var Outliner = (function() {
             var col = tableColumnById(key.colId);
             if (!col) return;
             var cur = getCellValue(node.id, col.id, col.type);
-            if (kind === 'multiselect' ? !(cur && cur.length) : !cur) return;
+            var isArr = (kind === 'multiselect' || kind === 'dblink');   // DB リンクも id の配列（空にしても列は残る）
+            if (isArr ? !(cur && cur.length) : !cur) return;
             saveSnapshot();
-            setCellValue(node.id, col.id, kind === 'multiselect' ? [] : '');
+            setCellValue(node.id, col.id, isArr ? [] : '');
         }
         refreshTableCellDisplay(cellEl);
         scheduleSyncToHost();
     }
 
     /** D6: 貼り付け = セルの中身を置き換える。Date は日付として読めるときだけ、選択肢は名前で既存の選択肢に合わせる
-     *  （合うものが無ければ何もしない）。Cmd+Z で戻せる（先に snapshot） */
-    function pasteIntoTableCell(cellEl, text) {
+     *  （合うものが無ければ何もしない）。Cmd+Z で戻せる（先に snapshot）。dblMeta = DB リンクのセルを copy したときの id
+     *  （readDbLinkClipboardMeta — 相手が同じ列ならその id をそのまま入れる） */
+    function pasteIntoTableCell(cellEl, text, dblMeta) {
         var kind = tableCellKind(cellEl);
         var key = tableCellKey(cellEl);
         if (!kind || !key) return;
@@ -47808,6 +48090,14 @@ var Outliner = (function() {
             if (ids.length === 0) return;
             saveSnapshot();
             setCellValue(node.id, col.id, ids);
+        } else if (kind === 'dblink') {
+            // DB リンク: 同じ相手の列のセルを copy したもの → その id をそのまま（見つからない id も残す — D2）。ほかの文字は相手の
+            // ノードの文字に合わせる（dbLinkIdsFromText）。合うものが無ければ何もしない
+            var linkIds = (dblMeta && dblMeta.target === dbLinkTargetOf(col)) ? dblMeta.ids.slice() : dbLinkIdsFromText(col, text);
+            if (!linkIds || linkIds.length === 0) return;
+            if (JSON.stringify(linkIds) === JSON.stringify(dbLinkIdsOf(node.id, col.id))) return;
+            saveSnapshot();
+            setCellValue(node.id, col.id, linkIds);
         } else {
             return;
         }
@@ -47949,7 +48239,12 @@ var Outliner = (function() {
         var cellEl = currentTableSelCell();
         if (!cellEl || !e.clipboardData) return;
         e.preventDefault();
-        e.clipboardData.setData('text/plain', tableCellCopyText(cellEl));
+        // DB リンク（spec 20261207-1302）: 文字と一緒に相手と id も持たせる（貼り付けは同じ相手の列ならその id — 文字から合わせ直すと
+        // 「、」「, 」を含む文字・同じ文字のノード・見つからない id が落ちる）
+        var dblMeta = dbLinkClipboardMeta(cellEl);
+        e.clipboardData.setData('text/plain', dblMeta ? dblMeta.text : tableCellCopyText(cellEl));
+        if (dblMeta) { try { e.clipboardData.setData(DBLINK_CLIP_MIME, JSON.stringify(dblMeta)); } catch (er) { /* 文字だけ */ } }
+        dbLinkLastCopy = dblMeta;
         // OS の clipboard を最新の真実にする（古い内部 clipboard（ノードの copy）が同じ文字で貼り付けを乗っ取らないように）
         internalClipboard = null;
         if (isCut) clearTableCellValue(cellEl);
@@ -47978,7 +48273,8 @@ var Outliner = (function() {
         }
         e.preventDefault();
         var text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
-        if (text) pasteIntoTableCell(cellEl, text);
+        var dblMeta = (tableCellKind(cellEl) === 'dblink') ? readDbLinkClipboardMeta(e.clipboardData, text) : null;
+        if (text || dblMeta) pasteIntoTableCell(cellEl, text, dblMeta);
     }
 
     /** 受け口に文字が入る経路の安全網（keydown で扱わなかった入力）。受け口の中身は変えず、セルへ回す */
@@ -48080,7 +48376,7 @@ var Outliner = (function() {
         var t = e.target;
         if (!t || t.parentNode !== treeEl) return;
         var kind = tableCellKind(t);
-        if (kind === 'date' || kind === 'multiselect') selectTableCell(t);
+        if (kind === 'date' || kind === 'multiselect' || kind === 'dblink') selectTableCell(t);
     }
 
     /** Phase F2: 行の状態 (focus/selected/search-match) を non-outline cell に反映 */
@@ -48858,7 +49154,7 @@ var Outliner = (function() {
 
     /** ▾ の「開いている」の印（一覧が出ている間） */
     function markMultiselectOptionsOpen(cellEl, on) {
-        var btn = cellEl && cellEl.querySelector(':scope > .outliner-cell-multiselect-btn');
+        var btn = cellEl && cellEl.querySelector(':scope > .outliner-cell-multiselect-btn, :scope > .outliner-cell-dblink-btn');
         if (!btn) return;
         btn.classList.toggle('is-open', !!on);
         btn.setAttribute('aria-expanded', on ? 'true' : 'false');
@@ -49175,6 +49471,1075 @@ var Outliner = (function() {
         }, 0);
     }
 
+    // ----- DB リンク列（spec 20261207-1302-outliner-db-link — 実験）-----
+    // 列 = { id, type: 'dblink', name, width, target }。target は相手の .out の In-App リンク（fractal://note/{folder}/{outId} — D4）。
+    // セル = columnValues[列の id] = [相手の node の id, …]（D1: id だけ。表示する文字はそのつど相手から引く。いくつでも選べる）。
+    // 相手のノードの一覧（id・文字・深さ）は host が読む（resolveDbLinkTargets → outlinerDbLinkResolved）。ここで相手ごとに
+    // stamp（中身の hash）で覚え、頼み直すときに渡す（同じなら一覧は来ない — D5）。頼み直すのは: 相手の .out が変わった
+    // （outlinerDbLinkChanged — note の *.out の watcher）・セルの候補を開くとき・ほかのファイルから頼んだ答えを使うとき。
+    // 自分自身が相手（self）なら画面の model を引く（保存を待たない）。相手・ノードが無い → 「見つかりません」（D2: id は残す）。
+    // セルの選択モード・編集モード・一覧（document.body 直下）は選択肢の列と同じ口（activeDropdown* / closeMultiselectDropdown）を
+    // 使う = 表示の切り替え・描き直しで一覧が残らない（L-20261109-view-mode-residue-on-switch）
+    // host が答えないとき: 読み込み中の相手は「読み込めませんでした」（見つからないのではない — D2 の「見つかりません」と分ける）にし、
+    // 覚えた答えはそのまま使う。遅れて来た答えも受ける（後から頼んだ答えより古ければ捨てる — appliedSeq）。頼み直しは間を空ける
+    // （DBLINK_RETRY_MS から倍々・DBLINK_RETRY_MAX 回まで。ほかは次のきっかけ = 候補を開く・相手が変わった知らせ）
+    var DBLINK_REQUEST_TIMEOUT_MS = 10000;
+    var DBLINK_RETRY_MS = 10000;
+    var DBLINK_RETRY_MAX = 3;
+    var DBLINK_LATE_KEEP_MS = 300000;        // 時間切れの頼みの答えを待つ長さ（過ぎたら捨てる）
+    var DBLINK_PICKER_MAX_ITEMS = 200;       // 一覧に一度に出す数（超えた分は「ほかに N 件」— 打って絞る）
+    // url → { state: 'pending'|'ok'|'missing'|'error', reason, self, stamp, title, byId, list, items, truncated, forKey, appliedSeq,
+    //         inflight, stale, retries, retryTimer }。'missing' = 相手・ノードが無い・壊れて読めない（D2 — 「見つかりません」）/
+    //         'error' = 大きすぎる・host が答えない（「読み込めませんでした」— 理由は chip の title）
+    var dbLinkCache = Object.create(null);
+    var dbLinkInflight = Object.create(null);     // requestId → { seq, urls, forKey, timer, timedOut }
+    var dbLinkSeq = 0;
+    var dbLinkQueue = null;      // 次の tick にまとめて頼む url
+    var dbLinkSelfRefreshTimer = null;
+    var dbLinkCandidatePicker = null;   // 開いている「列を追加」の相手の欄（host の候補を渡す先）
+    // 選択モードの copy（Cmd+C / Cmd+X）: 文字と一緒に { v, target, ids, text } を持たせる（貼り付けは同じ相手の列ならその id）
+    var DBLINK_CLIP_MIME = 'application/x-fractal-dblink';
+    var DBLINK_PASTE_MAX_IDS = 10000;      // 貼り付けで受ける id の数の上限（外から来た clipboard で model を太らせない）
+    var DBLINK_PASTE_MAX_CHARS = 100000;   // 文字で合わせるときに見る長さ
+    var dbLinkLastCopy = null;             // この webview で最後に copy したもの（独自の形が clipboard を通らない環境の代わり）
+
+    function isDbLinkColumn(col) { return !!col && col.type === 'dblink'; }
+    function dbLinkTargetOf(col) { return (col && typeof col.target === 'string') ? col.target : ''; }
+    function dbLinkMissingText() { return i18n.outlinerDbLinkMissing || 'Not found'; }
+
+    /** 絞り込みの比べ方（全角・半角と大文字小文字をそろえる） */
+    function dbLinkNorm(s) {
+        s = String(s || '');
+        try { s = s.normalize('NFKC'); } catch (e) { /* noop */ }
+        return s.toLowerCase();
+    }
+
+    /** セルの id（文字の値だけ・重複なし）。保存されている配列はそのまま（知らない値も消さない） */
+    function dbLinkIdsOf(nodeId, colId) {
+        var v = getCellValue(nodeId, colId, 'dblink');
+        var out = [];
+        if (!Array.isArray(v)) return out;
+        var seen = Object.create(null);   // id は中身から来る文字（'constructor' 等でも取りこぼさない）
+        for (var i = 0; i < v.length; i++) {
+            var id = v[i];
+            if (typeof id !== 'string' || !id || seen[id]) continue;
+            seen[id] = true;
+            out.push(id);
+        }
+        return out;
+    }
+
+    /** ノードの文字 → 表示の文字（マーカーを外し、改行・続く空白は 1 つの空白）。空なら「（空のノード）」 */
+    function dbLinkLabelOf(rawText) {
+        var s = stripInlineMarkers(String(rawText || '')).replace(/\s+/g, ' ').trim();
+        return s || (i18n.outlinerDbLinkEmptyNode || '(empty node)');
+    }
+
+    /** 相手を頼む（次の tick にまとめて 1 回）。force = 覚えていても頼み直す（覚えた stamp を渡す — 同じなら一覧は来ない） */
+    function dbLinkRequest(url, force) {
+        if (!url) return;
+        var e = dbLinkCache[url];
+        if (!e) {
+            e = dbLinkCache[url] = {
+                state: 'pending', reason: null, self: false, stamp: null, title: '', byId: null, list: null, items: null, truncated: false,
+                forKey: null, appliedSeq: 0, inflight: 0, stale: false, retries: 0, retryTimer: null
+            };
+        } else if (!force && !e.stale) {
+            return;
+        }
+        if (e.inflight && !force) return;
+        e.stale = false;
+        if (e.retryTimer) { clearTimeout(e.retryTimer); e.retryTimer = null; }
+        if (!dbLinkQueue) {
+            dbLinkQueue = Object.create(null);
+            setTimeout(flushDbLinkQueue, 0);
+        }
+        dbLinkQueue[url] = true;
+    }
+
+    function flushDbLinkQueue() {
+        var q = dbLinkQueue;
+        dbLinkQueue = null;
+        var urls = q ? Object.keys(q) : [];
+        if (urls.length === 0) return;
+        var seq = ++dbLinkSeq;
+        var requestId = 'dbl-' + seq;
+        var known = Object.create(null);
+        for (var i = 0; i < urls.length; i++) {
+            var e = dbLinkCache[urls[i]];
+            if (!e) continue;
+            e.inflight = seq;
+            if (e.stamp && !e.self) known[urls[i]] = e.stamp;
+        }
+        var req = { seq: seq, urls: urls, forKey: currentOutFileKey || null, timer: null, timedOut: false };
+        if (!host || typeof host.resolveDbLinkTargets !== 'function') {
+            // この host では引けない（ハーネス等）: 「読み込めませんでした」— id は残す
+            applyDbLinkResults(req, urls.map(function (u) { return { url: u, missing: true, reason: 'no-host' }; }));
+            return;
+        }
+        dbLinkInflight[requestId] = req;
+        req.timer = setTimeout(function () { onDbLinkTimeout(requestId); }, DBLINK_REQUEST_TIMEOUT_MS);
+        try {
+            host.resolveDbLinkTargets(requestId, urls, known, currentOutFileKey || null);
+        } catch (err) {
+            console.error('[Outliner] resolveDbLinkTargets failed:', err);
+            onDbLinkTimeout(requestId);
+        }
+    }
+
+    /** host の答え（outlinerDbLinkResolved）。時間切れのあとに届いた答えも受ける（後から頼んだ答えがもう入っている相手は
+     *  applyDbLinkResults が捨てる — appliedSeq）。知らない頼み（古い webview の頼み等）は捨てる */
+    function onDbLinkResolved(msg) {
+        var req = msg && msg.requestId ? dbLinkInflight[msg.requestId] : null;
+        if (!req) return;
+        clearTimeout(req.timer);
+        delete dbLinkInflight[msg.requestId];
+        applyDbLinkResults(req, Array.isArray(msg.results) ? msg.results : []);
+    }
+
+    /** 「見つかりません」（D2 — 相手・ノードが無い・壊れて読めない）でなく「読み込めませんでした」にする理由（大きすぎる・host が
+     *  答えない・この画面では引けない）。覚えた一覧があればそれを使い続ける */
+    var DBLINK_ERROR_REASONS = { 'too-large': true, 'timeout': true, 'no-host': true };
+
+    /** 答えの形に入れ直す（一覧・覚えた候補を捨てる）。見つかった・見つからないと決まったら頼み直しの回数も戻す */
+    function dbLinkSetEntry(e, state, reason) {
+        e.state = state;
+        e.reason = reason || null;
+        e.self = false; e.stamp = null; e.byId = null; e.list = null; e.items = null; e.truncated = false;
+        if (state !== 'error') {
+            e.retries = 0;
+            if (e.retryTimer) { clearTimeout(e.retryTimer); e.retryTimer = null; }
+        }
+    }
+
+    /** 答えが来なかった相手を頼み直す（時間切れ = DBLINK_RETRY_MS から倍々で間を空ける / host が上限で切った = 次の tick。
+     *  どちらも DBLINK_RETRY_MAX 回まで — ほかは次のきっかけ） */
+    function dbLinkScheduleRetry(url, e, timedOut) {
+        if (e.retryTimer || e.retries >= DBLINK_RETRY_MAX) return;
+        var wait = timedOut ? DBLINK_RETRY_MS * Math.pow(2, e.retries) : 0;
+        e.retries++;
+        e.retryTimer = setTimeout(function () {
+            e.retryTimer = null;
+            if (dbLinkCache[url] === e && !e.inflight) dbLinkRequest(url, true);
+        }, wait);
+    }
+
+    function applyDbLinkResults(req, results) {
+        var changed = Object.create(null);
+        var answered = Object.create(null);
+        for (var i = 0; i < results.length; i++) {
+            var r = results[i];
+            if (!r || typeof r.url !== 'string') continue;
+            var e = dbLinkCache[r.url];
+            if (!e || req.seq < e.appliedSeq) continue;   // 後から頼んだ答えがもう入っている
+            answered[r.url] = true;
+            e.appliedSeq = req.seq;
+            if (e.inflight === req.seq) e.inflight = 0;
+            e.forKey = req.forKey;
+            var reason = (r.missing && typeof r.reason === 'string') ? r.reason : null;
+            if (r.self) {
+                dbLinkSetEntry(e, 'ok', null);
+                e.self = true;
+                dbLinkSelfDiff();   // 画面の model の文字の控え（保存の送信のたびに、変わった id のセルだけ描き直す）
+            } else if (r.missing && DBLINK_ERROR_REASONS[reason] && e.state === 'ok' && !e.self && e.byId) {
+                e.reason = reason;   // 読み込めないだけ: 覚えた一覧を使い続ける（表示は変えない — 次のきっかけで頼み直す）
+                continue;
+            } else if (r.missing) {
+                dbLinkSetEntry(e, DBLINK_ERROR_REASONS[reason] ? 'error' : 'missing', reason);
+            } else if (r.unchanged && e.state === 'ok' && !e.self && e.byId) {
+                if (typeof r.title === 'string') e.title = r.title;
+                e.reason = null;
+                e.retries = 0;
+                continue;   // 中身が同じ — 描き直さない
+            } else if (Array.isArray(r.nodes)) {
+                var byId = Object.create(null);
+                var list = [];
+                for (var j = 0; j < r.nodes.length; j++) {
+                    var n = r.nodes[j];
+                    if (!n || typeof n.id !== 'string' || byId[n.id]) continue;
+                    var item = { id: n.id, text: typeof n.text === 'string' ? n.text : '', depth: Math.max(0, n.depth | 0) };
+                    byId[n.id] = item;
+                    list.push(item);
+                }
+                dbLinkSetEntry(e, 'ok', null);
+                e.stamp = typeof r.stamp === 'string' ? r.stamp : null;
+                e.title = typeof r.title === 'string' ? r.title : '';
+                e.byId = byId; e.list = list; e.truncated = !!r.truncated;
+            } else {
+                // 覚えていない stamp で「同じ」と言われた（頼み方のずれ）: 覚えたものを捨てて頼み直す（stamp を渡さない = 一覧が来る）
+                e.stamp = null; e.stale = true;
+                if (e.state !== 'ok') { e.state = 'pending'; }
+            }
+            changed[r.url] = true;
+        }
+        // 答えが無かった相手: 時間切れ — 読み込み中なら「読み込めませんでした」（覚えた答えはそのまま）にして、間を空けて頼み直す /
+        // host が上限で切った — 次の頼みに回す（まとめる数が減るので答えが来る）
+        for (var k = 0; k < req.urls.length; k++) {
+            var u = req.urls[k];
+            var e2 = dbLinkCache[u];
+            if (answered[u] || !e2 || e2.inflight !== req.seq) continue;
+            e2.inflight = 0;
+            if (req.timedOut && e2.state === 'pending') {
+                dbLinkSetEntry(e2, 'error', 'timeout');
+                e2.forKey = req.forKey;   // このファイルで頼んだ答え（描き直しのたびに頼み直さない — 頼み直しは間を空けて）
+                changed[u] = true;
+            }
+            dbLinkScheduleRetry(u, e2, req.timedOut);
+        }
+        refreshDbLinkCells(changed);
+    }
+
+    /** 時間切れ: 答えを待つのはやめずに（遅れて来た答えも受ける — DBLINK_LATE_KEEP_MS まで）、読み込み中の相手を「読み込めませんでした」に */
+    function onDbLinkTimeout(requestId) {
+        var req = dbLinkInflight[requestId];
+        if (!req || req.timedOut) return;
+        clearTimeout(req.timer);
+        req.timer = null;
+        req.timedOut = true;
+        applyDbLinkResults(req, []);
+        setTimeout(function () { if (dbLinkInflight[requestId] === req) delete dbLinkInflight[requestId]; }, DBLINK_LATE_KEEP_MS);
+    }
+
+    /** host の知らせ（outlinerDbLinkChanged）: 相手の .out が変わった — 覚えている相手だけ頼み直す（自分自身は画面の model） */
+    function onDbLinkChanged(msg) {
+        var urls = (msg && Array.isArray(msg.urls)) ? msg.urls : [];
+        for (var i = 0; i < urls.length; i++) {
+            var e = dbLinkCache[urls[i]];
+            if (e && !(e.self && e.forKey === (currentOutFileKey || null))) { e.retries = 0; dbLinkRequest(urls[i], true); }
+        }
+    }
+
+    /** ファイルを切り替えたら、今の model の列が指していない相手の答えを捨てる（相手ごとにノードの一覧を丸ごと持つので溜めない）。
+     *  指している相手は dbLinkState が頼み直す（D5 — 覚えた stamp を渡す） */
+    function pruneDbLinkCache() {
+        var keep = Object.create(null);
+        ((model && model.columns) || []).forEach(function (c) { if (isDbLinkColumn(c)) keep[dbLinkTargetOf(c)] = true; });
+        for (var url in dbLinkCache) {
+            var e = dbLinkCache[url];
+            if (keep[url] || e.inflight) continue;
+            if (e.retryTimer) clearTimeout(e.retryTimer);
+            delete dbLinkCache[url];
+        }
+        dbLinkSelfSnap = null;
+    }
+
+    /** 相手の今の答え（無ければ頼む）。ほかのファイルから頼んだ答えは頼み直す（自分自身かどうかが変わる — その間 self の答えは使わない） */
+    function dbLinkState(url) {
+        if (!url) return null;
+        var e = dbLinkCache[url];
+        if (!e) { dbLinkRequest(url); return dbLinkCache[url]; }
+        if (e.state !== 'pending' && e.forKey !== (currentOutFileKey || null) && !e.inflight) {
+            if (e.self) { e.state = 'pending'; e.self = false; }
+            dbLinkRequest(url, true);
+        } else if (e.stale && !e.inflight) {
+            dbLinkRequest(url, true);
+        }
+        return e;
+    }
+
+    /** 今の .out の In-App リンク（fractal://note/{note}/{outId} — 正典 InAppLinkUtils.buildOutLink）。note の名前は .out のあるフォルダの
+     *  名前（Notes では .notes-layout の note の名前と同じときだけ — note の直下の .out でなければ相手の候補にならない）。作れなければ '' */
+    function dbLinkOwnUrl() {
+        var L = window.InAppLinkUtils;
+        var m = /([^\/\\]+)[\/\\]([^\/\\]+)\.out$/i.exec(String(currentOutFileKey || ''));
+        if (!L || typeof L.buildOutLink !== 'function' || !m) return '';
+        var layout = document.querySelector('.notes-layout');
+        var noteName = layout && layout.dataset ? layout.dataset.noteFolderName : '';
+        if (noteName && noteName !== m[1]) return '';
+        return L.buildOutLink(m[1], m[2]);
+    }
+
+    /** 列の相手（url）が今の .out 自身か。今のファイルで頼んだ host の答え（dbLinkCache の self）があればそれ、無ければ（表を
+     *  まだ出していない等）今の .out の In-App リンクと同じか */
+    function dbLinkIsSelfTarget(url) {
+        if (!url) return false;
+        var e = dbLinkCache[url];
+        if (e && e.state !== 'pending' && e.forKey === (currentOutFileKey || null)) return !!e.self;
+        var own = dbLinkOwnUrl();
+        return !!own && own === url;
+    }
+
+    /** 自分自身が相手のとき: 画面の model のノード（ツリーの順・深さ — host の一覧と同じ並び） */
+    function dbLinkSelfList() {
+        var out = [];
+        var seen = Object.create(null);
+        function visit(ids, depth) {
+            if (!ids || depth > 200) return;
+            for (var i = 0; i < ids.length; i++) {
+                var n = model.getNode(ids[i]);
+                if (!n || seen[n.id]) continue;
+                seen[n.id] = true;
+                out.push({ id: n.id, text: n.text || '', depth: depth });
+                visit(n.children, depth + 1);
+            }
+        }
+        if (model) visit(model.rootIds, 0);
+        return out;
+    }
+
+    function dbLinkUnavailableText() { return i18n.outlinerDbLinkUnavailable || 'Could not load'; }
+    /** 読み込めない理由（chip の title・一覧の知らせ）。理由の文が無いものは '' */
+    function dbLinkReasonText(reason) {
+        if (reason === 'too-large') return i18n.outlinerDbLinkTooLarge || 'The linked outline is too large to load';
+        if (reason === 'timeout') return i18n.outlinerDbLinkTimeout || 'No response from the extension. Trying again later';
+        if (reason === 'truncated') return i18n.outlinerDbLinkTruncated || 'The linked outline has too many nodes to load them all';
+        return '';
+    }
+
+    /** セルの 1 つの id の表示: { text, missing?, loading?, error?, reason? } */
+    function dbLinkLabelFor(col, id) {
+        var e = dbLinkState(dbLinkTargetOf(col));
+        if (!e || e.state === 'missing') return { text: dbLinkMissingText(), missing: true };
+        if (e.state === 'error') return { text: dbLinkUnavailableText(), error: true, reason: e.reason };
+        if (e.state === 'pending') return { text: '…', loading: true };
+        if (e.self) {
+            var n = model ? model.getNode(id) : null;
+            return n ? { text: dbLinkLabelOf(n.text) } : { text: dbLinkMissingText(), missing: true };
+        }
+        var item = e.byId ? e.byId[id] : null;
+        if (item) {
+            if (item.label === undefined) item.label = dbLinkLabelOf(item.text);   // 答えごとに 1 回（描き直すたびにマーカーを外さない）
+            return { text: item.label };
+        }
+        // 相手のノードが多すぎて host が送っていない所（DBLINK_MAX_NODES より後ろ）にあるかもしれない: 無いとは言わない
+        if (e.truncated) return { text: dbLinkUnavailableText(), error: true, reason: 'truncated' };
+        return { text: dbLinkMissingText(), missing: true };
+    }
+
+    /** 一覧の候補 [{ id, label, depth, path, hay }]（ツリーの順。path = 祖先の名前・hay = 絞り込みの文字 — 一覧が初めて使うときに作る）。
+     *  読み込み中 = null / 相手が無い = 'missing' / 読み込めない = 'error'。相手がほかの .out なら答えごとに 1 回だけ作って覚える
+     *  （打つたびに相手の全ノードの文字を作り直さない）。自分自身は画面の model から（一覧を開くたびに作る） */
+    function dbLinkPickerItems(col) {
+        var e = dbLinkState(dbLinkTargetOf(col));
+        if (!e || e.state === 'missing') return 'missing';
+        if (e.state === 'error') return 'error';
+        if (e.state === 'pending') return null;
+        if (!e.self && e.items) return e.items;
+        var src = e.self ? dbLinkSelfList() : (e.list || []);
+        var out = [];
+        var stack = [];
+        for (var i = 0; i < src.length; i++) {
+            var d = Math.max(0, src[i].depth | 0);
+            var label;
+            if (e.self) { label = dbLinkLabelOf(src[i].text); }
+            else { if (src[i].label === undefined) src[i].label = dbLinkLabelOf(src[i].text); label = src[i].label; }
+            while (stack.length > d) stack.pop();
+            out.push({ id: src[i].id, label: label, depth: d, path: stack.join(' › '), hay: undefined });
+            stack.push(label);
+        }
+        if (!e.self) e.items = out;
+        return out;
+    }
+
+    /** 貼った文字（外から来た文字）→ 相手の node の id。区切り（改行・「,」・「、」）で割らずに、相手のノードの文字のうち
+     *  いちばん長いものから先頭に当てて切り出す（「設計、実装」「Tokyo, Japan」のように区切りを含む文字も合う。当てた文字の後ろは
+     *  区切りか終わり）。同じ文字のノードが 2 つ以上あるものは合わせない（どれか分からない — 同じ相手の列のセルの copy は id で写る）。
+     *  合わない所は次の区切りまで飛ばす */
+    function dbLinkIdsFromText(col, text) {
+        var items = dbLinkPickerItems(col);
+        if (!items || items === 'missing' || items === 'error') return null;
+        var byLabel = Object.create(null);   // 正規化した文字 → id（同じ文字のノードが 2 つ以上 = ''）
+        var maxLen = 0;
+        for (var i = 0; i < items.length; i++) {
+            var k = dbLinkNorm(items[i].label);
+            if (!k) continue;
+            byLabel[k] = (byLabel[k] === undefined) ? items[i].id : '';
+            if (k.length > maxLen) maxLen = k.length;
+        }
+        var s = dbLinkNorm(String(text || '').slice(0, DBLINK_PASTE_MAX_CHARS)).replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ');
+        function isSep(ch) { return ch === '\n' || ch === ',' || ch === '、'; }
+        var out = [];
+        var n = s.length;
+        var pos = 0;
+        while (pos < n) {
+            while (pos < n && (isSep(s[pos]) || s[pos] === ' ')) pos++;
+            if (pos >= n) break;
+            var hitEnd = -1;
+            var hit = '';
+            var ends = [];
+            for (var q = pos; q <= n && q - pos <= maxLen + 1; q++) { if (q === n || isSep(s[q])) ends.push(q); }
+            for (var ei = ends.length - 1; ei >= 0; ei--) {
+                var cand = s.slice(pos, ends[ei]).replace(/ +$/, '');
+                if (cand && byLabel[cand] !== undefined) { hit = byLabel[cand]; hitEnd = ends[ei]; break; }
+            }
+            if (hitEnd < 0) { while (pos < n && !isSep(s[pos])) pos++; continue; }
+            if (hit && out.indexOf(hit) < 0) out.push(hit);
+            pos = hitEnd;
+        }
+        return out;
+    }
+
+    /** copy する文字: セルの id のうち、今の相手の文字が引けるもの（読み込み中・見つからない・読み込めないものは入れない） */
+    function dbLinkCopyLabels(node, col) {
+        var out = [];
+        var ids = dbLinkIdsOf(node.id, col.id);
+        for (var i = 0; i < ids.length; i++) {
+            var lab = dbLinkLabelFor(col, ids[i]);
+            if (lab.missing || lab.loading || lab.error) continue;
+            out.push(lab.text);
+        }
+        return out;
+    }
+
+    /** DB リンクのセルの copy に持たせる { v, target, ids, text }（ids は見つからないものも — D2）。DB リンクのセルでなければ null */
+    function dbLinkClipboardMeta(cellEl) {
+        if (tableCellKind(cellEl) !== 'dblink' || !model) return null;
+        var key = tableCellKey(cellEl);
+        var node = key ? model.getNode(key.nodeId) : null;
+        var col = key ? tableColumnById(key.colId) : null;
+        if (!node || !isDbLinkColumn(col)) return null;
+        return { v: 1, target: dbLinkTargetOf(col), ids: dbLinkIdsOf(node.id, col.id), text: dbLinkCopyLabels(node, col).join(', ') };
+    }
+
+    /** 貼り付けの clipboard から DB リンクの copy（{ target, ids, text }）を読む。独自の形（DBLINK_CLIP_MIME）が無ければ、この webview で
+     *  最後に copy したもの。どちらも clipboard の文字が copy したときの文字と同じときだけ（違えば、あとで別のものを copy した） */
+    function readDbLinkClipboardMeta(cd, text) {
+        var m = null;
+        var raw = '';
+        try { raw = cd ? (cd.getData(DBLINK_CLIP_MIME) || '') : ''; } catch (e) { raw = ''; }
+        if (raw) { try { m = JSON.parse(raw); } catch (e2) { m = null; } }
+        if (!m) m = dbLinkLastCopy;
+        if (!m || typeof m !== 'object' || typeof m.target !== 'string' || !m.target || !Array.isArray(m.ids)) return null;
+        if (String(m.text || '') !== String(text || '')) return null;
+        var ids = [];
+        var seen = Object.create(null);
+        for (var i = 0; i < m.ids.length && ids.length < DBLINK_PASTE_MAX_IDS; i++) {
+            var id = m.ids[i];
+            if (typeof id !== 'string' || !id || seen[id]) continue;
+            seen[id] = true;
+            ids.push(id);
+        }
+        return { target: m.target, ids: ids, text: String(m.text || '') };
+    }
+
+    /** 答えが変わった相手（changed = { url: true }）の列のセルだけ描き直す（表全体は描き直さない）。onlyIds（{ id: true }）を渡せば
+     *  その id を持つセルだけ（自分自身の文字が変わったとき）。開いている一覧・受け口の文字も合わせる（listToo === false なら一覧はそのまま） */
+    function refreshDbLinkCells(changed, onlyIds, listToo) {
+        if (!treeEl || VIEW_MODE !== 'database' || !model) return;
+        var colIds = Object.create(null);
+        var any = false;
+        (model.columns || []).forEach(function (c) {
+            if (isDbLinkColumn(c) && changed[dbLinkTargetOf(c)]) { colIds[c.id] = true; any = true; }
+        });
+        if (!any) return;
+        var cells = treeEl.querySelectorAll(':scope > .outliner-cell-dblink');
+        for (var i = 0; i < cells.length; i++) {
+            var c = cells[i];
+            if (!colIds[c.dataset.colId] || !c._tableCellApi) continue;
+            if (onlyIds && !dbLinkCellHasAny(c, onlyIds)) continue;
+            c._tableCellApi.refresh();
+        }
+        if (listToo !== false && activeDropdownCtl && activeDropdownReturnFocusEl && colIds[activeDropdownReturnFocusEl.dataset.colId]) activeDropdownCtl.refresh();
+        var sel = tableSel ? currentTableSelCell() : null;
+        if (sel && tableSelProxy && document.activeElement === tableSelProxy) syncTableSelProxy(sel);
+    }
+
+    /** セルの id のどれかが ids（{ id: true }）にあるか */
+    function dbLinkCellHasAny(cellEl, ids) {
+        var cur = dbLinkIdsOf(cellEl.dataset.nodeId, cellEl.dataset.colId);
+        for (var i = 0; i < cur.length; i++) { if (ids[cur[i]]) return true; }
+        return false;
+    }
+
+    var dbLinkSelfSnap = null;   // 自分自身の model の文字の控え { forKey, texts: { id: 文字 }, shape: 並びと深さ }
+
+    /** 自分自身の model の文字を控えと比べて控えを取り直す。控えが無い（初めて・ほかのファイル）= { all }。文字も並びも変わらない = null /
+     *  { ids: 文字が変わった・消えた id, listChanged: 一覧（並び・深さ・文字）が変わった } */
+    function dbLinkSelfDiff() {
+        var key = currentOutFileKey || null;
+        var list = dbLinkSelfList();
+        var texts = Object.create(null);
+        var shape = new Array(list.length);
+        for (var i = 0; i < list.length; i++) { texts[list[i].id] = list[i].text; shape[i] = list[i].id + ':' + list[i].depth; }
+        var shapeStr = shape.join('\n');
+        var prev = dbLinkSelfSnap;
+        dbLinkSelfSnap = { forKey: key, texts: texts, shape: shapeStr };
+        if (!prev || prev.forKey !== key) return { all: true };
+        var ids = Object.create(null);
+        var anyText = false;
+        for (var id in texts) { if (prev.texts[id] !== texts[id]) { ids[id] = true; anyText = true; } }
+        for (var id2 in prev.texts) { if (texts[id2] === undefined) { ids[id2] = true; anyText = true; } }
+        var listChanged = anyText || prev.shape !== shapeStr;
+        if (!listChanged) return null;
+        return { ids: ids, listChanged: listChanged };
+    }
+
+    /** 自分自身が相手の列: 画面の model の文字が変わったら（保存の送信のたび）、文字が変わった id を持つセルだけ描き直す（AC-2: 表示は
+     *  そのつど相手から）。文字も並びも変わらない送信（列の値だけ・行の付け外し等）では何も描き直さない（開いている一覧の光り・
+     *  スクロールを崩さない） */
+    function scheduleDbLinkSelfRefresh() {
+        if (VIEW_MODE !== 'database' || !model) return;
+        var urls = Object.create(null);
+        var any = false;
+        (model.columns || []).forEach(function (c) {
+            if (!isDbLinkColumn(c)) return;
+            var e = dbLinkCache[dbLinkTargetOf(c)];
+            if (e && e.self && e.forKey === (currentOutFileKey || null)) { urls[dbLinkTargetOf(c)] = true; any = true; }
+        });
+        if (!any) return;
+        clearTimeout(dbLinkSelfRefreshTimer);
+        dbLinkSelfRefreshTimer = setTimeout(function () {
+            var diff = dbLinkSelfDiff();
+            if (!diff) return;
+            refreshDbLinkCells(urls, diff.all ? null : diff.ids, !!(diff.all || diff.listChanged));
+        }, 0);
+    }
+
+    /** セルの id を付け外し（undo 1 回）。保存されている配列のほかの値はそのまま */
+    function toggleDbLinkId(node, col, id) {
+        saveSnapshot();
+        var raw = getCellValue(node.id, col.id, 'dblink');
+        var arr = Array.isArray(raw) ? raw.slice() : [];
+        if (arr.indexOf(id) >= 0) { arr = arr.filter(function (x) { return x !== id; }); } else { arr.push(id); }
+        setCellValue(node.id, col.id, arr);
+        scheduleSyncToHost();
+    }
+
+    function createDbLinkCellElement(node, col, searchQuery) {
+        var el = document.createElement('div');
+        el.className = 'outliner-cell-dblink';
+        el.dataset.nodeId = node.id;
+        el.dataset.colId = col.id;
+        el.tabIndex = 0;   // focus 可能に（セルそのものの focus は選択モードに替わる — onTableCellFocusin）
+        applyRowStateClasses(el, node, searchQuery);
+        var pickBtn = null;   // 右端の ▾（ノードをすべて出す）。選択モードのアクティブなセル・編集中のセルにだけ付ける
+
+        /** chip を描き直す（編集中のセルの中の入力欄・右端の ▾ は残し、その前に並べる） */
+        function renderChips() {
+            var olds = el.querySelectorAll(':scope > .outliner-dblink-chip');
+            for (var oi = 0; oi < olds.length; oi++) { el.removeChild(olds[oi]); }
+            var before = el.querySelector(':scope > .outliner-dblink-input') || ((pickBtn && pickBtn.parentNode === el) ? pickBtn : null);
+            var ids = dbLinkIdsOf(node.id, col.id);
+            var removeTitle = ids.length ? (i18n.outlinerDbLinkRemove || 'Remove from this cell') : '';
+            for (var i = 0; i < ids.length; i++) {
+                var lab = dbLinkLabelFor(col, ids[i]);
+                var chip = document.createElement('span');
+                chip.className = 'outliner-dblink-chip' + (lab.missing ? ' is-missing' : '') + (lab.loading ? ' is-loading' : '') + (lab.error ? ' is-error' : '');
+                chip.dataset.dblinkId = ids[i];
+                if (lab.missing) chip.title = dbLinkMissingText() + ' (' + ids[i] + ')';
+                else if (lab.error) chip.title = (dbLinkReasonText(lab.reason) || dbLinkUnavailableText()) + ' (' + ids[i] + ')';
+                var label = document.createElement('span');
+                label.className = 'outliner-dblink-chip-label';
+                label.textContent = lab.text;
+                chip.appendChild(label);
+                var rm = document.createElement('span');
+                rm.className = 'outliner-dblink-chip-remove';
+                rm.textContent = '×';
+                rm.title = removeTitle;
+                chip.appendChild(rm);
+                el.insertBefore(chip, before);
+            }
+        }
+        renderChips();
+        // chip の ×（このセルから外す）。chip ごとに listener を付けない（1000 行で数が増える）
+        el.addEventListener('click', function (e) {
+            var rm = e.target && e.target.closest ? e.target.closest('.outliner-dblink-chip-remove') : null;
+            if (!rm || !el.contains(rm)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            var chip = rm.closest('.outliner-dblink-chip');
+            var id = chip ? chip.dataset.dblinkId : '';
+            if (!id || dbLinkIdsOf(node.id, col.id).indexOf(id) < 0) return;
+            toggleDbLinkId(node, col, id);
+            renderChips();
+            if (activeDropdownCtl && activeDropdownReturnFocusEl === el) activeDropdownCtl.refresh();   // 一覧の ☑ も合わせる
+            if (tableSelProxy && document.activeElement === tableSelProxy && tableSelEl === el) syncTableSelProxy(el);
+        });
+
+        /** ▾ を付ける（いつも右端 = 最後）/ 外す */
+        function showPickBtn(on) {
+            if (!on) { if (pickBtn && pickBtn.parentNode) pickBtn.parentNode.removeChild(pickBtn); return; }
+            if (!pickBtn) pickBtn = createDbLinkPickButton(el, node, col);
+            if (el.lastChild !== pickBtn) el.appendChild(pickBtn);
+        }
+
+        // 1 回のクリック = 選択（セル選択モード）、ダブルクリック・Enter・文字 = 編集（セルの中のカーソル + 打つと一覧）— 選択肢の列と同じ
+        el._tableCellApi = {
+            beginEdit: function (opts) { openDbLinkDropdown(el, node, col, opts); },
+            refresh: renderChips,
+            selTools: function (on) {
+                if (el.classList.contains('is-editing')) return;
+                if (!on && activeDropdownReturnFocusEl === el) closeMultiselectDropdown({ refocus: false });
+                showPickBtn(on);
+            },
+            optsBtn: showPickBtn
+        };
+        return el;
+    }
+
+    /** DB リンクのセルの右端の ▾: 押すと何も打っていなくても相手のノードをすべて出す（もう一度押すと閉じる）。focus は動かさない */
+    function createDbLinkPickButton(cellEl, node, col) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'outliner-cell-dblink-btn';
+        btn.tabIndex = -1;
+        btn.title = i18n.outlinerDbLinkShowNodes || 'Show all nodes';
+        btn.setAttribute('aria-label', btn.title);
+        btn.setAttribute('aria-haspopup', 'listbox');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.innerHTML = ICON_COL_MENU;
+        btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (VIEW_MODE !== 'database' || !cellEl.isConnected) return;
+            if (activeDropdownCtl && activeDropdownReturnFocusEl === cellEl) { activeDropdownCtl.toggleAll(); return; }
+            if (isTableCellEditing(cellEl)) return;
+            selectTableCell(cellEl);
+            openDbLinkDropdown(cellEl, node, col, { listOnly: true, showAll: true });
+        });
+        return btn;
+    }
+
+    /** DB リンクのセルの編集（選択肢の openMultiselectDropdown と同じ形）: セルの中の入力欄（= カーソル）+ その下の相手のノードの一覧
+     *  （文字を打つまで出さない。▾ = 何も打っていなくても全部）。選ぶ = 付け外し（いくつでも）。opts.text / showAll / listOnly は選択肢と同じ */
+    function openDbLinkDropdown(cellEl, node, col, opts) {
+        opts = opts || {};
+        closeMultiselectDropdown({ refocus: false });
+        var listOnly = !!opts.listOnly;
+        var showAll = !!opts.showAll;
+        if (tableSel && !listOnly) { clearTableSel(); }   // 編集モード = 選択の枠は出さない
+        activeDropdownReturnFocusEl = cellEl;
+        // D5: 候補を開くときは頼み直す（覚えた stamp を渡す — 同じなら一覧は来ない）。自分自身は画面の model なので頼まない
+        var url = dbLinkTargetOf(col);
+        var e0 = url ? dbLinkCache[url] : null;
+        if (url && !(e0 && e0.self && e0.forKey === (currentOutFileKey || null))) {
+            if (e0) e0.retries = 0;   // 開いた = 今すぐ頼み直す（時間切れの間を空けた頼み直しを待たない）
+            dbLinkRequest(url, true);
+        }
+        // 一覧の候補は開いている間 1 回だけ作る（打つたびには絞り込むだけ）。host の答え・自分自身の文字が変わったら作り直す（refresh）
+        var pickerItems;
+        function currentItems() {
+            if (pickerItems === undefined) pickerItems = dbLinkPickerItems(col);
+            return pickerItems;
+        }
+
+        var input = null;
+        if (!listOnly) {
+            input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'outliner-dblink-input';
+            input.autocomplete = 'off';
+            input.spellcheck = false;
+            input.setAttribute('aria-label', col.name || '');
+            cellEl.appendChild(input);
+            cellEl.classList.add('is-editing');
+            if (cellEl._tableCellApi && cellEl._tableCellApi.optsBtn) cellEl._tableCellApi.optsBtn(true);
+            activeDropdownInput = input;
+        }
+
+        var dropdown = document.createElement('div');
+        dropdown.className = 'outliner-multiselect-dropdown outliner-dblink-dropdown';
+        dropdown.style.position = 'fixed';
+        dropdown.style.display = 'none';
+        dropdown.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+        var list = document.createElement('div');
+        list.className = 'outliner-multiselect-list';
+        list.setAttribute('role', 'listbox');
+        dropdown.appendChild(list);
+
+        function placeDropdown() {
+            var rect = cellEl.getBoundingClientRect();
+            dropdown.style.left = rect.left + 'px';
+            dropdown.style.top = rect.bottom + 'px';
+            dropdown.style.minWidth = Math.max(rect.width, 240) + 'px';
+        }
+        function listShown() { return dropdown.style.display !== 'none'; }
+        function refreshCell() { if (cellEl._tableCellApi && cellEl._tableCellApi.refresh) cellEl._tableCellApi.refresh(); }
+        function addNote(text) {
+            var d = document.createElement('div');
+            d.className = 'outliner-multiselect-empty outliner-dblink-note';
+            d.textContent = text;
+            list.appendChild(d);
+        }
+
+        var highlightedIdx = -1;
+        function getNavItems() { return list.querySelectorAll('.outliner-dblink-item'); }
+        function setHighlight(idx) {
+            var items = getNavItems();
+            for (var i = 0; i < items.length; i++) {
+                if (i === idx) items[i].classList.add('is-highlighted');
+                else items[i].classList.remove('is-highlighted');
+            }
+            if (idx >= 0 && items[idx]) { try { items[idx].scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+            highlightedIdx = idx;
+        }
+
+        function makeItem(it, checked, filtering) {
+            var item = document.createElement('div');
+            item.className = 'outliner-multiselect-item outliner-dblink-item';
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', checked ? 'true' : 'false');
+            item.dataset.checked = checked ? 'true' : 'false';
+            item.dataset.dblinkId = it.id;
+            var box = document.createElement('span');
+            box.className = 'outliner-multiselect-checkbox';
+            box.textContent = checked ? '☑' : '☐';
+            item.appendChild(box);
+            var body = document.createElement('span');
+            body.className = 'outliner-dblink-item-body';
+            // 階層: 絞っていないときは深さで字下げ、絞ったときは祖先の名前を添える
+            if (!filtering && it.depth > 0) body.style.paddingLeft = (Math.min(it.depth, 12) * 12) + 'px';
+            var label = document.createElement('span');
+            label.className = 'outliner-dblink-item-label';
+            label.textContent = it.label;
+            body.appendChild(label);
+            if (filtering && it.path) {
+                var p = document.createElement('span');
+                p.className = 'outliner-dblink-item-path';
+                p.textContent = it.path;
+                body.appendChild(p);
+            }
+            item.appendChild(body);
+            item.addEventListener('mousedown', function (ev) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                toggleDbLinkId(node, col, it.id);
+                refreshCell();
+                // 選択モードの一覧（▾）: 選んだら保存して閉じ、選択モードを続ける（選択肢の列と同じ）
+                if (listOnly) { closeMultiselectDropdown(); return; }
+                refreshList(true);   // 続けて選べるように、スクロールと光らせた項目はそのまま
+            });
+            return item;
+        }
+
+        /** 一覧を作り直す。keep = スクロールの位置と光らせた項目（id で覚える）を戻す（付け外し・host の答え・自分自身の文字が
+         *  変わったとき）。打った文字が変わったときは先頭から（keep なし） */
+        function refreshList(keep) {
+            var prevScroll = keep ? dropdown.scrollTop : 0;
+            var navBefore = keep ? getNavItems() : null;
+            var prevHlId = (keep && highlightedIdx >= 0 && navBefore[highlightedIdx]) ? navBefore[highlightedIdx].dataset.dblinkId : null;
+            list.innerHTML = '';
+            highlightedIdx = -1;
+            var filterRaw = input ? (input.value || '').trim() : '';
+            if (!filterRaw && !showAll) {
+                dropdown.style.display = 'none';
+                markMultiselectOptionsOpen(cellEl, false);
+                return;
+            }
+            dropdown.style.display = '';
+            placeDropdown();
+            markMultiselectOptionsOpen(cellEl, true);
+            var items = currentItems();
+            if (items === null) { addNote(i18n.outlinerDbLinkLoading || 'Loading…'); return; }
+            if (items === 'missing') { addNote(i18n.outlinerDbLinkTargetMissing || 'The linked outline was not found'); return; }
+            if (items === 'error') {
+                var ent = url ? dbLinkCache[url] : null;
+                addNote(dbLinkReasonText(ent ? ent.reason : null) || dbLinkUnavailableText());
+                return;
+            }
+            if (items.length === 0) { addNote(i18n.outlinerDbLinkNoNodes || 'No nodes'); return; }
+            var tokens = filterRaw ? dbLinkNorm(filterRaw).split(/\s+/).filter(Boolean) : [];
+            var cur = Object.create(null);
+            dbLinkIdsOf(node.id, col.id).forEach(function (id) { cur[id] = true; });
+            var shown = 0;
+            var more = 0;
+            for (var i = 0; i < items.length; i++) {
+                var it = items[i];
+                if (tokens.length) {
+                    if (it.hay === undefined) it.hay = dbLinkNorm(it.label + ' ' + it.path);   // 項目ごとに 1 回
+                    var ok = true;
+                    for (var t = 0; t < tokens.length; t++) { if (it.hay.indexOf(tokens[t]) < 0) { ok = false; break; } }
+                    if (!ok) continue;
+                }
+                if (shown >= DBLINK_PICKER_MAX_ITEMS) { more++; continue; }
+                shown++;
+                list.appendChild(makeItem(it, !!cur[it.id], tokens.length > 0));
+            }
+            if (shown === 0) addNote(i18n.outlinerDbLinkNoMatch || 'No matches');
+            if (more > 0) addNote((i18n.outlinerDbLinkMore || '{count} more — type to narrow down').replace('{count}', String(more)));
+            if (keep) {
+                if (prevHlId !== null) {
+                    var navAfter = getNavItems();
+                    for (var hi = 0; hi < navAfter.length; hi++) {
+                        if (navAfter[hi].dataset.dblinkId === prevHlId) { navAfter[hi].classList.add('is-highlighted'); highlightedIdx = hi; break; }
+                    }
+                }
+                dropdown.scrollTop = prevScroll;
+            }
+        }
+
+        /** 選んでいる（↑↓ で光らせた）項目の付け外し（項目の mousedown の処理を使う）。項目が無ければ false */
+        function pickHighlighted() {
+            var navItems = getNavItems();
+            if (!listShown() || highlightedIdx < 0 || !navItems[highlightedIdx]) return false;
+            var evt;
+            try {
+                evt = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+            } catch (err) {
+                evt = document.createEvent('MouseEvents');
+                evt.initMouseEvent('mousedown', true, true, window, 0, 0, 0, 0, 0, false, false, false, false, 0, null);
+            }
+            navItems[highlightedIdx].dispatchEvent(evt);
+            return true;
+        }
+        /** 選択モードの一覧（▾）のキー（受け口の keydown から）。↑↓ = 一覧の中 / Enter = 付け外し / Esc = 閉じる。ほかは閉じて false */
+        function onListOnlyKeydown(e) {
+            var plain = !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey);
+            if (plain && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                e.preventDefault();
+                var n = getNavItems().length;
+                if (n) setHighlight(e.key === 'ArrowDown' ? Math.min(highlightedIdx + 1, n - 1) : Math.max(highlightedIdx - 1, -1));
+                return true;
+            }
+            if (plain && e.key === 'Enter') {
+                e.preventDefault();
+                if (!pickHighlighted()) closeMultiselectDropdown();
+                return true;
+            }
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                closeMultiselectDropdown();
+                return true;
+            }
+            closeMultiselectDropdown({ refocus: false });
+            return false;
+        }
+        function onInputKeydown(e) {
+            if (e.isComposing || e.keyCode === 229) return;   // IME の変換中は IME に任せる
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                closeMultiselectDropdown();
+                return;
+            }
+            if (listShown()) {
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    var items = getNavItems();
+                    if (items.length === 0) return;
+                    setHighlight(Math.min(highlightedIdx + 1, items.length - 1));
+                    return;
+                }
+                if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setHighlight(Math.max(highlightedIdx - 1, -1));
+                    return;
+                }
+            } else {
+                // 一覧が出ていないときの矢印はほかのセルと同じ（↑↓ は隣のセル、← は先頭・→ は末尾で隣。移った先も編集）
+                var tableArrow = handleTableCellArrowKey(input, e);
+                if (tableArrow === true) { e.preventDefault(); e.stopPropagation(); return; }
+                if (tableArrow === 'native') { e.stopPropagation(); return; }
+            }
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                pickHighlighted();
+                closeMultiselectDropdown();   // 閉じて選択モードの同じセルへ
+                return;
+            }
+            if (e.key === 'Tab') {
+                e.preventDefault();
+                var side = tableCellNeighbor(cellEl, e.shiftKey ? 'left' : 'right');
+                closeMultiselectDropdown({ refocus: false });
+                selectTableCell((side && side.isConnected) ? side : cellEl);
+            }
+        }
+        function onInputBlur() {
+            setTimeout(function () {
+                if (activeDropdownInput !== input || document.activeElement === input) return;
+                if (!document.hasFocus()) return;
+                closeMultiselectDropdown({ refocus: false });
+            }, 0);
+        }
+
+        document.body.appendChild(dropdown);
+        activeDropdownEl = dropdown;
+        activeDropdownCtl = {
+            toggleAll: function () {
+                if (listOnly) { closeMultiselectDropdown(); return; }
+                if (listShown()) {
+                    showAll = false;
+                    dropdown.style.display = 'none';
+                    highlightedIdx = -1;
+                    markMultiselectOptionsOpen(cellEl, false);
+                } else {
+                    showAll = true;
+                    refreshList();
+                }
+            },
+            /** セルの値・相手の答えが一覧の外で変わった（chip の ×・host の答え・自分自身の文字）: 候補を作り直し、出ている一覧を合わせる
+             *  （スクロールと光らせた項目はそのまま） */
+            refresh: function () { pickerItems = undefined; if (listShown()) refreshList(true); },
+            selKey: listOnly ? onListOnlyKeydown : null
+        };
+        if (input) {
+            input.addEventListener('input', function () { refreshList(false); });
+            input.addEventListener('keydown', onInputKeydown);
+            input.addEventListener('blur', onInputBlur);
+            if (opts.text) { input.value = opts.text; }
+            try { input.focus({ preventScroll: true }); } catch (e1) { input.focus(); }
+            try { input.setSelectionRange(input.value.length, input.value.length); } catch (e2) {}
+        }
+        refreshList();
+
+        function outsideHandler(ev) {
+            if (dropdown.contains(ev.target) || cellEl.contains(ev.target)) return;
+            closeMultiselectDropdown({ refocus: false });
+        }
+        dropdown.__outsideHandler = outsideHandler;
+        setTimeout(function () {
+            if (activeDropdownEl === dropdown) { document.addEventListener('mousedown', outsideHandler, true); }
+        }, 0);
+    }
+
+    /** 「列を追加」の DB リンクの相手の欄: 検索欄 + この note の .out の一覧（host: requestDbLinkCandidates → outlinerDbLinkCandidatesResult —
+     *  リンクが解けて読めるものだけ）。絞るのは名前の文字の一致。選ぶと名前が空なら相手の名前を入れる */
+    function createDbLinkTargetPicker(nameInput) {
+        var wrap = document.createElement('div');
+        wrap.className = 'outliner-add-col-dblink';
+        wrap.style.display = 'none';
+        var head = document.createElement('div');
+        head.className = 'outliner-add-col-dblink-label';
+        head.textContent = i18n.outlinerDbLinkTarget || 'Linked outline';
+        wrap.appendChild(head);
+        var search = document.createElement('input');
+        search.type = 'text';
+        search.className = 'outliner-add-col-dblink-search';
+        search.placeholder = i18n.outlinerDbLinkTargetSearch || 'Search outlines by name';
+        search.autocomplete = 'off';
+        search.spellcheck = false;
+        wrap.appendChild(search);
+        var listEl = document.createElement('div');
+        listEl.className = 'outliner-add-col-dblink-list';
+        listEl.setAttribute('role', 'listbox');
+        listEl.setAttribute('aria-label', head.textContent);
+        wrap.appendChild(listEl);
+        var status = document.createElement('div');
+        status.className = 'outliner-add-col-dblink-status';
+        wrap.appendChild(status);
+        var st = { requestId: null, candidates: null, inNote: true, chosen: null, highlighted: -1, shown: [], autoName: null };
+
+        function setStatus(text, warn) {
+            status.textContent = text || '';
+            status.classList.toggle('is-warning', !!warn);
+            status.style.display = text ? '' : 'none';
+        }
+        function render() {
+            listEl.innerHTML = '';
+            st.shown = [];
+            if (st.candidates === null) { setStatus(i18n.outlinerDbLinkLoading || 'Loading…'); listEl.style.display = 'none'; return; }
+            var noChoice = noChoiceReason();
+            if (noChoice) { setStatus(noChoice, status.classList.contains('is-warning')); listEl.style.display = 'none'; return; }
+            var tokens = dbLinkNorm((search.value || '').trim()).split(/\s+/).filter(Boolean);
+            for (var i = 0; i < st.candidates.length; i++) {
+                var c = st.candidates[i];
+                var hay = dbLinkNorm(c.title);
+                var ok = true;
+                for (var t = 0; t < tokens.length; t++) { if (hay.indexOf(tokens[t]) < 0) { ok = false; break; } }
+                if (ok) st.shown.push(c);
+            }
+            if (st.highlighted >= st.shown.length) st.highlighted = st.shown.length - 1;
+            listEl.style.display = st.shown.length ? '' : 'none';
+            st.shown.forEach(function (c, idx) {
+                var row = document.createElement('div');
+                row.className = 'outliner-add-col-dblink-item' + (idx === st.highlighted ? ' is-highlighted' : '');
+                row.setAttribute('role', 'option');
+                var chosen = !!(st.chosen && st.chosen.url === c.url);
+                row.setAttribute('aria-selected', chosen ? 'true' : 'false');
+                if (chosen) row.classList.add('is-chosen');
+                var title = document.createElement('span');
+                title.className = 'outliner-add-col-dblink-title';
+                title.textContent = c.title;
+                row.appendChild(title);
+                if (c.self) {
+                    var self = document.createElement('span');
+                    self.className = 'outliner-add-col-dblink-self';
+                    self.textContent = i18n.outlinerDbLinkSelf || '(this outline)';
+                    row.appendChild(self);
+                }
+                row.addEventListener('mousedown', function (ev) { ev.preventDefault(); });
+                row.addEventListener('click', function (ev) { ev.preventDefault(); choose(c); });
+                listEl.appendChild(row);
+            });
+            if (st.shown.length === 0) { setStatus(i18n.outlinerDbLinkNoMatch || 'No matches'); }
+            else if (!status.classList.contains('is-warning') || st.chosen) { setStatus(''); }
+        }
+        function choose(c) {
+            st.chosen = { url: c.url, title: c.title };
+            // 名前が空、または前に相手の名前を入れたまま（書き換えていない）なら、選んだ相手の名前にする
+            var curName = (nameInput.value || '').trim();
+            if (!curName || (st.autoName !== null && curName === st.autoName)) {
+                nameInput.value = c.title;
+                st.autoName = c.title;
+            }
+            status.classList.remove('is-warning');
+            render();
+        }
+        /** 選べるものが無い理由（note の外の .out・選べる .out が無い）。読み込み中・選べるものがあるときは '' */
+        function noChoiceReason() {
+            if (st.candidates === null) return '';
+            if (!st.inNote) return i18n.outlinerDbLinkNotInNote || 'DB links work only for outlines in a note';
+            if (st.candidates.length === 0) return i18n.outlinerDbLinkNoTargets || 'No outlines to link in this note';
+            return '';
+        }
+        function request() {
+            if (st.requestId) return;
+            if (!host || typeof host.requestDbLinkCandidates !== 'function') {
+                st.candidates = [];
+                st.inNote = false;
+                render();
+                return;
+            }
+            st.requestId = 'dblc-' + (++dbLinkSeq);
+            render();
+            host.requestDbLinkCandidates(st.requestId, currentOutFileKey || null);
+        }
+        search.addEventListener('input', function () { st.highlighted = st.shown.length ? 0 : -1; render(); });
+        search.addEventListener('keydown', function (e) {
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (!st.shown.length) return;
+                st.highlighted = (e.key === 'ArrowDown') ? Math.min(st.highlighted + 1, st.shown.length - 1) : Math.max(st.highlighted - 1, 0);
+                render();
+                var hl = listEl.querySelector('.is-highlighted');
+                if (hl) { try { hl.scrollIntoView({ block: 'nearest' }); } catch (er) {} }
+            } else if (e.key === 'Enter') {
+                // Enter = 光らせた（無ければ先頭の）相手を選ぶ（列は作らない — 「追加」で作る）
+                e.preventDefault();
+                e.stopPropagation();
+                var c = st.shown[st.highlighted >= 0 ? st.highlighted : 0];
+                if (c) choose(c);
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                var dlg = wrap.closest('.outliner-add-col-dialog');
+                if (dlg) dlg.remove();
+            }
+        });
+        setStatus('');
+        var api = {
+            el: wrap,
+            show: function (on) {
+                wrap.style.display = on ? '' : 'none';
+                if (on) request();
+            },
+            getTarget: function () { return st.chosen; },
+            /** 「追加」を押したが相手を選んでいない */
+            hint: function () {
+                // 選べるものが無いのに「選んでください」とは言わない（理由の文を警告として出し直す）。読み込み中はそのまま待つ
+                if (st.candidates === null) return;
+                var reason = noChoiceReason();
+                if (reason) { setStatus(reason, true); return; }
+                setStatus(i18n.outlinerDbLinkPickTarget || 'Choose the outline to link', true);
+                try { search.focus(); } catch (er) { /* noop */ }
+            },
+            /** host の候補（outlinerDbLinkCandidatesResult）。この欄の頼みへの返事だけを受ける。fractal:// でないものは捨てる */
+            onResult: function (msg) {
+                if (!msg || msg.requestId !== st.requestId) return;
+                var raw = Array.isArray(msg.candidates) ? msg.candidates : [];
+                st.candidates = raw.filter(function (c) {
+                    return c && typeof c.url === 'string' && c.url.indexOf('fractal://note/') === 0 && typeof c.title === 'string';
+                }).map(function (c) { return { url: c.url, title: c.title || c.url, self: !!c.self }; });
+                st.inNote = msg.inNote !== false;
+                st.highlighted = st.candidates.length ? 0 : -1;
+                render();
+            }
+        };
+        dbLinkCandidatePicker = api;
+        return api;
+    }
+
     // ----- F2.3: column header drag (reorder) / right-click menu / resize -----
     var columnDragState = null;
 
@@ -49394,12 +50759,37 @@ var Outliner = (function() {
         });
     }
 
+    /** 「列を追加」のダイアログ（document.body 直下）は、開いたときのファイル（currentOutFileKey）と outliner の画面に結び付ける
+     *  （spec 20261207-1302）: table 以外を描く・ほかのファイルに切り替えた・Notes が outliner を隠した（md・canvas・viewer・
+     *  フォルダの表示）ら閉じる。残すと前のファイルの候補と「（このアウトライン）」の印のまま、切り替え先の model に列ができる */
+    function closeStaleAddColumnDialog() {
+        var oc = (treeEl && treeEl.closest) ? treeEl.closest('.outliner-container') : null;
+        var hidden = !!(oc && oc.style.display === 'none');
+        // 一覧（選択肢・DB リンク — document.body 直下）も、outliner が隠れたら閉じる（同じ失敗）
+        if (hidden && activeDropdownEl) { closeMultiselectDropdown({ refocus: false }); }
+        var dlg = document.querySelector('.outliner-add-col-dialog[data-add-column]');
+        if (!dlg) return;
+        if (VIEW_MODE !== 'database' || hidden || dlg.dataset.outFileKey !== String(currentOutFileKey || '')) { dlg.remove(); }
+    }
+    var addColumnHideObserver = null;
+    /** Notes の各面（md・canvas・viewer・フォルダの表示）は .outliner-container の style.display を none にして outliner を隠す */
+    function watchOutlinerHidden() {
+        if (addColumnHideObserver || typeof MutationObserver === 'undefined') return;
+        var oc = (treeEl && treeEl.closest) ? treeEl.closest('.outliner-container') : null;
+        if (!oc) return;
+        addColumnHideObserver = new MutationObserver(function () { closeStaleAddColumnDialog(); });
+        addColumnHideObserver.observe(oc, { attributes: true, attributeFilter: ['style'] });
+    }
+
     function openAddColumnDialog(opts) {
         var insertAtIndex = (opts && typeof opts.insertAtIndex === 'number') ? opts.insertAtIndex : -1;
         var existing = document.querySelector('.outliner-add-col-dialog');
         if (existing) existing.parentNode.removeChild(existing);
         var dialog = document.createElement('div');
         dialog.className = 'outliner-add-col-dialog';
+        dialog.dataset.addColumn = '1';
+        dialog.dataset.outFileKey = String(currentOutFileKey || '');   // 開いたときのファイル（切り替えたら閉じる）
+        watchOutlinerHidden();
         dialog.style.position = 'fixed';
         dialog.style.left = '50%';
         dialog.style.top = '40%';
@@ -49408,40 +50798,54 @@ var Outliner = (function() {
 
         var label = document.createElement('div');
         label.className = 'outliner-add-col-label';
-        label.textContent = 'Add column';
+        // 文字は画面の言葉で（spec 20261207-1302 で DB リンクの文字を足したとき、英語と混ざらないように揃えた）
+        label.textContent = i18n.tableAddColumn || 'Add column';
         dialog.appendChild(label);
 
         var nameInput = document.createElement('input');
         nameInput.type = 'text';
-        nameInput.placeholder = 'Column name';
+        nameInput.placeholder = i18n.tableColumnNameLabel || 'Column name';
         nameInput.className = 'outliner-add-col-name';
         dialog.appendChild(nameInput);
 
         var typeSelect = document.createElement('select');
         typeSelect.className = 'outliner-add-col-type';
-        var optText = document.createElement('option'); optText.value = 'text'; optText.textContent = 'Text';
-        var optMs = document.createElement('option'); optMs.value = 'multiselect'; optMs.textContent = 'Multi-select';
-        var optDate = document.createElement('option'); optDate.value = 'date'; optDate.textContent = 'Date';
-        var optDt = document.createElement('option'); optDt.value = 'datetime'; optDt.textContent = 'Date & Time';
+        var optText = document.createElement('option'); optText.value = 'text'; optText.textContent = i18n.tableColumnTypeText || 'Text';
+        var optMs = document.createElement('option'); optMs.value = 'multiselect'; optMs.textContent = i18n.tableColumnTypeMultiselect || 'Multi-select';
+        var optDate = document.createElement('option'); optDate.value = 'date'; optDate.textContent = i18n.tableColumnTypeDate || 'Date';
+        var optDt = document.createElement('option'); optDt.value = 'datetime'; optDt.textContent = i18n.tableColumnTypeDateTime || 'Date & Time';
         typeSelect.appendChild(optText);
         typeSelect.appendChild(optMs);
         typeSelect.appendChild(optDate);
         typeSelect.appendChild(optDt);
+        // spec 20261207-1302-outliner-db-link: DB リンク（実験）— 選ぶと相手のアウトライン（この note の .out）の欄が出る
+        var optDbl = document.createElement('option'); optDbl.value = 'dblink'; optDbl.textContent = i18n.outlinerDbLinkType || 'DB link (experimental)';
+        typeSelect.appendChild(optDbl);
         dialog.appendChild(typeSelect);
+        var dblPicker = createDbLinkTargetPicker(nameInput);
+        dialog.appendChild(dblPicker.el);
+        typeSelect.addEventListener('change', function () { dblPicker.show(typeSelect.value === 'dblink'); });
 
         var btnRow = document.createElement('div');
         btnRow.className = 'outliner-add-col-buttons';
         var cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
-        cancelBtn.textContent = 'Cancel';
+        cancelBtn.className = 'outliner-add-col-cancel';
+        cancelBtn.textContent = i18n.tableAddColumnCancel || 'Cancel';
         cancelBtn.addEventListener('click', function () { dialog.remove(); });
         var addBtn = document.createElement('button');
         addBtn.type = 'button';
-        addBtn.textContent = 'Add';
+        addBtn.className = 'outliner-add-col-submit';
+        addBtn.textContent = i18n.tableAddColumnSubmit || 'Add';
         addBtn.addEventListener('click', function () {
+            // 開いたときと違うファイル・table でない・outliner が隠れている: 列は作らずに閉じる（前のファイルの候補で作らない）
+            closeStaleAddColumnDialog();
+            if (!dialog.isConnected) return;
+            var type = typeSelect.value;
+            var dblTarget = (type === 'dblink') ? dblPicker.getTarget() : null;
+            if (type === 'dblink' && !dblTarget) { dblPicker.hint(); return; }   // 相手を選ぶまで作らない
             var name = (nameInput.value || '').trim();
             if (!name) { nameInput.focus(); return; }
-            var type = typeSelect.value;
             saveSnapshot();
             var newCol = {
                 id: 'col_' + Math.random().toString(36).slice(2, 10),
@@ -49450,6 +50854,7 @@ var Outliner = (function() {
                 width: DEFAULT_OTHER_COL_WIDTH
             };
             if (type === 'multiselect') newCol.options = [];
+            if (type === 'dblink') newCol.target = dblTarget.url;   // D4: 相手の .out の In-App リンク（セルには node の id だけ）
             model.columns = (model.columns || []).slice();
             if (insertAtIndex >= 0 && insertAtIndex <= model.columns.length) {
                 model.columns.splice(insertAtIndex, 0, newCol);
@@ -49471,6 +50876,10 @@ var Outliner = (function() {
         nameInput.addEventListener('keydown', function (e) {
             if (e.key === 'Enter') { addBtn.click(); }
             else if (e.key === 'Escape') { dialog.remove(); }
+        });
+        // Esc はダイアログのどこに focus があっても閉じる（選べる相手が無いときの「追加」は focus を動かさない）
+        dialog.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); dialog.remove(); }
         });
     }
 
@@ -50367,7 +51776,8 @@ var Outliner = (function() {
         var cells = treeEl.querySelectorAll(
             '.outliner-cell-text[data-node-id="' + nodeId + '"], ' +
             '.outliner-cell-multiselect[data-node-id="' + nodeId + '"], ' +
-            '.outliner-cell-date[data-node-id="' + nodeId + '"]'
+            '.outliner-cell-date[data-node-id="' + nodeId + '"], ' +
+            '.outliner-cell-dblink[data-node-id="' + nodeId + '"]'
         );
         for (var i = 0; i < cells.length; i++) {
             if (add) cells[i].classList.add(cls);
@@ -51151,6 +52561,7 @@ var Outliner = (function() {
         // spec 20261207-1301: 元の id → 貼ったノード（Gantt の依存関係を付け替える）
         var pastedIdMap = Object.create(null);
         var pastedGantt = [];
+        var pastedNodesForRemap = [];
 
         for (var n = 0; n < parsed.length; n++) {
             var level = parsed[n].level;
@@ -51200,6 +52611,7 @@ var Outliner = (function() {
                 }
                 if (typeof clipNode.id === 'string' && clipNode.id) { pastedIdMap[clipNode.id] = newNode.id; }
                 if (clipNode.gantt) { pastedGantt.push({ node: newNode, gantt: clipNode.gantt }); }
+                pastedNodesForRemap.push(newNode);   // spec 20261207-1302: 自分自身が相手の DB リンク列の id も付け替える
                 var clipImages = clipNode.images || [];
                 // 画像配列はまず placeholder として流用。host からの updateNodeImages postback で上書きされる。
                 if (clipImages.length > 0) {
@@ -51260,6 +52672,7 @@ var Outliner = (function() {
             }
         }
         remapPastedGanttDeps(pastedIdMap, pastedGantt, !!isCut, !!clipSourceKey && clipSourceKey !== currentOutFileKey);
+        remapPastedDbLinkIds(pastedIdMap, pastedNodesForRemap, !!isCut, !!clipSourceKey && clipSourceKey !== currentOutFileKey);
 
         renderTree();
         if (lastId) { focusNode(lastId); }
@@ -51283,6 +52696,41 @@ var Outliner = (function() {
         for (var id in model.nodes) {
             if (!Object.prototype.hasOwnProperty.call(model.nodes, id) || newIds[id]) { continue; }
             OutlinerGantt.renameDepsIn(model.nodes[id], idMap);
+        }
+    }
+
+    /**
+     * spec 20261207-1302: 貼ったノードの、自分自身が相手の DB リンク列のセルの id を新しい id に付け替える（remapPastedGanttDeps と
+     * 同じ規則・呼ぶ側の undo の中）。
+     *  - 貼ったノードどうし: 新しい id へ（貼った外を指す id はそのまま）
+     *  - 同じファイルの中の切り取り（移動）: 残ったノードのセルのうち、切り取ったノードを指す id も新しい id へ（古い id はもう無い）
+     *  - ほかのファイルへ貼ったとき: 列の値を写さないので何もしない（ほかのファイルの列から指されている id は直せない — spec の制限）
+     */
+    function remapPastedDbLinkIds(idMap, pastedNodes, isCut, crossFile) {
+        if (crossFile || !model) { return; }
+        var cols = (model.columns || []).filter(function (c) { return isDbLinkColumn(c) && dbLinkIsSelfTarget(dbLinkTargetOf(c)); });
+        if (cols.length === 0) { return; }
+        function remapNode(n) {
+            if (!n || !n.columnValues || typeof n.columnValues !== 'object') { return; }
+            for (var ci = 0; ci < cols.length; ci++) {
+                var v = n.columnValues[cols[ci].id];
+                if (!Array.isArray(v)) { continue; }
+                var changed = false;
+                var next = [];
+                for (var i = 0; i < v.length; i++) {
+                    var to = (typeof v[i] === 'string' && idMap[v[i]] !== undefined) ? idMap[v[i]] : v[i];
+                    if (to !== v[i]) { changed = true; }
+                    if (typeof to !== 'string' || next.indexOf(to) < 0) { next.push(to); }
+                }
+                if (changed) { n.columnValues[cols[ci].id] = next; }
+            }
+        }
+        var pastedIds = Object.create(null);
+        for (var p = 0; p < pastedNodes.length; p++) { pastedIds[pastedNodes[p].id] = true; remapNode(pastedNodes[p]); }
+        if (!isCut) { return; }
+        for (var id in model.nodes) {
+            if (!Object.prototype.hasOwnProperty.call(model.nodes, id) || pastedIds[id]) { continue; }
+            remapNode(model.nodes[id]);
         }
     }
 
@@ -56198,6 +57646,7 @@ var Outliner = (function() {
             lastSyncPair = { sent: jsonString, ours: jsonString };
         }
         lastSentJson = jsonString;  // v0.207.40: 送った内容を記録 (= host が disk に書く予定の内容)
+        scheduleDbLinkSelfRefresh();   // spec 20261207-1302: 自分自身が相手の DB リンク列は、画面の文字が変わったら表示も合わせる
     }
 
     // --- 固定タグバー & Daily Notes ナビバー (統合) ---
@@ -56547,6 +57996,17 @@ var Outliner = (function() {
                     break;
                 }
 
+                // spec 20261207-1302-outliner-db-link: DB リンク列の相手のノードの一覧・相手が変わった知らせ・列を作るときの相手の候補
+                case 'outlinerDbLinkResolved':
+                    onDbLinkResolved(msg);
+                    break;
+                case 'outlinerDbLinkChanged':
+                    onDbLinkChanged(msg);
+                    break;
+                case 'outlinerDbLinkCandidatesResult':
+                    if (dbLinkCandidatePicker && dbLinkCandidatePicker.el.isConnected) { dbLinkCandidatePicker.onResult(msg); }
+                    break;
+
                 case 'updateData':
                     // ADR-008: kind === 'md' の updateData は notes webview の markdown
                     // dispatcher が処理する。outliner はノータッチ。
@@ -56565,6 +58025,7 @@ var Outliner = (function() {
                         break;
                     }
                     // file identity を先に反映 (同一性判定の唯一の根拠)
+                    var dbLinkPrevKey = currentOutFileKey;   // spec 20261207-1302: ほかのファイルへの切り替えか（DB リンクの答えの後片付け）
                     if (msg.outFileKey !== undefined) {
                         currentOutFileKey = msg.outFileKey;
                     }
@@ -56574,6 +58035,7 @@ var Outliner = (function() {
                         isActivelyEditing = false;
                         clearTimeout(editingIdleTimer);
                         queuedExternalUpdate = null;
+                        closeStaleAddColumnDialog();   // spec 20261207-1302: 前のファイルで開いた「列を追加」は残さない（model を替える前に）
 
                         var savedFocus = focusedNodeId;
                         // FR-OIP-01 (sprint 20260812-110538): ファイル切替は mindmap の treeEl
@@ -56601,6 +58063,8 @@ var Outliner = (function() {
                         // 新ファイルで Delete が誤削除する(one-shot 対クリア — TC-MMI-03)
                         selectedImageInfo = null;
                         model = new OutlinerModel(msg.data);
+                        // spec 20261207-1302: ほかのファイルへ切り替えたら、今の列が指していない DB リンクの相手の答えを捨てる（溜めない）
+                        if (dbLinkPrevKey !== currentOutFileKey) { pruneDbLinkCache(); }
                         // sprint 20260724-063158 (FR-TP-03): VIEW_MODE residual 是正。ファイル切替で model が
                         //   変わったら VIEW_MODE を新 model の viewMode から再読込する（従来は再読込されず前タブの
                         //   view mode が残っていた）。renderTree より前に設定。init(:814) と同ロジック。

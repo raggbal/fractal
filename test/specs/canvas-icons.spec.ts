@@ -226,9 +226,9 @@ test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-ico
         // 浮くパネル: アイコン = 名前を変える・最前面・最背面・削除（今までの画像は名前なし）
         await page.locator('.canvas-item[data-id="ec2"]').click();
         await expect(panel(page)).toBeVisible();
-        expect(await floatOps(page)).toEqual(['rename', 'front', 'back', 'delete']);
+        expect(await floatOps(page)).toEqual(['rename', 'front', 'back', 'delete', 'more']);   // more = 「…」（spec 20261208-1211-canvas-selection-image D1）
         await page.locator('.canvas-item[data-id="pic"]').click();
-        expect(await floatOps(page)).toEqual(['front', 'back', 'delete']);
+        expect(await floatOps(page)).toEqual(['front', 'back', 'delete', 'more']);
         await expect(page.locator('.canvas-item[data-id="pic"] .canvas-icon-label')).toHaveCount(0);
         // ダブルクリックで名前を書く
         await page.locator('.canvas-item[data-id="ec2"]').dblclick();

@@ -23,6 +23,11 @@
 //   host.requestCanvasIconThumbs(requestId, items[])  描いた見本の画像（items = [{ library, path }] — host が読んで data URL で返す）
 //   host.placeCanvasIcon(requestId, library, path)    選んだアイコンを images/ へ写す（host が集・一覧にあるかを確かめる）
 //   host.openCanvasIconSettings()                     設定 fractal.canvas.iconLibraries を開く（アイコンの一覧の「設定を開く」）
+//   host.requestCanvasExportImages(requestId, srcs[]) 選んだものの書き出しに埋め込む画像（spec 20261208-1211-canvas-selection-image D6 —
+//                                                     host が canvas のフォルダの中の実体を読んで data URL で返す）
+//   host.exportCanvasImage(requestId, { mode, png, svg?, name })  選んだものの画像（D2 / D4: mode 'copy' = PNG を OS のクリップボードへ —
+//                                                     webview のクリップボードで写せなかったときだけ・'save' = host の保存の画面で PNG / SVG を
+//                                                     選んで書く。svg は保存のときだけ）
 //   host.setCanvasViewState(view)                     表示位置（任意。ファイルには入れない — D1）
 //   host.onMessage(handler)                           host → webview の受け口
 // ── host → webview（handler に渡る msg.type）──
@@ -48,6 +53,15 @@
 //                              deferred = 返事の大きさの上限のために今回は読まなかった — 覚えずに頼み直す）
 //   'canvasIconPlaced'         { requestId, src, label, icon:{ library, path } } | { requestId, error }  写した先（label・icon つきの画像で置く）
 //   'canvasIconsChanged'       {}  設定 fractal.canvas.iconLibraries が変わった（アイコンの一覧を出していれば頼み直す）
+//   'canvasExportImages'       { requestId, images:[{ src, dataUrl } | { src, error }] }  書き出しに埋め込む画像（読めないものは枠だけ）
+//   'canvasImageExported'      { requestId, mode, ok, error?, fileName? }  コピー・保存の結果（error 'clipboard' = 写せない → 保存を勧める・
+//                              'cancelled' = 保存の画面でやめた — 知らせない・'exists' = 拡張子を足した名前 fileName のファイルがある — 書かない）
+//
+// 選んだものを画像に（spec 20261208-1211-canvas-selection-image）: 選んだものの上の右クリック・線のメニュー・浮くパネルの「…」の
+//   「画像としてコピー」「画像として保存…」。選んだ item と、選んだものどうしをつなぐ線・選んだ線（非表示・ロックのレイヤーの線は
+//   入れない — copySelection と同じ）を、白地・明るいテーマ・選んだ印なしで、まわりに 16px・2 倍の PNG（長い辺は 8192px まで — 超えたら
+//   倍率を下げて知らせる）に。描き方は CanvasRender.exportSvg（画面の DOM → 純粋な SVG — D5）。コピーはまず webview のクリップボード
+//   （navigator.clipboard.write — 画面のある手元の機械。remote の窓でも）、写せなければ host の道具（D4）。読み取り専用では出さない（D9）
 //
 // 右クリック（round2 D4 / D5）: 線の上 = 線のメニュー（矢印・向き・線の種類・太さ・色・ラベル・削除）、ほか = 置くものの横のメニュー。
 //   何も無い所（spec 20261208-1213-canvas-empty-context-insert D1 / D2）: 右クリックした所に、浮くパネルと同じ見た目の横のボタン（付箋・
@@ -195,20 +209,21 @@
      * 種類ごとにパネルに出す操作（spec D14 の一覧）。知らない種類（新しい版が足したもの）は重なり順と削除だけ
      * （round2 D2: 中身は変えない）。複数を選んだら、選んだもの全部にできる操作だけ（floatPanelOpIds）
      */
+    // spec 20261208-1211-canvas-selection-image D1: どの種類にも「…」（more — 画像としてコピー・画像として保存…）
     var FLOAT_OPS_BY_KIND = {
-        sticky: ['color', 'front', 'back', 'layer', 'delete'],
+        sticky: ['color', 'front', 'back', 'layer', 'delete', 'more'],
         // spec 20261207-1142-canvas-shapes-uml D6: 「形」は 1 つのボタン — 押すと分類つきで全部の形（四角・丸・ひし形だけの 3 つのボタンの代わり）
-        shape: ['shape', 'color', 'front', 'back', 'layer', 'delete'],
-        text: ['front', 'back', 'layer', 'delete'],
-        image: ['front', 'back', 'layer', 'delete'],
+        shape: ['shape', 'color', 'front', 'back', 'layer', 'delete', 'more'],
+        text: ['front', 'back', 'layer', 'delete', 'more'],
+        image: ['front', 'back', 'layer', 'delete', 'more'],
         // spec 20261207-1143-canvas-icon-libraries D6: アイコン（名前つきの画像）は名前・最前面 / 最背面・削除（floatPanelOpIds の kind 'icon'）
-        icon: ['rename', 'front', 'back', 'layer', 'delete'],
-        frame: ['rename', 'layer', 'delete'],
-        link: ['open', 'open-tab', 'layer', 'delete'],
-        file: ['open', 'layer', 'delete'],
-        unknown: ['front', 'back', 'layer', 'delete'],
+        icon: ['rename', 'front', 'back', 'layer', 'delete', 'more'],
+        frame: ['rename', 'layer', 'delete', 'more'],
+        link: ['open', 'open-tab', 'layer', 'delete', 'more'],
+        file: ['open', 'layer', 'delete', 'more'],
+        unknown: ['front', 'back', 'layer', 'delete', 'more'],
         // spec 20261207-1140-canvas-lines D6: 線の形（直線・折れ線・曲線）も
-        edge: ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'layer', 'delete']
+        edge: ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'layer', 'delete', 'more']
     };
     /**
      * パネルの並び（群の間に区切り）。選んだものでできる操作だけをこの順に出す。'layer' = レイヤーへ移す（spec 20261207-1141-canvas-layers
@@ -223,7 +238,8 @@
         ['rename'],
         ['open', 'open-tab'],
         ['front', 'back', 'layer'],
-        ['delete']
+        ['delete'],
+        ['more']
     ];
     /** 1 つだけを選んでいるときの操作（名前・開く・ラベルは 1 つのもの — 複数を選んだら出さない） */
     var FLOAT_SINGLE_OPS = { rename: 1, open: 1, 'open-tab': 1, 'edge-label': 1 };
@@ -233,7 +249,16 @@
      * 押すと選択肢（色・線の形・線の種類・太さ・線の色・移す先のレイヤー）を出すボタン。spec 20261207-1142-canvas-shapes-uml: 図形の形
      * （D6 — 分類つきで全部）・始点 / 終点の矢じりの形（D5 — なし・矢印・白抜きの三角・白抜きのひし形・塗りのひし形）も
      */
-    var FLOAT_POPOVERS = { color: 1, 'edge-route': 1, 'edge-style': 1, 'edge-width': 1, 'edge-color': 1, layer: 1, shape: 1, 'edge-start-arrow': 1, 'edge-end-arrow': 1 };
+    var FLOAT_POPOVERS = { color: 1, 'edge-route': 1, 'edge-style': 1, 'edge-width': 1, 'edge-color': 1, layer: 1, shape: 1, 'edge-start-arrow': 1, 'edge-end-arrow': 1, more: 1 };
+    /** 選んだものを画像に（spec 20261208-1211-canvas-selection-image）: まわりの余白（world px）・倍率・長い辺の上限（px）・画像を待つ時間 */
+    var EXPORT_PAD = 16;
+    var EXPORT_SCALE = 2;
+    var EXPORT_MAX_SIDE = 8192;
+    var EXPORT_IMAGES_TIMEOUT_MS = 15000;
+    /** webview のクリップボードへ書くのを待つ時間（終わらなければ host の道具に回す） */
+    var EXPORT_CLIPBOARD_TIMEOUT_MS = 8000;
+    /** host から受ける埋め込み画像の data URL の形（base64 の文字だけ — SVG に属性のまま入れる） */
+    var EXPORT_DATA_URL_RE = /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/]*={0,2}$/i;
     /** 図形の一覧からドラッグして置くとき、押した所から画面でこれだけ動いたらドラッグ（それまではクリック — 画面の真ん中に置く） */
     var PALETTE_DRAG_THRESHOLD = 4;
     /** spec 20261207-1143-canvas-icon-libraries D2: 置いたアイコンの大きさ（長い辺の world px — 縦横比は一覧の見本の画像から） */
@@ -360,7 +385,11 @@
         close: [['path', { d: 'M18 6 6 18' }], ['path', { d: 'm6 6 12 12' }]],
         // spec 20261207-1142-canvas-shapes-uml D2: 図形の一覧（ツールバーの開け閉め・つなぐ候補の「図形…」— Lucide shapes）
         shapes: [['path', { d: 'M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z' }],
-            ['rect', { x: '3', y: '14', width: '7', height: '7', rx: '1' }], ['circle', { cx: '17.5', cy: '17.5', r: '3.5' }]]
+            ['rect', { x: '3', y: '14', width: '7', height: '7', rx: '1' }], ['circle', { cx: '17.5', cy: '17.5', r: '3.5' }]],
+        // spec 20261208-1211-canvas-selection-image: 画像としてコピー（Lucide copy）・画像として保存（download）・浮くパネルの「…」（ellipsis）
+        copyImage: [['rect', { x: '8', y: '8', width: '14', height: '14', rx: '2', ry: '2' }], ['path', { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' }]],
+        saveImage: [['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }], ['path', { d: 'm7 10 5 5 5-5' }], ['path', { d: 'M12 15V3' }]],
+        more: [['circle', { cx: '12', cy: '12', r: '1' }], ['circle', { cx: '19', cy: '12', r: '1' }], ['circle', { cx: '5', cy: '12', r: '1' }]]
     };
 
     function iconEl(name) {
@@ -3179,6 +3208,9 @@
         entries.push({ sep: true }, { header: msg('canvasColor', 'Color') }, { row: colors, label: msg('canvasColor', 'Color') });
         // spec 20261207-1141-canvas-layers D3: レイヤーへ移す（レイヤーが 2 枚から）
         layerMenuEntries(selectedItems(), edges).forEach(function (en) { entries.push(en); });
+        // spec 20261208-1211-canvas-selection-image D1: 選んだもの（この線を含む）を画像に（削除は最後のまま）
+        var shots = exportImageChoices();
+        if (shots.length) { entries.push({ sep: true }); shots.forEach(function (c) { entries.push(c); }); }
         entries.push({ sep: true },
             { id: 'edge-edit-label', icon: 'label', label: msg('canvasEdgeEditLabel', 'Edit label'), action: function () { startEdgeEdit(edgeId); } },
             { id: 'edge-delete', icon: 'trash', danger: true, label: msg('canvasDelete', 'Delete'), action: deleteSelectedEdges });
@@ -3207,16 +3239,22 @@
      * 何も無い所・item の右クリック。itemId（右クリックした item）があり、レイヤーが 2 枚からは、その item を選び（選んでいるものの 1 つなら
      * 選んだまま）今までどおり縦のメニュー:「リンクを置く…」（選ぶとその点に置くポップアップ — round2 D5）+「レイヤーへ移す」（spec
      * 20261207-1141-canvas-layers D3 — 選んだもの全部に効く）。ほか（何も無い所と、レイヤーが 1 枚の item の上 — 今までも何も無い所と同じ
-     * メニューで、選ばない）は置くものの横のメニュー（spec 20261208-1213-canvas-empty-context-insert D1 — insertMenuEntries）
+     * メニューで、選ばない）は置くものの横のメニュー（spec 20261208-1213-canvas-empty-context-insert D1 — insertMenuEntries）。
+     * spec 20261208-1211-canvas-selection-image D1: 縦のメニューには「画像としてコピー」「画像として保存…」も入り、選んでいる item の上の
+     * 右クリックはレイヤーが 1 枚でも縦のメニュー（選んでいない item の上は今までどおり横のメニュー・選ばない）
      */
     function openCanvasMenu(clientX, clientY, itemId) {
         var world = toWorld(clientX, clientY);
         var target = { mode: 'point', world: world, clientX: clientX, clientY: clientY };
-        if (itemId && M.findItem(S.doc, itemId) && M.layerInfo(S.doc).list.length > 1) {
+        // spec 20261208-1211-canvas-selection-image D1: 選んでいる item の上の右クリックは、レイヤーが 1 枚でも縦のメニュー（選んだものを画像に）
+        var onSelected = !!(itemId && S.selected[itemId]);
+        if (itemId && M.findItem(S.doc, itemId) && (M.layerInfo(S.doc).list.length > 1 || onSelected)) {
             if (!S.selected[itemId]) { setSelection([itemId], []); }
             var entries = [
                 { id: 'place-link', icon: 'link', label: msg('canvasPlaceLink', 'Place link…'), action: function () { openLinkPicker(target); } }
             ];
+            var shots = exportImageChoices();
+            if (shots.length) { entries.push({ sep: true }); shots.forEach(function (c) { entries.push(c); }); }
             layerMenuEntries(selectedItems(), selectedEdgeList()).forEach(function (en) { entries.push(en); });
             openContextMenu('item', msg('canvasMenuLabel', 'Canvas'), entries, clientX, clientY);
             return;
@@ -3342,6 +3380,240 @@
         if (S.dom.edgeStylePop) { showEdgeStylePop(false); }
     }
 
+    // ── 選んだものを画像に（spec 20261208-1211-canvas-selection-image）──
+    //   右クリックの縦のメニュー・線のメニュー・浮くパネルの「…」から。流れ: 書き出すもの（exportTargets）→ 埋め込む画像を host に頼む
+    //   （requestCanvasExportImages — 無ければすぐ）→ 書き出しの見た目（withExportLook）で CanvasRender.exportSvg → PNG（2 倍・長い辺は
+    //   EXPORT_MAX_SIDE まで）→ コピーはまず webview のクリップボード（writeImageToClipboard）、写せなければ・保存は host へ（exportCanvasImage）
+    //   → 結果を知らせる（exportResultNotice — webview で写せたとき・host の返事 onImageExported で同じ文言）。作っている間は次を受けない
+
+    /** メニューの項目（右クリックの縦のメニュー・線のメニュー・浮くパネルの「…」の選択肢で同じ） */
+    function exportImageChoices() {
+        if (!canExportImage()) { return []; }
+        return [
+            { id: 'copy-image', icon: 'copyImage', label: msg('canvasCopyAsImage', 'Copy as image'), action: function () { exportSelectionImage('copy'); } },
+            { id: 'save-image', icon: 'saveImage', label: msg('canvasSaveAsImage', 'Save as image…'), action: function () { exportSelectionImage('save'); } }
+        ];
+    }
+
+    /**
+     * 書き出すもの（D1）: 選んだ item（canPick — 非表示・ロックのレイヤーのものは選べない）と、両端とも選んだ item に付いた線・選んだ線
+     * （どちらも非表示・ロックのレイヤーの線は入れない — copySelection と同じ決まり）
+     */
+    function exportTargets() {
+        var info = M.layerInfo(S.doc), inSel = Object.create(null);
+        var items = S.doc.items.filter(function (it) { return !!it && !!S.selected[it.id] && canPick(info, it); });
+        items.forEach(function (it) { inSel[it.id] = true; });
+        var edges = S.doc.edges.filter(function (e) {
+            if (!e || !canPick(info, e)) { return false; }
+            if (S.selectedEdges[e.id]) { return true; }
+            var f = attachedId(e, 'from'), t = attachedId(e, 'to');
+            return !!(f && t && inSel[f] && inSel[t]);
+        });
+        return { items: items, edges: edges };
+    }
+
+    /** 画像にできるか（読み取り専用では出さない — D9。host に口が無い面でも出さない） */
+    function canExportImage() {
+        return !!(S && !S.readOnly && S.host && typeof S.host.exportCanvasImage === 'function');
+    }
+
+    /** 選んだものを画像にする（mode 'copy' | 'save'）。画像にできない・作っている途中・書き出すものが無いときは何もしない */
+    function exportSelectionImage(mode) {
+        if (!canExportImage() || S.exportJob) { return; }
+        var t = exportTargets();
+        if (!t.items.length && !t.edges.length) { return; }
+        var st = S, job = { id: 'img' + (++S.reqSeq), mode: mode === 'save' ? 'save' : 'copy', ids: t.items.map(function (it) { return it.id; }), eids: t.edges.map(function (e) { return e.id; }), timer: 0 };
+        S.exportJob = job;
+        showNotice(msg('canvasImageExporting', 'Creating the image…'));
+        var srcs = [];
+        t.items.forEach(function (it) {
+            if (it.type === 'image' && typeof it.src === 'string' && R.resolveImageSrc(it.src, '') && srcs.indexOf(it.src) < 0) { srcs.push(it.src); }
+        });
+        if (!srcs.length || typeof S.host.requestCanvasExportImages !== 'function') {
+            setTimeout(function () { if (S === st && S.exportJob === job) { buildExportImage(job, {}); } }, 0);   // 知らせを先に描く
+            return;
+        }
+        job.timer = setTimeout(function () {
+            if (S === st && S.exportJob === job) { job.timedOut = true; buildExportImage(job, {}); }
+        }, EXPORT_IMAGES_TIMEOUT_MS);
+        S.host.requestCanvasExportImages(job.id, srcs);
+    }
+
+    /** host が読んだ埋め込み画像（canvasExportImages）。形の違う data URL は使わない（読めない画像と同じく枠だけ） */
+    function onExportImages(m) {
+        var job = S.exportJob;
+        if (!job || !m || m.requestId !== job.id || job.building) { return; }
+        clearTimeout(job.timer);
+        var data = Object.create(null);
+        (Array.isArray(m.images) ? m.images : []).forEach(function (r) {
+            if (r && typeof r.src === 'string' && typeof r.dataUrl === 'string' && EXPORT_DATA_URL_RE.test(r.dataUrl)) { data[r.src] = r.dataUrl; }
+        });
+        buildExportImage(job, data);
+    }
+
+    /**
+     * 書き出しの見た目で fn を呼ぶ（D2 / D5）: root を明るいテーマ（data-fr-theme="light"）にし、地の色（--fr-color-bg-canvas — 白抜きの
+     * 矢じり・ラベルの縁取り）を白に、選んだ印（item の枠・線の青）を外す。fn の中で計算済みの見た目を読み、同じ task の中で全部戻す
+     * （画面には出ない — 描くのは次のフレーム）
+     */
+    function withExportLook(ids, eids, fn) {
+        var root = document.documentElement, back = [], croot = S.dom.root;
+        var theme = root.getAttribute('data-fr-theme');
+        var bg = root.style.getPropertyValue('--fr-color-bg-canvas'), bgPri = root.style.getPropertyPriority('--fr-color-bg-canvas');
+        var drop = function (el, cls) { if (el && el.classList.contains(cls)) { el.classList.remove(cls); back.push([el, cls]); } };
+        var g0 = S.dom.edgeLayers[0] && S.dom.edgeLayers[0].group;
+        // 読む間は色の transition を止める（canvas-root--exporting — canvas.css）: transition のある要素は、替えた直後の計算済みの値が前の値
+        // （暗いテーマの色・選んだ印）のままになる
+        croot.classList.add('canvas-root--exporting');
+        ids.forEach(function (id) { var e = S.itemCache[id]; if (e) { drop(e.el, 'canvas-item--selected'); drop(e.el, 'canvas-item--connect-target'); } });
+        eids.forEach(function (id) { drop(R.edgeElementOf(g0, id), 'canvas-edge--selected'); });
+        root.setAttribute('data-fr-theme', 'light');
+        root.style.setProperty('--fr-color-bg-canvas', R.EXPORT_BG);
+        try {
+            return fn();
+        } finally {
+            if (theme === null) { root.removeAttribute('data-fr-theme'); } else { root.setAttribute('data-fr-theme', theme); }
+            if (bg) { root.style.setProperty('--fr-color-bg-canvas', bg, bgPri); } else { root.style.removeProperty('--fr-color-bg-canvas'); }
+            back.forEach(function (b) { b[0].classList.add(b[1]); });
+            // 戻した見た目を transition を止めたまま確定させてから外す（先に外すと、明るい色から元の色への transition が走って画面がちらつく）
+            void croot.offsetWidth;
+            croot.classList.remove('canvas-root--exporting');
+        }
+    }
+
+    /** 書き出しをやめる（作っている途中の印を外す。知らせは text があれば出す） */
+    function endExportJob(job, text) {
+        if (S && S.exportJob === job) { S.exportJob = null; }
+        clearTimeout(job.timer);
+        if (text) { showNotice(text); }
+    }
+
+    /** SVG → PNG（2 倍。長い辺が EXPORT_MAX_SIDE を超えるなら倍率を下げる — D1 のエッジケース）→ host へ */
+    function buildExportImage(job, data) {
+        var st = S;
+        job.building = true;
+        var part = null, missing = 0;
+        try {
+            var frame = '';
+            part = withExportLook(job.ids, job.eids, function () {
+                frame = getComputedStyle(document.documentElement).getPropertyValue('--fr-color-border-strong');
+                var g0 = S.dom.edgeLayers[0] && S.dom.edgeLayers[0].group;
+                return R.exportSvg({
+                    doc: S.doc, itemIds: job.ids, edgeIds: job.eids, world: S.dom.world, scale: S.view.scale, pad: EXPORT_PAD,
+                    itemEl: function (id) { var e = S.itemCache[id]; return e ? e.el : null; },
+                    edgeEl: function (id) { return R.edgeElementOf(g0, id); },
+                    imageHref: function (src) { return data[src] || null; },
+                    frameColor: frame
+                });
+            });
+            missing = part ? part.missingImages : 0;
+        } catch (e) {
+            console.error('[Canvas] export image failed:', e);
+            part = null;
+        }
+        if (!part) { endExportJob(job, msg('canvasImageExportFailed', 'Could not create the image.')); return; }
+        var side = Math.max(part.width, part.height);
+        var scale = side * EXPORT_SCALE > EXPORT_MAX_SIDE ? EXPORT_MAX_SIDE / side : EXPORT_SCALE;
+        var pw = Math.max(1, Math.min(EXPORT_MAX_SIDE, Math.round(part.width * scale))), ph = Math.max(1, Math.min(EXPORT_MAX_SIDE, Math.round(part.height * scale)));
+        // 縮めたか（知らせる）と、知らせる倍率（0 にしない — exportScaleLabel）は別に持つ
+        job.scaledDown = scale < EXPORT_SCALE;
+        job.scaled = job.scaledDown ? exportScaleLabel(scale) : 0;
+        job.missing = missing;
+        var info = { mode: job.mode, scaledDown: job.scaledDown, scaled: job.scaled, missing: job.missing };
+        var failed = function (err) {
+            console.error('[Canvas] rasterize failed:', err);
+            if (S === st) { endExportJob(job, msg('canvasImageExportFailed', 'Could not create the image.')); }
+        };
+        /** host へ（コピーは webview のクリップボードで写せなかったときだけ — 保存は保存の画面） */
+        var sendToHost = function (blob) {
+            return R.blobToDataUrl(blob).then(function (png) {
+                if (S !== st || S.exportJob !== job) { return; }
+                var payload = { mode: job.mode, png: png, name: String((S.doc && S.doc.title) || '') };
+                if (job.mode === 'save') { payload.svg = R.exportSvgString(part, part.width, part.height); }
+                S.exportSent = S.exportSent || {};
+                S.exportSent[job.id] = info;
+                endExportJob(job, '');
+                S.host.exportCanvasImage(job.id, payload);
+            });
+        };
+        R.rasterizeSvgBlob(R.exportSvgString(part, pw, ph), pw, ph).then(function (blob) {
+            if (S !== st || S.exportJob !== job) { return; }
+            if (job.mode !== 'copy') { return sendToHost(blob); }
+            // コピー: まず webview のクリップボード（画面のある手元の機械 — remote の窓でも手元に写る）。写せなければ host の道具へ
+            return writeImageToClipboard(blob).then(function (ok) {
+                if (S !== st || S.exportJob !== job) { return; }
+                if (!ok) { return sendToHost(blob); }
+                endExportJob(job, '');
+                showNotice(exportResultNotice({ ok: true }, info));
+            });
+        }).then(null, failed);
+    }
+
+    /** 縮めた倍率の知らせの数（小数 2 桁で切り捨て。それで 0 になる — 0.01 倍より小さい — ときは有効数字 2 桁） */
+    function exportScaleLabel(scale) {
+        var v = Math.floor(scale * 100) / 100;
+        return v > 0 ? v : Number(scale.toPrecision(2));
+    }
+
+    /**
+     * PNG（Blob）を webview のクリップボードへ（navigator.clipboard.write）。写せたら true。API が無い・断られた（窓に focus が無い など）・
+     * EXPORT_CLIPBOARD_TIMEOUT_MS で終わらないときは false（呼ぶ側が host の道具に回す）
+     */
+    function writeImageToClipboard(blob) {
+        return new Promise(function (resolve) {
+            var done = false, timer = 0;
+            var finish = function (ok) { if (!done) { done = true; clearTimeout(timer); resolve(ok); } };
+            try {
+                var cb = navigator.clipboard;
+                if (!cb || typeof cb.write !== 'function' || typeof ClipboardItem !== 'function') { finish(false); return; }
+                timer = setTimeout(function () { finish(false); }, EXPORT_CLIPBOARD_TIMEOUT_MS);
+                cb.write([new ClipboardItem({ 'image/png': blob })]).then(function () { finish(true); }, function (e) {
+                    console.warn('[Canvas] webview clipboard write failed — falling back to the host:', e && e.message ? e.message : e);
+                    finish(false);
+                });
+            } catch (e) {
+                finish(false);
+            }
+        });
+    }
+
+    /**
+     * 書き出しの結果の知らせ（m = { ok, error?, fileName? } — host の canvasImageExported・webview のクリップボードで写せた）: コピーした・保存した・
+     * 写せない（保存を勧める）・同じ名前のファイルがある・保存できない。縮めた（PNG だけ — 保存した SVG は 1 倍のベクターのまま）・枠だけにしたも。
+     * やめた（cancelled）は '' — 何も出さない
+     */
+    function exportResultNotice(m, sent) {
+        if (!m.ok && m.error === 'cancelled') { return ''; }
+        var name = function () { return String(m.fileName || ''); };
+        var parts = [];
+        if (m.ok) {
+            var svgSaved = sent.mode === 'save' && /\.svg$/i.test(String(m.fileName || ''));
+            parts.push(sent.mode === 'save'
+                ? msg('canvasImageSavedAs', 'Saved the image ({name}).').replace('{name}', name)
+                : msg('canvasImageCopied', 'Copied as an image.'));
+            if (sent.scaledDown && !svgSaved) { parts.push(msg('canvasImageScaledDown', 'The selection is large, so it was exported at {scale}× (up to 8192 px on the long side).').replace('{scale}', String(sent.scaled))); }
+            if (sent.missing) { parts.push(msg('canvasImageSomeMissing', '{count} image(s) could not be read and are shown as empty frames.').replace('{count}', String(sent.missing))); }
+        } else if (sent.mode === 'copy' && m.error === 'clipboard') {
+            parts.push(msg('canvasImageCopyFailed', 'Could not write the image to the clipboard. Use “Save as image…” to save it instead.'));
+        } else if (sent.mode === 'save' && m.error === 'exists' && m.fileName) {
+            // 拡張子を足した名前のファイルがもうある（保存の画面が上書きを確かめていない名前 — 上書きしない）
+            parts.push(msg('canvasImageSaveExists', 'A file with the same name ({name}) already exists, so the image was not saved. Save it with a different name.').replace('{name}', name));
+        } else {
+            parts.push(sent.mode === 'save' ? msg('canvasImageSaveFailed', 'Could not save the image.') : msg('canvasImageExportFailed', 'Could not create the image.'));
+        }
+        return parts.join(' ');
+    }
+
+    /** host の結果（canvasImageExported）を知らせる（exportResultNotice。やめたら知らせを消す） */
+    function onImageExported(m) {
+        var sent = S.exportSent && m ? S.exportSent[m.requestId] : null;
+        if (!sent) { return; }
+        delete S.exportSent[m.requestId];
+        var text = exportResultNotice(m, sent);
+        if (!text) { S.dom.notice.hidden = true; return; }
+        showNotice(text);
+    }
+
     // ── 浮くパネル（round2 D14）──
     //   選んだものの上（上に余地が無ければ下）に浮く、選んだものでできる操作だけのパネル（FLOAT_OPS_BY_KIND — 複数を選んだら全部に
     //   できるものだけ）。操作はヘッダーの toolbar・線のメニューと同じ関数（setColor・bringSelectionToFront・deleteSelection・
@@ -3387,6 +3659,7 @@
                 if (FLOAT_SINGLE_OPS[id] && !single) { return; }
                 if (S.readOnly && !FLOAT_READONLY_OPS[id]) { return; }
                 if (id === 'layer' && !layered) { return; }   // レイヤーへ移す = レイヤーが 2 枚から（spec 20261207-1141-canvas-layers D3）
+                if (id === 'more' && !canExportImage()) { return; }   // 画像に（spec 20261208-1211-canvas-selection-image D9）
                 if (kinds.every(function (k) { return FLOAT_OPS_BY_KIND[k].indexOf(id) >= 0; })) { out.push(id); }
             });
         });
@@ -3449,6 +3722,8 @@
             case 'edge-label': v.icon = 'label'; v.label = msg('canvasEdgeEditLabel', 'Edit label'); break;
             // spec 20261207-1141-canvas-layers D3: レイヤーへ移す（選択肢 = レイヤーの名前 — floatPopChoices）
             case 'layer': v.icon = 'layers'; v.label = msg('canvasMoveToLayer', 'Move to layer'); v.popover = true; break;
+            // spec 20261208-1211-canvas-selection-image D1: 「…」（押すと 画像としてコピー・画像として保存…）
+            case 'more': v.icon = 'more'; v.label = msg('canvasMoreActions', 'More actions'); v.popover = true; break;
         }
         return v;
     }
@@ -3699,6 +3974,9 @@
         else if (op === 'shape') { setShapeKind(value); }                    // spec 20261207-1142-canvas-shapes-uml D6
         else if (op === 'edge-start-arrow') { setEdgeEndKind('fromEnd', value); }   // D5
         else if (op === 'edge-end-arrow') { setEdgeEndKind('toEnd', value); }
+        else if (op === 'more' && (value === 'copy-image' || value === 'save-image')) {
+            exportSelectionImage(value === 'save-image' ? 'save' : 'copy');   // spec 20261208-1211-canvas-selection-image D1
+        }
     }
 
     /**
@@ -3731,6 +4009,10 @@
         if (op === 'layer') {
             // 移す先のレイヤー（上ほど手前 — 一覧と同じ並び）。名前は文字のまま（text — textContent）
             return layerChoices(items, edges).map(function (o) { return { value: o.id, label: o.label, text: o.label, pressed: o.pressed }; });
+        }
+        if (op === 'more') {
+            // spec 20261208-1211-canvas-selection-image D1: 選んだものを画像に（押すと実行する操作 — 切り替えではないので押した状態 pressed を持たない）
+            return exportImageChoices().map(function (c) { return { value: c.id, label: c.label, text: c.label, icon: c.icon }; });
         }
         if (op === 'shape') {
             // spec 20261207-1142-canvas-shapes-uml D6: 分類の見出し + 形の見本（正典 CanvasModel.SHAPE_GROUPS の並び）
@@ -3766,7 +4048,7 @@
             return;
         }
         var pop = S.dom.floatPop;
-        pop.className = 'canvas-float-pop ' + (op === 'layer' ? 'canvas-float-pop--layers'
+        pop.className = 'canvas-float-pop ' + (op === 'layer' ? 'canvas-float-pop--layers' : op === 'more' ? 'canvas-float-pop--layers canvas-float-pop--more'
             : (op === 'shape' ? 'canvas-float-pop--shapes'
                 : (op === 'edge-start-arrow' || op === 'edge-end-arrow' ? 'canvas-float-pop--heads'
                     : (op === 'edge-style' || op === 'edge-width' || op === 'edge-route' ? 'canvas-float-pop--strokes' : 'canvas-float-pop--colors'))));
@@ -3781,10 +4063,11 @@
                 return;
             }
             var swatch = c.swatch !== undefined;
+            var attrs = { type: 'button', tabindex: '-1', 'data-float-value': c.value, title: c.label, 'aria-label': c.label };
+            // 押した状態は切り替えの選択肢だけ（実行する操作 — 「…」の画像に — は持たない。el は undefined も文字にするので入れない）
+            if (c.pressed !== undefined) { attrs['aria-pressed'] = c.pressed; }
             var b = el('button', 'canvas-float-option' + (swatch ? ' canvas-float-swatch' + (c.swatch ? '' : ' canvas-float-swatch--default') : '') +
-                (c.text !== undefined ? ' canvas-float-option--text' : ''), {
-                type: 'button', tabindex: '-1', 'data-float-value': c.value, title: c.label, 'aria-label': c.label, 'aria-pressed': c.pressed
-            });
+                (c.text !== undefined ? ' canvas-float-option--text' : ''), attrs);
             if (swatch && c.swatch) { b.style.background = c.swatch; }
             if (c.preview) { b.appendChild(strokePreview(c.preview[0], c.preview[1])); }
             if (c.icon) { b.appendChild(iconEl(c.icon)); }   // 線の形（spec 20261207-1140-canvas-lines D6）
@@ -6680,6 +6963,13 @@
             case 'canvasLinkCandidates':
                 onLinkCandidates(m);
                 break;
+            // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像・コピー / 保存の結果
+            case 'canvasExportImages':
+                onExportImages(m);
+                break;
+            case 'canvasImageExported':
+                onImageExported(m);
+                break;
             // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」の一覧・選んだアイコンを写した返事
             case 'canvasIcons':
                 onCanvasIcons(m);
@@ -6742,6 +7032,7 @@
         if (compIt && canAppendTypedText(compIt)) { applyEditedText({ kind: 'item', id: comp.id, section: null }, (compIt.text || '') + compText); }
         clearTimeout(S.cutFallbackTimer);
         clearTimeout(S.pasteFallbackTimer);
+        if (S.exportJob) { clearTimeout(S.exportJob.timer); S.exportJob = null; }   // 作っている途中の画像は送らない
         endPaletteDrag();   // 図形の一覧からのドラッグの見本を残さない（spec 20261207-1142-canvas-shapes-uml）
         flushSave();
         S.listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); });
@@ -6821,6 +7112,9 @@
             typeKeyMod: false,   // 最後の keydown が Cmd / Ctrl / Alt と一緒（その文字は受け口から書き始めない — onTypeBeforeInput）
             // spec 20261208-1204-canvas-shift-straighten（ファイルには入れない）
             snapGuides: null,    // Shift で吸い付いている間の補助線 { x, y }（world — showSnapGuides。パン・ズームで引き直す）
+            // spec 20261208-1211-canvas-selection-image（ファイルには入れない）
+            exportJob: null,     // 作っている画像 { id, mode, ids, eids, timer, building }（exportSelectionImage — 1 つずつ）
+            exportSent: {},      // host へ送った画像の requestId → { mode, scaled, missing }（onImageExported で知らせる）
             resizeObserver: null // viewport の大きさが変わったら浮くパネルを置き直す（Notes の側のパネルの開け閉め）
         };
         S.dom = buildDom(container);

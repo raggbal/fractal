@@ -37,10 +37,14 @@ import { t } from '../i18n/messages';
 import {
     resolveCanvasLinks, resolveCanvasPastePaths, resolveCanvasLinkTargetPath, saveCanvasImageFile,
     saveCanvasFileData, resolveCanvasFileSrc, resolveCanvasFiles, listCanvasLinkCandidates,
-    CanvasPasteImageTarget, CanvasPathLink, CanvasLinkCandidate,
+    CanvasPasteImageTarget, CanvasPathLink, CanvasLinkCandidate, readCanvasExportImages,
 } from './notes-canvas-host';
+// spec 20261208-1211-canvas-selection-image: 選んだものの画像のコピー / 保存（VS Code 単体の canvas と同じ関数）
+import { handleCanvasImageExport, defaultNotesExportDir } from './canvas-image-export-host';
 // spec 20261207-1143-canvas-icon-libraries: アイコン集の正典（VS Code 単体の canvas と同じ関数）
 import { listCanvasIconLibraries, readCanvasIconThumbs, placeCanvasIcon } from './canvas-icon-libraries';
+// spec 20261207-1302-outliner-db-link: DB リンク列の相手の候補・ノードの一覧の正典（VS Code 単体の .out と同じ関数）
+import { listDbLinkCandidates, resolveDbLinkTargets } from './outliner-dblink-host';
 // spec 20261201-1713-canvas: canvas の正典（画像の src の一覧 — 中身だけ届いた D&D の件数）
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const canvasModelCjs = require('./canvas-model');
@@ -1048,6 +1052,36 @@ export async function handleNotesMessage(
             break;
         }
 
+        // spec 20261207-1302-outliner-db-link: DB リンク列を作るときの相手の候補（この note のツリーの .out のうち、リンクが解けて
+        // 読めるもの — 正典 listDbLinkCandidates）と、列の相手のノードの一覧（stamp が同じなら送らない — resolveDbLinkTargets）
+        case 'outlinerDbLinkCandidates': {
+            let candidates: unknown[] = [];
+            try {
+                candidates = listDbLinkCandidates(fileManager.getMainFolderPath(), canvasNoteFolders(fileManager, platform), {
+                    structure: fileManager.getStructure(),
+                    selfPath: typeof message.selfPath === 'string' ? message.selfPath : fileManager.getCurrentFilePath(),
+                });
+            } catch (e) {
+                console.error('[NotesMessageHandler] outlinerDbLinkCandidates failed:', e);
+            }
+            sender.postMessage({ type: 'outlinerDbLinkCandidatesResult', requestId: message.requestId ?? null, candidates, inNote: true });
+            break;
+        }
+        case 'outlinerDbLinkResolve': {
+            const urls: unknown[] = Array.isArray(message.urls) ? message.urls : [];
+            let results: unknown[];
+            try {
+                results = resolveDbLinkTargets(canvasNoteFolders(fileManager, platform), urls, {
+                    known: message.known, selfPath: typeof message.selfPath === 'string' ? message.selfPath : null,
+                });
+            } catch (e) {
+                console.error('[NotesMessageHandler] outlinerDbLinkResolve failed:', e);
+                results = urls.map((u) => ({ url: String(u || ''), missing: true, reason: 'unreadable' }));
+            }
+            sender.postMessage({ type: 'outlinerDbLinkResolved', requestId: message.requestId ?? null, results });
+            break;
+        }
+
         case 'saveOutlinerClipboard': {
             const clipPagesDir = fileManager.getPagesDirPath();
             const clipFileDir = fileManager.getFileDirPath();
@@ -2031,6 +2065,30 @@ export async function handleNotesMessage(
         case 'notesOpenCanvasIconSettings':
             platform.openCanvasIconSettings?.();
             break;
+
+        // spec 20261208-1211-canvas-selection-image D6: 書き出しに埋め込む画像。この note の直下の canvas のときだけ、note のフォルダ・
+        // images/ の中の実体で中身が画像の形のものを読む（正典 readCanvasExportImages — 外を指す symlink・画像でない中身は読まない）
+        case 'notesCanvasExportImages': {
+            const fp = String(message.filePath || '');
+            const srcs: unknown[] = Array.isArray(message.srcs) ? message.srcs : [];
+            let images: unknown[] = srcs.filter((s): s is string => typeof s === 'string').map((src) => ({ src, error: 'outside' }));
+            if (canvasInThisNote(fileManager, fp)) {
+                try {
+                    images = await readCanvasExportImages(fp, [fileManager.getMainFolderPath(), fileManager.getMdImagesDirPath()], srcs);
+                } catch (e) {
+                    console.error('[NotesMessageHandler] notesCanvasExportImages failed:', e);
+                }
+            }
+            sender.postMessage({ type: 'canvasExportImages', filePath: message.filePath || null, requestId: typeof message.requestId === 'string' ? message.requestId : null, images });
+            break;
+        }
+
+        // D2 / D4 / D8: 選んだものの画像のコピー（OS の clipboard）・保存（保存の画面 — 既定は ~/Downloads。note のフォルダには書かない）
+        case 'notesExportCanvasImage': {
+            const result = await handleCanvasImageExport(message, { defaultDir: defaultNotesExportDir(), fallbackName: 'canvas' });
+            sender.postMessage({ type: 'canvasImageExported', filePath: message.filePath || null, requestId: typeof message.requestId === 'string' ? message.requestId : null, ...result });
+            break;
+        }
 
         case 'notesDeleteFile': {
             const wasCurrent = fileManager.getCurrentFilePath() === message.filePath;

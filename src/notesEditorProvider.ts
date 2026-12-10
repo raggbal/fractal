@@ -49,6 +49,7 @@ import { parseDataUrl, mimeToExt } from './shared/data-url-image-extractor';
 import { safeResolveUnderDir, safeResolveUnderFolderRoot } from './shared/path-safety';
 import { removeMdAnchorAndEcho } from './shared/md-anchor-remove';
 import { linkedfdRootsOf, crossesLinkedfdBoundary } from './shared/linkedfd-boundary';
+import { dbLinkUrlOf } from './shared/outliner-dblink-host';
 import { transferMdWithAssets, noteCoords, mdCoords, makeTransferCoords, copyMdPasteAssets, generateUniqueFileNamePreserving, copyFileEntity, HtmlAssetOutcome } from './shared/paste-asset-handler';
 import { isHtmlFileName, htmlDestForNote } from './shared/html-asset-transfer';
 import { notifyHtmlAssetResults, notifyDropWithoutPath, queueHtmlAssetResults, queueDropWithoutPath } from './shared/html-asset-notify';
@@ -3720,6 +3721,18 @@ export class NotesEditorProvider {
         disposables.push(folderWatcher.onDidCreate((uri) => { refreshFileListFromWatcher(); onCurrentOutChanged(uri); }));
         disposables.push(folderWatcher.onDidDelete(refreshFileListFromWatcher));
         disposables.push(folderWatcher.onDidChange(onCurrentOutChanged));
+        // spec 20261207-1302-outliner-db-link D5: DB リンク列の相手（この note の .out）が変わった・できた・消えた → webview へ知らせる
+        // （webview は覚えた stamp を付けて頼み直す — 中身が同じなら一覧は来ない。相手にしていない .out・自分自身は webview が無視する）
+        const onDbLinkTargetChanged = (uri: vscode.Uri) => {
+            const url = dbLinkUrlOf(folderPath, uri.fsPath);
+            if (!url) { return; }
+            setTimeout(() => {
+                try { panel.webview.postMessage({ type: 'outlinerDbLinkChanged', urls: [url] }); } catch { /* 閉じた panel */ }
+            }, 200);
+        };
+        disposables.push(folderWatcher.onDidChange(onDbLinkTargetChanged));
+        disposables.push(folderWatcher.onDidCreate(onDbLinkTargetChanged));
+        disposables.push(folderWatcher.onDidDelete(onDbLinkTargetChanged));
 
         disposables.push(folderWatcher);
 

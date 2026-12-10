@@ -97,6 +97,8 @@ test.describe('v7 Cleanup Logic - Static Verification', () => {
             // spec 20261207-1238-s3-sync-merge: 手元のファイルを消すのは OS のゴミ箱（engine の trash — NotesFileManager.moveToTrash）だけ
             { file: /\/s3-sync-base\.ts$/, line: /fs\.rmSync\(target, \{ recursive: true, force: true \}\)/, why: 'S3 同期の基準（~/.fractal/sync-base の中だけ — removeUnderRoot が root の外を拒む）' },
             { file: /\/s3-per-file-sync\.ts$/, line: /fs\.unlinkSync\(tmpPath\)/, why: 'S3 同期が書きかけた一時ファイル（.fractal-sync-*.tmp — removeTemp が名前を確かめる）' },
+            // spec 20261208-1211-canvas-selection-image D4
+            { file: /\/shared\/canvas-image-export-host\.ts$/, line: /fs\.unlinkSync\(tmp\)/, why: 'キャンバスの「画像としてコピー」で OS の clipboard の道具に渡した一時ファイル（os.tmpdir() の fractal-canvas-*.png — 自分で作った PNG）' },
         ];
         const offending = output.split('\n').filter((l) => l.trim()).filter((l) => {
             const file = l.slice(0, l.indexOf(':'));

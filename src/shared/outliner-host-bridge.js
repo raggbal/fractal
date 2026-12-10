@@ -55,6 +55,14 @@
         setPageDir: function() {
             api.postMessage({ type: 'setPageDir' });
         },
+        // spec 20261207-1302-outliner-db-link: DB リンク列の相手の候補（返事は outlinerDbLinkCandidatesResult）と、列の相手のノードの一覧
+        // （known = 覚えた stamp。返事は outlinerDbLinkResolved）。notes-host-bridge.js と同じ口（自分自身は host が document で決める）
+        requestDbLinkCandidates: function(requestId, selfPath) {
+            api.postMessage({ type: 'outlinerDbLinkCandidates', requestId: requestId, selfPath: selfPath || null });
+        },
+        resolveDbLinkTargets: function(requestId, urls, known, selfPath) {
+            api.postMessage({ type: 'outlinerDbLinkResolve', requestId: requestId, urls: urls || [], known: known || {}, selfPath: selfPath || null });
+        },
 
         requestInsertLink: function(text) {
             api.postMessage({ type: 'insertLink', text: text });

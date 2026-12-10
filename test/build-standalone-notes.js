@@ -247,6 +247,14 @@ const testNotesHostBridge = `
         setPageDir: function() {
             window.__testApi.messages.push({ type: 'setPageDir' });
         },
+        // spec 20261207-1302-outliner-db-link: 本番 notes-host-bridge.js と同じ type。notesMessages に積む（spec が node 側の本物の
+        // handleNotesMessage に渡し、返事を __testApi.emitHostMessage で返す）
+        requestDbLinkCandidates: function(requestId, selfPath) {
+            window.__testApi.notesMessages.push({ type: 'outlinerDbLinkCandidates', requestId: requestId, selfPath: selfPath || null });
+        },
+        resolveDbLinkTargets: function(requestId, urls, known, selfPath) {
+            window.__testApi.notesMessages.push({ type: 'outlinerDbLinkResolve', requestId: requestId, urls: (urls || []).slice(), known: JSON.parse(JSON.stringify(known || {})), selfPath: selfPath || null });
+        },
         openPageInSidePanel: function(nodeId, pageId) {
             window.__testApi.messages.push({ type: 'openPageInSidePanel', nodeId: nodeId, pageId: pageId });
         },
@@ -624,6 +632,14 @@ const testNotesHostBridge = `
         },
         openCanvasIconSettings: function() {
             window.__testApi.notesMessages.push({ type: 'notesOpenCanvasIconSettings' });
+        },
+        // spec 20261208-1211-canvas-selection-image（本番 notes-host-bridge.js と同じ）
+        requestCanvasExportImages: function(filePath, requestId, srcs) {
+            window.__testApi.notesMessages.push({ type: 'notesCanvasExportImages', filePath: filePath, requestId: requestId, srcs: (srcs || []).slice() });
+        },
+        exportCanvasImage: function(filePath, requestId, payload) {
+            var p = payload || {};
+            window.__testApi.notesMessages.push({ type: 'notesExportCanvasImage', filePath: filePath, requestId: requestId, mode: p.mode, png: p.png, svg: p.svg, name: p.name });
         },
         s3Sync: function() {},
         s3RemoteDeleteAndUpload: function() {},

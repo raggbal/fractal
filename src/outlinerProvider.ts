@@ -35,6 +35,7 @@ import { DropStreamHost } from './shared/drop-stream-host';
 import { isViewerTarget, VIEWER_SIZE_LIMIT, viewerViewType } from './shared/viewer-target';
 import { buildInAppFileLinkForFolder } from './shared/viewer-inapp-link';
 import { exportViewerFile } from './fileViewerProvider';
+import { listDbLinkCandidates, resolveDbLinkTargets, noteFolderOfOut, dbLinkNoteFolderOf, dbLinkUrlOf } from './shared/outliner-dblink-host';
 import { runExportMdToPdf, PdfExportDeps, ExecResult, PdfPanelLike } from './shared/pdf-export-host';
 import { execFile as cpExecFile } from 'child_process';
 
@@ -122,8 +123,12 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
     static outlinerPagePaths: Map<string, string> = new Map();
 
 
-    constructor(context: vscode.ExtensionContext) {
+    /** spec 20261207-1302-outliner-db-link: DB リンク列の相手を解く note（登録した全一覧の和集合 — 開くときと同じ）。無ければ [] */
+    private readonly getNoteFolders: () => string[];
+
+    constructor(context: vscode.ExtensionContext, deps?: { getNoteFolders?: () => string[] }) {
         this.context = context;
+        this.getNoteFolders = () => { try { return (deps && deps.getNoteFolders) ? deps.getNoteFolders() : []; } catch { return []; } };
     }
 
     public sendScopeIn(): void {
@@ -282,6 +287,24 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
         disposables.push(OutlinerClipboardStore.onCutConsumed((plainText: string) => {
             webviewPanel.webview.postMessage({ type: 'outlinerCutConsumed', plainText });
         }));
+        // spec 20261207-1302-outliner-db-link D5: DB リンク列の相手の note の *.out を見張り、変わった・できた・消えたら webview に知らせる
+        // （webview は覚えた stamp を付けて頼み直す）。張るのは相手を引いた note だけ（初めて引いたとき。数に上限）
+        const dbLinkWatched = new Set<string>();
+        const watchDbLinkNote = (noteFolder: string | null) => {
+            if (!noteFolder || dbLinkWatched.size >= 16) { return; }
+            const key = path.resolve(noteFolder);
+            if (dbLinkWatched.has(key)) { return; }
+            dbLinkWatched.add(key);
+            const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(key), '*.out'));
+            const notify = (uri: vscode.Uri) => {
+                const url = dbLinkUrlOf(key, uri.fsPath);
+                if (!url) { return; }
+                setTimeout(() => {
+                    try { webviewPanel.webview.postMessage({ type: 'outlinerDbLinkChanged', urls: [url] }); } catch { /* 閉じた panel */ }
+                }, 200);
+            };
+            disposables.push(w.onDidChange(notify), w.onDidCreate(notify), w.onDidDelete(notify), w);
+        };
 
         // Shared factory setup for Finder + Explorer drop import (DRY: removes 4 duplicated case bodies)
         const dropHandlerDeps = {
@@ -811,6 +834,35 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                     case 'openPage':
                         await this.handleOpenPage(document, webviewPanel, message);
                         break;
+
+                    // spec 20261207-1302-outliner-db-link: DB リンク列を作るときの相手の候補（この .out が直下にある登録した note のツリーから —
+                    // 正典 listDbLinkCandidates。note の外の .out は候補なし）と、列の相手のノードの一覧（resolveDbLinkTargets — Notes と同じ関数）
+                    case 'outlinerDbLinkCandidates': {
+                        const folders = this.getNoteFolders();
+                        const noteFolder = noteFolderOfOut(folders, document.uri.fsPath);
+                        let candidates: unknown[] = [];
+                        try {
+                            candidates = noteFolder ? listDbLinkCandidates(noteFolder, folders, { selfPath: document.uri.fsPath }) : [];
+                        } catch (e) {
+                            console.error('[Outliner] outlinerDbLinkCandidates failed:', e);
+                        }
+                        webviewPanel.webview.postMessage({ type: 'outlinerDbLinkCandidatesResult', requestId: message.requestId ?? null, candidates, inNote: !!noteFolder });
+                        break;
+                    }
+                    case 'outlinerDbLinkResolve': {
+                        const folders = this.getNoteFolders();
+                        const urls: unknown[] = Array.isArray(message.urls) ? message.urls : [];
+                        let results: unknown[];
+                        try {
+                            results = resolveDbLinkTargets(folders, urls, { known: message.known, selfPath: document.uri.fsPath });
+                        } catch (e) {
+                            console.error('[Outliner] outlinerDbLinkResolve failed:', e);
+                            results = urls.map((u) => ({ url: String(u || ''), missing: true, reason: 'unreadable' }));
+                        }
+                        webviewPanel.webview.postMessage({ type: 'outlinerDbLinkResolved', requestId: message.requestId ?? null, results });
+                        for (const u of urls) { watchDbLinkNote(dbLinkNoteFolderOf(folders, String(u || ''))); }
+                        break;
+                    }
 
                     // FR-EB: outliner node subtree の Export bundle（src dir 解決は saveOutlinerClipboard と同一）
                     case 'exportOutlinerNodesBundle': {

@@ -2518,6 +2518,9 @@ export class NotesFileManager {
                 } else {
                     data.pageDir = `./${newId}`;
                 }
+                // spec 20261207-1302-outliner-db-link: 自分自身を相手にした DB リンク列は移した先の .out を指す（遅延 require — 読み込みの輪を作らない）
+                // eslint-disable-next-line @typescript-eslint/no-var-requires
+                require('./outliner-dblink-host').retargetSelfDbLinkColumns(data, { noteFolder: this.mainFolderPath, outId: itemId }, { noteFolder: dstFolderPath, outId: newId });
                 fs.writeFileSync(dstOut, JSON.stringify(data, null, 2), 'utf8');
             } catch { /* pageDir 書換失敗は致命的でない */ }
         }
