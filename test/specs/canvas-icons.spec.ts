@@ -322,7 +322,7 @@ test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-ico
         // 集が 1 つも無い: 設定の案内と「設定を開く」
         await setup(page, canvasOf([]), { libraries: [], icons: [] });
         await openIcons(page);
-        await expect.poll(() => notes(page)).toEqual(['アイコン集のフォルダ（SVG・PNG。AWS・Azure・Google Cloud・OCI のアーキテクチャのアイコンなど）を設定の fractal.canvas.iconLibraries に足すと、ここに出ます。']);
+        await expect.poll(() => notes(page)).toEqual(['アイコン集のフォルダ（SVG・PNG。AWS・Azure・Google Cloud・OCI のアーキテクチャのアイコンなど）を設定の fractal.canvas.iconLibraries に足すと、ここに出ます。 AWS なら https://aws.amazon.com/jp/architecture/icons/ から「Asset Package」をダウンロードし、展開したフォルダを指定してください。']);
         await expect(palette(page).locator('[data-icons-action="settings"]')).toHaveText('設定を開く');
         await expect(iconTiles(page)).toHaveCount(0);
         // 集を選ぶ欄は集が 2 つからだけ

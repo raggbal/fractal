@@ -79,16 +79,20 @@ var OutlinerModel = (function() {
      * @constructor
      * @param {Object} data - JSON からパースしたデータ
      */
-    /** 表示モードの値をそろえる: 'database'（と旧 'table'）→ 'database'、'mindmap' → 'mindmap'、'gantt' → 'gantt'、それ以外・無し → 'outliner' */
+    /**
+     * 表示モードの値をそろえる: 'database'（と旧 'table'）→ 'database'、'mindmap' → 'mindmap'、それ以外・無し → 'outliner'。
+     * 旧 'gantt'（1.4.3-rc.13・rc.14 の 4 つ目のモード）は 'database'（ガントチャートはデータベースビューの右の欄 —
+     * spec 20261210-1832 D1。表示の印 gantt.show は Model が読むときに付ける）。'table' と同じく読むときだけ受ける（ADRL-0140）
+     */
     function normalizeViewMode(v) {
-        if (v === 'database' || v === 'table') { return 'database'; }
+        if (v === 'database' || v === 'table' || v === 'gantt') { return 'database'; }
         if (v === 'mindmap') { return 'mindmap'; }
-        if (v === 'gantt') { return 'gantt'; }
         return 'outliner';
     }
 
-    // --- Gantt Mode（spec 20261207-1301-outliner-gantt）の設定: どの列を開始日・終了日・担当者にするか・目盛り ---
-    //   { start: 列 id, end: 列 id, assignee: 列 id | null（「なし」を選んだ）, scale: 'week' | 'month' }。どれも省略できる。
+    // --- ガントチャート（spec 20261207-1301-outliner-gantt / 20261210-1832-gantt-in-database-view）の設定 ---
+    //   { start: 列 id, end: 列 id, assignee: 列 id | null（「なし」を選んだ）, scale: 'week' | 'month', show: true }。どれも省略できる。
+    //   show = データベースビューの右にガントチャートの欄を出す（.out ごとに覚える。出さないときは書かない）。
     //   scale の既定 'day' は書かない。知らないキー（次の版が足したもの）は捨てずに残す（L-20261203-old-version-drops-unknown-kind）。
     //   知っているキーに知らない値（次の版の目盛り 'quarter' 等の文字）が入っていても残す（描くときだけ日として扱う — 同じ失敗）。
     function normalizeGanttSettings(s) {
@@ -103,6 +107,9 @@ var OutlinerModel = (function() {
                 if ((typeof v === 'string' && v) || v === null) { out[k] = v; }
             } else if (k === 'scale') {
                 if (typeof v === 'string' && v && v !== 'day') { out[k] = v; }
+            } else if (k === 'show') {
+                // 出さない（false・無し）は書かない。true 以外の値（次の版の形）は残すが、出すのは true のときだけ
+                if (v !== false && v !== undefined && v !== null) { out[k] = JSON.parse(JSON.stringify(v)); }
             } else if (v !== undefined) {
                 out[k] = JSON.parse(JSON.stringify(v));
             }
@@ -135,8 +142,11 @@ var OutlinerModel = (function() {
         // どちらも全 optional。旧ファイルを壊さず、全デフォルト時は serialize で省略する。
         this.viewMode = normalizeViewMode(data.viewMode);
         this.mindmap = normalizeMindmapSettings(data.mindmap);
-        // Gantt Mode: 列の割り当て・目盛り（無ければ {} = ガントを開いたときに列を足して決める）
+        // ガントチャート: 列の割り当て・目盛り・欄を出すか（無ければ {} = 欄を出したときに列を足して決める）
         this.gantt = normalizeGanttSettings(data.gantt);
+        // rc.13・rc.14 の viewMode 'gantt' は「データベースビュー + ガントチャートの欄」として開く（保存すると database + show になる。
+        // 日付・依存関係・列の割り当てはそのまま — spec 20261210-1832 D1）
+        if (data.viewMode === 'gantt') { this.gantt.show = true; }
 
         // nodes のマップ化
         if (data.nodes) {
@@ -666,7 +676,7 @@ var OutlinerModel = (function() {
         if (!isDefaultMindmapSettings(this.mindmap)) {
             data.mindmap = JSON.parse(JSON.stringify(this.mindmap));
         }
-        // Gantt Mode の設定は何か入っているときだけ出力（ガントを使わない .out は今までと同じ形）
+        // ガントチャートの設定は何か入っているときだけ出力（ガントを使わない .out は今までと同じ形）
         var gantt = normalizeGanttSettings(this.gantt);
         if (Object.keys(gantt).length > 0) {
             data.gantt = gantt;

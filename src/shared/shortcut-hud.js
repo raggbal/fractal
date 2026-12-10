@@ -182,7 +182,7 @@ function init(doc, mode) {
         if (typeof window !== 'undefined' && typeof window.__shortcutHudModeResolver === 'function') {
             try {
                 var resolved = window.__shortcutHudModeResolver();
-                // 'database' は outliner の resolver が返す今の名前（'table' は旧名）。'gantt' = Gantt Mode（spec 20261207-1301）
+                // 'database' は outliner の resolver が返す今の名前（'table' は旧名）。'gantt' = データベースビューのガントチャートの欄に focus（spec 20261210-1832）
                 if (resolved === 'md' || resolved === 'outliner' || resolved === 'mindmap' || resolved === 'table'
                     || resolved === 'database' || resolved === 'gantt') {
                     effectiveMode = resolved;

@@ -191,19 +191,21 @@ var SHORTCUTS_TABLE = [
     ] },
 ];
 
-// Gantt モード用（README「Gantt mode」章・outliner-gantt.js の onRootKeydown / 操作より。spec 20261207-1301-outliner-gantt）。
+// ガントチャートの欄用（データベースビューの表の右 — spec 20261210-1832-gantt-in-database-view。README「Gantt chart」章・
+// outliner-gantt.js の onRootKeydown / 操作より）。欄に focus があるときに出す（表に focus があるときは Database の一覧）。
 var SHORTCUTS_GANTT = [
     { category: 'editing', items: [
         { keys: 'Drag on a row', desc: 'Draw a bar (start / end dates)' },
         { keys: 'Drag a bar / its end', desc: 'Move it / stretch it (an end stops at the other end)' },
         { keys: 'Drag from the end of a bar', desc: 'Link to another bar: when this finishes, that starts' },
-        { keys: 'Enter / F2 / Double-click', desc: 'Rename the selected task' },
+        { keys: 'Enter / F2', desc: 'Rename the selected task (edit its row in the table)' },
         { keys: 'Delete / Backspace', desc: 'Remove the selected dependency arrow' },
         { keys: 'Esc', desc: 'Cancel the drag / close the menu / deselect the arrow' },
         { keys: 'Right-click', desc: 'Bar: clear dates / arrow: remove dependency' },
     ] },
     { category: 'navigation', items: [
         { keys: '↑ / ↓', desc: 'Select the previous / next task' },
+        { keys: 'Drag the border', desc: 'Change the width of the table' },
         { keys: 'Cmd+N', desc: 'New task at the end' },
     ] },
     { category: 'other', items: [
@@ -212,7 +214,7 @@ var SHORTCUTS_GANTT = [
     ] },
 ];
 
-// mode ('md' | 'outliner' | 'mindmap' | 'database' | 'gantt'。旧名 'table' も受ける) に対応する静的リストを返す。
+// mode ('md' | 'outliner' | 'mindmap' | 'database' | 'gantt' = データベースビューのガントチャートの欄。旧名 'table' も受ける) に対応する静的リストを返す。
 function getList(mode) {
     if (mode === 'outliner') { return SHORTCUTS_OUTLINER; }
     if (mode === 'mindmap') { return SHORTCUTS_MINDMAP; }

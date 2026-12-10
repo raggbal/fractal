@@ -325,6 +325,8 @@ const TRAILING_SIZE_RE = new RegExp(`(?:^|${SEP})(${SIZE_TOKEN})(?:px|x${SIZE_TO
 const RETINA_RE = /@(\d+(?:\.\d+)?)x$/i;
 /** フォルダの名前の末尾の日付（Asset-Package_07312025） */
 const DATE_SUFFIX_RE = /[_\-\s]\d{6,8}$/;
+/** フォルダの名前の末尾の版の印（今の AWS の配布物 Icon-package_01302026.31b40d126ed27079… — 日付の後ろの .<16 進>） */
+const HASH_SUFFIX_RE = /\.[0-9a-f]{12,}$/i;
 /** Azure の番号（10021-icon-service-Virtual-Machine） */
 const ID_PREFIX_RE = /^\d{3,}[_\-\s]+/;
 /** よくある接頭辞（AWS の Arch_・Arch-Category_・Res_、Azure の icon-service-） */
@@ -385,6 +387,7 @@ function categorySegment(seg: string): { label: string; size: number } {
  */
 const WELL_KNOWN_LIBRARY_NAMES: Array<[RegExp, string]> = [
     [/^asset[-_ ]?package$/i, 'AWS'],                                            // AWS Architecture Icons の asset package（Asset-Package_07312025）
+    [/^icon[-_ ]?package$/i, 'AWS'],                                             // 今の AWS Architecture Icons の配布物（Icon-package_01302026.31b40d…）
     [/^aws[-_ ]?architecture[-_ ]?icons?$/i, 'AWS'],
     [/^azure[-_ ]?public[-_ ]?service[-_ ]?icons?(?:[-_ ]?v\d+)?$/i, 'Azure'],    // Azure Architecture Icons（Azure_Public_Service_Icons）
 ];
@@ -392,7 +395,7 @@ const WELL_KNOWN_LIBRARY_NAMES: Array<[RegExp, string]> = [
 /** 集の画面の名前（フォルダの名前 — 末尾の日付は外す。よく知られた配布物は WELL_KNOWN_LIBRARY_NAMES） */
 function libraryNameOf(key: string): string {
     const base = path.basename(key) || key;
-    const undated = base.replace(DATE_SUFFIX_RE, '');
+    const undated = base.replace(HASH_SUFFIX_RE, '').replace(DATE_SUFFIX_RE, '');
     for (const [re, name] of WELL_KNOWN_LIBRARY_NAMES) {
         if (re.test(undated)) { return name; }
     }

@@ -1,7 +1,12 @@
 /**
- * spec 20261207-1301-outliner-gantt — Gantt Mode のデータの形（.out）と計算（outliner-gantt.js の DOM を使わない半分）
+ * spec 20261207-1301-outliner-gantt / 20261210-1832-gantt-in-database-view — ガントチャートのデータの形（.out）と計算
+ * （outliner-gantt.js の DOM を使わない半分）
  *
- * GT-AC-1 viewMode 'gantt' と model.gantt（どの列を開始日・終了日・担当者にするか・目盛り）を読み書きする。知らないキー・
+ * GDB-AC-1 viewMode 'gantt'（rc.13・rc.14 の 4 つ目のモード）は読むときだけ受けて 'database' + gantt.show（欄を出す印）にする。
+ *          gantt.show は出すときだけ書く（MCP の outdoc.ts も同じ OutlinerModel を通る）。3-way merge は top-level の gantt を
+ *          キーごとに混ぜる（片方の show と、もう片方の列の割り当てが両方残る）
+ * GDB-AC-3 バーの文字は 1 行目の先頭だけ（長い 1 行目で止まらない）。後ろをずらす計算は、ずらしたタスクと祖先だけを計算し直す
+ * GT-AC-1 model.gantt（どの列を開始日・終了日・担当者にするか・目盛り）を読み書きする。知らないキー・
  *         知らない目盛りの値は残す。同じ名前の列（7 つの UI の言語の列の名前だけ）があればそれを使う。同じ列を 2 つの役に
  *         使わない。担当者「なし」・消した担当者の列は足さない。決めるだけでは model を変えず、足す列の id は決まった値
  * GT-AC-2 バーの範囲: 親は子の最初〜最後（孫まで）、それ以外は自分の日付。片方だけ・逆さの日付はバーを出さない
@@ -35,12 +40,21 @@ const COLS = [
 ];
 const d = (s: string) => G.parseDay(s);
 
-test('GT-AC-1 model: viewMode "gantt" is read and written; gantt settings are normalized (default scale not written, unknown keys kept)', () => {
+test('GDB-AC-1 model: viewMode "gantt" (rc.13 / rc.14) is read as "database" with the chart shown (gantt.show) and written as "database"; gantt settings are normalized (default scale and a hidden chart not written, unknown keys kept)', () => {
     const m = new OutlinerModel({ rootIds: [], nodes: {}, viewMode: 'gantt', gantt: { start: 'c_s', end: 'c_e', assignee: null, scale: 'week', zoomNext: { a: 1 }, bogus: undefined } });
-    expect(m.viewMode).toBe('gantt');
+    expect(m.viewMode).toBe('database');
+    expect(OutlinerModel.normalizeViewMode('gantt')).toBe('database');
     const out = m.serialize();
-    expect(out.viewMode).toBe('gantt');
-    expect(out.gantt).toEqual({ start: 'c_s', end: 'c_e', assignee: null, scale: 'week', zoomNext: { a: 1 } }); // 次の版が足したキーも残す
+    expect(out.viewMode).toBe('database');
+    expect(out.gantt).toEqual({ start: 'c_s', end: 'c_e', assignee: null, scale: 'week', zoomNext: { a: 1 }, show: true }); // 次の版が足したキーも残す
+    // 欄を出す印: true のときだけ書く（false・無しは書かない）。次の版の形（true 以外の値）は残す
+    expect(OutlinerModel.normalizeGanttSettings({ show: true })).toEqual({ show: true });
+    expect(OutlinerModel.normalizeGanttSettings({ show: false })).toEqual({});
+    expect(OutlinerModel.normalizeGanttSettings({ show: 'split' })).toEqual({ show: 'split' });
+    expect(new OutlinerModel({ rootIds: [], nodes: {}, viewMode: 'database', gantt: { show: false } }).serialize()).not.toHaveProperty('gantt');
+    expect(new OutlinerModel({ rootIds: [], nodes: {}, viewMode: 'database', gantt: { show: true } }).serialize().gantt).toEqual({ show: true });
+    // ほかのモードの 'gantt' 以外の .out には印を付けない
+    expect(new OutlinerModel({ rootIds: [], nodes: {}, viewMode: 'mindmap' }).serialize()).not.toHaveProperty('gantt');
     expect(OutlinerModel.normalizeGanttSettings({ start: '', end: 5, assignee: 0, scale: 'day' })).toEqual({});
     // 次の版の目盛り（知らない文字）は残す（描くときだけ日として扱う）。文字でない値は落とす
     expect(OutlinerModel.normalizeGanttSettings({ scale: 'quarter' })).toEqual({ scale: 'quarter' });
@@ -54,7 +68,7 @@ test('GT-AC-1 model: viewMode "gantt" is read and written; gantt settings are no
 
 test('GT-AC-3 model: node.gantt.deps (and other node.gantt keys) and the settings survive the canonical model (screen, undo, MCP)', () => {
     const data = {
-        version: 1, rootIds: ['a', 'b'], columns: COLS, viewMode: 'gantt', gantt: { start: 'c_s', end: 'c_e' },
+        version: 1, rootIds: ['a', 'b'], columns: COLS, viewMode: 'database', gantt: { start: 'c_s', end: 'c_e', show: true },
         nodes: {
             a: N('a', null, [], 'A', { columnValues: { c_s: '2026-12-01', c_e: '2026-12-02T18:00' } }),
             b: N('b', null, [], 'B', { gantt: { deps: ['a'], later: true } }),
@@ -65,8 +79,8 @@ test('GT-AC-3 model: node.gantt.deps (and other node.gantt keys) and the setting
     m.addNode(null, 'b', 'C');
     const round = JSON.parse(JSON.stringify(new OutlinerModel(m.serialize()).serialize()));
     expect(round.nodes.b.gantt).toEqual({ deps: ['a'], later: true });
-    expect(round.gantt).toEqual({ start: 'c_s', end: 'c_e' });
-    expect(round.viewMode).toBe('gantt');
+    expect(round.gantt).toEqual({ start: 'c_s', end: 'c_e', show: true });
+    expect(round.viewMode).toBe('database');
     expect(round.rootIds).toHaveLength(3);
 });
 
@@ -425,4 +439,78 @@ test('GT-AC-1 / GT-AC-3 core: two computers that start using Gantt before a sync
     const o3 = clone(b2); delete o3.nodes.x.gantt;
     const t3 = clone(b2); t3.nodes.x.gantt.deps = ['a', 'b', 'd-missing', 'e'];
     expect(EM.mergeOutData(b2, o3, t3).data.nodes.x.gantt).toEqual({ deps: ['e'] });
+});
+
+test('GDB-AC-1 core: the .out 3-way merge (S3 sync / a change from outside while editing) merges the chart settings key by key — one side showed or hid the chart, the other switched the end column: both stay; the same key changed on both sides keeps ours', () => {
+    const clone = (o: unknown) => JSON.parse(JSON.stringify(o));
+    const node = (id: string) => ({ id, parentId: null, children: [], text: id });
+    const base = { rootIds: ['a'], nodes: { a: node('a') }, viewMode: 'database', gantt: { start: 'c_s', end: 'c_e' } };
+    const showed = { ...clone(base), gantt: { start: 'c_s', end: 'c_e', show: true } };       // こちらは欄を出しただけ
+    const switched = { ...clone(base), gantt: { start: 'c_s', end: 'c_due' } };              // あちらは「使う列」で終了日を替えた
+    expect(EM.mergeOutData(clone(base), clone(showed), clone(switched)).data.gantt).toEqual({ start: 'c_s', end: 'c_due', show: true });
+    expect(EM.mergeOutData(clone(base), clone(switched), clone(showed)).data.gantt).toEqual({ start: 'c_s', end: 'c_due', show: true });
+    // 目盛りと割り当て（前からの欄）も同じ
+    const scaled = { ...clone(base), gantt: { start: 'c_s', end: 'c_e', scale: 'week' } };
+    expect(EM.mergeOutData(clone(base), clone(scaled), clone(switched)).data.gantt).toEqual({ start: 'c_s', end: 'c_due', scale: 'week' });
+    // 隠した（show を消した）と、終了日を替えた: 隠したまま・替えたまま
+    const shownBase = clone(showed);
+    const hidden = { ...clone(shownBase), gantt: { start: 'c_s', end: 'c_e' } };
+    const switchedShown = { ...clone(shownBase), gantt: { start: 'c_s', end: 'c_due', show: true } };
+    expect(EM.mergeOutData(clone(shownBase), clone(hidden), clone(switchedShown)).data.gantt).toEqual({ start: 'c_s', end: 'c_due' });
+    // 同じキーを両方が別の値に: こちら（ours — ほかの欄と同じ）
+    const otherEnd = { ...clone(base), gantt: { start: 'c_s', end: 'c_x' } };
+    expect(EM.mergeOutData(clone(base), clone(switched), clone(otherEnd)).data.gantt).toEqual({ start: 'c_s', end: 'c_due' });
+    // 片方だけが変えたときは今までどおり（丸ごと）
+    expect(EM.mergeOutData(clone(base), clone(base), clone(showed)).data.gantt).toEqual({ start: 'c_s', end: 'c_e', show: true });
+    expect(EM.mergeOutData(clone(base), clone(showed), clone(base)).data.gantt).toEqual({ start: 'c_s', end: 'c_e', show: true });
+});
+
+test('GDB-AC-3 core: the bar text uses only the start of a very long first line — an .out received from outside whose first line is 30,000 unclosed "[" does not freeze the screen; marks and link URLs are still removed and a surrogate pair is not cut', () => {
+    const t0 = Date.now();
+    const label = G.labelText('['.repeat(30000));
+    const ms = Date.now() - t0;
+    expect(label.length).toBeLessThanOrEqual(300);
+    expect(ms).toBeLessThan(200);
+    expect(G.labelText('Build [spec](https://example.com/spec)\nsecond line')).toBe('Build spec');   // 書式の印は画面（OutlinerCell）で外す — e2e の GDB-AC-3
+    const long = G.labelText('see [doc](https://example.com/a) ' + 'x'.repeat(1000));
+    expect(long.startsWith('see doc x')).toBe(true);
+    expect(long.length).toBeLessThanOrEqual(300);
+    // 300 文字目がサロゲートペアの前半なら、その手前で切る（後半だけが残らない）
+    const emoji = G.labelText('a'.repeat(299) + '\u{1F600}' + 'b');
+    expect(emoji).toBe('a'.repeat(299));
+});
+
+test('GDB-AC-3 core: pushing successors along a long chain recomputes only the moved tasks and their parents (node reads grow with the chain, not with chain × nodes); the result is the same', () => {
+    const n = 1500;
+    const nodes: Record<string, any> = {};
+    const rootIds: string[] = [];
+    for (let i = 0; i < n; i++) {
+        const id = 't' + i;
+        rootIds.push(id);
+        nodes[id] = N(id, null, [], 'T' + i, {
+            columnValues: { c_s: '2026-12-01', c_e: '2026-12-02' },   // 全部同じ日（重なる）→ 先頭を動かすと全部をずらす
+            ...(i > 0 ? { gantt: { deps: ['t' + (i - 1)] } } : {}),
+        });
+    }
+    // 親の下の鎖（親のバーは子から — ずらしたあとも子の最初〜最後）
+    nodes.p = N('p', null, ['k0', 'k1'], 'P');
+    nodes.k0 = N('k0', 'p', [], 'K0', { columnValues: { c_s: '2026-12-01', c_e: '2026-12-01' }, gantt: { deps: ['t' + (n - 1)] } });
+    nodes.k1 = N('k1', 'p', [], 'K1', { columnValues: { c_s: '2026-12-01', c_e: '2026-12-03' }, gantt: { deps: ['k0'] } });
+    rootIds.push('p');
+    const model: any = { rootIds, nodes, columns: COLS };
+    const cols = { start: COLS[1], end: COLS[2] };
+    const info = G.analyzeLinks(model);
+    const dates = G.collectOwnDates(model, cols);
+    let reads = 0;
+    const counted = { ...model, nodes: new Proxy(nodes, { get(target, key, recv) { reads++; return Reflect.get(target, key, recv); } }) };
+    const moved = G.pushSuccessors(counted, dates, ['t0'], info);
+    expect(moved.length).toBe(n - 1 + 2);
+    expect(reads).toBeLessThan(40 * n);   // 全部を計算し直すと 1500 × (1500 × 数回) ≈ 数百万
+    // ずらした結果: t(i) は前の終わりの次の日から（長さ 2 日のまま）
+    expect([dates.t1.start - dates.t0.start, dates.t2.start - dates.t0.start, dates['t' + (n - 1)].start - dates.t0.start]).toEqual([2, 4, 2 * (n - 1)]);
+    const lastEnd = dates['t' + (n - 1)].end;
+    expect(dates.k0).toEqual({ start: lastEnd + 1, end: lastEnd + 1 });
+    expect(dates.k1).toEqual({ start: lastEnd + 2, end: lastEnd + 4 });
+    const spans = G.computeSpans(model, dates);
+    expect(spans.p).toEqual({ start: lastEnd + 1, end: lastEnd + 4, summary: true });
 });

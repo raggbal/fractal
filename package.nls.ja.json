@@ -8,7 +8,7 @@
   "config.awsRegion.title": "AWS のリージョン",
   "config.awsSecretAccessKey.description": "アクセスキー ID と一緒に入れてください。設定ファイルにそのまま保存されます。",
   "config.awsSecretAccessKey.title": "AWS のシークレットアクセスキー",
-  "config.canvasIconLibraries.description": "キャンバスの図形の一覧の「アイコン」に出すアイコン（SVG・PNG）のフォルダ。配布元から落とした AWS・Azure・Google Cloud・OCI のアーキテクチャのアイコンなど。絶対パスか ~ で始まるパス。中のフォルダは分類になります。フォルダは読むだけで、置いたアイコンは note の images/ に写します。1 つ 2MB まで。",
+  "config.canvasIconLibraries.description": "キャンバスの図形の一覧の「アイコン」に出すアイコン（SVG・PNG）のフォルダ。配布元から落とした AWS・Azure・Google Cloud・OCI のアーキテクチャのアイコンなど。絶対パスか ~ で始まるパス。中のフォルダは分類になります。フォルダは読むだけで、置いたアイコンは note の images/ に写します。1 つ 2MB まで。 AWS なら https://aws.amazon.com/jp/architecture/icons/ から Asset Package をダウンロードし、展開したフォルダを指定します。",
   "config.canvasIconLibraries.title": "キャンバスのアイコン集",
   "config.category.advanced": "詳細",
   "config.category.aws": "AWS（S3 同期・翻訳）",

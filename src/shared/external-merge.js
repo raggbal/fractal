@@ -191,18 +191,29 @@
      * 同じキーを両方が別の値に変えたら ours（ほかの欄と同じ）。片方だけが変えた・形が object でないときは今までどおり丸ごと
      */
     function mergeNodeObjectField(name, b, o, t) {
+        return mergeObjectByKey(b, o, t, function (k, bk, ok, tk) {
+            var lists = name === 'gantt' && k === 'deps' && [bk, ok, tk].every(function (x) { return x === undefined || x === null || Array.isArray(x); });
+            if (!lists) { return merge3Value(bk, ok, tk).v; }
+            var v = mergeSetList(bk, ok, tk);
+            return v.length ? v : undefined;
+        });
+    }
+    /**
+     * object の欄の 3-way をキーごとに（ノードの columnValues / gantt・top-level の gantt — 設定）。両方が変えたときだけキーごと
+     * （同じキーを両方が別の値に変えたら ours）。片方だけが変えた・形が object でないときは丸ごと（merge3Value と同じ）。
+     * 欄が無い（Gantt は依存関係が空になると node.gantt ごと消す）= 空の object として混ぜる。何も残らなければ undefined。
+     * mergeKey(k, b, o, t) = キーごとの混ぜ方（省略 = merge3Value）
+     */
+    function mergeObjectByKey(b, o, t, mergeKey) {
         var r = merge3Value(b, o, t);
         var objOrNone = function (x) { return x === undefined || x === null || isPlainObject(x); };
         if (!r.conflict || !objOrNone(b) || !objOrNone(o) || !objOrNone(t)) { return r.v; }
-        // 欄が無い（Gantt は依存関係が空になると node.gantt ごと消す）= 空の object として混ぜる
         var bo = isPlainObject(b) ? b : {}, oo = isPlainObject(o) ? o : {}, to = isPlainObject(t) ? t : {};
         var out = {};
         var keys = unionKeys([bo, oo, to]);
         for (var i = 0; i < keys.length; i++) {
             var k = keys[i];
-            var lists = name === 'gantt' && k === 'deps' && [bo[k], oo[k], to[k]].every(function (x) { return x === undefined || x === null || Array.isArray(x); });
-            var v = lists ? mergeSetList(bo[k], oo[k], to[k]) : merge3Value(bo[k], oo[k], to[k]).v;
-            if (lists && v.length === 0) { v = undefined; }
+            var v = mergeKey ? mergeKey(k, bo[k], oo[k], to[k]) : merge3Value(bo[k], oo[k], to[k]).v;
             if (v !== undefined) { out[k] = clone(v); }
         }
         return (Object.keys(out).length || isPlainObject(o)) ? out : undefined;
@@ -225,6 +236,13 @@
         for (var i = 0; i < keys.length; i++) {
             var k = keys[i];
             if (k === 'nodes' || k === 'rootIds') { continue; }
+            if (k === 'gantt') {
+                // ガントチャートの設定（列の割り当て start / end / assignee・目盛り scale・欄を出すか show — spec 20261210-1832）は
+                // キーごと: 片方が欄を出した・隠しただけ、もう片方が「使う列」で終了日を替えた、が衝突して片方が黙って消えない
+                var gv = mergeObjectByKey(base[k], ours[k], theirs[k]);
+                if (gv !== undefined) { out[k] = clone(gv); }
+                continue;
+            }
             var r = merge3Value(base[k], ours[k], theirs[k]);
             if (r.v !== undefined) { out[k] = clone(r.v); }
         }

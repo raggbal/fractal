@@ -771,6 +771,20 @@ test.describe('IC-AC-2 host: 選んだアイコンを images/ に写す', () => 
         expect(rest).toEqual([]);
     });
 
+    test('IC-AC-1: 今の AWS の配布物のフォルダ（Icon-package_01302026.<16 進> — https://aws.amazon.com/jp/architecture/icons/ から落として展開したもの）は AWS と出る。分類・名前は今までどおり', async () => {
+        const root = path.join(tmp('icon-lib-iconpkg-'), 'Icon-package_01302026.31b40d126ed27079b708594940ad577a86150582');
+        for (const s of [16, 32, 48, 64]) {
+            put(root, `Architecture-Service-Icons_01302026/Arch_Networking-Content-Delivery/${s}/Arch_Amazon-Virtual-Private-Cloud_${s}.svg`, svg('#8C4FFF', s));
+        }
+        put(root, 'Architecture-Group-Icons_01302026/Virtual-private-cloud-VPC_32.svg', svg('#8C4FFF', 32));
+        const list = await listCanvasIconLibraries([root]);
+        expect(list.libraries.map((l) => l.name)).toEqual(['AWS']);
+        const names = list.icons.map((i: any) => i.name).sort();
+        expect(names).toEqual(['Amazon Virtual Private Cloud', 'Virtual private cloud VPC']);
+        const vpc = list.icons.find((i: any) => i.name === 'Amazon Virtual Private Cloud');
+        expect(vpc.path).toMatch(/_64\.svg$/);   // 大きさ違いは 1 つにまとめ、いちばん大きい SVG
+    });
+
     test('IC-AC-2: 置いたアイコンの icon.library は集のフォルダの名前（日付も残す）— 同じ名前の集が 2 つ（AWS の asset package の 2 版）でも、設定の並びを変えても同じ値。画面の名前（AWS・AWS (2)）は表示だけ', async () => {
         const older = path.join(tmp('icon-lib-v1-'), 'Asset-Package_01312025');
         const newer = path.join(tmp('icon-lib-v2-'), 'Asset-Package_07312025');

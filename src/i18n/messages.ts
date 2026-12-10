@@ -623,9 +623,7 @@ export interface WebviewMessages {
   outlinerModeOutliner: string;
   outlinerModeDatabase: string;
   outlinerModeMindmap: string;
-  outlinerModeGantt: string;          // spec 20261207-1301-outliner-gantt: 4 つ目の表示モード
-  outlinerGanttTask: string;          // 〃 左の表の見出し
-  outlinerGanttColStart: string;      // 〃 新しく足す列の名前（開始日）
+  outlinerGanttColStart: string;      // spec 20261207-1301-outliner-gantt: 新しく足す列の名前（開始日）
   outlinerGanttColEnd: string;        // 〃 新しく足す列の名前（終了日）
   outlinerGanttColAssignee: string;   // 〃 新しく足す列の名前（担当者）
   outlinerGanttScaleDay: string;
@@ -642,11 +640,13 @@ export interface WebviewMessages {
   outlinerGanttLinkHint: string;      // 〃 バーの右端の取っ手の説明
   outlinerGanttMonthNames: string;    // 〃 12 か月の名前（カンマ区切り）
   outlinerGanttMonthYear: string;     // 〃 月と年の見出し（month と year のプレースあり）
-  outlinerGanttAddTask: string;       // 〃 左の表の下の「タスクを足す」
-  outlinerGanttWeekLabel: string;     // 〃 週の目盛り（{m} 月・{d} 日。fr / es は日/月）
+  outlinerGanttWeekLabel: string;     // 〃 週の目盛り（月と日のプレースあり。fr / es は日/月の順）
   outlinerGanttLinkFamilyUnused: string;   // 〃 使っていない依存関係の説明（親と子のあいだ）
   outlinerGanttLinkCycleUnused: string;    // 〃 使っていない依存関係の説明（輪の上）
-  outlinerGanttUsingColumns: string;  // 〃 同じ名前の既にある列を使うときの知らせ（{columns}）
+  outlinerGanttUsingColumns: string;  // 〃 同じ名前の既にある列を使うときの知らせ（列の名前のプレースあり）
+  outlinerGanttToggle: string;        // spec 20261210-1832-gantt-in-database-view: データベースビューのヘッダーの「ガントチャートを表示」のボタンの文字（出している間は押した形）
+  outlinerGanttShow: string;          // 〃 欄を出すときのボタンの説明（ガントチャートを表示）
+  outlinerGanttHide: string;          // 〃 欄を隠すときのボタンの説明
   outlinerSwitchMode: string;
   outlinerPickDate: string;      // spec 20261207-1300: データベースモードの Date のセルのカレンダーのボタン
   outlinerPickTime: string;      // 〃 Date & Time の時刻のボタン

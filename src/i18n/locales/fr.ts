@@ -556,7 +556,7 @@ export const webviewMessages = {
   canvasIconsLibraryCapped: 'Trop d\'icônes au total : seule une partie de cette bibliothèque est affichée (retirez d\'autres bibliothèques pour tout voir)',
   canvasIconsLibraryCappedNone: 'Trop d\'icônes au total : cette bibliothèque n\'est pas affichée (retirez d\'autres bibliothèques pour la voir)',
   canvasIconsLibrariesOmitted: 'Trop de bibliothèques d\'icônes dans le réglage : seules les {max} premières ont été lues ({count} non lues).',
-  canvasIconsNone: 'Ajoutez des dossiers d\'icônes (SVG / PNG — par exemple les icônes d\'architecture AWS, Azure, Google Cloud ou OCI) au réglage fractal.canvas.iconLibraries pour les voir ici.',
+  canvasIconsNone: 'Ajoutez des dossiers d\'icônes (SVG / PNG — par exemple les icônes d\'architecture AWS, Azure, Google Cloud ou OCI) au réglage fractal.canvas.iconLibraries pour les voir ici. Pour AWS, téléchargez l\'asset package depuis https://aws.amazon.com/architecture/icons/, décompressez-le et ajoutez ce dossier.',
   canvasIconsOpenSettings: 'Ouvrir les réglages',
   canvasIconsNoMatch: 'Aucune icône ne correspond',
   canvasIconTooLarge: 'L\'icône est trop volumineuse (2 Mo maximum).',
@@ -590,8 +590,6 @@ export const webviewMessages = {
   outlinerModeOutliner: 'Mode plan',
   outlinerModeDatabase: 'Mode base de données',
   outlinerModeMindmap: 'Mode carte mentale',
-  outlinerModeGantt: 'Mode Gantt',   // spec 20261207-1301-outliner-gantt
-  outlinerGanttTask: 'Tâche',
   outlinerGanttColStart: 'Date de début',
   outlinerGanttColEnd: 'Date de fin',
   outlinerGanttColAssignee: 'Responsable',
@@ -609,11 +607,13 @@ export const webviewMessages = {
   outlinerGanttLinkHint: 'Glissez vers une autre barre : cette tâche commence quand celle-ci se termine',
   outlinerGanttMonthNames: 'janv.,févr.,mars,avr.,mai,juin,juil.,août,sept.,oct.,nov.,déc.',
   outlinerGanttMonthYear: '{month} {year}',
-  outlinerGanttAddTask: '+ Ajouter une tâche',
   outlinerGanttWeekLabel: '{d}/{m}',
   outlinerGanttLinkFamilyUnused: 'Non utilisée : une dépendance entre une tâche et sa tâche parente ou enfant. Clic droit pour la supprimer.',
   outlinerGanttLinkCycleUnused: 'Non utilisée : cette dépendance forme une boucle. Clic droit pour la supprimer.',
   outlinerGanttUsingColumns: 'Les colonnes existantes ({columns}) sont utilisées. Changez-les avec Colonnes.',
+  outlinerGanttToggle: 'Afficher le diagramme de Gantt',   // spec 20261210-1832-gantt-in-database-view
+  outlinerGanttShow: 'Afficher le diagramme de Gantt',
+  outlinerGanttHide: 'Masquer le diagramme de Gantt',
   outlinerSwitchMode: 'Passer en {mode}',
   outlinerPickDate: 'Choisir une date',   // spec 20261207-1300
   outlinerPickTime: 'Choisir une heure',

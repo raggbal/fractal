@@ -1,16 +1,18 @@
 /**
- * spec 20261207-1301-outliner-gantt — アウトライナーの Gantt Mode（Outliner / Database / Mindmap の 4 つ目）
+ * spec 20261210-1832-gantt-in-database-view — データベースビューのガントチャートの欄（もとは spec 20261207-1301-outliner-gantt の
+ * 4 つ目の表示モード。そちらの D1 を supersede — 依存関係・後ろをずらす D3 はそのまま）
  *
- * GT-AC-1 ガントチャートモードで開始日・終了日（Date）と担当者（マルチセレクト）の列を使う（同じ名前の列があればそれを使う・
- *         あとから別の列に切り替えられる）。列を足すのは初めて日付を書くとき（その操作と同じ undo — 通っただけでは .out を
- *         変えない）。Outliner / Database / Mindmap と行き来しても状態が残らない
- * GT-AC-2 時間軸の上をドラッグしてバーを引く・動かす・端を伸ばすと開始日・終了日が変わり、undo で戻る（1 回の操作 = 1 回）。
- *         日・週・月の目盛りと今日の線。親のバーは子から自動（手で動かさない）。片方の日付だけのノードはバーを出さない
- * GT-AC-3 バーの端から別のバーへドラッグで依存関係の矢印を作れ、前のタスクを動かすと後ろのタスクが重ならないようにずれる。
- *         輪になるつなぎ方は断って知らせる
+ * GDB-AC-1 モードの切り替えは Outliner / Database / Mindmap の 3 つ。データベースビューの「ガントチャート」で右に欄が出て、.out ごとに
+ *          覚える。viewMode 'gantt' の .out は database + 表示で開く。表示中は開始日・終了日の列を消せない
+ * GDB-AC-2 表の部分でデータベースビューと同じ操作（列幅の D&D・列の追加・Tab のインデント・ノードの D&D）ができ、欄の行は表の行と
+ *          高さ・位置がそろう。境目のドラッグで幅を変えられ、縦のスクロールがそろう
+ * GDB-AC-3 バーの中にノードの文字が出て、入りきらなければ右へはみ出す。依存関係の線は直角に折れ（曲線なし）、すぐ翌日のタスクでも ┗→
+ *          の形で後ろの頭へ入る
+ * GT-AC-1〜3（spec 20261207-1301 の受入基準）は今の形（データベースビューの表 + 右の欄）に移した: 列の割り当て・同じ名前の列・
+ *          バーを引く / 動かす / 伸ばす・目盛り・親のバー・依存関係・後ろをずらす・輪を断る・使っていない依存関係・undo
  *
- * 踏まえる: L-20261109-view-mode-residue-on-switch（モードを切り替えるどの経路でも Gantt の状態を外す）、
- *          L-20261109-new-out-node-format（ガントで足すノードも model.addNode の形 — 足す経路は outliner の Cmd+N）
+ * 踏まえる: L-20261109-view-mode-residue-on-switch（モードを切り替えるどの経路でも欄を外す — 表を包んだ入れ物・リスナー・メニュー）、
+ *          L-20261106-native-date-input（表の日付のセルは今のまま）
  * 実マウス・実キーで standalone-outliner.html（本番と同じ outliner.js + outliner-gantt.js）を動かす。今日は 2026-12-09 に固定。
  */
 import { test, expect, type Page } from '@playwright/test';
@@ -64,6 +66,10 @@ function plan(extra: { deps?: Record<string, unknown[]>; dates?: Record<string, 
         },
     };
 }
+/** ガントチャートの欄を出して覚えている .out（データベースビュー + gantt.show — 開くと欄が出る） */
+function shown<T extends Record<string, any>>(data: T): T {
+    return { ...data, viewMode: 'database', gantt: { ...(data.gantt || {}), show: true } };
+}
 
 async function boot(page: Page, data: unknown, key = 'plan.out'): Promise<void> {
     await page.clock.setFixedTime(TODAY);
@@ -77,14 +83,20 @@ async function boot(page: Page, data: unknown, key = 'plan.out'): Promise<void> 
     await page.waitForTimeout(150); // 初期化の「最初のノードに focus」（100ms 後）が済んでから
 }
 
-async function toGantt(page: Page): Promise<void> {
-    await page.evaluate(() => (window as any).Outliner.setViewMode('gantt'));
-    await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'gantt');
+const toggleBtn = (page: Page) => page.locator('.outliner-gantt-toggle-btn');
+/** データベースビューで「ガントチャート」のボタンを押して欄を出す（もう出ていれば何もしない） */
+async function showGantt(page: Page): Promise<void> {
+    if (await page.evaluate(() => (window as any).Outliner.getViewMode()) !== 'database') {
+        await page.evaluate(() => (window as any).Outliner.setViewMode('database'));
+    }
+    await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'database');
+    if (await page.locator('.outliner-gantt').count() === 0) { await toggleBtn(page).click(); }
     await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+    await expect(toggleBtn(page)).toHaveAttribute('aria-pressed', 'true');
 }
 
 const saved = (page: Page) => page.evaluate(() => (window as any).Outliner.getModel().serialize());
-/** ノードの開始日・終了日（Gantt が使う列 — まだ model.gantt に書いていなくても、同じ名前で決まる列 — planColumns） */
+/** ノードの開始日・終了日（ガントチャートが使う列 — planColumns） */
 const datesOf = async (page: Page, id: string): Promise<[string, string]> => page.evaluate((nid) => {
     const m = (window as any).Outliner.getModel();
     const p = (window as any).OutlinerGantt.planColumns(m);
@@ -92,6 +104,10 @@ const datesOf = async (page: Page, id: string): Promise<[string, string]> => pag
     return [(p.start && cv[p.start.id]) || '', (p.end && cv[p.end.id]) || ''];
 }, id);
 const barOf = (page: Page, id: string) => page.locator(`.outliner-gantt-bar[data-gantt-id="${id}"]`);
+const laneOf = (page: Page, id: string) => page.locator(`.outliner-gantt-lane[data-gantt-id="${id}"]`);
+/** 表のセル（outline の列 = .outliner-node・ほかの列 = data-node-id / data-col-id） */
+const outlineCell = (page: Page, id: string) => page.locator(`.outliner-tree > .outliner-node[data-id="${id}"]`);
+const tableCell = (page: Page, id: string, colId: string) => page.locator(`.outliner-tree > [data-node-id="${id}"][data-col-id="${colId}"]`);
 
 /** その日の列の真ん中の x（画面の座標）。目盛りの先頭 = 表示の範囲の最初の日 */
 async function dayX(page: Page, ymd: string): Promise<number> {
@@ -104,7 +120,7 @@ async function dayX(page: Page, ymd: string): Promise<number> {
     }, ymd);
 }
 async function rowY(page: Page, id: string): Promise<number> {
-    const box = await page.locator(`.outliner-gantt-lane[data-gantt-id="${id}"]`).boundingBox();
+    const box = await laneOf(page, id).first().boundingBox();
     return box!.y + box!.height / 2;
 }
 async function drag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
@@ -119,11 +135,29 @@ async function moveBar(page: Page, id: string, days: number): Promise<void> {
     const box = (await barOf(page, id).boundingBox())!;
     const px = await page.evaluate(() => (window as any).OutlinerGantt.PX_PER_DAY[document.querySelector('.outliner-gantt')!.getAttribute('data-scale')!]);
     const y = box.y + box.height / 2;
-    const x = box.x + box.width / 2;
+    const x = box.x + Math.min(box.width / 2, 30);
     await drag(page, { x, y }, { x: x + days * px, y });
 }
 async function undo(page: Page): Promise<void> {
     await page.keyboard.press('ControlOrMeta+z');
+}
+/** 欄の行の帯が表の行（outline の列のセル）と同じ位置・高さか（ずれた行の一覧。空 = そろっている） */
+async function misaligned(page: Page): Promise<string[]> {
+    return page.evaluate(() => {
+        const out: string[] = [];
+        const cells = Array.from(document.querySelectorAll('.outliner-tree > .outliner-node.outliner-cell-outliner')) as HTMLElement[];
+        const lanes = Array.from(document.querySelectorAll('.outliner-gantt-lane')) as HTMLElement[];
+        if (cells.length !== lanes.length) { out.push(`rows ${cells.length} / lanes ${lanes.length}`); }
+        cells.forEach((c, i) => {
+            const l = lanes[i];
+            if (!l) { return; }
+            const a = c.getBoundingClientRect(), b = l.getBoundingClientRect();
+            if (l.getAttribute('data-gantt-id') !== c.dataset.id || Math.abs(a.top - b.top) > 1 || Math.abs(a.height - b.height) > 1) {
+                out.push(`${c.dataset.id}: row ${a.top.toFixed(1)}+${a.height.toFixed(1)} / lane ${l.getAttribute('data-gantt-id')} ${b.top.toFixed(1)}+${b.height.toFixed(1)}`);
+            }
+        });
+        return out;
+    });
 }
 /** Outliner Mode: そのノードの本文の末尾に focus して、text/plain を貼り付ける（同じ webview の内部の clipboard と同じ文字 = 内部の貼り付け） */
 async function pasteText(page: Page, nodeId: string, text: string): Promise<void> {
@@ -138,18 +172,32 @@ async function pasteText(page: Page, nodeId: string, text: string): Promise<void
     }, { id: nodeId, t: text });
 }
 const lastClip = (page: Page) => page.evaluate(() => (window as any).__testApi.messages.filter((m: any) => m.type === 'saveOutlinerClipboard').pop());
+/** 欄を出している状態の残り（どのモードの切り替えのあとでも、出していなければ全部 0 / false） */
+const residue = (page: Page) => page.evaluate(() => {
+    const tree = document.querySelector('.outliner-tree') as HTMLElement;
+    return {
+        pane: document.querySelectorAll('.outliner-gantt').length,
+        split: document.querySelectorAll('.outliner-gantt-split').length,
+        menu: document.querySelectorAll('.outliner-gantt-menu').length,
+        active: (window as any).OutlinerGantt.isActive(),
+        shell: (window as any).OutlinerGantt._hasShell(),
+        docListeners: (window as any).OutlinerGantt._hasDocumentListeners(),
+        // 表は元の場所（入れ物の外）
+        wrapped: !!tree.closest('.outliner-gantt-split'),
+    };
+});
+const CLEAN = { pane: 0, split: 0, menu: 0, active: false, shell: false, docListeners: false, wrapped: false };
 
-// ─────────────────────────────── GT-AC-1 ───────────────────────────────
+// ─────────────────────────────── GDB-AC-1 ───────────────────────────────
 
-test.describe('GT-AC-1 columns and switching modes', () => {
-    test('GT-AC-1 the 4th mode: the mode tag goes Outliner → Database → Mindmap → Gantt → Outliner; passing through Gantt adds no columns; the first bar adds 開始日・終了日 (Date) and 担当者 (multi-select) with fixed ids, in the same undo', async ({ page }) => {
-        await boot(page, { version: 1, title: 'New', rootIds: ['n1'], nodes: { n1: N('n1', null, [], 'one') } });
+test.describe('GDB-AC-1 three modes, the Gantt chart in Database Mode, remembered per .out', () => {
+    test('GDB-AC-1 the mode tag goes Outliner → Database → Mindmap → Outliner (no 4th mode); the ガントチャート button is only in Database Mode; showing the chart adds 開始日・終了日 (Date) and 担当者 (multi-select) with fixed ids in the same undo as the button; it is remembered per .out', async ({ page }) => {
+        await boot(page, { version: 1, title: 'New', rootIds: ['n1'], nodes: { n1: N('n1', null, [], 'one') } }, 'one.out');
         const btn = page.locator('.outliner-view-toggle-btn');
         const steps: [string, string, string][] = [
             ['outliner', 'アウトライナーモード', 'データベースモードに切り替え'],
             ['database', 'データベースモード', 'マインドマップモードに切り替え'],
-            ['mindmap', 'マインドマップモード', 'ガントチャートモードに切り替え'],
-            ['gantt', 'ガントチャートモード', 'アウトライナーモードに切り替え'],
+            ['mindmap', 'マインドマップモード', 'アウトライナーモードに切り替え'],
             ['outliner', 'アウトライナーモード', 'データベースモードに切り替え'],
         ];
         for (let i = 0; i < steps.length; i++) {
@@ -157,48 +205,331 @@ test.describe('GT-AC-1 columns and switching modes', () => {
             await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', mode);
             await expect(btn.locator('.outliner-mode-label')).toHaveText(label);
             await expect(btn).toHaveAttribute('title', title);
-            if (mode === 'gantt') {
-                // 描くだけでは .out を変えない（ボタンは Mindmap → Gantt → Outliner と送るので、通っただけで列が増えない）
-                const d = await saved(page);
-                expect(d.viewMode).toBe('gantt');
-                expect(d.columns.map((c: any) => [c.name, c.type])).toEqual([['Outline', 'outliner']]); // Database Mode を通った分だけ
-                expect(d).not.toHaveProperty('gantt');
-                await expect(page.locator('.outliner-gantt-head-left .outliner-gantt-head-cell')).toHaveText(['タスク', '開始日', '終了日', '担当者']);
-                await expect(page.locator('.outliner-undo-btn')).toBeDisabled();
-            }
+            // 「ガントチャート」のボタンはデータベースビューだけ。押すまでは欄を出さない（通っただけでは .out を変えない）
+            if (mode === 'database') { await expect(toggleBtn(page)).toBeVisible(); } else { await expect(toggleBtn(page)).toBeHidden(); }
+            await expect(page.locator('.outliner-gantt')).toHaveCount(0);
+            expect(await saved(page)).not.toHaveProperty('gantt');
             if (i < steps.length - 1) { await btn.click(); }
         }
-        expect((await saved(page)).columns).toHaveLength(1);
-        // 初めて日付を書く（バーを引く）と列を足す。id は決まった値（2 台が別々に足しても同じ — 3-way merge で食い違わない）
-        await toGantt(page);
-        const y = await rowY(page, 'n1');
-        await drag(page, { x: await dayX(page, '2026-12-10'), y }, { x: await dayX(page, '2026-12-11'), y });
+        expect((await saved(page)).columns.map((c: any) => c.id)).toEqual(['col_outliner']);   // Database Mode を通った分だけ
+        await btn.click();   // → database
+        await expect(toggleBtn(page)).toHaveAttribute('aria-pressed', 'false');
+        await expect(toggleBtn(page)).toHaveAttribute('title', JA.outlinerGanttShow);
+        await expect(toggleBtn(page)).toContainText(JA.outlinerGanttToggle);
+        await toggleBtn(page).click();
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        await expect(toggleBtn(page)).toHaveAttribute('aria-pressed', 'true');
+        await expect(toggleBtn(page)).toHaveAttribute('title', JA.outlinerGanttHide);
+        // 表は データベースビューの表そのもの（列の名前の見出し）。足した列は表の右の端に、決まった id で
         let d = await saved(page);
+        expect(d.viewMode).toBe('database');
         expect(d.columns.map((c: any) => [c.id, c.name, c.type])).toEqual([
             ['col_outliner', 'Outline', 'outliner'], ['col_gantt_start', '開始日', 'date'], ['col_gantt_end', '終了日', 'date'], ['col_gantt_assignee', '担当者', 'multiselect'],
         ]);
-        expect(d.gantt).toEqual({ start: 'col_gantt_start', end: 'col_gantt_end', assignee: 'col_gantt_assignee' });
         expect(d.columns[3].options).toEqual([]);
-        expect(await datesOf(page, 'n1')).toEqual(['2026-12-10', '2026-12-11']);
-        // undo 1 回でバーと列がいっしょに戻る
+        expect(d.gantt).toEqual({ show: true, start: 'col_gantt_start', end: 'col_gantt_end', assignee: 'col_gantt_assignee' });
+        await expect(page.locator('.outliner-tree > .outliner-col-header .outliner-col-header-label')).toHaveText(['Outline', '開始日', '終了日', '担当者']);
+        await expect(page.locator('.outliner-gantt-split > .outliner-gantt-split-main > .outliner-tree')).toHaveCount(1);   // 表の右に欄
+        // undo 1 回で欄と列がいっしょに戻る（redo でまた出る）
         await undo(page);
+        await expect(page.locator('.outliner-gantt')).toHaveCount(0);
+        await expect(toggleBtn(page)).toHaveAttribute('aria-pressed', 'false');
         d = await saved(page);
-        expect(d.columns).toHaveLength(1);
+        expect(d.columns.map((c: any) => c.id)).toEqual(['col_outliner']);
         expect(d).not.toHaveProperty('gantt');
-        expect(d.nodes.n1.columnValues || {}).toEqual({});
         await page.keyboard.press('ControlOrMeta+Shift+z');
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
         expect((await saved(page)).columns).toHaveLength(4);
-        // 行き来しても列は増えない（同じ列を使い続ける）
-        await page.evaluate(() => (window as any).Outliner.setViewMode('outliner'));
+        // 隠しても列は残り（ふつうの列）、出し直しても増えない
+        await toggleBtn(page).click();
+        await expect(page.locator('.outliner-gantt')).toHaveCount(0);
+        d = await saved(page);
+        expect(d.columns).toHaveLength(4);
+        expect(d.gantt.show).toBeUndefined();
+        await toggleBtn(page).click();
+        expect((await saved(page)).columns).toHaveLength(4);
+        // .out ごとに覚える: 別の .out（新しい outliner）へ切り替えると欄は無く、戻ると欄を出して開く
+        const mine = await saved(page);
+        const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fx-gdb-')));
+        let fresh: unknown;
+        try {
+            const fm = new NotesFileManager(dir);
+            fm.loadStructure();
+            fresh = JSON.parse(fs.readFileSync(fm.createFile('fresh'), 'utf8'));
+            fm.dispose();
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+        await page.evaluate((x) => (window as any).__hostMessageHandler({ type: 'updateData', data: x, fileChangeId: 'gdb-1', outFileKey: 'fresh.out' }), fresh);
+        await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'outliner');
+        expect(await residue(page)).toEqual(CLEAN);
         await page.evaluate(() => (window as any).Outliner.setViewMode('database'));
-        await page.evaluate(() => (window as any).Outliner.setViewMode('gantt'));
-        expect((await saved(page)).columns).toHaveLength(4);
-        await expect(barOf(page, 'n1')).toHaveAttribute('data-start', '2026-12-10');
+        await expect(page.locator('.outliner-gantt')).toHaveCount(0);   // こちらの .out は出していない
+        await expect(toggleBtn(page)).toHaveAttribute('aria-pressed', 'false');
+        await page.evaluate((x) => (window as any).__hostMessageHandler({ type: 'updateData', data: x, fileChangeId: 'gdb-2', outFileKey: 'one.out' }), mine);
+        await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'database');
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        await expect(toggleBtn(page)).toHaveAttribute('aria-pressed', 'true');
     });
 
+    test('GDB-AC-1 a .out saved in Gantt Mode by rc.13 / rc.14 (viewMode "gantt") opens in Database Mode with the chart shown, keeps its dates, dependencies and column choices, and is saved as database + show', async ({ page }) => {
+        const legacy = { ...plan({ deps: { c: ['b'] } }), viewMode: 'gantt', gantt: { start: 'c_s', end: 'c_e', assignee: null, scale: 'week' } };
+        await boot(page, legacy);
+        await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'database');
+        await expect(page.locator('.outliner-view-toggle-btn .outliner-mode-label')).toHaveText('データベースモード');
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        await expect(page.locator('.outliner-gantt')).toHaveAttribute('data-scale', 'week');
+        await expect(toggleBtn(page)).toHaveAttribute('aria-pressed', 'true');
+        await expect(barOf(page, 'b')).toHaveAttribute('data-start', '2026-12-10');
+        await expect(page.locator('path.outliner-gantt-link[data-from="b"][data-to="c"]')).toHaveCount(1);
+        const d = await saved(page);
+        expect(d.viewMode).toBe('database');
+        expect(d.gantt).toEqual({ start: 'c_s', end: 'c_e', assignee: null, scale: 'week', show: true });
+        expect(d.columns.map((c: any) => c.id)).toEqual(['col_outliner', 'c_s', 'c_e']);   // 担当者「なし」は足さない
+        expect(d.nodes.c.gantt).toEqual({ deps: ['b'] });
+        expect(d.nodes.b.columnValues).toEqual({ c_s: '2026-12-10', c_e: '2026-12-14' });
+        // 開いただけでは undo できるものは無い（読むときに受けただけ）
+        await expect(page.locator('.outliner-undo-btn')).toBeDisabled();
+    });
+
+    test('GDB-AC-1 while the chart is shown the start / end columns cannot be removed (the column menu and the right-click menu have no Remove); the assignee column can; after hiding the chart they are ordinary columns', async ({ page }) => {
+        await boot(page, shown(plan()));
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        const menuHasRemove = async (colId: string, how: 'button' | 'right') => {
+            if (how === 'button') {
+                await page.click(`.outliner-col-header[data-col-id="${colId}"] .outliner-col-menu-btn`);
+            } else {
+                await page.click(`.outliner-col-header[data-col-id="${colId}"] .outliner-col-header-label`, { button: 'right' });
+            }
+            await expect(page.locator('.outliner-col-ctx-menu')).toHaveCount(1);
+            const n = await page.locator('.outliner-col-ctx-menu .outliner-col-ctx-remove').count();
+            // 閉じる（メニュー自身の閉じ方 — ここで確かめるのは中身だけ）
+            await page.evaluate(() => { const m = document.querySelector('.outliner-col-ctx-menu') as any; if (m && m.__close) { m.__close(); } });
+            await expect(page.locator('.outliner-col-ctx-menu')).toHaveCount(0);
+            return n;
+        };
+        expect(await menuHasRemove('c_s', 'button')).toBe(0);
+        expect(await menuHasRemove('c_e', 'button')).toBe(0);
+        expect(await menuHasRemove('c_s', 'right')).toBe(0);
+        expect(await menuHasRemove('c_e', 'right')).toBe(0);
+        // 担当者は消せる（「なし」になり、足し直さない）
+        await page.click('.outliner-col-header[data-col-id="col_gantt_assignee"] .outliner-col-menu-btn');
+        await page.click('.outliner-col-ctx-menu .outliner-col-ctx-remove');
+        await expect(page.locator('.outliner-col-header[data-col-id="col_gantt_assignee"]')).toHaveCount(0);
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        expect((await saved(page)).columns.map((c: any) => c.id)).toEqual(['col_outliner', 'c_s', 'c_e']);
+        await toggleBtn(page).click();   // 隠す
+        await toggleBtn(page).click();   // 出す（担当者は足し直さない）
+        expect((await saved(page)).columns.map((c: any) => c.id)).toEqual(['col_outliner', 'c_s', 'c_e']);
+        // 隠せばふつうの列（消せる）
+        await toggleBtn(page).click();
+        await expect(page.locator('.outliner-gantt')).toHaveCount(0);
+        expect(await menuHasRemove('c_e', 'button')).toBe(1);
+        // 開始日・終了日の役は「使う列」で別の列に移せる。移したあとの元の列は消せる（今の役の列は消せない）
+        await toggleBtn(page).click();
+        await page.evaluate(() => {
+            const m = (window as any).Outliner.getModel();
+            m.columns.push({ id: 'c_due', type: 'date', name: '締め切り', width: 140 });
+            (window as any).Outliner.setViewMode('outliner');
+            (window as any).Outliner.setViewMode('database');
+        });
+        await page.locator('.outliner-gantt-columns-btn').click();
+        await page.locator('.outliner-gantt-colmap-select[data-role="end"]').selectOption('c_due');
+        expect(await menuHasRemove('c_e', 'button')).toBe(1);
+        expect(await menuHasRemove('c_due', 'button')).toBe(0);
+    });
+
+    test('GDB-AC-1 leaving the chart by any path leaves nothing behind (the mode tag, setViewMode, the button, a file switch, undo, a drag or a menu in progress) and the table goes back to its place', async ({ page }) => {
+        await boot(page, shown(plan()));
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        const tree = page.locator('.outliner-tree');
+
+        // (1) 右クリックのメニューを開いたまま Outliner へ（document.body 直下のメニューも消える）。表は元の場所へ
+        const cBox = (await barOf(page, 'c').boundingBox())!;
+        await page.mouse.click(cBox.x + cBox.width / 2, cBox.y + cBox.height / 2, { button: 'right' });
+        await expect(page.locator('.outliner-gantt-menu')).toHaveCount(1);
+        await page.evaluate(() => (window as any).Outliner.setViewMode('outliner'));
+        await expect(tree).toHaveAttribute('data-view-mode', 'outliner');
+        expect(await residue(page)).toEqual(CLEAN);
+        expect(await tree.getAttribute('style') || '').not.toContain('grid');
+        await expect(page.locator('.outliner-tree > .outliner-node')).toHaveCount(7);
+
+        // (2) ドラッグの途中でモードが変わっても、離したときに日付を変えない（document のリスナーが残らない）
+        await page.evaluate(() => (window as any).Outliner.setViewMode('database'));
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);   // .out が覚えている
+        const box = (await barOf(page, 'c').boundingBox())!;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2, { steps: 4 });
+        expect(await page.evaluate(() => (window as any).OutlinerGantt._hasDocumentListeners())).toBe(true);
+        await page.evaluate(() => (window as any).Outliner.setViewMode('mindmap'));
+        await page.mouse.up();
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-17']);
+        expect(await residue(page)).toEqual(CLEAN);
+        await expect(page.locator('svg.mindmap-svg')).toHaveCount(1);
+
+        // (3) モードのタグ: Mindmap → Outliner → Database（欄がまた出る）→ Mindmap（消える）
+        const btn = page.locator('.outliner-view-toggle-btn');
+        await btn.click(); // → outliner
+        await expect(tree).toHaveAttribute('data-view-mode', 'outliner');
+        expect(await residue(page)).toEqual(CLEAN);
+        await btn.click(); // → database
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        await expect(barOf(page, 'c')).toHaveCount(1);
+        expect(await misaligned(page)).toEqual([]);
+        await btn.click(); // → mindmap
+        expect(await residue(page)).toEqual(CLEAN);
+        await btn.click(); // → outliner
+        await btn.click(); // → database
+
+        // (4) 「ガントチャート」のボタンで隠す（メニューを開いたまま）。undo でまた出る
+        const dBox = (await barOf(page, 'd').boundingBox())!;
+        await page.mouse.click(dBox.x + 4, dBox.y + 4, { button: 'right' });
+        await expect(page.locator('.outliner-gantt-menu')).toHaveCount(1);
+        await toggleBtn(page).click();
+        expect(await residue(page)).toEqual(CLEAN);
+        await expect(tree).toHaveAttribute('data-view-mode', 'database');
+        expect(await tree.getAttribute('style') || '').toContain('display: grid');   // データベースビューの表の格子はそのまま
+        await page.locator('.outliner-tree > .outliner-node[data-id="c"] .outliner-text').click();
+        await undo(page);
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        await redoKey(page);
+        expect(await residue(page)).toEqual(CLEAN);
+        await undo(page);
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+
+        // (5) 欄を出した .out から新しい outliner へのファイル切替（updateData — setViewMode を通らない）
+        const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fx-gantt-')));
+        let fresh: unknown;
+        try {
+            const fm = new NotesFileManager(dir);
+            fm.loadStructure();
+            fresh = JSON.parse(fs.readFileSync(fm.createFile('fresh'), 'utf8'));
+            fm.dispose();
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+        const mBox = (await barOf(page, 'd').boundingBox())!;
+        await page.mouse.click(mBox.x + 4, mBox.y + 4, { button: 'right' });
+        await expect(page.locator('.outliner-gantt-menu')).toHaveCount(1);
+        await page.evaluate((x) => (window as any).__hostMessageHandler({ type: 'updateData', data: x, fileChangeId: 'gt-1', outFileKey: 'fresh.out' }), fresh);
+        await expect(tree).toHaveAttribute('data-view-mode', 'outliner');
+        expect(await residue(page)).toEqual(CLEAN);
+        expect(await tree.evaluate((t) => [(t as HTMLElement).style.display, (t as HTMLElement).style.gridTemplateColumns])).toEqual(['', '']);
+        await expect(page.locator('.outliner-view-toggle-btn .outliner-mode-label')).toHaveText('アウトライナーモード');
+        await expect(toggleBtn(page)).toBeHidden();
+        // Enter で次のノードが下に（表の格子が残っていない）
+        await page.locator('.outliner-node .outliner-text').first().click();
+        await page.keyboard.type('one');
+        await page.keyboard.press('Enter');
+        const boxes = await page.$$eval('.outliner-node', (ns) => ns.map((n) => { const r = n.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y) }; }));
+        expect(boxes[1].x).toBe(boxes[0].x);
+        expect(boxes[1].y).toBeGreaterThan(boxes[0].y);
+    });
+
+    test('GDB-AC-1 in a narrow editor the ガントチャート button shrinks (its label is cut short, at the end only the icon) so every button of the search row stays inside it and can be pressed; the full name stays in title / aria-label', async ({ page }) => {
+        // 幅 700px（Notes で右のページの欄を開いた・エディタを分割した幅）。ボタンが縮まないと、行の中身は 733px になり、メニュー（⋯）
+        // などが行の右の外に出て押せない
+        await page.setViewportSize({ width: 700, height: 600 });
+        await boot(page, shown(plan()));
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        const row = () => page.evaluate(() => {
+            const bar = document.querySelector('.outliner-search-bar') as HTMLElement;
+            const br = bar.getBoundingClientRect();
+            const outside = Array.from(bar.querySelectorAll(':scope > button')).filter((b) => (b as HTMLElement).offsetParent !== null)
+                .filter((b) => b.getBoundingClientRect().right > br.right + 0.5).map((b) => b.className);
+            const g = bar.querySelector('.outliner-gantt-toggle-btn') as HTMLElement;
+            const icon = g.querySelector('svg')!.getBoundingClientRect(), gr = g.getBoundingClientRect();
+            const label = g.querySelector('.outliner-gantt-toggle-label') as HTMLElement;
+            return {
+                outside, overflow: bar.scrollWidth > bar.clientWidth + 1,
+                iconInside: icon.left >= gr.left - 0.5 && icon.right <= gr.right + 0.5,
+                labelCut: label.scrollWidth > label.clientWidth, labelText: label.textContent,
+            };
+        });
+        let r = await row();
+        expect(r).toEqual({ outside: [], overflow: false, iconInside: true, labelCut: true, labelText: JA.outlinerGanttToggle });
+        await expect(toggleBtn(page)).toHaveAttribute('title', JA.outlinerGanttHide);
+        await expect(toggleBtn(page)).toHaveAttribute('aria-label', JA.outlinerGanttHide);
+        // 一番右のメニュー（⋯）も押せる（画面の中）
+        await page.locator('.outliner-menu-btn').click();
+        await page.keyboard.press('Escape');
+        // 縮んだボタンも押せる（隠す → 出す）。隠している間も収まる
+        await toggleBtn(page).click();
+        await expect(page.locator('.outliner-gantt')).toHaveCount(0);
+        r = await row();
+        expect(r.outside).toEqual([]);
+        expect(r.overflow).toBe(false);
+        await toggleBtn(page).click();
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        // 広い画面では文字を全部出す（切らない）
+        await page.setViewportSize({ width: 1280, height: 760 });
+        await expect.poll(async () => (await row()).labelCut).toBe(false);
+        expect((await row()).outside).toEqual([]);
+    });
+
+    test('GDB-AC-1 a change from outside or an S3 sync that removed the start / end columns (another computer, the chart hidden there) is not undone on this screen: the columns are not added back or written by an unrelated edit, until a date is written in the chart (that adds them, in the same undo)', async ({ page }) => {
+        await boot(page, shown(plan()));
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        const ids = async () => ((await saved(page)).columns as any[]).map((c) => c.id);
+        expect(await ids()).toEqual(['col_outliner', 'c_s', 'c_e', 'col_gantt_assignee']);
+        // ほかの機械: 欄を隠して（ふつうの列）開始日・終了日の列を消した（値も一緒に消える）
+        const remote: any = await saved(page);
+        remote.columns = remote.columns.filter((c: any) => c.id !== 'c_s' && c.id !== 'c_e');
+        Object.values(remote.nodes).forEach((n: any) => { if (n.columnValues) { delete n.columnValues.c_s; delete n.columnValues.c_e; } });
+        delete remote.gantt.show;
+        remote.nodes.d.text = 'Release (remote)';
+        const writes = () => page.evaluate(() => (window as any).__testApi.messages.filter((m: any) => m.type === 'syncData').length);
+        const w0 = await writes();
+        await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d }), remote);
+        await expect(outlineCell(page, 'd').locator('.outliner-text')).toHaveText('Release (remote)', { timeout: 5000 });
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);   // この画面では欄は出したまま（keepViewSettings）
+        await expect(page.locator('.outliner-gantt-bar')).toHaveCount(0);   // 日付は消えた
+        expect(await ids()).toEqual(['col_outliner', 'col_gantt_assignee']);   // 消された列を作り直さない
+        await expect(page.locator('.outliner-tree > .outliner-col-header .outliner-col-header-label')).toHaveText(['Outline', '担当者']);
+        expect(await writes()).toBe(w0);
+        // 関係のない編集のあとも、消された列を disk に書き戻さない
+        await outlineCell(page, 'c').locator('.outliner-text').dblclick();
+        await page.keyboard.press('End');
+        await page.keyboard.type('!');
+        await page.keyboard.press('Escape');
+        await page.evaluate(() => (window as any).Outliner.flushSync());
+        let sent = JSON.parse(await page.evaluate(() => (window as any).__testApi.lastSyncData));
+        expect(sent.nodes.c.text).toBe('Test!');
+        expect(sent.columns.map((c: any) => c.id)).toEqual(['col_outliner', 'col_gantt_assignee']);
+        // S3 同期の結果も同じ（列を足さない）
+        await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'sync-applied', data: d }), { ...remote, title: 'Synced' });
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        expect(await ids()).toEqual(['col_outliner', 'col_gantt_assignee']);
+        await outlineCell(page, 'x').locator('.outliner-text').dblclick();
+        await page.keyboard.type('?');
+        await page.keyboard.press('Escape');
+        await page.evaluate(() => (window as any).Outliner.flushSync());
+        sent = JSON.parse(await page.evaluate(() => (window as any).__testApi.lastSyncData));
+        expect(sent.title).toBe('Synced');
+        expect(sent.columns.map((c: any) => c.id)).toEqual(['col_outliner', 'col_gantt_assignee']);
+        // 欄でバーを引く（日付を書く操作）と、そこで開始日・終了日の列を足す（その操作と同じ undo）
+        const y = await rowY(page, 'y');
+        await drag(page, { x: await dayX(page, '2026-12-10'), y }, { x: await dayX(page, '2026-12-11'), y });
+        expect(await ids()).toEqual(['col_outliner', 'col_gantt_assignee', 'col_gantt_start', 'col_gantt_end']);
+        expect(await datesOf(page, 'y')).toEqual(['2026-12-10', '2026-12-11']);
+        await page.locator('.outliner-gantt').focus();
+        await undo(page);
+        expect(await ids()).toEqual(['col_outliner', 'col_gantt_assignee']);
+        await expect(page.locator('.outliner-gantt-bar')).toHaveCount(0);
+    });
+});
+
+async function redoKey(page: Page): Promise<void> {
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+}
+
+// ─────────────────────────────── GT-AC-1（spec 20261207-1301 — 今の形） ───────────────────────────────
+
+test.describe('GT-AC-1 columns', () => {
     test('GT-AC-1 same-name columns are used (also an English "Start date"); a same-name column of another type is not; using columns that have values is told once; the columns can be switched later', async ({ page }) => {
         const data = {
-            version: 1, title: 'Board', rootIds: ['n1', 'n2'],
+            version: 1, title: 'Board', rootIds: ['n1', 'n2'], viewMode: 'database',
             columns: [
                 { id: 'col_outliner', type: 'outliner', name: 'Outline', width: 300 },
                 { id: 'c_txt', type: 'text', name: '終了日', width: 120 },         // 名前は同じだが Date ではない → 使わない
@@ -212,41 +543,43 @@ test.describe('GT-AC-1 columns and switching modes', () => {
             },
         };
         await boot(page, data);
-        await toGantt(page);
-        // 決まるのは描くときだけ（書くのは日付を書くとき）。終了日は同じ名前の Text の列と別の名前の新しい列（まだ足さない）
+        await showGantt(page);
+        // 出すときに決めて書く。終了日は同じ名前の Text の列ではなく、別の名前の新しい列（表の右の端に足す）
         let d = await saved(page);
-        expect(d).not.toHaveProperty('gantt');
-        expect(d.columns).toHaveLength(5);
-        await expect(page.locator('.outliner-gantt-head-left .outliner-gantt-head-cell')).toHaveText(['タスク', 'Start date', '終了日 2', '担当者']);
-        // 値の入っている既にある列を使うときは、最初に知らせる
+        expect(d.gantt).toEqual({ show: true, start: 'c_s', end: 'col_gantt_end', assignee: 'c_who' });
+        expect(d.columns.map((c: any) => [c.id, c.name])).toEqual([
+            ['col_outliner', 'Outline'], ['c_txt', '終了日'], ['c_s', 'Start date'], ['c_due', '締め切り'], ['c_who', '担当者'], ['col_gantt_end', '終了日 2'],
+        ]);
+        // 値の入っている既にある列を使うときは、初めて使ったときに知らせる
         await expect(page.locator('.outliner-gantt-toast')).toHaveClass(/is-visible/);
         await expect(page.locator('.outliner-gantt-toast')).toHaveText(JA.outlinerGanttUsingColumns.replace('{columns}', 'Start date / 担当者'));
-        // 担当者は左の表と、バーの右に出る
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="n1"] .outliner-gantt-cell-assignee .outliner-chip')).toHaveText('@ana');
-        await expect(barOf(page, 'n1')).toHaveCount(0); // 終了日がまだ無い
-
+        // 担当者はバーの文字のあとに（表では担当者の列）
+        await expect(barOf(page, 'n1')).toHaveCount(0); // 終了日（新しい列）がまだ空
         // 「使う列」で終了日を「締め切り」に切り替える → そのままバーになる
         await page.locator('.outliner-gantt-columns-btn').click();
         await page.locator('.outliner-gantt-colmap-select[data-role="end"]').selectOption('c_due');
         await expect(barOf(page, 'n1')).toHaveAttribute('data-end', '2026-12-12');
         await expect(barOf(page, 'n2')).toHaveAttribute('data-start', '2026-12-10');
+        await expect(barOf(page, 'n1').locator('.outliner-gantt-bar-assignee')).toHaveText('@ana');
         d = await saved(page);
         expect(d.gantt.end).toBe('c_due');
-        expect(d.columns).toHaveLength(5);
-        await expect(page.locator('.outliner-gantt-head-left .outliner-gantt-head-cell')).toHaveText(['タスク', 'Start date', '締め切り', '担当者']);
-        // 担当者を「なし」にすると列は消さず、次に Gantt にしても足さない
+        expect(d.columns).toHaveLength(6);   // 足した列は消さない（ふつうの列）
+        // 担当者を「なし」にすると列は消さず、隠して出し直しても足さない
         await page.locator('.outliner-gantt-columns-btn').click();
         await page.locator('.outliner-gantt-colmap-select[data-role="assignee"]').selectOption('');
-        await expect(page.locator('.outliner-gantt-cell-assignee')).toHaveCount(0);
-        await page.evaluate(() => { (window as any).Outliner.setViewMode('outliner'); (window as any).Outliner.setViewMode('gantt'); });
+        await expect(barOf(page, 'n1').locator('.outliner-gantt-bar-assignee')).toHaveCount(0);
+        await toggleBtn(page).click();
+        await toggleBtn(page).click();
         d = await saved(page);
         expect(d.gantt.assignee).toBeNull();
-        expect(d.columns).toHaveLength(5);
-        // 切り替えは undo で戻る
+        expect(d.columns).toHaveLength(6);
+        // 切り替えは undo で戻る（出す・隠すの 2 回を戻してから）
         await page.locator('.outliner-gantt').focus();
         await undo(page);
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="n1"] .outliner-gantt-cell-assignee .outliner-chip')).toHaveText('@ana');
-        expect((await saved(page)).gantt).toEqual({ end: 'c_due' });
+        await undo(page);
+        await undo(page);
+        await expect(barOf(page, 'n1').locator('.outliner-gantt-bar-assignee')).toHaveText('@ana');
+        expect((await saved(page)).gantt).toEqual({ show: true, start: 'c_s', end: 'c_due', assignee: 'c_who' });
     });
 
     test('GT-AC-1 an assignee column removed in Database Mode is not added back (the role becomes "none"); only exact column names in the 7 UI languages count as the same column', async ({ page }) => {
@@ -266,130 +599,56 @@ test.describe('GT-AC-1 columns and switching modes', () => {
         await page.click('.outliner-col-header[data-col-id="c_who"] .outliner-col-menu-btn');
         await page.click('.outliner-col-ctx-menu .outliner-col-ctx-remove');
         await expect(page.locator('.outliner-col-header[data-col-id="c_who"]')).toHaveCount(0);
-        await toGantt(page);
-        await expect(page.locator('.outliner-gantt-cell-assignee')).toHaveCount(0);
+        await showGantt(page);
         await moveBar(page, 'n1', 1); // 日付を書いても担当者の列は足さない
         const d = await saved(page);
         expect(d.columns.map((c: any) => c.id)).toEqual(['col_outliner', 'c_s', 'c_e', 'c_end']);
         expect(await datesOf(page, 'n1')).toEqual(['2026-12-09', '2026-12-10']);
         await page.locator('.outliner-gantt-columns-btn').click();
         await expect(page.locator('.outliner-gantt-colmap-select[data-role="assignee"]')).toHaveValue('');
-        // 終了日の列が消えたら、同じ名前の列を探す — 「End」は使わず、新しい「終了日」を（日付を書くときに）足す
+        // 終了日の列が消えたら（外の変更など）、同じ名前の列を探す — 「End」は使わず、新しい「終了日」を表に足す
         await page.evaluate(() => {
             const m = (window as any).Outliner.getModel();
             m.columns = m.columns.filter((c: any) => c.id !== 'c_e');
             (window as any).Outliner.setViewMode('outliner');
-            (window as any).Outliner.setViewMode('gantt');
+            (window as any).Outliner.setViewMode('database');
         });
-        await expect(page.locator('.outliner-gantt-head-left .outliner-gantt-head-cell')).toHaveText(['タスク', '開始日', '終了日']);
+        await expect(page.locator('.outliner-tree > .outliner-col-header .outliner-col-header-label')).toHaveText(['Outline', '開始日', 'End', '終了日']);
         expect(await page.evaluate(() => (window as any).OutlinerGantt.planColumns((window as any).Outliner.getModel()).end.id)).toBe('col_gantt_end');
-    });
-
-    test('GT-AC-1 leaving Gantt by any path leaves nothing behind (setViewMode, the mode tag, a file switch, a drag or a menu in progress)', async ({ page }) => {
-        await boot(page, plan());
-        await toGantt(page);
-        const tree = page.locator('.outliner-tree');
-        const residue = () => page.evaluate(() => ({
-            gantt: document.querySelectorAll('.outliner-gantt').length,
-            menu: document.querySelectorAll('.outliner-gantt-menu').length,
-            active: (window as any).OutlinerGantt.isActive(),
-            docListeners: (window as any).OutlinerGantt._hasDocumentListeners(),
-            inline: (document.querySelector('.outliner-tree') as HTMLElement).getAttribute('style') || '',
-        }));
-        const clean = { gantt: 0, menu: 0, active: false, docListeners: false, inline: '' };
-
-        // (1) 右クリックのメニューを開いたまま Outliner へ（document.body 直下のメニューも消える）
-        const cBox = (await barOf(page, 'c').boundingBox())!;
-        await page.mouse.click(cBox.x + cBox.width / 2, cBox.y + cBox.height / 2, { button: 'right' });
-        await expect(page.locator('.outliner-gantt-menu')).toHaveCount(1);
-        await page.evaluate(() => (window as any).Outliner.setViewMode('outliner'));
-        await expect(tree).toHaveAttribute('data-view-mode', 'outliner');
-        expect(await residue()).toEqual(clean);
-        await expect(page.locator('.outliner-tree > .outliner-node')).toHaveCount(7);
-
-        // (2) ドラッグの途中でモードが変わっても、離したときに日付を変えない（document のリスナーが残らない）
-        await toGantt(page);
-        const box = (await barOf(page, 'c').boundingBox())!;
-        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-        await page.mouse.down();
-        await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2, { steps: 4 });
-        expect(await page.evaluate(() => (window as any).OutlinerGantt._hasDocumentListeners())).toBe(true);
-        await page.evaluate(() => (window as any).Outliner.setViewMode('database'));
-        await page.mouse.up();
-        expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-17']);
-        const db = await residue();
-        expect({ ...db, inline: '' }).toEqual(clean);
-        expect(db.inline).toContain('display: grid'); // Database の格子はそのまま
-        // Gantt は描いただけでは列を足さない（担当者の列は、初めて日付を書くときに足す）
-        await expect(page.locator('.outliner-tree > .outliner-col-header')).toHaveCount(3);
-
-        // (3) Database → Mindmap → Gantt → Outliner（モードのタグ）: 前のモードのものが残らない
-        const btn = page.locator('.outliner-view-toggle-btn');
-        await btn.click(); // → mindmap
-        await expect(tree).toHaveAttribute('data-view-mode', 'mindmap');
-        await expect(page.locator('svg.mindmap-svg')).toHaveCount(1);
-        await btn.click(); // → gantt
-        await expect(tree).toHaveAttribute('data-view-mode', 'gantt');
-        await expect(page.locator('svg.mindmap-svg')).toHaveCount(0);
-        await expect(page.locator('.outliner-tree > .outliner-col-header')).toHaveCount(0);
-        expect(await tree.getAttribute('style') || '').toBe('');
-        await expect(barOf(page, 'c')).toHaveCount(1);
-        await btn.click(); // → outliner
-        expect(await residue()).toEqual(clean);
-
-        // (4) Gantt の .out から新しい outliner へのファイル切替（updateData — setViewMode を通らない）
-        await toGantt(page);
-        const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fx-gantt-')));
-        let fresh: unknown;
-        try {
-            const fm = new NotesFileManager(dir);
-            fm.loadStructure();
-            fresh = JSON.parse(fs.readFileSync(fm.createFile('fresh'), 'utf8'));
-            fm.dispose();
-        } finally {
-            fs.rmSync(dir, { recursive: true, force: true });
-        }
-        const mBox = (await barOf(page, 'd').boundingBox())!;
-        await page.mouse.click(mBox.x + 4, mBox.y + 4, { button: 'right' });
-        await expect(page.locator('.outliner-gantt-menu')).toHaveCount(1);
-        await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d, fileChangeId: 'gt-1', outFileKey: 'fresh.out' }), fresh);
-        await expect(tree).toHaveAttribute('data-view-mode', 'outliner');
-        expect(await residue()).toEqual(clean);
-        await expect(page.locator('.outliner-view-toggle-btn .outliner-mode-label')).toHaveText('アウトライナーモード');
-        // 戻ってきた Gantt の .out は Gantt で開く（保存した viewMode）
-        await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d, fileChangeId: 'gt-2', outFileKey: 'plan.out' }), { ...plan(), viewMode: 'gantt', gantt: { start: 'c_s', end: 'c_e', assignee: null } });
-        await expect(tree).toHaveAttribute('data-view-mode', 'gantt');
-        await expect(page.locator('.outliner-view-toggle-btn .outliner-mode-label')).toHaveText('ガントチャートモード');
-        await expect(barOf(page, 'a')).toHaveAttribute('data-start', '2026-12-07');
+        expect((await saved(page)).gantt.end).toBe('col_gantt_end');
     });
 });
 
-test('GT-AC-1 a change from outside (MCP) or an S3 sync whose data has another viewMode (an older version dropped it) keeps Gantt Mode and its scale — on screen and in what is saved', async ({ page }) => {
-    await boot(page, plan());
-    await toGantt(page);
+test('GT-AC-1 a change from outside (MCP) or an S3 sync whose data has another viewMode (an older version dropped it) keeps Database Mode, the chart and its scale — on screen and in what is saved', async ({ page }) => {
+    await boot(page, shown(plan()));
     await page.locator('.outliner-gantt-scale-btn[data-scale="week"]').click();
     await expect(page.locator('.outliner-gantt')).toHaveAttribute('data-scale', 'week');
     const older: any = await saved(page);
-    delete older.viewMode;                       // rc.12 以前が保存した（viewMode 'gantt' を知らない）
+    delete older.viewMode;                       // rc.12 以前が保存した（viewMode・gantt を知らない）
     delete older.gantt;
     older.nodes.c.text = 'Test (older version)';
     await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d }), older);
-    await expect(page.locator('.outliner-gantt-row[data-gantt-id="c"] .outliner-gantt-name')).toHaveText('Test (older version)', { timeout: 5000 });
-    await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'gantt');
+    await expect(outlineCell(page, 'c').locator('.outliner-text')).toHaveText('Test (older version)', { timeout: 5000 });
+    await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'database');
+    await expect(page.locator('.outliner-gantt')).toHaveCount(1);
     await expect(page.locator('.outliner-gantt')).toHaveAttribute('data-scale', 'week');
+    await expect(barOf(page, 'c').locator('.outliner-gantt-bar-text')).toHaveText('Test (older version)');
     let d = await saved(page);
-    expect(d.viewMode).toBe('gantt');
-    expect(d.gantt).toEqual({ scale: 'week' });
-    // S3 同期の結果（別の機械が Mindmap にしていた）
+    expect(d.viewMode).toBe('database');
+    expect(d.gantt.scale).toBe('week');
+    expect(d.gantt.show).toBe(true);
+    // S3 同期の結果（別の機械が Mindmap にして、欄を隠していた）
     await page.evaluate((x) => (window as any).__hostMessageHandler({ type: 'sync-applied', data: x }), { ...older, viewMode: 'mindmap', title: 'Synced' });
-    await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'gantt');
+    await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'database');
+    await expect(page.locator('.outliner-gantt')).toHaveCount(1);
     d = await saved(page);
     expect(d.title).toBe('Synced');
-    expect(d.viewMode).toBe('gantt');
-    expect(d.gantt).toEqual({ scale: 'week' });
+    expect(d.viewMode).toBe('database');
+    expect(d.gantt.scale).toBe('week');
+    expect(d.gantt.show).toBe(true);
 });
 
-test('GT-AC-1 the Notes webview (notesWebviewContent.ts の写しのハーネス) shows and edits Gantt Mode too, and leaves it cleanly', async ({ page }) => {
+test('GT-AC-1 the Notes webview (notesWebviewContent.ts の写しのハーネス) shows and edits the chart too, fits it in the pane without scrolling the outside, and leaves it cleanly', async ({ page }) => {
     await page.clock.setFixedTime(TODAY);
     await page.goto('/standalone-notes.html');
     await page.waitForFunction(() => (window as any).__testApi?.ready, undefined, { timeout: 8000 });
@@ -400,35 +659,37 @@ test('GT-AC-1 the Notes webview (notesWebviewContent.ts の写しのハーネス
         (window as any).__testApi.initOutliner(JSON.parse(JSON.stringify(d)));
     }, plan());
     await page.waitForTimeout(150);
-    await toGantt(page);
+    await showGantt(page);
     await expect(barOf(page, 'c')).toHaveAttribute('data-start', '2026-12-15');
-    // Gantt の面はノートの面の中に収まり、時間軸の中でスクロールする（外側の .outliner-scroll-content はスクロールしない）
+    // 欄はノートの面の中に収まり、表と欄の中でスクロールする（外側の .outliner-scroll-content はスクロールしない）
     const fits = await page.evaluate(() => {
         const g = document.querySelector('.outliner-gantt')!.getBoundingClientRect();
         const c = document.querySelector('.outliner-container')!.getBoundingClientRect();
-        return g.bottom <= c.bottom + 1 && g.top >= c.top;
+        const sc = document.querySelector('.outliner-scroll-content') as HTMLElement;
+        return { inside: g.bottom <= c.bottom + 1 && g.top >= c.top, outerScrolls: sc.scrollHeight > sc.clientHeight + 1, overflow: getComputedStyle(sc).overflowY };
     });
-    expect(fits).toBe(true);
+    expect(fits).toEqual({ inside: true, outerScrolls: false, overflow: 'clip' });
+    expect(await misaligned(page)).toEqual([]);
     await moveBar(page, 'c', 1);
     expect(await datesOf(page, 'c')).toEqual(['2026-12-16', '2026-12-18']);
+    await expect(tableCell(page, 'c', 'c_s')).toContainText('2026-12-16');   // 表の日付のセルも
     await page.evaluate(() => (window as any).Outliner.setViewMode('outliner'));
-    await expect(page.locator('.outliner-gantt')).toHaveCount(0);
-    expect(await page.evaluate(() => (window as any).OutlinerGantt.isActive())).toBe(false);
+    expect(await residue(page)).toEqual(CLEAN);
+    await expect(page.locator('.outliner-scroll-content > .outliner-tree')).toHaveCount(1);   // 表は元の場所（外側のスクロールの中）
     await expect(page.locator('.outliner-tree > .outliner-node')).toHaveCount(7);
 });
 
-// ─────────────────────────────── GT-AC-2 ───────────────────────────────
+// ─────────────────────────────── GT-AC-2（spec 20261207-1301 — 今の形） ───────────────────────────────
 
 test.describe('GT-AC-2 drawing, moving and stretching bars', () => {
     test('GT-AC-2 drag on the time axis draws a bar; dragging moves it; its ends stretch it (never past the other end); each gesture is one undo', async ({ page }) => {
-        await boot(page, plan());
-        await toGantt(page);
-        // 片方の日付だけ・日付なしのノードはバーを出さず、行だけ出す
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="x"]')).toHaveCount(1);
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="y"]')).toHaveCount(1);
+        await boot(page, shown(plan()));
+        // 片方の日付だけ・日付なしのノードはバーを出さず、行（の帯）だけ出す
+        await expect(laneOf(page, 'x')).toHaveCount(1);
+        await expect(laneOf(page, 'y')).toHaveCount(1);
         await expect(barOf(page, 'x')).toHaveCount(0);
         await expect(barOf(page, 'y')).toHaveCount(0);
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="x"] .outliner-gantt-cell-start')).toHaveText('2026-12-12');
+        await expect(tableCell(page, 'x', 'c_s')).toContainText('2026-12-12');
 
         // 引く: y の行を 12/10 → 12/13 へドラッグ
         const y = await rowY(page, 'y');
@@ -436,6 +697,7 @@ test.describe('GT-AC-2 drawing, moving and stretching bars', () => {
         await expect(barOf(page, 'y')).toHaveAttribute('data-start', '2026-12-10');
         await expect(barOf(page, 'y')).toHaveAttribute('data-end', '2026-12-13');
         expect(await datesOf(page, 'y')).toEqual(['2026-12-10', '2026-12-13']);
+        await expect(tableCell(page, 'y', 'c_e')).toContainText('2026-12-13');   // 表の日付のセルも
         // 開始日だけのノードも、引けば両方そろう（左へ引いても逆にならない）
         const yx = await rowY(page, 'x');
         await drag(page, { x: await dayX(page, '2026-12-16'), y: yx }, { x: await dayX(page, '2026-12-14'), y: yx });
@@ -471,27 +733,31 @@ test.describe('GT-AC-2 drawing, moving and stretching bars', () => {
         await undo(page);
         expect(await datesOf(page, 'y')).toEqual(['', '']);
         await expect(barOf(page, 'y')).toHaveCount(0);
-        // undo しても Gantt のまま・viewMode も gantt で保存される
-        await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'gantt');
-        expect((await saved(page)).viewMode).toBe('gantt');
+        // undo しても欄は出たまま・database + show で保存される（欄を出したのは開いたときから）
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        const d = await saved(page);
+        expect(d.viewMode).toBe('database');
+        expect(d.gantt.show).toBe(true);
         // Esc は操作をやめる（日付を変えない）
         box = (await barOf(page, 'c').boundingBox())!;
         await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
         await page.mouse.down();
         await page.mouse.move(box.x + box.width / 2 + 90, box.y + box.height / 2, { steps: 5 });
+        await expect(page.locator('.outliner-gantt-drag-tip')).toHaveText('2026-12-18 – 2026-12-20');   // 操作中の日付
         await page.keyboard.press('Escape');
         await page.mouse.up();
         expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-17']);
+        await expect(page.locator('.outliner-gantt-drag-tip')).toHaveCount(0);
     });
 
     test('GT-AC-2 the parent bar comes from its children and is not moved by hand; a parent without dated children uses its own dates', async ({ page }) => {
-        await boot(page, plan({ dates: { p: ['2026-11-01', '2026-11-02'] } }));
-        await toGantt(page);
+        await boot(page, shown(plan({ dates: { p: ['2026-11-01', '2026-11-02'] } })));
         const parent = barOf(page, 'p');
         await expect(parent).toHaveClass(/is-summary/);
         await expect(parent).toHaveAttribute('data-start', '2026-12-07');
         await expect(parent).toHaveAttribute('data-end', '2026-12-14');
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="p"] .outliner-gantt-cell-start')).toHaveText('2026-12-07');
+        // 表の日付のセルは今のまま（親自身の日付 — L-20261106-native-date-input）
+        await expect(tableCell(page, 'p', 'c_s')).toContainText('2026-11-01');
         // 親のバーを掴んで動かしても何も変わらない（子から自動）
         const before = await saved(page);
         const pb = (await parent.boundingBox())!;
@@ -509,18 +775,18 @@ test.describe('GT-AC-2 drawing, moving and stretching bars', () => {
         }
         await expect(parent).not.toHaveClass(/is-summary/);
         await expect(parent).toHaveAttribute('data-start', '2026-11-01');
-        // 折りたたむと子の行は出ず、親のバーは子から（隠れた子も数える）
+        // 折りたたむと（表の bullet）子の行は出ず、親のバーは子から（隠れた子も数える）
         await undo(page);
         await expect(parent).toHaveClass(/is-summary/);
-        await page.locator('.outliner-gantt-row[data-gantt-id="p"] .outliner-gantt-toggle').click();
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="a"]')).toHaveCount(0);
+        await outlineCell(page, 'p').locator('.outliner-bullet').click();
+        await expect(laneOf(page, 'a')).toHaveCount(0);
         await expect(parent).toHaveAttribute('data-end', '2026-12-16');
-        await expect(page.locator('.outliner-gantt-row')).toHaveCount(5);
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(5);
+        expect(await misaligned(page)).toEqual([]);
     });
 
     test('GT-AC-2 day / week / month scales and the today line; the scale is kept in the .out and not undone', async ({ page }) => {
-        await boot(page, plan());
-        await toGantt(page);
+        await boot(page, shown(plan()));
         const G = await page.evaluate(() => (window as any).OutlinerGantt.PX_PER_DAY);
         const width = async (id: string) => (await barOf(page, id).boundingBox())!.width;
         const todayLeft = async () => page.evaluate(() => {
@@ -575,121 +841,119 @@ test.describe('GT-AC-2 drawing, moving and stretching bars', () => {
         await expect(page.locator('.outliner-gantt')).toHaveAttribute('data-scale', 'week');
     });
 
-    test('GT-AC-2 tasks can be added and named without leaving Gantt Mode (+ タスクを追加 / double-click / Enter); IME composition does not end the edit; each is one undo', async ({ page }) => {
-        await boot(page, plan());
-        await toGantt(page);
-        await page.locator('.outliner-gantt-add').click();
-        const input = page.locator('.outliner-gantt-name-input');
-        await expect(input).toBeFocused();
-        await page.keyboard.type('Deploy');
-        // 変換を確定する Enter（isComposing）では終わらない
-        await input.evaluate((el) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, keyCode: 229, bubbles: true, cancelable: true } as any)));
-        await expect(input).toHaveCount(1);
+    test('GT-AC-2 tasks are added and named in the table (the Database Mode table itself — Enter adds a row); Enter / F2 in the chart edits the selected task\'s row; a new row gets a lane and a bar at once; each is one undo', async ({ page }) => {
+        await boot(page, shown(plan()));
+        // 表で y の行を編集して Enter = 下に行を足す（データベースビューと同じ）
+        await outlineCell(page, 'y').locator('.outliner-text').dblclick();
+        await page.keyboard.press('End');
         await page.keyboard.press('Enter');
-        await expect(input).toHaveCount(0);
+        await page.keyboard.type('Deploy');
         let d = await saved(page);
         const added = d.rootIds[d.rootIds.length - 1];
         expect(d.nodes[added]).toMatchObject({ text: 'Deploy', parentId: null, children: [], isPage: false, collapsed: false, subtext: '', images: [], filePath: null });
-        await expect(page.locator(`.outliner-gantt-row[data-gantt-id="${added}"] .outliner-gantt-name`)).toHaveText('Deploy');
-        // 足したタスクにすぐバーを引ける
+        await expect(laneOf(page, added)).toHaveCount(1);
+        expect(await misaligned(page)).toEqual([]);
+        // 足したタスクにすぐバーを引ける。バーにはノードの文字
         const y = await rowY(page, added);
         await drag(page, { x: await dayX(page, '2026-12-21'), y }, { x: await dayX(page, '2026-12-22'), y });
         expect(await datesOf(page, added)).toEqual(['2026-12-21', '2026-12-22']);
-        // 名前の書き換え: ダブルクリック（2 行目からは残す）・選んだ行の Enter
-        await page.evaluate(() => { const m = (window as any).Outliner.getModel(); m.nodes.c.text = 'Test\nnotes'; });
-        await page.locator('.outliner-gantt-row[data-gantt-id="c"] .outliner-gantt-name').dblclick();
-        await page.keyboard.press('ControlOrMeta+a');
-        await page.keyboard.type('QA #qa');
+        await expect(barOf(page, added).locator('.outliner-gantt-bar-text')).toHaveText('Deploy');
+        // 欄で行を選んで Enter = 表のその行の outline の列を編集（名前の書き換え）。F2 も同じ
+        await laneOf(page, 'd').click({ position: { x: 10, y: 5 } });
+        await expect(laneOf(page, 'd')).toHaveClass(/is-selected/);
+        await expect(outlineCell(page, 'd')).toHaveClass(/is-focused/);   // 表の行も選んだ色
         await page.keyboard.press('Enter');
-        d = await saved(page);
-        expect(d.nodes.c.text).toBe('QA #qa\nnotes');
-        expect(d.nodes.c.tags).toEqual(['#qa']);
-        await page.locator('.outliner-gantt-row[data-gantt-id="d"] .outliner-gantt-cell-start').click();
-        await page.keyboard.press('Enter');
-        await expect(input).toBeFocused();
+        await expect(outlineCell(page, 'd').locator('.outliner-text')).toBeFocused();
+        await page.keyboard.press('End');
         await page.keyboard.type(' v1');
-        await page.keyboard.press('Escape'); // やめる
-        expect((await saved(page)).nodes.d.text).toBe('Release');
-        // undo: 名前 → バー → 名前 → 追加
+        await page.keyboard.press('Escape');
+        await expect(barOf(page, 'd').locator('.outliner-gantt-bar-text')).toHaveText('Release v1');
+        await laneOf(page, 'c').click({ position: { x: 10, y: 5 } });
+        await page.keyboard.press('F2');
+        await expect(outlineCell(page, 'c').locator('.outliner-text')).toBeFocused();
+        await page.keyboard.press('Escape');
+        d = await saved(page);
+        expect(d.nodes.d.text).toBe('Release v1');
+        // undo: 名前 → バー → 足した行
+        await page.locator('.outliner-gantt').focus();
         await undo(page);
-        expect((await saved(page)).nodes.c.text).toBe('Test\nnotes');
+        expect((await saved(page)).nodes.d.text).toBe('Release');
         await undo(page);
         expect(await datesOf(page, added)).toEqual(['', '']);
         await undo(page);
-        expect((await saved(page)).nodes[added].text).toBe('');
         await undo(page);
         expect((await saved(page)).nodes[added]).toBeUndefined();
+        await expect(laneOf(page, added)).toHaveCount(0);
+        expect(await misaligned(page)).toEqual([]);
     });
 
-    test('GT-AC-2 rows are the shown nodes: search narrows them, the task filter hides done tasks, a scope shows its subtree', async ({ page }) => {
-        const data = plan();
-        (data.nodes as any).c.checked = true;
-        (data as any).taskFilter = 'active';
+    test('GT-AC-2 rows are the table\'s rows: search narrows them, the task filter hides done tasks, a scope shows its subtree; a link to a node selects its bar', async ({ page }) => {
+        const data: any = shown(plan());
+        data.nodes.c.checked = true;
+        data.taskFilter = 'active';
         await boot(page, data);
-        await toGantt(page);
-        await expect(page.locator('.outliner-gantt-row')).toHaveCount(6); // c（済み）は隠す
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="c"]')).toHaveCount(0);
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(6); // c（済み）は隠す
+        await expect(laneOf(page, 'c')).toHaveCount(0);
+        expect(await misaligned(page)).toEqual([]);
         await page.locator('.outliner-search-input').fill('Build');
         await page.locator('.outliner-search-input').press('Enter');
-        await expect(page.locator('.outliner-gantt-row')).toHaveCount(2); // 祖先 p + 一致した b
-        await expect(page.locator('.outliner-gantt-row.is-match')).toHaveCount(1);
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(2); // 祖先 p + 一致した b
+        expect(await misaligned(page)).toEqual([]);
         await page.locator('.outliner-search-input').fill('');
         await page.locator('.outliner-search-input').press('Enter');
-        await expect(page.locator('.outliner-gantt-row')).toHaveCount(6);
-        await page.evaluate(() => (window as any).Outliner.applyView({ viewMode: 'gantt', currentScope: { type: 'subtree', rootId: 'p' }, searchQuery: '', searchFocusMode: false }));
-        await expect(page.locator('.outliner-gantt-row')).toHaveCount(3);
-        await expect(page.locator('.outliner-gantt-row').first()).toHaveAttribute('data-gantt-id', 'p');
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(6);
+        await page.evaluate(() => (window as any).Outliner.applyView({ viewMode: 'database', currentScope: { type: 'subtree', rootId: 'p' }, searchQuery: '', searchFocusMode: false }));
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(3);
+        await expect(page.locator('.outliner-gantt-lane').first()).toHaveAttribute('data-gantt-id', 'p');
+        expect(await misaligned(page)).toEqual([]);
         // ノードへのリンク・検索の結果から来たら（jumpToNodeId）、スコープを外してその行を選ぶ（折りたたまれていれば開く）
         await page.evaluate(() => { const m = (window as any).Outliner.getModel(); m.nodes.p.collapsed = true; });
-        await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d, fileChangeId: 'gt-j', outFileKey: 'plan.out', jumpToNodeId: 'b' }), { ...(await saved(page)), viewMode: 'gantt' });
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="b"]')).toHaveClass(/is-selected/);
+        await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d, fileChangeId: 'gt-j', outFileKey: 'plan.out', jumpToNodeId: 'b' }), await saved(page));
         await expect(barOf(page, 'b')).toHaveClass(/is-selected/);
-        await expect(page.locator('.outliner-gantt-row')).toHaveCount(6);
+        await expect(laneOf(page, 'b')).toHaveClass(/is-selected/);
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(6);
     });
 
-    test('GT-AC-2 undo / redo in Gantt Mode keep a collapsed parent collapsed (and select a shown row)', async ({ page }) => {
-        await boot(page, plan());
-        await toGantt(page);
-        await page.locator('.outliner-gantt-row[data-gantt-id="a"] .outliner-gantt-cell-start').click();   // Design を選ぶ
-        await page.locator('.outliner-gantt-row[data-gantt-id="p"] .outliner-gantt-toggle').click();       // Phase 1 を畳む
-        await expect(page.locator('.outliner-gantt-row')).toHaveCount(5);
-        await moveBar(page, 'c', 2);                                                                       // 関係の無い Test を +2 日
+    test('GT-AC-2 undo / redo from the chart keep a collapsed parent collapsed, keep the focus on the chart (and select a shown row)', async ({ page }) => {
+        await boot(page, shown(plan()));
+        await laneOf(page, 'a').click({ position: { x: 10, y: 5 } });   // Design を選ぶ
+        await outlineCell(page, 'p').locator('.outliner-bullet').click();   // Phase 1 を畳む（表の bullet）
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(5);
+        await moveBar(page, 'c', 2);                                       // 関係の無い Test を +2 日
         expect(await datesOf(page, 'c')).toEqual(['2026-12-17', '2026-12-19']);
         await undo(page);
         expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-17']);
         expect((await saved(page)).nodes.p.collapsed).toBe(true);
-        await expect(page.locator('.outliner-gantt-row')).toHaveCount(5);
-        await expect(page.locator('.outliner-gantt-row.is-selected')).toHaveCount(1);
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(5);
+        await expect(page.locator('.outliner-gantt-lane.is-selected')).toHaveCount(1);
         expect(await page.evaluate(() => !!document.activeElement && !!(document.activeElement as HTMLElement).closest('.outliner-gantt'))).toBe(true);
-        await page.keyboard.press('ControlOrMeta+Shift+z');
+        await redoKey(page);
         expect(await datesOf(page, 'c')).toEqual(['2026-12-17', '2026-12-19']);
         expect((await saved(page)).nodes.p.collapsed).toBe(true);
-        await expect(page.locator('.outliner-gantt-row')).toHaveCount(5);
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(5);
     });
 
-    test('GT-AC-2 a change from outside (MCP) or an S3 sync redraws Gantt Mode without taking the focus; Gantt\'s own operations keep it on the chart', async ({ page }) => {
-        await boot(page, plan());
-        await toGantt(page);
-        await moveBar(page, 'c', 1);   // 自分の操作: 描き直しても面に focus が残る
+    test('GT-AC-2 a change from outside (MCP) or an S3 sync redraws the chart without calling focus(); the chart\'s own operations keep the focus on it', async ({ page }) => {
+        await boot(page, shown(plan()));
+        await moveBar(page, 'c', 1);   // 自分の操作: 描き直しても欄に focus が残る
         expect(await page.evaluate(() => !!(document.activeElement as HTMLElement).closest('.outliner-gantt'))).toBe(true);
         await page.evaluate(() => {
             const w = window as any;
             w.__ganttFocusCalls = 0;
             const orig = HTMLElement.prototype.focus;
             HTMLElement.prototype.focus = function (this: HTMLElement, ...args: any[]) {
-                if (this.closest && this.closest('.outliner-gantt')) { w.__ganttFocusCalls++; }
+                if (this.closest && (this.closest('.outliner-gantt') || this.closest('.outliner-tree'))) { w.__ganttFocusCalls++; }
                 return (orig as any).apply(this, args);
             };
         });
         const ext: any = await saved(page);
         ext.nodes.d.text = 'Release (by MCP)';
         await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d }), ext);
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="d"] .outliner-gantt-name')).toHaveText('Release (by MCP)', { timeout: 5000 });
+        await expect(barOf(page, 'd').locator('.outliner-gantt-bar-text')).toHaveText('Release (by MCP)', { timeout: 5000 });
         expect(await page.evaluate(() => (window as any).__ganttFocusCalls)).toBe(0);
-        expect(await page.evaluate(() => !!(document.activeElement as HTMLElement).closest('.outliner-gantt'))).toBe(false);
         ext.nodes.d.text = 'Release (synced)';
         await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'sync-applied', data: d }), ext);
-        await expect(page.locator('.outliner-gantt-row[data-gantt-id="d"] .outliner-gantt-name')).toHaveText('Release (synced)');
+        await expect(barOf(page, 'd').locator('.outliner-gantt-bar-text')).toHaveText('Release (synced)');
         expect(await page.evaluate(() => (window as any).__ganttFocusCalls)).toBe(0);
     });
 
@@ -700,24 +964,32 @@ test.describe('GT-AC-2 drawing, moving and stretching bars', () => {
         await page.evaluate(({ d, m }) => {
             Object.assign((window as any).__outlinerMessages, m);
             (window as any).__testApi.initOutliner(JSON.parse(JSON.stringify(d)), 'plan.out');
-        }, { d: { ...plan(), viewMode: 'gantt', gantt: { scale: 'week' } }, m: ES });
+        }, { d: shown({ ...plan(), gantt: { scale: 'week' } }), m: ES });
         await expect(page.locator('.outliner-gantt')).toHaveAttribute('data-scale', 'week');
         await expect(page.locator('.outliner-gantt-tick.is-today')).toHaveText('7/12');   // 12/9 を含む週は 12/7（月）から
         await expect(page.locator('.outliner-gantt-tick-top').filter({ hasText: /diciembre|dic/i }).first()).toBeVisible();
+        await expect(toggleBtn(page)).toHaveAttribute('title', ES.outlinerGanttHide);
     });
 
-    test('GT-AC-2 the shortcut list (Cmd+Shift+/) in Gantt Mode shows the Gantt keys, not the outliner ones', async ({ page }) => {
-        await boot(page, plan());
-        await toGantt(page);
-        await page.locator('.outliner-gantt-row[data-gantt-id="c"] .outliner-gantt-cell-start').click();
+    test('GT-AC-2 the shortcut list (Cmd+Shift+/) with the focus on the chart shows the Gantt keys; on the table it shows the Database keys', async ({ page }) => {
+        await boot(page, shown(plan()));
+        await laneOf(page, 'c').click({ position: { x: 10, y: 5 } });
         await page.keyboard.press('Meta+Shift+Slash');
         const hud = page.locator('#fractal-shortcut-hud');
         await expect(hud).toHaveCount(1);
-        const text = (await hud.textContent()) || '';
+        let text = (await hud.textContent()) || '';
         expect(text).toContain(JA.shortcutHudTitleGantt);
         expect(text).toContain('Rename the selected task');
         expect(text).toContain('Remove the selected dependency arrow');
         expect(text).not.toContain('New sibling node');
+        await page.keyboard.press('Escape');
+        await expect(hud).toHaveCount(0);
+        await tableCell(page, 'c', 'c_s').click();
+        await page.keyboard.press('Meta+Shift+Slash');
+        await expect(hud).toHaveCount(1);
+        text = (await hud.textContent()) || '';
+        expect(text).toContain(JA.shortcutHudTitleTable);
+        expect(text).not.toContain('Remove the selected dependency arrow');
     });
 });
 
@@ -736,7 +1008,7 @@ const arrow = (page: Page, from: string, to: string) => page.locator(`path.outli
 test.describe('GT-AC-3 dependencies', () => {
     test('GT-AC-3 dragging from the end of a bar to another bar makes an arrow; a successor that overlaps moves after its predecessor', async ({ page }) => {
         await boot(page, plan({ dates: { d: ['2026-12-16', '2026-12-18'] } }));
-        await toGantt(page);
+        await showGantt(page);
         await link(page, 'c', 'd'); // c: 12/15–17, d: 12/16–18（重なる）→ d は 12/18 から
         expect(await depsOf(page, 'd')).toEqual(['c']);
         await expect(arrow(page, 'c', 'd')).toHaveCount(1);
@@ -770,7 +1042,7 @@ test.describe('GT-AC-3 dependencies', () => {
     test('GT-AC-3 moving a predecessor pushes its successors along the chain so they do not overlap (also through a parent bar); one undo restores all', async ({ page }) => {
         // b → c → d（b 12/10–14、c 12/15–17、d 12/18–19）。x（開始日だけ・バーなし）は親 p（a + b）の後ろ
         await boot(page, plan({ deps: { c: ['b'], d: ['c'], x: ['p'] } }));
-        await toGantt(page);
+        await showGantt(page);
         await expect(arrow(page, 'b', 'c')).toHaveCount(1);
         await expect(arrow(page, 'c', 'd')).toHaveCount(1);
         // b（12/10–14）を +3 日 → 12/13–17。c は 12/18–20、d は 12/21–22（長さそのまま）
@@ -808,7 +1080,7 @@ test.describe('GT-AC-3 dependencies', () => {
 
     test('GT-AC-3 a link that would go round in a circle (or join a parent and its child) is refused with a message', async ({ page }) => {
         await boot(page, plan({ deps: { c: ['b'], d: ['c'] } }));
-        await toGantt(page);
+        await showGantt(page);
         const before = await saved(page);
         await link(page, 'd', 'b'); // b → c → d → b
         await expect(page.locator('.outliner-gantt-toast')).toHaveClass(/is-visible/);
@@ -840,7 +1112,7 @@ async function clickArrow(page: Page, from: string, to: string, button: 'left' |
 }
 
 test.describe('GT-AC-3 dependencies that became unusable, and the other paths that write dates or deps', () => {
-    test('GT-AC-3 a dependency made unusable afterwards (Tab puts the successor under its predecessor) is drawn as unused and not used: ±1 day moves exactly 1 day; it can be removed', async ({ page }) => {
+    test('GT-AC-3 a dependency made unusable afterwards (Tab in the table puts the successor under its predecessor) is drawn as unused and not used: ±1 day moves exactly 1 day; it can be removed', async ({ page }) => {
         const data = {
             version: 1, title: 'Plan', rootIds: ['a', 'r', 'q'],
             columns: [
@@ -855,15 +1127,15 @@ test.describe('GT-AC-3 dependencies that became unusable, and the other paths th
             },
         };
         await boot(page, data);
-        await toGantt(page);
+        await showGantt(page);
         await link(page, 'a', 'r');
         expect(await depsOf(page, 'r')).toEqual(['a']);
-        // Outliner Mode で Review design に Tab（Design の子になる）
-        await page.evaluate(() => (window as any).Outliner.setViewMode('outliner'));
-        await page.locator('.outliner-node[data-id="r"] .outliner-text').click();
+        // 欄を出したまま、表で Review design を編集して Tab（Design の子になる — データベースビューの表と同じ）
+        await outlineCell(page, 'r').locator('.outliner-text').dblclick();
         await page.keyboard.press('Tab');
         expect((await saved(page)).nodes.r.parentId).toBe('a');
-        await toGantt(page);
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        expect(await misaligned(page)).toEqual([]);
         await expect(arrow(page, 'a', 'r')).toHaveAttribute('data-invalid', 'family');
         await expect(arrow(page, 'a', 'r')).toHaveClass(/is-invalid/);
         await expect(arrow(page, 'r', 'q')).not.toHaveAttribute('data-invalid');
@@ -885,7 +1157,7 @@ test.describe('GT-AC-3 dependencies that became unusable, and the other paths th
 
     test('GT-AC-3 a circle kept by a merge (c → d and d → c) is drawn as unused and does not keep pushing: +1 day moves c by exactly 1 day; a valid successor is pushed once', async ({ page }) => {
         await boot(page, plan({ deps: { c: ['d'], d: ['c'], y: ['c'] }, dates: { y: ['2026-12-18', '2026-12-19'] } }));
-        await toGantt(page);
+        await showGantt(page);
         await expect(arrow(page, 'c', 'd')).toHaveAttribute('data-invalid', 'cycle');
         await expect(arrow(page, 'd', 'c')).toHaveAttribute('data-invalid', 'cycle');
         await expect(arrow(page, 'c', 'y')).not.toHaveAttribute('data-invalid');
@@ -909,7 +1181,7 @@ test.describe('GT-AC-3 dependencies that became unusable, and the other paths th
 
     test('GT-AC-3 linking to a parent bar moves its dated children; the parent\'s own (hidden) dates stay as they are', async ({ page }) => {
         await boot(page, plan({ dates: { p: ['2026-11-01', '2026-11-02'] } }));
-        await toGantt(page);
+        await showGantt(page);
         await link(page, 'c', 'p');   // c 12/15–17 → p（a 12/07–09 + b 12/10–14）は 12/18 から
         expect(await depsOf(page, 'p')).toEqual(['c']);
         expect(await datesOf(page, 'a')).toEqual(['2026-12-18', '2026-12-20']);
@@ -965,7 +1237,7 @@ test.describe('GT-AC-3 dependencies that became unusable, and the other paths th
         expect(b3.id).not.toBe('b');
         expect(d.nodes.c.gantt).toEqual({ deps: [b3.id] });
         expect(c2.id && d.nodes[c2.id].gantt).toEqual({ deps: [b3.id] });
-        await toGantt(page);
+        await showGantt(page);
         await expect(arrow(page, b3.id, 'c')).toHaveCount(1);
         await expect(arrow(page, b3.id, c2.id)).toHaveCount(1);
         await expect(arrow(page, c2.id, d2.id)).toHaveCount(1);
@@ -975,7 +1247,7 @@ test.describe('GT-AC-3 dependencies that became unusable, and the other paths th
         const future = { id: 'b', type: 'start-to-start', lagDays: 2 };
         const data: any = { ...plan({ deps: { d: [future, 'gone'] } }), gantt: { scale: 'quarter' } };
         await boot(page, data);
-        await toGantt(page);
+        await showGantt(page);
         await expect(page.locator('.outliner-gantt')).toHaveAttribute('data-scale', 'day');
         await link(page, 'c', 'd');
         expect(await depsOf(page, 'd')).toEqual([future, 'gone', 'c']);
@@ -986,11 +1258,11 @@ test.describe('GT-AC-3 dependencies that became unusable, and the other paths th
     });
 });
 
-test('GT-AC-2 Notes: md → back to the same Gantt .out keeps its scroll, and a Gantt .out first opened from md starts at today and fills the width (the outliner draws it before the md dispatcher shows it — the order of the real webview)', async ({ page }) => {
+test('GT-AC-2 Notes: md → back to the same .out with the chart keeps its scroll, and a .out with the chart first opened from md starts at today and fills the width (the outliner draws it before the md dispatcher shows it — the order of the real webview; an rc.13 / rc.14 Gantt Mode .out)', async ({ page }) => {
     await page.clock.setFixedTime(TODAY);
     await page.goto('/standalone-notes.html');
     await page.waitForFunction(() => (window as any).__testApi?.ready, undefined, { timeout: 8000 });
-    const ganttOut = { ...plan(), viewMode: 'gantt' };
+    const ganttOut = { ...plan(), viewMode: 'gantt' };   // rc.13・rc.14 の 4 つ目のモード = データベースビュー + 欄で開く
     await page.evaluate((d) => {
         const w = window as any;
         w.__testApi.initNotesPanel(
@@ -1028,10 +1300,708 @@ test('GT-AC-2 Notes: md → back to the same Gantt .out keeps its scroll, and a 
     await send({ type: 'updateData', kind: 'md', markdown: '# Page', filePath: '/n/page.md', fileChangeId: 'n6' });
     await send({ type: 'updateData', data: ganttOut, fileChangeId: 'n7', outFileKey: '/n/third.out' });
     await expect(page.locator('.outliner-container')).toBeVisible();
+    // 隠れている間は描けない（測れない）ので、見えた次の画面の更新で描く
     await expect.poll(() => page.evaluate(() => {
-        const c = document.querySelector('.outliner-gantt-canvas') as HTMLElement;
-        const b = document.querySelector('.outliner-gantt-body') as HTMLElement;
-        return c.offsetWidth >= b.clientWidth;
+        const c = document.querySelector('.outliner-gantt-canvas') as HTMLElement | null;
+        const b = document.querySelector('.outliner-gantt-body') as HTMLElement | null;
+        return !!c && !!b && b.clientWidth > 0 && c.offsetWidth >= b.clientWidth;
     })).toBe(true);
-    expect(await page.evaluate(() => (window as any).OutlinerGantt._hasDocumentListeners())).toBe(false);   // 見えるのを待つ observer も外れた
+    expect(await page.evaluate(() => (window as any).OutlinerGantt._hasDocumentListeners())).toBe(false);
+    expect(await misaligned(page)).toEqual([]);
+});
+
+// ─────────────────────────────── GDB-AC-2 ───────────────────────────────
+
+/** 行が多い計画（縦にスクロールする） */
+function longPlan(n = 40) {
+    const data: any = plan();
+    for (let i = 0; i < n; i++) {
+        const id = 'z' + i;
+        data.rootIds.push(id);
+        data.nodes[id] = N(id, null, [], 'Task ' + i, { columnValues: { c_s: '2026-12-1' + (i % 9), c_e: '2026-12-2' + (i % 9) } });
+    }
+    return data;
+}
+const rowHeight = (page: Page, id: string) => outlineCell(page, id).evaluate((c) => c.getBoundingClientRect().height);
+
+test.describe('GDB-AC-2 the table is the Database Mode table, and the chart keeps to its rows', () => {
+    test('GDB-AC-2 column width drag, adding a column, typing that wraps, Tab indent, collapse / expand, node drag and deleting a row all work in the table, and every lane keeps the position and height of its row', async ({ page }) => {
+        const data: any = shown(plan());
+        data.nodes.b.text = 'Build the whole thing with a long name that wraps in a narrow column';
+        await boot(page, data);
+        expect(await misaligned(page)).toEqual([]);
+        // 列幅の D&D（outline の列を狭く — 長い名前が折り返して行が高くなる）
+        const h0 = await rowHeight(page, 'b');
+        const handle = (await page.locator('.outliner-col-header[data-col-id="col_outliner"] .outliner-col-resize-handle').boundingBox())!;
+        // 掴むのは取っ手の左側（右側は隣の列の見出しの下 — データベースビューのまま）
+        await drag(page, { x: handle.x + 1, y: handle.y + handle.height / 2 }, { x: handle.x - 150, y: handle.y + handle.height / 2 });
+        expect((await saved(page)).columns[0].width).toBeLessThan(200);
+        await expect.poll(() => rowHeight(page, 'b')).toBeGreaterThan(h0 + 5);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        // 列の追加（列のメニュー → 右に列を追加）。足した列で 2 行の文字を打つ → 行が高くなる
+        await page.click('.outliner-col-header[data-col-id="c_e"] .outliner-col-menu-btn');
+        await page.locator('.outliner-col-ctx-menu .outliner-col-ctx-item').filter({ hasText: 'Insert column to the right' }).click();
+        await page.locator('.outliner-add-col-dialog .outliner-add-col-name').fill('Memo');
+        await page.locator('.outliner-add-col-dialog .outliner-add-col-submit').click();
+        await expect(page.locator('.outliner-tree > .outliner-col-header .outliner-col-header-label')).toHaveText(['Outline', '開始日', '終了日', 'Memo', '担当者']);
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        expect(await misaligned(page)).toEqual([]);
+        const memoId = (await saved(page)).columns[3].id;
+        const hd = await rowHeight(page, 'd');
+        await tableCell(page, 'd', memoId).dblclick();
+        await page.keyboard.type('first line');
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('second line');
+        await expect.poll(() => rowHeight(page, 'd')).toBeGreaterThan(hd + 5);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+        // Tab のインデント（編集モードの outline の列）: Test が Phase 1 の子になり、親のバーが伸びる
+        await outlineCell(page, 'c').locator('.outliner-text').dblclick();
+        await page.keyboard.press('Tab');
+        expect((await saved(page)).nodes.c.parentId).toBe('p');
+        await expect(barOf(page, 'p')).toHaveAttribute('data-end', '2026-12-17');
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        await page.keyboard.press('Shift+Tab');
+        expect((await saved(page)).nodes.c.parentId).toBeNull();
+        await expect(barOf(page, 'p')).toHaveAttribute('data-end', '2026-12-14');
+        await page.keyboard.press('Escape');
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        // 畳む・開く（表の bullet）
+        await outlineCell(page, 'p').locator('.outliner-bullet').click();
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(5);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        await outlineCell(page, 'p').locator('.outliner-bullet').click();
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(7);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        // ノードの D&D（bullet を掴んで Release を一番下へ）: 欄の行の並びも表のとおり
+        const b = (await outlineCell(page, 'd').locator('.outliner-bullet').boundingBox())!;
+        const tgt = (await outlineCell(page, 'y').boundingBox())!;
+        await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(b.x + 10, b.y + 30, { steps: 5 });
+        await page.mouse.move(tgt.x + 60, tgt.y + tgt.height * 0.85, { steps: 8 });
+        await page.mouse.up();
+        expect((await saved(page)).rootIds).toEqual(['p', 'c', 'x', 'y', 'd']);
+        await expect(page.locator('.outliner-gantt-lane').last()).toHaveAttribute('data-gantt-id', 'd');
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        // 行を消す（Cmd+クリックで行を選んで Delete — データベースビューと同じ）
+        await outlineCell(page, 'x').click({ modifiers: ['ControlOrMeta'] });
+        await page.keyboard.press('Delete');
+        expect((await saved(page)).nodes.x).toBeUndefined();
+        await expect(laneOf(page, 'x')).toHaveCount(0);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        // 行を足す（表で Enter）
+        await outlineCell(page, 'y').locator('.outliner-text').dblclick();
+        await page.keyboard.press('End');
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('New task');
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(7);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+    });
+
+    test('GDB-AC-2 dragging the border between the table and the chart changes the table width; the vertical scroll of the table and the chart moves together either way, rows stay aligned, and the table\'s own horizontal scroll does not move the chart', async ({ page }) => {
+        await boot(page, shown(longPlan()));
+        const tableW = () => page.locator('.outliner-tree').evaluate((t) => t.getBoundingClientRect().width);
+        const paneLeft = () => page.locator('.outliner-gantt').evaluate((g) => g.getBoundingClientRect().left);
+        const w0 = await tableW();
+        const sp = (await page.locator('.outliner-gantt-splitter').boundingBox())!;
+        await drag(page, { x: sp.x + sp.width / 2, y: sp.y + 300 }, { x: sp.x + sp.width / 2 - 150, y: sp.y + 300 });
+        expect(Math.abs((await tableW()) - (w0 - 150))).toBeLessThan(2);
+        expect(Math.abs((await paneLeft()) - (await page.locator('.outliner-tree').evaluate((t) => t.getBoundingClientRect().right)))).toBeLessThan(2);
+        await drag(page, { x: sp.x + sp.width / 2 - 150, y: sp.y + 300 }, { x: sp.x + sp.width / 2 - 50, y: sp.y + 300 });
+        expect(Math.abs((await tableW()) - (w0 - 50))).toBeLessThan(2);
+        expect(await misaligned(page)).toEqual([]);
+        // 縦のスクロール: 表の上でホイール → 欄もそろう
+        const scrolls = () => page.evaluate(() => ({
+            t: Math.round((document.querySelector('.outliner-tree') as HTMLElement).scrollTop),
+            b: Math.round((document.querySelector('.outliner-gantt-body') as HTMLElement).scrollTop),
+        }));
+        const tb = (await page.locator('.outliner-tree').boundingBox())!;
+        await page.mouse.move(tb.x + 100, tb.y + 300);
+        await page.mouse.wheel(0, 400);
+        await expect.poll(async () => { const s = await scrolls(); return s.t > 0 && s.t === s.b; }).toBe(true);
+        expect(await misaligned(page)).toEqual([]);
+        // 欄の上でホイール → 表もそろう
+        const before = (await scrolls()).t;
+        const gb = (await page.locator('.outliner-gantt-body').boundingBox())!;
+        await page.mouse.move(gb.x + 200, gb.y + 300);
+        await page.mouse.wheel(0, 300);
+        await expect.poll(async () => { const s = await scrolls(); return s.t > before && s.t === s.b; }).toBe(true);
+        expect(await misaligned(page)).toEqual([]);
+        // 見出しの行はどちらも上に残る（同じ高さ）
+        const heads = await page.evaluate(() => {
+            const th = document.querySelector('.outliner-tree > .outliner-col-header')!.getBoundingClientRect();
+            const gh = document.querySelector('.outliner-gantt-head')!.getBoundingClientRect();
+            const t = document.querySelector('.outliner-tree')!.getBoundingClientRect();
+            return { tableTop: Math.round(th.top - t.top), headTop: Math.round(gh.top - t.top), th: Math.round(th.height), gh: Math.round(gh.height) };
+        });
+        expect(heads).toEqual({ tableTop: 0, headTop: 0, th: heads.gh, gh: heads.gh });
+        expect(heads.gh).toBeGreaterThanOrEqual(44);
+        // 表の横のスクロールは表だけ（欄の時間軸は動かない）
+        const left0 = await page.locator('.outliner-gantt-body').evaluate((b) => b.scrollLeft);
+        await page.locator('.outliner-tree').evaluate((t) => { t.scrollLeft = 120; });
+        await page.waitForTimeout(50);
+        expect(await page.locator('.outliner-tree').evaluate((t) => t.scrollLeft)).toBeGreaterThan(0);
+        expect(await page.locator('.outliner-gantt-body').evaluate((b) => b.scrollLeft)).toBe(left0);
+        // 描き直しても（バーを動かす = 表ごと描き直す）縦の位置はそのまま
+        const top0 = (await scrolls()).t;
+        await moveBar(page, 'z30', 1);
+        await expect.poll(async () => (await scrolls()).t).toBe(top0);
+        expect((await scrolls()).b).toBe(top0);
+        expect(await misaligned(page)).toEqual([]);
+    });
+});
+
+/** 幅の広い列（Memo 420px）を足した計画 — 表の欄（入れ物の 6 割まで）より表が広く、表が横にスクロールする */
+function widePlan(data: any = plan()) {
+    return { ...data, columns: [...data.columns, { id: 'c_memo', type: 'text', name: 'Memo', width: 420 }] };
+}
+/** n 行の計画（日付・依存関係つき）。表で打つ・選ぶ・幅を変えるときに欄を作り直さないかを見る */
+function manyRows(n: number) {
+    const data: any = plan();
+    for (let i = 0; i < n; i++) {
+        const id = 'n' + i;
+        data.rootIds.push(id);
+        data.nodes[id] = N(id, null, [], 'Task ' + i, {
+            columnValues: { c_s: '2026-12-' + String(10 + (i % 9)).padStart(2, '0'), c_e: '2026-12-' + String(20 + (i % 9)) },
+            ...(i > 0 && i % 2 === 0 ? { gantt: { deps: ['n' + (i - 1)] } } : {}),
+        });
+    }
+    return data;
+}
+/** standalone-notes.html（本番の notesWebviewContent.ts と同じ 3 段 — .outliner-container > .outliner-scroll-content > … > .outliner-tree）で開く */
+async function bootNotes(page: Page, data: unknown, key = '/n/plan.out'): Promise<void> {
+    await page.clock.setFixedTime(TODAY);
+    await page.goto('/standalone-notes.html');
+    await page.waitForFunction(() => (window as any).__testApi?.ready, undefined, { timeout: 8000 });
+    await page.evaluate(({ d, m, k }) => {
+        const w = window as any;
+        Object.assign(w.__outlinerMessages, m);
+        w.__testApi.initNotesPanel([{ filePath: k, title: 'Plan', id: 'outPlan' }], k,
+            { version: 1, rootIds: ['outPlan'], items: { outPlan: { type: 'file', id: 'outPlan', title: 'Plan', ext: 'out' } } });
+        w.__testApi.initOutliner(JSON.parse(JSON.stringify(d)));
+    }, { d: data, m: JA, k: key });
+    await page.waitForTimeout(150);
+}
+
+test.describe('GDB-AC-2 the chart follows the table without getting in its way (menus, popups, sizes, scroll positions)', () => {
+    test('GDB-AC-2 the right-click menu on a bar stays open when selecting that row changes a row height (a multi-line subtext shown in full ↔ its preview), and the rows stay aligned; the Columns panel stays open when the .out is changed from outside', async ({ page }) => {
+        const data: any = shown(plan());
+        data.nodes.b.subtext = 'line 1\nline 2\nline 3\nline 4';
+        await boot(page, data);
+        await laneOf(page, 'b').click({ position: { x: 10, y: 5 } });   // b を選ぶ = subtext を全文（行が高くなる）
+        await expect.poll(() => rowHeight(page, 'b')).toBeGreaterThan(60);
+        // 別のバーを右クリック: 選んだ行が c に替わり、b の行は短くなる（行の高さが変わる）— メニューは閉じない
+        const hb = await rowHeight(page, 'b');
+        const box = (await barOf(page, 'c').boundingBox())!;
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
+        await expect.poll(() => rowHeight(page, 'b')).toBeLessThan(hb - 10);
+        await page.waitForTimeout(200);   // 行の高さの変化の次の画面の更新が済む
+        await expect(page.locator('.outliner-gantt-menu')).toHaveCount(1);
+        await expect(laneOf(page, 'c')).toHaveClass(/is-selected/);
+        expect(await misaligned(page)).toEqual([]);
+        // メニューはそのまま使える（日付を消す）
+        await page.locator('.outliner-gantt-menu .outliner-context-menu-item').click();
+        expect(await datesOf(page, 'c')).toEqual(['', '']);
+        // 「使う列」の面: 外の変更（MCP）で描き直しても閉じない
+        await page.locator('.outliner-gantt-columns-btn').click();
+        await expect(page.locator('.outliner-gantt-colmap')).toHaveCount(1);
+        const ext: any = await saved(page);
+        ext.nodes.d.text = 'Release (MCP)';
+        await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d }), ext);
+        await expect(barOf(page, 'd').locator('.outliner-gantt-bar-text')).toHaveText('Release (MCP)', { timeout: 5000 });
+        await expect(page.locator('.outliner-gantt-colmap')).toHaveCount(1);
+        await page.locator('.outliner-gantt-colmap-select[data-role="end"]').selectOption('c_s');   // 選べる（開始日と入れ替え）
+        expect((await saved(page)).gantt).toMatchObject({ start: 'c_e', end: 'c_s' });
+    });
+
+    test('GDB-AC-2 the Columns panel stays inside the chart area at any width (moved left instead of being cut off), so all three selects can be used', async ({ page }) => {
+        await boot(page, shown(plan()));
+        for (const w of [800, 900, 1100, 1280]) {
+            await page.setViewportSize({ width: w, height: 700 });
+            await page.waitForTimeout(100);
+            await page.locator('.outliner-gantt-columns-btn').click();
+            const r = await page.evaluate(() => {
+                const s = document.querySelector('.outliner-gantt-split')!.getBoundingClientRect();
+                const p = document.querySelector('.outliner-gantt-colmap')!.getBoundingClientRect();
+                const sels = Array.from(document.querySelectorAll('.outliner-gantt-colmap-select')).map((e) => e.getBoundingClientRect());
+                return { inside: p.left >= s.left - 0.5 && p.right <= s.right + 0.5, selectsInside: sels.every((b) => b.right <= s.right + 0.5 && b.left >= s.left - 0.5) };
+            });
+            expect({ w, ...r }).toEqual({ w, inside: true, selectsInside: true });
+            await page.keyboard.press('Escape');
+            await expect(page.locator('.outliner-gantt-colmap')).toHaveCount(0);
+        }
+        // 狭い幅でも select を選べる
+        await page.setViewportSize({ width: 900, height: 700 });
+        await page.locator('.outliner-gantt-columns-btn').click();
+        await page.locator('.outliner-gantt-colmap-select[data-role="assignee"]').selectOption('');
+        expect((await saved(page)).gantt.assignee).toBeNull();
+    });
+
+    test('GDB-AC-2 node drag in a table scrolled sideways (the table itself scrolls while the chart is shown) drops at the depth under the pointer', async ({ page }) => {
+        await boot(page, shown(widePlan()));
+        const tree = page.locator('.outliner-tree');
+        await tree.evaluate((t) => { t.scrollLeft = 24; });   // 1 段（24px）横にスクロール
+        expect(await tree.evaluate((t) => t.scrollLeft)).toBe(24);
+        // Release（d）を Build（b — Phase 1 の子・深さ 1）の行の下半分へ、Build の bullet の x（深さ 1）で落とす → Phase 1 の子（Build の後ろ）
+        const src = (await outlineCell(page, 'd').locator('.outliner-bullet').boundingBox())!;
+        const bb = (await outlineCell(page, 'b').locator('.outliner-bullet').boundingBox())!;
+        const row = (await outlineCell(page, 'b').boundingBox())!;
+        await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(src.x + 10, src.y - 20, { steps: 5 });
+        await page.mouse.move(bb.x + bb.width / 2, row.y + row.height * 0.85, { steps: 8 });
+        await page.mouse.up();
+        const d = await saved(page);
+        expect(d.nodes.p.children).toEqual(['a', 'b', 'd']);
+        expect(d.rootIds).toEqual(['p', 'c', 'x', 'y']);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+    });
+
+    test('GDB-AC-2 typing in the table, moving the selection with ↓ and resizing the window do not rebuild the chart (bars stay the same elements; only the typed bar\'s text changes) — 1000 rows', async ({ page }) => {
+        await boot(page, shown(manyRows(1000)));
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(1007);
+        await page.evaluate(() => {
+            const w = window as any;
+            w.__mut = { body: 0, bars: 0 };
+            new MutationObserver((ms) => { w.__mut.body += ms.length; }).observe(document.querySelector('.outliner-gantt-body')!, { childList: true });
+            new MutationObserver((ms) => { w.__mut.bars += ms.length; }).observe(document.querySelector('.outliner-gantt-bars')!, { childList: true });
+            w.__bar7 = document.querySelector('.outliner-gantt-bar[data-gantt-id="n7"]');
+            w.__lane7 = document.querySelector('.outliner-gantt-lane[data-gantt-id="n7"]');
+        });
+        const state = () => page.evaluate(() => {
+            const w = window as any;
+            return { ...w.__mut, barKept: w.__bar7.isConnected, laneKept: w.__lane7.isConnected };
+        });
+        // 表の outline の列で打つ: そのバーの文字だけ変わる
+        await outlineCell(page, 'n5').locator('.outliner-text').dblclick();
+        await page.keyboard.press('End');
+        await page.keyboard.type(' abc');
+        await expect(barOf(page, 'n5').locator('.outliner-gantt-bar-text')).toHaveText('Task 5 abc');
+        await expect(barOf(page, 'n5')).toHaveAttribute('title', /^Task 5 abc /);
+        await page.waitForTimeout(100);
+        expect(await state()).toEqual({ body: 0, bars: 0, barKept: true, laneKept: true });
+        // IME の変換中は欄を合わせない（確定の compositionend で 1 回 — そのバーの文字だけ）
+        const client = await page.context().newCDPSession(page);
+        await client.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 229, key: 'Process', code: 'KeyA' });
+        await client.send('Input.imeSetComposition', { text: 'て', selectionStart: 1, selectionEnd: 1 });
+        await client.send('Input.imeSetComposition', { text: 'てす', selectionStart: 2, selectionEnd: 2 });
+        await page.waitForTimeout(150);
+        await expect(barOf(page, 'n5').locator('.outliner-gantt-bar-text')).toHaveText('Task 5 abc');
+        await client.send('Input.insertText', { text: 'テスト' });
+        await client.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 229, key: 'Process', code: 'KeyA' });
+        await client.detach();
+        await expect(barOf(page, 'n5').locator('.outliner-gantt-bar-text')).toHaveText('Task 5 abcテスト');
+        expect(await state()).toEqual({ body: 0, bars: 0, barKept: true, laneKept: true });
+        // 選択モードで ↓: 選んだ行の帯・バーの印だけ付け替える
+        await page.keyboard.press('Escape');
+        for (let i = 0; i < 4; i++) { await page.keyboard.press('ArrowDown'); }
+        await expect(laneOf(page, 'n9')).toHaveClass(/is-selected/);
+        await expect(barOf(page, 'n9')).toHaveClass(/is-selected/);
+        await expect(page.locator('.outliner-gantt-lane.is-selected')).toHaveCount(1);
+        await expect(page.locator('.outliner-gantt-bar.is-selected')).toHaveCount(1);
+        expect(await state()).toEqual({ body: 0, bars: 0, barKept: true, laneKept: true });
+        // ウィンドウの幅を変える（時間軸は足りている）: 作り直さない
+        await page.setViewportSize({ width: 1240, height: 760 });
+        await page.waitForTimeout(150);
+        await page.setViewportSize({ width: 1200, height: 760 });
+        await page.waitForTimeout(150);
+        expect((await state()).body).toBe(0);
+        expect(await misaligned(page)).toEqual([]);
+    });
+
+    test('GDB-AC-2 a border drag ends when the button is found released (it was released outside the webview): the table width stops following and no document listener is left; pointercancel ends it too', async ({ page }) => {
+        await boot(page, shown(longPlan()));
+        const tableW = () => page.locator('.outliner-tree').evaluate((t) => Math.round(t.getBoundingClientRect().width));
+        const sp = (await page.locator('.outliner-gantt-splitter').boundingBox())!;
+        const x = sp.x + sp.width / 2, y = sp.y + 300;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x - 40, y, { steps: 3 });
+        const w1 = await tableW();
+        expect(await page.evaluate(() => (window as any).OutlinerGantt._hasDocumentListeners())).toBe(true);
+        // webview の外で離して戻ってきた: ボタンは離れている（buttons = 0）
+        await page.evaluate(({ cx, cy }) => document.dispatchEvent(new PointerEvent('pointermove', { clientX: cx, clientY: cy, buttons: 0, bubbles: true })), { cx: x - 300, cy: y });
+        expect(await tableW()).toBe(w1);
+        expect(await page.evaluate(() => (window as any).OutlinerGantt._hasDocumentListeners())).toBe(false);
+        await page.mouse.move(x - 200, y, { steps: 2 });
+        await page.mouse.up();
+        expect(await tableW()).toBe(w1);
+        // pointercancel でも終わる
+        await page.mouse.move(x - 40, y);
+        await page.mouse.down();
+        await page.mouse.move(x - 80, y, { steps: 3 });
+        const w2 = await tableW();
+        await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })));
+        expect(await page.evaluate(() => (window as any).OutlinerGantt._hasDocumentListeners())).toBe(false);
+        await page.mouse.move(x - 250, y, { steps: 2 });
+        await page.mouse.up();
+        expect(await tableW()).toBe(w2);
+        expect(await misaligned(page)).toEqual([]);
+    });
+
+    test('GDB-AC-2 Enter in the chart on a table scrolled sideways brings the edited outline cell into view (typing is never in a hidden cell)', async ({ page }) => {
+        await boot(page, shown(widePlan()));
+        const tree = page.locator('.outliner-tree');
+        await tree.evaluate((t) => { t.scrollLeft = t.scrollWidth; });   // 右の端まで（outline の列 300px は全部隠れる）
+        expect(await tree.evaluate((t) => t.scrollLeft)).toBeGreaterThan(320);
+        await laneOf(page, 'c').click({ position: { x: 10, y: 5 } });
+        await page.keyboard.press('Enter');
+        await expect(outlineCell(page, 'c').locator('.outliner-text')).toBeFocused();
+        const r = await page.evaluate(() => {
+            const t = document.querySelector('.outliner-tree')!.getBoundingClientRect();
+            const e = (document.activeElement as HTMLElement).getBoundingClientRect();
+            return { left: e.left >= t.left - 1, right: e.right <= t.right + 1 };
+        });
+        expect(r).toEqual({ left: true, right: true });
+        await page.keyboard.press('End');
+        await page.keyboard.type(' v2');
+        await page.keyboard.press('Escape');
+        expect((await saved(page)).nodes.c.text).toBe('Test v2');
+    });
+
+    test('GDB-AC-2 pressing a lane or a bar in the chart closes the table\'s column menu (popups that close on a press outside them)', async ({ page }) => {
+        await boot(page, shown(plan()));
+        const openColMenu = async () => {
+            await page.click('.outliner-col-header[data-col-id="c_s"] .outliner-col-menu-btn');
+            await expect(page.locator('.outliner-col-ctx-menu')).toHaveCount(1);
+            // 列のメニューは外側の押下を見るリスナーを次の task（setTimeout 0）で付ける。それより後の task まで待つ（人の操作より速い
+            // 押下を、ブラウザが入力を先に処理すると取りこぼす — 重いときのテストだけの競走）
+            await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
+        };
+        await openColMenu();
+        await laneOf(page, 'y').click({ position: { x: 30, y: 5 } });
+        await expect(page.locator('.outliner-col-ctx-menu')).toHaveCount(0);
+        await openColMenu();
+        const box = (await barOf(page, 'c').boundingBox())!;
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await expect(page.locator('.outliner-col-ctx-menu')).toHaveCount(0);
+        await expect(barOf(page, 'c')).toHaveClass(/is-selected/);
+        // 欄を押しても文字の選択は始まらない（バーを引いても文字を選ばない — 表の選択モードの受け口の選択は別）
+        await page.evaluate(() => window.getSelection()!.removeAllRanges());
+        await moveBar(page, 'c', 1);
+        const selected = await page.evaluate(() => {
+            const s = window.getSelection()!;
+            if (!s.rangeCount || s.isCollapsed) { return ''; }
+            const n = s.anchorNode as Node;
+            const at = (n.nodeType === 1 ? n : n.parentElement) as HTMLElement;
+            return at && at.closest('.outliner-table-sel-proxy') ? '' : String(s);
+        });
+        expect(selected).toBe('');
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-16', '2026-12-18']);
+    });
+
+    test('GDB-AC-2 changing a column width moves the border right away (until the border is dragged by hand), and an unrelated action afterwards does not move it', async ({ page }) => {
+        await boot(page, shown(plan()));
+        const geo = () => page.evaluate(() => {
+            const t = document.querySelector('.outliner-tree')!.getBoundingClientRect();
+            const g = document.querySelector('.outliner-gantt')!.getBoundingClientRect();
+            const split = document.querySelector('.outliner-gantt-split') as HTMLElement;
+            const m = (window as any).Outliner.getModel();
+            const natural = m.columns.reduce((s: number, c: any) => s + c.width, 0);
+            return { table: Math.round(t.width), joined: Math.abs(g.left - t.right) < 1.5, natural, cap: Math.round(split.clientWidth * 0.6) };
+        });
+        const g0 = await geo();
+        expect(g0.joined).toBe(true);
+        expect(g0.table).toBeGreaterThan(g0.natural);          // 列の幅の合計 + 縦のスクロールバー
+        expect(g0.table).toBeLessThan(g0.natural + 30);
+        const dragHandle = async (colId: string, dx: number) => {
+            const h = (await page.locator(`.outliner-col-header[data-col-id="${colId}"] .outliner-col-resize-handle`).boundingBox())!;
+            await drag(page, { x: h.x + 1, y: h.y + h.height / 2 }, { x: h.x + 1 + dx, y: h.y + h.height / 2 });
+        };
+        // 狭める（outline の列 300 → 240px）: 境目もすぐ左へ（表に合わせる）
+        await dragHandle('col_outliner', -60);
+        let g1 = await geo();
+        expect(g1.natural).toBe(g0.natural - 60);
+        await expect.poll(async () => (await geo()).table).toBe(g0.table - 60);
+        g1 = await geo();
+        expect(g1.joined).toBe(true);
+        // 関係のない操作（バーを動かす = 表ごと描き直す）のあとも同じ
+        await moveBar(page, 'c', 1);
+        expect((await geo()).table).toBe(g1.table);
+        // 広げる: 入れ物の 6 割まで、すぐに
+        await dragHandle('c_s', 260);
+        await expect.poll(async () => (await geo()).table).toBe(Math.min(g1.table + 260, g0.cap));
+        await moveBar(page, 'c', -1);
+        expect((await geo()).table).toBe(Math.min(g1.table + 260, g0.cap));
+        // 境目を手で動かしたあとは、列の幅を変えても境目は動かない（表が横にスクロールする）
+        const sp = (await page.locator('.outliner-gantt-splitter').boundingBox())!;
+        await drag(page, { x: sp.x + sp.width / 2, y: sp.y + 200 }, { x: sp.x + sp.width / 2 - 100, y: sp.y + 200 });
+        const w3 = (await geo()).table;
+        await dragHandle('c_e', -40);
+        await page.waitForTimeout(100);
+        expect((await geo()).table).toBe(w3);
+        expect(await misaligned(page)).toEqual([]);
+    });
+
+    test('GDB-AC-2 Notes: going back to a tab whose .out shows the chart restores the table\'s scroll and the chart\'s time axis (each .out keeps its own place; a new .out starts at the top and at today)', async ({ page }) => {
+        await page.clock.setFixedTime(TODAY);
+        await page.goto('/standalone-notes.html');
+        await page.waitForFunction(() => (window as any).__testApi?.ready, undefined, { timeout: 8000 });
+        const A = shown(longPlan());
+        const B: any = shown(longPlan(30));
+        B.title = 'Other';
+        await page.evaluate(() => {
+            const w = window as any;
+            w.__testApi.initNotesPanel(
+                [{ filePath: '/n/a.out', title: 'A', id: 'outA' }, { filePath: '/n/b.out', title: 'B', id: 'outB' }], '/n/a.out',
+                { version: 1, rootIds: ['outA', 'outB'], items: { outA: { type: 'file', id: 'outA', title: 'A', ext: 'out' }, outB: { type: 'file', id: 'outB', title: 'B', ext: 'out' } } });
+            w.__testApi.initOutliner();
+            w.__testApi.initTabManager();
+            w.__notesTabManager.initFirstTab('/n/a.out', 'out', 'A');
+        });
+        const send = (m: unknown) => page.evaluate((msg) => (window as any).__hostMessageHandler(msg), m);
+        const pos = () => page.evaluate(() => ({
+            top: Math.round((document.querySelector('.outliner-tree') as HTMLElement).scrollTop),
+            bodyTop: Math.round((document.querySelector('.outliner-gantt-body') as HTMLElement).scrollTop),
+            left: Math.round((document.querySelector('.outliner-gantt-body') as HTMLElement).scrollLeft),
+        }));
+        await send({ type: 'updateData', data: A, fileChangeId: 'a1', outFileKey: '/n/a.out' });
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        const firstLeft = (await pos()).left;
+        expect(firstLeft).toBeGreaterThan(0);   // 初めて: 今日を左寄りに
+        // A で表を下へ・時間軸を右へ
+        await page.evaluate(() => {
+            const t = document.querySelector('.outliner-tree') as HTMLElement;
+            t.scrollTop = 300;
+            const b = document.querySelector('.outliner-gantt-body') as HTMLElement;
+            b.scrollLeft = 400;
+        });
+        await expect.poll(pos).toEqual({ top: 300, bodyTop: 300, left: 400 });
+        // 新しいタブで B（欄を出している別の .out）: 一番上・今日のあたりから
+        await page.evaluate(() => (window as any).__notesTabManager.openInNewTab('/n/b.out', 'out', 'B'));
+        await send({ type: 'updateData', data: B, fileChangeId: 'b1', outFileKey: '/n/b.out' });
+        await expect(page.locator('.outliner-page-title-input')).toHaveValue('Other');
+        await expect.poll(pos).toEqual({ top: 0, bodyTop: 0, left: firstLeft });
+        // A のタブへ戻る: 表の縦の位置（タブが覚える — 欄を出している間は表が持ち主）と、時間軸の位置（欄がファイルごとに覚える）
+        await page.evaluate(() => { const tm = (window as any).__notesTabManager; tm.activateTab(tm.getTabs()[0].id); });
+        await send({ type: 'updateData', data: A, fileChangeId: 'a2', outFileKey: '/n/a.out' });
+        await expect(page.locator('.outliner-page-title-input')).toHaveValue('Plan');
+        await expect.poll(pos).toEqual({ top: 300, bodyTop: 300, left: 400 });
+        expect(await misaligned(page)).toEqual([]);
+        // B へ戻っても B の位置（一番上）
+        await page.evaluate(() => { const tm = (window as any).__notesTabManager; tm.activateTab(tm.getTabs()[1].id); });
+        await send({ type: 'updateData', data: B, fileChangeId: 'b2', outFileKey: '/n/b.out' });
+        await expect.poll(pos).toEqual({ top: 0, bodyTop: 0, left: firstLeft });
+    });
+});
+
+// 本番の .out エディタ・Notes と同じ 3 段の DOM（.outliner-scroll-content を overflow: clip にして表と欄だけがスクロールする形・
+// 72px の見出しの固定の上書き）でも、表の操作・行のそろい・境目・縦のスクロールが同じに動く（standalone-outliner.html は 2 段）
+test.describe('GDB-AC-2 Notes (the production DOM with .outliner-scroll-content): the table operations, row alignment, the border and the vertical scroll', () => {
+    test('GDB-AC-2 Notes: column width drag, adding a column, typing that wraps, Tab indent, collapse / expand and node drag keep every lane at the position and height of its row', async ({ page }) => {
+        const data: any = shown(plan());
+        data.nodes.b.text = 'Build the whole thing with a long name that wraps in a narrow column';
+        await bootNotes(page, data);
+        await expect(page.locator('.outliner-scroll-content .outliner-gantt-split .outliner-tree')).toHaveCount(1);
+        expect(await misaligned(page)).toEqual([]);
+        const h0 = await rowHeight(page, 'b');
+        const handle = (await page.locator('.outliner-col-header[data-col-id="col_outliner"] .outliner-col-resize-handle').boundingBox())!;
+        await drag(page, { x: handle.x + 1, y: handle.y + handle.height / 2 }, { x: handle.x - 150, y: handle.y + handle.height / 2 });
+        await expect.poll(() => rowHeight(page, 'b')).toBeGreaterThan(h0 + 5);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        await page.click('.outliner-col-header[data-col-id="c_e"] .outliner-col-menu-btn');
+        await page.locator('.outliner-col-ctx-menu .outliner-col-ctx-item').filter({ hasText: 'Insert column to the right' }).click();
+        await page.locator('.outliner-add-col-dialog .outliner-add-col-name').fill('Memo');
+        await page.locator('.outliner-add-col-dialog .outliner-add-col-submit').click();
+        await expect(page.locator('.outliner-tree > .outliner-col-header .outliner-col-header-label')).toHaveText(['Outline', '開始日', '終了日', 'Memo', '担当者']);
+        const memoId = (await saved(page)).columns[3].id;
+        const hd = await rowHeight(page, 'd');
+        await tableCell(page, 'd', memoId).dblclick();
+        await page.keyboard.type('first line');
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('second line');
+        await expect.poll(() => rowHeight(page, 'd')).toBeGreaterThan(hd + 5);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+        await outlineCell(page, 'c').locator('.outliner-text').dblclick();
+        await page.keyboard.press('Tab');
+        expect((await saved(page)).nodes.c.parentId).toBe('p');
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Escape');
+        await outlineCell(page, 'p').locator('.outliner-bullet').click();
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(5);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+        await outlineCell(page, 'p').locator('.outliner-bullet').click();
+        await expect(page.locator('.outliner-gantt-lane')).toHaveCount(7);
+        const b = (await outlineCell(page, 'd').locator('.outliner-bullet').boundingBox())!;
+        const tgt = (await outlineCell(page, 'y').boundingBox())!;
+        await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(b.x + 10, b.y + 30, { steps: 5 });
+        await page.mouse.move(tgt.x + 60, tgt.y + tgt.height * 0.85, { steps: 8 });
+        await page.mouse.up();
+        expect((await saved(page)).rootIds).toEqual(['p', 'c', 'x', 'y', 'd']);
+        await expect.poll(() => misaligned(page)).toEqual([]);
+    });
+
+    test('GDB-AC-2 Notes: the border drag, the vertical scroll of the table and the chart together, the header rows at the top of both (not 72px down), and the outside does not scroll', async ({ page }) => {
+        await bootNotes(page, shown(longPlan()));
+        const tableW = () => page.locator('.outliner-tree').evaluate((t) => t.getBoundingClientRect().width);
+        const w0 = await tableW();
+        const sp = (await page.locator('.outliner-gantt-splitter').boundingBox())!;
+        await drag(page, { x: sp.x + sp.width / 2, y: sp.y + 200 }, { x: sp.x + sp.width / 2 - 120, y: sp.y + 200 });
+        expect(Math.abs((await tableW()) - (w0 - 120))).toBeLessThan(2);
+        expect(await misaligned(page)).toEqual([]);
+        const scrolls = () => page.evaluate(() => ({
+            t: Math.round((document.querySelector('.outliner-tree') as HTMLElement).scrollTop),
+            b: Math.round((document.querySelector('.outliner-gantt-body') as HTMLElement).scrollTop),
+            outer: Math.round((document.querySelector('.outliner-scroll-content') as HTMLElement).scrollTop),
+        }));
+        const tb = (await page.locator('.outliner-tree').boundingBox())!;
+        await page.mouse.move(tb.x + 100, tb.y + 200);
+        await page.mouse.wheel(0, 400);
+        await expect.poll(async () => { const s = await scrolls(); return s.t > 0 && s.t === s.b; }).toBe(true);
+        const gb = (await page.locator('.outliner-gantt-body').boundingBox())!;
+        const before = (await scrolls()).t;
+        await page.mouse.move(gb.x + 200, gb.y + 200);
+        await page.mouse.wheel(0, 300);
+        await expect.poll(async () => { const s = await scrolls(); return s.t > before && s.t === s.b; }).toBe(true);
+        expect((await scrolls()).outer).toBe(0);
+        expect(await misaligned(page)).toEqual([]);
+        const heads = await page.evaluate(() => {
+            const th = document.querySelector('.outliner-tree > .outliner-col-header')!.getBoundingClientRect();
+            const gh = document.querySelector('.outliner-gantt-head')!.getBoundingClientRect();
+            const t = document.querySelector('.outliner-tree')!.getBoundingClientRect();
+            const sc = document.querySelector('.outliner-scroll-content') as HTMLElement;
+            return { tableTop: Math.round(th.top - t.top), headTop: Math.round(gh.top - t.top), same: Math.round(th.height) === Math.round(gh.height), overflow: getComputedStyle(sc).overflowY };
+        });
+        expect(heads).toEqual({ tableTop: 0, headTop: 0, same: true, overflow: 'clip' });
+    });
+});
+
+// ─────────────────────────────── GDB-AC-3 ───────────────────────────────
+
+test.describe('GDB-AC-3 text on the bars, and dependency lines with right angles', () => {
+    test('GDB-AC-3 a bar shows its node\'s text inside (set as text — markdown marks and link URLs are removed, HTML is not read); text longer than a short bar runs past its right end; a parent bar shows it after the bar', async ({ page }) => {
+        const data: any = shown(plan({ dates: { c: ['2026-12-15', '2026-12-15'] } }));
+        data.nodes.b.text = '**Build** [spec](https://example.com/spec)\nsecond line';
+        data.nodes.c.text = 'A long task name on a one-day bar';
+        data.nodes.d.text = 'Release <b>now</b> #web';
+        await boot(page, data);
+        const label = (id: string) => barOf(page, id).locator('.outliner-gantt-bar-label');
+        await expect(barOf(page, 'b').locator('.outliner-gantt-bar-text')).toHaveText('Build spec');   // 1 行目・印と URL を外す
+        await expect(barOf(page, 'd').locator('.outliner-gantt-bar-text')).toHaveText('Release <b>now</b> #web');
+        expect(await page.locator('.outliner-gantt-bar b, .outliner-gantt-bar a, .outliner-gantt-bar strong').count()).toBe(0);   // HTML として読まない
+        const geo = async (id: string) => page.evaluate((nid) => {
+            const bar = document.querySelector(`.outliner-gantt-bar[data-gantt-id="${nid}"]`) as HTMLElement;
+            const lab = bar.querySelector('.outliner-gantt-bar-label') as HTMLElement;
+            const a = bar.getBoundingClientRect(), b = lab.getBoundingClientRect();
+            return { barLeft: a.left, barRight: a.right, barMid: a.top + a.height / 2, labLeft: b.left, labRight: b.right, labMid: b.top + b.height / 2, overflow: getComputedStyle(bar).overflow };
+        }, id);
+        // 長いバー: 文字はバーの中に収まる
+        const gb = await geo('b');
+        expect(gb.labLeft).toBeGreaterThan(gb.barLeft);
+        expect(gb.labRight).toBeLessThanOrEqual(gb.barRight);
+        // 1 日のバー: 中から始まり、右へはみ出して出る（切らない）
+        const gc = await geo('c');
+        expect(gc.labLeft).toBeGreaterThan(gc.barLeft);
+        expect(gc.labLeft).toBeLessThan(gc.barRight);
+        expect(gc.labRight).toBeGreaterThan(gc.barRight + 40);
+        expect(gc.overflow).toBe('visible');
+        expect(Math.abs(gc.labMid - gc.barMid)).toBeLessThan(2);
+        await expect(label('c')).toBeVisible();
+        // 親のバー（細い）: 文字はバーの右に
+        const gp = await geo('p');
+        expect(gp.labLeft).toBeGreaterThan(gp.barRight);
+        await expect(barOf(page, 'p').locator('.outliner-gantt-bar-text')).toHaveText('Phase 1');
+        // 名前を変えるとバーの文字も（表で打つ）
+        await outlineCell(page, 'd').locator('.outliner-text').dblclick();
+        await page.keyboard.press('End');
+        await page.keyboard.type(' v2');
+        await expect(barOf(page, 'd').locator('.outliner-gantt-bar-text')).toHaveText('Release <b>now</b> #web v2');
+    });
+
+    test('GDB-AC-3 dependency lines are made of horizontal and vertical segments only (no curves): a successor well after its predecessor gets right → down → right into its start; one that starts the next day gets ┗→ (right a little, down to the boundary above its row, left to a little before its start, down to its middle, right into its start with the arrowhead)', async ({ page }) => {
+        // b は a の翌日（12/09 → 12/10）、d は c の 3 日あと（12/17 → 12/21）
+        await boot(page, shown(plan({ deps: { b: ['a'], d: ['c'] }, dates: { d: ['2026-12-21', '2026-12-22'] } })));
+        const GAP = await page.evaluate(() => (window as any).OutlinerGantt.LINK_GAP);
+        const segs = async (from: string, to: string) => page.evaluate(({ f, t }) => {
+            const p = document.querySelector(`path.outliner-gantt-link[data-from="${f}"][data-to="${t}"]`) as SVGPathElement;
+            const d = p.getAttribute('d') || '';
+            const time = document.querySelector('.outliner-gantt-time')!.getBoundingClientRect();
+            const rect = (sel: string) => { const r = document.querySelector(sel)!.getBoundingClientRect(); return { left: r.left - time.left, right: r.right - time.left, top: r.top - time.top, bottom: r.bottom - time.top, mid: r.top - time.top + r.height / 2 }; };
+            return {
+                d, marker: p.getAttribute('marker-end'),
+                from: rect(`.outliner-gantt-bar[data-gantt-id="${f}"]`), to: rect(`.outliner-gantt-bar[data-gantt-id="${t}"]`),
+                fromLane: rect(`.outliner-gantt-lane[data-gantt-id="${f}"]`), toLane: rect(`.outliner-gantt-lane[data-gantt-id="${t}"]`),
+            };
+        }, { f: from, t: to });
+        const ORTHO = /^M-?[\d.]+,-?[\d.]+( [HV]-?[\d.]+)+$/;
+        const parse = (d: string) => d.split(' ').map((c) => ({ k: c[0], v: c.slice(1).split(',').map(Number) }));
+        const near = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(1.5);
+
+        // すぐ翌日: ┗→
+        const ab = await segs('a', 'b');
+        expect(ab.d).toMatch(ORTHO);
+        expect(ab.marker).toContain('outliner-gantt-arrowhead');
+        let p = parse(ab.d);
+        expect(p.map((c) => c.k).join('')).toBe('MHVHVH');
+        near(p[0].v[0], ab.from.right); near(p[0].v[1], ab.fromLane.mid);   // 前のバーの右端・行の真ん中から
+        near(p[1].v[0], ab.from.right + GAP);                                // 右へ少し
+        near(p[2].v[0], ab.toLane.top);                                      // 後ろの行の上の境目まで下へ
+        near(p[3].v[0], ab.to.left - GAP);                                   // 後ろの頭の少し手前まで左へ
+        near(p[4].v[0], ab.toLane.mid);                                      // 後ろの行の真ん中まで下へ
+        near(p[5].v[0], ab.to.left);                                         // 右へ後ろの頭まで（→ で入る）
+        expect(p[3].v[0]).toBeLessThan(p[1].v[0]);                           // いったん左へ戻る
+        expect(p[5].v[0]).toBeGreaterThan(p[3].v[0]);
+        // 間があく: 右 → 下 → 右
+        const cd = await segs('c', 'd');
+        expect(cd.d).toMatch(ORTHO);
+        p = parse(cd.d);
+        expect(p.map((c) => c.k).join('')).toBe('MHVH');
+        near(p[0].v[0], cd.from.right); near(p[0].v[1], cd.fromLane.mid);
+        near(p[1].v[0], cd.from.right + GAP);
+        near(p[2].v[0], cd.toLane.mid);
+        near(p[3].v[0], cd.to.left);
+        // つないで出来た線も同じ形（x にバーを引いてから、c → 下の行の x へ）
+        const yx = await rowY(page, 'x');
+        await drag(page, { x: await dayX(page, '2026-12-18'), y: yx }, { x: await dayX(page, '2026-12-19'), y: yx });
+        await barOf(page, 'c').hover();
+        const h = (await page.locator('.outliner-gantt-bar[data-gantt-id="c"] .outliner-gantt-link-handle').boundingBox())!;
+        const tx = (await barOf(page, 'x').boundingBox())!;
+        await drag(page, { x: h.x + h.width / 2, y: h.y + h.height / 2 }, { x: tx.x + Math.min(tx.width / 2, 20), y: tx.y + tx.height / 2 });
+        const cx = await segs('c', 'x');
+        expect(cx.d).toMatch(ORTHO);
+        p = parse(cx.d);
+        expect(p.map((c) => c.k).join('')).toBe('MHVHVH');   // 12/17 → 12/18（翌日）: ┗→
+        near(p[2].v[0], cx.toLane.top);
+        near(p[5].v[0], cx.to.left);
+        // どの線にも曲線（C / Q / A / S / T）・斜めの線（L）は無い
+        const all = await page.evaluate(() => Array.from(document.querySelectorAll('path.outliner-gantt-link, path.outliner-gantt-link-hit')).map((e) => e.getAttribute('d') || ''));
+        expect(all.length).toBeGreaterThanOrEqual(6);
+        for (const d of all) { expect(d).toMatch(ORTHO); }
+    });
+
+    test('GDB-AC-3 text that runs past a short bar has a halo of the background colour and is drawn above the lines, so a dependency line that turns down right after the bar does not cross the letters', async ({ page }) => {
+        // c は 1 日のバー（文字が右へはみ出す）。c → d は翌日なので ┗→（c の右端から 12px で下へ折れる — はみ出した文字の下）
+        const data: any = shown(plan({ dates: { c: ['2026-12-15', '2026-12-15'], d: ['2026-12-16', '2026-12-17'] }, deps: { d: ['c'] } }));
+        data.nodes.c.text = 'A long task name on a one-day bar';
+        await boot(page, data);
+        const r = await page.evaluate(() => {
+            const time = document.querySelector('.outliner-gantt-time')!.getBoundingClientRect();
+            const bar = document.querySelector('.outliner-gantt-bar[data-gantt-id="c"]') as HTMLElement;
+            const label = bar.querySelector('.outliner-gantt-bar-label') as HTMLElement;
+            const lr = label.getBoundingClientRect();
+            const path = document.querySelector('path.outliner-gantt-link[data-from="c"][data-to="d"]') as SVGPathElement;
+            const segs = (path.getAttribute('d') || '').split(' ');
+            const turnX = parseFloat(segs[1].slice(1)) + time.left;   // 右へ出てから下へ折れる x
+            const probe = document.createElement('div');
+            probe.style.color = 'var(--fr-color-bg-app)';
+            document.body.appendChild(probe);
+            const bg = getComputedStyle(probe).color;
+            probe.remove();
+            const links = document.querySelector('.outliner-gantt-links') as HTMLElement;
+            return {
+                crosses: turnX > lr.left && turnX < lr.right,   // 線の縦の部分が、はみ出した文字の範囲を通る
+                shadow: getComputedStyle(label).textShadow, bg,
+                above: +getComputedStyle(bar).zIndex > +getComputedStyle(links).zIndex,
+            };
+        });
+        expect(r.crosses).toBe(true);
+        expect(r.above).toBe(true);
+        expect(r.shadow).not.toBe('none');
+        expect(r.shadow).toContain(r.bg);   // 縁取りは地の色（テーマに合わせる — --fr-color-bg-app）
+    });
 });

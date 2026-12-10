@@ -19,7 +19,7 @@
 ## Why Fractal Note
 
 - ✍️ **WYSIWYG Markdown** — Edit and read at the same time. No split preview, no raw markup. Tables (Excel-like editing, **cell merging included**), code blocks, Mermaid, math, draw.io — all rendered live.
-- 🌲 **A real outliner** — Dynalist / Workflowy-style tree editing, with tag management, smooth filtering, and four modes: **Outliner / Database / Mindmap / Gantt**.
+- 🌲 **A real outliner** — Dynalist / Workflowy-style tree editing, with tag management, smooth filtering, and three modes: **Outliner / Database / Mindmap** — plus a **Gantt chart** next to the Database table.
 - 📄 **Subpages** — Embed markdown pages as children of outline nodes or of other markdown pages. Build hierarchical documents like a Notion database.
 - 🤖 **AI-friendly by design** — External file changes are reflected on screen **in real time**. Let Claude Code, Cursor, or Kiro edit your notes while you keep working — your cursor position and in-progress edits are preserved.
 - 🗂 **Notes** — Organize by folder ("note"). Files stay flat on disk while a virtual folder/file tree keeps everything structured on screen — including **arbitrary file attachments** (PDF, Excel, …). Cross-file full-text search — **including inside attached PDF / Word / Excel / PowerPoint files and any text-based attachment (HTML, JSON, …)**, with page / slide / sheet-cell hit locations and backlinks to the referencing nodes — tabs and history, Daily Notes.
@@ -252,13 +252,14 @@ A Dynalist-like outliner. The same data from four perspectives.
 #### Mindmap mode
 ![Mindmap mode](assets/images/1785071464193.png)
 
-### Four modes
-The tag next to the search box shows the current mode (for example **Database Mode ⇄**); click it to switch to the next one:
+### Three modes
+The tag next to the search box shows the current mode (for example **Database Mode ⇄**); click it to switch to the next one (Outliner → Database → Mindmap):
 
 1. **Outliner mode** — Classic bullet tree. Unlimited nesting, collapse/expand, subtree scoping with breadcrumbs
 2. **Database mode** — Your outline as a Notion-like database (tree table). Text and tag (multi-select) columns, plus optional **Date / Date & Time columns** with a native date picker. An experimental **DB link** column links each row to nodes of another outline (`.out`) in the same note, or of the same outline: the cell keeps only the node ids and always shows the linked nodes' current text
 3. **Mindmap mode** — The same `.out` rendered as an SVG mindmap. Four layouts (radial / left / right / balanced), keyboard-centric editing (navigation, sibling/child insert, swap, type-to-edit, copy/cut/paste with descendants), node colors and shapes, boundaries (groups), relationship lines — plus image attach/delete and drag & drop of 📄/📎 nodes to and from the note tree and markdown editors
-4. **Gantt mode** — The shown nodes as rows with bars on a day / week / month time axis (and a line for today). Drag on a row to draw a bar, drag it to move, drag an end to stretch; the start / end dates and the assignee are ordinary Database columns (columns with the same name are used; new ones are added the first time you draw a bar or a link — just passing through Gantt mode changes nothing). Parent bars span their children. Drag from the end of a bar to another bar to link them ("when this finishes, that starts"): moving a task — or typing a later date in Database mode — pushes the tasks after it so they never overlap, and links that would go round in a circle are refused. A link that stops making sense later (the task was moved under the one it waits for, or two computers added opposite links) is drawn red and dashed and ignored; right-click it to remove it
+
+**Gantt chart in Database mode** — the **Show Gantt chart** button next to the mode tag shows a time axis to the right of the Database table (remembered for each `.out`). The table on the left is the Database table itself — column widths, adding columns, Tab / Shift+Tab, dragging nodes and the cell keys all work as usual — and every row of the chart lines up with its row of the table (wrapped text, collapsing, scrolling). Drag the border between them to change the width. Showing the chart adds the start / end date and assignee columns (columns with the same name are used); while it is shown the start and end columns cannot be removed. Drag on a row to draw a bar, drag it to move, drag an end to stretch; bars show the node's text (it runs past the end of a short bar), day / week / month scales and a line for today. Parent bars span their children. Drag from the end of a bar to another bar to link them ("when this finishes, that starts") — the links are drawn with right angles only; moving a task — or typing a later date in the table — pushes the tasks after it so they never overlap, and links that would go round in a circle are refused. A link that stops making sense later (the task was moved under the one it waits for, or two computers added opposite links) is drawn red and dashed and ignored; right-click it to remove it. An outline saved in the Gantt mode of 1.4.3-rc.13 / rc.14 opens in Database mode with the chart shown
 
 ### Organize with tags & search
 - `#tag` and `@tag` are auto-highlighted; click to filter instantly
@@ -406,7 +407,7 @@ From an outliner, type `@page` at the end of a node (or press `Cmd+Enter`) to ha
 Right-click any `.md` → **"Open with Fractal Note"**. To make it the default: right-click → **Open With…** → **Configure default editor** → **Fractal Note**
 
 ### Learning the ropes
-- **`Cmd+Shift+/` (Ctrl+Shift+/ on Windows)** — toggles a shortcut overlay (HUD) for the current view (Markdown / Outliner / Mindmap / Database / Gantt). Press again, hit Esc, or click anywhere to dismiss. This is the fastest way to discover features
+- **`Cmd+Shift+/` (Ctrl+Shift+/ on Windows)** — toggles a shortcut overlay (HUD) for the current view (Markdown / Outliner / Mindmap / Database / the Gantt chart). Press again, hit Esc, or click anywhere to dismiss. This is the fastest way to discover features
 - `Cmd+/` in the markdown editor opens the **action palette** — every formatting and insert action, searchable
 - The full shortcut list is below
 
@@ -517,18 +518,19 @@ Date columns: type digits (`20261106` → `2026-11-06`) or use the calendar / cl
 
 Task Mode works in Mindmap too: click checkboxes to toggle completion, and use the header's Task Mode / Filter / Archive buttons while in Mindmap mode. With the completion filter on, completed nodes disappear from the map together with their subtrees and connector lines (same shared data as Outliner mode).
 
-### Gantt mode
+### Gantt chart (Database mode)
 
 | Shortcut | Action |
 | --- | --- |
 | Drag on a row / drag a bar / drag an end | Draw a bar / move it / stretch it (an end stops at the other end) — one drag is one undo |
 | Drag from the round handle at the end of a bar | Link it to another bar ("when this finishes, that starts") |
 | `↑` / `↓` | Select the previous / next task |
-| `Enter` / `F2` / double-click | Rename the selected task |
+| `Enter` / `F2` | Rename the selected task (edits its row in the table) |
 | Click an arrow, then `Delete` / `Backspace` | Remove the dependency (right-click works too) |
 | `Esc` | Cancel the drag / close the menu / deselect the arrow |
 | Right-click a bar | Clear its dates |
-| `Cmd+Z` / `Cmd+Shift+Z` | Undo / redo (the scale and the mode are not undone) |
+| Drag the border between the table and the chart | Change the width of the table |
+| `Cmd+Z` / `Cmd+Shift+Z` | Undo / redo (showing / hiding the chart is undone with the columns it added; the scale and the mode are not undone) |
 
 ### Markdown syntax shortcuts
 
@@ -590,7 +592,7 @@ In VS Code: **Settings → Extensions → Fractal Note**. In the desktop app: **
 | `fractal.viewerHtmlAllowScripts` | Run scripts in HTML files in the file viewer (sandboxed) | `true` |
 | `fractal.canvas.iconLibraries` | Folders of icons (SVG / PNG) for the canvas shape list → **Icons** (see below) | `[]` |
 
-**Canvas icon libraries (AWS / Azure / Google Cloud / OCI)** — Fractal ships no icons; download the vendor's set, unzip it and add the folder to `fractal.canvas.iconLibraries` (absolute paths or `~/…`; in the desktop app **Settings → Files → Add…**), e.g. `"fractal.canvas.iconLibraries": ["~/Icons/Asset-Package_07312025", "~/Icons/Azure_Public_Service_Icons"]`. Where to get them: [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) (the asset package), [Azure Architecture Icons](https://learn.microsoft.com/azure/architecture/icons/) (the SVG zip), [Google Cloud icons](https://cloud.google.com/icons) (the SVG and PNG zip), [OCI Architecture Diagram Toolkit](https://docs.oracle.com/en-us/iaas/Content/General/Reference/graphicsfordiagrams.htm) (PowerPoint / draw.io / Visio only — save the icons you need as SVG or PNG into a folder first; draw.io libraries are not read). In a canvas open **Shapes → Icons**: subfolders become categories, names come from the file names (`Arch_Amazon-EC2_64.svg` → *Amazon EC2*; the 16 / 32 / 48 / 64 sizes collapse into one, using the largest SVG), and the search box filters thousands of icons as you type (by name, category and library, and also by common abbreviations and initials such as `s3`, `sqs`, `iam` or `eks`). Library headings and search use the folder's name (the AWS asset package and the Azure folder show as *AWS* and *Azure*; rename any other folder to the name you want, e.g. `~/Icons/OCI`). A placed icon is copied into the note's `images/` (the library folder is only read; up to 2 MB per icon; SVGs are shown as images, so their scripts never run) and keeps its name under the picture — edit it with a double-click, connect it with the blue handles (a line going down starts below the name). The icon records the library folder's name and the path inside it (never an absolute path). A library that cannot be used is listed with the reason (not found, not a folder, unreadable, not an absolute path); the other libraries keep working. The vendors' own terms apply to their icons.
+**Canvas icon libraries (AWS / Azure / Google Cloud / OCI)** — Fractal ships no icons; download the vendor's set, unzip it and add the folder to `fractal.canvas.iconLibraries` (absolute paths or `~/…`; in the desktop app **Settings → Files → Add…**), e.g. `"fractal.canvas.iconLibraries": ["~/Icons/Asset-Package_07312025", "~/Icons/Azure_Public_Service_Icons"]`. Where to get them: [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) (download the asset package, unzip it and add that folder, e.g. `~/Downloads/Icon-package_01302026.…` — it shows as *AWS*), [Azure Architecture Icons](https://learn.microsoft.com/azure/architecture/icons/) (the SVG zip), [Google Cloud icons](https://cloud.google.com/icons) (the SVG and PNG zip), [OCI Architecture Diagram Toolkit](https://docs.oracle.com/en-us/iaas/Content/General/Reference/graphicsfordiagrams.htm) (PowerPoint / draw.io / Visio only — save the icons you need as SVG or PNG into a folder first; draw.io libraries are not read). In a canvas open **Shapes → Icons**: subfolders become categories, names come from the file names (`Arch_Amazon-EC2_64.svg` → *Amazon EC2*; the 16 / 32 / 48 / 64 sizes collapse into one, using the largest SVG), and the search box filters thousands of icons as you type (by name, category and library, and also by common abbreviations and initials such as `s3`, `sqs`, `iam` or `eks`). Library headings and search use the folder's name (the AWS asset package and the Azure folder show as *AWS* and *Azure*; rename any other folder to the name you want, e.g. `~/Icons/OCI`). A placed icon is copied into the note's `images/` (the library folder is only read; up to 2 MB per icon; SVGs are shown as images, so their scripts never run) and keeps its name under the picture — edit it with a double-click, connect it with the blue handles (a line going down starts below the name). The icon records the library folder's name and the path inside it (never an absolute path). A library that cannot be used is listed with the reason (not found, not a folder, unreadable, not an absolute path); the other libraries keep working. The vendors' own terms apply to their icons.
 
 **PDF export**
 

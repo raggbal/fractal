@@ -112,7 +112,7 @@ const mindmapRenderScript = fs.readFileSync(mindmapRenderJsPath, 'utf-8');
 const mindmapExportScript = fs.readFileSync(mindmapExportJsPath, 'utf-8');
 const mindmapInteractionsScript = fs.readFileSync(mindmapInteractionsJsPath, 'utf-8');
 const mindmapCss = fs.existsSync(mindmapCssPath) ? fs.readFileSync(mindmapCssPath, 'utf-8') : '';
-// Gantt Mode（spec 20261207-1301-outliner-gantt）: 本番 outlinerWebviewContent.ts と同じく outliner.js より前に読む
+// ガントチャートの欄（spec 20261210-1832 / 20261207-1301）: 本番 outlinerWebviewContent.ts と同じく outliner.js より前に読む
 const ganttScript = fs.readFileSync(path.join(__dirname, '../src/webview/outliner-gantt.js'), 'utf-8');
 const ganttCss = fs.readFileSync(path.join(__dirname, '../src/webview/outliner-gantt.css'), 'utf-8');
 

@@ -556,7 +556,7 @@ export const webviewMessages = {
   canvasIconsLibraryCapped: '아이콘이 너무 많아 이 모음은 일부만 표시합니다(다른 모음을 빼면 모두 표시됩니다)',
   canvasIconsLibraryCappedNone: '아이콘이 너무 많아 이 모음은 표시하지 않습니다(다른 모음을 빼면 표시됩니다)',
   canvasIconsLibrariesOmitted: '설정의 아이콘 모음이 너무 많아 처음 {max}개만 읽었습니다({count}개는 읽지 않음).',
-  canvasIconsNone: '아이콘 폴더(SVG·PNG — 예: AWS·Azure·Google Cloud·OCI 아키텍처 아이콘)를 설정 fractal.canvas.iconLibraries에 추가하면 여기에 표시됩니다.',
+  canvasIconsNone: '아이콘 폴더(SVG·PNG — 예: AWS·Azure·Google Cloud·OCI 아키텍처 아이콘)를 설정 fractal.canvas.iconLibraries에 추가하면 여기에 표시됩니다. For AWS, download the asset package from https://aws.amazon.com/architecture/icons/, unzip it and add that folder.',
   canvasIconsOpenSettings: '설정 열기',
   canvasIconsNoMatch: '일치하는 아이콘이 없습니다',
   canvasIconTooLarge: '아이콘이 너무 큽니다(최대 2MB).',
@@ -590,8 +590,6 @@ export const webviewMessages = {
   outlinerModeOutliner: '아웃라이너 모드',
   outlinerModeDatabase: '데이터베이스 모드',
   outlinerModeMindmap: '마인드맵 모드',
-  outlinerModeGantt: '간트 차트 모드',   // spec 20261207-1301-outliner-gantt
-  outlinerGanttTask: '작업',
   outlinerGanttColStart: '시작일',
   outlinerGanttColEnd: '종료일',
   outlinerGanttColAssignee: '담당자',
@@ -609,11 +607,13 @@ export const webviewMessages = {
   outlinerGanttLinkHint: '다른 막대로 드래그: 이 작업이 끝나면 그 작업을 시작',
   outlinerGanttMonthNames: '1월,2월,3월,4월,5월,6월,7월,8월,9월,10월,11월,12월',
   outlinerGanttMonthYear: '{year}년 {month}',
-  outlinerGanttAddTask: '+ 작업 추가',
   outlinerGanttWeekLabel: '{m}/{d}',
   outlinerGanttLinkFamilyUnused: '상위 작업과 하위 작업 사이의 종속 관계라서 일정 계산에 쓰지 않습니다(마우스 오른쪽 버튼으로 제거).',
   outlinerGanttLinkCycleUnused: '종속 관계가 순환하고 있어서 일정 계산에 쓰지 않습니다(마우스 오른쪽 버튼으로 제거).',
   outlinerGanttUsingColumns: '기존 열({columns})을 사용합니다. \'사용할 열\'에서 바꿀 수 있습니다.',
+  outlinerGanttToggle: '간트 차트 표시',   // spec 20261210-1832-gantt-in-database-view
+  outlinerGanttShow: '간트 차트 표시',
+  outlinerGanttHide: '간트 차트 숨기기',
   outlinerSwitchMode: '{mode}(으)로 전환',
   outlinerPickDate: '날짜 선택',   // spec 20261207-1300
   outlinerPickTime: '시간 선택',

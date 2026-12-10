@@ -234,7 +234,7 @@ export function getNotesWebviewContent(
         path.join(__dirname, 'webview', 'mindmap-interactions.js'), 'utf8');
     const mindmapCssPath = path.join(__dirname, 'webview', 'mindmap.css');
     const mindmapCss = fs.existsSync(mindmapCssPath) ? fs.readFileSync(mindmapCssPath, 'utf8') : '';
-    // Gantt Mode（spec 20261207-1301-outliner-gantt）: outliner.js より前に OutlinerGantt を用意（outlinerWebviewContent.ts と対）
+    // データベースビューのガントチャートの欄（spec 20261210-1832 / 20261207-1301）: outliner.js より前に OutlinerGantt を用意（outlinerWebviewContent.ts と対）
     const ganttScript = fs.readFileSync(path.join(__dirname, 'webview', 'outliner-gantt.js'), 'utf8');
     const ganttCss = fs.readFileSync(path.join(__dirname, 'webview', 'outliner-gantt.css'), 'utf8');
 
@@ -514,8 +514,10 @@ export function getNotesWebviewContent(
                 getActiveMainScrollEl: function() {
                     var k = activeKind();
                     if (k === 'canvas') return null;   // canvas の表示位置は canvas が持つ（D1）
+                    // .out: outliner が今のスクロールの持ち主を返す（ガントチャートの欄を出している間は表 — spec 20261210-1832）
                     return k === 'out'
-                        ? document.querySelector('.outliner-scroll-content')
+                        ? ((window.Outliner && window.Outliner.getMainScrollEl && window.Outliner.getMainScrollEl())
+                            || document.querySelector('.outliner-scroll-content'))
                         : document.querySelector('.markdown-container .editor-wrapper');
                 },
                 bridge: {

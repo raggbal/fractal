@@ -57,7 +57,7 @@ const stylesContent = fs.readFileSync(stylesPath, 'utf-8')
     .replace('__FONT_SIZE__', '14');
 const outlinerCss = fs.readFileSync(outlinerCssPath, 'utf-8')
     .replace('__FONT_SIZE__', '14');
-// Gantt Mode（spec 20261207-1301-outliner-gantt）: 本番 notesWebviewContent.ts と同じく outliner.js より前に読む
+// ガントチャートの欄（spec 20261210-1832 / 20261207-1301）: 本番 notesWebviewContent.ts と同じく outliner.js より前に読む
 const ganttCss = fs.readFileSync(path.join(__dirname, '../src/webview/outliner-gantt.css'), 'utf-8');
 const ganttScript = fs.readFileSync(path.join(__dirname, '../src/webview/outliner-gantt.js'), 'utf-8');
 const tokensCss = fs.existsSync(tokensCssPath) ? fs.readFileSync(tokensCssPath, 'utf-8') : '';
@@ -1086,8 +1086,11 @@ const html = `<!DOCTYPE html>
         window.__testApi.tabManager = window.__initNotesTabManager({
             tabBarEl: document.getElementById('notesTabBar'),
             getActiveMainScrollEl: function() {
+                // 本番（notesWebviewContent.ts）と同じ: .out は outliner が今のスクロールの持ち主を返す（ガントチャートの欄を出して
+                // いる間は表 — spec 20261210-1832）
                 return activeKind() === 'out'
-                    ? document.querySelector('.outliner-scroll-content')
+                    ? ((window.Outliner && window.Outliner.getMainScrollEl && window.Outliner.getMainScrollEl())
+                        || document.querySelector('.outliner-scroll-content'))
                     : document.querySelector('.markdown-container .editor-wrapper');
             },
             bridge: {

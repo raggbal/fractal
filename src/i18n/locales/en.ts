@@ -602,7 +602,7 @@ export const webviewMessages = {
   canvasIconsLibraryCapped: 'Too many icons in all — only some of this library are shown (remove other libraries to see all)',
   canvasIconsLibraryCappedNone: 'Too many icons in all — this library is not shown (remove other libraries to see it)',
   canvasIconsLibrariesOmitted: 'Too many icon libraries in the setting — only the first {max} were read ({count} not read).',
-  canvasIconsNone: 'Add icon folders (SVG / PNG — e.g. the AWS, Azure, Google Cloud or OCI architecture icons) to the setting fractal.canvas.iconLibraries and they appear here.',
+  canvasIconsNone: 'Add icon folders (SVG / PNG — e.g. the AWS, Azure, Google Cloud or OCI architecture icons) to the setting fractal.canvas.iconLibraries and they appear here. For AWS, download the asset package from https://aws.amazon.com/architecture/icons/, unzip it and add that folder.',
   canvasIconsOpenSettings: 'Open settings',
   canvasIconsNoMatch: 'No icons match',
   canvasIconTooLarge: 'The icon is too large (max 2 MB).',
@@ -636,8 +636,6 @@ export const webviewMessages = {
   outlinerModeOutliner: 'Outliner Mode',
   outlinerModeDatabase: 'Database Mode',
   outlinerModeMindmap: 'Mindmap Mode',
-  outlinerModeGantt: 'Gantt Mode',   // spec 20261207-1301-outliner-gantt
-  outlinerGanttTask: 'Task',
   outlinerGanttColStart: 'Start date',
   outlinerGanttColEnd: 'End date',
   outlinerGanttColAssignee: 'Assignee',
@@ -655,11 +653,13 @@ export const webviewMessages = {
   outlinerGanttLinkHint: 'Drag to another bar: that task starts when this one finishes',
   outlinerGanttMonthNames: 'Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec',
   outlinerGanttMonthYear: '{month} {year}',
-  outlinerGanttAddTask: '+ Add task',
   outlinerGanttWeekLabel: '{m}/{d}',
   outlinerGanttLinkFamilyUnused: 'Not used: a dependency between a task and its parent or child. Right-click to remove it.',
   outlinerGanttLinkCycleUnused: 'Not used: this dependency goes round in a circle. Right-click to remove it.',
   outlinerGanttUsingColumns: 'Using the existing columns ({columns}). Change them with Columns.',
+  outlinerGanttToggle: 'Show Gantt chart',   // spec 20261210-1832-gantt-in-database-view
+  outlinerGanttShow: 'Show the Gantt chart',
+  outlinerGanttHide: 'Hide the Gantt chart',
   outlinerSwitchMode: 'Switch to {mode}',
   outlinerPickDate: 'Pick a date',   // spec 20261207-1300
   outlinerPickTime: 'Pick a time',

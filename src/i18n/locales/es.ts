@@ -556,7 +556,7 @@ export const webviewMessages = {
   canvasIconsLibraryCapped: 'Demasiados iconos en total: solo se muestran algunos de esta biblioteca (quita otras bibliotecas para verlos todos)',
   canvasIconsLibraryCappedNone: 'Demasiados iconos en total: esta biblioteca no se muestra (quita otras bibliotecas para verla)',
   canvasIconsLibrariesOmitted: 'Demasiadas bibliotecas de iconos en el ajuste: solo se leyeron las primeras {max} ({count} sin leer).',
-  canvasIconsNone: 'Añada carpetas de iconos (SVG / PNG; por ejemplo, los iconos de arquitectura de AWS, Azure, Google Cloud u OCI) al ajuste fractal.canvas.iconLibraries y aparecerán aquí.',
+  canvasIconsNone: 'Añada carpetas de iconos (SVG / PNG; por ejemplo, los iconos de arquitectura de AWS, Azure, Google Cloud u OCI) al ajuste fractal.canvas.iconLibraries y aparecerán aquí. For AWS, download the asset package from https://aws.amazon.com/architecture/icons/, unzip it and add that folder.',
   canvasIconsOpenSettings: 'Abrir ajustes',
   canvasIconsNoMatch: 'Ningún icono coincide',
   canvasIconTooLarge: 'El icono es demasiado grande (máx. 2 MB).',
@@ -590,8 +590,6 @@ export const webviewMessages = {
   outlinerModeOutliner: 'Modo esquema',
   outlinerModeDatabase: 'Modo base de datos',
   outlinerModeMindmap: 'Modo mapa mental',
-  outlinerModeGantt: 'Modo Gantt',   // spec 20261207-1301-outliner-gantt
-  outlinerGanttTask: 'Tarea',
   outlinerGanttColStart: 'Fecha de inicio',
   outlinerGanttColEnd: 'Fecha de fin',
   outlinerGanttColAssignee: 'Responsable',
@@ -609,11 +607,13 @@ export const webviewMessages = {
   outlinerGanttLinkHint: 'Arrastra a otra barra: esa tarea empieza cuando termina esta',
   outlinerGanttMonthNames: 'ene,feb,mar,abr,may,jun,jul,ago,sep,oct,nov,dic',
   outlinerGanttMonthYear: '{month} {year}',
-  outlinerGanttAddTask: '+ Añadir tarea',
   outlinerGanttWeekLabel: '{d}/{m}',
   outlinerGanttLinkFamilyUnused: 'Sin usar: una dependencia entre una tarea y su tarea padre o hija. Haz clic con el botón derecho para quitarla.',
   outlinerGanttLinkCycleUnused: 'Sin usar: esta dependencia forma un círculo. Haz clic con el botón derecho para quitarla.',
   outlinerGanttUsingColumns: 'Se usan las columnas existentes ({columns}). Cámbialas en Columnas.',
+  outlinerGanttToggle: 'Mostrar diagrama de Gantt',   // spec 20261210-1832-gantt-in-database-view
+  outlinerGanttShow: 'Mostrar el diagrama de Gantt',
+  outlinerGanttHide: 'Ocultar el diagrama de Gantt',
   outlinerSwitchMode: 'Cambiar a {mode}',
   outlinerPickDate: 'Elegir una fecha',   // spec 20261207-1300
   outlinerPickTime: 'Elegir una hora',

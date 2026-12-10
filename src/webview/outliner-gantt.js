@@ -1,11 +1,13 @@
 /**
- * outliner-gantt.js — アウトライナーの Gantt Mode（4 つ目の表示モード。spec 20261207-1301-outliner-gantt）
+ * outliner-gantt.js — データベースビューのガントチャートの欄（spec 20261210-1832-gantt-in-database-view。
+ * もとは 4 つ目の表示モード — spec 20261207-1301-outliner-gantt）
  *
- * - 行 = 表示中のノード。折りたたみ・検索の絞り込み・タスクのフィルタ・スコープは outliner.js が決めて ctx.rows で渡す
- *   （Database Mode の renderTableMode と同じ並び）。
+ * - 欄はデータベースビュー（Database Mode）の表の右に出す（model.gantt.show — .out ごとに覚える）。表は Database Mode の表そのもの
+ *   （outliner.js の treeEl）で、行 = 表の行（折りたたみ・検索の絞り込み・タスクのフィルタ・スコープは表のとおり）。欄は表の行を
+ *   測って同じ高さ・位置にバーを置き、縦のスクロールを表とそろえる。
  * - 開始日・終了日・担当者は Database Mode の列（model.columns / node.columnValues）をそのまま使う。どの列かは model.gantt
- *   （{ start, end, assignee, scale } — outliner-model.js の normalizeGanttSettings）。
- * - 依存関係（「A が終わったら B を始める」）は後ろのノードに node.gantt.deps = [前のノードの id, …]。
+ *   （{ start, end, assignee, scale, show } — outliner-model.js の normalizeGanttSettings）。
+ * - 依存関係（「A が終わったら B を始める」）は後ろのノードに node.gantt.deps = [前のノードの id, …]。線は直角に折れる線だけ。
  * - 親（日付のある子孫を持つノード）のバーは子の最初と最後から自動で、手では動かさない。子に日付が無ければ自分の日付。
  *
  * 上半分は DOM を使わない計算（日付・バーの範囲・輪の判定・後ろをずらす）で、module.exports でテストから呼べる。
@@ -132,9 +134,8 @@ var OutlinerGantt = (function () {
     }
 
     /**
-     * Gantt Mode の列の割り当て（D1）を決める。model は書き換えない — 描くだけでは .out を変えない（表示モードのボタンは
-     * Mindmap → Gantt → Outliner と順に送るので、通っただけで列が増えては困る）。足すのは materializeColumns
-     * （Gantt で初めて日付・依存関係を書く操作の中 = その操作と同じ undo）。
+     * ガントチャートの列の割り当て（D1）を決める。model は書き換えない。足すのは materializeColumns（欄を出す操作 —
+     * prepareColumns。spec 20261210-1832 D1 — と、日付・依存関係を書く操作の中 = その操作と同じ undo）。
      *   1. model.gantt[役] が合う形の列を指していれば、それ（決めてある）
      *   2. 担当者: null（「なし」を選んだ）か、指していた列が無い・形が違う（Database Mode で消した・変えた）→ なし（足し直さない）
      *   3. それ以外: 前に Gantt が足した列（COLUMN_IDS）→ 同じ名前（opts.labels と COLUMN_NAMES）の合う列 → 新しい列（adds）
@@ -568,7 +569,7 @@ var OutlinerGantt = (function () {
             if (lo === null || !ss || ss.start >= lo) { continue; }
             var delta = lo - ss.start;
             var sub = descendantsOrSelf(model, t);
-            var any = false;
+            var shifted = [];
             for (var i = 0; i < sub.length; i++) {
                 var x = sub[i];
                 var d = has(dates, x) ? dates[x] : null;
@@ -577,11 +578,34 @@ var OutlinerGantt = (function () {
                 dates[x] = { start: d.start + delta, end: d.end + delta };
                 moved[x] = true;
                 markChanged(x);
-                any = true;
+                shifted.push(x);
             }
-            if (any) { spans = computeSpans(model, dates); }
+            // ずらしたノードと、その祖先のバーだけを計算し直す（全部のノードを計算し直すと、長い鎖で「ずらす数 × ノード数」になる）
+            for (var j2 = 0; j2 < shifted.length; j2++) { updateSpansUp(model, spans, dates, shifted[j2]); }
         }
         return Object.keys(moved);
+    }
+    /**
+     * x の日付を変えたあと、x と祖先のバーの範囲を子から計算し直す（computeSpans と同じ決まり: 日付のある子孫を持てば子の最初〜最後、
+     * 無ければ自分の日付）。祖先の数 × 子の数だけ
+     */
+    function updateSpansUp(model, spans, dates, x) {
+        var chain = ancestorsOrSelf(model, x);
+        for (var i = 0; i < chain.length; i++) {
+            var id = chain[i];
+            var n = nodeOf(model, id);
+            var kids = (n && Array.isArray(n.children)) ? n.children : [];
+            var lo = null, hi = null;
+            for (var k = 0; k < kids.length; k++) {
+                var s = (typeof kids[k] === 'string' && kids[k] !== id && has(spans, kids[k])) ? spans[kids[k]] : null;
+                if (!s) { continue; }
+                if (lo === null || s.start < lo) { lo = s.start; }
+                if (hi === null || s.end > hi) { hi = s.end; }
+            }
+            if (lo !== null) { spans[id] = { start: lo, end: hi, summary: true }; }
+            else if (has(dates, id)) { spans[id] = { start: dates[id].start, end: dates[id].end, summary: false }; }
+            else { spans[id] = null; }
+        }
     }
     /** 列に書く値（Date は YYYY-MM-DD、Date & Time は今の時刻を残す — 無ければ 00:00） */
     function valueForColumn(col, day, old) {
@@ -615,34 +639,81 @@ var OutlinerGantt = (function () {
         return { ids: moved, start: s.id, end: e.id };
     }
 
-    // ───────────────────────────── 描画 ─────────────────────────────
+    /** 値の入っているノードがある列か */
+    function columnHasValues(model, colId) {
+        for (var id in model.nodes) {
+            if (!has(model.nodes, id)) { continue; }
+            var cv = model.nodes[id] && model.nodes[id].columnValues;
+            var v = (cv && typeof cv === 'object' && has(cv, colId)) ? cv[colId] : null;
+            if (Array.isArray(v) ? v.length > 0 : (v !== null && v !== undefined && v !== '')) { return true; }
+        }
+        return false;
+    }
+    /**
+     * 欄を出すとき（spec 20261210-1832 D1）: 割り当てを決めて書く（planColumns + materializeColumns — 開始日・終了日・担当者の列を
+     * 表に足す。同じ名前の列があればそれを使う）。outliner.js の renderTableMode が表を描く前に呼ぶ（欄を出す操作の中なら同じ undo）。
+     * 戻り値 { changed: model を変えたか, reused: [新しく使う、値の入っている既にある列の名前] }（知らせる — 取り違えていれば
+     * 「使う列」で変えられる）
+     */
+    function prepareColumns(model, opts) {
+        var plan = planColumns(model, opts);
+        var reused = [];
+        ROLE_KEYS.forEach(function (role) {
+            var c = plan[role];
+            if (!c || !plan.pending[role] || plan.adds.indexOf(c) >= 0) { return; }
+            if (columnHasValues(model, c.id)) { reused.push(c.name || c.id); }
+        });
+        return { changed: materializeColumns(model, plan), reused: reused };
+    }
+
+    // ───────────────────────────── 描画（データベースビューの表の右の欄 — spec 20261210-1832） ─────────────────────────────
+    //
+    // 表（outliner.js の treeEl = データベースビューの表の格子。列幅の D&D・列の追加・Tab のインデント・ノードの D&D はそのまま）を
+    // このモジュールの入れ物で包み、右にガントチャートの欄を出す（D2 — 別の表は作らない）:
+    //   .outliner-gantt-split（表があった場所）
+    //     .outliner-gantt-toolbar（目盛り・今日・使う列）
+    //     .outliner-gantt-split-main
+    //       treeEl（表そのもの。欄を出している間は表が縦横にスクロールする）
+    //       .outliner-gantt（欄: 境目 .outliner-gantt-splitter + 縦横にスクロールする .outliner-gantt-body + 知らせ）
+    // 欄の行は表の行（outline の列のセル）を測って同じ高さ・位置に置く（D3 — 折り返し・畳む・開く・列の幅は ResizeObserver で
+    // 測り直す）。縦のスクロールは表と欄でそろえる。欄を外す（destroy — データベースビュー以外を描く・欄を隠す・ファイル切替）と
+    // 表を元の場所へ戻す（L-20261109-view-mode-residue-on-switch）。
 
     var PX_PER_DAY = { day: 28, week: 12, month: 4 };
-    var ROW_H = 28;
-    var BAR_H = 16;
+    var HEAD_H = 44;           // 目盛りの見出しの高さ（表の見出しの行も CSS で同じ高さにする — outliner-gantt.css）
+    var TICK_H = 22;           // 目盛りの下の段（日・週・月）
+    var BAR_H = 18;
     var SUMMARY_H = 8;
     var DRAG_THRESHOLD = 3;
-    var DATE_COL_W = 84;
-    var ASSIGNEE_COL_W = 96;
-    var MIN_LEFT_W = 240;
+    // 依存関係の線（D5）: 前の終わりから右へ出る長さ・後ろの頭の手前で曲がる長さ。矢じり（ARROW_LEN）が入る長さにする
+    var LINK_GAP = 12;
+    var ARROW_LEN = 8;
+    var MIN_LEFT_W = 160;      // 表の欄の最小の幅
+    var MIN_PANE_W = 200;      // ガントチャートの欄の最小の幅
     var MAX_RANGE_DAYS = { day: 3 * 366, week: 10 * 366, month: 50 * 366 };
     var SVG_NS = 'http://www.w3.org/2000/svg';
 
-    var S = null;              // 今の描画（model / ctx / DOM / 日付）
+    var S = null;              // 今の描画（model / ctx / 測った行 / 日付 / DOM）
+    var _shell = null;         // 表を包んだ入れ物（欄を出している間は同じ要素 — 欄の focus・スクロールを描き直しで失わない）
     var _gesture = null;       // 押している間の操作
     var _docHandlers = null;   // 操作の間だけ document に付けるリスナー
     var _menuEl = null;        // 右クリックのメニュー（document.body の直下）
     var _menuOutside = null;
+    var _menuTarget = null;    // メニューの相手 { kind: 'bar', id } / { kind: 'link', from, to }（描き直しても相手が残ればメニューも残す）
     var _toastTimer = null;
-    var _leftWidth = 420;      // 左の表の幅（この画面を開いている間だけ覚える）
+    var _leftWidth = null;     // 表の欄の幅（境目をドラッグした値。この画面を開いている間だけ覚える。null = 表の幅に合わせる）
     var _selectedLink = null;  // { from, to }
-    // 次の描き直しで面に focus を戻す: Gantt 自身の操作（ドラッグ・名前・目盛り・列・折りたたみ）の描き直しだけ。外からの変更
-    // （MCP・S3 同期・ファイル切替）の描き直しでは focus を奪わない（outliner.js の applyExternalUpdate と同じ決まり — focus を
-    // 動かすと VS Code がこのパネルを前に出す）
-    var _refocusOnRender = false;
-    var _shownObserver = null; // 隠れている間に描いたとき、見えるようになるのを待つ（ResizeObserver）
-    var _shownRaf = 0;
-    var _view = { key: undefined, leftDay: null, top: 0, centerDay: null, notice: false };
+    var _refreshRaf = 0;
+    var _refreshAfterGesture = false;
+    var _geoDirty = false;     // 表の行・見出し・入れ物の大きさが変わった（ResizeObserver）— 次の描き直しの確認で測り直す
+    var _timeDownHandled = false;   // 時間軸の pointerdown で操作を始めた（続く mousedown の既定の動き = 文字の選択・focus を止める）
+    var _splitterUp = null;
+    // 見ている所（欄を隠して出し直しても、md から戻っても同じ所）。ファイルごとに覚える（Notes のタブで行き来しても同じ所 —
+    // 初めてのファイルは今日のあたりから）。_view = 今のファイル、_views = ほかのファイル（新しい順に VIEW_MEMORY まで）
+    var _view = { key: undefined, leftDay: null, top: 0, centerDay: null, includeDay: null };
+    var _views = Object.create(null);
+    var _viewKeys = [];
+    var VIEW_MEMORY = 32;
 
     function el(tag, cls) {
         var e = document.createElement(tag);
@@ -664,7 +735,39 @@ var OutlinerGantt = (function () {
     function weekLabel(p) {
         return t('outlinerGanttWeekLabel', '{m}/{d}').replace('{m}', String(p.m)).replace('{d}', String(p.d));
     }
-    function firstLine(text) { return String(text || '').split('\n')[0]; }
+    function firstLine(text) {
+        var s = String(text || '');
+        var nl = s.indexOf('\n');
+        return nl >= 0 ? s.slice(0, nl) : s;
+    }
+    // バーの文字・title に使う 1 行目の長さの上限（バーの文字はそれより先は見えない）。下の正規表現は閉じない [ が並ぶと文字数の
+    // 2 乗の時間がかかるので、短くしてから当てる（受け取った .out の中身だけで画面が止まらない）
+    var LABEL_MAX = 300;
+    /** バーの文字の元: 本文の 1 行目の先頭 LABEL_MAX 文字（サロゲートペアの途中で切らない） */
+    function labelSource(text) {
+        var s = firstLine(text);
+        if (s.length <= LABEL_MAX) { return s; }
+        var cut = LABEL_MAX;
+        var c = s.charCodeAt(cut - 1);
+        if (c >= 0xD800 && c <= 0xDBFF) { cut--; }
+        return s.slice(0, cut);
+    }
+    /**
+     * バーに出す文字（D4）: ノードの本文の 1 行目（先頭 LABEL_MAX 文字）から、書式の印（**・*・~~・`）・リンクの [文字](URL) の URL・
+     * 文字色の span を外した文字。textContent で入れる（HTML として読まない）
+     */
+    function labelText(text) {
+        return labelFromSource(labelSource(text));
+    }
+    function labelFromSource(src) {
+        var s = src;
+        if (typeof window !== 'undefined' && window.InlineColor && window.InlineColor.stripColorSpan) {
+            s = window.InlineColor.stripColorSpan(s);
+        }
+        s = s.replace(/!?\[([^\]]*)\]\((?:[^()\s]|\([^()]*\))*\)/g, '$1');
+        if (typeof OutlinerCell !== 'undefined' && OutlinerCell.stripInlineMarkers) { s = OutlinerCell.stripInlineMarkers(s); }
+        return s;
+    }
 
     function computeRange(rows, spans, today, scale, minDays) {
         var lo = null, hi = null;
@@ -689,18 +792,6 @@ var OutlinerGantt = (function () {
         return { start: start, end: end, days: end - start + 1 };
     }
 
-    function dedupeRows(rows) {
-        var seen = dict();
-        var out = [];
-        for (var i = 0; i < rows.length; i++) {
-            var r = rows[i];
-            if (!r || !r.id || seen[r.id]) { continue; }
-            seen[r.id] = true;
-            out.push(r);
-        }
-        return out;
-    }
-
     /** 新しい列の名前（今の UI の言語） */
     function columnLabels(i18n) {
         i18n = i18n || {};
@@ -711,121 +802,416 @@ var OutlinerGantt = (function () {
         };
     }
 
-    /**
-     * 描く。outliner.js の renderTree が treeEl を空にしてから呼ぶ。描くだけでは model を書き換えない（列を足すのは
-     * 初めて日付を書く操作の中 — materialize）。
-     * ctx = { i18n, rows: [{ id, depth, match? }], fileKey, focusedNodeId, setFocusedNodeId, pushUndo, scheduleSync,
-     *         rerender, ensureOutlineColumn, toggleCollapse, renameNode, addTask, searching }
-     */
-    function render(model, treeEl, ctx) {
-        endGesture(true);
-        closeMenu();
-        stopWatchingShown();
-        var refocus = _refocusOnRender;
-        _refocusOnRender = false;
-        ctx = ctx || {};
-        if (_view.key !== ctx.fileKey) {   // 別のファイル（初めて開いた）: 今日のあたりから見せる
-            _view = { key: ctx.fileKey, leftDay: null, top: 0, centerDay: null, notice: true };
-            _selectedLink = null;
-        }
-        var plan = planColumns(model, { labels: columnLabels(ctx.i18n) });
-        var cols = { start: plan.start, end: plan.end, assignee: plan.assignee };
-        var scale = (model.gantt && SCALES.indexOf(model.gantt.scale) >= 0) ? model.gantt.scale : 'day';   // 知らない目盛りは日で描く（値は残す）
-        var px = PX_PER_DAY[scale];
-        var rows = dedupeRows(ctx.rows || []);
-        var dates = collectOwnDates(model, cols);
-        var spans = computeSpans(model, dates);
-        var today = todayDay();
-        var leftW = Math.max(MIN_LEFT_W, _leftWidth);
-        var avail = Math.max(600, (treeEl.clientWidth || 0) - leftW);   // 隠れている間（幅 0）は 600px として決め、見えたら確かめる
-        var range = computeRange(rows, spans, today, scale, Math.ceil(avail / px) + 1);
-        var rowIndex = dict();
-        rows.forEach(function (r, i) { rowIndex[r.id] = i; });
-        S = {
-            model: model, treeEl: treeEl, ctx: ctx, i18n: ctx.i18n || {}, plan: plan, cols: cols, scale: scale, px: px,
-            rows: rows, rowIndex: rowIndex, dates: dates, spans: spans, today: today, range: range, leftW: leftW,
-            linkInfo: analyzeLinks(model),
-            selectedId: (ctx.focusedNodeId && has(rowIndex, ctx.focusedNodeId)) ? ctx.focusedNodeId : null,
-            els: {}
+    // ───────────────────────────── 入れ物（表を包む・戻す） ─────────────────────────────
+
+    function absDiff(a, b) { return Math.abs((a || 0) - (b || 0)); }
+
+    /** 表を入れ物で包む（もう包んでいればそのまま）。表のあった場所に入れ物を置き、表を左に・欄を右に並べる */
+    function ensureShell(treeEl) {
+        if (_shell && _shell.treeEl === treeEl && treeEl.parentNode === _shell.main) { return _shell; }
+        if (_shell) { unwrap(); }
+        var home = treeEl.parentNode;
+        if (!home) { return null; }
+        // 外側（.outliner-scroll-content）のスクロールは止める（CSS）。今のスクロールの位置は表へ移す（だいたい同じ行が見える）
+        var outerTop = home.scrollTop || 0;
+        var tableTop = treeEl.offsetTop || 0;
+        var split = el('div', 'outliner-gantt-split');
+        var bar = el('div', 'outliner-gantt-toolbar');
+        var main = el('div', 'outliner-gantt-split-main');
+        var pane = el('div', 'outliner-gantt');
+        pane.tabIndex = 0;
+        var splitter = el('div', 'outliner-gantt-splitter');
+        var body = el('div', 'outliner-gantt-body');
+        var toast = el('div', 'outliner-gantt-toast');
+        toast.setAttribute('role', 'status');
+        toast.setAttribute('aria-live', 'polite');
+        pane.appendChild(splitter);
+        pane.appendChild(body);
+        pane.appendChild(toast);
+        home.insertBefore(split, treeEl);
+        split.appendChild(bar);
+        split.appendChild(main);
+        main.appendChild(treeEl);
+        main.appendChild(pane);
+        if (home.scrollTop) { home.scrollTop = 0; }
+        if (home.scrollLeft) { home.scrollLeft = 0; }
+        var sh = {
+            treeEl: treeEl, home: home, split: split, bar: bar, main: main, pane: pane, splitter: splitter, body: body, toast: toast,
+            justWrapped: true, ro: null, observed: [], toolbarBuilt: false
         };
-        if (_selectedLink && !(has(rowIndex, _selectedLink.from) && has(rowIndex, _selectedLink.to)
-            && depsOf(model, _selectedLink.to).indexOf(_selectedLink.from) >= 0)) {
-            _selectedLink = null;
-        }
-        buildDom();
-        paint(dates);
-        restoreScroll();
-        if (refocus && docHasFocus()) { focusRoot(); }
-    }
-
-    function docHasFocus() {
-        try { return document.hasFocus(); } catch (e) { return false; }
-    }
-    /** focus がこの面（の中）にあるか */
-    function rootHasFocus() {
-        return !!(S && S.els.root && S.els.root.contains(document.activeElement)) && docHasFocus();
-    }
-    /** Gantt 自身の操作のあとの描き直し（focus が面にあったら、描き直したあとも面に戻す） */
-    function rerenderOwn(keepFocus) {
-        if (!S) { return; }
-        _refocusOnRender = (keepFocus === undefined) ? rootHasFocus() : !!keepFocus;
-        try { S.ctx.rerender(); } finally { _refocusOnRender = false; }
-    }
-    /**
-     * D1: Gantt の列を model に書く（新しい列を足し、model.gantt に列の id）。日付・依存関係を書く操作が、その操作の
-     * pushUndo のすぐあとに呼ぶ（undo 1 回で列ごと戻る）。outline の列が無ければそれも（Database Mode と同じ形）
-     */
-    function materialize() {
-        if (!S) { return; }
-        if (materializeColumns(S.model, S.plan) && S.ctx.ensureOutlineColumn) { S.ctx.ensureOutlineColumn(); }
-        S.plan.pending = {};
-        S.plan.adds = [];
-    }
-    /**
-     * 同じ名前の既にある列（値の入っているもの）を使うときは、最初に知らせる（ファイルを開いて初めて描いたとき 1 回 — 列を
-     * 取り違えていれば「使う列」で変えられる）
-     */
-    function showPendingNotice() {
-        if (!S || !_view.notice) { return; }
-        _view.notice = false;
-        var names = [];
-        ROLE_KEYS.forEach(function (role) {
-            var c = S.cols[role];
-            if (!c || !S.plan.pending[role] || S.plan.adds.indexOf(c) >= 0) { return; }
-            if (columnHasValues(S.model, c.id)) { names.push(c.name || c.id); }
-        });
-        if (names.length) {
-            showToast(t('outlinerGanttUsingColumns', 'Using the existing columns ({columns}). Change them with Columns.').replace('{columns}', names.join(' / ')));
-        }
-    }
-    function columnHasValues(model, colId) {
-        for (var id in model.nodes) {
-            if (!has(model.nodes, id)) { continue; }
-            var cv = model.nodes[id] && model.nodes[id].columnValues;
-            var v = (cv && typeof cv === 'object' && has(cv, colId)) ? cv[colId] : null;
-            if (Array.isArray(v) ? v.length > 0 : (v !== null && v !== undefined && v !== '')) { return true; }
-        }
-        return false;
-    }
-
-    function buildDom() {
-        var model = S.model;
-        var timeW = S.range.days * S.px;
-        var root = el('div', 'outliner-gantt' + (S.cols.assignee ? ' has-assignee' : ''));
-        root.tabIndex = 0;
-        root.setAttribute('data-scale', S.scale);
-        root.addEventListener('keydown', onRootKeydown);
-        root.addEventListener('dragstart', function (e) { e.preventDefault(); });   // リンク・画像の native の D&D を始めない
-        // 「使う列」の面は、その外を押したら閉じる（root の中だけを見る — document にリスナーを残さない）
-        root.addEventListener('pointerdown', function (e) {
-            var panel = root.querySelector('.outliner-gantt-colmap');
+        sh.onTreeScroll = function () {
+            if (_shell !== sh) { return; }
+            if (absDiff(body.scrollTop, treeEl.scrollTop) > 0.5) { body.scrollTop = treeEl.scrollTop; }
+            rememberScroll();
+        };
+        sh.onBodyScroll = function () {
+            if (_shell !== sh) { return; }
+            if (absDiff(treeEl.scrollTop, body.scrollTop) > 0.5) { treeEl.scrollTop = body.scrollTop; }
+            rememberScroll();
+        };
+        treeEl.addEventListener('scroll', sh.onTreeScroll);
+        body.addEventListener('scroll', sh.onBodyScroll);
+        pane.addEventListener('keydown', onRootKeydown);
+        pane.addEventListener('dragstart', function (e) { e.preventDefault(); });   // リンク・画像の native の D&D を始めない
+        // 「使う列」の面は、その外を押したら閉じる（入れ物の中だけを見る — document にリスナーを残さない）
+        split.addEventListener('pointerdown', function (e) {
+            var panel = split.querySelector('.outliner-gantt-colmap');
             if (panel && !panel.contains(e.target) && !(e.target.closest && e.target.closest('.outliner-gantt-columns-btn'))) {
                 panel.parentNode.removeChild(panel);
             }
         }, true);
+        splitter.addEventListener('pointerdown', onSplitterDown);
+        if (typeof ResizeObserver === 'function') {
+            // 大きさが変わった（行の折り返し・subtext の全文 ⇄ 1 行・列の幅・ウィンドウの幅）: 次の画面の更新で測り直す
+            sh.ro = new ResizeObserver(function () { _geoDirty = true; requestRefresh(); });
+            sh.ro.observe(split);
+            sh.ro.observe(body);
+        }
+        _shell = sh;
+        // 表の位置: 外側で見ていた所のあたり（表の上の見出しの分を引く）
+        var top = Math.max(0, outerTop - tableTop);
+        if (top) { treeEl.scrollTop = top; }
+        return sh;
+    }
 
-        // ── 目盛り・今日・列の割り当て ──
-        var tb = el('div', 'outliner-gantt-toolbar');
+    /** 表を元の場所へ戻し、入れ物を外す（destroy から） */
+    function unwrap() {
+        var sh = _shell;
+        _shell = null;
+        if (!sh) { return; }
+        sh.treeEl.removeEventListener('scroll', sh.onTreeScroll);
+        sh.body.removeEventListener('scroll', sh.onBodyScroll);
+        if (sh.ro) { try { sh.ro.disconnect(); } catch (e) { /* noop */ } sh.ro = null; }
+        var top = sh.treeEl.scrollTop || 0;
+        var parent = sh.split.parentNode;
+        if (parent) {
+            parent.insertBefore(sh.treeEl, sh.split);
+            parent.removeChild(sh.split);
+            // 外側のスクロールへ戻す（だいたい同じ行が見える）。外側がスクロールの入れ物のときだけ（overflow: hidden の入れ物を
+            // 動かすと、上の見出しの行が見えなくなる）
+            var ov = '';
+            try { ov = getComputedStyle(parent).overflowY; } catch (e3) { /* noop */ }
+            if (top && (ov === 'auto' || ov === 'scroll')) {
+                try { parent.scrollTop = top + (sh.treeEl.offsetTop || 0); } catch (e2) { /* noop */ }
+            }
+        } else if (sh.treeEl.parentNode === sh.main && sh.home) {
+            sh.home.appendChild(sh.treeEl);
+        }
+        sh.treeEl.scrollTop = 0;
+        sh.treeEl.scrollLeft = 0;
+    }
+
+    /** 測る対象（表の見出し・行のセル）を付け直す（行が替わったら — 描くたび） */
+    function observeTable() {
+        var sh = _shell;
+        if (!sh || !sh.ro) { return; }
+        for (var i = 0; i < sh.observed.length; i++) { try { sh.ro.unobserve(sh.observed[i]); } catch (e) { /* noop */ } }
+        sh.observed = [];
+        var list = (S.ctx.tableRows ? S.ctx.tableRows() : []).map(function (r) { return r.el; });
+        var head = S.ctx.tableHeader ? S.ctx.tableHeader() : null;
+        if (head) { list.push(head); }
+        for (var k = 0; k < list.length; k++) { sh.ro.observe(list[k]); sh.observed.push(list[k]); }
+    }
+
+    // ───────────────────────────── 測る ─────────────────────────────
+
+    /**
+     * 表の行の位置と高さ（表の中身の上端から。見出しの行を含む座標 — 欄の中身も同じ座標で描くので、縦のスクロールが同じ値ならそろう）
+     */
+    function measureTable() {
+        var tEl = S.treeEl;
+        var head = S.ctx.tableHeader ? S.ctx.tableHeader() : null;
+        var headerH = head ? head.getBoundingClientRect().height : HEAD_H;
+        var tr = tEl.getBoundingClientRect();
+        var origin = tr.top + tEl.clientTop - tEl.scrollTop;
+        var list = S.ctx.tableRows ? S.ctx.tableRows() : [];
+        var rows = [];
+        for (var i = 0; i < list.length; i++) {
+            var r = list[i].el.getBoundingClientRect();
+            rows.push({ id: list[i].id, top: Math.round((r.top - origin) * 100) / 100, height: Math.max(1, Math.round(r.height * 100) / 100) });
+        }
+        if (!headerH) { headerH = HEAD_H; }
+        return { headerH: headerH, rows: rows, contentH: Math.max(tEl.scrollHeight, tEl.clientHeight, headerH) };
+    }
+
+    /**
+     * 欄を作り直すかを決める印: 行の並び・欄に関わる値（日付・依存関係・担当者・済み・親子）・設定・今日。行の位置と高さ
+     * （geoSignature — 変われば relayout で置き直す）とバーの文字（refreshLabels — 変わったバーの文字だけ書き換える）は別に比べる
+     * （表で 1 文字打つ・行を選ぶ・折り返すたびに欄を作り直さない）
+     */
+    function dataSignature(model, rowIds) {
+        var parts = [todayDay(), JSON.stringify(model.gantt || null)];
+        var plan = planColumns(model, { labels: columnLabels(S.i18n) });
+        var ids = [plan.start && plan.start.id, plan.end && plan.end.id, plan.assignee && plan.assignee.id];
+        parts.push(ids.join(','));
+        if (plan.assignee) { parts.push(JSON.stringify(plan.assignee.options || [])); }
+        parts.push(rowIds.join(','));
+        for (var id in model.nodes) {
+            if (!has(model.nodes, id)) { continue; }
+            var n = model.nodes[id];
+            var cv = (n && n.columnValues) || {};
+            parts.push(id, n && n.parentId, n && Array.isArray(n.children) ? n.children.join(',') : '', n && n.checked,
+                ids[0] ? cv[ids[0]] : '', ids[1] ? cv[ids[1]] : '', ids[2] ? JSON.stringify(cv[ids[2]] || null) : '',
+                JSON.stringify(rawDeps(n)));
+        }
+        return parts.join('\u0001');
+    }
+    /** 行の位置と高さ・見出しの高さ・中身の高さの印 */
+    function geoSignature(geo) {
+        var parts = [geo.headerH, geo.contentH];
+        for (var i = 0; i < geo.rows.length; i++) { parts.push(geo.rows[i].top, geo.rows[i].height); }
+        return parts.join(',');
+    }
+    function rowIdsOf(list) {
+        var out = [];
+        for (var i = 0; i < list.length; i++) { out.push(list[i].id); }
+        return out;
+    }
+
+    /**
+     * 描くファイルが変わったら、今のファイルの見ている所を覚えて、そのファイルで覚えた所（無ければ今日のあたり・一番上）にする。
+     * 変わったら true
+     */
+    function switchView(key) {
+        if (_view.key === key) { return false; }
+        if (_view.key !== undefined) { storeView(_view); }
+        var saved = (key !== undefined) ? _views[String(key)] : null;
+        _view = {
+            key: key, leftDay: saved ? saved.leftDay : null, top: saved ? saved.top : 0, tableLeft: saved ? saved.tableLeft : 0,
+            centerDay: null, includeDay: saved ? saved.includeDay : null
+        };
+        _selectedLink = null;
+        return true;
+    }
+    function storeView(v) {
+        var k = String(v.key);
+        _views[k] = { leftDay: v.leftDay, top: v.top || 0, tableLeft: v.tableLeft || 0, includeDay: v.includeDay };
+        var at = _viewKeys.indexOf(k);
+        if (at >= 0) { _viewKeys.splice(at, 1); }
+        _viewKeys.push(k);
+        while (_viewKeys.length > VIEW_MEMORY) { delete _views[_viewKeys.shift()]; }
+    }
+
+    // ───────────────────────────── 描く ─────────────────────────────
+
+    /**
+     * 描く（outliner.js の renderTableMode が表を描いたあと — 毎回）。表を包んで（初めてなら）右に欄を描く。
+     * 描くだけでは model を書き換えない（列を足すのは renderTableMode の前の prepareColumns・日付を書く操作）。
+     * ctx = { i18n, fileKey, getModel, getFocusedNodeId, setFocusedNodeId, tableRows, tableHeader, pushUndo, scheduleSync,
+     *         markEditing, rerender, ensureOutlineColumn, editRow }
+     */
+    function render(model, treeEl, ctx) {
+        endGesture(true);
+        cancelRefresh();
+        ctx = ctx || {};
+        var newFile = switchView(ctx.fileKey);
+        var sh = ensureShell(treeEl);
+        if (!sh) { closeMenu(); S = null; return; }
+        // 欄を出した（入れ物を今作った）ときは、外側で見ていた縦の位置を表へ移したまま（ensureShell）。欄を出したまま別のファイルに
+        // 替わったときは、そのファイルで覚えた所（初めては一番上・左の端）— 前のファイルの位置を持ち込まない（Notes のタブは
+        // このあと、タブが覚えた表の位置に戻す — getMainScrollEl）
+        var justWrapped = sh.justWrapped;
+        sh.justWrapped = false;
+        if (newFile && !justWrapped) {
+            if (absDiff(treeEl.scrollTop, _view.top) > 0.5) { treeEl.scrollTop = _view.top || 0; }
+            if (absDiff(treeEl.scrollLeft, _view.tableLeft) > 0.5) { treeEl.scrollLeft = _view.tableLeft || 0; }
+        }
+        S = {
+            model: model, treeEl: treeEl, ctx: ctx, i18n: ctx.i18n || {}, els: { shell: sh, pane: sh.pane, body: sh.body, toast: sh.toast },
+            rows: [], rowIndex: dict(), headerH: HEAD_H, contentH: HEAD_H, range: null, pendingShow: false, dataSig: null, geoSig: null,
+            justWrapped: justWrapped,
+            // バーの文字（id → 元の 1 行目・外した文字）、行の帯・バーの要素（id → [要素] — 選んだ色・文字だけを付け替える）、
+            // 線の要素（つながりごと）。paint はこれを使い回して変わった所だけ書く
+            labelSrc: dict(), labels: dict(), laneEls: dict(), barEls: dict(), linkMap: null, paintedSpans: null
+        };
+        S.plan = planColumns(model, { labels: columnLabels(S.i18n) });
+        S.cols = { start: S.plan.start, end: S.plan.end, assignee: S.plan.assignee };
+        S.scale = (model.gantt && SCALES.indexOf(model.gantt.scale) >= 0) ? model.gantt.scale : 'day';   // 知らない目盛りは日で描く（値は残す）
+        S.px = PX_PER_DAY[S.scale];
+        S.dates = collectOwnDates(model, S.cols);
+        S.spans = computeSpans(model, S.dates);
+        S.today = todayDay();
+        S.linkInfo = analyzeLinks(model);
+        sh.pane.setAttribute('data-scale', S.scale);
+        applyLeftWidth();
+        ensureToolbar();
+        if (!sh.main.clientWidth) {
+            // 隠れている（Notes で md / キャンバスを出している）: 測れないので、見えたら描き直す（ResizeObserver → requestRefresh）。
+            // 見張り直す: 隠れてから同じ画面の更新のうちに見えると、大きさは前に知らせた値と同じで知らせが来ない（見張り始めは
+            // 大きさ 0 から数えるので、見えたら必ず来る）
+            S.pendingShow = true;
+            closeMenu();
+            sh.body.innerHTML = '';
+            if (sh.ro) {
+                try { sh.ro.unobserve(sh.split); sh.ro.observe(sh.split); } catch (e) { /* noop */ }
+            }
+            return;
+        }
+        var geo = measureTable();
+        S.headerH = geo.headerH;
+        S.contentH = geo.contentH;
+        S.rows = geo.rows;
+        S.rows.forEach(function (r, i) { if (!has(S.rowIndex, r.id)) { S.rowIndex[r.id] = i; } });
+        var fid = ctx.getFocusedNodeId ? ctx.getFocusedNodeId() : null;
+        S.selectedId = (fid && has(S.rowIndex, fid)) ? fid : null;
+        if (_selectedLink && !(has(S.rowIndex, _selectedLink.from) && has(S.rowIndex, _selectedLink.to)
+            && depsOf(model, _selectedLink.to).indexOf(_selectedLink.from) >= 0)) {
+            _selectedLink = null;
+        }
+        var avail = Math.max(MIN_PANE_W, sh.body.clientWidth || 0);
+        S.range = computeRange(S.rows, S.spans, S.today, S.scale, Math.ceil(avail / S.px) + 1);
+        buildCanvas();
+        paint(S.dates);
+        restoreScroll();
+        observeTable();
+        S.dataSig = dataSignature(model, rowIdsOf(S.rows));
+        S.geoSig = geoSignature(geo);
+        _geoDirty = false;
+        // 右クリックのメニュー・「使う列」の面は、描き直しても相手が残っていれば残す（外の変更・行の高さの変化で閉じない）
+        if (_menuEl && !menuTargetAlive()) { closeMenu(); }
+        refreshColumnsPanel();
+    }
+
+    /**
+     * 次の画面の更新で、欄を表に合わせる（表のセルの編集・折り返し・幅の変化 — outliner.js の scheduleSyncToHost と observer）。
+     * 変わった分だけ直す: 行の並び・欄に関わる値 → 作り直す（render）/ 行の位置と高さ → 置き直す（relayout）/ 文字 → そのバーの文字だけ
+     */
+    function requestRefresh() {
+        if (!S || _refreshRaf) { return; }
+        if (typeof requestAnimationFrame !== 'function') { refreshNow(); return; }
+        _refreshRaf = requestAnimationFrame(function () { _refreshRaf = 0; refreshNow(); });
+    }
+    function cancelRefresh() {
+        if (_refreshRaf) { try { cancelAnimationFrame(_refreshRaf); } catch (e) { /* noop */ } _refreshRaf = 0; }
+    }
+    function refreshNow() {
+        if (!S || !_shell) { return; }
+        if (_gesture) { _refreshAfterGesture = true; return; }   // ドラッグの途中は描き直さない（離してから）
+        var model = (S.ctx.getModel && S.ctx.getModel()) || S.model;
+        if (!model) { return; }
+        if (S.pendingShow || model !== S.model) { render(model, S.treeEl, S.ctx); return; }
+        if (!_shell.main.clientWidth) { return; }
+        // 表の欄の幅（境目を動かしていなければ列の幅の合計 — 列の幅の D&D・列を足す・ウィンドウの幅にすぐ合わせる）
+        applyLeftWidth();
+        var list = S.ctx.tableRows ? S.ctx.tableRows() : [];
+        if (dataSignature(model, rowIdsOf(list)) !== S.dataSig) { render(model, S.treeEl, S.ctx); return; }
+        // 時間軸が欄の幅に足りなくなった（欄を広げた・見えるようになった）
+        if (S.range && S.range.days * S.px < _shell.body.clientWidth) { render(model, S.treeEl, S.ctx); return; }
+        if (_geoDirty) {
+            _geoDirty = false;
+            var geo = measureTable();
+            if (absDiff(geo.headerH, S.headerH) > 0.5) { render(model, S.treeEl, S.ctx); return; }   // 目盛りの見出しの高さから作り直す
+            if (geoSignature(geo) !== S.geoSig) { relayout(geo); }
+        }
+        refreshLabels();
+    }
+
+    /**
+     * 行の位置と高さだけが変わった（折り返し・subtext の全文 ⇄ 1 行・列の幅 — 行の並びと値は同じ）: 行の帯・バー・線を置き直す。
+     * 欄の中身（目盛り・格子）は作り直さず、右クリックのメニュー・「使う列」の面・選んだ行はそのまま
+     */
+    function relayout(geo) {
+        var old = S.rows;
+        S.contentH = geo.contentH;
+        S.rows = geo.rows;   // 同じ id が同じ順（dataSignature が同じ）なので rowIndex はそのまま
+        var hpx = S.contentH + 'px';
+        S.els.canvas.style.height = hpx;
+        S.els.time.style.height = hpx;
+        S.els.time.style.setProperty('--outliner-gantt-h', hpx);
+        S.els.svg.setAttribute('height', String(Math.max(1, S.contentH)));
+        if (S.els.todayLine) { S.els.todayLine.style.height = Math.max(0, S.contentH - S.headerH) + 'px'; }
+        // 行の帯は、位置・高さが変わった行だけ直す。バーと線は paint が前の要素を使い回し、縦の位置・形が変わった所だけ書く
+        for (var i = 0; i < S.rows.length; i++) {
+            var row = S.rows[i];
+            var was = old[i];
+            if (was && was.top === row.top && was.height === row.height) { continue; }
+            var lane = S.els.lanes[i];
+            if (lane) {
+                lane.style.top = row.top + 'px';
+                lane.style.height = row.height + 'px';
+            }
+        }
+        paint(S.dates);
+        // 縦のスクロールは表の scroll のイベントでそろう（ここで scrollTop を読むと、直したばかりの欄をその場で組み直させて重い）
+        S.geoSig = geoSignature(geo);
+    }
+
+    /** 本文が変わった行のバーの文字と title だけを書き換える（表で打った名前 — 欄は作り直さない） */
+    function refreshLabels() {
+        for (var i = 0; i < S.rows.length; i++) {
+            var id = S.rows[i].id;
+            var n = nodeOf(S.model, id);
+            var src = labelSource(n && n.text);
+            if (S.labelSrc[id] === src) { continue; }
+            S.labelSrc[id] = src;
+            S.labels[id] = labelFromSource(src);
+            var bars = S.barEls[id] || [];
+            for (var k = 0; k < bars.length; k++) {
+                var g = bars[k].__g;
+                if (g.label !== S.labels[id]) { g.name.textContent = S.labels[id]; g.label = S.labels[id]; }
+                var sp = S.paintedSpans && S.paintedSpans[id];
+                var title = sp ? barTitle(id, sp) : null;
+                if (title !== null && g.title !== title) { bars[k].title = title; g.title = title; }
+            }
+        }
+    }
+    /** バーの文字（id ごとに 1 回だけ作る — title と中の文字で使い回す） */
+    function labelOf(id) {
+        var n = nodeOf(S.model, id);
+        var src = labelSource(n && n.text);
+        if (S.labelSrc[id] !== src) {
+            S.labelSrc[id] = src;
+            S.labels[id] = labelFromSource(src);
+        }
+        return S.labels[id];
+    }
+    function barTitle(id, sp) {
+        return labelOf(id) + '  ' + formatDay(sp.start) + ' – ' + formatDay(sp.end)
+            + (sp.summary ? '  (' + t('outlinerGanttSummaryHint', 'Set from its children') + ')' : '');
+    }
+
+    /** 表の欄の幅（境目のドラッグ — 無ければ表の幅に合わせ、入れ物の 6 割まで）。欄の最小の幅を残す */
+    function applyLeftWidth() {
+        var sh = _shell;
+        if (!sh) { return; }
+        var total = sh.split.clientWidth || 0;
+        var w = _leftWidth;
+        if (w === null || w === undefined) {
+            var natural = 0;
+            ((S && S.model && S.model.columns) || []).forEach(function (c) { natural += (c && typeof c.width === 'number') ? c.width : 0; });
+            // 表の縦のスクロールバーの分も（表の幅ちょうどにすると横のスクロールが出る）
+            if (S && S.treeEl) { natural += Math.max(0, (S.treeEl.offsetWidth || 0) - (S.treeEl.clientWidth || 0)) + 1; }
+            if (!natural) { natural = 480; }
+            w = Math.min(natural, Math.max(MIN_LEFT_W, Math.round(total * 0.6)));
+        }
+        if (total) { w = Math.min(w, Math.max(MIN_LEFT_W, total - MIN_PANE_W)); }
+        w = Math.max(MIN_LEFT_W, Math.round(w));
+        if (sh.leftW === w) { return; }
+        sh.split.style.setProperty('--outliner-gantt-left-w', w + 'px');
+        sh.leftW = w;
+    }
+
+    /**
+     * 目盛り・今日・使う列のボタン。入れ物ごとに 1 回だけ作り、描くたびには今の目盛りの印だけを付け替える（作り直すと、開いている
+     * 「使う列」の面の位置・押しているボタンを失う）
+     */
+    function ensureToolbar() {
+        var sh = _shell;
+        if (!sh.toolbarBuilt) {
+            sh.toolbarBuilt = true;
+            buildToolbar();
+        }
+        var btns = sh.bar.querySelectorAll('.outliner-gantt-scale-btn');
+        for (var i = 0; i < btns.length; i++) {
+            var on = btns[i].getAttribute('data-scale') === S.scale;
+            btns[i].classList.toggle('is-active', on);
+            btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
+    }
+    function buildToolbar() {
+        var sh = _shell;
+        var tb = sh.bar;
+        tb.innerHTML = '';
         var seg = el('div', 'outliner-gantt-scale');
         seg.setAttribute('role', 'group');
         var scaleLabels = {
@@ -852,83 +1238,60 @@ var OutlinerGantt = (function () {
         colsBtn.type = 'button';
         colsBtn.textContent = t('outlinerGanttColumns', 'Columns');
         colsBtn.setAttribute('aria-haspopup', 'dialog');
-        colsBtn.addEventListener('click', function () { toggleColumnsPanel(colsBtn); });
+        colsBtn.addEventListener('click', function () { toggleColumnsPanel(); });
         tb.appendChild(colsBtn);
-        root.appendChild(tb);
+    }
 
-        var body = el('div', 'outliner-gantt-body');
+    function buildCanvas() {
+        var body = S.els.body;
+        var timeW = S.range.days * S.px;
+        body.innerHTML = '';
         var canvas = el('div', 'outliner-gantt-canvas');
-        canvas.style.width = (S.leftW + timeW) + 'px';
-
-        // ── 見出し（左 = 列の名前、右 = 目盛り） ──
-        var head = el('div', 'outliner-gantt-head');
-        var headLeft = el('div', 'outliner-gantt-head-left');
-        headLeft.style.width = S.leftW + 'px';
-        [
-            ['task', t('outlinerGanttTask', 'Task')],
-            ['start', S.cols.start ? S.cols.start.name : ''],
-            ['end', S.cols.end ? S.cols.end.name : ''],
-            ['assignee', S.cols.assignee ? S.cols.assignee.name : null]
-        ].forEach(function (h) {
-            if (h[1] === null) { return; }
-            var c = el('div', 'outliner-gantt-head-cell outliner-gantt-head-' + h[0]);
-            c.textContent = h[1];
-            c.title = h[1];
-            headLeft.appendChild(c);
-        });
-        headLeft.appendChild(makeSplitter());
-        var headTime = el('div', 'outliner-gantt-head-time');
-        headTime.style.width = timeW + 'px';
-        buildScaleHeader(headTime);
-        head.appendChild(headLeft);
-        head.appendChild(headTime);
-        canvas.appendChild(head);
-
-        // ── 行（左 = 表、右 = 時間軸） ──
-        var main = el('div', 'outliner-gantt-main');
-        var left = el('div', 'outliner-gantt-left');
-        left.style.width = S.leftW + 'px';
+        canvas.style.width = timeW + 'px';
+        canvas.style.height = S.contentH + 'px';
+        // ── 時間軸（表の中身と同じ座標: 上端 = 表の見出しの上端。行の帯・バー・線は表の行と同じ y） ──
         var time = el('div', 'outliner-gantt-time');
-        var timeH = Math.max(1, S.rows.length) * ROW_H;
         time.style.width = timeW + 'px';
-        time.style.height = timeH + 'px';
+        time.style.height = S.contentH + 'px';
         time.style.setProperty('--outliner-gantt-w', timeW + 'px');   // 線・行の帯の幅と高さ（入れ物は大きさ 0 の層）
-        time.style.setProperty('--outliner-gantt-h', timeH + 'px');
+        time.style.setProperty('--outliner-gantt-h', S.contentH + 'px');
         var grid = el('div', 'outliner-gantt-grid');
         buildGrid(grid);
         time.appendChild(grid);
         var lanes = el('div', 'outliner-gantt-lanes');
-        var rowEls = [];
         var laneEls = [];
-        S.rows.forEach(function (r, i) {
-            var node = model.nodes[r.id];
-            var rowEl = buildRow(r, node);
-            left.appendChild(rowEl);
-            rowEls.push(rowEl);
+        S.rows.forEach(function (r) {
             var lane = el('div', 'outliner-gantt-lane');
             lane.setAttribute('data-gantt-id', r.id);
-            lane.style.top = (i * ROW_H) + 'px';
+            lane.style.top = r.top + 'px';
+            lane.style.height = r.height + 'px';
             lanes.appendChild(lane);
             laneEls.push(lane);
+            (S.laneEls[r.id] || (S.laneEls[r.id] = [])).push(lane);
         });
         time.appendChild(lanes);
+        S.els.todayLine = null;
         if (S.today >= S.range.start && S.today <= S.range.end) {
             var todayLine = el('div', 'outliner-gantt-today');
             todayLine.style.left = (xOf(S.today) + Math.floor(S.px / 2) - 1) + 'px';
+            todayLine.style.top = S.headerH + 'px';
+            todayLine.style.height = Math.max(0, S.contentH - S.headerH) + 'px';
             todayLine.title = t('outlinerGanttToday', 'Today') + ' ' + formatDay(S.today);
             time.appendChild(todayLine);
+            S.els.todayLine = todayLine;
         }
         var svg = document.createElementNS(SVG_NS, 'svg');
         svg.setAttribute('class', 'outliner-gantt-links');
         svg.setAttribute('width', String(timeW));
-        svg.setAttribute('height', String(Math.max(1, S.rows.length) * ROW_H));
+        svg.setAttribute('height', String(Math.max(1, S.contentH)));
         var defs = document.createElementNS(SVG_NS, 'defs');
-        defs.innerHTML = '<marker id="outliner-gantt-arrowhead" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
-            + '<path class="outliner-gantt-arrowhead" d="M0,0 L8,4 L0,8 z"/></marker>'
-            + '<marker id="outliner-gantt-arrowhead-selected" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
-            + '<path class="outliner-gantt-arrowhead is-selected" d="M0,0 L8,4 L0,8 z"/></marker>'
-            + '<marker id="outliner-gantt-arrowhead-invalid" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
-            + '<path class="outliner-gantt-arrowhead is-invalid" d="M0,0 L8,4 L0,8 z"/></marker>';
+        // 矢じりは線の太さで大きさを変えない（userSpaceOnUse）。先端 = 線の終わり（後ろのバーの左端）
+        var marker = function (id, cls) {
+            return '<marker id="' + id + '" viewBox="0 0 8 8" refX="8" refY="4" markerUnits="userSpaceOnUse" markerWidth="' + ARROW_LEN
+                + '" markerHeight="' + ARROW_LEN + '" orient="auto">' + '<path class="outliner-gantt-arrowhead' + cls + '" d="M0,0 L8,4 L0,8 z"/></marker>';
+        };
+        defs.innerHTML = marker('outliner-gantt-arrowhead', '') + marker('outliner-gantt-arrowhead-selected', ' is-selected')
+            + marker('outliner-gantt-arrowhead-invalid', ' is-invalid');
         svg.appendChild(defs);
         var linksG = document.createElementNS(SVG_NS, 'g');
         svg.appendChild(linksG);
@@ -936,71 +1299,60 @@ var OutlinerGantt = (function () {
         var bars = el('div', 'outliner-gantt-bars');
         time.appendChild(bars);
         time.addEventListener('pointerdown', onTimePointerDown);
+        // 文字の選択・focus の移動を止めるのは、続く mousedown で（pointerdown で止めると互換の mousedown が出ず、document の
+        // mousedown で外側の押下を見て閉じる表の列のメニュー・一覧などが、欄を押しても閉じない）
+        time.addEventListener('mousedown', function (e) {
+            if (_timeDownHandled) { _timeDownHandled = false; e.preventDefault(); }
+        });
         time.addEventListener('contextmenu', onTimeContextMenu);
-        left.addEventListener('contextmenu', function (e) { e.preventDefault(); });
-        // 行（タスク）を足す: outliner の model.addNode と同じ形のノード（スコープ中はスコープのノードの子の末尾）。
-        // 検索で絞り込んでいる間は足したノードが見えないので出さない
-        if (S.ctx.addTask && !S.ctx.searching) {
-            var add = el('button', 'outliner-gantt-add');
-            add.type = 'button';
-            add.textContent = t('outlinerGanttAddTask', '+ Add task');
-            add.addEventListener('click', function () {
-                if (!S) { return; }
-                S.ctx.pushUndo();
-                var id = S.ctx.addTask();
-                S.ctx.scheduleSync();
-                rerenderOwn();
-                if (id) { selectRow(id); beginRename(id); }
-            });
-            left.appendChild(add);
-        }
-        left.appendChild(makeSplitter());
-        main.appendChild(left);
-        main.appendChild(time);
-        canvas.appendChild(main);
+        canvas.appendChild(time);
+        // ── 見出し（目盛り。表の見出しの行と同じ高さ・縦のスクロールで上に残る） ──
+        var head = el('div', 'outliner-gantt-head');
+        head.style.width = timeW + 'px';
+        head.style.height = S.headerH + 'px';
+        buildScaleHeader(head);
+        canvas.appendChild(head);
         if (!S.rows.length) {
             var empty = el('div', 'outliner-gantt-empty');
             empty.textContent = t('outlinerNoItems', 'No items yet');
+            empty.style.top = S.headerH + 'px';
             canvas.appendChild(empty);
         }
         body.appendChild(canvas);
-        body.addEventListener('scroll', function () { rememberScroll(); });
-        root.appendChild(body);
-
-        var toast = el('div', 'outliner-gantt-toast');
-        toast.setAttribute('role', 'status');
-        toast.setAttribute('aria-live', 'polite');
-        root.appendChild(toast);
-
-        S.treeEl.appendChild(root);
-        S.els = {
-            root: root, body: body, canvas: canvas, headLeft: headLeft, left: left, time: time, bars: bars,
-            links: linksG, svg: svg, toast: toast, rows: rowEls, lanes: laneEls
-        };
+        S.els.canvas = canvas;
+        S.els.head = head;
+        S.els.time = time;
+        S.els.bars = bars;
+        S.els.links = linksG;
+        S.els.svg = svg;
+        S.els.lanes = laneEls;
     }
 
     function xOf(day) { return (day - S.range.start) * S.px; }
 
-    function buildScaleHeader(headTime) {
+    function buildScaleHeader(headEl) {
         var r = S.range, px = S.px;
+        var topH = Math.max(TICK_H, S.headerH - TICK_H);
         var top = function (label, from, to) {
             var c = el('div', 'outliner-gantt-tick-top');
             c.style.left = xOf(from) + 'px';
             c.style.width = ((to - from + 1) * px) + 'px';
-            // 月（年）の名前は、その月が見えている間は時間軸の左端に残す（左の表の下に隠れない）
+            c.style.height = topH + 'px';
+            c.style.lineHeight = topH + 'px';
+            // 月（年）の名前は、その月が見えている間は欄の左端に残す
             var lab = el('span', 'outliner-gantt-tick-label');
-            lab.style.left = S.leftW + 'px';
             lab.textContent = label;
             c.appendChild(lab);
-            headTime.appendChild(c);
+            headEl.appendChild(c);
         };
         var bottom = function (label, from, to, extra) {
             var c = el('div', 'outliner-gantt-tick' + (extra || ''));
             c.style.left = xOf(from) + 'px';
             c.style.width = ((to - from + 1) * px) + 'px';
+            c.style.top = topH + 'px';
             c.textContent = label;
             c.setAttribute('data-day', formatDay(from));
-            headTime.appendChild(c);
+            headEl.appendChild(c);
         };
         var d, p, next;
         if (S.scale === 'month') {
@@ -1067,81 +1419,6 @@ var OutlinerGantt = (function () {
         }
     }
 
-    function buildRow(r, node) {
-        var row = el('div', 'outliner-gantt-row');
-        row.setAttribute('data-gantt-id', r.id);
-        if (r.match) { row.classList.add('is-match'); }
-        var name = el('div', 'outliner-gantt-cell outliner-gantt-cell-name');
-        name.style.paddingLeft = (6 + (r.depth || 0) * 16) + 'px';
-        var kids = (node && Array.isArray(node.children)) ? node.children.length : 0;
-        var tog = el('span', 'outliner-gantt-toggle');
-        if (kids > 0) {
-            tog.classList.add(node.collapsed ? 'is-collapsed' : 'is-expanded');
-            tog.textContent = node.collapsed ? '\u25B8' : '\u25BE';   // ▸ / ▾
-            tog.addEventListener('mousedown', function (e) { e.preventDefault(); });
-            tog.addEventListener('click', function (e) {
-                e.stopPropagation();
-                if (!S || !S.ctx.toggleCollapse) { return; }
-                _refocusOnRender = rootHasFocus();   // outliner.js の toggleCollapse が描き直す
-                try { S.ctx.toggleCollapse(r.id); } finally { _refocusOnRender = false; }
-            });
-        }
-        name.appendChild(tog);
-        if (node && node.checked !== null && node.checked !== undefined) {
-            var cb = el('input', 'outliner-gantt-checkbox');
-            cb.type = 'checkbox';
-            cb.checked = !!node.checked;
-            cb.tabIndex = -1;
-            cb.addEventListener('change', function () {
-                if (!S) { return; }
-                S.ctx.pushUndo();
-                node.checked = cb.checked;
-                S.ctx.scheduleSync();
-                rerenderOwn();
-            });
-            name.appendChild(cb);
-            if (node.checked) { row.classList.add('is-done'); }
-        }
-        var label = el('span', 'outliner-gantt-name');
-        var text = firstLine(node && node.text);
-        if (typeof OutlinerCell !== 'undefined' && OutlinerCell.renderInlineText) {
-            label.innerHTML = OutlinerCell.renderInlineText(text);   // outliner と同じ見た目（escape 済みの HTML）
-        } else {
-            label.textContent = text;
-        }
-        label.title = text;
-        label.addEventListener('dblclick', function (e) {
-            e.preventDefault();
-            beginRename(r.id);
-        });
-        name.appendChild(label);
-        row.appendChild(name);
-        var sc = el('div', 'outliner-gantt-cell outliner-gantt-cell-date outliner-gantt-cell-start');
-        var ec = el('div', 'outliner-gantt-cell outliner-gantt-cell-date outliner-gantt-cell-end');
-        row.appendChild(sc);
-        row.appendChild(ec);
-        if (S.cols.assignee) {
-            var ac = el('div', 'outliner-gantt-cell outliner-gantt-cell-assignee');
-            assigneeOptions(node).forEach(function (o) {
-                var chip = el('span', 'outliner-chip outliner-chip-color-' + (o.color || 'zinc'));
-                var cl = el('span', 'outliner-chip-label');
-                cl.textContent = o.label || '';
-                chip.appendChild(cl);
-                ac.appendChild(chip);
-            });
-            row.appendChild(ac);
-        }
-        // リンクは開かない（行を選ぶ）。outliner と違う面なのでナビゲーションを止める
-        row.addEventListener('click', function (e) {
-            var a = e.target.closest && e.target.closest('a');
-            if (a) { e.preventDefault(); }
-            if (e.target.closest && e.target.closest('.outliner-gantt-toggle, .outliner-gantt-checkbox')) { return; }
-            selectRow(r.id);
-            try { S.els.root.focus({ preventScroll: true }); } catch (er) { /* noop */ }
-        });
-        return row;
-    }
-
     function assigneeOptions(node) {
         var col = S.cols.assignee;
         if (!col || !node || !node.columnValues) { return []; }
@@ -1156,66 +1433,127 @@ var OutlinerGantt = (function () {
         return out;
     }
 
-    /** バー・矢印・左の表の日付を dates（操作中は下見の日付）で描き直す */
+    /** バーの要素（中の文字・両端・つなぐ取っ手）。位置・印・文字は updateBar */
+    function createBar(id, summary) {
+        var bar = el('div', 'outliner-gantt-bar ' + (summary ? 'is-summary' : 'is-task'));
+        bar.setAttribute('data-gantt-id', id);
+        // D4: ノードの文字をバーの中に（入りきらなければバーの右へはみ出す）。担当者はそのあとに。どちらも textContent
+        var lab = el('span', 'outliner-gantt-bar-label');
+        var name = el('span', 'outliner-gantt-bar-text');
+        lab.appendChild(name);
+        bar.appendChild(lab);
+        if (!summary) {
+            bar.appendChild(el('div', 'outliner-gantt-bar-edge is-start'));
+            bar.appendChild(el('div', 'outliner-gantt-bar-edge is-end'));
+        }
+        var handle = el('div', 'outliner-gantt-link-handle');
+        handle.title = t('outlinerGanttLinkHint', 'Drag to another bar: when this one finishes, that one starts');
+        bar.appendChild(handle);
+        bar.__g = { summary: !!summary, lab: lab, name: name, who: null };
+        return bar;
+    }
+    /** バーを今の範囲・行・印に合わせる（変わった所だけ書く — ドラッグの下見で全部のバーを作り直さない） */
+    function updateBar(bar, id, sp, row, extra) {
+        var g = bar.__g;
+        var node = nodeOf(S.model, id);
+        var h = sp.summary ? SUMMARY_H : BAR_H;
+        var left = xOf(sp.start) + 'px';
+        var width = Math.max(2, (sp.end - sp.start + 1) * S.px) + 'px';
+        var top = (row.top + (row.height - h) / 2) + 'px';
+        if (g.left !== left) { bar.style.left = left; g.left = left; }
+        if (g.width !== width) { bar.style.width = width; g.width = width; }
+        if (g.top !== top) { bar.style.top = top; g.top = top; }
+        var ds = formatDay(sp.start), de = formatDay(sp.end);
+        if (g.ds !== ds) { bar.setAttribute('data-start', ds); g.ds = ds; }
+        if (g.de !== de) { bar.setAttribute('data-end', de); g.de = de; }
+        var title = barTitle(id, sp);
+        if (g.title !== title) { bar.title = title; g.title = title; }
+        var label = labelOf(id);
+        if (g.label !== label) { g.name.textContent = label; g.label = label; }
+        var who = assigneeOptions(node).map(function (o) { return o.label || ''; }).join(' ');
+        if (g.whoText !== who) {
+            if (who && !g.who) { g.who = el('span', 'outliner-gantt-bar-assignee'); g.lab.appendChild(g.who); }
+            if (g.who) {
+                if (who) { g.who.textContent = who; }
+                else { g.lab.removeChild(g.who); g.who = null; }
+            }
+            g.whoText = who;
+        }
+        bar.classList.toggle('is-done', !!(node && node.checked === true));
+        bar.classList.toggle('is-selected', S.selectedId === id);
+        bar.classList.toggle('is-drop-target', extra.dropTarget === id && !!extra.dropValid);
+        bar.classList.toggle('is-drop-invalid', extra.dropTarget === id && !extra.dropValid);
+    }
+
+    /**
+     * バーと矢印を dates（操作中は下見の日付）に合わせる。行の帯の選んだ色も。前に描いたバー・線の要素は使い回し、変わった所だけ
+     * 書く（ドラッグの下見・行の置き直し）。行を選ぶだけ・文字だけが変わったときは呼ばない（markSelection / refreshLabels）
+     */
     function paint(dates, extra) {
-        if (!S) { return; }
+        if (!S || !S.els.bars) { return; }
         extra = extra || {};
         var spans = computeSpans(S.model, dates);
-        var bars = S.els.bars;
-        bars.innerHTML = '';
-        var model = S.model;
+        S.paintedSpans = spans;
+        var prev = S.barEls;
+        var next = dict();
+        var seen = dict();
+        var frag = null;
+        var tipRow = null, tipSpan = null;
         for (var i = 0; i < S.rows.length; i++) {
-            var id = S.rows[i].id;
+            var row = S.rows[i];
+            var id = row.id;
             var sp = spans[id];
-            var node = model.nodes[id];
-            var rowEl = S.els.rows[i];
-            if (rowEl) {
-                var cells = rowEl.querySelectorAll('.outliner-gantt-cell-date');
-                var raw = (node && node.columnValues) || {};
-                var showStart = sp ? formatDay(sp.start) : (S.cols.start && raw[S.cols.start.id]) ? String(raw[S.cols.start.id]).slice(0, 10) : '';
-                var showEnd = sp ? formatDay(sp.end) : (S.cols.end && raw[S.cols.end.id]) ? String(raw[S.cols.end.id]).slice(0, 10) : '';
-                if (cells[0]) { cells[0].textContent = showStart; }
-                if (cells[1]) { cells[1].textContent = showEnd; }
-                rowEl.classList.toggle('is-summary', !!(sp && sp.summary));
-                rowEl.classList.toggle('is-selected', S.selectedId === id);
-            }
             var lane = S.els.lanes[i];
             if (lane) {
                 lane.classList.toggle('is-selected', S.selectedId === id);
                 lane.classList.toggle('is-creatable', !sp);
             }
+            var k = seen[id] || 0;
+            seen[id] = k + 1;
+            var bar = (prev[id] && prev[id][k]) || null;
+            if (bar) { prev[id][k] = null; }   // 使った（残りは最後に外す）
+            if (bar && (!sp || bar.__g.summary !== !!sp.summary)) { bar.parentNode.removeChild(bar); bar = null; }
             if (!sp) { continue; }
-            var bar = el('div', 'outliner-gantt-bar ' + (sp.summary ? 'is-summary' : 'is-task'));
-            bar.setAttribute('data-gantt-id', id);
-            bar.setAttribute('data-start', formatDay(sp.start));
-            bar.setAttribute('data-end', formatDay(sp.end));
-            var h = sp.summary ? SUMMARY_H : BAR_H;
-            bar.style.left = xOf(sp.start) + 'px';
-            bar.style.width = Math.max(2, (sp.end - sp.start + 1) * S.px) + 'px';
-            bar.style.top = (i * ROW_H + Math.round((ROW_H - h) / 2)) + 'px';
-            bar.title = firstLine(node && node.text) + '  ' + formatDay(sp.start) + ' – ' + formatDay(sp.end)
-                + (sp.summary ? '  (' + t('outlinerGanttSummaryHint', 'Set from its children') + ')' : '');
-            if (node && node.checked === true) { bar.classList.add('is-done'); }
-            if (S.selectedId === id) { bar.classList.add('is-selected'); }
-            if (extra.dropTarget === id) { bar.classList.add(extra.dropValid ? 'is-drop-target' : 'is-drop-invalid'); }
-            if (!sp.summary) {
-                bar.appendChild(el('div', 'outliner-gantt-bar-edge is-start'));
-                bar.appendChild(el('div', 'outliner-gantt-bar-edge is-end'));
+            if (!bar) {
+                bar = createBar(id, sp.summary);
+                (frag || (frag = document.createDocumentFragment())).appendChild(bar);
             }
-            var handle = el('div', 'outliner-gantt-link-handle');
-            handle.title = t('outlinerGanttLinkHint', 'Drag to another bar: when this one finishes, that one starts');
-            bar.appendChild(handle);
-            bars.appendChild(bar);
-            var who = assigneeOptions(node);
-            if (who.length) {
-                var tag = el('span', 'outliner-gantt-bar-assignee');
-                tag.textContent = who.map(function (o) { return o.label; }).join(' ');
-                tag.style.left = (xOf(sp.end + 1) + 16) + 'px';
-                tag.style.top = (i * ROW_H) + 'px';
-                bars.appendChild(tag);
-            }
+            updateBar(bar, id, sp, row, extra);
+            (next[id] || (next[id] = [])).push(bar);
+            if (extra.tipId === id && !tipRow) { tipRow = row; tipSpan = sp; }
+        }
+        for (var pid in prev) {
+            var left = prev[pid];
+            for (var j = 0; j < left.length; j++) { if (left[j] && left[j].parentNode) { left[j].parentNode.removeChild(left[j]); } }
+        }
+        if (frag) { S.els.bars.appendChild(frag); }
+        S.barEls = next;
+        // 操作中の日付（表の日付のセルは離したときに変わる）
+        var tip = S.els.tip;
+        if (tipRow) {
+            if (!tip) { tip = S.els.tip = el('div', 'outliner-gantt-drag-tip'); S.els.bars.appendChild(tip); }
+            tip.textContent = formatDay(tipSpan.start) + ' – ' + formatDay(tipSpan.end);
+            tip.style.left = xOf(tipSpan.start) + 'px';
+            tip.style.top = Math.max(S.headerH, tipRow.top - 18) + 'px';
+        } else if (tip) {
+            if (tip.parentNode) { tip.parentNode.removeChild(tip); }
+            S.els.tip = null;
         }
         paintLinks(spans, extra);
+    }
+
+    /** 選んだ行を付け替える（前の行と今の行の帯・バーの印だけ — 全部のバーを作り直さない） */
+    function markSelection(next) {
+        var prev = S.selectedId;
+        S.selectedId = next;
+        if (prev === next) { return; }
+        toggleSelected(prev, false);
+        toggleSelected(next, true);
+    }
+    function toggleSelected(id, on) {
+        if (!id) { return; }
+        var list = (S.laneEls[id] || []).concat(S.barEls[id] || []);
+        for (var i = 0; i < list.length; i++) { list[i].classList.toggle('is-selected', on); }
     }
 
     function linkProblemMessage(why) {
@@ -1224,90 +1562,113 @@ var OutlinerGantt = (function () {
             : t('outlinerGanttLinkCycleUnused', 'Not used: this dependency goes round in a circle. Right-click to remove it.');
     }
 
-    function linkPath(sp, ss, rowP, rowS) {
-        var x1 = xOf(sp.end + 1), y1 = rowP * ROW_H + ROW_H / 2;
-        var x2 = xOf(ss.start), y2 = rowS * ROW_H + ROW_H / 2;
-        var gap = 8;
-        if (x2 - gap >= x1 + gap) {
-            var mx = x1 + gap;
-            return 'M' + x1 + ',' + y1 + ' H' + mx + ' V' + y2 + ' H' + (x2 - 1);
+    /**
+     * 依存関係の線（D5）: 直角に折れる線だけ（曲線は使わない）。前のバーの右端（終わりの次の日の左端）の行の真ん中から出て、
+     * 後ろのバーの左端へ → で入る。
+     *  - 後ろが前の終わりより十分あと: 右へ少し → 後ろの行の高さまで縦 → 右へ後ろの頭まで
+     *  - すぐ翌日（間が狭い）・重なる: 右へ少し → 後ろの行との境目まで縦 → 後ろの頭の少し手前まで左 → 後ろの行の真ん中まで縦 →
+     *    右へ後ろの頭まで（┗→ の形）
+     * rp / rs = 前・後ろの行（表の行を測った top / height）
+     */
+    function linkPath(sp, ss, rp, rs) {
+        var x1 = xOf(sp.end + 1), y1 = rp.top + rp.height / 2;
+        var x2 = xOf(ss.start), y2 = rs.top + rs.height / 2;
+        var g = LINK_GAP;
+        if (x2 - x1 >= 2 * g) {
+            return 'M' + x1 + ',' + y1 + ' H' + (x1 + g) + ' V' + y2 + ' H' + x2;
         }
-        // 後ろが前の終わりより左（重なっている・すぐ下）: 行のあいだを回り込む
-        var midY = (rowS > rowP) ? rowS * ROW_H : (rowS + 1) * ROW_H;
-        return 'M' + x1 + ',' + y1 + ' H' + (x1 + gap) + ' V' + midY + ' H' + (x2 - gap) + ' V' + y2 + ' H' + (x2 - 1);
+        // 後ろの行が下なら後ろの行の上の境目、上なら後ろの行の下の境目を通る（行の真ん中のバーに線が重ならない）
+        var midY = (rs.top > rp.top) ? rs.top : (rs.top + rs.height);
+        return 'M' + x1 + ',' + y1 + ' H' + (x1 + g) + ' V' + midY + ' H' + (x2 - g) + ' V' + y2 + ' H' + x2;
     }
 
+    /**
+     * 依存関係の線を描く。前に描いた線（つながりごと — S.linkMap）の要素は使い回し、形・選んだ印が変わった所だけ書く
+     * （ドラッグの下見・行の置き直し・矢印を選ぶ）
+     */
     function paintLinks(spans, extra) {
         var g = S.els.links;
-        while (g.firstChild) { g.removeChild(g.firstChild); }
+        var prev = S.linkMap || dict();
+        var next = dict();
         var links = S.linkInfo.links;
         for (var k = 0; k < links.length; k++) {
             var L = links[k];
             if (!has(S.rowIndex, L.from) || !has(S.rowIndex, L.to)) { continue; }
             var sp = spans[L.from], ss = spans[L.to];
             if (!sp || !ss) { continue; }
-            var d = linkPath(sp, ss, S.rowIndex[L.from], S.rowIndex[L.to]);
+            var key = L.from + '\u0000' + L.to;
+            var d = linkPath(sp, ss, S.rows[S.rowIndex[L.from]], S.rows[S.rowIndex[L.to]]);
             var selected = !!(_selectedLink && _selectedLink.from === L.from && _selectedLink.to === L.to);
-            var hit = document.createElementNS(SVG_NS, 'path');
-            hit.setAttribute('class', 'outliner-gantt-link-hit');
-            hit.setAttribute('d', d);
-            hit.setAttribute('data-from', L.from);
-            hit.setAttribute('data-to', L.to);
-            var line = document.createElementNS(SVG_NS, 'path');
-            line.setAttribute('class', 'outliner-gantt-link' + (selected ? ' is-selected' : '') + (L.invalid ? ' is-invalid' : ''));
-            line.setAttribute('d', d);
-            line.setAttribute('data-from', L.from);
-            line.setAttribute('data-to', L.to);
-            line.setAttribute('marker-end', selected ? 'url(#outliner-gantt-arrowhead-selected)'
-                : (L.invalid ? 'url(#outliner-gantt-arrowhead-invalid)' : 'url(#outliner-gantt-arrowhead)'));
-            if (L.invalid) {
-                // 使っていない依存関係（親と子のあいだ・輪の上 — 予定の計算に入れない）: 赤い破線と、わけの説明（右クリックで外せる）
-                line.setAttribute('data-invalid', L.invalid);
-                hit.setAttribute('data-invalid', L.invalid);
-                var tip = document.createElementNS(SVG_NS, 'title');
-                tip.textContent = linkProblemMessage(L.invalid);
-                hit.appendChild(tip);
+            var cls = 'outliner-gantt-link' + (selected ? ' is-selected' : '') + (L.invalid ? ' is-invalid' : '');
+            var marker = selected ? 'url(#outliner-gantt-arrowhead-selected)'
+                : (L.invalid ? 'url(#outliner-gantt-arrowhead-invalid)' : 'url(#outliner-gantt-arrowhead)');
+            var e = prev[key] || null;
+            if (e) { delete prev[key]; }
+            if (e && e.invalid !== L.invalid) { g.removeChild(e.line); g.removeChild(e.hit); e = null; }
+            if (!e) {
+                var hit = document.createElementNS(SVG_NS, 'path');
+                hit.setAttribute('class', 'outliner-gantt-link-hit');
+                hit.setAttribute('data-from', L.from);
+                hit.setAttribute('data-to', L.to);
+                var line = document.createElementNS(SVG_NS, 'path');
+                line.setAttribute('data-from', L.from);
+                line.setAttribute('data-to', L.to);
+                if (L.invalid) {
+                    // 使っていない依存関係（親と子のあいだ・輪の上 — 予定の計算に入れない）: 赤い破線と、わけの説明（右クリックで外せる）
+                    line.setAttribute('data-invalid', L.invalid);
+                    hit.setAttribute('data-invalid', L.invalid);
+                    var tip = document.createElementNS(SVG_NS, 'title');
+                    tip.textContent = linkProblemMessage(L.invalid);
+                    hit.appendChild(tip);
+                }
+                g.appendChild(line);
+                g.appendChild(hit);
+                e = { line: line, hit: hit, invalid: L.invalid, d: null, cls: null, marker: null };
             }
-            g.appendChild(line);
-            g.appendChild(hit);
+            if (e.d !== d) { e.line.setAttribute('d', d); e.hit.setAttribute('d', d); e.d = d; }
+            if (e.cls !== cls) { e.line.setAttribute('class', cls); e.cls = cls; }
+            if (e.marker !== marker) { e.line.setAttribute('marker-end', marker); e.marker = marker; }
+            next[key] = e;
         }
+        for (var gone in prev) {
+            if (prev[gone].line.parentNode) { g.removeChild(prev[gone].line); }
+            if (prev[gone].hit.parentNode) { g.removeChild(prev[gone].hit); }
+        }
+        S.linkMap = next;
+        // つないでいる途中の線も直角（バーの右端から右へ少し → 押している所の高さ → 横へ）。いちばん上に
+        var p = S.els.linkPreview;
         if (extra && extra.linkFrom) {
-            var p = document.createElementNS(SVG_NS, 'path');
-            p.setAttribute('class', 'outliner-gantt-link-preview');
-            p.setAttribute('d', 'M' + extra.linkFrom.x + ',' + extra.linkFrom.y + ' L' + extra.linkTo.x + ',' + extra.linkTo.y);
-            g.appendChild(p);
+            if (!p) { p = S.els.linkPreview = document.createElementNS(SVG_NS, 'path'); p.setAttribute('class', 'outliner-gantt-link-preview'); }
+            p.setAttribute('d', 'M' + extra.linkFrom.x + ',' + extra.linkFrom.y + ' H' + (extra.linkFrom.x + LINK_GAP)
+                + ' V' + extra.linkTo.y + ' H' + extra.linkTo.x);
+            if (p.parentNode !== g || g.lastChild !== p) { g.appendChild(p); }
+        } else if (p) {
+            if (p.parentNode) { p.parentNode.removeChild(p); }
+            S.els.linkPreview = null;
         }
     }
 
     // ───────────────────────────── スクロール ─────────────────────────────
 
     function rememberScroll() {
-        if (!S || !S.els.body) { return; }
+        if (!S || !S.els.body || !S.range) { return; }
         var b = S.els.body;
         // 隠れている間（Notes で md / キャンバスを出している — 大きさ 0）は覚え直さない: scrollLeft は効かず 0 のままなので、
         // 覚えた位置を消してしまう
-        if (!b.clientWidth || S.restorePending) { return; }
+        if (!b.clientWidth || S.pendingShow) { return; }
         _view.leftDay = S.range.start + b.scrollLeft / S.px;
-        _view.top = b.scrollTop;
+        _view.top = S.treeEl.scrollTop;
+        _view.tableLeft = S.treeEl.scrollLeft;
     }
-    /**
-     * 覚えた位置（無ければ今日を左寄り）へスクロールする。面が隠れている（Notes の outliner は md の updateData を
-     * dispatcher より先に受けるので、md から戻るときは隠れたまま描く）ときは、見えて大きさが付いてから戻す。
-     */
+    /** 覚えた位置（無ければ今日を左寄り）へ横にスクロールし、縦は表の位置にそろえる */
     function restoreScroll() {
         var b = S.els.body;
-        if (!b.clientWidth) {
-            S.restorePending = true;
-            watchUntilShown();
-            return;
-        }
-        S.restorePending = false;
-        var timeView = Math.max(0, b.clientWidth - S.leftW);
+        var view = Math.max(0, b.clientWidth);
         var target;
-        if (_view.centerDay !== null) {   // 範囲の外の日（今日）へ: その日を真ん中に
-            target = xOf(_view.centerDay) - timeView / 2;
+        if (_view.centerDay !== null && _view.centerDay !== undefined) {   // 範囲の外の日（今日）へ: その日を真ん中に
+            target = xOf(_view.centerDay) - view / 2;
             _view.centerDay = null;
-        } else if (_view.leftDay !== null) {
+        } else if (_view.leftDay !== null && _view.leftDay !== undefined) {
             target = (_view.leftDay - S.range.start) * S.px;
         } else {   // 初めて: 今日（無ければ最初のバー）を左の少し右に
             var first = null;
@@ -1316,63 +1677,33 @@ var OutlinerGantt = (function () {
                 if (sp && (first === null || sp.start < first)) { first = sp.start; }
             }
             var anchor = (S.today >= S.range.start && S.today <= S.range.end) ? S.today : (first !== null ? first : S.range.start);
-            target = xOf(anchor) - Math.min(timeView / 4, 7 * S.px);
+            target = xOf(anchor) - Math.min(view / 4, 7 * S.px);
         }
         b.scrollLeft = Math.max(0, target);
-        b.scrollTop = _view.top || 0;
+        // 縦: 表の位置（md から戻ったなどで表が 0 に戻っていれば、覚えた位置。欄を出し直したときは外側で見ていた所を移した位置のまま）
+        var tEl = S.treeEl;
+        if (!tEl.scrollTop && _view.top && !S.justWrapped) { tEl.scrollTop = _view.top; }
+        if (absDiff(b.scrollTop, tEl.scrollTop) > 0.5) { b.scrollTop = tEl.scrollTop; }
         rememberScroll();
-        showPendingNotice();
     }
-    function stopWatchingShown() {
-        if (_shownObserver) {
-            try { _shownObserver.disconnect(); } catch (e) { /* noop */ }
-            _shownObserver = null;
-        }
-        if (_shownRaf) {
-            try { cancelAnimationFrame(_shownRaf); } catch (e2) { /* noop */ }
-            _shownRaf = 0;
-        }
-    }
-    /** 面に大きさが付くのを 1 回だけ待つ（ResizeObserver。無ければ requestAnimationFrame）。描き直し・destroy でやめる */
-    function watchUntilShown() {
-        stopWatchingShown();
-        var mine = S;
-        var b = S.els.body;
-        function check() {
-            if (S !== mine) { stopWatchingShown(); return true; }
-            if (!b.clientWidth) { return false; }
-            stopWatchingShown();
-            onShown();
-            return true;
-        }
-        if (typeof ResizeObserver === 'function') {
-            _shownObserver = new ResizeObserver(function () { check(); });
-            _shownObserver.observe(b);
-        } else if (typeof requestAnimationFrame === 'function') {
-            var poll = function () { _shownRaf = 0; if (!check()) { _shownRaf = requestAnimationFrame(poll); } };
-            _shownRaf = requestAnimationFrame(poll);
-        }
-    }
-    /** 隠れている間に描いた面が見えた: 範囲の幅が足りなければ描き直し（そこで位置も戻る）、足りれば位置を戻す */
-    function onShown() {
+    /** 欄だけ描き直す（目盛り・今日へ — 表は変わらない） */
+    function renderPaneOnly() {
         if (!S) { return; }
-        var need = Math.ceil(Math.max(600, (S.treeEl.clientWidth || 0) - S.leftW) / S.px) + 1;
-        if (S.range.days < need) { S.ctx.rerender(); return; }
-        restoreScroll();
+        render(S.model, S.treeEl, S.ctx);
     }
     function scrollToDay(day, center) {
-        if (!S) { return; }
+        if (!S || !S.range) { return; }
         if (day < S.range.start || day > S.range.end) {
             _view.includeDay = day;
             _view.centerDay = day;
-            rerenderOwn();
+            renderPaneOnly();
             return;
         }
         var b = S.els.body;
-        var timeView = Math.max(0, b.clientWidth - S.leftW);
-        b.scrollLeft = Math.max(0, xOf(day) - (center ? timeView / 2 : 0));
+        b.scrollLeft = Math.max(0, xOf(day) - (center ? b.clientWidth / 2 : 0));
         rememberScroll();
     }
+
     // ───────────────────────────── 目盛り・列の割り当て ─────────────────────────────
 
     function setScale(sc) {
@@ -1382,24 +1713,43 @@ var OutlinerGantt = (function () {
         if (!S.model.gantt || typeof S.model.gantt !== 'object') { S.model.gantt = {}; }
         if (sc === 'day') { delete S.model.gantt.scale; } else { S.model.gantt.scale = sc; }
         S.ctx.scheduleSync();   // 目盛りは表示の設定（undo の対象にしない — outliner.js の undo が今の値を保つ）
-        rerenderOwn();
+        renderPaneOnly();
     }
 
-    function toggleColumnsPanel(btn) {
-        if (!S) { return; }
-        var existing = S.els.root.querySelector('.outliner-gantt-colmap');
-        if (existing) { existing.parentNode.removeChild(existing); return; }
-        var panel = el('div', 'outliner-gantt-colmap');
-        panel.setAttribute('role', 'dialog');
+    function columnsButton() {
+        return _shell ? _shell.bar.querySelector('.outliner-gantt-columns-btn') : null;
+    }
+    function columnsPanel() {
+        return _shell ? _shell.split.querySelector('.outliner-gantt-colmap') : null;
+    }
+    /** 「使う列」の面を閉じる（refocus = 「使う列」のボタンへ focus を戻す） */
+    function closeColumnsPanel(refocus) {
+        var panel = columnsPanel();
+        if (!panel) { return; }
+        var had = panel.contains(document.activeElement);
+        panel.parentNode.removeChild(panel);
+        var btn = columnsButton();
+        if (refocus && had && btn) { try { btn.focus({ preventScroll: true }); } catch (er) { /* noop */ } }
+    }
+    var COLUMN_ROLES = [
+        ['start', 'outlinerGanttColStart', 'Start date', isDateColumn],
+        ['end', 'outlinerGanttColEnd', 'End date', isDateColumn],
+        ['assignee', 'outlinerGanttColAssignee', 'Assignee', isAssigneeColumn]
+    ];
+    /** 面の中身（役ごとの選べる列と今の列）の印 — 描き直しで変わっていなければ面に触らない */
+    function columnsPanelKey() {
+        return JSON.stringify(COLUMN_ROLES.map(function (r) {
+            var cur = S.cols[r[0]];
+            var opts = (S.model.columns || []).filter(function (c) { return c && r[3](c); }).map(function (c) { return [c.id, c.name || '']; });
+            return [opts, cur ? cur.id : '', cur && S.plan.adds.indexOf(cur) >= 0 ? cur.name : null];
+        }));
+    }
+    function fillColumnsPanel(panel) {
+        panel.innerHTML = '';
         var model = S.model;
-        var roles = [
-            ['start', t('outlinerGanttColStart', 'Start date'), isDateColumn],
-            ['end', t('outlinerGanttColEnd', 'End date'), isDateColumn],
-            ['assignee', t('outlinerGanttColAssignee', 'Assignee'), isAssigneeColumn]
-        ];
-        roles.forEach(function (r) {
+        COLUMN_ROLES.forEach(function (r) {
             var lab = el('label', 'outliner-gantt-colmap-label');
-            lab.textContent = r[1];
+            lab.textContent = t(r[1], r[2]);
             var sel = el('select', 'outliner-gantt-colmap-select');
             sel.setAttribute('data-role', r[0]);
             if (r[0] === 'assignee') {
@@ -1409,14 +1759,14 @@ var OutlinerGantt = (function () {
                 sel.appendChild(none);
             }
             (model.columns || []).forEach(function (c) {
-                if (!c || !r[2](c)) { return; }
+                if (!c || !r[3](c)) { return; }
                 var o = el('option');
                 o.value = c.id;
                 o.textContent = c.name || c.id;
                 sel.appendChild(o);
             });
             var cur = S.cols[r[0]];
-            if (cur && S.plan.adds.indexOf(cur) >= 0) {   // まだ無い列（初めて日付を書くときに足す）
+            if (cur && S.plan.adds.indexOf(cur) >= 0) {   // まだ無い列（日付を書くときに足す）
                 var nw = el('option');
                 nw.value = cur.id;
                 nw.textContent = cur.name;
@@ -1427,20 +1777,51 @@ var OutlinerGantt = (function () {
             lab.appendChild(sel);
             panel.appendChild(lab);
         });
+        panel.__key = columnsPanelKey();
+    }
+    /** 面を「使う列」のボタンの下に置く。入れ物（overflow: hidden — 表の幅の分だけ右に寄る）の右の端からはみ出さない */
+    function placeColumnsPanel(panel) {
+        var btn = columnsButton();
+        if (!btn || !_shell) { return; }
+        var split = _shell.split;
+        var br = btn.getBoundingClientRect(), rr = split.getBoundingClientRect();
+        var maxLeft = split.clientWidth - panel.offsetWidth - 4;
+        panel.style.left = Math.max(0, Math.min(br.left - rr.left, maxLeft)) + 'px';
+        panel.style.top = (br.bottom - rr.top + 4) + 'px';
+    }
+    function toggleColumnsPanel() {
+        if (!S || !_shell) { return; }
+        if (columnsPanel()) { closeColumnsPanel(false); return; }
+        var panel = el('div', 'outliner-gantt-colmap');
+        panel.setAttribute('role', 'dialog');
+        fillColumnsPanel(panel);
         panel.addEventListener('keydown', function (e) {
             if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
-                if (panel.parentNode) { panel.parentNode.removeChild(panel); }
-                try { btn.focus(); } catch (er) { /* noop */ }
+                closeColumnsPanel(true);
             }
         });
-        S.els.root.appendChild(panel);
-        var br = btn.getBoundingClientRect(), rr = S.els.root.getBoundingClientRect();
-        panel.style.left = Math.max(0, br.left - rr.left) + 'px';
-        panel.style.top = (br.bottom - rr.top + 4) + 'px';
+        _shell.split.appendChild(panel);
+        placeColumnsPanel(panel);
         var firstSel = panel.querySelector('select');
         if (firstSel) { try { firstSel.focus(); } catch (e) { /* noop */ } }
+    }
+    /**
+     * 描き直したあと、開いている「使う列」の面を合わせる（外の変更・行の高さの変化で閉じない）: 選べる列・今の列が変わっていれば
+     * 中身を作り直し（focus は同じ役の select へ）、ボタンの下へ置き直す
+     */
+    function refreshColumnsPanel() {
+        var panel = columnsPanel();
+        if (!panel || !S) { return; }
+        if (panel.__key !== columnsPanelKey()) {
+            var ae = document.activeElement;
+            var role = (ae && panel.contains(ae) && ae.getAttribute) ? ae.getAttribute('data-role') : null;
+            fillColumnsPanel(panel);
+            var again = role ? panel.querySelector('select[data-role="' + role + '"]') : null;
+            if (again) { try { again.focus({ preventScroll: true }); } catch (e) { /* noop */ } }
+        }
+        placeColumnsPanel(panel);
     }
 
     /** あとから別の列に切り替える（D1）。開始と終了に同じ列を選んだら入れ替える。選べるのは今ある列（と担当者の「なし」） */
@@ -1459,100 +1840,83 @@ var OutlinerGantt = (function () {
             // 入れ替え: もう片方には今の列（まだ無い列だったら、もう片方は決め直し）
             if (cur && columnById(model, cur)) { g[other] = cur; } else { delete g[other]; }
         }
-        g[role] = colId;   // 担当者の「なし」は null（次に開いても足さない）
+        g[role] = colId;   // 担当者の「なし」は null（次に欄を出しても足さない）
+        closeColumnsPanel(true);   // 選んだら閉じる（focus は「使う列」のボタンへ）
         S.ctx.scheduleSync();
-        rerenderOwn();
+        S.ctx.rerender();
     }
 
     // ───────────────────────────── 選択・キー ─────────────────────────────
 
+    function docHasFocus() {
+        try { return document.hasFocus(); } catch (e) { return false; }
+    }
+    /** focus がこの欄（の中）にあるか */
+    function paneHasFocus() {
+        return !!(S && _shell && _shell.pane.contains(document.activeElement)) && docHasFocus();
+    }
+    function focusRoot() {
+        if (!_shell) { return; }
+        try { _shell.pane.focus({ preventScroll: true }); } catch (e) { /* noop */ }
+    }
+
+    /** 矢印だけを描き直す（選んだ矢印が変わった — バーは作り直さない） */
+    function repaintLinks() {
+        if (S && S.els.links && S.paintedSpans) { paintLinks(S.paintedSpans, {}); }
+    }
     function selectRow(id) {
         if (!S) { return; }
+        var hadLink = !!_selectedLink;
         _selectedLink = null;
-        S.selectedId = id;
-        if (S.ctx.setFocusedNodeId) { S.ctx.setFocusedNodeId(id); }
-        paint(S.dates);
+        markSelection(id);
+        if (S.ctx.setFocusedNodeId) { S.ctx.setFocusedNodeId(id); }   // 表の行にも focus の色（setFocusedNode → setSelectedRow — もう選んである）
+        if (hadLink) { repaintLinks(); }
     }
     function selectLink(from, to) {
         if (!S) { return; }
         _selectedLink = { from: from, to: to };
-        paint(S.dates);
+        repaintLinks();
         var why = linkProblem(S.linkInfo, from, to);
         if (why) { showToast(linkProblemMessage(why)); }   // 使っていない依存関係: わけを知らせる（Delete / 右クリックで外せる）
     }
-    /**
-     * 行を選んで見える所へ（検索の結果・ノードへのリンクから来たとき — outliner の jumpToAndHighlightNode、undo / redo のあと）。
-     * opts.focus = 面に focus も（この webview に focus があるときだけ）。表示中の行でなければ何もしない（畳んだ親は開かない）
-     */
-    function revealRow(id, opts) {
-        if (!S || !has(S.rowIndex, id)) { return false; }
-        selectRow(id);
-        if (opts && opts.focus && docHasFocus()) { focusRoot(); }
-        var b = S.els.body;
-        var top = S.rowIndex[id] * ROW_H, head = 44;
-        if (top < b.scrollTop) { b.scrollTop = top; }
-        else if (top + ROW_H + head > b.scrollTop + b.clientHeight) { b.scrollTop = top + ROW_H + head - b.clientHeight; }
+    /** 表で行を選んだ（outliner.js の setFocusedNode）: 欄の行の帯・バーも選んだ色に（その 2 行の印だけを付け替える） */
+    function setSelectedRow(id) {
+        if (!S || !S.els.bars) { return; }
+        var next = (id && has(S.rowIndex, id)) ? id : null;
+        if (next === S.selectedId) { return; }
+        markSelection(next);
+    }
+    /** 縦（表のスクロール — 欄もそろう）と横（バー）に、その行を見える所へ */
+    function scrollRowIntoView(id, opts) {
+        var i = S.rowIndex[id];
+        var row = S.rows[i];
+        var b = S.els.body, tEl = S.treeEl;
+        if (row && !(opts && opts.horizontalOnly)) {
+            var head = S.headerH;
+            if (row.top - head < tEl.scrollTop) { tEl.scrollTop = Math.max(0, row.top - head); }
+            else if (row.top + row.height > tEl.scrollTop + tEl.clientHeight) { tEl.scrollTop = row.top + row.height - tEl.clientHeight; }
+            if (absDiff(b.scrollTop, tEl.scrollTop) > 0.5) { b.scrollTop = tEl.scrollTop; }
+        }
         var sp = S.spans[id];
         if (sp) {
-            var view = Math.max(0, b.clientWidth - S.leftW);
+            var view = b.clientWidth;
             var x0 = xOf(sp.start), x1 = xOf(sp.end + 1);
             if (x1 < b.scrollLeft || x0 > b.scrollLeft + view) { b.scrollLeft = Math.max(0, x0 - Math.min(view / 4, 7 * S.px)); }
         }
         rememberScroll();
+    }
+    /**
+     * 行を選んで見える所へ（undo / redo のあと・ノードへのリンクから来たとき）。opts.focus = 欄に focus も（この webview に focus が
+     * あるときだけ）、opts.horizontalOnly = 縦は動かさない（表が動かす）。表示中の行でなければ何もしない（畳んだ親は開かない）
+     */
+    function revealRow(id, opts) {
+        if (!S || !S.range || !has(S.rowIndex, id)) { return false; }
+        selectRow(id);
+        if (opts && opts.focus && docHasFocus()) { focusRoot(); }
+        scrollRowIntoView(id, opts);
         return true;
     }
 
-    /**
-     * 行の名前（ノードの本文の 1 行目）をその場で書き換える（ダブルクリック・Enter・F2）。2 行目からは残す。
-     * 書いたら outliner と同じ道（ctx.renameNode = model.updateText + ページの H1 の同期）。1 回の書き換え = 1 回の undo
-     */
-    function beginRename(id) {
-        if (!S || !has(S.rowIndex, id) || !S.ctx.renameNode) { return; }
-        var rowEl = S.els.rows[S.rowIndex[id]];
-        var label = rowEl && rowEl.querySelector('.outliner-gantt-name');
-        var node = S.model.nodes[id];
-        if (!label || !node || rowEl.querySelector('.outliner-gantt-name-input')) { return; }
-        var text = String(node.text || '');
-        var nl = text.indexOf('\n');
-        var head = nl >= 0 ? text.slice(0, nl) : text;
-        var rest = nl >= 0 ? text.slice(nl) : '';
-        var input = el('input', 'outliner-gantt-name-input');
-        input.type = 'text';
-        input.value = head;
-        input.spellcheck = false;
-        label.style.display = 'none';
-        label.parentNode.insertBefore(input, label.nextSibling);
-        var done = false;
-        var ctx = S.ctx;
-        function finish(commit) {
-            if (done) { return; }
-            done = true;
-            // Enter / Esc なら focus は入力欄（面の中）。ほかの所を押した blur なら focus を奪わない（入力欄を外す前に見る）
-            var keep = rootHasFocus();
-            var v = input.value.replace(/[\r\n]+/g, ' ');
-            if (input.parentNode) { input.parentNode.removeChild(input); }
-            label.style.display = '';
-            if (commit && v !== head && S && S.ctx === ctx) {
-                ctx.pushUndo();
-                ctx.renameNode(id, v + rest);
-                ctx.scheduleSync();
-                rerenderOwn(keep);
-                return;
-            }
-            if (S && S.ctx === ctx && keep) { focusRoot(); }
-        }
-        input.addEventListener('keydown', function (e) {
-            e.stopPropagation();   // 文字の欄のキー（Cmd+Z・矢印など）は outliner の document のキーへ流さない
-            if (e.isComposing || e.keyCode === 229) { return; }   // IME の変換中の Enter / Esc は IME に任せる
-            if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-            else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
-        });
-        input.addEventListener('blur', function () { finish(true); });
-        input.addEventListener('mousedown', function (e) { e.stopPropagation(); });
-        input.addEventListener('click', function (e) { e.stopPropagation(); });
-        input.focus();
-        input.select();
-    }
     function onRootKeydown(e) {
         if (!S || _gesture) { return; }
         if (e.isComposing || e.keyCode === 229) { return; }
@@ -1565,20 +1929,27 @@ var OutlinerGantt = (function () {
             removeLink(_selectedLink.from, _selectedLink.to);
             return;
         }
-        if ((e.key === 'Enter' || e.key === 'F2') && plain && !e.shiftKey && S.selectedId && has(S.rowIndex, S.selectedId)) {
+        if ((e.key === 'Delete' || e.key === 'Backspace') && plain) {
+            // 欄の Delete は依存関係の矢印だけ（選んだ行の文字・日付は消さない — 表のセルの選択の Delete とは別）
             e.preventDefault();
             e.stopPropagation();
-            beginRename(S.selectedId);
+            return;
+        }
+        if ((e.key === 'Enter' || e.key === 'F2') && plain && !e.shiftKey && S.selectedId && has(S.rowIndex, S.selectedId)) {
+            // 名前を書き換える = 表のその行の outline の列を編集する（表の編集と同じ道）
+            e.preventDefault();
+            e.stopPropagation();
+            if (S.ctx.editRow) { S.ctx.editRow(S.selectedId); }
             return;
         }
         if (e.key === 'Escape' && plain) {
-            var panel = S.els.root.querySelector('.outliner-gantt-colmap');
+            var panel = columnsPanel();
             if (panel || _menuEl || _selectedLink) {
                 e.preventDefault();
                 e.stopPropagation();
-                if (panel) { panel.parentNode.removeChild(panel); }
+                if (panel) { closeColumnsPanel(false); }
                 closeMenu();
-                if (_selectedLink) { _selectedLink = null; paint(S.dates); }
+                if (_selectedLink) { _selectedLink = null; repaintLinks(); }
             }
             return;
         }
@@ -1588,10 +1959,7 @@ var OutlinerGantt = (function () {
             var i = has(S.rowIndex, S.selectedId) ? S.rowIndex[S.selectedId] : -1;
             i = (e.key === 'ArrowDown') ? Math.min(S.rows.length - 1, i + 1) : Math.max(0, i - 1);
             selectRow(S.rows[i].id);
-            var b = S.els.body;
-            var top = i * ROW_H, head = 44;
-            if (top < b.scrollTop) { b.scrollTop = top; }
-            else if (top + ROW_H + head > b.scrollTop + b.clientHeight) { b.scrollTop = top + ROW_H + head - b.clientHeight; }
+            scrollRowIntoView(S.rows[i].id);
         }
     }
 
@@ -1602,12 +1970,13 @@ var OutlinerGantt = (function () {
     function dayAtX(x) { return S.range.start + Math.floor(x / S.px); }
 
     function onTimePointerDown(e) {
+        _timeDownHandled = false;
         if (!S || e.button !== 0) { return; }
         closeMenu();
         var target = e.target;
         var hit = target.closest && target.closest('.outliner-gantt-link-hit');
         if (hit) {
-            e.preventDefault();
+            _timeDownHandled = true;   // 文字の選択・focus の移動は続く mousedown で止める（pointerdown では止めない — 互換の mousedown を出す）
             focusRoot();
             selectLink(hit.getAttribute('data-from'), hit.getAttribute('data-to'));
             return;
@@ -1617,7 +1986,7 @@ var OutlinerGantt = (function () {
         var owner = bar || lane;
         var id = owner ? owner.getAttribute('data-gantt-id') : null;
         if (!id || !has(S.rowIndex, id)) { return; }
-        e.preventDefault();   // 文字の選択を始めない
+        _timeDownHandled = true;   // 同上（文字の選択を始めない）
         focusRoot();
         var kind;
         if (bar && target.closest('.outliner-gantt-link-handle')) { kind = 'link'; }
@@ -1638,7 +2007,7 @@ var OutlinerGantt = (function () {
         _docHandlers = {
             move: onDocPointerMove,
             up: onDocPointerUp,
-            cancel: function () { endGesture(true); paint(S.dates); },
+            cancel: function () { endGesture(true); if (S) { paint(S.dates); } },
             key: function (ev) {
                 if (ev.key === 'Escape') {   // 操作をやめる（元のまま）
                     ev.preventDefault();
@@ -1654,10 +2023,6 @@ var OutlinerGantt = (function () {
         document.addEventListener('keydown', _docHandlers.key, true);
     }
 
-    function focusRoot() {
-        try { S.els.root.focus({ preventScroll: true }); } catch (e) { /* noop */ }
-    }
-
     function endGesture(cancel) {
         if (_docHandlers) {
             document.removeEventListener('pointermove', _docHandlers.move, true);
@@ -1666,9 +2031,13 @@ var OutlinerGantt = (function () {
             document.removeEventListener('keydown', _docHandlers.key, true);
             _docHandlers = null;
         }
-        if (S && S.els.root) { S.els.root.classList.remove('is-dragging', 'is-linking'); }
+        if (_shell) { _shell.pane.classList.remove('is-dragging', 'is-linking'); }
         var g = _gesture;
         _gesture = null;
+        if (_refreshAfterGesture) {   // 操作の途中に頼まれた描き直し
+            _refreshAfterGesture = false;
+            requestRefresh();
+        }
         return cancel ? null : g;
     }
 
@@ -1677,7 +2046,7 @@ var OutlinerGantt = (function () {
         var r = b.getBoundingClientRect();
         var edge = 28;
         if (e.clientX > r.right - edge) { b.scrollLeft += 12; }
-        else if (e.clientX < r.left + S.leftW + edge && b.scrollLeft > 0) { b.scrollLeft -= 12; }
+        else if (e.clientX < r.left + edge && b.scrollLeft > 0) { b.scrollLeft -= 12; }
     }
 
     function onDocPointerMove(e) {
@@ -1688,7 +2057,7 @@ var OutlinerGantt = (function () {
             if (Math.abs(e.clientX - g.cx0) < DRAG_THRESHOLD && Math.abs(e.clientY - g.cy0) < DRAG_THRESHOLD) { return; }
             if (g.kind === 'select') { return; }
             g.active = true;
-            S.els.root.classList.add(g.kind === 'link' ? 'is-linking' : 'is-dragging');
+            _shell.pane.classList.add(g.kind === 'link' ? 'is-linking' : 'is-dragging');
         }
         e.preventDefault();
         if (S.ctx.markEditing) { S.ctx.markEditing(); }
@@ -1698,8 +2067,9 @@ var OutlinerGantt = (function () {
             var tid = barIdAt(e.clientX, e.clientY);
             var ok = tid && tid !== g.id && !checkLink(S.model, g.id, tid, S.linkInfo);
             var sp = S.spans[g.id];
+            var row = S.rows[S.rowIndex[g.id]];
             paint(S.dates, {
-                linkFrom: { x: xOf(sp.end + 1) + 6, y: S.rowIndex[g.id] * ROW_H + ROW_H / 2 },
+                linkFrom: { x: xOf(sp.end + 1) + 6, y: row.top + row.height / 2 },
                 linkTo: { x: x, y: timeY(e.clientY) },
                 dropTarget: (tid && tid !== g.id) ? tid : null,
                 dropValid: !!ok
@@ -1730,7 +2100,7 @@ var OutlinerGantt = (function () {
         preview[g.id] = next;
         pushSuccessors(S.model, preview, [g.id], S.linkInfo);
         g.preview = preview;
-        paint(preview);
+        paint(preview, { tipId: g.id });
     }
 
     function barIdAt(clientX, clientY) {
@@ -1757,6 +2127,17 @@ var OutlinerGantt = (function () {
         else { paint(S.dates); }
     }
 
+    /**
+     * 列を model に書く（新しい列を足し、model.gantt に列の id）。日付・依存関係を書く操作が、その操作の pushUndo のすぐあとに
+     * 呼ぶ（欄を出している間は列はもうある — 出したときに足した。念のため同じ道を残す）
+     */
+    function materialize() {
+        if (!S) { return; }
+        if (materializeColumns(S.model, S.plan) && S.ctx.ensureOutlineColumn) { S.ctx.ensureOutlineColumn(); }
+        S.plan.pending = {};
+        S.plan.adds = [];
+    }
+
     /** 下見の日付を確定する（変わったノードだけ書く）。1 回の操作 = 1 回の undo */
     function commitDates(preview, focusId) {
         var changed = [];
@@ -1767,12 +2148,13 @@ var OutlinerGantt = (function () {
         }
         if (!changed.length) { paint(S.dates); return; }
         S.ctx.pushUndo();
-        materialize();   // 初めて日付を書く: Gantt の列を足す（同じ undo）
-        for (var i = 0; i < changed.length; i++) { writeDates(S.model, S.cols, changed[i], preview[changed[i]]); }
+        materialize();
+        var cols = S.cols;
+        for (var i = 0; i < changed.length; i++) { writeDates(S.model, cols, changed[i], preview[changed[i]]); }
         S.selectedId = focusId;
         if (S.ctx.setFocusedNodeId) { S.ctx.setFocusedNodeId(focusId); }
         S.ctx.scheduleSync();
-        rerenderOwn();
+        S.ctx.rerender();   // 表の日付のセルも（欄も一緒に描き直す。欄の focus はそのまま）
     }
 
     function addLink(from, to) {
@@ -1790,11 +2172,12 @@ var OutlinerGantt = (function () {
         addDep(nodeOf(S.model, to), from);   // 元の並びに足す（次の版の要素・今は無いノードの id は残す）
         // つないだ時点で後ろが前と重なっていたら、重ならないようにずらす（同じ undo の中。足したつながりで読み直す）
         var dates = cloneDates(S.dates);
+        var cols = S.cols;
         var moved = pushSuccessors(S.model, dates, [from]);
-        for (var i = 0; i < moved.length; i++) { writeDates(S.model, S.cols, moved[i], dates[moved[i]]); }
+        for (var i = 0; i < moved.length; i++) { writeDates(S.model, cols, moved[i], dates[moved[i]]); }
         _selectedLink = { from: from, to: to };
         S.ctx.scheduleSync();
-        rerenderOwn();
+        S.ctx.rerender();
     }
 
     /** 依存関係を外す（使っていないもの — 親と子のあいだ・輪の上 — も同じ） */
@@ -1806,7 +2189,7 @@ var OutlinerGantt = (function () {
         removeDep(node, from);   // 元の並びから from だけを除く
         _selectedLink = null;
         S.ctx.scheduleSync();
-        rerenderOwn();
+        S.ctx.rerender();
     }
 
     function clearDates(id) {
@@ -1819,7 +2202,7 @@ var OutlinerGantt = (function () {
         node.columnValues[S.cols.start.id] = '';
         node.columnValues[S.cols.end.id] = '';
         S.ctx.scheduleSync();
-        rerenderOwn();
+        S.ctx.rerender();
     }
 
     // ───────────────────────────── 右クリック・知らせ ─────────────────────────────
@@ -1831,19 +2214,35 @@ var OutlinerGantt = (function () {
         var bar = e.target.closest && e.target.closest('.outliner-gantt-bar.is-task');
         if (hit) {
             var from = hit.getAttribute('data-from'), to = hit.getAttribute('data-to');
+            focusRoot();
             selectLink(from, to);
-            openMenu(e.clientX, e.clientY, [[t('outlinerGanttRemoveLink', 'Remove dependency'), function () { removeLink(from, to); }, true]]);
+            openMenu(e.clientX, e.clientY, [[t('outlinerGanttRemoveLink', 'Remove dependency'), function () { removeLink(from, to); }, true]],
+                { kind: 'link', from: from, to: to });
             return;
         }
         if (bar) {
             var id = bar.getAttribute('data-gantt-id');
+            focusRoot();
             selectRow(id);
-            openMenu(e.clientX, e.clientY, [[t('outlinerGanttClearDates', 'Clear dates'), function () { clearDates(id); }, true]]);
+            openMenu(e.clientX, e.clientY, [[t('outlinerGanttClearDates', 'Clear dates'), function () { clearDates(id); }, true]],
+                { kind: 'bar', id: id });
         }
     }
 
-    function openMenu(x, y, items) {
+    /** メニューの相手がまだあるか（描き直したあと。無ければメニューを閉じる — 押しても何も起きないメニューを残さない） */
+    function menuTargetAlive() {
+        var m = _menuTarget;
+        if (!m || !S) { return false; }
+        if (m.kind === 'link') {
+            return has(S.rowIndex, m.from) && has(S.rowIndex, m.to) && depsOf(S.model, m.to).indexOf(m.from) >= 0;
+        }
+        var sp = S.spans[m.id];
+        return has(S.rowIndex, m.id) && !!sp && !sp.summary;
+    }
+
+    function openMenu(x, y, items, target) {
         closeMenu();
+        _menuTarget = target || null;
         var menu = el('div', 'outliner-context-menu outliner-gantt-menu');
         items.forEach(function (it) {
             var item = el('div', 'outliner-context-menu-item' + (it[2] ? ' danger' : ''));
@@ -1870,75 +2269,90 @@ var OutlinerGantt = (function () {
         if (_menuOutside) { document.removeEventListener('mousedown', _menuOutside, true); _menuOutside = null; }
         if (_menuEl && _menuEl.parentNode) { _menuEl.parentNode.removeChild(_menuEl); }
         _menuEl = null;
+        _menuTarget = null;
     }
 
     function showToast(msg) {
-        if (!S || !S.els.toast) { return; }
-        var toast = S.els.toast;
+        if (!_shell || !_shell.toast) { return; }
+        var toast = _shell.toast;
         toast.textContent = msg;
         toast.classList.add('is-visible');
         clearTimeout(_toastTimer);
         _toastTimer = setTimeout(function () { toast.classList.remove('is-visible'); }, 4000);
     }
 
-    // ───────────────────────────── 左の表の幅 ─────────────────────────────
+    // ───────────────────────────── 表と欄の境目（D3） ─────────────────────────────
 
-    function makeSplitter() {
-        var sp = el('div', 'outliner-gantt-splitter');
-        sp.addEventListener('pointerdown', function (e) {
-            if (!S || e.button !== 0) { return; }
-            e.preventDefault();
-            e.stopPropagation();
-            var x0 = e.clientX, w0 = S.leftW;
-            var maxW = Math.max(MIN_LEFT_W, (S.treeEl.clientWidth || 800) - 120);
-            function mv(ev) {
-                if (!S) { return; }
-                var w = Math.min(maxW, Math.max(MIN_LEFT_W, w0 + ev.clientX - x0));
-                _leftWidth = w;
-                S.leftW = w;
-                S.els.headLeft.style.width = w + 'px';
-                S.els.left.style.width = w + 'px';
-                S.els.canvas.style.width = (w + S.range.days * S.px) + 'px';
-                var labels = S.els.root.querySelectorAll('.outliner-gantt-tick-label');
-                for (var i = 0; i < labels.length; i++) { labels[i].style.left = w + 'px'; }
-            }
-            function up() {
-                document.removeEventListener('pointermove', mv, true);
-                document.removeEventListener('pointerup', up, true);
-                _splitterUp = null;
-            }
-            _splitterUp = up;
-            document.addEventListener('pointermove', mv, true);
-            document.addEventListener('pointerup', up, true);
-        });
-        return sp;
+    function onSplitterDown(e) {
+        if (!S || !_shell || e.button !== 0) { return; }
+        e.preventDefault();
+        e.stopPropagation();
+        if (_splitterUp) { _splitterUp(); }   // 前のドラッグの残り（離したのを受け取れなかった）を片付ける
+        var sh = _shell;
+        var x0 = e.clientX, w0 = sh.leftW || MIN_LEFT_W;
+        var total = sh.split.clientWidth || 800;
+        var maxW = Math.max(MIN_LEFT_W, total - MIN_PANE_W);
+        sh.pane.classList.add('is-resizing');
+        // webview（iframe）の外で離しても pointerup を受け取る。受け取れなかったら、次の動き（ボタンが離れている）で離したとみなす
+        try { sh.splitter.setPointerCapture(e.pointerId); } catch (er) { /* noop */ }
+        function mv(ev) {
+            if (_shell !== sh) { return; }
+            if (ev.buttons === 0) { up(); return; }
+            var w = Math.min(maxW, Math.max(MIN_LEFT_W, w0 + ev.clientX - x0));
+            _leftWidth = w;
+            sh.leftW = w;
+            sh.split.style.setProperty('--outliner-gantt-left-w', w + 'px');
+        }
+        function up() {
+            if (_splitterUp !== up) { return; }
+            document.removeEventListener('pointermove', mv, true);
+            document.removeEventListener('pointerup', up, true);
+            document.removeEventListener('pointercancel', up, true);
+            _splitterUp = null;
+            sh.pane.classList.remove('is-resizing');
+            requestRefresh();   // 欄が広がったら時間軸を足す
+        }
+        _splitterUp = up;
+        document.addEventListener('pointermove', mv, true);
+        document.addEventListener('pointerup', up, true);
+        document.addEventListener('pointercancel', up, true);
     }
-    var _splitterUp = null;
 
-    /** Gantt Mode を離れるとき（setViewMode・renderTree の入口 — L-20261109-view-mode-residue-on-switch）。何度呼んでもよい */
+    /**
+     * 欄を外す（データベースビュー以外を描く・欄を隠す・ファイルを切り替えて隠す .out になった — outliner.js の renderTree の入口・
+     * setViewMode。L-20261109-view-mode-residue-on-switch）。表を元の場所へ戻す。何度呼んでもよい
+     */
     function destroy() {
         endGesture(true);
         closeMenu();
-        stopWatchingShown();
+        cancelRefresh();
+        _refreshAfterGesture = false;
+        _geoDirty = false;
+        _timeDownHandled = false;
         if (_splitterUp) { _splitterUp(); }
         clearTimeout(_toastTimer);
         _toastTimer = null;
+        unwrap();
         S = null;
         _selectedLink = null;
-        _refocusOnRender = false;
-        _view = { key: undefined, leftDay: null, top: 0, centerDay: null, notice: false };
     }
 
     return {
         render: render,
         destroy: destroy,
         isActive: function () { return !!S; },
+        requestRefresh: requestRefresh,
+        setSelectedRow: setSelectedRow,
         revealRow: revealRow,
-        /** 面に focus を（undo / redo のあと — 選ぶ行が無いとき。この webview に focus があるときだけ） */
+        notify: function (msg) { showToast(msg); },
+        hasFocus: paneHasFocus,
+        /** 欄に focus を（undo / redo のあと — 選ぶ行が無いとき。この webview に focus があるときだけ） */
         focus: function () { if (S && docHasFocus()) { focusRoot(); } },
         ensureColumns: ensureColumns,
+        prepareColumns: prepareColumns,
         planColumns: planColumns,
         materializeColumns: materializeColumns,
+        columnLabels: columnLabels,
         pushAfterDateEdit: pushAfterDateEdit,
         remapGantt: remapGantt,
         renameDepsIn: renameDepsIn,
@@ -1958,12 +2372,14 @@ var OutlinerGantt = (function () {
         pushSuccessors: pushSuccessors,
         earliestStart: earliestStart,
         valueForColumn: valueForColumn,
+        labelText: labelText,
         COLUMN_NAMES: COLUMN_NAMES,
         COLUMN_IDS: COLUMN_IDS,
         PX_PER_DAY: PX_PER_DAY,
-        ROW_H: ROW_H,
-        // テスト・調べもの用: 操作の間だけ document に付けるリスナー・見えるのを待つ observer が残っていないか
-        _hasDocumentListeners: function () { return !!(_docHandlers || _menuOutside || _splitterUp || _shownObserver || _shownRaf); }
+        LINK_GAP: LINK_GAP,
+        // テスト・調べもの用: 操作の間だけ document に付けるリスナー・表を包んだ入れ物（と observer）が残っていないか
+        _hasDocumentListeners: function () { return !!(_docHandlers || _menuOutside || _splitterUp); },
+        _hasShell: function () { return !!_shell; }
     };
 })();
 

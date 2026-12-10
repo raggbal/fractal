@@ -1,27 +1,61 @@
 /*
- * outliner-gantt.css — Gantt Mode（アウトライナーの 4 つ目の表示モード。spec 20261207-1301-outliner-gantt）
+ * outliner-gantt.css — データベースビューのガントチャートの欄（spec 20261210-1832-gantt-in-database-view。
+ * もとは 4 つ目の表示モード — spec 20261207-1301-outliner-gantt）
  * 色はすべて --fr-* トークン（tokens.css）。VS Code のテーマの色（--vscode-*）は読まない（docs/design/modern-2026.md P7）。
- * 行の高さ 28px・見出し 44px・バー 16px（親のバー 8px）は outliner-gantt.js の ROW_H / BAR_H / SUMMARY_H と対。
+ * 見出し 44px・目盛りの下の段 22px・バー 18px（親のバー 8px）は outliner-gantt.js の HEAD_H / TICK_H / BAR_H / SUMMARY_H と対。
+ * 行の高さは表の行を測る（表の行と同じ）。
+ *
+ * 欄を出している間の形（outliner-gantt.js の ensureShell が表を包む）:
+ *   .outliner-gantt-split（表があった場所。外側の .outliner-scroll-content はスクロールしない）
+ *     .outliner-gantt-toolbar
+ *     .outliner-gantt-split-main
+ *       .outliner-tree（データベースビューの表そのもの。縦横にスクロール）  .outliner-gantt（欄。縦横にスクロール）
  */
 
-/* 外側のスクロールは止め、ガントの中（.outliner-gantt-body）で縦横にスクロールする（左の表と見出しは sticky） */
-.outliner-container:has(.outliner-tree[data-view-mode="gantt"]) .outliner-scroll-content {
+/* 外側のスクロールは止め、表と欄がそれぞれ縦横にスクロールする（縦はそろえる — outliner-gantt.js）。
+   clip: scrollIntoView でも外側は動かない（hidden は動く — 見出しの行が上へ消える）。データベースビューの overflow-x より強く */
+.outliner-container:has(.outliner-gantt-split .outliner-tree[data-view-mode="database"]) .outliner-scroll-content {
     overflow: hidden;
+    overflow: clip;
 }
-.outliner-tree[data-view-mode="gantt"] {
-    flex: 1;
+.outliner-gantt-split {
+    position: relative;
+    flex: 1 1 0;
     min-height: 0;
-    margin: 0;
-    padding: 0;
-    border-top: none;
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    border-top: 1px solid var(--fr-color-border);
+}
+.outliner-gantt-split-main {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+}
+/* 表: 境目で決めた幅で縦横にスクロールする（列の幅の合計が広ければ横に）。横のスクロールバーは欄と同じく常に場所を取る
+   （縦のスクロールの最大がそろう） */
+.outliner-gantt-split-main > .outliner-tree[data-view-mode="database"] {
+    flex: 0 0 auto;
+    width: var(--outliner-gantt-left-w, 50%);
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    overflow-x: scroll;
+    overflow-y: auto;
+    align-content: start;
+    position: relative;
+}
+/* 表の見出しの行は表の上端に固定し、欄の目盛りの見出しと同じ高さにする（外側の 2 行の下に固定する 72px は使わない） */
+.outliner-gantt-split .outliner-gantt-split-main > .outliner-tree[data-view-mode="database"] .outliner-col-header {
+    top: 0;
+    min-height: 44px;
 }
 
+/* 欄 */
 .outliner-gantt {
     position: relative;
-    flex: 1;
+    flex: 1 1 0;
+    min-width: 0;
     min-height: 0;
     display: flex;
     flex-direction: column;
@@ -30,16 +64,22 @@
     -webkit-user-select: none;
     color: var(--fr-color-text-primary);
     font-size: var(--fr-text-sm);
+    border-left: 1px solid var(--fr-color-border);
 }
 
 /* --- 目盛り・今日・列 --- */
+/* 目盛り・今日・使う列: 欄の上（表の幅の分だけ右から） */
 .outliner-gantt-toolbar {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 4px var(--outliner-gutter, 29px) 6px;
+    min-height: 32px;
+    box-sizing: border-box;
+    padding: 4px 8px 4px calc(var(--outliner-gantt-left-w, 50%) + 8px);
     flex-shrink: 0;
+    user-select: none;
+    -webkit-user-select: none;
 }
 .outliner-gantt-scale {
     display: inline-flex;
@@ -107,59 +147,26 @@
     font-size: var(--fr-text-xs);
 }
 
-/* --- 本体（縦横にスクロール） --- */
+/* --- 本体（縦横にスクロール。縦は表とそろう） --- */
 .outliner-gantt-body {
     position: relative;
-    flex: 1;
+    flex: 1 1 0;
     min-height: 0;
-    overflow: auto;
-    border-top: 1px solid var(--fr-color-border);
+    overflow-x: scroll;
+    overflow-y: auto;
 }
 .outliner-gantt-canvas {
     position: relative;
 }
+/* 目盛りの見出し（高さは表の見出しの行 — outliner-gantt.js）。縦のスクロールで上に残る */
 .outliner-gantt-head {
     position: sticky;
     top: 0;
     z-index: 6;
-    display: flex;
-    height: 44px;
-    background: var(--fr-color-bg-app);
-    border-bottom: 1px solid var(--fr-color-border);
-}
-.outliner-gantt-head-left,
-.outliner-gantt-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 84px 84px;
-    align-items: center;
-}
-.outliner-gantt.has-assignee .outliner-gantt-head-left,
-.outliner-gantt.has-assignee .outliner-gantt-row {
-    grid-template-columns: minmax(0, 1fr) 84px 84px 96px;
-}
-.outliner-gantt-head-left {
-    position: sticky;
-    left: 0;
-    z-index: 7;
-    flex: none;
     box-sizing: border-box;
     height: 44px;
     background: var(--fr-color-bg-app);
-    border-right: 1px solid var(--fr-color-border);
-}
-.outliner-gantt-head-cell {
-    padding: 0 6px;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    font-size: var(--fr-text-xs);
-    font-weight: var(--fr-weight-medium);
-    color: var(--fr-color-text-secondary);
-}
-.outliner-gantt-head-time {
-    position: relative;
-    flex: none;
-    height: 44px;
+    border-bottom: 1px solid var(--fr-color-border);
 }
 .outliner-gantt-tick-top,
 .outliner-gantt-tick {
@@ -181,6 +188,7 @@
 }
 .outliner-gantt-tick-label {
     position: sticky;
+    left: 0;
     padding: 0 6px;
 }
 .outliner-gantt-tick {
@@ -203,138 +211,44 @@
     font-weight: var(--fr-weight-bold);
 }
 
-.outliner-gantt-main {
-    position: relative;
-    display: flex;
-}
-
-/* --- 左の表 --- */
-.outliner-gantt-left {
-    position: sticky;
-    left: 0;
-    z-index: 5;
-    flex: none;
-    box-sizing: border-box;
-    background: var(--fr-color-bg-app);
-    border-right: 1px solid var(--fr-color-border);
-}
-.outliner-gantt-row {
-    height: 28px;
-    box-sizing: border-box;
-    border-bottom: 1px solid var(--fr-color-divider);
-    cursor: default;
-}
-.outliner-gantt-row.is-selected {
-    background: var(--fr-color-selection-bg);
-}
-.outliner-gantt-row.is-match .outliner-gantt-name {
-    background: var(--fr-color-search-hit);
-    border-radius: var(--fr-radius-xs);
-}
-.outliner-gantt-cell {
-    min-width: 0;
-    padding: 0 6px;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    box-sizing: border-box;
-}
-.outliner-gantt-cell-name {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-}
-.outliner-gantt-toggle {
-    flex: none;
-    width: 14px;
-    text-align: center;
-    font-size: var(--fr-text-xs);
-    color: var(--fr-color-text-tertiary);
-    cursor: pointer;
-}
-.outliner-gantt-toggle:hover {
-    color: var(--fr-color-text-primary);
-}
-.outliner-gantt-checkbox {
-    flex: none;
-    margin: 0;
-}
-.outliner-gantt-name {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-}
-.outliner-gantt-row.is-summary .outliner-gantt-name {
-    font-weight: var(--fr-weight-semibold);
-}
-.outliner-gantt-name-input {
-    flex: 1;
-    min-width: 0;
-    height: 22px;
-    padding: 0 4px;
-    box-sizing: border-box;
-    font: inherit;
-    color: var(--fr-color-text-primary);
-    background: var(--fr-color-bg-app);
-    border: 1px solid var(--fr-color-focus-ring);
-    border-radius: var(--fr-radius-xs);
-    outline: none;
-    user-select: text;
-    -webkit-user-select: text;
-}
-.outliner-gantt-add {
-    display: block;
-    width: 100%;
-    height: 28px;
-    padding: 0 6px 0 26px;
-    border: none;
-    background: transparent;
-    color: var(--fr-color-text-tertiary);
-    font-family: inherit;
-    font-size: var(--fr-text-xs);
-    text-align: left;
-    cursor: pointer;
-}
-.outliner-gantt-add:hover {
-    background: var(--fr-color-fill-hover);
-    color: var(--fr-color-text-primary);
-}
-.outliner-gantt-row.is-done .outliner-gantt-name {
-    color: var(--fr-color-text-tertiary);
-    text-decoration: line-through;
-}
-.outliner-gantt-cell-date {
-    font-size: var(--fr-text-xs);
-    font-variant-numeric: tabular-nums;
-    color: var(--fr-color-text-secondary);
-}
-.outliner-gantt-row.is-summary .outliner-gantt-cell-date {
-    font-style: italic;
-    color: var(--fr-color-text-tertiary);
-}
-.outliner-gantt-cell-assignee .outliner-chip {
-    margin-right: 2px;
-}
+/* 表と欄の境目（ドラッグで表の幅を変える） */
 .outliner-gantt-splitter {
     position: absolute;
     top: 0;
     bottom: 0;
-    right: -3px;
-    width: 6px;
-    z-index: 8;
+    left: -4px;
+    width: 8px;
+    z-index: 9;
     cursor: col-resize;
 }
+.outliner-gantt-splitter::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 0;
+    transform: translateX(-50%);
+    background: var(--fr-color-primary);
+    transition: width var(--fr-duration-fast) ease;
+}
+.outliner-gantt-splitter:hover::before,
+.outliner-gantt.is-resizing .outliner-gantt-splitter::before {
+    width: 2px;
+}
 .outliner-gantt-empty {
-    padding: 16px var(--outliner-gutter, 29px);
+    position: absolute;
+    left: 0;
+    padding: 16px;
     color: var(--fr-color-text-tertiary);
 }
 
 /* --- 時間軸 --- */
+/* 時間軸（表の中身と同じ座標: 上端 = 表の見出しの上端。見出しの下に重なる） */
 .outliner-gantt-time {
-    position: relative;
-    flex: none;
+    position: absolute;
+    left: 0;
+    top: 0;
     overflow: visible;
     touch-action: none;   /* ドラッグでバーを引く・動かす（スクロールに取られない） */
 }
@@ -363,11 +277,11 @@
     height: var(--outliner-gantt-h, 100%);
     background: var(--fr-color-fill-subtle);
 }
+/* 行の帯（高さ・位置は表の行を測った値） */
 .outliner-gantt-lane {
     position: absolute;
     left: 0;
     width: var(--outliner-gantt-w, 100%);
-    height: 28px;
     box-sizing: border-box;
     border-bottom: 1px solid var(--fr-color-divider);
 }
@@ -379,8 +293,6 @@
 }
 .outliner-gantt-today {
     position: absolute;
-    top: 0;
-    bottom: 0;
     width: 2px;
     z-index: 4;
     background: var(--fr-color-danger);
@@ -388,21 +300,71 @@
     pointer-events: none;
 }
 
-/* --- バー --- */
+/* --- バー（中にノードの文字。入りきらなければバーの右へはみ出す — D4。文字は濃い色なので、はみ出しても読める） --- */
 .outliner-gantt-bar {
     position: absolute;
     z-index: 3;
     box-sizing: border-box;
-    height: 16px;
+    height: 18px;
 }
 .outliner-gantt-bar.is-task {
-    background: var(--fr-color-primary);
+    background: var(--fr-color-primary-soft);
+    border: 1px solid var(--fr-color-primary);
     border-radius: var(--fr-radius-xs);
     cursor: grab;
+}
+.outliner-gantt-bar-label {
+    position: absolute;
+    left: 6px;
+    top: 0;
+    height: 16px;
+    line-height: 16px;
+    white-space: nowrap;
+    overflow: visible;
+    font-size: var(--fr-text-xs);
+    color: var(--fr-color-text-primary);
+    pointer-events: none;
+    /* 地の色の縁取り: 短いバーから右へはみ出した文字の上を依存関係の線（前のバーの右端・行の真ん中から出て、すぐ下へ折れる — D5）が
+       通っても、文字が読める（線は文字の下を通るように見える） */
+    text-shadow: 0 0 2px var(--fr-color-bg-app), 0 0 2px var(--fr-color-bg-app), 0 0 1px var(--fr-color-bg-app);
+}
+/* 親のバー（細い）: 文字はバーの右に（右端の取っ手の丸の外から） */
+.outliner-gantt-bar.is-summary .outliner-gantt-bar-label {
+    left: calc(100% + 18px);
+    top: 50%;
+    transform: translateY(-50%);
+    font-weight: var(--fr-weight-semibold);
+    color: var(--fr-color-text-secondary);
+}
+.outliner-gantt-bar-assignee {
+    margin-left: 8px;
+    font-size: var(--fr-text-2xs);
+    color: var(--fr-color-text-secondary);
+}
+.outliner-gantt-bar.is-done .outliner-gantt-bar-text {
+    text-decoration: line-through;
+}
+/* 操作中の日付（表の日付のセルは離したときに変わる） */
+.outliner-gantt-drag-tip {
+    position: absolute;
+    z-index: 5;
+    padding: 0 6px;
+    height: 16px;
+    line-height: 16px;
+    white-space: nowrap;
+    font-size: var(--fr-text-2xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--fr-color-text-inverse);
+    background: var(--fr-color-bg-inverse);
+    border-radius: var(--fr-radius-xs);
+    pointer-events: none;
 }
 .outliner-gantt.is-dragging,
 .outliner-gantt.is-dragging .outliner-gantt-bar.is-task {
     cursor: grabbing;
+}
+.outliner-gantt.is-resizing {
+    cursor: col-resize;
 }
 .outliner-gantt-bar.is-done {
     opacity: 0.5;
@@ -411,6 +373,7 @@
 .outliner-gantt-bar.is-summary {
     height: 8px;
     background: var(--fr-color-text-secondary);
+    border-radius: 0;
     cursor: default;
 }
 .outliner-gantt-bar.is-summary::before,
@@ -476,17 +439,6 @@
 .outliner-gantt.is-linking .outliner-gantt-link-handle {
     opacity: 1;
 }
-.outliner-gantt-bar-assignee {
-    position: absolute;
-    z-index: 3;
-    height: 28px;
-    line-height: 28px;
-    white-space: nowrap;
-    font-size: var(--fr-text-2xs);
-    color: var(--fr-color-text-secondary);
-    pointer-events: none;
-}
-
 /* --- 依存関係の矢印（バーより下・線の上だけ押せる） --- */
 .outliner-gantt-links {
     position: absolute;
@@ -496,10 +448,13 @@
     overflow: visible;
     pointer-events: none;
 }
+/* 直角に折れる線だけ（D5 — 角は丸めない） */
 .outliner-gantt-link {
     fill: none;
     stroke: var(--fr-color-connector);
     stroke-width: 1.5px;
+    stroke-linejoin: miter;
+    stroke-linecap: butt;
 }
 .outliner-gantt-link.is-selected {
     stroke: var(--fr-color-primary);
@@ -558,4 +513,48 @@
 }
 .outliner-gantt-toast.is-visible {
     opacity: 1;
+}
+
+/* --- データベースビューのヘッダーの「ガントチャート」のボタン（表示モードのタグの右。欄を出している間は is-active） ---
+   検索の行が狭いときはこのボタンだけが縮む（文字を … で詰め、最後はアイコンだけ — 文字は title と aria-label に残る）。
+   ほかのボタンは縮まないので、縮まないとタスクモード・フィルタ・アーカイブ・メニューが行の右の外に出て押せなくなる */
+.outliner-gantt-toggle-btn {
+    flex: 0 1 auto;
+    min-width: 26px;
+    overflow: hidden;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    margin-left: 2px;
+    padding: 0 6px;
+    border: none;
+    border-radius: var(--fr-radius-sm, 6px);
+    background: transparent;
+    color: var(--fr-color-text-secondary);
+    font-family: inherit;
+    font-size: var(--fr-text-xs, 11px);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.outliner-gantt-toggle-btn:hover {
+    background: var(--fr-color-fill-hover);
+    color: var(--fr-color-text-primary);
+}
+.outliner-gantt-toggle-btn.is-active {
+    background: var(--fr-color-primary-soft);
+    color: var(--fr-color-text-primary);
+}
+.outliner-gantt-toggle-btn svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    stroke-width: 1.75;
+}
+.outliner-gantt-toggle-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }

@@ -602,7 +602,7 @@ export const webviewMessages = {
   canvasIconsLibraryCapped: 'アイコンが多いので、このアイコン集は一部だけを出しています（ほかのアイコン集を外すとすべて出ます）',
   canvasIconsLibraryCappedNone: 'アイコンが多いので、このアイコン集は出していません（ほかのアイコン集を外すと出ます）',
   canvasIconsLibrariesOmitted: '設定のアイコン集が多いので、最初の {max} 個だけを読みました（{count} 個は読んでいません）。',
-  canvasIconsNone: 'アイコン集のフォルダ（SVG・PNG。AWS・Azure・Google Cloud・OCI のアーキテクチャのアイコンなど）を設定の fractal.canvas.iconLibraries に足すと、ここに出ます。',
+  canvasIconsNone: 'アイコン集のフォルダ（SVG・PNG。AWS・Azure・Google Cloud・OCI のアーキテクチャのアイコンなど）を設定の fractal.canvas.iconLibraries に足すと、ここに出ます。 AWS なら https://aws.amazon.com/jp/architecture/icons/ から「Asset Package」をダウンロードし、展開したフォルダを指定してください。',
   canvasIconsOpenSettings: '設定を開く',
   canvasIconsNoMatch: '当てはまるアイコンはありません',
   canvasIconTooLarge: 'アイコンが大きすぎます（最大 2MB）。',
@@ -636,8 +636,6 @@ export const webviewMessages = {
   outlinerModeOutliner: 'アウトライナーモード',
   outlinerModeDatabase: 'データベースモード',
   outlinerModeMindmap: 'マインドマップモード',
-  outlinerModeGantt: 'ガントチャートモード',   // spec 20261207-1301-outliner-gantt
-  outlinerGanttTask: 'タスク',
   outlinerGanttColStart: '開始日',
   outlinerGanttColEnd: '終了日',
   outlinerGanttColAssignee: '担当者',
@@ -655,11 +653,13 @@ export const webviewMessages = {
   outlinerGanttLinkHint: 'ほかのバーへドラッグ: これが終わったら、そのタスクを始める',
   outlinerGanttMonthNames: '1月,2月,3月,4月,5月,6月,7月,8月,9月,10月,11月,12月',
   outlinerGanttMonthYear: '{year}年{month}',
-  outlinerGanttAddTask: '+ タスクを追加',
   outlinerGanttWeekLabel: '{m}/{d}',
   outlinerGanttLinkFamilyUnused: '親と子のあいだの依存関係なので、予定の計算に使っていません（右クリックで外せます）',
   outlinerGanttLinkCycleUnused: '依存関係が輪になっているので、予定の計算に使っていません（右クリックで外せます）',
   outlinerGanttUsingColumns: '既にある列（{columns}）を使います。「使う列」で変えられます',
+  outlinerGanttToggle: 'ガントチャートを表示',   // spec 20261210-1832-gantt-in-database-view
+  outlinerGanttShow: 'ガントチャートを表示',
+  outlinerGanttHide: 'ガントチャートを隠す',
   outlinerSwitchMode: '{mode}に切り替え',
   outlinerPickDate: '日付を選ぶ',   // spec 20261207-1300
   outlinerPickTime: '時刻を選ぶ',

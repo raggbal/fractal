@@ -556,7 +556,7 @@ export const webviewMessages = {
   canvasIconsLibraryCapped: '圖示總數太多，此圖示庫只顯示了一部分（移除其他圖示庫即可全部顯示）',
   canvasIconsLibraryCappedNone: '圖示總數太多，未顯示此圖示庫（移除其他圖示庫即可顯示）',
   canvasIconsLibrariesOmitted: '設定中的圖示庫太多，只讀取了前 {max} 個（{count} 個未讀取）。',
-  canvasIconsNone: '將圖示資料夾（SVG / PNG，例如 AWS、Azure、Google Cloud 或 OCI 的架構圖示）加入設定 fractal.canvas.iconLibraries 後，圖示會顯示在這裡。',
+  canvasIconsNone: '將圖示資料夾（SVG / PNG，例如 AWS、Azure、Google Cloud 或 OCI 的架構圖示）加入設定 fractal.canvas.iconLibraries 後，圖示會顯示在這裡。 For AWS, download the asset package from https://aws.amazon.com/architecture/icons/, unzip it and add that folder.',
   canvasIconsOpenSettings: '開啟設定',
   canvasIconsNoMatch: '沒有符合的圖示',
   canvasIconTooLarge: '圖示太大（最大 2 MB）。',
@@ -590,8 +590,6 @@ export const webviewMessages = {
   outlinerModeOutliner: '大綱模式',
   outlinerModeDatabase: '資料庫模式',
   outlinerModeMindmap: '心智圖模式',
-  outlinerModeGantt: '甘特圖模式',   // spec 20261207-1301-outliner-gantt
-  outlinerGanttTask: '工作',
   outlinerGanttColStart: '開始日期',
   outlinerGanttColEnd: '結束日期',
   outlinerGanttColAssignee: '負責人',
@@ -609,11 +607,13 @@ export const webviewMessages = {
   outlinerGanttLinkHint: '拖到另一個長條：這項完成後開始該項工作',
   outlinerGanttMonthNames: '1月,2月,3月,4月,5月,6月,7月,8月,9月,10月,11月,12月',
   outlinerGanttMonthYear: '{year}年{month}',
-  outlinerGanttAddTask: '+ 新增工作',
   outlinerGanttWeekLabel: '{m}/{d}',
   outlinerGanttLinkFamilyUnused: '上層與下層工作之間的相依關係不參與排程（按右鍵可移除）。',
   outlinerGanttLinkCycleUnused: '這條相依關係形成了循環，不參與排程（按右鍵可移除）。',
   outlinerGanttUsingColumns: '使用現有的欄位（{columns}）。可在「使用的欄位」中變更。',
+  outlinerGanttToggle: '顯示甘特圖',   // spec 20261210-1832-gantt-in-database-view
+  outlinerGanttShow: '顯示甘特圖',
+  outlinerGanttHide: '隱藏甘特圖',
   outlinerSwitchMode: '切換到{mode}',
   outlinerPickDate: '選擇日期',   // spec 20261207-1300
   outlinerPickTime: '選擇時間',
