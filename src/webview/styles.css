@@ -780,6 +780,102 @@ body {
     [data-fr-theme="auto"] .editor a[data-is-file-attachment="true"][data-file-icon]::before { background-image: none; }
 }
 .editor a.link-subpage:hover::before { opacity: 1; }
+
+/* spec 20261208-1235-canvas-as-attachment D2 / D10: md の中のキャンバス [[題]](x.canvas) = 1 つの塊のカード（題・「開く」・止まった絵）。
+   幅は md の欄・絵の高さは最大 480px で全体が入る縮尺（--md-canvas-ratio = 中身の幅 / 高さ・--md-canvas-h = 中身の高さ — 小さな中身は
+   拡大しない）。絵は editor.js の __mdCanvasHub が置く CSS の規則（data-canvas-pic）。空・読めない・無い・大きすぎる・読み込み中は文字だけの
+   カード（文字は data-canvas-msg — CSS の attr() なので md に出ない）。ふつうのリンク [題](x.canvas) はアイコンだけ（.link-canvas） */
+.editor a.md-canvas-embed {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    vertical-align: top;
+    margin: 2px 0;
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.12));
+    border-radius: var(--fr-radius-md, 6px);
+    background: var(--fr-color-bg-elevated, #fff);
+    color: var(--fr-color-text-primary, #18181b);
+    text-decoration: none;
+    cursor: default;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.editor a.md-canvas-embed:hover { text-decoration: none; border-color: var(--fr-color-border-strong, rgba(0, 0, 0, 0.3)); }
+.editor a.md-canvas-embed.md-canvas-embed--selected { outline: 2px solid var(--fr-color-primary, #3b82f6); outline-offset: 1px; }
+.editor a.md-canvas-embed::before { content: none; }
+.md-canvas-embed-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 76px 6px 10px;
+    font-size: 0.9em;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-bottom: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.12));
+    cursor: grab;
+}
+.md-canvas-embed-title::before,
+.editor a.link-canvas::before {
+    content: '';
+    display: inline-block;
+    flex: 0 0 auto;
+    width: 1.15em;
+    height: 1.15em;
+    background-color: currentColor;
+    opacity: 0.7;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2'/%3E%3Crect x='6.5' y='6.5' width='4.5' height='4.5' rx='0.5'/%3E%3Crect x='13' y='13' width='4.5' height='4.5' rx='0.5'/%3E%3Cpath d='M11 9h3.5a1 1 0 0 1 1 1v3'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2'/%3E%3Crect x='6.5' y='6.5' width='4.5' height='4.5' rx='0.5'/%3E%3Crect x='13' y='13' width='4.5' height='4.5' rx='0.5'/%3E%3Cpath d='M11 9h3.5a1 1 0 0 1 1 1v3'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.editor a.link-canvas::before { margin-right: 3px; position: relative; top: 0.2em; }
+.md-canvas-embed-open {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    padding: 1px 10px;
+    border: 1px solid var(--fr-color-border, rgba(0, 0, 0, 0.12));
+    border-radius: var(--fr-radius-sm, 4px);
+    background: var(--fr-color-bg-elevated, #fff);
+    color: var(--fr-color-text-secondary, #52525b);
+    font-size: 12px;
+    line-height: 18px;
+    cursor: pointer;
+}
+.md-canvas-embed-open::after { content: attr(data-label); }
+.md-canvas-embed-open:hover { color: var(--fr-color-text-primary, #18181b); border-color: var(--fr-color-primary, #3b82f6); }
+.md-canvas-pic {
+    display: block;
+    width: 100%;
+    height: 72px;
+    background: var(--fr-color-fill-subtle, rgba(0, 0, 0, 0.03)) center / contain no-repeat;
+    position: relative;
+}
+.md-canvas-embed[data-canvas-state="ok"] .md-canvas-pic {
+    height: auto;
+    aspect-ratio: var(--md-canvas-ratio, 3 / 1);
+    max-height: min(480px, var(--md-canvas-h, 480px));
+    background-color: #fff;
+}
+.md-canvas-pic::after {
+    content: attr(data-canvas-msg);
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 12px;
+    font-size: 13px;
+    color: var(--fr-color-text-tertiary, #64646c);
+    text-align: center;
+}
+.md-canvas-embed[data-canvas-state="missing"] .md-canvas-pic::after,
+.md-canvas-embed[data-canvas-state="unreadable"] .md-canvas-pic::after { color: var(--fr-color-danger, #ef4444); }
+.md-canvas-embed[data-canvas-state="ok"] .md-canvas-pic::after { content: none; }
 /* Dark theme link icons (sprint 20260509-185557: legacy [data-theme="night"|"dark"] → [data-fr-theme="dark"]) */
 [data-fr-theme="dark"] .editor a.link-fractal-node::before {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='3.5' fill='none' stroke='%23a0a0a0' stroke-width='1.5'/%3E%3Cline x1='8' y1='1' x2='8' y2='4' stroke='%23a0a0a0' stroke-width='1.5'/%3E%3Cline x1='8' y1='12' x2='8' y2='15' stroke='%23a0a0a0' stroke-width='1.5'/%3E%3Cline x1='1' y1='8' x2='4' y2='8' stroke='%23a0a0a0' stroke-width='1.5'/%3E%3Cline x1='12' y1='8' x2='15' y2='8' stroke='%23a0a0a0' stroke-width='1.5'/%3E%3C/svg%3E");

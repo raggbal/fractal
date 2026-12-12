@@ -431,16 +431,54 @@
         return s;
     }
 
-    /** #rgb / #rrggbb を、その色の a の不透明度の rgba() にする（形が違えば null） */
-    function hexToRgba(hex, a) {
+    /** #rgb / #rrggbb の成分 { r, g, b }（0〜255。形が違えば null） */
+    function hexRgb(hex) {
         var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex || ''));
         if (!m) { return null; }
         var h = m[1].length === 3 ? m[1].replace(/(.)/g, '$1$1') : m[1];
-        return 'rgba(' + parseInt(h.slice(0, 2), 16) + ', ' + parseInt(h.slice(2, 4), 16) + ', ' + parseInt(h.slice(4, 6), 16) + ', ' + a + ')';
+        return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16) };
     }
 
-    /** spec 20261211-1911-canvas-frame-style-icon-frame D3: フレームの中の「薄くした色」の不透明度（色の 12% — 白と混ぜない: 暗いテーマでも同じ考えで見える） */
-    var FRAME_TINT_ALPHA = 0.12;
+    /**
+     * spec 20261212-1730-canvas-zorder-step-frame-fill D1（20261211-1911 D3 の改め）: フレームの中の「薄くした色」= 色を地の色と 12% で混ぜた
+     * 不透明な色（重なったフレームは手前のフレームの色だけが見え、混ざらない。白とは混ぜない — 暗いテーマでも地の色と混ぜる）
+     */
+    var FRAME_TINT_PERCENT = 12;
+
+    /**
+     * spec 20261212-1730 の 2026-12-13 の改め（D1）: 色を選んでいない（既定の）フレームの中も不透明 — 今までの既定の薄い灰色（#7f7f7f の 4% —
+     * 地の色の上に重ねたのと同じ見た目）を地の色と混ぜた色。重ねても混ざらない（中の点の模様は隠れる — Miro のフレームと同じ）。画面は canvas.css の
+     * .canvas-item--frame（同じ値の color-mix — 欄の無いフレームには印を付けない）、ミニマップ・md の中の絵はここの値で数える（frameDefaultFillMix）
+     */
+    var FRAME_DEFAULT_TINT = '#7f7f7f';
+    var FRAME_DEFAULT_TINT_PERCENT = 4;
+
+    /**
+     * D1: 画面のフレームの中の色（CSS — canvas.css の .canvas-root の --canvas-bg = canvas の地の色と混ぜる color-mix。テーマを変えると地の色と
+     * 一緒に変わる。選んだ所の画像は書き出しの見た目 — 地を白にした計算済みの色: canvas.js の withExportLook）。hex = 検査した色（frameColorHex）。
+     * .canvas-root の外で描くとき（--canvas-bg が無い）も、テーマの canvas の地の色（--fr-color-bg-canvas — 暗いテーマでも明るい既定の色と混ぜない。
+     * 2026-12-12 レビュー）
+     */
+    function frameFillCss(hex) {
+        return 'color-mix(in srgb, ' + hex + ' ' + FRAME_TINT_PERCENT + '%, var(--canvas-bg, var(--fr-color-bg-canvas, #f6f7f9)))';
+    }
+
+    /**
+     * D1: 色（hex）を地の色（{ r, g, b }）と pct %（省略 = FRAME_TINT_PERCENT）で混ぜた不透明な色（#rrggbb — CSS の color-mix in srgb と同じ式）。
+     * 形が違えば null
+     */
+    function frameFillMix(hex, bg, pct) {
+        var c = hexRgb(hex);
+        if (!c || !bg) { return null; }
+        var a = (typeof pct === 'number' ? pct : FRAME_TINT_PERCENT) / 100;
+        var mix = function (x, y) { return Math.round(x * a + y * (1 - a)); };
+        return '#' + hex2(mix(c.r, bg.r)) + hex2(mix(c.g, bg.g)) + hex2(mix(c.b, bg.b));
+    }
+
+    /** 2026-12-13 の改め: 既定のフレーム（中の色を選んでいない）の中の色 = 既定の薄い灰色を地の色（{ r, g, b }）と混ぜた不透明な色（#rrggbb） */
+    function frameDefaultFillMix(bg) {
+        return frameFillMix(FRAME_DEFAULT_TINT, bg, FRAME_DEFAULT_TINT_PERCENT);
+    }
 
     /**
      * spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの線・中の描く色（v = 正典 CanvasModel.frameStyle の stroke / fill）。'none' は
@@ -457,7 +495,7 @@
     /**
      * spec 20261211-1911-canvas-frame-style-icon-frame D3: フレームの見た目（読み方は正典 CanvasModel.frameStyle）— 角（data-frame-corner）・
      * 線の種類（data-frame-line）・線の色（data-frame-stroke + --canvas-frame-stroke / 線なし = 'none'）・中の色（data-frame-fill +
-     * --canvas-frame-fill = 色の FRAME_TINT_ALPHA の rgba / 透明 = 'none'）・左上の角のアイコン（.canvas-frame-badge — 32 × 32 の world の
+     * --canvas-frame-fill = 色を地の色と 12% で混ぜた不透明な色 — frameFillCss。spec 20261212-1730 D1 / 透明 = 'none'）・左上の角のアイコン（.canvas-frame-badge — 32 × 32 の world の
      * 枠の中の img。フレームの一部 — canvas.css: 押すとフレームを選ぶ）。色はパレットの名前・#rrggbb を検査した hex だけ（frameColorHex — パレットに
      * 無い名前はその欄が無いのと同じに color の色、それも無ければ既定の色）。欄の無いフレームには何も付けない（今の見た目のまま — canvas.css の既定）
      */
@@ -475,10 +513,7 @@
         else if (sh) { node.setAttribute('data-frame-stroke', 'color'); node.style.setProperty('--canvas-frame-stroke', sh); }
         var fh = frameColorHex(st.fill, it);
         if (fh === 'none') { node.setAttribute('data-frame-fill', 'none'); }
-        else {
-            var ft = hexToRgba(fh, FRAME_TINT_ALPHA);
-            if (ft) { node.setAttribute('data-frame-fill', 'color'); node.style.setProperty('--canvas-frame-fill', ft); }
-        }
+        else if (fh) { node.setAttribute('data-frame-fill', 'color'); node.style.setProperty('--canvas-frame-fill', frameFillCss(fh)); }
         var url = st.icon ? resolveImageSrc(st.icon.src, ctx.imageBaseUri) : '';
         if (url) {
             var badge = el('div', 'canvas-frame-badge');
@@ -649,10 +684,11 @@
 
     /**
      * items を描画する（id で既存の要素を使い回す）。
-     * spec 20261207-1141-canvas-layers: 重なり = レイヤーの順が先、同じレイヤーの中は items の並び（z-index の帯 — LAYER_Z_BAND。
-     * entry.z に覚える — 動かしている間の placeItem）。非表示のレイヤーの item は描かない（display: none — 当たらない・印も付かない。
-     * 要素は残して、表示に戻したときに作り直さない）。ロックのレイヤーの item は描くがポインタを受けない（canvas.css — 下の item・
-     * 何も無い所に当たる）
+     * spec 20261207-1141-canvas-layers: 重なり = レイヤーの順が先（z-index の帯 — LAYER_Z_BAND。entry.z に覚える — 動かしている間の placeItem）。
+     * 同じレイヤーの中は描く重なりの順（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 正典 CanvasModel.paintOrderedItems: フレームはいつも
+     * フレームでない item の下・フレームどうしは入れ子の浅い方が下・ほかは items の並び。中身の並びは変えない）。非表示のレイヤーの item は描かない
+     * （display: none — 当たらない・印も付かない。要素は残して、表示に戻したときに作り直さない）。ロックのレイヤーの item は描くがポインタを受けない
+     * （canvas.css — 下の item・何も無い所に当たる）
      * @param {HTMLElement} layer .canvas-items
      * @param {object} doc canvas
      * @param {object} ctx { linkInfo, messages, imageBaseUri, selected: {id:true}, editingId }
@@ -661,11 +697,15 @@
     function renderItems(layer, doc, ctx, cache) {
         var seen = Object.create(null);
         var items = doc.items || [];
-        var M = window.CanvasModel, info = M.layerInfo(doc), ranks = [];
+        var M = window.CanvasModel, info = M.layerInfo(doc), ranks = [], zOf = Object.create(null);
+        M.paintOrderedItems(doc).forEach(function (p) {
+            var pl = M.layerIndexOf(info, p);
+            ranks[pl] = (ranks[pl] || 0) + 1;
+            zOf[p.id] = pl * LAYER_Z_BAND + ranks[pl];
+        });
         for (var i = 0; i < items.length; i++) {
             var it = items[i];
             var li = M.layerIndexOf(info, it), ly = info.list[li];
-            ranks[li] = (ranks[li] || 0) + 1;
             seen[it.id] = true;
             var entry = cache[it.id];
             if (!entry || entry.type !== it.type) {
@@ -682,7 +722,7 @@
                 var sig = itemSignature(it, ctx);
                 if (sig !== entry.sig) { buildItemContent(entry.el, it, ctx); entry.sig = sig; }
             }
-            entry.z = li * LAYER_Z_BAND + ranks[li];
+            entry.z = zOf[it.id] !== undefined ? zOf[it.id] : li * LAYER_Z_BAND + 1;
             placeItem(entry.el, it, entry.z);
             entry.el.classList.toggle('canvas-item--selected', !!ctx.selected[it.id]);
             entry.el.classList.toggle('canvas-item--hidden', ly.hidden);
@@ -1025,6 +1065,8 @@
     /** ミニマップの線の太さ・破線（canvas の px。本体の 1 / 2 / 4 と同じ並び — round2 D4） */
     var MINIMAP_LINE_WIDTH = { thin: 0.5, normal: 1, thick: 2 };
     var MINIMAP_LINE_DASH = { solid: [], dashed: [4, 3], dotted: [1, 2] };
+    /** ミニマップの既定のフレーム（線の色を選んでいない）の縁の色（2026-12-13 レビュー — 明るい・暗いテーマのどちらの地でも見える中くらいの灰色） */
+    var MINIMAP_FRAME_STROKE = 'rgba(128,128,128,0.6)';
 
     /**
      * ミニマップの図形の形の Path2D（item ごとに覚える — 形・大きさが変わったときだけその item の分を作り直す。ミニマップはパン・ズーム・
@@ -1059,6 +1101,27 @@
     }
 
     /**
+     * spec 20261212-1730-canvas-zorder-step-frame-fill D1: ミニマップの地の色 { r, g, b }（画面で描いた所の下に見えている色 — 描く canvas から外の
+     * 要素へ背景の色を重ねて、不透明になるまで。テーマの色のまま。読めない・どれも透明なら白の上）
+     */
+    function minimapBackground(cv) {
+        var layers = [];
+        for (var n = cv; n && n.nodeType === 1; n = n.parentElement) {
+            var c = null;
+            try { c = parseCssColor(getComputedStyle(n).backgroundColor); } catch (e) { c = null; }
+            if (!c) { continue; }
+            layers.push(c);
+            if (c.a >= 1) { break; }
+        }
+        var out = { r: 255, g: 255, b: 255 };
+        for (var i = layers.length - 1; i >= 0; i--) {
+            var rgb = hexRgb(layers[i].hex), a = layers[i].a;
+            if (rgb) { out = { r: rgb.r * a + out.r * (1 - a), g: rgb.g * a + out.g * (1 - a), b: rgb.b * a + out.b * (1 - a) }; }
+        }
+        return out;
+    }
+
+    /**
      * ミニマップを描く。返り値は描画に使った変換（クリック位置 → world 座標に使う）
      * @param {HTMLCanvasElement} cv
      * @param {object} viewRect world 座標の見えている範囲 {x,y,w,h}
@@ -1070,9 +1133,9 @@
         g.clearRect(0, 0, W, H);
         var minX = viewRect.x, minY = viewRect.y, maxX = viewRect.x + viewRect.w, maxY = viewRect.y + viewRect.h;
         // spec 20261207-1141-canvas-layers: 非表示のレイヤーの item は描かず範囲にも入れない（線は edgeGeometries が除く）。
-        // 重なりは本体と同じレイヤーの順
+        // 重なりは本体と同じ描く重なりの順（レイヤーの順 → 同じレイヤーの中はフレームが下 — spec 20261212-1730-canvas-zorder-step-frame-fill D5）
         var M = window.CanvasModel, info = M.layerInfo(doc);
-        var items = M.layerOrderedItems(doc).filter(function (it) { return !!it && !M.layerOf(info, it).hidden; });
+        var items = M.paintOrderedItems(doc).filter(function (it) { return !!it && !M.layerOf(info, it).hidden; });
         items.forEach(function (it) {
             if (it.x < minX) { minX = it.x; }
             if (it.y < minY) { minY = it.y; }
@@ -1094,14 +1157,31 @@
         var s = Math.min(W / (maxX - minX), H / (maxY - minY));
         var ox = (W - (maxX - minX) * s) / 2 - minX * s;
         var oy = (H - (maxY - minY) * s) / 2 - minY * s;
+        var bg = null;   // ミニマップの地の色（中の色が不透明なフレームがあるときだけ読む — minimapBackground）
         items.forEach(function (it) {
             var hex = colorHex(it.color);
-            // spec 20261211-1911-canvas-frame-style-icon-frame D3: フレームは中の色があればその色を薄く（無ければ・透明なら今までの薄い灰色）
-            var frameFill = it.type === 'frame' && typeof M.frameStyle === 'function' ? hexToRgba(frameColorHex(M.frameStyle(it).fill, it), 0.3) : null;
+            // spec 20261212-1730-canvas-zorder-step-frame-fill D1: フレームの中の色は画面と同じ — 色をミニマップの地の色と 12% で混ぜた不透明な色（重なった
+            // フレームは手前の色だけ）。2026-12-13 の改め: 色を選んでいない既定のフレームも画面と同じ不透明な色（既定の薄い灰色をミニマップの地の色と
+            // 混ぜた色 — frameDefaultFillMix）。透明（fill: 'none'）のフレームだけ今までの薄い灰色（下が見える）
+            var fh = it.type === 'frame' && typeof M.frameStyle === 'function' ? frameColorHex(M.frameStyle(it).fill, it) : null;
+            var frameFill = it.type !== 'frame' || fh === 'none' ? null
+                : (fh ? frameFillMix(fh, bg || (bg = minimapBackground(cv))) : frameDefaultFillMix(bg || (bg = minimapBackground(cv))));
             g.fillStyle = it.type === 'frame' ? (frameFill || 'rgba(128,128,128,0.15)') : (hex || 'rgba(128,128,128,0.6)');
             // 図形は形のまま（spec 20261207-1142-canvas-shapes-uml — 本体と同じ shapeGeometry。Path2D が無い環境・小さすぎる図形は四角）
             if (it.type === 'shape' && typeof Path2D === 'function' && it.w * s >= 3 && it.h * s >= 3 && minimapShape(g, it, s, ox, oy, hex)) { return; }
             g.fillRect(it.x * s + ox, it.y * s + oy, Math.max(1, it.w * s), Math.max(1, it.h * s));
+            // 2026-12-13 レビュー（推奨で実装 — spec 20261212-1730 D1 の末尾）: フレームの縁も画面と同じく描く（中の色は上のまま画面と同じ色。既定のフレームの
+            // 中の色は地の色とほとんど同じなので、縁が無いとミニマップから見えなくなる）。線の色 = フレームの線の色（frameColorHex — まとめての色も）、
+            // 既定 = 中くらいの灰色（明るい・暗いテーマのどちらの地でも見える）、線なし（stroke: 'none'）= 描かない（画面と同じ）
+            if (it.type === 'frame') {
+                var sh = typeof M.frameStyle === 'function' ? frameColorHex(M.frameStyle(it).stroke, it) : null;
+                if (sh !== 'none') {
+                    g.lineWidth = 1;
+                    g.strokeStyle = sh || MINIMAP_FRAME_STROKE;
+                    g.strokeRect(Math.round(it.x * s + ox) + 0.5, Math.round(it.y * s + oy) + 0.5,
+                        Math.max(1, Math.round(it.w * s) - 1), Math.max(1, Math.round(it.h * s) - 1));
+                }
+            }
         });
         // 矢印（本体と同じ形 — 同じ 2 つの item の間の束は曲線・折れ線・曲線・自由な線。線の種類・太さも本体と同じ向き — round2 D4）
         (doc.edges || []).forEach(function (e) {
@@ -1942,7 +2022,8 @@
 
     /**
      * 選んだもの（items — 正典の重なり順に並べ直す・edges）を SVG の部品にする（spec 20261208-1211-canvas-selection-image D1 / D3 / D5）。
-     * 重なりは画面と同じ: レイヤーごとに、そのレイヤーの item（並びの順）→ そのレイヤーの線。範囲は item の箱・はみ出した文字（フレームの
+     * 重なりは画面と同じ: レイヤーごとに、そのレイヤーの item（描く重なりの順 — フレームが下: spec 20261212-1730-canvas-zorder-step-frame-fill D5 の
+     * paintOrderedItems）→ そのレイヤーの線。範囲は item の箱・はみ出した文字（フレームの
      * 名前・アイコンの名前）・線（矢じり・ラベル）を合わせ、まわりに pad（world px — 整数にそろえる）。影は範囲に入れない（余白に出る）
      * @param {object} o { doc, itemIds, edgeIds, itemEl(id) → 画面の item の要素, edgeEl(id) → 画面の線の g, world: .canvas-world,
      *                     scale: 表示の倍率, imageHref(src) → data URL | null, frameColor: 読めない画像の枠の色, pad }
@@ -1956,7 +2037,7 @@
         (o.edgeIds || []).forEach(function (id) { wantE[id] = true; });
         var slots = [];
         var slot = function (k) { return slots[k] || (slots[k] = { items: [], edges: [] }); };
-        M.layerOrderedItems(doc).forEach(function (it) { if (it && want[it.id]) { slot(M.layerIndexOf(info, it)).items.push(it); } });
+        M.paintOrderedItems(doc).forEach(function (it) { if (it && want[it.id]) { slot(M.layerIndexOf(info, it)).items.push(it); } });
         (doc.edges || []).forEach(function (e) { if (e && wantE[e.id]) { slot(M.layerIndexOf(info, e)).edges.push(e); } });
         slots.forEach(function (L) {
             if (!L) { return; }
@@ -2061,6 +2142,304 @@
         return cache && cache[id] ? cache[id].g : null;
     }
 
+    // ── spec 20261208-1235-canvas-as-attachment D10: キャンバスの止まった絵（md の中のキャンバス）──
+    //   正典 canvas-model の中身（parseCanvas の canvas）から直接 SVG の文字を作る。exportSvg（選んだ所の画像）は画面の要素から写すが、md の中には
+    //   描いた画面が無いので、ここは model から描く。重なり（描く重なりの順 — 正典 paintOrderedItems: レイヤーの順 → 同じレイヤーの中はフレームが下。
+    //   線はそのレイヤーの item の後 — exportSvg と同じ）・形
+    //   （shapeGeometry）・線（正典 edgeGeometries / edgePathD・矢じり・線の種類と太さ）・色（colorHex / frameColorHex — 検査した値だけ）・フレームの
+    //   見た目（正典 frameStyle）は画面と同じ。文字は foreignObject の中の XHTML（折り返し・大きさは canvas.css と同じ値）。非表示のレイヤーは描かない。
+    //   地は白（選んだ所の画像の書き出しと同じ — EXPORT_BG）。画像は opts.imageHref(src) の data URL（base64 の画像の形だけ — EXPORT_IMAGE_HREF）。
+    //   🔴 XSS: 文字・名前・ラベル・URL は escText / escAttr を通す。色は検査した値だけ。返す SVG は CSS の背景の画像として使う（script は動かない）
+
+    var STATIC_FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans CJK JP', 'Noto Sans JP', 'Yu Gothic UI', Meiryo, sans-serif";
+    var STATIC_C = {
+        text: '#1f2328', text2: '#52525b', text3: '#64646c', border: 'rgba(0,0,0,0.12)', borderStrong: 'rgba(0,0,0,0.3)',
+        accent: '#3b82f6', edge: '#64748b', danger: '#ef4444', card: '#ffffff', subtle: 'rgba(0,0,0,0.03)',
+        // 既定のフレームの中（spec 20261212-1730 の 2026-12-13 の改め — 画面と同じ不透明な色: 既定の薄い灰色を白の地と混ぜた色）
+        frameBg: frameDefaultFillMix({ r: 255, g: 255, b: 255 }) || '#fafafa'
+    };
+    var STATIC_EDGE_WIDTH = { thin: 1, normal: 2, thick: 4 };
+    var STATIC_EDGE_DASH = { dashed: { thin: '6 4', normal: '8 6', thick: '14 9' }, dotted: { thin: '0 4', normal: '0 6', thick: '0 10' } };
+    var STATIC_FILE_COLOR = { pdf: '#dc2626', doc: '#2563eb', sheet: '#16a34a', slides: '#ea580c' };
+    var STATIC_ITEM_DEFAULT_COLOR = { sticky: '#eab308', shape: '#3b82f6' };
+    /** 線の色・矢じりの塗りに使える形（検査した hex か、ここで決めた既定の色だけ） */
+    var STATIC_SAFE_PAINT = /^(#[0-9a-f]{3}([0-9a-f]{3})?|rgba\(\d+,\d+,\d+,(0|1|0?\.\d+)\)|none)$/i;
+
+    /** 色（hex）を白と pct % で混ぜた不透明な色（canvas.css の color-mix(in srgb, 色 pct%, #fff) と同じ式）。形が違えば null */
+    function staticMix(hex, pct) {
+        var c = hexRgb(hex);
+        if (!c) { return null; }
+        var a = pct / 100;
+        var m = function (v) { return Math.round(v * a + 255 * (1 - a)); };
+        return '#' + hex2(m(c.r)) + hex2(m(c.g)) + hex2(m(c.b));
+    }
+
+    function staticPaint(v, fallback) {
+        var s = String(v || '');
+        return STATIC_SAFE_PAINT.test(s) ? s : fallback;
+    }
+
+    /** 文字の箱（foreignObject の中の XHTML の div — 折り返しは CSS）。css は呼ぶ側が決めた値だけ（文字は escText） */
+    function staticTextBox(x, y, w, h, text, css) {
+        if (text === undefined || text === null || text === '') { return ''; }
+        return '<foreignObject x="' + fx(x) + '" y="' + fx(y) + '" width="' + fx(Math.max(1, w)) + '" height="' + fx(Math.max(1, h)) + '">' +
+            '<div xmlns="http://www.w3.org/1999/xhtml" style="' + escAttr('box-sizing:border-box;width:100%;height:100%;margin:0;overflow:hidden;' +
+            'white-space:pre-wrap;overflow-wrap:anywhere;font-family:' + STATIC_FONT + ';font-size:14px;line-height:1.4;color:' + STATIC_C.text + ';' + (css || '')) + '">' +
+            escText(text) + '</div></foreignObject>';
+    }
+
+    function staticRect(x, y, w, h, attrs) {
+        return '<rect x="' + fx(x) + '" y="' + fx(y) + '" width="' + fx(Math.max(0, w)) + '" height="' + fx(Math.max(0, h)) + '"' + (attrs || '') + '/>';
+    }
+
+    /** 画像の要素（href は base64 の画像の data URL だけ — 違えば ''） */
+    function staticImage(href, x, y, w, h) {
+        if (!href || !EXPORT_IMAGE_HREF.test(String(href))) { return ''; }
+        return '<image x="' + fx(x) + '" y="' + fx(y) + '" width="' + fx(Math.max(1, w)) + '" height="' + fx(Math.max(1, h)) +
+            '" preserveAspectRatio="xMidYMid meet" xlink:href="' + href + '" href="' + href + '"/>';
+    }
+
+    /** 範囲を広げる */
+    function staticGrow(X, x, y, w, h) {
+        if (!isFinite(x) || !isFinite(y) || !isFinite(w) || !isFinite(h)) { return; }
+        var b = X.bounds;
+        if (!b) { X.bounds = { minX: x, minY: y, maxX: x + w, maxY: y + h }; return; }
+        b.minX = Math.min(b.minX, x); b.minY = Math.min(b.minY, y);
+        b.maxX = Math.max(b.maxX, x + w); b.maxY = Math.max(b.maxY, y + h);
+    }
+
+    /** リンクカードの種類（fractal:// の形から — 解けなければ ''） */
+    function staticLinkKind(url) {
+        var u = String(url || '');
+        if (!/^fractal:\/\/note\//.test(u)) { return ''; }
+        if (/\/page\/[^/?]+$/.test(u)) { return 'page'; }
+        var m = /^fractal:\/\/note\/[^/]+\/(md|file|canvas)\/[^/?]+$/.exec(u);
+        if (m) { return m[1]; }
+        if (/^fractal:\/\/note\/[^/]+\/[^/]+\/[^/?]+$/.test(u)) { return 'node'; }
+        return /^fractal:\/\/note\/[^/]+\/[^/?]+$/.test(u) ? 'out' : '';
+    }
+
+    function staticShape(X, it) {
+        var M = window.CanvasModel;
+        var hex = colorHex(it.color) || STATIC_ITEM_DEFAULT_COLOR.shape;
+        var body = staticMix(hex, 22) || '#ffffff';
+        var geo = shapeGeometry(it.shape, it.w, it.h);
+        var s = '<g transform="translate(' + fx(it.x) + ',' + fx(it.y) + ')">';
+        geo.paths.forEach(function (p) {
+            var paint = p.kind === 'solid' ? ' fill="' + hex + '"' : (p.kind === 'line' || p.kind === 'dash' ? ' fill="none"' : ' fill="' + body + '"');
+            var stroke = ' stroke="' + hex + '" stroke-width="' + (p.kind === 'dash' ? '1.5" stroke-dasharray="6 5' : '2') + '"';
+            s += p.points ? '<polygon points="' + escAttr(p.points) + '"' + paint + stroke + '/>' : '<path d="' + escAttr(p.d) + '"' + paint + stroke + '/>';
+        });
+        var t = geo.text || { l: 8, t: 8, r: 8, b: 8 };
+        var L = t.l === null || t.l === undefined ? 0 : t.l, T = t.t === null || t.t === undefined ? 0 : t.t;
+        if (geo.label === 'class') {
+            var secs = M && typeof M.classSections === 'function' ? M.classSections(it) : [it.text || '', '', ''];
+            var nameH = Math.min(it.h, 32);
+            s += staticTextBox(0, 0, it.w, nameH, secs[0], 'padding:6px 8px;font-size:13px;font-weight:600;text-align:center;');
+            var rest = Math.max(0, it.h - nameH), half = rest / 2;
+            [1, 2].forEach(function (i) {
+                var y0 = nameH + (i - 1) * half;
+                s += '<path d="M1,' + fx(y0) + 'H' + fx(Math.max(1, it.w - 1)) + '" stroke="' + hex + '" stroke-width="1.5" fill="none"/>';
+                s += staticTextBox(0, y0, it.w, half, secs[i], 'padding:4px 8px;font-size:13px;text-align:left;');
+            });
+        } else if (geo.label === 'below') {
+            s += staticTextBox(L, it.h + 4, Math.max(1, it.w - L - (t.r || 0)), 40, it.text, 'font-size:12px;text-align:center;color:' + STATIC_C.text2 + ';');
+            staticGrow(X, it.x + L, it.y + it.h, Math.max(1, it.w - L - (t.r || 0)), 44);
+        } else if (geo.label === 'beside') {
+            s += staticTextBox(L, 0, 240, Math.max(it.h, 20), it.text, 'font-size:12px;white-space:pre;text-align:left;color:' + STATIC_C.text2 + ';');
+            staticGrow(X, it.x + L, it.y, 240, Math.max(it.h, 20));
+        } else {
+            var R = t.r === null || t.r === undefined ? 0 : t.r, B = t.b === null || t.b === undefined ? 0 : t.b;
+            var aw = Math.max(1, it.w - L - R), ah = Math.max(1, it.h - T - B);
+            var top = geo.label === 'note';
+            s += staticTextBox(L, T, aw, ah, it.text, 'display:flex;align-items:' + (top ? 'flex-start' : 'center') + ';justify-content:' + (top ? 'flex-start' : 'center') +
+                ';text-align:' + (top ? 'left' : 'center') + ';');
+        }
+        return s + '</g>';
+    }
+
+    function staticFrame(X, it) {
+        var M = window.CanvasModel;
+        var st = M && typeof M.frameStyle === 'function' ? M.frameStyle(it) : { corner: 'round', lineStyle: 'dashed', stroke: null, fill: null, icon: null };
+        var sh = frameColorHex(st.stroke, it), fh = frameColorHex(st.fill, it);
+        var stroke = sh === 'none' ? 'none' : (sh || STATIC_C.borderStrong);
+        var fill = fh === 'none' ? 'none' : (fh ? (frameFillMix(fh, { r: 255, g: 255, b: 255 }) || STATIC_C.frameBg) : STATIC_C.frameBg);
+        var rx = st.corner === 'square' ? 0 : 6;
+        var s = staticRect(it.x + 0.75, it.y + 0.75, it.w - 1.5, it.h - 1.5, ' rx="' + rx + '" fill="' + staticPaint(fill, STATIC_C.frameBg) + '" stroke="' +
+            staticPaint(stroke, STATIC_C.borderStrong) + '" stroke-width="1.5"' + (st.lineStyle === 'solid' ? '' : ' stroke-dasharray="6 4"'));
+        if (st.icon && X.imageHref) {
+            var side = Math.min(32, it.w, it.h);
+            s += staticImage(X.imageHref(st.icon.src), it.x, it.y, side, side);
+        }
+        if (it.text) {
+            s += staticTextBox(it.x, it.y - 22, Math.max(it.w, 40), 20, it.text, 'padding:0 2px;font-size:13px;font-weight:600;white-space:nowrap;text-overflow:ellipsis;color:' + STATIC_C.text2 + ';');
+            staticGrow(X, it.x, it.y - 22, Math.max(it.w, 40), 22);
+        }
+        return s;
+    }
+
+    function staticImageItem(X, it) {
+        var M = window.CanvasModel;
+        var isIcon = !!(M && typeof M.isIconImage === 'function' && M.isIconImage(it));
+        var href = X.imageHref ? X.imageHref(it.src) : null;
+        var s = '';
+        if (!isIcon) { s += staticRect(it.x, it.y, it.w, it.h, ' rx="4" fill="' + STATIC_C.subtle + '"'); }
+        var img = staticImage(href, it.x, it.y, it.w, it.h);
+        if (img) { s += img; } else {
+            s += staticRect(it.x, it.y, it.w, it.h, ' rx="4" fill="' + STATIC_C.subtle + '" stroke="' + STATIC_C.border + '"');
+            s += staticTextBox(it.x, it.y, it.w, it.h, X.msgs.canvasImageMissing || 'Image not available', 'padding:8px;font-size:12px;color:' + STATIC_C.text3 + ';');
+        }
+        if (isIcon && typeof it.label === 'string' && it.label) {
+            var lines = Math.min(50, it.label.split('\n').length);
+            var lw = Math.max(it.w, 160);
+            s += staticTextBox(it.x + it.w / 2 - lw / 2, it.y + it.h + 4, lw, lines * 16 + 2, it.label, 'font-size:12px;line-height:16px;white-space:pre;text-align:center;');
+            staticGrow(X, it.x + it.w / 2 - lw / 2, it.y + it.h, lw, lines * 16 + 6);
+        }
+        return s;
+    }
+
+    function staticLink(X, it) {
+        var info = X.linkInfo ? X.linkInfo[it.link] : null;
+        var kind = (info && info.kind) || staticLinkKind(it.link);
+        var missing = !!(info && info.missing);
+        var title = info ? (missing ? (X.msgs.canvasLinkNotFound || 'Not found') : (info.title || it.link || '')) : (it.link || '');
+        var s = staticRect(it.x + 0.5, it.y + 0.5, it.w - 1, it.h - 1, ' rx="6" fill="' + STATIC_C.card + '" stroke="' + STATIC_C.border + '"');
+        s += staticRect(it.x, it.y, 4, it.h, ' fill="' + (missing ? STATIC_C.danger : STATIC_C.accent) + '"');
+        s += staticTextBox(it.x + 16, it.y + 10, it.w - 28, 16, linkKindLabel(kind, X.msgs), 'font-size:11px;line-height:16px;white-space:nowrap;text-transform:uppercase;letter-spacing:0.04em;color:' + STATIC_C.text3 + ';');
+        s += staticTextBox(it.x + 16, it.y + 30, it.w - 28, 22, title, 'font-size:14px;line-height:20px;font-weight:600;white-space:nowrap;text-overflow:ellipsis;color:' + (missing ? STATIC_C.danger : STATIC_C.text) + ';');
+        var excerpt = info && !missing ? info.excerpt : (missing ? it.link : '');
+        if (excerpt) {
+            s += staticTextBox(it.x + 16, it.y + 56, it.w - 28, Math.max(0, it.h - 64), excerpt, 'font-size:12px;line-height:1.4;color:' + STATIC_C.text2 + ';');
+        }
+        return s;
+    }
+
+    function staticFile(X, it) {
+        var srcName = baseNameOf(it.src);
+        var fname = it.name || srcName;
+        var kindName = srcName || fname;
+        var fkind = fileKindOf(kindName);
+        var color = STATIC_FILE_COLOR[fkind] || STATIC_C.text2;
+        var s = staticRect(it.x + 0.5, it.y + 0.5, it.w - 1, it.h - 1, ' rx="6" fill="' + STATIC_C.card + '" stroke="' + STATIC_C.border + '"');
+        var iy = it.y + Math.max(0, (it.h - 24) / 2);
+        s += '<g transform="translate(' + fx(it.x + 12) + ',' + fx(iy) + ')" fill="none" stroke="' + color + '" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">';
+        (FILE_ICONS[fkind] || FILE_ICONS.file).forEach(function (p) {
+            var a = p[1], attrs = '';
+            Object.keys(a).forEach(function (k) { attrs += ' ' + k + '="' + escAttr(a[k]) + '"'; });
+            s += '<' + p[0] + attrs + '/>';
+        });
+        s += '</g>';
+        var ext = fileExtOf(kindName);
+        var meta = [ext ? ext.toUpperCase() : '', formatFileSize(it.size)].filter(function (x) { return !!x; }).join(' · ');
+        var tx = it.x + 46, tw = Math.max(1, it.w - 58);
+        s += staticTextBox(tx, it.y + Math.max(0, it.h / 2 - 19), tw, 20, fname, 'font-size:13px;line-height:18px;font-weight:600;white-space:nowrap;text-overflow:ellipsis;');
+        s += staticTextBox(tx, it.y + Math.max(0, it.h / 2 + 1), tw, 18, meta, 'font-size:11px;line-height:16px;white-space:nowrap;color:' + STATIC_C.text3 + ';');
+        return s;
+    }
+
+    function staticItem(X, it) {
+        if (it.type === 'sticky') {
+            var sh = colorHex(it.color) || STATIC_ITEM_DEFAULT_COLOR.sticky;
+            return staticRect(it.x, it.y, it.w, it.h, ' rx="2" fill="' + (staticMix(sh, 32) || '#fef3c7') + '"') +
+                staticTextBox(it.x + 12, it.y + 12, it.w - 24, it.h - 24, it.text, '');
+        }
+        if (it.type === 'text') { return staticTextBox(it.x + 4, it.y + 4, it.w - 8, it.h - 8, it.text, 'font-size:16px;'); }
+        if (it.type === 'shape') { return staticShape(X, it); }
+        if (it.type === 'frame') { return staticFrame(X, it); }
+        if (it.type === 'image') { return staticImageItem(X, it); }
+        if (it.type === 'link') { return staticLink(X, it); }
+        if (it.type === 'file') { return staticFile(X, it); }
+        // この版が知らない種類（新しい版が足したもの）: 枠と「この版では表示できません」（画面と同じ）
+        return staticRect(it.x + 0.75, it.y + 0.75, it.w - 1.5, it.h - 1.5, ' rx="6" fill="' + STATIC_C.subtle + '" stroke="' + STATIC_C.borderStrong +
+            '" stroke-width="1.5" stroke-dasharray="6 4"') +
+            staticTextBox(it.x + 6, it.y + 6, it.w - 12, it.h - 12, X.msgs.canvasItemUnsupported || 'This version cannot show this item',
+                'display:flex;align-items:center;justify-content:center;text-align:center;font-size:12px;color:' + STATIC_C.text3 + ';');
+    }
+
+    /** 矢じりの marker（形 × 太さ × 色 — 色ごとに 1 つ。白抜きは白で塗って縁は線の色）。id を返す */
+    function staticMarker(X, kind, width, color) {
+        var m = HEAD_MARKERS[kind] || HEAD_MARKERS.arrow;
+        var w = width === 'thin' || width === 'thick' ? width : 'normal';
+        var key = kind + '|' + w + '|' + color;
+        if (X.markers[key]) { return X.markers[key]; }
+        var id = 'm' + (X.seq++);
+        var hollow = m.cls === 'canvas-head-hollow';
+        X.defs.push('<marker id="' + id + '" viewBox="' + m.viewBox + '" refX="' + m.refX + '" refY="' + m.refY + '" markerWidth="' + m.size[w][0] +
+            '" markerHeight="' + m.size[w][1] + '" orient="auto-start-reverse"><path d="' + m.d + '" fill="' + (hollow ? '#ffffff' : color) + '"' +
+            (hollow ? ' stroke="' + color + '" stroke-width="1.2"' : '') + '/></marker>');
+        X.markers[key] = id;
+        return id;
+    }
+
+    function staticEdge(X, e, geo) {
+        var M = window.CanvasModel;
+        var ends = M.edgeEnds(e);
+        var stroke = edgeStrokeOf(e);
+        var color = colorHex(e.color) || STATIC_C.edge;
+        var sw = STATIC_EDGE_WIDTH[stroke.width] || 2;
+        var dash = STATIC_EDGE_DASH[stroke.style] ? STATIC_EDGE_DASH[stroke.style][stroke.width] || STATIC_EDGE_DASH[stroke.style].normal : '';
+        var s = '<path d="' + escAttr(edgePathD(geo)) + '" fill="none" stroke="' + color + '" stroke-width="' + sw + '"' +
+            (dash ? ' stroke-dasharray="' + dash + '"' : '') + (stroke.style === 'dotted' ? ' stroke-linecap="round"' : '') +
+            (ends.fromEnd !== 'none' ? ' marker-start="url(#' + staticMarker(X, ends.fromEnd, stroke.width, color) + ')"' : '') +
+            (ends.toEnd !== 'none' ? ' marker-end="url(#' + staticMarker(X, ends.toEnd, stroke.width, color) + ')"' : '') + '/>';
+        if (e.label) {
+            s += '<text x="' + fx(geo.mx) + '" y="' + fx(geo.my - 6) + '" text-anchor="middle" font-size="12" font-family="' + escAttr(STATIC_FONT) +
+                '" fill="#18181b" stroke="#ffffff" stroke-width="4" paint-order="stroke">' + escText(e.label) + '</text>';
+            staticGrow(X, geo.mx - 120, geo.my - 22, 240, 20);
+        }
+        var b = typeof M.edgeBounds === 'function' ? M.edgeBounds(geo) : null;
+        if (b) { staticGrow(X, b.minX - sw * 4, b.minY - sw * 4, (b.maxX - b.minX) + sw * 8, (b.maxY - b.minY) + sw * 8); }
+        return s;
+    }
+
+    /**
+     * D10: キャンバスの中身（doc）の止まった絵の SVG の文字。
+     * @param {object} doc canvas（正典 CanvasModel.parseCanvas の canvas）
+     * @param {object} [opts] { imageHref(src) → data URL | null, linkInfo: { url → { kind, title, excerpt, missing } }, messages, pad }
+     * @returns {{ svg: string, width: number, height: number }|null} 見えるものが無ければ null（空のキャンバス — 呼ぶ側が「空のキャンバス」と出す）
+     */
+    function renderStaticSvg(doc, opts) {
+        var M = window.CanvasModel;
+        if (!M || !doc) { return null; }
+        var o = opts || {};
+        var X = {
+            out: [], defs: [], markers: Object.create(null), seq: 0, bounds: null,
+            imageHref: typeof o.imageHref === 'function' ? o.imageHref : null, linkInfo: o.linkInfo || null, msgs: o.messages || {}
+        };
+        var info = M.layerInfo(doc);
+        var geoms = M.edgeGeometries(doc, { visibleOnly: true });
+        var slots = [];
+        var slot = function (k) { return slots[k] || (slots[k] = { items: [], edges: [] }); };
+        // 重なりは画面と同じ描く重なりの順（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 正典 paintOrderedItems: レイヤーの順 → 同じレイヤーの
+        // 中はフレームが下・フレームどうしは外が下。2026-12-13: 前は並びの順（layerOrderedItems）で、並びで中身より後ろの不透明なフレーム — 既定の色の
+        // フレームも不透明になった — が絵の中身を隠した）
+        (typeof M.paintOrderedItems === 'function' ? M.paintOrderedItems(doc) : M.layerOrderedItems(doc)).forEach(function (it) {
+            if (!it) { return; }
+            var li = M.layerIndexOf(info, it);
+            if (info.list[li] && info.list[li].hidden) { return; }
+            slot(li).items.push(it);
+        });
+        (doc.edges || []).forEach(function (e) { if (e && geoms[e.id]) { slot(M.layerIndexOf(info, e)).edges.push(e); } });
+        slots.forEach(function (L) {
+            if (!L) { return; }
+            L.items.forEach(function (it) {
+                var x = Number(it.x), y = Number(it.y), w = Number(it.w), h = Number(it.h);
+                if (!isFinite(x) || !isFinite(y) || !isFinite(w) || !isFinite(h)) { return; }
+                staticGrow(X, x, y, w, h);
+                X.out.push(staticItem(X, it));
+            });
+            L.edges.forEach(function (e) { X.out.push(staticEdge(X, e, geoms[e.id])); });
+        });
+        if (!X.bounds) { return null; }
+        var pad = typeof o.pad === 'number' ? o.pad : 16;
+        var x0 = Math.floor(X.bounds.minX) - pad, y0 = Math.floor(X.bounds.minY) - pad;
+        var width = Math.max(1, Math.ceil(X.bounds.maxX) + pad - x0), height = Math.max(1, Math.ceil(X.bounds.maxY) + pad - y0);
+        var svg = '<svg xmlns="' + SVG_NS + '" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="' + width + '" height="' + height +
+            '" viewBox="' + x0 + ' ' + y0 + ' ' + width + ' ' + height + '">' + (X.defs.length ? '<defs>' + X.defs.join('') + '</defs>' : '') +
+            '<rect x="' + x0 + '" y="' + y0 + '" width="' + width + '" height="' + height + '" fill="' + EXPORT_BG + '"/>' + X.out.join('') + '</svg>';
+        return { svg: svg, width: width, height: height };
+    }
+
     window.CanvasRender = {
         SVG_NS: SVG_NS,
         palette: palette,
@@ -2097,6 +2476,8 @@
         frameColorHex: frameColorHex,
         imageDominantColor: imageDominantColor,
         dominantColorOfPixels: dominantColorOfPixels,
-        svgDominantColor: svgDominantColor
+        svgDominantColor: svgDominantColor,
+        // spec 20261208-1235-canvas-as-attachment D10: キャンバスの止まった絵（md の中 — model から直接描く）
+        renderStaticSvg: renderStaticSvg
     };
 })();

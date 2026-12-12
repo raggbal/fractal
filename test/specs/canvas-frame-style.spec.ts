@@ -9,6 +9,10 @@
  *   重なりの順のフレームになり、1 回の undo で戻る。色の取れないアイコン（灰色だけ・読めない・返事が来ない）は既定の色。角のアイコンはフレームの
  *   一部（押すとフレームを選ぶ・動かすとフレームごと・ダブルクリックで名前を書かない・左上の角から大きさを変えても角に付く・外せる）
  * - CFS-AC-4（D5）: 選んだ所の画像（保存の SVG・コピーの PNG）でも、フレームの色・角・線の種類・角のアイコンで描く
+ * - spec 20261212-1730-canvas-zorder-step-frame-fill で改めた所（このファイルの今までの test の期待も直した）: 色は付箋と同じ 20 色（D4 — 9 色の
+ *   並びの期待をパレットの全部に）・中の色は地の色と 12% で混ぜた不透明な色（D1 — 色の 12% の rgba の期待を、地の色から数えた色に）・浮くパネル /
+ *   右クリックに重なり順（D2 / D3 — 操作の並びの期待に 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）・「フレームにする」のフレームはそのレイヤーの
+ *   一番奥（D4 — 並びの期待）。新しい確かめは CZF-AC-1 / CZF-AC-3（このファイルの最後）
  * - 2026-12-11 レビューの直し（名前に「2026-12-11 レビュー」）: 「ほかの色…」は undo・選び直しで終わる（CFS-AC-2）・押した状態の透明 / ほかの色… /
  *   元に戻すの丸は見本のまま（CFS-AC-2）・パレットに無い色名は color の色で描く（CFS-AC-2）・ロックのレイヤーの角のアイコンの上で付箋を作らない
  *   （CFS-AC-3）・淡い色はほかの色があれば後回し（CFS-AC-3 — 自作の pale-heavy.svg）
@@ -112,30 +116,73 @@ const icon = (id: string, x: number, y: number, src: string, label: string, extr
 const lay = (id: string, name: string, extra: Record<string, unknown> = {}) => ({ id, name, visible: true, locked: false, ...extra });
 const canvasOf = (items: any[], edges: any[] = [], layers?: any[]) => ({ version: layers ? 3 : 1, id: 'c', title: 'ボード', items, edges, ...(layers ? { layers } : {}) });
 
-/** 青 #3b82f6・赤 #ef4444（付箋のパレットの色）の 12% の地 */
-const TINT_BLUE = 'rgba(59, 130, 246, 0.12)';
-const TINT_RED = 'rgba(239, 68, 68, 0.12)';
+/**
+ * 青 #3b82f6・赤 #ef4444（付箋のパレットの色）。フレームの中の色は、色を canvas の地の色と 12% で混ぜた不透明な色（spec
+ * 20261212-1730-canvas-zorder-step-frame-fill D1 — 20261211-1911 D3 の「色の 12% の rgba」を改めた。期待の色はテストの側で地の色から数える）
+ */
+const BLUE_HEX = '#3b82f6', RED_HEX = '#ef4444';
 const BLUE = 'rgb(59, 130, 246)';
+
+/** CSS の計算済みの色（rgb() / rgba() / color(srgb …)）→ [r, g, b, a]（r・g・b は 0〜255・a は 0〜1） */
+function cssRgb(v: string): number[] {
+    let m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/.exec(v);
+    if (m) { return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]]; }
+    m = /^color\(srgb\s+([-\d.e]+)\s+([-\d.e]+)\s+([-\d.e]+)(?:\s*\/\s*([\d.]+))?\s*\)$/.exec(v);
+    if (m) { return [+m[1] * 255, +m[2] * 255, +m[3] * 255, m[4] === undefined ? 1 : +m[4]]; }
+    throw new Error('色の形が違う: ' + v);
+}
+const hexRgb = (h: string) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+/** 色を地の色と 12% で混ぜた色（CSS の color-mix in srgb と同じ式 — テストの側で数える） */
+const mix12 = (hex: string, bg: number[]) => hexRgb(hex).map((c, i) => c * 0.12 + bg[i] * 0.88);
+const near = (p: number[], q: number[], tol = 2) => p.slice(0, 3).every((v, i) => Math.abs(v - q[i]) <= tol);
+const toHex = (c: number[]) => '#' + c.slice(0, 3).map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+/** canvas の地の色（画面の .canvas-root の背景） */
+const canvasBg = async (page: Page) => cssRgb(await page.locator('.canvas-root').evaluate((el) => getComputedStyle(el).backgroundColor));
+/** id のフレームの中の色が、hex を canvas の地の色と 12% で混ぜた不透明な色 */
+async function expectTint(page: Page, id: string, hex: string) {
+    const bg = await canvasBg(page);
+    const f = cssRgb((await looksOf(page, id)).background);
+    expect(f[3], `${id} の中の色は不透明`).toBe(1);
+    expect(near(f, mix12(hex, bg), 1), `${id}: ${f} / ${mix12(hex, bg)}`).toBe(true);
+}
+/**
+ * spec 20261212-1730 の 2026-12-13 の改め（D1）: 色を選んでいない既定のフレームの中 = 今までの既定の薄い灰色（#7f7f7f の 4% — 前の
+ * rgba(127, 127, 127, 0.04) と同じ見た目）を地の色と混ぜた不透明な色（テストの側で数える）
+ */
+const mixDefault = (bg: number[]) => hexRgb('#7f7f7f').map((c, i) => c * 0.04 + bg[i] * 0.96);
+/** id のフレーム（色を選んでいない）の中の色が、既定の薄い灰色を canvas の地の色と混ぜた不透明な色 */
+async function expectDefaultFill(page: Page, id: string) {
+    const bg = await canvasBg(page);
+    const f = cssRgb((await looksOf(page, id)).background);
+    expect(f[3], `${id} の中の色は不透明（既定の色のフレームも — 2026-12-13 の改め）`).toBe(1);
+    expect(near(f, mixDefault(bg), 1), `${id}: ${f} / ${mixDefault(bg)}`).toBe(true);
+}
+/** 付箋・フレームの色の選択肢のパレット（本物の NOTES_COLOR_PALETTE の名前 — 20 色） */
+const paletteNames = (page: Page): Promise<string[]> => page.evaluate(() => (window as any).NOTES_COLOR_PALETTE.map((p: any) => p.name));
+const Z = ['front', 'forward', 'backward', 'back'];
 
 test.describe('キャンバスのフレームの見た目とアイコン＋フレーム（spec 20261211-1911-canvas-frame-style-icon-frame）', () => {
     test('CFS-AC-2: 浮くパネルの「角」「色」（まとめて・線・中・透明・ほかの色…・元に戻す）「線の種類」が選んだフレームの全部に効き、それぞれ 1 回の undo で戻る。欄の無いフレームは今の見た目のまま', async ({ page }) => {
         await setup(page, canvasOf([frame('f', 100, 100, 400, 260), frame('g', 600, 100, 400, 260), sticky('s', 120, 500)]));
         const plain = await looksOf(page, 'f');
-        // 欄の無いフレーム = 今の見た目（canvas.css の .canvas-item--frame のまま: 破線・角丸 = --fr-radius-md・薄い灰色の地。印は付けない）
+        // 欄の無いフレーム = 今の見た目（canvas.css の .canvas-item--frame のまま: 破線・角丸 = --fr-radius-md・薄い灰色の地。印は付けない）。
+        // 2026-12-13 の改め（spec 20261212-1730 D1）: 薄い灰色の地は不透明（地の色と混ぜた色 — 前は半透明の rgba(127, 127, 127, 0.04) を確かめていた）
         const radiusToken = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--fr-radius-md').trim());
-        expect(plain).toMatchObject({ borderStyle: 'dashed', radius: radiusToken, background: 'rgba(127, 127, 127, 0.04)', attrs: [] });
+        expect(plain).toMatchObject({ borderStyle: 'dashed', radius: radiusToken, attrs: [] });
+        await expectDefaultFill(page, 'f');
         expect(parseFloat(plain.borderWidth)).toBeGreaterThan(0);
         const plainShot = await itemEl(page, 'f').screenshot();
 
         // 1 つ: 角・色・線の種類・名前を変える（アイコンが無いので「アイコンを外す」は出さない）
         await labelEl(page, 'f').click();
         await expect(panel(page)).toBeVisible();
-        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'delete', 'more']);
-        expect(await panelLabels(page)).toEqual(['角', '色', '線の種類', '名前を変える', '削除', 'ほかの操作']);
+        // spec 20261212-1730 D2 / D3: 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）も
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', ...Z, 'delete', 'more']);
+        expect(await panelLabels(page)).toEqual(['角', '色', '線の種類', '名前を変える', '最前面へ', '1 つ前へ', '1 つ後ろへ', '最背面へ', '削除', 'ほかの操作']);
         // 2 つ（Shift で g を足す）: 角・色・線の種類は全部に（名前は 1 つのときだけ）
         await labelEl(page, 'g').click({ modifiers: ['Shift'] });
         expect((await selection(page)).items).toEqual(['f', 'g']);
-        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', ...Z, 'delete', 'more']);
 
         // 角: 角丸（今 — 印）/ 直角 → 直角
         await opBtn(page, 'frame-corner').click();
@@ -156,36 +203,40 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         expect([(await itemOf(page, 'f')).lineStyle, (await itemOf(page, 'g')).lineStyle]).toEqual(['solid', 'solid']);
         expect((await looksOf(page, 'f')).borderStyle).toBe('solid');
 
-        // 色: まとめて・線・中の 3 つの見出し。どれも付箋と同じ 9 色・ほかの色…・元に戻す、線と中は透明も（まとめてには無い）。今の色 = 元に戻す（欄が無い）
+        // 色: まとめて・線・中の 3 つの見出し。どれも付箋と同じ色（spec 20261212-1730 D4: パレットの 20 色）・ほかの色…・元に戻す、線と中は透明も
+        // （まとめてには無い）。今の色 = 元に戻す（欄が無い）
         await opBtn(page, 'frame-color').click();
         await expect(pop(page)).toBeVisible();
         await expect(pop(page).locator('.canvas-float-pop-header')).toHaveText(['まとめて', '線', '中']);
         const values = await pop(page).locator('.canvas-float-option').evaluateAll((bs) => bs.map((b) => b.getAttribute('data-float-value')));
-        const nine = ['yellow', 'orange', 'red', 'pink', 'purple', 'blue', 'cyan', 'green', 'gray'];
+        const colors = await paletteNames(page);
+        expect(colors.length).toBe(20);
         expect(values).toEqual([
-            ...nine.map((n) => 'color:' + n), 'color:#other', 'color:',
-            ...nine.map((n) => 'stroke:' + n), 'stroke:none', 'stroke:#other', 'stroke:',
-            ...nine.map((n) => 'fill:' + n), 'fill:none', 'fill:#other', 'fill:',
+            ...colors.map((n) => 'color:' + n), 'color:#other', 'color:',
+            ...colors.map((n) => 'stroke:' + n), 'stroke:none', 'stroke:#other', 'stroke:',
+            ...colors.map((n) => 'fill:' + n), 'fill:none', 'fill:#other', 'fill:',
         ]);
         expect(await popOption(page, 'stroke:none').getAttribute('aria-label')).toBe('線: 透明');
         expect(await popOption(page, 'fill:#other').getAttribute('aria-label')).toBe('中: ほかの色…');
         expect(await popOption(page, 'color:').getAttribute('aria-label')).toBe('まとめて: 元に戻す');
         for (const v of ['color:', 'stroke:', 'fill:']) { await expect(popOption(page, v)).toHaveAttribute('aria-pressed', 'true'); }
         await expect(popOption(page, 'color:blue')).toHaveAttribute('aria-pressed', 'false');
-        // まとめて = 青: 線は青・中は青の 12%（白と混ぜない）
+        // まとめて = 青: 線は青・中は青を地の色と 12% で混ぜた不透明な色（白と混ぜない — spec 20261212-1730 D1）
         await popOption(page, 'color:blue').click();
         expect([(await itemOf(page, 'f')).color, (await itemOf(page, 'g')).color]).toEqual(['blue', 'blue']);
-        expect(await looksOf(page, 'f')).toMatchObject({ borderColor: BLUE, background: TINT_BLUE });
+        expect((await looksOf(page, 'f')).borderColor).toBe(BLUE);
+        await expectTint(page, 'f', BLUE_HEX);
         // 線 = 透明（線なし — 太さは同じ）: 中は青の 12% のまま
         await opBtn(page, 'frame-color').click();
         await expect(popOption(page, 'color:blue')).toHaveAttribute('aria-pressed', 'true');
         await popOption(page, 'stroke:none').click();
-        expect(await looksOf(page, 'g')).toMatchObject({ borderColor: 'rgba(0, 0, 0, 0)', borderWidth: plain.borderWidth, background: TINT_BLUE });
+        expect(await looksOf(page, 'g')).toMatchObject({ borderColor: 'rgba(0, 0, 0, 0)', borderWidth: plain.borderWidth });
+        await expectTint(page, 'g', BLUE_HEX);
         // 中 = 赤（中だけ — 線の欄は透明のまま）
         await opBtn(page, 'frame-color').click();
         await popOption(page, 'fill:red').click();
         expect(await itemOf(page, 'f')).toMatchObject({ color: 'blue', stroke: 'none', fill: 'red' });
-        expect((await looksOf(page, 'f')).background).toBe(TINT_RED);
+        await expectTint(page, 'f', RED_HEX);
         // 印: まとめて = 青・線 = 透明・中 = 赤
         await opBtn(page, 'frame-color').click();
         for (const v of ['color:blue', 'stroke:none', 'fill:red']) { await expect(popOption(page, v)).toHaveAttribute('aria-pressed', 'true'); }
@@ -205,10 +256,10 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         await opBtn(page, 'frame-color').click();
         await expect(popOption(page, 'stroke:#other')).toHaveAttribute('aria-pressed', 'true');
         expect(await popOption(page, 'stroke:#other').evaluate((b) => getComputedStyle(b).backgroundColor)).toBe('rgb(18, 52, 86)');
-        // 元に戻す（中）: 中の欄だけ消す — 中はまとめての青の 12% に戻る
+        // 元に戻す（中）: 中の欄だけ消す — 中はまとめての青（地の色と 12% で混ぜた色）に戻る
         await popOption(page, 'fill:').click();
         expect(await itemOf(page, 'f')).not.toHaveProperty('fill');
-        expect((await looksOf(page, 'f')).background).toBe(TINT_BLUE);
+        await expectTint(page, 'f', BLUE_HEX);
 
         // それぞれ 1 回の undo（新しい順: 中を元に戻す → ほかの色 → 中 = 赤 → 線 = 透明 → まとめて = 青 → 実線 → 直角）
         const steps: Array<[string, Record<string, unknown>]> = [
@@ -252,7 +303,8 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         await labelEl(page, 'f').click({ button: 'right' });
         await expect(ctxMenu(page)).toBeVisible();
         expect((await selection(page)).items).toEqual(['f']);
-        expect(await menuIds(page)).toEqual(['frame-corner-round', 'frame-corner-square', 'frame-line-dashed', 'frame-line-solid', 'frame-color', 'frame-unicon', 'place-link', 'copy-image', 'save-image']);
+        // spec 20261212-1730 D2 / D3: 最後に重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）
+        expect(await menuIds(page)).toEqual(['frame-corner-round', 'frame-corner-square', 'frame-line-dashed', 'frame-line-solid', 'frame-color', 'frame-unicon', 'place-link', 'copy-image', 'save-image', ...Z]);
         await expect(ctxMenu(page).locator('.canvas-context-menu-header')).toHaveText(['角', '線の種類']);
         await expect(ctxMenu(page).locator('[data-canvas-menu="frame-corner-round"]')).toHaveAttribute('aria-checked', 'true');
         await ctxMenu(page).locator('[data-canvas-menu="frame-corner-square"]').click();
@@ -271,13 +323,15 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         await expect(page.locator('.canvas-context-menu[data-menu-kind="frame-color"]')).toBeVisible();
         await expect(ctxMenu(page).locator('.canvas-context-menu-header')).toHaveText(['まとめて', '線', '中']);
         const ids = await menuIds(page);
-        expect(ids.filter((i) => i.startsWith('frame-color-'))).toEqual(['frame-color-yellow', 'frame-color-orange', 'frame-color-red', 'frame-color-pink', 'frame-color-purple', 'frame-color-blue', 'frame-color-cyan', 'frame-color-green', 'frame-color-gray', 'frame-color-other', 'frame-color-reset']);
-        expect(ids.filter((i) => i.startsWith('frame-stroke-')).slice(-4)).toEqual(['frame-stroke-gray', 'frame-stroke-none', 'frame-stroke-other', 'frame-stroke-reset']);
-        expect(ids.filter((i) => i.startsWith('frame-fill-')).length).toBe(12);
+        // spec 20261212-1730 D4: 付箋と同じパレットの 20 色
+        const pal = await paletteNames(page);
+        expect(ids.filter((i) => i.startsWith('frame-color-'))).toEqual([...pal.map((n) => 'frame-color-' + n), 'frame-color-other', 'frame-color-reset']);
+        expect(ids.filter((i) => i.startsWith('frame-stroke-')).slice(-4)).toEqual(['frame-stroke-' + pal[pal.length - 1], 'frame-stroke-none', 'frame-stroke-other', 'frame-stroke-reset']);
+        expect(ids.filter((i) => i.startsWith('frame-fill-')).length).toBe(23);
         await expect(ctxMenu(page).locator('[data-canvas-menu="frame-color-reset"]')).toHaveAttribute('aria-checked', 'true');
-        // キー: 最初（まとめて の黄）から → で 5 つ先の青 → Enter
-        await expect(ctxMenu(page).locator('[data-canvas-menu="frame-color-yellow"]')).toBeFocused();
-        for (let i = 0; i < 5; i++) { await page.keyboard.press('ArrowRight'); }
+        // キー: 最初（まとめて の赤 — パレットの最初）から → で青まで → Enter
+        await expect(ctxMenu(page).locator('[data-canvas-menu="frame-color-' + pal[0] + '"]')).toBeFocused();
+        for (let i = 0; i < pal.indexOf('blue'); i++) { await page.keyboard.press('ArrowRight'); }
         await expect(ctxMenu(page).locator('[data-canvas-menu="frame-color-blue"]')).toBeFocused();
         await page.keyboard.press('Enter');
         await expect(ctxMenu(page)).toHaveCount(0);
@@ -343,28 +397,29 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         await expect(pop(page)).toBeVisible();
         await page.mouse.click(5, 400);
         await expect(pop(page)).toBeHidden();
-        // キーボード: 色のボタンに focus → ↓ で開いて今の色（まとめて の緑）に focus → → で次（灰）→ Enter で選ぶ。focus は色のボタンへ戻る
+        // キーボード: 色のボタンに focus → ↓ で開いて今の色（まとめて の緑）に focus → → で次（パレットの並びの次 — spec 20261212-1730 D4 の 20 色では
+        // emerald）→ Enter で選ぶ。focus は色のボタンへ戻る
         await labelEl(page, 'f').click();
         await opBtn(page, 'frame-color').evaluate((b: HTMLElement) => b.focus());
         await page.keyboard.press('ArrowDown');
         await expect(pop(page)).toBeVisible();
         await expect(popOption(page, 'color:green')).toBeFocused();
         await page.keyboard.press('ArrowRight');
-        await expect(popOption(page, 'color:gray')).toBeFocused();
+        await expect(popOption(page, 'color:emerald')).toBeFocused();
         await page.keyboard.press('Enter');
         await expect(pop(page)).toBeHidden();
-        expect((await itemOf(page, 'f')).color).toBe('gray');
+        expect((await itemOf(page, 'f')).color).toBe('emerald');
         await expect(opBtn(page, 'frame-color')).toBeFocused();
         // Esc（選択肢を開いた所で）: 選択肢を閉じてボタンへ、もう一度 Esc で canvas へ（フレームは選んだまま・何も変えない）
         await page.keyboard.press('ArrowDown');
-        await expect(popOption(page, 'color:gray')).toBeFocused();
+        await expect(popOption(page, 'color:emerald')).toBeFocused();
         await page.keyboard.press('Escape');
         await expect(pop(page)).toBeHidden();
         await expect(opBtn(page, 'frame-color')).toBeFocused();
         await page.keyboard.press('Escape');
         await expect(page.locator('.canvas-root')).toBeFocused();
         expect((await selection(page)).items).toEqual(['f']);
-        expect((await itemOf(page, 'f')).color).toBe('gray');
+        expect((await itemOf(page, 'f')).color).toBe('emerald');
         // 1 回の undo で緑に戻る
         await undo(page);
         expect((await itemOf(page, 'f')).color).toBe('green');
@@ -442,21 +497,23 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
     test('CFS-AC-2: この版のパレットに無い色名（新しい版の色 — 例 brown）の線・中は、その欄が無いのと同じに color の色で描き（color も無ければ既定の色）、浮くパネルの色の丸・ミニマップも同じ色。欄の値はそのまま残す（2026-12-11 レビュー）', async ({ page }) => {
         const f = frame('f', 100, 100, 400, 260, { color: 'blue', stroke: 'brown', fill: 'brown' });
         await setup(page, canvasOf([f, frame('g', 600, 100, 400, 260, { stroke: 'brown', fill: 'brown' }), frame('h', 100, 500, 400, 260)]));
-        expect(await looksOf(page, 'f')).toMatchObject({ borderColor: BLUE, background: TINT_BLUE, attrs: ['data-frame-fill=color', 'data-frame-stroke=color'] });
+        expect(await looksOf(page, 'f')).toMatchObject({ borderColor: BLUE, attrs: ['data-frame-fill=color', 'data-frame-stroke=color'] });
+        await expectTint(page, 'f', BLUE_HEX);
         // color の無いフレーム: 既定の色（欄の無いフレームと同じ見た目）
         expect(await looksOf(page, 'g')).toEqual(await looksOf(page, 'h'));
         // 浮くパネルの色の丸 = 描いている線の色（青）
         await labelEl(page, 'f').click();
         expect(await opBtn(page, 'frame-color').locator('.canvas-float-dot').evaluate((d) => getComputedStyle(d).backgroundColor)).toBe(BLUE);
-        // ミニマップ（本物の CanvasRender.renderMinimap）: 中は青の 30%（既定の薄い灰色ではない）
+        // ミニマップ（本物の CanvasRender.renderMinimap）: 中は青（既定の薄い灰色ではない）— spec 20261212-1730 D1: 地の色と 12% で混ぜた不透明な色
+        // （地の読めない外の canvas は白の上）
         const mini = await page.evaluate((it) => {
             const cv = document.createElement('canvas');
             cv.width = 200; cv.height = 150;
             const t = (window as any).CanvasRender.renderMinimap(cv, { version: 2, id: 'm', title: '', items: [it], edges: [] }, { x: 100, y: 100, w: 10, h: 10 });
             return Array.from(cv.getContext('2d')!.getImageData(Math.round(300 * t.scale + t.ox), Math.round(230 * t.scale + t.oy), 1, 1).data);
         }, f);
-        expect(mini.slice(0, 3).every((v: number, i: number) => Math.abs(v - [59, 130, 246][i]) <= 2), `ミニマップの中の色: ${mini}`).toBe(true);
-        expect(Math.abs(mini[3] - 77)).toBeLessThanOrEqual(2);
+        expect(near(mini, mix12(BLUE_HEX, [255, 255, 255])), `ミニマップの中の色: ${mini}`).toBe(true);
+        expect(mini[3]).toBe(255);
         // 欄の値はそのまま（保存しても）
         await page.evaluate(() => (window as any).__testApi.flushSave());
         expect(await itemOf(page, 'f')).toMatchObject({ color: 'blue', stroke: 'brown', fill: 'brown' });
@@ -493,8 +550,9 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
             id: 'sub', type: 'frame', x: 120, y: 140, w: 400, h: 300, text: 'Private subnet', color: '#00a4a6',
             corner: 'square', lineStyle: 'solid', icon: { src: 'images/Private-subnet.svg', library: 'AWS', path: 'Groups/Private-subnet.svg' }, layer: 'L2',
         });
-        // 重なりの順・レイヤーはアイコンの所（並びの同じ位置）
-        expect(d.items.map((it: any) => it.id)).toEqual(order0);
+        // レイヤーはアイコンの所（L2）・重なりの順はそのレイヤーの一番奥（spec 20261212-1730 D4 — 前は並びの同じ位置: order0）
+        expect(order0).toContain('sub');
+        expect(await page.evaluate(() => { const w = window as any; return w.CanvasModel.layerOrderedItems(w.FractalCanvas.getDoc()).map((it: any) => it.id); })).toEqual(['z', 'sub', 'back', 'a']);
         // 付いていた線はフレームに付いたまま（もう片方の端はそのまま）・線に付いた線もそのまま付いている
         expect(d.edges.find((e: any) => e.id === 'e1')).toMatchObject({ from: 'a', to: 'sub' });
         expect(d.edges.find((e: any) => e.id === 'e2')).toMatchObject({ from: 'sub', toPoint: { x: 160, y: 520 } });
@@ -509,7 +567,8 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         });
         expect(onLine).toBeLessThan(0.01);
         // 見た目: 直角・実線・線は青緑・中は青緑の 12%・左上の角の中に 32 × 32 の角のアイコン（フレームの一部）。選んだまま
-        expect(await looksOf(page, 'sub')).toMatchObject({ borderStyle: 'solid', radius: '0px', borderColor: 'rgb(0, 164, 166)', background: 'rgba(0, 164, 166, 0.12)' });
+        expect(await looksOf(page, 'sub')).toMatchObject({ borderStyle: 'solid', radius: '0px', borderColor: 'rgb(0, 164, 166)' });
+        await expectTint(page, 'sub', '#00a4a6');   // 中は青緑を地の色と 12% で混ぜた不透明な色（spec 20261212-1730 D1）
         await expect(labelEl(page, 'sub')).toHaveText('Private subnet');
         await expect(badgeEl(page, 'sub')).toHaveCount(1);
         expect(await badgeEl(page, 'sub').locator('img').getAttribute('data-canvas-src')).toBe('images/Private-subnet.svg');
@@ -522,7 +581,7 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         expect((await selection(page)).items).toEqual(['sub']);
         // 浮くパネルはフレームのもの（角のアイコンがあるので「アイコンを外す」も）
         await expect(panel(page)).toBeVisible();
-        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', 'layer', 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', ...Z, 'layer', 'delete', 'more']);
         // 1 回の undo で元のアイコンに戻る（中身がそのまま同じ）
         await undo(page);
         expect(await doc(page)).toEqual(original);
@@ -537,10 +596,10 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         await page.evaluate(({ a, b }) => (window as any).__testApi.setExportImageStubs({ 'images/Public-subnet.png': a, 'images/Private-subnet.svg': b }), { a: PUBLIC_PNG, b: PRIVATE_SVG });
         await itemEl(page, 'pub').click({ position: { x: 10, y: 10 } });
         await expect(panel(page)).toBeVisible();
-        expect(await panelOps(page)).toEqual(['rename', 'to-frame', 'front', 'back', 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['rename', 'to-frame', ...Z, 'delete', 'more']);   // spec 20261212-1730 D3: 1 つ前へ / 1 つ後ろへも
         expect(await panelLabels(page)).toContain('フレームにする');
         await itemEl(page, 'noname').click({ position: { x: 10, y: 10 }, modifiers: ['Shift'] });
-        expect(await panelOps(page)).toEqual(['to-frame', 'front', 'back', 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['to-frame', ...Z, 'delete', 'more']);
         await opBtn(page, 'to-frame').click();
         await expect.poll(async () => (await doc(page)).items.map((it: any) => it.type)).toEqual(['frame', 'frame']);
         const d = await doc(page);
@@ -579,8 +638,10 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
             expect(it, id).not.toHaveProperty('color');
             expect(it).toMatchObject({ corner: 'square', lineStyle: 'solid', w: 400, h: 300 });
         }
-        // 既定の色で描く（線は今の既定の色・中は今の薄い灰色 — 直角・実線だけ変わる）
-        expect(await looksOf(page, 'gs')).toMatchObject({ borderStyle: 'solid', radius: '0px', background: 'rgba(127, 127, 127, 0.04)', attrs: ['data-frame-corner=square', 'data-frame-line=solid'] });
+        // 既定の色で描く（線は今の既定の色・中は今の薄い灰色 — 直角・実線だけ変わる）。2026-12-13 の改め（spec 20261212-1730 D1）: 中の薄い灰色は
+        // 地の色と混ぜた不透明な色（前は半透明の rgba(127, 127, 127, 0.04) を確かめていた）
+        expect(await looksOf(page, 'gs')).toMatchObject({ borderStyle: 'solid', radius: '0px', attrs: ['data-frame-corner=square', 'data-frame-line=solid'] });
+        await expectDefaultFill(page, 'gs');
         // host の返事が来ない: 待ちきれなければ（3 秒）既定の色で作る
         await setup(page, canvasOf([icon('slow', 100, 100, 'images/slow.svg', 'Slow')]));
         await page.evaluate((u) => (window as any).__testApi.setExportImageStubs({ 'images/slow.svg': u }, { hold: true }), PRIVATE_SVG);
@@ -714,8 +775,13 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
             return { err: d.getElementsByTagName('parsererror').length, f1: paths('f1'), f2: paths('f2'), f3: paths('f3'), img1: imgs('f1'), img2: imgs('f2') };
         }, svg);
         expect(r.err).toBe(0);
-        // f1: 地 = 青の 12%（角のある四角 — 弧が無い）・縁 = 青の実線（輪 — 破線の線ではない）・角のアイコン = 埋め込んだ画像（左上の角の中・32 × 32）
-        const bg1 = r.f1.find((p) => p.fill === '#3b82f6' && p.fillOpacity === '0.12')!;
+        // f1: 地 = 青を書き出しの地（白）と 12% で混ぜた不透明な色（spec 20261212-1730 D1 — 前は青の 12% の半透明）（角のある四角 — 弧が無い）・
+        // 縁 = 青の実線（輪 — 破線の線ではない）・角のアイコン = 埋め込んだ画像（左上の角の中・32 × 32）
+        const tintOnWhite = (hex: string) => (p: { fill: string | null }) => {
+            const want = mix12(hex, [255, 255, 255]);
+            return !!p.fill && /^#[0-9a-f]{6}$/i.test(p.fill) && hexRgb(p.fill).every((v, i) => Math.abs(v - want[i]) <= 1);
+        };
+        const bg1 = r.f1.find((p) => tintOnWhite(BLUE_HEX)(p) && !p.fillOpacity)!;
         expect(bg1, JSON.stringify(r.f1)).toBeTruthy();
         expect(bg1.d).not.toMatch(/A/);
         const ring1 = r.f1.find((p) => p.fill === '#3b82f6' && !p.fillOpacity)!;
@@ -723,9 +789,10 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         expect(r.f1.some((p) => p.dash)).toBe(false);
         const bw1 = parseFloat((await looksOf(page, 'f1')).borderWidth);
         expect(r.img1).toEqual([{ href: BLUE_SVG, x: String(40 + bw1), y: String(40 + bw1), w: '32', h: '32' }]);
-        // f2: 線なし（縁を描かない）・中 = 赤の 12%・角丸（弧）
+        // f2: 線なし（縁を描かない）・中 = 赤を白と 12% で混ぜた不透明な色・角丸（弧）
         expect(r.f2.length).toBe(1);
-        expect(r.f2[0]).toMatchObject({ fill: '#ef4444', fillOpacity: '0.12' });
+        expect(tintOnWhite(RED_HEX)(r.f2[0]), JSON.stringify(r.f2)).toBe(true);
+        expect(r.f2[0].fillOpacity).toBeNull();
         expect(r.f2[0].d).toMatch(/A/);
         expect(r.img2).toEqual([]);
         // f3: 今までの見た目（破線の縁・角丸）
@@ -763,5 +830,417 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         expect(near(px[1], [0, 0, 255]), `角のアイコン: ${px[1]}`).toBe(true);
         expect(near(px[2], [253, 232, 232]), `f2 の中: ${px[2]}`).toBe(true);    // 白 × 0.88 + 赤 × 0.12
         expect(near(px[3], [59, 130, 246]), `f1 の縁: ${px[3]}`).toBe(true);
+    });
+});
+
+// ─── spec 20261212-1730-canvas-zorder-step-frame-fill（D1: 重なったフレームの色が混ざらない・D4: 20 色・フレームにしたフレームは一番奥）───
+//
+// 落ちることの確かめ方: 作業ツリーの写しで canvas-render.js の frameFillCss / frameFillMix（中の色を地の色と混ぜる — 前の色の 12% の rgba に戻す）
+// を外すと CZF-AC-1 が（重なった所が 2 つの色の混ざった色・ミニマップが半透明）、canvas.js のテーマの見張り（themeObserver）を外すと CZF-AC-1 の暗い
+// テーマのミニマップが、canvas.js の frameColorGroups を 9 色の並びに戻すと・canvas-model.js の iconToFrame の sendToBack を外すと CZF-AC-3 が落ちる
+// （2026-12-12 に確かめた）
+
+/** 画面の画素（page の screenshot を page の中で読む — 点は world 座標） */
+async function screenPixels(page: Page, pts: P[]): Promise<number[][]> {
+    const xy: Array<[number, number]> = [];
+    for (const p of pts) { const s = await screenOf(page, p); xy.push([Math.round(s.x), Math.round(s.y)]); }
+    const shot = await page.screenshot();
+    return page.evaluate(async ({ b64, pts }) => {
+        const img = new Image();
+        img.src = 'data:image/png;base64,' + b64;
+        await img.decode();
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth; c.height = img.naturalHeight;
+        const g = c.getContext('2d')!;
+        g.drawImage(img, 0, 0);
+        const k = img.naturalWidth / window.innerWidth;
+        return pts.map(([x, y]: [number, number]) => Array.from(g.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data));
+    }, { b64: shot.toString('base64'), pts: xy });
+}
+
+/** 画面のミニマップ（本物の .canvas-minimap-canvas）に、その色の不透明な画素があるか */
+async function minimapHas(page: Page, rgb: number[], tol = 2): Promise<boolean> {
+    return page.evaluate(({ c, t }) => {
+        const cv = document.querySelector('.canvas-minimap-canvas') as HTMLCanvasElement;
+        const d = cv.getContext('2d')!.getImageData(0, 0, cv.width, cv.height).data;
+        for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 3] === 255 && Math.abs(d[i] - c[0]) <= t && Math.abs(d[i + 1] - c[1]) <= t && Math.abs(d[i + 2] - c[2]) <= t) { return true; }
+        }
+        return false;
+    }, { c: rgb, t: tol });
+}
+const minimapBg = async (page: Page) => cssRgb(await page.locator('.canvas-minimap').evaluate((el) => getComputedStyle(el).backgroundColor));
+
+const PURPLE_HEX = '#a855f7', GREEN_HEX = '#22c55e';
+
+test.describe('重なったフレームの色・20 色・フレームにしたフレームの重なり順（spec 20261212-1730-canvas-zorder-step-frame-fill）', () => {
+    test('CZF-AC-1: フレームの中の色は、色を canvas の地の色と 12% で混ぜた不透明な色 — 重なったフレームは手前のフレームの色だけが見え（混ざらない）、透明（fill: none）のフレームの下は見える。テーマを変えると地の色と一緒に変わる。ミニマップも同じ色（ミニマップの地の色と混ぜた不透明な色）', async ({ page }) => {
+        await setup(page, canvasOf([
+            frame('vpc', 40, 40, 600, 400, { color: 'purple' }),
+            frame('pub', 200, 160, 300, 200, { color: 'green', corner: 'square', lineStyle: 'solid' }),   // vpc の中（手前）
+            frame('glass', 520, 300, 200, 200, { color: 'red', fill: 'none' }),                            // 中が透明（vpc と重なる）
+            frame('plain', 760, 40, 200, 200),                                                              // 欄の無いフレーム
+        ]));
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 0, scale: 1 }));
+        const bg = await canvasBg(page);
+        // 画面の計算済みの色: 不透明（a = 1）で、地の色と 12% で混ぜた色（白とは混ぜない）
+        await expectTint(page, 'vpc', PURPLE_HEX);
+        await expectTint(page, 'pub', GREEN_HEX);
+        expect((await looksOf(page, 'glass')).background).toBe('rgba(0, 0, 0, 0)');
+        // 欄の無いフレーム: 2026-12-13 の改め（D1）で既定の薄い灰色を地の色と混ぜた不透明な色（前は半透明の rgba(127, 127, 127, 0.04) — 今の見た目のまま
+        // を確かめていた）。重なり・テーマ・ミニマップ・md の中の絵・当たり判定は下の CZF-AC-1（既定のフレーム）
+        await expectDefaultFill(page, 'plain');
+        // 画面の画素: 重なった所は手前の pub の色だけ（2 つの色が混ざらない）・透明の glass の下は vpc の色がそのまま見える
+        const OVERLAP = { x: 350, y: 260 }, VPC_ONLY = { x: 100, y: 100 }, UNDER_GLASS = { x: 580, y: 380 };
+        let px = await screenPixels(page, [OVERLAP, VPC_ONLY, UNDER_GLASS]);
+        expect(near(px[0], mix12(GREEN_HEX, bg)), `重なった所: ${px[0]} / ${mix12(GREEN_HEX, bg)}`).toBe(true);
+        expect(near(px[1], mix12(PURPLE_HEX, bg)), `vpc: ${px[1]}`).toBe(true);
+        expect(near(px[2], mix12(PURPLE_HEX, bg)), `透明の glass の下: ${px[2]}`).toBe(true);
+        // ミニマップ: ミニマップの地の色と 12% で混ぜた不透明な色。pub は vpc の中にある — pub の色の不透明な画素がある（混ざっていない）
+        let mb = await minimapBg(page);
+        await expect.poll(() => minimapHas(page, mix12(GREEN_HEX, mb)), { message: 'ミニマップの pub' }).toBe(true);
+        expect(await minimapHas(page, mix12(PURPLE_HEX, mb))).toBe(true);
+        // テーマを暗くする: 地の色が変わり、中の色も一緒に変わる（白と混ぜない — 暗い地の色と混ぜる）。ミニマップも描き直す
+        await page.evaluate(() => document.documentElement.setAttribute('data-fr-theme', 'dark'));
+        const bg2 = await canvasBg(page);
+        expect(near(bg2, bg, 30), `暗いテーマの地の色: ${bg2}`).toBe(false);
+        await expect.poll(async () => near(cssRgb((await looksOf(page, 'pub')).background), mix12(GREEN_HEX, bg2), 1)).toBe(true);
+        await expectTint(page, 'vpc', PURPLE_HEX);
+        px = await screenPixels(page, [OVERLAP, UNDER_GLASS]);
+        expect(near(px[0], mix12(GREEN_HEX, bg2)), `暗いテーマの重なった所: ${px[0]} / ${mix12(GREEN_HEX, bg2)}`).toBe(true);
+        expect(near(px[1], mix12(PURPLE_HEX, bg2)), `暗いテーマの glass の下: ${px[1]}`).toBe(true);
+        mb = await minimapBg(page);
+        await expect.poll(() => minimapHas(page, mix12(GREEN_HEX, mb)), { message: '暗いテーマのミニマップの pub' }).toBe(true);
+        expect(await minimapHas(page, mix12(PURPLE_HEX, mb))).toBe(true);
+    });
+
+    // 2026-12-13 の改め（D1 — ユーザー確認 2026-12-13）: 色を選んでいない既定のフレームの中も不透明（既定の薄い灰色を地の色と混ぜた色）。
+    // 落ちることの確かめ方: この作業の前の src の写し（/tmp/caa2-before）で test/build-standalone-canvas.js を回した html を別の port で配って回すと落ちる
+    // （canvas.css の既定の中が半透明の rgba(127, 127, 127, 0.04) — 重なった既定のフレームが濃くなり、色つきのフレームの色が透ける・ミニマップが半透明・
+    // md の中の絵が半透明で並びの順・隠れた付箋が押せる — 2026-12-13 に確かめた）
+    test('CZF-AC-1: 色を選んでいない既定のフレームの中も不透明 — 既定の薄い灰色を地の色と混ぜた色。既定どうし・既定と色つきが重なっても手前の色だけ（混ざらない）、透明のフレームの下は見える。テーマで変わる。ミニマップ・md の中の絵（描く重なりの順も）も同じ不透明な色。手前のレイヤーの既定のフレームに隠れた付箋は押せない', async ({ page }) => {
+        await setup(page, canvasOf([
+            frame('a', 40, 40, 400, 300),                              // 既定
+            frame('b', 240, 140, 400, 300),                            // 既定（a と一部だけ重なる — 並びで手前）
+            frame('c', 700, 40, 300, 300, { color: 'purple' }),        // 色つき
+            frame('d', 800, 140, 300, 300),                            // 既定（c と一部だけ重なる — 並びで手前）
+            frame('glass', 60, 200, 120, 120, { fill: 'none' }),       // 透明（a の中）
+        ]));
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 0, scale: 1 }));
+        const bg = await canvasBg(page);
+        for (const id of ['a', 'b', 'd']) { await expectDefaultFill(page, id); }
+        await expectTint(page, 'c', PURPLE_HEX);
+        expect((await looksOf(page, 'glass')).background).toBe('rgba(0, 0, 0, 0)');
+        // 画面の画素: 既定どうしの重なりも 1 枚の色（濃くならない）・色つきの上の既定のフレームは既定の色だけ（紫が透けない）・透明の下は a の色
+        const AB = { x: 340, y: 240 }, A_ONLY = { x: 100, y: 100 }, CD = { x: 900, y: 240 }, C_ONLY = { x: 740, y: 80 }, UNDER_GLASS = { x: 120, y: 260 };
+        let px = await screenPixels(page, [AB, A_ONLY, CD, C_ONLY, UNDER_GLASS]);
+        expect(near(px[0], mixDefault(bg)), `既定どうしの重なり: ${px[0]} / ${mixDefault(bg)}`).toBe(true);
+        expect(near(px[1], mixDefault(bg)), `a だけ: ${px[1]}`).toBe(true);
+        expect(near(px[2], mixDefault(bg)), `色つきの c の上の既定の d: ${px[2]} / ${mixDefault(bg)}`).toBe(true);
+        expect(near(px[3], mix12(PURPLE_HEX, bg)), `c だけ: ${px[3]}`).toBe(true);
+        expect(near(px[4], mixDefault(bg)), `透明の glass の下: ${px[4]}`).toBe(true);
+        // ミニマップ: 既定のフレームも画面と同じ不透明な色（ミニマップの地の色と混ぜた色）
+        let mb = await minimapBg(page);
+        await expect.poll(() => minimapHas(page, mixDefault(mb), 1), { message: 'ミニマップの既定のフレーム' }).toBe(true);
+        // テーマを暗くする: 既定のフレームの中も暗い地の色と混ぜた色
+        await page.evaluate(() => document.documentElement.setAttribute('data-fr-theme', 'dark'));
+        const bg2 = await canvasBg(page);
+        expect(near(bg2, bg, 30), `暗いテーマの地の色: ${bg2}`).toBe(false);
+        await expect.poll(async () => near(cssRgb((await looksOf(page, 'a')).background), mixDefault(bg2), 1)).toBe(true);
+        px = await screenPixels(page, [AB, CD]);
+        expect(near(px[0], mixDefault(bg2)), `暗いテーマの既定どうしの重なり: ${px[0]} / ${mixDefault(bg2)}`).toBe(true);
+        expect(near(px[1], mixDefault(bg2)), `暗いテーマの c の上の d: ${px[1]}`).toBe(true);
+        mb = await minimapBg(page);
+        await expect.poll(() => minimapHas(page, mixDefault(mb), 1), { message: '暗いテーマのミニマップの既定のフレーム' }).toBe(true);
+        await page.evaluate(() => document.documentElement.removeAttribute('data-fr-theme'));
+
+        // md の中のキャンバスの絵（正典 CanvasRender.renderStaticSvg — 白の地）: 既定のフレームの中は既定の薄い灰色を白と混ぜた不透明な色。描く重なりは
+        // 画面と同じ（フレームは中身の下 — 並びで付箋より後ろの外のフレームも下に描き、中の付箋を隠さない）
+        const pic = await page.evaluate(() => {
+            const w = window as any;
+            const d = w.CanvasModel.parseCanvas(JSON.stringify({ version: 1, id: 'x', title: '', edges: [], items: [
+                { id: 's', type: 'sticky', x: 40, y: 40, w: 160, h: 120, text: '中の付箋', color: 'yellow' },
+                { id: 'f', type: 'frame', x: 0, y: 0, w: 400, h: 300, text: '外のフレーム' },
+            ] })).canvas;
+            const svg: string = w.CanvasRender.renderStaticSvg(d, {}).svg;
+            const rect = new DOMParser().parseFromString(svg, 'image/svg+xml').querySelector('rect[stroke-dasharray]');
+            return { fill: rect ? rect.getAttribute('fill') : null, frameAt: svg.indexOf('stroke-dasharray'), stickyAt: svg.indexOf('中の付箋') };
+        });
+        expect(pic.fill, 'md の中の絵の既定のフレームの中').toMatch(/^#[0-9a-f]{6}$/i);
+        expect(near(hexRgb(pic.fill as string), mixDefault([255, 255, 255]), 1), `${pic.fill}`).toBe(true);
+        expect(pic.frameAt).toBeGreaterThan(-1);
+        expect(pic.frameAt, 'フレームは中の付箋より先（下）に描く').toBeLessThan(pic.stickyAt);
+
+        // 当たり判定も不透明: 手前のレイヤーの既定のフレームに隠れた奥の付箋は押せない（押す = そのフレーム）。見えている所は付箋
+        await setup(page, canvasOf([sticky('hidden', 560, 100, { layer: 'B' }), frame('cover', 40, 40, 600, 400, { layer: 'T' })], [], [lay('B', '奥'), lay('T', '手前')]));
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 40, scale: 1 }));
+        await clickWorld(page, { x: 600, y: 150 });
+        expect((await selection(page)).items).toEqual(['cover']);
+        await page.keyboard.press('Escape');
+        await clickWorld(page, { x: 700, y: 150 });
+        expect((await selection(page)).items).toEqual(['hidden']);
+    });
+
+    // 2026-12-13 レビュー（推奨で実装 — spec 20261212-1730 D1 の末尾。ユーザー確認待ち）: 既定のフレームの中の色は地の色とほとんど同じ（明るいテーマで
+    // コントラスト約 1.04）なので、ミニマップでは縁が無いと見えなくなった。中の色は画面と同じのまま、縁を描く（画面と同じ — 線の色・線なし）。
+    // 直す前に落ちることの確かめ（2026-12-13）: canvas-render.js の renderMinimap のフレームの縁（strokeRect）を外して test:build:all で html を作り直すと落ちる
+    test('CZF-AC-1: ミニマップのフレームの縁 — 中の色は画面と同じ不透明な色のまま、縁を描く（既定 = 中くらいの灰色・線の色を選んだフレームはその色・線なしは描かない）。明るい・暗いテーマのどちらでも、既定のフレームの縁は地の色と見分けられる', async ({ page }) => {
+        const greyPx = () => page.evaluate(() => {
+            const cv = document.querySelector('.canvas-minimap-canvas') as HTMLCanvasElement;
+            const d = cv.getContext('2d')!.getImageData(0, 0, cv.width, cv.height).data;
+            const out: number[][] = [];
+            for (let i = 0; i < d.length; i += 4) { if (d[i + 3] === 255) { out.push([d[i], d[i + 1], d[i + 2]]); } }
+            return out;
+        });
+        /** 縁の色（rgba(128,128,128,0.6)）を地の色（または既定の中の色）に重ねた色の画素があるか */
+        const hasDefaultEdge = async (mb: number[]) => {
+            const want = [mb, mixDefault(mb)].map((u) => u.slice(0, 3).map((v) => 128 * 0.6 + v * 0.4));
+            return (await greyPx()).some((p) => want.some((w) => near(p, w, 4)));
+        };
+        // 既定のフレームだけ: 縁の画素がある（前は中の色だけ — 地の色とほとんど同じで見えなかった）
+        await setup(page, canvasOf([frame('plain', 40, 40, 400, 300)]));
+        let mb = await minimapBg(page);
+        await expect.poll(() => hasDefaultEdge(mb), { message: 'ミニマップの既定のフレームの縁' }).toBe(true);
+        await expect.poll(() => minimapHas(page, mixDefault(mb), 1), { message: '中の色は画面と同じ（既定の薄い灰色を地の色と混ぜた不透明な色）' }).toBe(true);
+        // 暗いテーマ: 縁は暗い地の色の上でも見える
+        await page.evaluate(() => document.documentElement.setAttribute('data-fr-theme', 'dark'));
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 0, scale: 1 }));
+        mb = await minimapBg(page);
+        await expect.poll(() => hasDefaultEdge(mb), { message: '暗いテーマのミニマップの既定のフレームの縁' }).toBe(true);
+        await page.evaluate(() => document.documentElement.removeAttribute('data-fr-theme'));
+        // 線の色を選んだフレーム（まとめての色 green）: 縁はその色（不透明）
+        await setup(page, canvasOf([frame('g', 40, 40, 400, 300, { color: 'green' })]));
+        const green = hexRgb(await page.evaluate(() => (window as any).NOTES_COLOR_PALETTE.find((p: any) => p.name === 'green').hex));
+        await expect.poll(async () => (await greyPx()).some((p) => near(p, green, 2)), { message: '線の色の縁' }).toBe(true);
+        // 線なし（stroke: 'none'）: 縁を描かない（画面と同じ）— 灰色の縁の画素が無い
+        await setup(page, canvasOf([frame('n', 40, 40, 400, 300, { stroke: 'none' })]));
+        mb = await minimapBg(page);
+        await expect.poll(() => minimapHas(page, mixDefault(mb), 1)).toBe(true);
+        expect(await hasDefaultEdge(mb), '線なしのフレームは縁を描かない').toBe(false);
+    });
+
+    test('CZF-AC-3: フレームの色の選択肢は付箋と同じ 20 色（同じ並び）— 浮くパネルの色（まとめて・線・中）と右クリックの色のメニュー。今までの 9 色に無かった色も選べて描ける（1 回の undo）', async ({ page }) => {
+        await setup(page, canvasOf([frame('f', 100, 100, 400, 260), sticky('s', 600, 100)]));
+        // 付箋の色の選択肢（今までどおり — パレットの全部）
+        await itemEl(page, 's').click({ position: { x: 10, y: 10 } });
+        await opBtn(page, 'color').click();
+        const stickyColors = await pop(page).locator('.canvas-float-option').evaluateAll((bs) => bs.map((b) => b.getAttribute('data-float-value') || ''));
+        expect(stickyColors).toEqual(await paletteNames(page));
+        expect(stickyColors.length).toBe(20);
+        await page.keyboard.press('Escape');
+        // フレームの浮くパネルの色: まとめて・線・中のそれぞれに同じ 20 色（同じ並び・同じ見本の色）
+        await page.keyboard.press('Escape');
+        await labelEl(page, 'f').click();
+        await opBtn(page, 'frame-color').click();
+        const opts = await pop(page).locator('.canvas-float-option.canvas-float-swatch:not([class*="canvas-swatch--"])').evaluateAll((bs) =>
+            bs.map((b) => [b.getAttribute('data-float-value') || '', getComputedStyle(b).backgroundColor]));
+        const hex = await page.evaluate(() => (window as any).NOTES_COLOR_PALETTE.map((p: any) => p.hex));
+        for (const part of ['color', 'stroke', 'fill']) {
+            const mine = opts.filter(([v]) => v.startsWith(part + ':'));
+            expect(mine.map(([v]) => v.slice(part.length + 1)), part).toEqual(stickyColors);
+            expect(mine.map(([, c]) => toHex(cssRgb(c))), part).toEqual(hex);
+        }
+        // 今までの 9 色に無かった色（teal — 中だけ）: 選べて、中はその色を地の色と混ぜた色
+        await popOption(page, 'fill:teal').click();
+        expect((await itemOf(page, 'f')).fill).toBe('teal');
+        await expectTint(page, 'f', hex[stickyColors.indexOf('teal')]);
+        // 右クリックの色のメニュー: 行ごとに 20 色
+        await labelEl(page, 'f').click({ button: 'right' });
+        await ctxMenu(page).locator('[data-canvas-menu="frame-color"]').click();
+        const ids = await menuIds(page);
+        for (const part of ['color', 'stroke', 'fill']) {
+            expect(ids.filter((i) => i.startsWith('frame-' + part + '-') && !/-(none|other|reset)$/.test(i)).map((i) => i.slice(('frame-' + part + '-').length)), part).toEqual(stickyColors);
+        }
+        await ctxMenu(page).locator('[data-canvas-menu="frame-stroke-indigo"]').click();
+        expect((await itemOf(page, 'f')).stroke).toBe('indigo');
+        // それぞれ 1 回の undo
+        await undo(page);
+        expect(await itemOf(page, 'f')).not.toHaveProperty('stroke');
+        await undo(page);
+        expect(await itemOf(page, 'f')).not.toHaveProperty('fill');
+    });
+
+    test('CZF-AC-3: 「フレームにする」で作ったフレームは、レイヤーはアイコンのまま、そのレイヤーの一番奥 — 先に置いた中身（アイコンより奥にあった item）を不透明な中の色で隠さない。2 つをまとめて変えると元の並び（VPC の上に subnet）のまま、1 回の undo で戻る', async ({ page }) => {
+        await setup(page, canvasOf([
+            sticky('base', 40, 600),                                                       // 奥のレイヤー（L1）
+            sticky('back', 700, 600, { layer: 'L2' }),
+            icon('vpc', 100, 100, 'images/vpc.svg', 'VPC', { layer: 'L2' }),
+            { id: 'ec2', type: 'image', x: 160, y: 180, w: 64, h: 64, src: 'images/ec2.svg', layer: 'L2' },   // vpc と subnet の間に置いた中身
+            icon('sub', 140, 160, 'images/sub.svg', 'Subnet', { layer: 'L2' }),
+        ], [], [lay('L1', '背景'), lay('L2', '前面')]));
+        await page.evaluate(({ a, b }) => (window as any).__testApi.setExportImageStubs({ 'images/vpc.svg': a, 'images/sub.svg': b }), { a: PRIVATE_SVG, b: PUBLIC_PNG });
+        const original = await doc(page);
+        await itemEl(page, 'vpc').click({ position: { x: 8, y: 8 } });
+        await itemEl(page, 'sub').click({ position: { x: 50, y: 8 }, modifiers: ['Shift'] });
+        expect((await selection(page)).items).toEqual(['sub', 'vpc']);
+        await opBtn(page, 'to-frame').click();
+        await expect.poll(async () => (await doc(page)).items.filter((it: any) => it.type === 'frame').map((it: any) => it.id).sort()).toEqual(['sub', 'vpc']);
+        // レイヤーはアイコンのまま（L2）・そのレイヤーの一番奥（vpc が奥・sub がその手前 — 元の並び）。ec2・back はその手前のまま
+        const d = await doc(page);
+        expect(d.items.find((it: any) => it.id === 'vpc')).toMatchObject({ type: 'frame', layer: 'L2', color: '#00a4a6' });
+        expect(d.items.find((it: any) => it.id === 'sub')).toMatchObject({ type: 'frame', layer: 'L2', color: '#7aa116' });
+        expect(await page.evaluate(() => { const w = window as any; return w.CanvasModel.layerOrderedItems(w.FractalCanvas.getDoc()).map((it: any) => it.id); }))
+            .toEqual(['base', 'vpc', 'sub', 'back', 'ec2']);
+        // 描く重なり: 中身の ec2 は 2 つのフレームの手前（不透明な中の色に隠れない）
+        const zOf = (id: string) => itemEl(page, id).evaluate((el) => Number((el as HTMLElement).style.zIndex));
+        expect(await zOf('vpc')).toBeLessThan(await zOf('sub'));
+        expect(await zOf('sub')).toBeLessThan(await zOf('ec2'));
+        // 1 回の undo で 2 つとも元のアイコン・元の並び
+        await undo(page);
+        const back = await doc(page);
+        expect(back.items.filter((it: any) => it.type === 'frame')).toEqual([]);
+        expect(await page.evaluate(() => { const w = window as any; return w.CanvasModel.layerOrderedItems(w.FractalCanvas.getDoc()).map((it: any) => it.id); }))
+            .toEqual(await page.evaluate((o) => (window as any).CanvasModel.layerOrderedItems(o).map((it: any) => it.id), original));
+    });
+
+    // ── 2026-12-12 レビューの直し（D5 — 描く重なり: 同じレイヤーではフレームがいつもフレームでない item の下・フレームどうしは入れ子の浅い方が下）──
+    // 落ちることの確かめ方: 作業ツリーの写しで canvas-model.js の paintGroups を「レイヤーごとに items の並びのまま 1 つの組」に戻すと、下の今までの
+    // canvas・「フレームにする」の入れ子・ツールバーのフレームの 3 つが、canvas.js の visibleItemEl / visibleEdgeEl / visibleFramesAtWorld を外すと
+    // 隠れたものを押す test が、canvas-render.js の frameFillCss の --fr-color-bg-canvas を外すと .canvas-root の外の test が、canvas.css の右クリックの
+    // 色の行の grid を前の max-width に戻すと 1 行 10 色の test が落ちる（2026-12-12 に確かめた）
+
+    test('CZF-AC-1: 今までの canvas（rc.19 / rc.20 — 並びが 内側の subnet → 中の付箋 → 外の VPC）を開いても、中身を書き換えずに VPC → subnet → 付箋の順に描く（D5）— subnet の中は subnet の色・付箋は見える・ミニマップも同じ', async ({ page }) => {
+        await setup(page, canvasOf([frame('sub', 100, 120, 400, 300, { color: 'green' }), sticky('ec2', 160, 200), frame('vpc', 40, 60, 800, 500, { color: 'purple' })]));
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 0, scale: 1 }));
+        const bg = await canvasBg(page);
+        const IN_SUB = { x: 400, y: 380 }, ON_EC2 = { x: 250, y: 300 }, VPC_ONLY = { x: 700, y: 500 };
+        const px = await screenPixels(page, [IN_SUB, ON_EC2, VPC_ONLY]);
+        expect(near(px[0], mix12(GREEN_HEX, bg)), `subnet の中: ${px[0]}`).toBe(true);
+        expect(near(px[1], mix12(PURPLE_HEX, bg), 20) || near(px[1], mix12(GREEN_HEX, bg), 20), `付箋は見える: ${px[1]}`).toBe(false);
+        expect(near(px[2], mix12(PURPLE_HEX, bg)), `VPC だけの所: ${px[2]}`).toBe(true);
+        const zOf = (id: string) => itemEl(page, id).evaluate((el) => Number((el as HTMLElement).style.zIndex));
+        expect(await zOf('vpc')).toBeLessThan(await zOf('sub'));
+        expect(await zOf('sub')).toBeLessThan(await zOf('ec2'));
+        // 中身の並びは変えない（描くときだけの決まり）
+        expect((await doc(page)).items.map((it: any) => it.id)).toEqual(['sub', 'ec2', 'vpc']);
+        // ミニマップも同じ順（subnet の色の不透明な画素がある — VPC が上に塗ると無くなる）
+        const mb = await minimapBg(page);
+        await expect.poll(() => minimapHas(page, mix12(GREEN_HEX, mb)), { message: 'ミニマップの subnet' }).toBe(true);
+    });
+
+    test('CZF-AC-1: 手前のレイヤーの色つきのフレームに隠れた付箋は押せない — 押す・ドラッグはフレーム（付箋は動かない）、ダブルクリックはそこに新しい付箋（隠れた付箋の文字を書かない）。見えている所はその付箋。同じレイヤーの付箋はいつもフレームの上で押せる。手前のフレームに隠れたフレームの名前も押せない（D5 — 2026-12-12 レビュー）', async ({ page }) => {
+        // B（奥）の付箋 hidden は T（手前）の紫のフレーム cover に左の所だけ隠れる（右は cover の外 — 見える）。T の付箋 over は並びでは cover の奥
+        await setup(page, canvasOf([
+            sticky('hidden', 560, 100, { layer: 'B' }), sticky('over', 300, 100, { layer: 'T', color: 'pink' }),
+            frame('cover', 40, 40, 600, 400, { color: 'purple', layer: 'T' }),
+        ], [], [lay('B', '奥'), lay('T', '手前')]));
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 40, scale: 1 }));
+        const bg = await canvasBg(page);
+        const COVERED = { x: 600, y: 150 }, VISIBLE = { x: 700, y: 150 }, ON_OVER = { x: 380, y: 160 };
+        let px = await screenPixels(page, [COVERED, ON_OVER]);
+        expect(near(px[0], mix12(PURPLE_HEX, bg)), `隠れた所は cover の色: ${px[0]}`).toBe(true);
+        expect(near(px[1], mix12(PURPLE_HEX, bg), 20), `同じレイヤーの over は cover の上: ${px[1]}`).toBe(false);
+        // 隠れた所を押す: cover（hidden ではない）
+        await clickWorld(page, COVERED);
+        expect((await selection(page)).items).toEqual(['cover']);
+        await page.keyboard.press('Escape');
+        // ドラッグ: cover が動き、hidden は動かない（cover に収まっていない）
+        await dragWorld(page, COVERED, { x: COVERED.x + 40, y: COVERED.y + 30 });
+        await expect.poll(async () => [(await itemOf(page, 'cover')).x, (await itemOf(page, 'cover')).y]).toEqual([80, 70]);
+        expect(await itemOf(page, 'hidden')).toMatchObject({ x: 560, y: 100 });
+        await undo(page);
+        await expect.poll(async () => (await itemOf(page, 'cover')).x).toBe(40);
+        // 見えている所は hidden を押せる・同じレイヤーの over も押せる
+        await page.keyboard.press('Escape');
+        await clickWorld(page, VISIBLE);
+        expect((await selection(page)).items).toEqual(['hidden']);
+        await page.keyboard.press('Escape');
+        await clickWorld(page, ON_OVER);
+        expect((await selection(page)).items).toEqual(['over']);
+        // ダブルクリック: hidden の文字は書かない — そこに新しい付箋（cover の中の何も無い所と同じ）
+        await page.keyboard.press('Escape');
+        const n0 = (await doc(page)).items.length;
+        const cs = await screenOf(page, COVERED);
+        await page.mouse.dblclick(cs.x, cs.y);
+        await expect.poll(async () => (await doc(page)).items.length).toBe(n0 + 1);
+        await expect(page.locator('.canvas-item--editing')).toHaveCount(1);
+        expect(await page.locator('.canvas-item--editing').getAttribute('data-id')).not.toBe('hidden');
+        expect(await page.locator('.canvas-item[data-id="hidden"]').evaluate((el) => el.classList.contains('canvas-item--editing'))).toBe(false);
+        // 手前のフレームに隠れたフレームの名前: A の名前（箱の上）は同じ深さの B（並びで A の手前・不透明）の中 — 押すと B
+        await setup(page, canvasOf([frame('A', 60, 160, 300, 200, { color: 'green' }), frame('B', 20, 100, 500, 120, { color: 'purple' })]));
+        const lab = (await labelEl(page, 'A').boundingBox())!;
+        await page.mouse.click(lab.x + 4, lab.y + lab.height / 2);
+        expect((await selection(page)).items).toEqual(['B']);
+    });
+
+    test('CZF-AC-1: .canvas-root の外で描くフレーム（CanvasRender.renderItems — md の中のキャンバスの絵など）も、中の色はテーマの canvas の地の色と混ぜる（暗いテーマで明るい既定の色と混ぜない — 2026-12-12 レビュー）', async ({ page }) => {
+        await setup(page, canvasOf([]));
+        const out = await page.evaluate(() => {
+            document.documentElement.setAttribute('data-fr-theme', 'dark');
+            const w = window as any;
+            const host = document.createElement('div');
+            document.body.appendChild(host);
+            const d = w.CanvasModel.parseCanvas(JSON.stringify({ version: 3, id: 'x', items: [{ id: 'f', type: 'frame', x: 0, y: 0, w: 100, h: 100, text: 'F', color: 'purple' }], edges: [] })).canvas;
+            w.CanvasRender.renderItems(host, d, { selected: {}, messages: {} }, {});
+            const el = host.querySelector('.canvas-item--frame') as HTMLElement;
+            const probe = document.createElement('div');
+            probe.style.background = 'var(--fr-color-bg-canvas)';
+            document.body.appendChild(probe);
+            return { fill: getComputedStyle(el).backgroundColor, bg: getComputedStyle(probe).backgroundColor, inRoot: !!el.closest('.canvas-root') };
+        });
+        expect(out.inRoot).toBe(false);
+        const bg = cssRgb(out.bg);
+        expect(Math.max(...bg.slice(0, 3)), `暗いテーマの地の色: ${out.bg}`).toBeLessThan(60);
+        expect(near(cssRgb(out.fill), mix12(PURPLE_HEX, bg)), `${out.fill} / ${mix12(PURPLE_HEX, bg)}`).toBe(true);
+    });
+
+    test('CZF-AC-3: VPC のアイコンを先に「フレームにする」→ 大きくして → 中の subnet のアイコンを「フレームにする」と、subnet は VPC の上に見える（中は subnet の色・中のアイコンはその上 — 2026-12-12 レビュー: VPC の不透明な中の色に全部隠れていた）。ツールバーで色つきの VPC の中に置いたフレームも見える', async ({ page }) => {
+        await setup(page, canvasOf([icon('vpc', 100, 100, 'images/vpc.svg', 'VPC'), icon('sub', 200, 220, 'images/sub.svg', 'Subnet'), icon('ec2', 300, 330, 'images/ec2.svg', 'EC2')]));
+        await page.evaluate(({ a, b }) => (window as any).__testApi.setExportImageStubs({ 'images/vpc.svg': a, 'images/sub.svg': b }), { a: PRIVATE_SVG, b: PUBLIC_PNG });
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 0, scale: 1 }));
+        const bg = await canvasBg(page);
+        await itemEl(page, 'vpc').click({ position: { x: 8, y: 8 } });
+        await opBtn(page, 'to-frame').click();
+        await expect.poll(async () => (await itemOf(page, 'vpc')).type).toBe('frame');
+        // 右下の角から大きくする（400 × 300 → 900 × 700 — 中に subnet・EC2 のアイコンが入る）
+        const se = (await page.locator('.canvas-resize-handle--se').boundingBox())!;
+        await page.mouse.move(se.x + se.width / 2, se.y + se.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(se.x + se.width / 2 + 500, se.y + se.height / 2 + 400, { steps: 6 });
+        await page.mouse.up();
+        await expect.poll(async () => { const v = await itemOf(page, 'vpc'); return [v.w, v.h]; }).toEqual([900, 700]);
+        await page.keyboard.press('Escape');
+        await itemEl(page, 'sub').click({ position: { x: 8, y: 8 } });
+        await opBtn(page, 'to-frame').click();
+        await expect.poll(async () => (await itemOf(page, 'sub')).type).toBe('frame');
+        // 並びはそのレイヤーの一番奥（D4 のまま）— 描くのは VPC → subnet → EC2（D5）
+        expect((await doc(page)).items.map((it: any) => it.id)).toEqual(['sub', 'vpc', 'ec2']);
+        const zOf = (id: string) => itemEl(page, id).evaluate((el) => Number((el as HTMLElement).style.zIndex));
+        expect(await zOf('vpc')).toBeLessThan(await zOf('sub'));
+        expect(await zOf('sub')).toBeLessThan(await zOf('ec2'));
+        const IN_SUB = { x: 500, y: 450 }, VPC_ONLY = { x: 800, y: 650 };
+        let px = await screenPixels(page, [IN_SUB, VPC_ONLY]);
+        expect(near(px[0], mix12('#7aa116', bg)), `subnet の中: ${px[0]} / ${mix12('#7aa116', bg)}`).toBe(true);
+        expect(near(px[1], mix12('#00a4a6', bg)), `VPC だけの所: ${px[1]}`).toBe(true);
+        // ツールバーのフレーム（並びの一番奥に入る — placeNewItem）: 色つきの VPC の中に置いても VPC の上。中の色を付けるとその色で見える。
+        // 置く所は画面の真ん中（+ 16px ずつずらす）— 真ん中を VPC の中の (640, 380) にする
+        await page.keyboard.press('Escape');
+        const vp = (await page.locator('.canvas-viewport').boundingBox())!;
+        await page.evaluate(({ x, y }) => (window as any).FractalCanvas.setView({ x, y, scale: 1 }), { x: Math.round(vp.width / 2 - 640), y: Math.round(vp.height / 2 - 380) });
+        await page.locator('.canvas-toolbar [data-canvas-action="add-frame"]').click();
+        const placed = (await doc(page)).items[0];
+        expect(placed.type).toBe('frame');
+        expect(await zOf(placed.id)).toBeGreaterThan(await zOf('vpc'));
+        await opBtn(page, 'frame-color').click();
+        await popOption(page, 'fill:teal').click();
+        await expect.poll(async () => (await itemOf(page, placed.id)).fill).toBe('teal');
+        const tealHex = await page.evaluate(() => (window as any).NOTES_COLOR_PALETTE.find((p: any) => p.name === 'teal').hex);
+        const inPlaced = { x: placed.x + placed.w - 30, y: placed.y + placed.h - 30 };
+        px = await screenPixels(page, [inPlaced]);
+        expect(near(px[0], mix12(tealHex, bg)), `ツールバーのフレームの中: ${px[0]} / ${mix12(tealHex, bg)}`).toBe(true);
+    });
+
+    test('CZF-AC-3: 右クリックのフレームの色のメニューは 1 行に 10 色（20 色が 2 行・その次の行に透明・ほかの色…・元に戻す — 浮くパネルと同じ並び。2026-12-12 レビュー: 左右の余白の分だけ狭く、1 行に 8 色だった）', async ({ page }) => {
+        await setup(page, canvasOf([frame('f', 100, 100, 400, 260)]));
+        await labelEl(page, 'f').click({ button: 'right' });
+        await ctxMenu(page).locator('[data-canvas-menu="frame-color"]').click();
+        const rows = await page.locator('.canvas-context-menu .canvas-context-menu-row').evaluateAll((rs) => rs.map((r) => {
+            const tops: number[] = [];
+            const kids = Array.from(r.children) as HTMLElement[];
+            kids.forEach((c) => { const t = Math.round(c.getBoundingClientRect().top); if (!tops.includes(t)) { tops.push(t); } });
+            return tops.map((t) => kids.filter((c) => Math.round(c.getBoundingClientRect().top) === t).length);
+        }));
+        // まとめて（20 色・ほかの色…・元に戻す）・線・中（20 色・透明・ほかの色…・元に戻す）
+        expect(rows).toEqual([[10, 10, 2], [10, 10, 3], [10, 10, 3]]);
     });
 });

@@ -22,6 +22,8 @@ export interface MdLinkResolvers {
     resolveMd(url: string): string | null;
     /** 添付リンク → 絶対パス（clamp 外は null） */
     resolveFile(url: string): string | null;
+    /** spec 20261208-1235-canvas-as-attachment（レビュー F7）: md の中のキャンバスのリンク → 絶対パス（md の note の直下だけ。無い面は null） */
+    resolveCanvas?(url: string): string | null;
 }
 
 export interface MdSelectionExportTree {

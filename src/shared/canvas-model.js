@@ -55,6 +55,12 @@
 //     同じ形 + src = canvas からの相対パス）。どれも無ければ今の見た目（既定と同じ値は書かない）。読み方は frameStyle（知らない値・形の
 //     違う値は残し、その欄が無いのと同じに描く）、書き方は setFrameStyle / updateItem（下の「── フレームの見た目 ──」）。color だけは
 //     rc.8 も残すので version 1 のまま、ほかの欄を持つ canvas は version 2（rc.9〜rc.17 は知らない欄として残し、今の見た目で描く）
+//   - spec 20261208-1235-canvas-as-attachment（2026-12-13 の改め — D1 案 B）: 持ち物の印 attachment: true（top-level・edges の後ろ）=
+//     md・ノードが持つキャンバス（台帳に入れない — host はツリーへ自動で足さない）。印は true だけ（ほかの値は読んで残すが、印には数えない）。
+//     書くのは host の持ち主が変わる操作だけ（作る・写す・ツリーから移す = 付ける / ツリーへ戻す・移す = 外す — isAttachmentCanvas /
+//     setAttachment / setAttachmentText）。version は上げない（rc.9〜rc.17 は知らない欄として残す。rc.7・rc.8 は version 1 のキャンバスを直して
+//     書くときに捨てる — その版で直したあとはツリーに出ることがある: spec D11。rc.6 以前はキャンバスを読み書きしない）。印だけの違いの比べ方・
+//     保存の中身の印の合わせ方も正典（sameExceptAttachment / matchAttachmentText — host のエディタの保存・外の変更の照合）
 //
 // 不変条件:
 //   - items・edges の id は 1 枚の中で一意（normalize で重複は振り直す）
@@ -139,8 +145,12 @@
         file:   { w: 240, h: 64, src: '', name: '' }
     };
 
-    /** 書き出しのキー順（安定させる — diff を小さく保つ。この版が知らない欄はこの後ろに読んだ順で — D2） */
-    var CANVAS_KEYS = ['version', 'id', 'title', 'items', 'edges'];
+    /**
+     * 書き出しのキー順（安定させる — diff を小さく保つ。この版が知らない欄はこの後ろに読んだ順で — D2）。attachment（持ち物の印 — spec
+     * 20261208-1235-canvas-as-attachment 2026-12-13 の改め）は edges のすぐ後ろ（rc.9〜rc.17 は知らない欄として edges の後ろに読んだ順で書く —
+     * 古い版で読んで書いても同じ文字列。layers など読んだ知らない欄はその後ろ）
+     */
+    var CANVAS_KEYS = ['version', 'id', 'title', 'items', 'edges', 'attachment'];
     // label・icon（spec 20261207-1143-canvas-icon-libraries D2）は rc.9 が知らない欄として後ろに書く所と同じ並び（rc.9 で読んで書いても同じ文字列）
     // corner・stroke・fill・lineStyle（spec 20261211-1911-canvas-frame-style-icon-frame D1 — フレームの見た目）は icon の後ろ（rc.9 / rc.17 は
     // 知らない欄として icon の後ろ・layer の前に読んだ順で書く — 古い版で読んで書いても同じ文字列）
@@ -678,7 +688,10 @@
 
     /**
      * D4: アイコン（isIconImage）を直角・実線のフレームにする（大きなアイコンは残さず、角の小さなアイコンになる — 1 つのフレームの item）。
-     * 同じ id・同じ並びの所・同じ layer に置き換える（レイヤー・重なりの順はアイコンの所。付いていた線は id のままフレームに付く — もう片方の端・
+     * 同じ id・同じ layer に置き換え、そのレイヤーの並びの一番奥に置く（spec 20261212-1730-canvas-zorder-step-frame-fill D4 — 中身を囲む入れ物なので
+     * 後ろ。描くのは D5 の決まり — 同じレイヤーのフレームでない item の下、すっぽり含むフレームの上: paintOrderedItems。中の色は不透明（D1）でも
+     * 中身・外のフレームの中の item を隠さず、外の色つきのフレームにも隠れない）。いくつかをまとめて変えるときは、手前のものから順に呼ぶと変えた
+     * フレームどうしの並びを保つ。付いていた線は id のままフレームに付く — もう片方の端・
      * その線に付いた線もそのまま。呼ぶ側の change が線に付いた端の位置を決め直す）。名前 = アイコンの名前（空なら画像のファイル名から拡張子を
      * 除いたもの — 元のアイコンのファイル（icon.path）の名前が先: images/ の写しの名前は重なると -1 などが付く。無ければ写しの src）、左上 =
      * アイコンの箱の左上、大きさ = FRAME_FROM_ICON_SIZE、角のアイコン = { src, library, path }（アイコンの src と icon の写し — 同じ写しの画像を
@@ -706,22 +719,94 @@
         copyExtraKeys(fr, it, KNOWN_ITEM_KEYS.image.concat(KNOWN_ITEM_KEYS.frame, ['layer']));
         if (it.layer !== undefined) { fr.layer = clone(it.layer); }
         canvas.items[canvas.items.indexOf(it)] = fr;
+        sendToBack(canvas, [fr.id]);   // spec 20261212-1730-canvas-zorder-step-frame-fill D4: そのレイヤーの一番奥（レイヤーはアイコンのまま）
         raiseVersion(canvas, itemVersion(fr));
         return fr;
     }
 
     // ── 作る ──
 
-    /** 空のキャンバス（D1）。version は BASE_VERSION（新しい種類・欄を使ったときに上がる — D2） */
+    /**
+     * 空のキャンバス（D1）。version は BASE_VERSION（新しい種類・欄を使ったときに上がる — D2）。opts.attachment = md・ノードのために作る
+     * （持ち物の印を付ける — spec 20261208-1235-canvas-as-attachment 2026-12-13 の改め）
+     */
     function createCanvas(opts) {
         opts = opts || {};
-        return {
+        var c = {
             version: BASE_VERSION,
             id: opts.id ? String(opts.id) : randomId('cv'),
             title: str(opts.title),
             items: [],
             edges: []
         };
+        if (opts.attachment) { c.attachment = true; }
+        return c;
+    }
+
+    // ── 持ち物の印（spec 20261208-1235-canvas-as-attachment 2026-12-13 の改め — D1 案 B）──
+    //   md・ノードが持つキャンバスは top-level の attachment: true。host はこの印のあるキャンバスをツリーへ自動で足さない（どこからも指されて
+    //   いなくても — md のリンクを消した・ノードから外した・別の note へ移した元は印のまま Clean Unused Files の候補）。読むのは isAttachmentCanvas
+    //   だけ（true だけが印 — ほかの値は知らない値として normalize が残し、印には数えない）。読み取り専用（この版より新しい version）の中身も
+    //   読める（top-level の欄は同じ）。書くのは setAttachment / setAttachmentText だけ（host の持ち主が変わる操作 — エディタの編集では変えない）
+
+    /** 持ち物の印があるか（canvas = parseCanvas の canvas — 読み取り専用の中身でもよい） */
+    function isAttachmentCanvas(canvas) {
+        return !!canvas && typeof canvas === 'object' && canvas.attachment === true;
+    }
+
+    /**
+     * 持ち物の印を付ける（on）/ 外す（!on — 知らない値も消す: 持ち主が変わったので前の印は使えない）。変えたら true（mutator — 書けない
+     * canvas は例外。version は変えない）
+     */
+    function setAttachment(canvas, on) {
+        assertWritable(canvas);
+        if (on) {
+            if (canvas.attachment === true) { return false; }
+            canvas.attachment = true;
+            return true;
+        }
+        if (!hasOwn(canvas, 'attachment')) { return false; }
+        delete canvas.attachment;
+        return true;
+    }
+
+    /**
+     * 中身の文字の持ち物の印を on / off にした文字（正典で読んで書く — host が disk のファイルに印を付ける・外す・保存の中身を disk の印に
+     * 合わせるのに使う）。印がもうその形なら文字はそのまま（changed: false — 読み直して書かない）。opts = parseCanvas の既定値（id = ファイル名）。
+     * 読めない（壊れた JSON・形の違う JSON）・読み取り専用（この版より新しい version）・空のファイル（isNew）は null（触らない — 呼ぶ側は
+     * プロセスの中の印だけで覚える）
+     * @returns {{ text: string, changed: boolean } | null}
+     */
+    function setAttachmentText(text, on, opts) {
+        var p = parseCanvas(text, opts);
+        if (!p.ok || p.readOnly || p.isNew || !p.canvas) { return null; }
+        if (on ? p.canvas.attachment === true : !hasOwn(p.canvas, 'attachment')) { return { text: String(text), changed: false }; }
+        setAttachment(p.canvas, !!on);
+        return { text: serializeCanvas(p.canvas), changed: true };
+    }
+
+    /**
+     * 2 つの中身の文字が持ち物の印のほかは同じか（印を外して比べる — setAttachmentText）。host が印だけを書いた・外した（ツリー ⇄ md・ノード —
+     * この窓・ほかの窓・ほかのプロセス）変化を、開いているエディタの外の変更・古い編集に数えないために使う（Notes の NotesFileManager と VS Code 単体の
+     * canvas のエディタ — 2026-12-13 レビュー）。読めない・この版より新しい version・空のファイルは false（今までどおり外の変更）
+     */
+    function sameExceptAttachment(a, b) {
+        var ra = setAttachmentText(a, false), rb = setAttachmentText(b, false);
+        return !!ra && !!rb && ra.text === rb.text;
+    }
+
+    /**
+     * 保存する中身の文字 text（読んだ形 textCanvas）の持ち物の印を、ref（読んだ形 refCanvas — 今のファイル・文書の中身。空・無い = null）の印に合わせた
+     * 文字（印は host の持ち主が変わる操作だけが書く — エディタの保存で消さない・戻さない）。ref に印（true）= 付ける / ref に欄が無い = 外す /
+     * ref の欄がこの版の知らない値 = 触らない。もう同じなら text のまま（読み直して書かない）
+     */
+    function matchAttachmentText(text, textCanvas, refCanvas) {
+        if (!refCanvas || !textCanvas) { return text; }
+        var hasRef = hasOwn(refCanvas, 'attachment');
+        if (hasRef && refCanvas.attachment !== true) { return text; }
+        if (hasRef ? textCanvas.attachment === true : !hasOwn(textCanvas, 'attachment')) { return text; }
+        var r = setAttachmentText(text, hasRef);
+        return r ? r.text : text;
     }
 
     /**
@@ -1053,6 +1138,9 @@
             items: [],
             edges: []
         };
+        // 持ち物の印（spec 20261208-1235-canvas-as-attachment 2026-12-13 の改め）: 知っている欄 — 読んだ値をそのまま残す（true でない値も消さない
+        // — 新しい版の形かもしれない。印に数えるのは true だけ: isAttachmentCanvas）。エディタの保存・S3 の 3-way・名前の変更で消えない
+        if (raw.attachment !== undefined) { c.attachment = clone(raw.attachment); }
         copyExtraKeys(c, raw, CANVAS_KEYS);
         var layerNums = normalizeLayersField(c);   // spec 20261207-1141-canvas-layers D1（layers は知らない欄として写した後に整える）
         var used = Object.create(null);
@@ -1397,6 +1485,253 @@
         }
         return true;
     }
+
+    // ── 描く重なり（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 2026-12-12 レビュー）──
+    //   重なりはレイヤーの順が先（spec 20261207-1141-canvas-layers D6）。同じレイヤーの中では、フレームをいつもフレームでない item の下に描く（フレームは
+    //   中身を囲む入れ物 — 中の色は不透明（D1）なので、上に描くと中身・ほかの item を隠す）。フレームどうしは入れ子の深さ（そのフレームをすっぽり含む
+    //   同じレイヤーのフレームの数 — 同じ箱どうしは数えない）の浅い方が下（外のフレームが内のフレームを隠さない）、同じ深さなら items の並び。
+    //   フレームでない item どうしは items の並び。描くときだけの決まりで、中身（items の並び）は書き換えない（今までの canvas — フレームを並びの奥へ
+    //   置いた・中身より手前に並んだ — も、そのまま中身が見える。古い版・S3 の 3-way は今までどおり並びを読む）。この「描く重なりの組」（レイヤー・
+    //   フレームの深さ / フレームでない item — paintGroups）の違う item どうしの上下は、並びを変えても変わらない — 重なり順の操作（最前面へ・1 つ
+    //   前へ…）は同じ組の中で見た目が変わるものだけを数える。画面の z-index・ミニマップ・選んだ所の画像・当たり判定は paintOrderedItems の順
+
+    /** 箱 a（{ x, y, w, h }）が箱 b の中に収まっているか（縁も — 同じ箱どうしは互いに収まる。webview の rectWithin と同じ） */
+    function boxWithin(a, b) {
+        var ax = num(a.x, 0), ay = num(a.y, 0), bx = num(b.x, 0), by = num(b.y, 0);
+        return ax >= bx && ay >= by && ax + Math.max(0, num(a.w, 0)) <= bx + Math.max(0, num(b.w, 0)) &&
+            ay + Math.max(0, num(a.h, 0)) <= by + Math.max(0, num(b.h, 0));
+    }
+
+    /**
+     * 同じレイヤーのフレーム frames の入れ子の深さ（frames と同じ並びの数の配列 — そのフレームをすっぽり含む（同じ箱でない）ほかのフレームの数）。
+     * 比べるのは frames の数の 2 乗（同じレイヤーのフレームどうし — ふつうは数十）
+     */
+    function frameDepths(frames) {
+        var out = [];
+        for (var a = 0; a < frames.length; a++) {
+            var d = 0;
+            for (var b = 0; b < frames.length; b++) {
+                if (a !== b && boxWithin(frames[a], frames[b]) && !boxWithin(frames[b], frames[a])) { d++; }
+            }
+            out.push(d);
+        }
+        return out;
+    }
+
+    /**
+     * 描く重なりの組（D5 — 奥から手前の順）: [{ layer: レイヤーの位置, frame: フレームの組か, depth: フレームの入れ子の深さ（フレームでない組は -1）,
+     * slots: 組の item の canvas.items の中の位置（並びの順）}]。null の item は入れない。canvas は変えない（読み取り専用の中身でも投げない）
+     */
+    function paintGroups(canvas) {
+        var items = (canvas && canvas.items) || [], info = layerInfo(canvas), byLayer = [], groups = [];
+        for (var i = 0; i < items.length; i++) {
+            if (!items[i]) { continue; }
+            var li = layerIndexOf(info, items[i]);
+            (byLayer[li] || (byLayer[li] = [])).push(i);
+        }
+        byLayer.forEach(function (slots, li) {
+            var frames = slots.filter(function (k) { return items[k].type === 'frame'; });
+            var depth = frameDepths(frames.map(function (k) { return items[k]; })), byDepth = [];
+            frames.forEach(function (k, n) { (byDepth[depth[n]] || (byDepth[depth[n]] = [])).push(k); });
+            byDepth.forEach(function (s, d) { groups.push({ layer: li, frame: true, depth: d, slots: s }); });
+            var rest = slots.filter(function (k) { return items[k].type !== 'frame'; });
+            if (rest.length) { groups.push({ layer: li, frame: false, depth: -1, slots: rest }); }
+        });
+        return groups;
+    }
+
+    /**
+     * items を描く重なりの順（奥から手前 — D5: レイヤーの順 → フレーム（入れ子の浅い方から・同じ深さは並び）→ フレームでない item（並び））に
+     * 並べた新しい配列（null の item は入れない）。画面の z-index・ミニマップ・選んだ所の画像・キャンバスの止まった絵・当たり判定はこの順
+     */
+    function paintOrderedItems(canvas) {
+        var items = (canvas && canvas.items) || [], out = [];
+        paintGroups(canvas).forEach(function (g) { g.slots.forEach(function (k) { out.push(items[k]); }); });
+        return out;
+    }
+
+    /**
+     * 最前面へ（front）/ 最背面へで見た目が変わるか（D5 — ツールバー・浮くパネル・右クリック・キーの押せる / 押せない）: 選んだ item のどれかの
+     * 手前（奥）に、同じ描く重なりの組の選んでいない item がある。組の違う item（ほかのレイヤー・フレームとフレームでない item・入れ子の深さの違う
+     * フレーム）とは並びを変えても上下が変わらないので数えない（並べ方は今までどおり bringToFront / sendToBack — isFrontmost / isBackmost は並びの判定）
+     */
+    function canStackToEnd(canvas, ids, front) {
+        var s = toSet(ids || []), items = (canvas && canvas.items) || [];
+        return paintGroups(canvas).some(function (g) {
+            var other = false;
+            for (var n = 0; n < g.slots.length; n++) {
+                var it = items[g.slots[front ? g.slots.length - 1 - n : n]];
+                if (s[it.id]) { if (other) { return true; } } else { other = true; }
+            }
+            return false;
+        });
+    }
+
+    /** 最前面へで見た目が変わるか（D5 — canStackToEnd） */
+    function canBringToFront(canvas, ids) { return canStackToEnd(canvas, ids, true); }
+
+    /** 最背面へで見た目が変わるか（D5 — canStackToEnd） */
+    function canSendToBack(canvas, ids) { return canStackToEnd(canvas, ids, false); }
+
+    // ── 1 つ前へ / 1 つ後ろへ（spec 20261212-1730-canvas-zorder-step-frame-fill D3）──
+    //   描く重なりの組（D5 — paintGroups: 同じレイヤーの、同じ深さのフレームどうし / フレームでない item どうし）の中だけで並べ替える（ほかの組の item は
+    //   並びの位置もそのまま — 組の item の位置（slots）の中で入れ替える）。選んだ item はそれぞれ、自分と重なっている（stackBox — 箱の外に描く名前も）
+    //   選んでいない item のうち、すぐ前（後ろ）のもの 1 つを越える。重なっていない item は越えても見た目が変わらないので数えない。選んだものどうしの
+    //   並びは保つ: 奥の選んだ item が越えて手前の選んだ item を追い越すときは、手前のものも一緒にその先へ押していく（2026-12-12 レビュー: それぞれが
+    //   1 つ越える — 前は最初に見つかった越えるものより奥の選んだ item だけが動いた）。越えるもののある選んだ item が 1 つも無ければ何もしない（並びも
+    //   変えない — webview の change は undo を積まない）
+
+    /** フレームの名前（箱の上の 1 行 — canvas.css の .canvas-frame-label: 13px・行の高さ 1.4・下に 4px・左右に 2px）の帯の高さ（world px） */
+    var FRAME_LABEL_BAND = 22;
+    var FRAME_LABEL_PX = 13;
+    /** アイコンの名前の字の大きさ（canvas.css の .canvas-icon-label — 12px） */
+    var ICON_LABEL_PX = 12;
+
+    /** 全角の字か（漢字・かな・ハングル・全角の記号 — 字の大きさと同じ幅） */
+    function isWideChar(c) {
+        return (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
+            (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6);
+    }
+
+    /**
+     * 1 行の字の幅の見積もり（world px — 字の大きさ px。全角の字・surrogate の対（絵文字など）は px、ほかは px × 0.55 — 画面で測った幅の少し上）。
+     * 重なりの箱（stackBox）だけに使う（描くのは CSS — 字の形で少しずれる）
+     */
+    function approxLineWidth(line, px) {
+        var w = 0;
+        for (var i = 0; i < line.length; i++) {
+            var c = line.charCodeAt(i);
+            if (c >= 0xd800 && c <= 0xdbff) { i++; w += px; continue; }
+            w += isWideChar(c) ? px : px * 0.55;
+        }
+        return w;
+    }
+
+    /**
+     * 重なりを見る箱（world { x1, y1, x2, y2 }）: item の箱と、箱の外に描く名前（2026-12-12 レビュー — 名前だけが重なる item も上下が見える）。
+     * フレームの名前は箱の上の 1 行（左寄せ・折り返さない — 幅は字の見積もり）、アイコンの名前は箱の下の帯（iconLabelBand の高さ・真ん中寄せ・
+     * 折り返さない — 幅はいちばん長い行の字の見積もり）
+     */
+    function stackBox(it) {
+        var x = num(it.x, 0), y = num(it.y, 0), w = Math.max(0, num(it.w, 0)), h = Math.max(0, num(it.h, 0));
+        var b = { x1: x, y1: y, x2: x + w, y2: y + h };
+        if (it.type === 'frame' && typeof it.text === 'string' && /\S/.test(it.text)) {
+            b.y1 = y - FRAME_LABEL_BAND;
+            b.x2 = Math.max(b.x2, x + approxLineWidth(it.text.replace(/\s+/g, ' ').trim(), FRAME_LABEL_PX) + 4);
+        }
+        var band = iconLabelBand(it);
+        if (band) {
+            var lw = 0;
+            it.label.split('\n').slice(0, ICON_LABEL_MAX_LINES).forEach(function (ln) { lw = Math.max(lw, approxLineWidth(ln, ICON_LABEL_PX)); });
+            b.x1 = Math.min(b.x1, x + w / 2 - lw / 2);
+            b.x2 = Math.max(b.x2, x + w / 2 + lw / 2);
+            b.y2 = y + h + band;
+        }
+        return b;
+    }
+
+    /** 2 つの箱が重なるか（辺が触れているだけは重ならない — 越えても見た目が変わらない） */
+    function stackOverlap(a, b) { return a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2; }
+
+    /** 重なりを引く升の大きさ（world px）と、升に入れない大きな箱の升の数（それより多く掛かる箱は升の外の一覧 — いつも比べる） */
+    var STACK_CELL = 512;
+    var STACK_CELL_MAX = 64;
+
+    /** 箱 b の掛かる升の範囲 { x1, y1, x2, y2 }（升の番号） */
+    function stackCells(b) {
+        return { x1: Math.floor(b.x1 / STACK_CELL), y1: Math.floor(b.y1 / STACK_CELL), x2: Math.floor(b.x2 / STACK_CELL), y2: Math.floor(b.y2 / STACK_CELL) };
+    }
+
+    /**
+     * 重なりを引く道具（多くの item を選んだときに 1 つずつ全部と比べない — 2000 個でも選ぶたびに判定する）: boxes のうち use(q) の箱を升に入れ、
+     * 返す関数 (b, p) は、b と重なる箱のうち位置が p より後ろでいちばん前のものの位置（無ければ -1）
+     */
+    function stackFinder(boxes, use) {
+        var cells = Object.create(null), big = [], all = [];
+        for (var q = 0; q < boxes.length; q++) {
+            if (!use(q)) { continue; }
+            all.push(q);
+            var c = stackCells(boxes[q]);
+            if ((c.x2 - c.x1 + 1) * (c.y2 - c.y1 + 1) > STACK_CELL_MAX) { big.push(q); continue; }
+            for (var cx = c.x1; cx <= c.x2; cx++) {
+                for (var cy = c.y1; cy <= c.y2; cy++) { (cells[cx + ',' + cy] || (cells[cx + ',' + cy] = [])).push(q); }
+            }
+        }
+        return function (b, p) {
+            var best = -1;
+            var check = function (q) { if (q > p && (best < 0 || q < best) && stackOverlap(b, boxes[q])) { best = q; } };
+            var c = stackCells(b);
+            if ((c.x2 - c.x1 + 1) * (c.y2 - c.y1 + 1) > STACK_CELL_MAX) { all.forEach(check); return best; }
+            big.forEach(check);
+            for (var cx = c.x1; cx <= c.x2; cx++) {
+                for (var cy = c.y1; cy <= c.y2; cy++) { var list = cells[cx + ',' + cy]; if (list) { list.forEach(check); } }
+            }
+            return best;
+        };
+    }
+
+    /**
+     * 1 つの組の並び seq（奥から手前 — 1 つ後ろへは手前から奥へ並べて渡す）で、選んだ item（s）を 1 つ前へ動かした新しい並び（変わらなければ
+     * null）。選んだ item はそれぞれ、自分より手前の、自分と重なる選んでいない item のうちいちばん近いもののすぐ手前へ。選んだものどうしの並びは
+     * 保つ（手前の選んだ item は、奥の選んだ item の行き先より奥には残らない — 一緒に押していく）。選んでいない item どうしの並びもそのまま
+     */
+    function stepSeq(seq, s) {
+        var n = seq.length, boxes = seq.map(stackBox), key = [], moved = false, floor = -Infinity;
+        var next = stackFinder(boxes, function (q) { return !s[seq[q].id]; });
+        for (var p = 0; p < n; p++) {
+            if (!s[seq[p].id]) { key.push(p); continue; }
+            var t = next(boxes[p], p), dest = p;
+            if (t >= 0) { dest = t + 0.5; moved = true; }
+            dest = Math.max(dest, floor);
+            key.push(dest);
+            floor = dest;
+        }
+        if (!moved) { return null; }
+        var order = seq.map(function (it, k) { return k; });
+        order.sort(function (a, b) { return key[a] - key[b] || a - b; });
+        return order.map(function (k) { return seq[k]; });
+    }
+
+    /**
+     * 1 つ前へ（dir 1）/ 1 つ後ろへ（dir -1）の並べ替え: 変わる組ごとの { slots: 組の item の canvas.items の中の位置, next: その位置に入れる item の
+     * 並び }（変わる組が無ければ空 — 何も変わらない）。canvas は変えない（読み取り専用の中身でも投げない）
+     */
+    function stepPlan(canvas, ids, dir) {
+        var s = toSet(ids || []), items = (canvas && canvas.items) || [], plan = [];
+        paintGroups(canvas).forEach(function (g) {
+            if (!g.slots.some(function (k) { return s[items[k].id]; })) { return; }
+            var seq = g.slots.map(function (k) { return items[k]; });
+            if (dir < 0) { seq.reverse(); }
+            var next = stepSeq(seq, s);
+            if (!next) { return; }
+            if (dir < 0) { next.reverse(); }
+            plan.push({ slots: g.slots, next: next });
+        });
+        return plan;
+    }
+
+    /** stepPlan のとおりに並べ替える（組の item の位置の中で入れ替える — ほかの item の並びの位置は変えない）。変えたら true */
+    function stepItems(canvas, ids, dir) {
+        assertWritable(canvas);
+        var plan = stepPlan(canvas, ids, dir);
+        if (!plan.length) { return false; }
+        var out = canvas.items.slice();
+        plan.forEach(function (p) { p.slots.forEach(function (k, n) { out[k] = p.next[n]; }); });
+        canvas.items = out;
+        return true;
+    }
+
+    /** 1 つ前へ（D3）: 選んだ item がそれぞれ、同じ描く重なりの組の中で重なっているすぐ前の item を 1 つ越える。変えたら true（越えるものが無ければ何もしない） */
+    function bringForward(canvas, ids) { return stepItems(canvas, ids, 1); }
+
+    /** 1 つ後ろへ（D3）: 選んだ item がそれぞれ、同じ描く重なりの組の中で重なっているすぐ後ろの item を 1 つ越える。変えたら true */
+    function sendBackward(canvas, ids) { return stepItems(canvas, ids, -1); }
+
+    /** 1 つ前へで何かが動くか（越えるものがあるか — ツールバー・浮くパネル・右クリックの押せる / 押せない） */
+    function canBringForward(canvas, ids) { return stepPlan(canvas, ids, 1).length > 0; }
+
+    /** 1 つ後ろへで何かが動くか */
+    function canSendBackward(canvas, ids) { return stepPlan(canvas, ids, -1).length > 0; }
 
     // ── edge の操作 ──
 
@@ -1870,7 +2205,10 @@
         });
     }
 
-    /** items をレイヤーの順（奥から手前）に並べた新しい配列（同じレイヤーの中は今の並び — 描く重なり順・Tab の順・書き出しの並び） */
+    /**
+     * items をレイヤーの順（奥から手前）に並べた新しい配列（同じレイヤーの中は今の並び — Tab の順・書き出しの並び。描く重なりは、同じレイヤーの
+     * 中でフレームを下にした paintOrderedItems — spec 20261212-1730-canvas-zorder-step-frame-fill D5）
+     */
     function layerOrderedItems(canvas) {
         var info = layerInfo(canvas), buckets = [], out = [];
         ((canvas && canvas.items) || []).forEach(function (it) {
@@ -4507,6 +4845,8 @@
             addObjectValues(e, ['fromAnchor', 'toAnchor', 'fromPoint', 'toPoint', 'fromEnd', 'toEnd', 'style', 'width', 'route', 'fromOn', 'toOn', 'points', 'manual']);
         });
         addExtras(canvas, CANVAS_KEYS);
+        // 持ち物の印（spec 20261208-1235-canvas-as-attachment 2026-12-13 の改め）は知っている欄だが、true でない形（新しい版の形かもしれない）の中も拾う
+        addObjectValues(canvas, ['attachment']);
         return parts.length ? listImageSrcsLoose(parts.join(',')) : [];
     }
 
@@ -4589,6 +4929,12 @@
         DEFAULTS: DEFAULTS,
         UPGRADERS: UPGRADERS,
         createCanvas: createCanvas,
+        // spec 20261208-1235-canvas-as-attachment（2026-12-13 の改め）: 持ち物の印（md・ノードのキャンバス — ツリーへ自動で足さない）
+        isAttachmentCanvas: isAttachmentCanvas,
+        setAttachment: setAttachment,
+        setAttachmentText: setAttachmentText,
+        sameExceptAttachment: sameExceptAttachment,
+        matchAttachmentText: matchAttachmentText,
         createItem: createItem,
         createEdge: createEdge,
         parseCanvas: parseCanvas,
@@ -4609,6 +4955,17 @@
         sendToBack: sendToBack,
         isFrontmost: isFrontmost,
         isBackmost: isBackmost,
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 1 つ前へ / 1 つ後ろへ（重なっている item だけを数える・同じ描く重なりの組の中）
+        bringForward: bringForward,
+        sendBackward: sendBackward,
+        canBringForward: canBringForward,
+        canSendBackward: canSendBackward,
+        // D5（2026-12-12 レビュー）: 描く重なり（同じレイヤーではフレームがいつも下・フレームどうしは入れ子の浅い方が下 — 中身の並びは変えない）と、
+        // 最前面へ / 最背面へで見た目が変わるか
+        paintGroups: paintGroups,
+        paintOrderedItems: paintOrderedItems,
+        canBringToFront: canBringToFront,
+        canSendToBack: canSendToBack,
         // spec 20261207-1141-canvas-layers: レイヤー（並び・非表示・ロック・移す）
         LAYER_KEYS: LAYER_KEYS.slice(),
         layerInfo: layerInfo,

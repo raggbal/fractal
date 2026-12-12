@@ -432,3 +432,24 @@ test.describe('CBP MCP: 線の曲がり点を読む（spec 20261211-1925-canvas-
         expect(fs.readFileSync(p, 'utf8')).toBe(before);
     });
 });
+
+// spec 20261208-1235-canvas-as-attachment（2026-12-13 の改め — D1 案 B）: md・ノードが持つキャンバスのファイルの持ち物の印（top-level の
+// attachment: true）。印のあるキャンバスは台帳に無いのが正しい（Fractal はツリーへ自動で足さない）— doctor も「台帳に無い」と言わない。
+// 落ちることの確かめ方（2026-12-13）: agent-capability/server-src/src/doctor.ts をこの変更の前（git の HEAD）に戻して
+// node agent-capability/server-src/build.mjs で作り直すと、印のあるキャンバスにも WARN が出て落ちる（戻したら作り直す）
+test.describe('CAA-AC-1 MCP: キャンバスの持ち物の印', () => {
+    test('CAA-AC-1: fractal_doctor は持ち物の印（attachment: true）のある台帳に無いキャンバスを「台帳に無い」と言わない（印の無いものは今までどおり WARN）。fractal_get の canvas に印がそのまま出て、読むだけ（書き換えない）', async () => {
+        const m = mkNote('mark');
+        const owned = path.join(m.dir, 'owned.canvas');
+        // 印はテストの側で足す（Fractal が書くのと同じ形 — edges の後ろ）
+        put(owned, JSON.stringify({ ...JSON.parse(CM.serializeCanvas(CM.createCanvas({ id: 'owned', title: 'md の図' }))), attachment: true }, null, 2) + '\n');
+        put(path.join(m.dir, 'stray.canvas'), CM.serializeCanvas(CM.createCanvas({ id: 'stray', title: '外で作った' })));
+        const unregistered = (await doctorProblems(m.dir)).filter((f: any) => /is not registered in outline\.note/.test(f.message)).map((f: any) => f.message);
+        expect(unregistered).toEqual(['stray.canvas exists on disk but is not registered in outline.note']);
+        const before = fs.readFileSync(owned, 'utf8');
+        const r = await c.ok('fractal_get', { path: owned });
+        expect(r).toMatchObject({ ok: true, kind: 'canvas', readOnly: false });
+        expect(r.canvas.attachment).toBe(true);
+        expect(fs.readFileSync(owned, 'utf8')).toBe(before);
+    });
+});

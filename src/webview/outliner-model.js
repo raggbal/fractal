@@ -15,6 +15,25 @@ var OutlinerModel = (function() {
         return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     }
 
+    /**
+     * spec 20261208-1235-canvas-as-attachment D5: ノードのキャンバスの id（= note の直下の `<id>.canvas` のファイル名）。
+     * 形はツリーの新規のキャンバスと同じ（NotesFileManager.generateOutlineId: base36 の時刻 + 乱数 — host の isNewCanvasId が受ける形）
+     */
+    function generateCanvasId() {
+        return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    }
+
+    /**
+     * spec 20261208-1235 D5: ノードのキャンバスの id（欄 canvasId）。無い・形の違う値は null（読む側はこれだけを使う —
+     * host の canvas-attachment.nodeCanvasIdOf と同じ決まり: 1 段の名前。`/`・`\`・`.`/`..`・先頭の `.` は不可）
+     */
+    function canvasIdOf(node) {
+        var v = node && typeof node === 'object' ? node.canvasId : null;
+        if (typeof v !== 'string' || !v || v.length > 200) { return null; }
+        if (/[\/\\\0\r\n]/.test(v) || v === '.' || v === '..' || v.charAt(0) === '.') { return null; }
+        return v;
+    }
+
     /** pageId生成 (グローバル一意 UUID v4) */
     function generatePageId() {
         // crypto.randomUUID が利用可能ならそれを使用、なければフォールバック
@@ -789,7 +808,8 @@ var OutlinerModel = (function() {
      */
     Model.prototype.checkPageTrigger = function(nodeId) {
         var node = this.nodes[nodeId];
-        if (!node || node.isPage) { return false; }
+        // spec 20261208-1235 D5: キャンバスのあるノードはページにしない（1 つのノードにはどちらか 1 つ — 文字の @page は残る）
+        if (!node || node.isPage || canvasIdOf(node)) { return false; }
         // 末尾が @page (前にスペースか行頭)
         if (/(?:^|\s)@page\s*$/.test(node.text)) {
             node.text = node.text.replace(/\s*@page\s*$/, '').trim();
@@ -954,7 +974,8 @@ var OutlinerModel = (function() {
 
     Model.prototype.makePage = function(nodeId) {
         var node = this.nodes[nodeId];
-        if (!node || node.isPage) { return null; }
+        // spec 20261208-1235 D5: キャンバスのあるノードはページにしない（1 つのノードにはページかキャンバスのどちらか 1 つ）
+        if (!node || node.isPage || canvasIdOf(node)) { return null; }
         var pageId = generatePageId();
         node.isPage = true;
         node.pageId = pageId;
@@ -968,6 +989,59 @@ var OutlinerModel = (function() {
         node.isPage = false;
         node.pageId = null;
         return oldPageId;
+    };
+
+    // --- キャンバス操作（spec 20261208-1235-canvas-as-attachment D5 / D6）---
+    //   欄は canvasId（ページ isPage / pageId とは別 — 古い版は知らない欄として残し、ページとして <pageId>.md を開こうとしない）。
+    //   1 つのノードにはページかキャンバスのどちらか 1 つ。キャンバスの実体（note の直下の <canvasId>.canvas）は host が作る（makeCanvas の
+    //   message — makePage → createPageMdFile と同じ順）。外す（removeCanvas）はノードから外すだけ（ファイルは残す — 掃除の候補）
+
+    /** ノードのキャンバスの id（無ければ null） */
+    Model.prototype.getCanvasId = function(nodeId) {
+        return canvasIdOf(this.nodes[nodeId]);
+    };
+
+    /** ノードにキャンバスを付ける（新しい id を返す）。ページ・キャンバスがもうあるノードには付けない（null） */
+    Model.prototype.makeCanvas = function(nodeId) {
+        var node = this.nodes[nodeId];
+        if (!node || node.isPage || node.pageId || canvasIdOf(node)) { return null; }
+        var canvasId = generateCanvasId();
+        node.canvasId = canvasId;
+        return canvasId;
+    };
+
+    /** ノードからキャンバスを外す（欄を消す — 古い版の .out と同じ形に戻る）。外した id を返す（無ければ null） */
+    Model.prototype.removeCanvas = function(nodeId) {
+        var node = this.nodes[nodeId];
+        if (!node) { return null; }
+        var old = canvasIdOf(node);
+        if (Object.prototype.hasOwnProperty.call(node, 'canvasId')) { delete node.canvasId; }
+        return old;
+    };
+
+    /** canvasId のキャンバスを持つノード（無ければ null） */
+    Model.prototype.findNodeByCanvasId = function(canvasId) {
+        if (!canvasId) { return null; }
+        for (var id in this.nodes) {
+            var n = this.nodes[id];
+            if (n && canvasIdOf(n) === canvasId) { return n; }
+        }
+        return null;
+    };
+
+    /**
+     * @canvas トリガー検出（Space/Enter 確定時に呼ぶ — @page と同じ打ち方）。テキスト末尾が "@canvas" のときだけ発動し、
+     * その文字を外して true（呼ぶ側が makeCanvas する）。ページ・キャンバスのあるノードでは発動しない（文字は残る）
+     */
+    Model.prototype.checkCanvasTrigger = function(nodeId) {
+        var node = this.nodes[nodeId];
+        if (!node || node.isPage || node.pageId || canvasIdOf(node)) { return false; }
+        if (/(?:^|\s)@canvas\s*$/.test(node.text)) {
+            node.text = node.text.replace(/\s*@canvas\s*$/, '').trim();
+            node.tags = parseTags(node.text);
+            return true;
+        }
+        return false;
     };
 
     // --- クエリ ---
@@ -1095,6 +1169,8 @@ var OutlinerModel = (function() {
 
     // Static methods
     Model.generatePageId = generatePageId;
+    Model.generateCanvasId = generateCanvasId;
+    Model.canvasIdOf = canvasIdOf;
     Model.generateNodeId = generateNodeId;
     Model.parseTags = parseTags;
 

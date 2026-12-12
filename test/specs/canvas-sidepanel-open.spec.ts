@@ -261,15 +261,17 @@ test.describe('CSP-AC-1 キャンバスのカードをサイドパネル・新�
 
     test('CSP-AC-1: Notes — md・ツリーの添付のリンクカードとビューアで見られるファイルのカードの浮くパネルに「サイドパネルで開く」、ファイルのカードに「新しいタブで開く」。.out のリンク・ビューアの対象外のファイルにはサイドパネルを出さない', async ({ page }) => {
         await bootNotes(page);
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: カードにも重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）
+        const Z = ['front', 'forward', 'backward', 'back'];
         const cases: Array<[string, string[]]> = [
-            ['lmd', ['open', 'open-tab', 'open-side', 'delete', 'more']],
-            ['lout', ['open', 'open-tab', 'delete', 'more']],
-            ['latt', ['open', 'open-tab', 'open-side', 'delete', 'more']],
+            ['lmd', ['open', 'open-tab', 'open-side', ...Z, 'delete', 'more']],
+            ['lout', ['open', 'open-tab', ...Z, 'delete', 'more']],
+            ['latt', ['open', 'open-tab', 'open-side', ...Z, 'delete', 'more']],
             // 見つからない md のリンクも開く操作は出す（押せば host が知らせる — 次の test の Cmd+/）
-            ['lgone', ['open', 'open-tab', 'open-side', 'delete', 'more']],
-            ['fpdf', ['open', 'open-tab', 'open-side', 'delete', 'more']],
-            ['fzip', ['open', 'open-tab', 'delete', 'more']],
-            ['lpage', ['open', 'open-tab', 'open-side', 'delete', 'more']],
+            ['lgone', ['open', 'open-tab', 'open-side', ...Z, 'delete', 'more']],
+            ['fpdf', ['open', 'open-tab', 'open-side', ...Z, 'delete', 'more']],
+            ['fzip', ['open', 'open-tab', ...Z, 'delete', 'more']],
+            ['lpage', ['open', 'open-tab', 'open-side', ...Z, 'delete', 'more']],
         ];
         for (const [id, ops] of cases) {
             await selectCard(page, id);
@@ -302,7 +304,7 @@ test.describe('CSP-AC-1 キャンバスのカードをサイドパネル・新�
         // 右クリック（選んでいないカードでも、そのカードを選んで縦のメニュー — 先頭に浮くパネルと同じ開く操作）
         await card(page, 'latt').click({ button: 'right', position: { x: 12, y: 12 } });
         await expect(ctxMenu(page)).toBeVisible();
-        expect(await menuIds(page)).toEqual(['open', 'open-tab', 'open-side', 'place-link', 'copy-image', 'save-image']);
+        expect(await menuIds(page)).toEqual(['open', 'open-tab', 'open-side', 'place-link', 'copy-image', 'save-image', 'front', 'forward', 'backward', 'back']);   // 重なり順は spec 20261212-1730 D3
         expect(await page.evaluate(() => (window as any).FractalCanvas.getSelection())).toEqual({ items: ['latt'], edges: [] });
         await ctxMenu(page).locator('[data-canvas-menu="open-side"]').click();
         await expect(ctxMenu(page)).toHaveCount(0);
@@ -429,7 +431,7 @@ test.describe('CSP-AC-1 キャンバスのカードをサイドパネル・新�
 
         // PDF のカード（右クリックの「新しいタブで開く」）→ kind 'file' の新しいタブ。Recent に記録（ツリーの添付の新しいタブと同じ main）
         await card(page, 'fpdf').click({ button: 'right', position: { x: 12, y: 12 } });
-        expect(await menuIds(page)).toEqual(['open', 'open-tab', 'open-side', 'place-link', 'copy-image', 'save-image']);
+        expect(await menuIds(page)).toEqual(['open', 'open-tab', 'open-side', 'place-link', 'copy-image', 'save-image', 'front', 'forward', 'backward', 'back']);   // 重なり順は spec 20261212-1730 D3
         await ctxMenu(page).locator('[data-canvas-menu="open-tab"]').click();
         await env.pump();
         expect(env.rec.tabs.slice(1)).toEqual([[env.pdf, 'file']]);
@@ -519,13 +521,13 @@ test.describe('CSP-AC-1 キャンバスのカードをサイドパネル・新�
         await recordWindowKeys(page);
         for (const id of ['lmd', 'latt', 'fpdf']) {
             await selectCard(page, id);
-            expect(await panelOps(page), id).toEqual(['open', 'open-tab', 'delete', 'more']);
+            expect(await panelOps(page), id).toEqual(['open', 'open-tab', 'front', 'forward', 'backward', 'back', 'delete', 'more']);   // 重なり順は spec 20261212-1730 D3
             await page.keyboard.press(`${MOD}+/`);
         }
         expect(await windowKeys(page), 'サイドパネルの無い面ではキーを外へ通す').toEqual([`${MOD}+/`, `${MOD}+/`, `${MOD}+/`]);
         // 右クリック: 開く・新しいタブで開く（サイドパネルは無い）
         await card(page, 'lmd').click({ button: 'right', position: { x: 12, y: 12 } });
-        expect(await menuIds(page)).toEqual(['open', 'open-tab', 'place-link', 'copy-image', 'save-image']);
+        expect(await menuIds(page)).toEqual(['open', 'open-tab', 'place-link', 'copy-image', 'save-image', 'front', 'forward', 'backward', 'back']);
         await page.keyboard.press('Escape');
         // ファイルのカードの「新しいタブで開く」= VS Code のタブ（host が「開く」と同じ開き方で — 仮のタブにしない）
         await selectCard(page, 'fpdf');

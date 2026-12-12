@@ -13,6 +13,8 @@ export interface ClipboardNodeData {
     pageId: string | null;
     images: string[];
     filePath?: string | null;
+    /** spec 20261208-1235-canvas-as-attachment D5: ノードのキャンバス（note の直下の `<canvasId>.canvas` — sourceOutDir の中） */
+    canvasId?: string | null;
 }
 
 interface ClipboardData {

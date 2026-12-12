@@ -2645,3 +2645,328 @@ test.describe('canvas-model bend points（2026-12-11 レビュー）', () => {
         expect(CM.edgeEndNeighbor(c, edgeOf(c, 'np'), 'to')).toEqual({ x: 80, y: 50 });
     });
 });
+
+// spec 20261212-1730-canvas-zorder-step-frame-fill D3: 1 つ前へ / 1 つ後ろへ（正典 canvas-model の bringForward / sendBackward / canBringForward /
+// canSendBackward）。重なっている item だけを数えて同じレイヤーの中で 1 つずつ・越えるものが無ければ何もしない・複数は並びを保つ。
+// 落ちることの確かめ方: この 4 つの関数が無い版（rc.20 の canvas-model.js）では全部落ちる。stepPlan の「重なっているか」（stackOverlap /
+// boxes.some）を外して items の並びの 1 つにすると、重なっていない item を数える・見た目の変わる組が越えるものとの組だけでない、で落ちる。
+// レイヤーごとに分ける（lists）を外すと、レイヤーをまたいで越える、で落ちる（2026-12-12 に作業ツリーの写しで外して確かめた）
+test.describe('CZF-AC-2 1 つ前へ / 1 つ後ろへ（正典 canvas-model）', () => {
+    const box = (id: string, x: number, y: number, extra: Record<string, unknown> = {}) => ({ id, type: 'shape', x, y, w: 100, h: 100, text: '', color: 'blue', shape: 'rect', ...extra });
+    const read = (c: any) => { const r = CM.parseCanvas(JSON.stringify(c)); expect(r.ok).toBe(true); return r.canvas; };
+    const ids = (c: any) => CM.layerOrderedItems(c).map((it: any) => it.id);
+    /** 2 つの箱が重なるか（テストの側で数える — 正典の関数を使わない） */
+    const overlap = (a: any, b: any) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+    test('CZF-AC-2: 1 つの item — 重なっているすぐ前（後ろ）の item を 1 つ越える。重なっていない item は数えない（越えても見た目が変わらない）。越えるものが無ければ何もしない（false — 並びも変えない）', () => {
+        // a と b・d が重なる。far は離れている。並び: a, far, b, d
+        const c = read({ version: 1, id: 'c', items: [box('a', 0, 0), box('far', 1000, 0), box('b', 50, 50), box('d', 60, 60)], edges: [] });
+        expect([CM.canBringForward(c, ['a']), CM.canSendBackward(c, ['a'])]).toEqual([true, false]);
+        expect(CM.bringForward(c, ['a'])).toBe(true);
+        expect(ids(c)).toEqual(['far', 'b', 'a', 'd']);   // far（重ならない）は数えず b の 1 つだけを越える
+        expect(CM.bringForward(c, ['a'])).toBe(true);
+        expect(ids(c)).toEqual(['far', 'b', 'd', 'a']);
+        // もう重なっている手前のものが無い: 何もしない（並びはそのまま）
+        expect(CM.canBringForward(c, ['a'])).toBe(false);
+        expect(CM.bringForward(c, ['a'])).toBe(false);
+        expect(ids(c)).toEqual(['far', 'b', 'd', 'a']);
+        // 1 つ後ろへ: d → b を 1 つずつ越える。far は数えない（b の後ろまで来たら止まる）
+        expect(CM.sendBackward(c, ['a'])).toBe(true);
+        expect(ids(c)).toEqual(['far', 'b', 'a', 'd']);
+        expect(CM.sendBackward(c, ['a'])).toBe(true);
+        expect(ids(c)).toEqual(['far', 'a', 'b', 'd']);
+        expect([CM.canSendBackward(c, ['a']), CM.sendBackward(c, ['a'])]).toEqual([false, false]);
+        expect(ids(c)).toEqual(['far', 'a', 'b', 'd']);
+        // 重なる item の無い item: どちらにも動かない（重ならない far を越えて並びを変えることもしない）
+        expect([CM.canBringForward(c, ['far']), CM.canSendBackward(c, ['far']), CM.bringForward(c, ['far']), CM.sendBackward(c, ['far'])]).toEqual([false, false, false, false]);
+        expect(ids(c)).toEqual(['far', 'a', 'b', 'd']);
+        // 辺が触れているだけは重ならない（越えても見た目が変わらない）
+        const t = read({ version: 1, id: 't', items: [box('p', 0, 0), box('q', 100, 0), box('r', 0, 100)], edges: [] });
+        expect([CM.canBringForward(t, ['p']), CM.bringForward(t, ['p'])]).toEqual([false, false]);
+        // 無い id・空の選択: 何もしない
+        expect([CM.canBringForward(c, []), CM.bringForward(c, ['nope']), CM.sendBackward(c, [])]).toEqual([false, false, false]);
+        // 読み取り専用（知らない version）は動かせない（判定は投げない）
+        const ro = CM.parseCanvas(JSON.stringify({ version: 99, id: 'ro', items: [box('a', 0, 0), box('b', 50, 50)], edges: [] })).canvas;
+        expect(CM.canBringForward(ro, ['a'])).toBe(true);
+        expect(() => CM.bringForward(ro, ['a'])).toThrow();
+        expect(() => CM.sendBackward(ro, ['b'])).toThrow();
+    });
+
+    test('CZF-AC-2: アイコンの下の名前（帯）も重なりに数える — 名前だけが付箋に重なっていても越える', () => {
+        // アイコン（64 × 64 + 名前 1 行の帯 24px）の下 10px に付箋。箱どうしは重ならないが、名前の帯が重なる
+        const c = read({ version: 2, id: 'c', items: [
+            { id: 'ic', type: 'image', x: 0, y: 0, w: 64, h: 64, src: 'images/ec2.svg', label: 'EC2', icon: { library: 'AWS', path: 'ec2.svg' } },
+            box('s', 0, 74),
+        ], edges: [] });
+        expect(CM.iconLabelBand(c.items[0])).toBeGreaterThan(10);
+        expect(CM.canBringForward(c, ['ic'])).toBe(true);
+        CM.bringForward(c, ['ic']);
+        expect(ids(c)).toEqual(['s', 'ic']);
+        // 名前の無いアイコン（帯なし）は箱だけ: 重ならない
+        const d = read({ version: 2, id: 'd', items: [
+            { id: 'ic', type: 'image', x: 0, y: 0, w: 64, h: 64, src: 'images/ec2.svg', label: '', icon: { library: 'AWS', path: 'ec2.svg' } },
+            box('s', 0, 74),
+        ], edges: [] });
+        expect(CM.canBringForward(d, ['ic'])).toBe(false);
+    });
+
+    // 2026-12-12 レビューで改めた（前の期待: 1 回目は最初に見つかった越えるものより奥の選んだものだけが動く — a, x, b, y → x, a, b, y）: 選んだものが
+    // それぞれ自分と重なるすぐ前の 1 つを越える。並びを保つために、奥の選んだものが手前の選んだものを追い越すときは一緒に押していく
+    test('CZF-AC-2: 複数を選ぶと、選んだものがそれぞれ自分と重なるすぐ前（後ろ）の 1 つを越える（1 回で — 2026-12-12 レビュー）。並びは保つ: 奥の選んだものが手前の選んだものを追い越すときは一緒に押していく', () => {
+        // a・b を選ぶ。x は a とだけ重なる（b とは重ならない）。並び: a, b, x → x, a, b（b も一緒に押す — a と b の並びは保つ）
+        const c = read({ version: 1, id: 'c', items: [box('a', 0, 0), box('b', 500, 0), box('x', 50, 50)], edges: [] });
+        expect(CM.bringForward(c, ['b', 'a'])).toBe(true);
+        expect(ids(c)).toEqual(['x', 'a', 'b']);
+        expect(CM.bringForward(c, ['a', 'b'])).toBe(false);
+        // a, x（a とだけ重なる）, b, y（b とだけ重なる）: 1 回で a は x を・b は y を越える（b が y の奥に残らない）
+        const d = read({ version: 1, id: 'd', items: [box('a', 0, 0), box('x', 50, 50), box('b', 500, 0), box('y', 550, 50)], edges: [] });
+        expect(CM.bringForward(d, ['a', 'b'])).toBe(true);
+        expect(ids(d)).toEqual(['x', 'a', 'y', 'b']);
+        expect([CM.canBringForward(d, ['a', 'b']), CM.bringForward(d, ['a', 'b'])]).toEqual([false, false]);
+        // 1 つ後ろへも同じ（手前から奥へ — 1 回で元の並び）
+        expect(CM.sendBackward(d, ['a', 'b'])).toBe(true);
+        expect(ids(d)).toEqual(['a', 'x', 'b', 'y']);
+        expect([CM.canSendBackward(d, ['a', 'b']), CM.sendBackward(d, ['a', 'b'])]).toEqual([false, false]);
+        // 追い越し: v, w, x, u（u は v とだけ・x は w とだけ重なる）— v が u を越えると w を追い越すので、w も一緒にその先へ（w は x も越える）。
+        // 押さないと w が x を越えても v は w の奥で止まり、u の上には出られない（何回押しても — 前のレビューの案の止まり方）
+        const e = read({ version: 1, id: 'e', items: [box('v', 0, 0), box('w', 500, 0), box('x', 550, 50), box('u', 50, 50)], edges: [] });
+        expect(CM.bringForward(e, ['v', 'w'])).toBe(true);
+        expect(ids(e)).toEqual(['x', 'u', 'v', 'w']);
+        // 越えるもののある選んだものが 1 つも無ければ何もしない（越えるもののない選んだものだけを押して並びを変えない）
+        const f = read({ version: 1, id: 'f', items: [box('p', 0, 0), box('q', 500, 0), box('r', 1000, 0)], edges: [] });
+        expect([CM.canBringForward(f, ['p', 'q']), CM.bringForward(f, ['p', 'q']), CM.sendBackward(f, ['q', 'r'])]).toEqual([false, false, false]);
+        expect(ids(f)).toEqual(['p', 'q', 'r']);
+    });
+
+    test('CZF-AC-2: 重なり順はレイヤーの中だけで変わる — ほかのレイヤーの重なった item は越えない。選んだものが 2 つのレイヤーにあれば、それぞれのレイヤーの中で 1 つずつ', () => {
+        const layer = (id: string, name: string) => ({ id, name, visible: true, locked: false });
+        const c = read({
+            version: 2, id: 'c',
+            items: [box('b1', 0, 0), box('t1', 20, 20, { layer: 'T' }), box('b2', 40, 40), box('t2', 60, 60, { layer: 'T' })],
+            edges: [], layers: [layer('B', '奥'), layer('T', '手前')],
+        });
+        expect(ids(c)).toEqual(['b1', 'b2', 't1', 't2']);
+        // b2 はレイヤー B の一番手前: 手前のレイヤーの t1・t2 と重なっていても越えない
+        expect([CM.canBringForward(c, ['b2']), CM.bringForward(c, ['b2'])]).toEqual([false, false]);
+        // t1 は T の中の一番奥: 奥のレイヤーの b2 と重なっていても 1 つ後ろへは何もしない
+        expect([CM.canSendBackward(c, ['t1']), CM.sendBackward(c, ['t1'])]).toEqual([false, false]);
+        // b1 と t1 を選ぶ: それぞれのレイヤーの中で 1 つ前へ（b1 は b2 を・t1 は t2 を越える）
+        expect(CM.bringForward(c, ['b1', 't1'])).toBe(true);
+        expect(ids(c)).toEqual(['b2', 'b1', 't2', 't1']);
+        expect(c.items.find((it: any) => it.id === 'b1')).not.toHaveProperty('layer');
+        expect(c.items.find((it: any) => it.id === 't1').layer).toBe('T');
+    });
+
+    /** テストの側の描く重なりの組（正典の関数を使わない）: レイヤー + フレームの入れ子の深さ（すっぽり含む・同じ箱でないフレームの数）/ フレームでない item */
+    const within = (a: any, b: any) => a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
+    const groupKeyOf = (items: any[], layerIdx: (it: any) => number) => (it: any) => {
+        const L = layerIdx(it);
+        if (it.type !== 'frame') { return L * 1000 + 999; }
+        return L * 1000 + items.filter((g) => g !== it && g.type === 'frame' && layerIdx(g) === L && within(it, g) && !within(g, it)).length;
+    };
+    /** テストの側の描く重なりの順（組の順 → 並び）— item の id の並び */
+    const refPaint = (items: any[], layerIdx: (it: any) => number) => {
+        const key = groupKeyOf(items, layerIdx);
+        return items.map((it, i) => ({ it, i, k: key(it) })).sort((a, b) => a.k - b.k || a.i - b.i).map((x) => x.it.id);
+    };
+    /**
+     * テストの側の 1 つ前へ / 1 つ後ろへ（正典の関数を使わない — 決まりをそのまま書いた遅い版）: 描く重なりの組ごとに、選んだ item はそれぞれ、
+     * 自分より手前（後ろへは奥）の重なる選んでいない item のうちいちばん近いもののすぐ向こうへ。選んだものどうしの並びは保つ（奥の選んだ item の
+     * 行き先より手前に残らない — 押していく）。ほかの組の item は位置もそのまま。名前の無い item だけ（名前の帯は別の test）
+     */
+    const refStep = (items: any[], sel: string[], dir: number, layerIdx: (it: any) => number): string[] | null => {
+        const isSel = new Set(sel), key = groupKeyOf(items, layerIdx), keys = items.map(key), out = items.slice();
+        let changed = false;
+        for (const k of Array.from(new Set(keys))) {
+            const slots = keys.map((kk, i) => (kk === k ? i : -1)).filter((i) => i >= 0);
+            let seq = slots.map((i) => items[i]);
+            if (dir < 0) { seq = seq.reverse(); }
+            const dest: number[] = [];
+            let floor = -Infinity, moved = false;
+            seq.forEach((it, p) => {
+                if (!isSel.has(it.id)) { dest.push(p); return; }
+                let d = p;
+                for (let q = p + 1; q < seq.length; q++) { if (!isSel.has(seq[q].id) && overlap(it, seq[q])) { d = q + 0.5; moved = true; break; } }
+                d = Math.max(d, floor);
+                dest.push(d);
+                floor = d;
+            });
+            if (!moved) { continue; }
+            changed = true;
+            let next = seq.map((_, i) => i).sort((a, b) => dest[a] - dest[b] || a - b).map((i) => seq[i]);
+            if (dir < 0) { next = next.reverse(); }
+            slots.forEach((s, i) => { out[s] = next[i]; });
+        }
+        return changed ? out.map((it) => it.id) : null;
+    };
+
+    // 2026-12-12 レビューで改めた（前の期待: 見た目が変わるのは越える 1 つと選んだものの組だけ・越えるものはレイヤーごとに 1 つ — 前の「最初に見つかった
+    // 越えるものより奥だけが動く」決まり）: 選んだものがそれぞれ 1 つ越える・描く重なりの組（D5 — フレームの入れ子の深さ / フレームでない item）の中だけ
+    test('CZF-AC-2: どんな並び・選び方でも（フレームの入れ子・2 枚のレイヤー）、1 つ前へ / 1 つ後ろへは決まりどおり — 選んだものがそれぞれ自分と重なるすぐ前（後ろ）の同じ組の 1 つを越え、並びを保つ。見た目の上下が変わるのは同じ組の選んだものと選んでいないものの組だけ（乱数の配置 400 通り — テストの側の遅い版と比べる）', () => {
+        let seed = 20261212;
+        const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+        const pos = (list: string[]) => { const m: Record<string, number> = {}; list.forEach((id, i) => { m[id] = i; }); return m; };
+        for (let round = 0; round < 400; round++) {
+            const n = 4 + Math.floor(rnd() * 12);
+            const items = Array.from({ length: n }, (_, i) => {
+                const frame = rnd() < 0.4, w = frame ? 60 + Math.floor(rnd() * 260) : 40 + Math.floor(rnd() * 120), h = frame ? 60 + Math.floor(rnd() * 260) : 40 + Math.floor(rnd() * 120);
+                return { id: 'n' + i, type: frame ? 'frame' : 'sticky', x: Math.floor(rnd() * 300), y: Math.floor(rnd() * 300), w, h, text: '', ...(rnd() < 0.3 ? { layer: 'T' } : {}) };
+            });
+            const c = read({ version: 2, id: 'c', items, edges: [], layers: [{ id: 'B', name: 'b', visible: true, locked: false }, { id: 'T', name: 't', visible: true, locked: false }] });
+            const layerIdx = (it: any) => (it.layer === 'T' ? 1 : 0);
+            const sel = c.items.filter(() => rnd() < 0.35).map((it: any) => it.id);
+            const dir = rnd() < 0.5 ? 1 : -1;
+            const data0 = c.items.map((it: any) => it.id);
+            const expected = refStep(c.items, sel, dir, layerIdx);
+            const paint0 = refPaint(c.items, layerIdx);
+            expect(CM.paintOrderedItems(c).map((it: any) => it.id), `round ${round}: 描く重なりの順`).toEqual(paint0);
+            const can = dir > 0 ? CM.canBringForward(c, sel) : CM.canSendBackward(c, sel);
+            const changed = dir > 0 ? CM.bringForward(c, sel) : CM.sendBackward(c, sel);
+            const data1 = c.items.map((it: any) => it.id);
+            expect(changed, `round ${round}`).toBe(can);
+            expect(changed, `round ${round}`).toBe(expected !== null);
+            if (!changed) { expect(data1, `round ${round}`).toEqual(data0); continue; }
+            expect(data1, `round ${round}`).toEqual(expected);
+            const byId: Record<string, any> = {};
+            c.items.forEach((it: any) => { byId[it.id] = it; });
+            const isSel: Record<string, boolean> = {};
+            sel.forEach((id: string) => { isSel[id] = true; });
+            // 同じ組の中で、選んだものどうし・選んでいないものどうしの並びは保つ（組の違う item どうしの並びは見た目に関わらない — 組の位置の中で入れ替える）
+            const key = groupKeyOf(c.items, layerIdx);
+            const only = (list: string[], want: boolean, k: number) => list.filter((id) => !!isSel[id] === want && key(byId[id]) === k);
+            for (const k of Array.from(new Set(data0.map((id) => key(byId[id]))))) {
+                expect(only(data1, true, k), `round ${round}`).toEqual(only(data0, true, k));
+                expect(only(data1, false, k), `round ${round}`).toEqual(only(data0, false, k));
+            }
+            // 選んだものの無い組の item は並びの位置もそのまま
+            const touched = new Set(sel.map((id: string) => key(byId[id])));
+            data0.forEach((id, i) => { if (!touched.has(key(byId[id]))) { expect(data1[i], `round ${round}: ${id}`).toBe(id); } });
+            // 見た目の上下（描く重なりの順）が入れ替わった重なった組は、どれも同じ組の「選んだもの」と「選んでいないもの」— 選んだものは向こう側へ
+            const p0 = pos(paint0), p1 = pos(refPaint(c.items, layerIdx));
+            let swaps = 0;
+            for (let i = 0; i < paint0.length; i++) {
+                for (let j = i + 1; j < paint0.length; j++) {
+                    const u = paint0[i], v = paint0[j];
+                    if (!overlap(byId[u], byId[v]) || (p0[u] < p0[v]) === (p1[u] < p1[v])) { continue; }
+                    swaps++;
+                    expect(key(byId[u]), `round ${round}: ${u}/${v} 組が違う`).toBe(key(byId[v]));
+                    const s = isSel[u] ? u : v, o = isSel[u] ? v : u;
+                    expect(isSel[s] && !isSel[o], `round ${round}: ${u}/${v}`).toBe(true);
+                    expect(dir > 0 ? p1[s] > p1[o] : p1[s] < p1[o], `round ${round}`).toBe(true);
+                }
+            }
+            expect(swaps, `round ${round}`).toBeGreaterThan(0);
+        }
+    });
+
+    test('CZF-AC-2: 2000 個の item（1000 個を選ぶ）でも判定と並べ替えが 100ms 以内に返る（目安 — ツールバー・浮くパネルが選ぶたびに判定する）', () => {
+        let seed = 7;
+        const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+        const items = Array.from({ length: 2000 }, (_, i) => box('n' + i, Math.floor(rnd() * 20000), Math.floor(rnd() * 20000)));
+        const c = read({ version: 1, id: 'c', items, edges: [] });
+        const sel = c.items.filter((_: any, i: number) => i % 2 === 0).map((it: any) => it.id);
+        const t0 = Date.now();
+        CM.canBringForward(c, sel);
+        CM.canSendBackward(c, sel);
+        CM.bringForward(c, sel);
+        CM.sendBackward(c, sel);
+        expect(Date.now() - t0).toBeLessThan(100);
+    });
+
+    // ── spec 20261212-1730-canvas-zorder-step-frame-fill D5（2026-12-12 レビュー）: 描く重なり ──
+    // 落ちることの確かめ方: 作業ツリーの写しで canvas-model.js の paintGroups を「レイヤーごとに items の並びのまま 1 つの組」に戻す（フレームを下に
+    // しない・入れ子を見ない）と下の 4 つが落ちる（2026-12-12 に確かめた）
+    const fr = (id: string, x: number, y: number, w: number, h: number, extra: Record<string, unknown> = {}) => ({ id, type: 'frame', x, y, w, h, text: '', ...extra });
+    const st = (id: string, x: number, y: number, extra: Record<string, unknown> = {}) => ({ id, type: 'sticky', x, y, w: 120, h: 80, text: '', color: 'yellow', ...extra });
+    const paint = (c: any) => CM.paintOrderedItems(c).map((it: any) => it.id);
+
+    test('CZF-AC-2: D5 描く重なり — 同じレイヤーではフレームがいつもフレームでない item の下、フレームどうしは入れ子の浅い方が下（同じ深さ・同じ箱は並びの順）。レイヤーの順が先。中身の並びは変えない（今までの canvas の [subnet, EC2, VPC] も VPC → subnet → EC2 に描く）', () => {
+        // rc.19 / rc.20 の canvas: ツールバーで置いた内側のフレームは並びの奥・付箋は外のフレームより奥
+        const c = read({ version: 2, id: 'c', items: [fr('sub', 100, 120, 400, 300, { color: 'green' }), st('ec2', 160, 200), fr('vpc', 40, 60, 800, 500, { color: 'purple' })], edges: [] });
+        expect(paint(c)).toEqual(['vpc', 'sub', 'ec2']);
+        expect(c.items.map((it: any) => it.id)).toEqual(['sub', 'ec2', 'vpc']);   // 中身の並びはそのまま
+        expect(JSON.parse(CM.serializeCanvas(c)).items.map((it: any) => it.id)).toEqual(['sub', 'ec2', 'vpc']);
+        // 入れ子の深さ（すっぽり含むフレームの数）: 深い方が上。同じ深さは並び。同じ箱どうしは入れ子でない（並び）。一部だけ重なるのも並び
+        const d = read({ version: 2, id: 'd', items: [
+            fr('in2', 120, 120, 50, 50), fr('in1', 100, 100, 200, 200), fr('out', 0, 0, 1000, 1000), st('s', 10, 10),
+            fr('twinB', 600, 600, 100, 100), fr('twinA', 600, 600, 100, 100), fr('part', 950, 950, 200, 200),
+        ], edges: [] });
+        expect(paint(d)).toEqual(['out', 'part', 'in1', 'twinB', 'twinA', 'in2', 's']);
+        // レイヤーの順が先: 手前のレイヤーのフレームは奥のレイヤーの付箋より上（同じレイヤーの中だけフレームが下）
+        const layer = (id: string) => ({ id, name: id, visible: true, locked: false });
+        const e = read({ version: 3, id: 'e', items: [fr('fT', 0, 0, 500, 500, { layer: 'T' }), st('sB', 10, 10), st('sT', 20, 20, { layer: 'T' }), fr('fB', 0, 0, 600, 600)], edges: [], layers: [layer('B'), layer('T')] });
+        expect(paint(e)).toEqual(['fB', 'sB', 'fT', 'sT']);
+        // 読み取り専用（知らない version）でも投げない・null の item は入れない
+        const ro = CM.parseCanvas(JSON.stringify({ version: 99, id: 'ro', items: [st('a', 0, 0), fr('f', 0, 0, 300, 300)], edges: [] })).canvas;
+        expect(paint(ro)).toEqual(['f', 'a']);
+        expect(CM.paintOrderedItems({ items: [null, fr('f', 0, 0, 10, 10), st('a', 0, 0)] }).map((it: any) => it.id)).toEqual(['f', 'a']);
+    });
+
+    test('CZF-AC-2: D5 最前面へ / 最背面へ・1 つ前へ / 1 つ後ろへは同じ描く重なりの組の中だけで見た目が変わる — フレームと中の付箋・入れ子の内外のフレームは上下が変わらないので押せない。同じ深さの重なったフレームどうしは効き、ほかの組の item は並びの位置もそのまま', () => {
+        // VPC の中に subnet・その中に EC2（付箋）。どれも上下は決まっている（VPC < subnet < EC2）— どの操作も見た目が変わらない
+        const c = read({ version: 2, id: 'c', items: [fr('vpc', 0, 0, 900, 700, { color: 'purple' }), fr('sub', 40, 60, 400, 300, { color: 'green' }), st('ec2', 80, 120)], edges: [] });
+        for (const id of ['vpc', 'sub', 'ec2']) {
+            expect([CM.canBringToFront(c, [id]), CM.canBringForward(c, [id]), CM.canSendBackward(c, [id]), CM.canSendToBack(c, [id])], id).toEqual([false, false, false, false]);
+            expect([CM.bringForward(c, [id]), CM.sendBackward(c, [id])], id).toEqual([false, false]);
+        }
+        // isFrontmost / isBackmost は並びの判定のまま（vpc の後ろに sub・ec2 が並ぶ — bringToFront は並びを変える）
+        expect(CM.isFrontmost(c, ['vpc'])).toBe(false);
+        // 同じ深さの一部だけ重なる 2 つのフレーム（VPC の中の 2 つの subnet）と、その中の付箋: subnet どうしは効く。付箋は並びの位置もそのまま
+        const d = read({ version: 2, id: 'd', items: [
+            fr('vpc', 0, 0, 1200, 800, { color: 'purple' }), st('x1', 100, 100), fr('a', 50, 50, 500, 400, { color: 'green' }), st('x2', 600, 100),
+            fr('b', 400, 80, 500, 400, { color: 'blue' }), st('x3', 700, 300),
+        ], edges: [] });
+        expect(paint(d)).toEqual(['vpc', 'a', 'b', 'x1', 'x2', 'x3']);
+        expect([CM.canBringToFront(d, ['a']), CM.canBringForward(d, ['a']), CM.canSendBackward(d, ['a']), CM.canSendToBack(d, ['a'])]).toEqual([true, true, false, false]);
+        expect(CM.bringForward(d, ['a'])).toBe(true);
+        expect(d.items.map((it: any) => it.id)).toEqual(['vpc', 'x1', 'b', 'x2', 'a', 'x3']);   // a と b がフレームの位置の中で入れ替わる（付箋はそのまま）
+        expect(paint(d)).toEqual(['vpc', 'b', 'a', 'x1', 'x2', 'x3']);
+        expect([CM.canBringToFront(d, ['a']), CM.canSendToBack(d, ['a'])]).toEqual([false, true]);
+        // 付箋どうしは重なっていなければ 1 つ前へ / 後ろへは押せない（フレームは数えない）。最前面へは同じ組の後ろに付箋があれば押せる
+        expect([CM.canBringForward(d, ['x1']), CM.canSendBackward(d, ['x3']), CM.canBringToFront(d, ['x1']), CM.canSendToBack(d, ['x1'])]).toEqual([false, false, true, false]);
+        // 複数を選ぶ: 組ごとに（フレームの a と付箋の x1 — それぞれの組の中で）
+        expect([CM.canSendToBack(d, ['a', 'x1']), CM.canBringToFront(d, ['a', 'x1'])]).toEqual([true, true]);
+    });
+
+    test('CZF-AC-2: 箱の外に描く名前も重なりに数える（2026-12-12 レビュー）— フレームの名前（箱の上の 1 行）だけが同じ深さのフレームに重なる・アイコンの広い名前（真ん中寄せ）だけが付箋に重なるときも越える。名前が空・短ければ数えない', () => {
+        // f の名前（箱の上 22px — y 78..100）が g（y 40..90）に重なる。箱どうしは重ならない
+        const c = read({ version: 2, id: 'c', items: [fr('f', 0, 100, 400, 300, { text: 'Frame name' }), fr('g', 0, 40, 100, 50)], edges: [] });
+        expect(CM.canBringForward(c, ['f'])).toBe(true);
+        expect(CM.bringForward(c, ['f'])).toBe(true);
+        expect(c.items.map((it: any) => it.id)).toEqual(['g', 'f']);
+        const blank = read({ version: 2, id: 'b', items: [fr('f', 0, 100, 400, 300, { text: '  ' }), fr('g', 0, 40, 100, 50)], edges: [] });
+        expect(CM.canBringForward(blank, ['f'])).toBe(false);
+        // 名前の幅: 左から字の見積もり（13px の字）— 箱の右に出た名前だけが重なる
+        const long = read({ version: 2, id: 'l', items: [fr('f', 0, 100, 60, 300, { text: 'Amazon EC2 Auto Scaling group' }), fr('g', 120, 60, 100, 30)], edges: [] });
+        expect(CM.canBringForward(long, ['f'])).toBe(true);
+        const short = read({ version: 2, id: 's', items: [fr('f', 0, 100, 60, 300, { text: 'VPC' }), fr('g', 120, 60, 100, 30)], edges: [] });
+        expect(CM.canBringForward(short, ['f'])).toBe(false);
+        // アイコン（48 × 48）の広い名前（真ん中寄せ・12px — 約 140px）が横の付箋に重なる。短い名前なら重ならない
+        const icon = (label: string) => ({ id: 'ic', type: 'image', x: 0, y: 0, w: 48, h: 48, src: 'images/a.svg', label, icon: { library: 'AWS', path: 'a.svg' } });
+        const wide = read({ version: 2, id: 'w', items: [icon('Application Load Balancer'), st('s', 70, 52, { w: 100, h: 40 })], edges: [] });
+        expect(CM.canBringForward(wide, ['ic'])).toBe(true);
+        const narrow = read({ version: 2, id: 'n', items: [icon('ALB'), st('s', 70, 52, { w: 100, h: 40 })], edges: [] });
+        expect(CM.canBringForward(narrow, ['ic'])).toBe(false);
+        // 全角の字は字の大きさの幅（「公開サブネット」7 字 × 13px — 箱の右へ出る）
+        const ja = read({ version: 2, id: 'j', items: [fr('f', 0, 100, 40, 300, { text: '公開サブネット' }), fr('g', 80, 60, 100, 30)], edges: [] });
+        expect(CM.canBringForward(ja, ['f'])).toBe(true);
+    });
+
+    test('CZF-AC-2: D5 300 個のフレーム（入れ子・重なり）を含む 2000 個の item でも、描く重なりの順と 1 つ前へ / 後ろへの判定・並べ替えが 100ms 以内（目安）', () => {
+        let seed = 11;
+        const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+        const items = Array.from({ length: 2000 }, (_, i) => (i < 300
+            ? fr('f' + i, Math.floor(rnd() * 20000), Math.floor(rnd() * 20000), 400 + Math.floor(rnd() * 3000), 300 + Math.floor(rnd() * 3000), { text: 'F' + i })
+            : box('n' + i, Math.floor(rnd() * 20000), Math.floor(rnd() * 20000))));
+        const c = read({ version: 1, id: 'c', items, edges: [] });
+        const sel = c.items.filter((_: any, i: number) => i % 3 === 0).map((it: any) => it.id);
+        const t0 = Date.now();
+        CM.paintOrderedItems(c);
+        CM.canBringToFront(c, sel);
+        CM.canBringForward(c, sel);
+        CM.canSendBackward(c, sel);
+        CM.bringForward(c, sel);
+        CM.sendBackward(c, sel);
+        expect(Date.now() - t0).toBeLessThan(100);
+    });
+});

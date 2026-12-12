@@ -563,9 +563,11 @@ test.describe('TC-MSEL-26b batch handler が委譲先の成否を捨てていな
         const src = fs.readFileSync(PROVIDER, 'utf8');
         // runPlatformBatch(...) の第 2 引数（アロー関数本体）を粗く取り出して
         // 「委譲先呼び出しの前に return / => が来ているか」を見る。
+        // 🔄 期待更新（CAA-AC-4 mixed-drop — 2026-12-13）: outliner 宛ての notesImportMdIntoOutBatch / notesImportTreeFileAtPositionBatch は
+        // 正典 notes-message-handler の importTreeItemsIntoOutBatch へ委譲した（1 本の dropFilesResult にまとめる）。返り値の番人は下の
+        // 「outliner 宛ての batch は正典へ委譲」と、正典の失敗が集計に届く behavioral（canvas-as-attachment-mixed-drop.spec.ts の
+        // 「入れられないもの … 知らせは 1 回」）
         const handlers = [
-            { name: 'notesImportMdIntoOutBatch', callee: 'platform.notesImportMdIntoOut' },
-            { name: 'notesImportTreeFileAtPositionBatch', callee: 'platform.notesImportTreeFileAtPosition' },
             { name: 'attachTreeFileToMdBatch', callee: 'treeFileAttachToMdEditor' },
             { name: 'linkMdAsSubpageBatch', callee: 'linkMdAsSubpageForSidePanelCore' },
         ];
@@ -583,6 +585,23 @@ test.describe('TC-MSEL-26b batch handler が委譲先の成否を捨てていな
                 `${h.name} が ${h.callee} の返り値を捨てている（lead=${JSON.stringify(lead)}）— `
                 + '成否が runPlatformBatch に届かず集計通知が発火しない').toBe(true);
         }
+    });
+
+    test('🔴 outliner 宛ての batch 3 本は正典 importTreeItemsIntoOutBatch へ委譲し、正典の transferOne が 1 件分の返り値を返す（CAA-AC-4 mixed-drop）', () => {
+        const src = fs.readFileSync(PROVIDER, 'utf8');
+        for (const name of ['notesImportMdIntoOutBatch', 'notesImportTreeFileAtPositionBatch', 'notesImportTreeItemsBatch']) {
+            const at = src.indexOf(name + ': async');
+            expect(at, `${name} が provider に無い`).toBeGreaterThan(-1);
+            const win = src.slice(at, at + 600);
+            expect(win.includes('importTreeItemsIntoOutBatch('), `${name} が正典 importTreeItemsIntoOutBatch へ委譲していない（1 件ずつの道に戻すと dropFilesResult と updateData が混ざる）`).toBe(true);
+            expect(/runPlatformBatch\(/.test(win.slice(0, win.indexOf('importTreeItemsIntoOutBatch('))), `${name} が自前で runPlatformBatch を回している`).toBe(false);
+        }
+        const mh = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'notes-message-handler.ts'), 'utf8');
+        const at = mh.indexOf('export async function importTreeItemsIntoOutBatch(');
+        expect(at, '正典 importTreeItemsIntoOutBatch が無い').toBeGreaterThan(-1);
+        const body = mh.slice(at, mh.indexOf('\n}\n', at));
+        expect((body.match(/runPlatformBatch\(/g) || []).length, '件数ゲートは合計で 1 回').toBe(1);
+        expect(/runPlatformBatch\(items, \(it\) => treeItemDropResultIntoOut\(/.test(body), '1 件分（treeItemDropResultIntoOut）の返り値を runPlatformBatch へ返していない').toBe(true);
     });
 
     test('🔴 batch 経路で per-item の個別 popup を出さない（トースト洪水の禁止 = NFR-MSEL-03）', () => {
@@ -636,16 +655,23 @@ test.describe('TC-MSEL-32 種別混在の結合 batch は合計で 1 回ゲー�
     });
 
     test('(b) provider: 結合 handler 2 本が runPlatformBatch を 1 回・kind 分岐・返り値 return（source pin）', () => {
-        const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'notesEditorProvider.ts'), 'utf8');
+        const provider = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'notesEditorProvider.ts'), 'utf8');
+        const handler = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'notes-message-handler.ts'), 'utf8');
         for (const h of [
-            { name: 'notesImportTreeItemsBatch', helper: 'treeItemToOutliner', callees: ['platform.notesImportMdIntoOut', 'platform.notesImportTreeFileAtPosition'] },
+            // 🔄 期待更新（CAA-AC-4 mixed-drop — 2026-12-13）: outliner 宛ての結合 batch は正典 notes-message-handler の importTreeItemsIntoOutBatch
+            // （provider はそれへ委譲 — TC-MSEL-26b の「outliner 宛ての batch 3 本は正典へ委譲」）。1 件分は treeItemDropResultIntoOut
+            // （md = importMdItemAsPageCore・添付 = treeFileImportAtPosition・キャンバス = importCanvasItemAsNodeCore — 結果は 1 本の dropFilesResult）
+            { name: 'notesImportTreeItemsBatch', src: handler, anchor: 'export async function importTreeItemsIntoOutBatch(', helper: 'treeItemDropResultIntoOut', helperDecl: 'function treeItemDropResultIntoOut(', callees: ['importMdItemAsPageCore', 'treeFileImportAtPosition', 'importCanvasItemAsNodeCore'] },
             // 🔄 期待更新（multi-file-dnd-clipboard-matrix レビュー指摘）: md の 1 件分は treeMdItemToMdEditor
             // （台帳から実体を引き、複数なら asBlock を付けてから linkMdAsSubpageForSidePanelCore を呼ぶ）を通す
-            { name: 'attachTreeItemsToMdBatch', helper: 'treeItemToMdEditor', callees: ['treeMdItemToMdEditor', 'treeFileAttachToMdEditor'] },
+            { name: 'attachTreeItemsToMdBatch', src: provider, anchor: 'attachTreeItemsToMdBatch:', helper: 'treeItemToMdEditor', helperDecl: 'const treeItemToMdEditor = ', callees: ['treeMdItemToMdEditor', 'treeFileAttachToMdEditor'] },
         ]) {
-            const at = src.indexOf(h.name + ':');
-            expect(at, `${h.name} が provider に無い`).toBeGreaterThan(-1);
-            const batchWin = src.slice(at, at + 1200);
+            const src = h.src;
+            const at = src.indexOf(h.anchor);
+            expect(at, `${h.name} が無い（${h.anchor}）`).toBeGreaterThan(-1);
+            // notes-message-handler の関数はその本体（次の top-level の `}` まで）、provider の handler は 1200 文字を窓にする
+            const fnEnd = src === handler ? src.indexOf('\n}\n', at) : -1;
+            const batchWin = src.slice(at, fnEnd > at ? fnEnd : at + 1200);
             expect((batchWin.match(/runPlatformBatch\(/g) || []).length, `${h.name} が runPlatformBatch を 1 回でない（分割呼び = ゲートが割れる）`).toBe(1);
             // 🔄 期待更新（W10 / multi-file-dnd-clipboard-matrix）: 1 件分の kind 分岐を名前付きの関数
             // （treeItemToMdEditor / treeItemToOutliner）へ出し、D&D の batch とツリーの clipboard（pasteTreeClip）が
@@ -653,9 +679,10 @@ test.describe('TC-MSEL-32 種別混在の結合 batch は合計で 1 回ゲー�
             // 分岐・委譲先・返り値の番人はその関数の本体で見る。
             expect(new RegExp(`runPlatformBatch\\(items, (async )?\\(it\\) => (await )?${h.helper}\\(`).test(batchWin),
                 `${h.name} が 1 件分の関数（${h.helper}）の返り値を返していない`).toBe(true);
-            const hAt = src.indexOf(`const ${h.helper} = `);
-            expect(hAt, `${h.helper} が provider に無い`).toBeGreaterThan(-1);
-            const win = src.slice(hAt, hAt + 1200);
+            const hAt = src.indexOf(h.helperDecl);
+            expect(hAt, `${h.helper} が無い`).toBeGreaterThan(-1);
+            const hEnd = src === handler ? src.indexOf('\n}\n', hAt) : -1;
+            const win = src.slice(hAt, hEnd > hAt ? hEnd : hAt + 1200);
             // 🔄 期待更新（sprint 20260910-053026 / TASK-14 / ADRL-0125 = test_update・ユーザー裁定 2026-09-15）:
             // 三項式 `it.kind === 'md' ? … : …` から **網羅 switch**（`case 'md':` + `default: assertNeverKind`）へ
             // 変えた（新しい kind の分岐漏れをコンパイル時に落とすため）。
@@ -663,7 +690,7 @@ test.describe('TC-MSEL-32 種別混在の結合 batch は合計で 1 回ゲー�
             expect(/kind === 'md'|case 'md':/.test(win), `${h.name} が kind で分岐していない`).toBe(true);
             for (const c of h.callees) { expect(win.includes(c), `${h.name} が ${c} を呼んでいない`).toBe(true); }
             // 委譲先の返り値を捨てていない（TASK-38 契約）: 三項式 / return / => の直後に呼ぶ
-            expect(/(\?\s*(await\s+)?|:\s*(await\s+)?|=>\s*(await\s+)?|return\s+(await\s+)?)(platform\.notesImportMdIntoOut|platform\.notesImportTreeFileAtPosition|linkMdAsSubpageForSidePanelCore|treeMdItemToMdEditor|treeFileAttachToMdEditor)(\?\.)?\(/.test(win),
+            expect(/(\?\s*(await\s+)?|:\s*(await\s+)?|=>\s*(await\s+)?|return\s+(await\s+)?)(platform\.notesImportMdIntoOut|platform\.notesImportTreeFileAtPosition|linkMdAsSubpageForSidePanelCore|treeMdItemToMdEditor|treeFileAttachToMdEditor|treeFileImportAtPosition)(\?\.)?\(/.test(win),
                 `${h.name} が委譲先の返り値を捨てている`).toBe(true);
         }
     });

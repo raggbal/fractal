@@ -7,6 +7,8 @@ import * as path from 'node:path';
 import { resolveFilesDir, resolveMdFilesDir, resolvePagesDir } from '../../../src/shared/flat-layout';
 import { extractFirstH1 } from '../../../src/shared/md-h1-utils';
 import { classifyCanvasFileSrc, resolveCanvasLinkTargetPath } from '../../../src/shared/notes-canvas-host';
+// spec 20261208-1235-canvas-as-attachment（レビュー F19）: md の中のキャンバス `[[題]](x.canvas)` の読み方・解き方の正典（画面と同じ）
+import { extractCanvasLinks, resolveCanvasLinkFromMd, canvasNoteDirForMd } from '../../../src/shared/canvas-attachment';
 // spec 20261211-1033-db-relations-two-way D8: .out の DB リンクの値は中間のファイル outline.relations から、画面と同じ正典で引く
 // （L-20261027-mcp-mirror-drift — 写さない）
 import { dbLinkViewOfOut } from '../../../src/shared/outline-relations';
@@ -124,6 +126,13 @@ export async function toolGet(a: GetArgs, opts?: { registeredFolders?: () => Pro
         const body = fs.readFileSync(abs, 'utf8');
         const noteDir = findNoteRoot(abs);
         const links = collectMdLinks(abs, body);
+        // spec 20261208-1235-canvas-as-attachment D4 / D11（レビュー F19）: md の中のキャンバス（`[[題]](x.canvas)` = その md が持つ
+        // キャンバス・isSubpage false = ふつうのリンク）。先は md の note の直下（正典 resolveCanvasLinkFromMd — 画面の絵・開くと同じ解き方）
+        const canvasNote = canvasNoteDirForMd(abs, noteDir);
+        const canvases = extractCanvasLinks(body).map((l) => {
+            const p = resolveCanvasLinkFromMd(abs, l.url, canvasNote);
+            return { title: l.title, href: l.url, isSubpage: l.isSubpage, ...(p ? { absPath: p, exists: true } : { exists: false }) };
+        });
         const max = typeof a.maxBodyChars === 'number' && a.maxBodyChars > 0 ? a.maxBodyChars : MAX_BODY;
         return {
             ok: true, kind: 'md', absPath: abs, noteDir, contentHash: hashOfFile(abs),
@@ -131,10 +140,12 @@ export async function toolGet(a: GetArgs, opts?: { registeredFolders?: () => Pro
             owner: noteDir ? findMdOwner(noteDir, abs) : { kind: 'none' },
             headings: scanHeadings(body).map((h) => ({ level: h.level, text: h.text, line: h.line + 1, path: h.path })),
             subpages: links.subpages, images: links.images, files: links.files,
+            ...(canvases.length ? { canvases } : {}),
             length: body.length,
             body: body.length > max ? body.slice(0, max) : body,
             ...(body.length > max ? { truncated: true } : {}),
-            hint: '本文は直接編集してよい。H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。添付・画像・subpage は fractal_attach / fractal_add（expectedHash に contentHash）。',
+            hint: '本文は直接編集してよい。H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。添付・画像・subpage は fractal_attach / fractal_add（expectedHash に contentHash）。'
+                + (canvases.length ? ' canvases は md のキャンバス（isSubpage: true の `[[題]](x.canvas)` = この md が持つキャンバス — ツリーの項目ではないので fractal_tree では扱えない。中身は absPath を fractal_get で読む。.canvas は直接書かない）。' : ''),
         };
     }
 
@@ -215,6 +226,7 @@ function getCanvas(abs: string): Json {
         images,
         files,
         hint: 'キャンバスは MCP からは読むだけです（カード・矢印の追加や変更はしません。.canvas を直接書かない）。名前の変更・削除・複製・別の note への移動は fractal_tree（item にこの absPath か id）。'
+            + 'ただしツリーに無いキャンバス（md の `[[題]](x.canvas)`・ノードの欄 canvasId のもの — spec 20261208-1235）は fractal_tree の item ではない（NOT_FOUND）。md の本文・ノードの欄で指す（md と一緒に動く・写る）。'
             + 'type "file" の item はファイルのカード（src = note の files/ の実体・name・size。files に一覧 — exists:false・outside・unsafe のカードは Fractal でも開かない）。'
             + 'items の link（リンクカード）は In-App リンク: fractal://note/{note のフォルダ名}/md/{mdId}・/{outId}・/{outId}/{nodeId}・/{outId}/page/{pageId}・/canvas/{canvasId}・/file/{fileId}。'
             + 'カードに出すタイトル・冒頭はファイルに持たず、Fractal が開くたびにリンク先から引きます。',

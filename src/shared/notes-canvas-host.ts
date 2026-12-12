@@ -206,10 +206,12 @@ export function resolveCanvasLinks(folders: string[], urls: string[]): CanvasLin
             const id = String(parsed.canvasId);
             const item = items[id];
             const p = /[/\\]/.test(id) ? null : safeResolveUnderDir(folder, `${id}.canvas`);
-            const text = item && item.ext === 'canvas' ? readText(p) : null;
+            // spec 20261208-1235-canvas-as-attachment D7: ツリーに無いキャンバス（md・ノードのもの — note の直下）も引く。
+            // 同じ id の別の種類の項目（md など）はキャンバスではない
+            const text = !item || item.ext === 'canvas' ? readText(p) : null;
             if (text === null) { return { ...miss, kind: 'canvas' }; }
             const data = readJson(p);
-            return { url, kind: 'canvas', missing: false, title: (data && typeof data.title === 'string' && data.title) || item.title || id, excerpt: '' };
+            return { url, kind: 'canvas', missing: false, title: (data && typeof data.title === 'string' && data.title) || (item && item.title) || id, excerpt: '' };
         }
         if (parsed.fileId) {
             const id = String(parsed.fileId);

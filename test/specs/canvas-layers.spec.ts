@@ -856,11 +856,14 @@ test.describe('canvas のレイヤー（spec 20261207-1141-canvas-layers）', ()
         expect(await selection(page)).toEqual({ items: [], edges: [] });
     });
 
-    test('LY-AC-3: ロックの item が上に描かれている所では、その下の item・何も無い所でも文字を書かず・付箋を作らず・線をつながない（ダブルクリック・青丸・線を引く・端の丸 — つなぐ先の印も付けない）。押すと下の item を選べるのはそのまま。フレームは名前だけ（枠の中は透けて見え、中の item に書ける・つなげる）', async ({ page }) => {
+    // spec 20261212-1730 の 2026-12-13 の改め（D1）: 色を選んでいない既定のフレームも中が不透明になった（下の item を隠す — 当たり判定もそれに従い、
+    // ロックのレイヤーの既定のフレームの下には書かない・つながない — D5）。枠の中が透けて見えるのは透明（fill: 'none'）のフレームなので、この test の
+    // ロックのフレーム fr を透明にした（前は既定のフレームのまま「枠の中は透けて見え…」を確かめていた）
+    test('LY-AC-3: ロックの item が上に描かれている所では、その下の item・何も無い所でも文字を書かず・付箋を作らず・線をつながない（ダブルクリック・青丸・線を引く・端の丸 — つなぐ先の印も付けない）。押すと下の item を選べるのはそのまま。透明のフレームは名前だけ（枠の中は透けて見え、中の item に書ける・つなげる）', async ({ page }) => {
         await setup(page, canvasOf([
             shape('a', 0, 100, 120, 100), shape('under', 400, 100, 160, 120), shape('c', 800, 100, 120, 100), shape('inner', 140, 440, 120, 80),
             { ...sticky('lk', 390, 90, 'LOCK'), w: 180, h: 140, layer: 'L2' },                       // under を覆うロックの付箋
-            { id: 'fr', type: 'frame', x: 60, y: 380, w: 440, h: 220, text: '枠', layer: 'L2' },      // inner を囲むロックのフレーム
+            { id: 'fr', type: 'frame', x: 60, y: 380, w: 440, h: 220, text: '枠', fill: 'none', layer: 'L2' },   // inner を囲むロックの透明のフレーム
         ], [{ id: 'ac', from: 'a', to: 'c' }], [lay('L1', '背景'), lay('L2', '固定', { locked: true })]));
         expect((await layerState(page)).active).toBe('L1');
         const ids = ['a', 'under', 'c', 'inner', 'lk', 'fr'];

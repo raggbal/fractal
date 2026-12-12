@@ -118,9 +118,25 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
 
         const post = (msg: Record<string, unknown>) => webviewPanel.webview.postMessage(msg);
 
+        // spec 20261208-1235-canvas-as-attachment（2026-12-13 レビュー）: 持ち物の印（top-level の attachment — Notes の host がツリー ⇄ md・ノードで
+        // 書く・外す）だけが変わった中身は外の変更に数えない — 画面は読み直さず（見えるものは同じ・undo を消さない）、文書だけ進める。画面が元にして
+        // いる中身（印の前）の指紋を覚え（markBase — 次の保存を古い編集に数えない）、書く中身の印は今の文書の印に合わせる（正典 canvas-model の
+        // sameExceptAttachment / matchAttachmentText — Notes の NotesFileManager と同じ関数）
+        let markBase: { doc: string; hash: string } | null = null;
+        /** 文書が text へ印だけ変わった（画面は syncedText を元にしている）: 画面は読み直さず、画面の元の指紋を覚える */
+        const acceptMarkOnly = () => {
+            const prev = syncedText;
+            const doc = document.getText();
+            markBase = { doc, hash: markBase && markBase.doc === prev ? markBase.hash : CanvasModel.hashText(prev) };
+            syncedText = doc;
+        };
+        /** 今の文書が、画面の中身（syncedText）と印のほかは同じか（壊れた画面のときは数えない — 作り直す） */
+        const isMarkOnlyChange = (text: string) => !showingBroken && text !== syncedText && !!CanvasModel.sameExceptAttachment(text, syncedText);
+
         /** 外の変更を webview へ（壊れた画面のときは作り直す — 直っていれば編集できる画面になる） */
         const pushExternal = () => {
             syncedText = document.getText();
+            markBase = null;
             if (showingBroken) { updateWebview(); return; }
             post({ type: 'updateData', content: syncedText });
         };
@@ -136,28 +152,40 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         if (typeof message.content !== 'string') { break; }
                         // D6 / D9: 壊れた JSON・未知の version のファイルは上書きしない（webview が送ってきても拒む）
                         const current = document.getText();
+                        let curCanvas: object | null = null;
                         if (current.trim()) {
                             const cur = CanvasModel.parseCanvas(current);
                             if (!cur.ok || cur.readOnly) { break; }
+                            curCanvas = cur.canvas;
                         }
                         const next = CanvasModel.parseCanvas(message.content);
                         if (!next.ok || next.readOnly || next.isNew) { break; }
                         if (message.content === current) { break; }
                         // 楽観ロック: webview が元にした中身（baseHash）が今の文書と違う = 外の変更を取り込む前の編集。
-                        // 書くと外の変更を消すので書かずに、今の文書で読み直させる（Notes の saveCanvasFile と同じ）
-                        if (typeof message.baseHash === 'string' && message.baseHash !== CanvasModel.hashText(current)) {
+                        // 書くと外の変更を消すので書かずに、今の文書で読み直させる（Notes の saveCanvasFile と同じ）。
+                        // 印だけの違い（markBase — 画面を読み直さずに文書を進めた）は古い編集に数えない（2026-12-13 レビュー）
+                        const aliasBase = !!markBase && markBase.doc === current && markBase.hash === message.baseHash;
+                        if (typeof message.baseHash === 'string' && message.baseHash !== CanvasModel.hashText(current) && !aliasBase) {
                             console.warn('[Canvas] saveCanvas: stale base — reloading the webview with the current document');
                             pushExternal();
                             vscode.window.showInformationMessage(msgOr('canvasReloadedExternal', 'The canvas was changed outside this editor, so it was reloaded. Your last change was not saved.'));
                             break;
                         }
+                        // 書く中身の持ち物の印は今の文書の印に合わせる（印は Notes の host の持ち主が変わる操作だけが書く — この保存で消さない・戻さない）
+                        const text: string = CanvasModel.matchAttachmentText(message.content, next.canvas, curCanvas);
+                        if (text === current) {
+                            // 印のほかは今の文書と同じ: 書かない（画面の次の保存はこの中身を元にする — その指紋も古い編集に数えない）
+                            markBase = { doc: current, hash: CanvasModel.hashText(message.content) };
+                            break;
+                        }
                         try {
                             isApplyingOwnEdit = true;
-                            await this.applyEdit(document, message.content);
+                            await this.applyEdit(document, text);
                         } finally {
                             isApplyingOwnEdit = false;
                         }
                         syncedText = document.getText();
+                        markBase = text !== message.content ? { doc: syncedText, hash: CanvasModel.hashText(message.content) } : null;
                         // D6: 編集のたびに自動で保存する
                         await document.save();
                         break;
@@ -403,6 +431,8 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                     });
                     return;
                 }
+                // 持ち物の印だけの変化（VS Code がディスクから読み直した — Notes がツリー ⇄ md・ノードで印を書いた・外した）: 画面は読み直さない
+                if (isMarkOnlyChange(document.getText())) { acceptMarkOnly(); return; }
                 pushExternal();
             })
         );
@@ -414,7 +444,7 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
         disposables.push(fileWatcher);
         disposables.push(fileWatcher.onDidChange((uri) => {
             if (uri.toString() !== document.uri.toString()) { return; }
-            setTimeout(() => { void this.reconcileExternal(document, pushExternal, setApplying); }, 100);
+            setTimeout(() => { void this.reconcileExternal(document, pushExternal, setApplying, { test: isMarkOnlyChange, accept: acceptMarkOnly }); }, 100);
         }));
 
         // タブに戻ったら、リンク先のタイトル・冒頭を引き直させる（D2: ファイルには持たない）
@@ -476,11 +506,15 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
         }
     }
 
-    /** ディスクの中身が document と違えば取り込む（outlinerProvider.reconcileOutExternal と同じ流れ） */
+    /**
+     * ディスクの中身が document と違えば取り込む（outlinerProvider.reconcileOutExternal と同じ流れ）。markOnly: 持ち物の印だけの違い（test）なら
+     * 文書だけ進めて画面は読み直さない（accept — 2026-12-13 レビュー）
+     */
     private async reconcileExternal(
         document: vscode.TextDocument,
         pushExternal: () => void,
-        setApplying: (b: boolean) => void
+        setApplying: (b: boolean) => void,
+        markOnly?: { test: (text: string) => boolean; accept: () => void },
     ): Promise<void> {
         try {
             const bytes = await vscode.workspace.fs.readFile(document.uri);
@@ -488,6 +522,7 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
             if (isRecentSelfWrite(document.uri.fsPath, newContent)) { return; }
             const currentContent = document.getText();
             if (newContent === currentContent) { return; }
+            const onlyMark = !!markOnly && markOnly.test(newContent);
             setApplying(true);
             try {
                 const edit = new vscode.WorkspaceEdit();
@@ -499,6 +534,7 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
             }
             // ディスクと同じ内容なので save はディスクを変えない（dirty を消すだけ）
             await document.save();
+            if (onlyMark && markOnly) { markOnly.accept(); return; }
             pushExternal();
         } catch (error) {
             setApplying(false);

@@ -27,7 +27,13 @@ import { handleTranslateRequest } from './translate-host';
 import { setTranslateLangs } from './translate-langs';
 import { processDropFilesImport, processDropVscodeUrisImport, DropImportItem, droppedUriToFsPath, DroppedFolderPayload, materializeDroppedFolder, expandDroppedPathsToFiles } from './drop-import';
 import { setFirstH1, writeFileIfChanged, extractFirstH1 } from './md-h1-utils';
-import { buildFileLinkMarkdown, insertNodeAtDropPosition, createPageMdFile, syncPageH1FromNodeText, duplicateTreeItemEntity } from './notes-ops-core';
+import { buildFileLinkMarkdown, insertNodeAtDropPosition, createPageMdFile, syncPageH1FromNodeText, duplicateTreeItemEntity, importCanvasItemIntoOutCore, importOutCanvasNodeAsTreeItemCore, buildCanvasNode, readOutForRewrite, importMdItemAsPageCore, importCanvasItemAsNodeCore, insertDropResultsIntoOutData } from './notes-ops-core';
+// spec 20261208-1235-canvas-as-attachment: md・ノードのキャンバスの正典（作る・読む・解決・写す）
+import {
+    isNewCanvasId, isCanvasIdSegment, isCanvasLinkUrl, canvasNoteDirForMd, resolveCanvasLinkFromMd, canvasIdInNoteRoot, canvasSubpageLabel,
+    buildCanvasSubpageLink, relCanvasUrl, readCanvasTitle, nodeCanvasIdOf, createAttachedCanvasFileAt, copyCanvasAsAttachment, resolvePastedNodeCanvas,
+    setCanvasTitleAt,
+} from './canvas-attachment';
 // spec 20261027-1700-mcp-full-ops D1: 正典は notes-ops-core（MCP も同じ関数を呼ぶ）。既存の import 先を保つため re-export する
 export { buildFileLinkMarkdown, insertNodeAtDropPosition };
 import { removeMdAnchorAndEcho } from './md-anchor-remove';
@@ -80,8 +86,9 @@ export type TreeBatchItem =
     | { kind: 'md'; id: string; /** md のみ（subpage リンク挿入に必要） */ filePath?: string | null }
     | { kind: 'file'; id: string; filePath?: string | null }
     | { kind: 'folder'; id: string; filePath?: string | null }
-    // spec 20261201-1713-canvas（ADRL-0125）: canvas の枝。outliner / md / linkedfd への転送の意味論は無いので、
-    // 受け手は kind_unsupported として集計に数える（黙って落とさない）。ツリーの中の移動・複製は 1 件と同じ経路（L-20261105）
+    // spec 20261201-1713-canvas（ADRL-0125）: canvas の枝。ツリーの中の移動・複製は 1 件と同じ経路（L-20261105）。
+    // spec 20261208-1235-canvas-as-attachment D8: outliner・md へも md の項目と同じ規則で動く（同じ note = 移動 / 別の note = 複製）。
+    // linkedfd へは運ばない（受け手が kind_unsupported として集計に数える）
     | { kind: 'canvas'; id: string; filePath?: string | null };
 
 /** 網羅検査（union に kind を足して分岐を書き忘れるとここで型エラーになる）。 */
@@ -288,7 +295,7 @@ export interface NotesPlatformActions {
     /** v0.207.48: 複数ノードの添付 file path を改行区切りで OS clipboard へコピー */
     copyAttachedFilePaths?(nodeIds: string[], outFilePath: string, sender: NotesSender): void;
     /** FR-OCM-01 (sprint 20260818-183407): page/file 混在の統合パスコピー（entries = document order） */
-    copyNodePaths?(entries: Array<{ kind: 'page'; pageId: string } | { kind: 'file'; nodeId: string }>, outFilePath: string, sender: NotesSender): void;
+    copyNodePaths?(entries: Array<{ kind: 'page'; pageId: string } | { kind: 'file'; nodeId: string } | { kind: 'canvas'; nodeId: string }>, outFilePath: string, sender: NotesSender): void;
     /** FR-MDM-01 (sprint 20260818-183407): md リンクの Copy Path（normal=URL そのまま / md・file=絶対化 + clamp） */
     copyLinkPath?(href: string, kind: string, mdFilePath: string, sender: NotesSender): void;
     /** FR-MDM-03 (sprint 20260818-183407): md/subpage/file リンクだけフルパス化した md を clipboard へ */
@@ -665,6 +672,21 @@ function notifyRelationFailure(platform: NotesPlatformActions, reply: Record<str
     platform.showErrorMessage?.(reply.error === 'broken'
         ? tOr('dbRelationsUnreadable', 'The DB link file (outline.relations) cannot be read, so the DB link was not saved. Fix the file, or restore it from a backup or an S3 conflict copy. Removing it deletes every DB link in this note (with S3 sync, on your other machines too).')
         : tOr('dbRelationsWriteFailed', 'Could not save the DB link (outline.relations).'));
+}
+
+/**
+ * spec 20261208-1235-canvas-as-attachment（レビュー F5）: キャンバスの題を変える（この note の直下 = NotesFileManager.setCanvasTitle — ledger・
+ * 台帳も / ほか = 正典 setCanvasTitleAt）。変わったら、開いているキャンバスへ中身を渡し（古い題で上書きさせない — notesRenameTitle と同じ）、
+ * md の中の絵を描き直させる（canvasFileChanged）。台帳にもあればツリーを描き直す
+ */
+function applyCanvasTitle(fileManager: NotesFileManager, sender: NotesSender, abs: string, title: string): void {
+    const inNote = fileManager.isNoteCanvasPath(abs);
+    const r = inNote ? fileManager.setCanvasTitle(abs, title) : setCanvasTitleAt(abs, title);
+    if (!r || !r.changed) { return; }
+    const cur = fileManager.getCurrentFilePath();
+    if (cur && path.resolve(cur) === path.resolve(abs)) { postCanvasExternalUpdate(sender, abs, r.text); }
+    sender.postMessage({ type: 'canvasFileChanged', filePath: abs });
+    if (inNote && fileManager.isRegisteredCanvasPath(abs)) { sendFileListWithStructure(fileManager, sender); }
 }
 
 /** D10: canvas のリンクを引く Notes フォルダ（全一覧の和集合。この note は必ず含める） */
@@ -1100,6 +1122,139 @@ export async function handleNotesMessage(
         case 'removePage': {
             // .md ファイルは削除しない (オーファンとして残す)
             // → cleanup コマンドで掃除する
+            break;
+        }
+
+        // ── spec 20261208-1235-canvas-as-attachment: md・ノードのキャンバス（D6 / D7 / D8 / D10） ──
+
+        // D6: ノードの「キャンバスにする」・`@canvas`（makePage と同じ順: webview がノードに canvasId を書いてから頼む）。
+        // キャンバスは .out の note の直下（台帳には入れない — D1）。返事 canvasCreated（ok=false なら webview はノードから外す）
+        case 'makeCanvas': {
+            const created = createCanvasForNode(fileManager, message.canvasId, message.title);
+            if (!created) {
+                console.warn('[NotesMessageHandler] makeCanvas refused:', JSON.stringify(String(message.canvasId ?? '').slice(0, 80)));
+                // md の「キャンバスを足す」と同じ文言で知らせる（webview はノードから外す — アイコンが黙って消えない。レビュー F8）
+                platform.showErrorMessage?.(tOr('canvasAttachmentCreateFailed', 'Could not create the canvas.'));
+            }
+            sender.postMessage({ type: 'canvasCreated', nodeId: message.nodeId ?? null, canvasId: created ? created.id : null, ok: !!created });
+            break;
+        }
+
+        // D6:「キャンバスを外す」— ノードから外すだけ（removePage と同じ。.canvas は消さない — 掃除の候補 D9）
+        case 'removeCanvas':
+            break;
+
+        // D8: outliner の node の貼り付け（handlePageAssetsCross のキャンバス版）。copy = webview が先に決めた newCanvasId で写す（画像・
+        // ファイルも）/ cut = 同じ note ならそのまま・別の note なら写す（空いていれば同じ id）。決まった id が webview の id と違えば
+        // updateNodeCanvasId（null = 元が無い・写せない — webview はノードからキャンバスを外す）
+        case 'handleCanvasAssetCross': {
+            const clipData = OutlinerClipboardStore.get(message.clipboardPlainText);
+            if (!clipData || !isCanvasIdSegment(message.canvasId)) { break; }
+            const cvCut = resolveCrossPasteCut(!!message.isCut, clipData.isCut);
+            const curOut = fileManager.getCurrentFilePath();
+            const dstNote = curOut && curOut.endsWith('.out') ? path.dirname(curOut) : fileManager.getMainFolderPath();
+            // 正典 resolvePastedNodeCanvas（VS Code 単体の OutlinerProvider も同じ関数 — レビュー F17）
+            const r = resolvePastedNodeCanvas({
+                srcOutDir: clipData.sourceOutDir, dstOutDir: dstNote, canvasId: message.canvasId, newCanvasId: message.newCanvasId,
+                isCut: cvCut.effectiveIsCut, items: fileManager.getStructure().items,
+            });
+            if (r.changed) {
+                sender.postMessage({ type: 'updateNodeCanvasId', nodeId: message.targetNodeId ?? null, newCanvasId: r.canvasId });
+            }
+            break;
+        }
+
+        // D7: md の中のキャンバス（fromPath + href）・ノードのキャンバス（canvasId）を開く。newTab = Cmd/Ctrl+Shift+クリック・中ボタン・
+        // （outliner の）Cmd+/（2026-12-13 の改め — ADRL-0112。Cmd/Ctrl 単独のクリックは今のタブ）。今のタブ = webview の notesNavigateInAppLink
+        // （タブの戻る / 進むに載る）
+        // レビュー F5: ノードの文字の確定 → そのノードのキャンバスの題（page の syncNodeTextToPageH1 と同じ — 先頭の行。outliner.js の
+        // syncPageH1FromNodeText が page かキャンバスかで送り分ける）。キャンバスは開いている .out の note の直下（webview のパスは使わない）
+        case 'syncNodeTextToCanvasTitle': {
+            if (!isCanvasIdSegment(message.canvasId) || typeof message.text !== 'string') { break; }
+            const target = resolveCanvasOpenTarget(fileManager, [], { canvasId: message.canvasId });
+            if (target) { applyCanvasTitle(fileManager, sender, target.abs, message.text); }
+            break;
+        }
+
+        // レビュー F5: md のキャンバスのカード（`[[題]](x.canvas)`）の「名前の変更」→ そのキャンバスの題（Add Page のリンクの名前 → page の
+        // H1 と同じ）。md は mdFilePath（main / サイドパネル — SidePanelHostBridge が自分の md を付ける）
+        case 'syncCanvasLinkTitle': {
+            const md = String(message.mdFilePath || '');
+            if (!md || typeof message.href !== 'string' || typeof message.title !== 'string' || !isCanvasLinkUrl(message.href)) { break; }
+            const target = resolveCanvasOpenTarget(fileManager, canvasNoteFolders(fileManager, platform), { fromPath: md, href: message.href });
+            if (target) { applyCanvasTitle(fileManager, sender, target.abs, message.title); }
+            break;
+        }
+
+        case 'notesOpenCanvasAttachment': {
+            const target = resolveCanvasOpenTarget(fileManager, canvasNoteFolders(fileManager, platform), message);
+            if (!target) {
+                // In-App のキャンバスのリンク（md の Cmd/Ctrl+Shift+クリック — 2026-12-13 レビュー）で、この note に無い・登録していない note のものは
+                // In-App リンクの道へ（今までと同じ知らせ — その note が無い・キャンバスが無い）
+                if (typeof message.href === 'string' && /^fractal:\/\//i.test(message.href) && platform.navigateInAppLink) {
+                    platform.navigateInAppLink(message.href);
+                    break;
+                }
+                platform.showErrorMessage?.(tOr('canvasAttachmentNotFound', 'The canvas was not found.'));
+                break;
+            }
+            openCanvasTarget(fileManager, sender, platform, target, !!message.newTab);
+            break;
+        }
+
+        // D6: Notes の md（メインペイン）の Cmd+/「キャンバス: キャンバスを足す」。返事 canvasCreatedAtPath（webview がカーソルの所に
+        // `[[題]](relativePath)` を入れて絵を出す — Add Page の pageCreatedAtPath と同じ形）
+        case 'notesMdCreateCanvasAuto': {
+            const r = createCanvasForMd(fileManager, String(message.filePath || ''), String(message.title || ''));
+            if (!r) {
+                platform.showErrorMessage?.(tOr('canvasAttachmentCreateFailed', 'Could not create the canvas.'));
+                break;
+            }
+            sender.postMessage({ type: 'canvasCreatedAtPath', ...r });
+            break;
+        }
+
+        // D6: サイドパネルの md の Cmd+/「キャンバスを足す」（createPageAutoForSidePanel と同じ — 返事は sidePanelMessage で包む）
+        case 'createCanvasAutoForSidePanel': {
+            const r = createCanvasForMd(fileManager, String(message.sidePanelFilePath || ''), String(message.title || ''));
+            if (!r) {
+                platform.showErrorMessage?.(tOr('canvasAttachmentCreateFailed', 'Could not create the canvas.'));
+                break;
+            }
+            sender.postMessage({ type: 'sidePanelMessage', data: { type: 'canvasCreatedAtPath', ...r } });
+            break;
+        }
+
+        // D8: outliner のキャンバスのノード → md editor（importOutPageNodeToMd のキャンバス版）
+        case 'importOutCanvasNodeToMd':
+            importOutCanvasNodeToMd(fileManager, sender, message.payload || {}, message.sidePanelFilePath ?? null);
+            break;
+
+        // D8: outliner のキャンバスのノード → ツリー（notesImportOutPageNodeAsMd のキャンバス版）
+        case 'notesImportOutCanvasNodeToTree':
+            importOutCanvasNodeToTree(fileManager, sender, message.payload || {}, message.parentId ?? null, Number(message.index ?? 0));
+            break;
+
+        // D8: ツリーのキャンバス → outliner の drop 位置（notesImportMdIntoOut のキャンバス版。複数は notesImportTreeItemsBatch）
+        case 'notesImportCanvasIntoOut':
+            treeCanvasImportIntoOut(fileManager, sender, String(message.canvasId || ''), String(message.targetOutId || ''),
+                message.targetNodeId ?? null, message.position ?? null);
+            break;
+
+        // D10: md の中のキャンバスの絵の材料（中身・題・画像の data URL）。返事 canvasPreviewData
+        case 'notesCanvasPreview': {
+            let results: unknown[] = [];
+            try {
+                results = await readCanvasPreviews(fileManager, canvasNoteFolders(fileManager, platform), String(message.fromPath || ''), Array.isArray(message.hrefs) ? message.hrefs : []);
+            } catch (e) {
+                console.error('[NotesMessageHandler] notesCanvasPreview failed:', e);
+            }
+            sender.postMessage({
+                type: 'canvasPreviewData',
+                requestId: typeof message.requestId === 'string' ? message.requestId : null,
+                fromPath: message.fromPath || null,
+                results,
+            });
             break;
         }
 
@@ -1915,6 +2070,8 @@ export async function handleNotesMessage(
                 break;
             }
             if (r.titleChanged || r.reregistered) { sendFileListWithStructure(fileManager, sender); }
+            // spec 20261208-1235-canvas-as-attachment D10: md の中のこのキャンバスの絵を描き直させる（ほかのタブの md・サイドパネルの md）
+            sender.postMessage({ type: 'canvasFileChanged', filePath: fp });
             break;
         }
 
@@ -3670,7 +3827,7 @@ export function treeFileImportIntoOut(
         if (!fileAbs || !fs.existsSync(fileAbs)) { return false; }
         const relPath = path.relative(path.dirname(outPath), fileAbs).replace(/\\/g, '/');
 
-        const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
         outData.nodes = outData.nodes || {};
         outData.rootIds = outData.rootIds || [];
         const newNodeId = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -3990,7 +4147,7 @@ export function attachOutNodeFileToMd(
         if (!target || !target.endsWith('.md')) { return; }
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
         if (!outPath) { return; }
-        const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
         const node = outData.nodes && outData.nodes[payload.nodeId];
         const html = treeHtmlSink();
         const fileAbs = postOutNodeFileLinkToMd(fileManager, sender, path.dirname(outPath), node, target, sidePanelFilePath, html.items);
@@ -4024,7 +4181,7 @@ export function importOutPageNodeToMd(
         if (!target || !target.endsWith('.md')) { return; }
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
         if (!outPath) { return; }
-        const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
         const html = treeHtmlSink();   // spec 20261119-1746: page md の 📎 の HTML を運んだ結果
         const srcMdPath = postOutPageLinkToMd(fileManager, sender, outPath, outData, payload.pageId, payload.title, target, sidePanelFilePath, false, html.items);
         if (!srcMdPath) { return; }
@@ -4070,23 +4227,26 @@ export async function attachOutNodeAssetsToMd(
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
         if (!outPath) { return null; }
         const outDir = path.dirname(outPath);
-        const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
         const rawItems: { nodeId: string; assets: OutNodeAsset[] }[] =
             (Array.isArray(payload.items) && payload.items.length > 0)
                 ? payload.items
                 : [{ nodeId: payload.nodeId, assets: Array.isArray(payload.assets) ? payload.assets : [] }];
         // 添付 1 件 = batch 1 件（件数ゲートも添付の数で数える）。assets が空なら disk の node から集める
         // （outNodeAssetsAttachToMdItem と同じ）。直付き画像は転送対象外（R22）
-        const entries: { nodeId: string; kind: 'page' | 'file' }[] = [];
+        const entries: { nodeId: string; kind: 'page' | 'file' | 'canvas' }[] = [];
         for (const it of rawItems) {
             if (!it || typeof it.nodeId !== 'string') { continue; }
             const node = outData.nodes && outData.nodes[it.nodeId];
             if (!node) { continue; }
             const kinds = (Array.isArray(it.assets) && it.assets.length > 0) ? it.assets.map((a) => a && a.kind) : [];
             const hasPage = kinds.length > 0 ? kinds.indexOf('page') >= 0 : !!(node.isPage && node.pageId);
+            // spec 20261208-1235-canvas-as-attachment D8: ノードのキャンバスも page と同じく md のキャンバスにする
+            const hasCanvas = kinds.length > 0 ? kinds.indexOf('canvas') >= 0 : !!nodeCanvasIdOf(node);
             const hasFile = kinds.length > 0 ? kinds.indexOf('file') >= 0 : !!node.filePath;
-            // page → file の順（node 上の並びと同じ。outliner の collectNodeAssets と一致）
+            // page → canvas → file の順（node 上の並びと同じ。outliner の collectNodeAssets と一致）
             if (hasPage) { entries.push({ nodeId: it.nodeId, kind: 'page' }); }
+            if (hasCanvas) { entries.push({ nodeId: it.nodeId, kind: 'canvas' }); }
             if (hasFile) { entries.push({ nodeId: it.nodeId, kind: 'file' }); }
         }
         const touchedNodes: string[] = [];
@@ -4101,6 +4261,17 @@ export async function attachOutNodeAssetsToMd(
                 if (!src) { return { ok: false, reason: 'skipped' }; }
                 if (!crossesLinkedfd(fileManager, [src, outPath], target)) {
                     node.isPage = false; node.pageId = null;
+                    if (touchedNodes.indexOf(en.nodeId) < 0) { touchedNodes.push(en.nodeId); }
+                }
+                return true;
+            }
+            if (en.kind === 'canvas') {
+                const cid = nodeCanvasIdOf(node);
+                if (!cid) { return { ok: false, reason: 'not_found' }; }
+                const src = postOutCanvasLinkToMd(fileManager, sender, outPath, cid, node.text, target, sidePanelFilePath, true);
+                if (!src) { return { ok: false, reason: 'skipped' }; }
+                if (!crossesLinkedfd(fileManager, [src, outPath], target)) {
+                    delete node.canvasId;
                     if (touchedNodes.indexOf(en.nodeId) < 0) { touchedNodes.push(en.nodeId); }
                 }
                 return true;
@@ -4200,6 +4371,8 @@ export function linkMdSubpageToMd(
         const target = sidePanelFilePath ? sidePanelFilePath : fileManager.getCurrentFilePath();
         if (!target || !target.endsWith('.md')) { return false; }
         if (path.resolve(payload.sourceMdPath) === path.resolve(target)) { return false; }
+        // spec 20261208-1235-canvas-as-attachment D8: md のキャンバス（`[[題]](x.canvas)`）も md のサブページと同じ道で動かす
+        if (isCanvasLinkUrl(payload.href)) { return linkMdCanvasToMd(fileManager, sender, payload, target, sidePanelFilePath); }
         let decoded: string;
         try { decoded = decodeURIComponent(payload.href); } catch { decoded = payload.href; }
         // subpage md は source md の note 内に限る（note 外への相対 href は拒否）
@@ -4403,6 +4576,10 @@ export function importMdSubpageIntoOut(
     const html = treeHtmlSink(opts?.htmlResults);
     try {
         if (!payload || !payload.href || !payload.sourceMdPath) { return false; }
+        // spec 20261208-1235-canvas-as-attachment D8: md のキャンバス → キャンバスのノード（md のサブページ → page node と同じ道）
+        if (isCanvasLinkUrl(payload.href)) {
+            return importMdCanvasIntoOut(fileManager, sender, payload, outFileId, targetNodeId, position, !!(opts && opts.asDropResult));
+        }
         let decoded: string;
         try { decoded = decodeURIComponent(payload.href); } catch { decoded = payload.href; }
         const srcMainFolder = path.dirname(resolveFilesDirForMd(payload.sourceMdPath));
@@ -4430,8 +4607,8 @@ export function importMdSubpageIntoOut(
                 position: position ?? null,
             });
         } else {
-            // .out へ page node 挿入（insertNodeAtDropPosition seam = FR-TF-14 と同じ）
-            const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+            // .out へ page node 挿入（insertNodeAtDropPosition seam = FR-TF-14 と同じ）。CAA-AC-4 flush: 保存待ちの .out を先に disk へ
+            const outData = readOutForRewrite(fileManager, outPath);
             const newNodeId = `node-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
             outData.nodes = outData.nodes || {};
             outData.nodes[newNodeId] = {
@@ -4480,7 +4657,7 @@ export function importMdFileLinkIntoOutFile(
         const outPath = resolveOutPathRef(fileManager, outFileId);
         if (!outPath) { return false; }
         const relPath = path.relative(path.dirname(outPath), entityAbs).replace(/\\/g, '/');
-        const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
         outData.nodes = outData.nodes || {};
         outData.rootIds = outData.rootIds || [];
         const newNodeId = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -4525,6 +4702,8 @@ export function linkMdLinkIntoMdItem(
         const dstMd = fileManager.getFilePathById(targetMdId);
         if (!dstMd || !dstMd.endsWith('.md') || !fs.existsSync(dstMd)) { return false; }
         if (path.resolve(dstMd) === path.resolve(payload.sourceMdPath)) { return false; }
+        // spec 20261208-1235-canvas-as-attachment D8: md のキャンバスもサブページと同じ道（対象 md の末尾へ・元のリンクを外す）
+        if (kind === 'subpage' && isCanvasLinkUrl(payload.href)) { return linkMdCanvasIntoMdItem(fileManager, sender, payload, dstMd); }
         let line: string;
         if (kind === 'subpage') {
             let decoded: string;
@@ -4557,6 +4736,570 @@ export function linkMdLinkIntoMdItem(
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// spec 20261208-1235-canvas-as-attachment: キャンバスを md のサブページ・ノードのページと同じ道で作る・開く・動かす（D6 / D7 / D8）
+//
+// 決まり（md のサブページ・ノードのページの道と同じ規則 — 「参照」の表）:
+//   - 同じ note の中・linkedfd の境界をまたがない = 移動（キャンバスのファイルはそのまま。ツリーの項目・md のリンク・ノードの欄を付け替える）
+//   - 別の note = 写す（D3: 画像・ファイルも。複製 = 新しい id / 移動 = 移動先で空いていれば同じ id）。元はそのまま（Clean Unused Files が回収）
+//   - linkedfd の境界をまたぐ = 複製（元を消さない — L-20261027-linkedfd-dnd-deleted-source）
+//   - 値は webview の payload でなく disk（.out のノード・md の本文・台帳）から読む
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 2 つのフォルダが同じか（字面が違っても実体が同じなら同じ） */
+function sameDirAbs(a: string, b: string): boolean {
+    if (path.resolve(a) === path.resolve(b)) { return true; }
+    try { return fs.realpathSync.native(a) === fs.realpathSync.native(b); } catch { return false; }
+}
+
+/** 普通のファイルか */
+function isPlainFile(p: string | null | undefined): p is string {
+    try { return !!p && fs.statSync(p).isFile(); } catch { return false; }
+}
+
+/**
+ * md（targetMd）に置くキャンバスを決める。キャンバス（srcAbs — srcNoteDir の直下）が md の note にあり、linkedfd の境界もまたがなければ
+ * そのまま（inPlace）。ほかは md の note の直下へ写す（mode 'copy' = 新しい id / 'move' = 空いていれば同じ id。linkedfd をまたぐときは
+ * いつも複製）。写せなければ null
+ */
+function placeCanvasForMd(
+    fileManager: NotesFileManager,
+    srcAbs: string,
+    srcNoteDir: string,
+    targetMd: string,
+    mode: 'copy' | 'move',
+    boundarySrcs: Array<string | null | undefined>,
+): { abs: string; inPlace: boolean; crossBoundary: boolean } | null {
+    const dstNote = canvasNoteDirForMd(targetMd, fileManager.getMainFolderPath());
+    const crossBoundary = crossesLinkedfd(fileManager, boundarySrcs, targetMd);
+    if (sameDirAbs(dstNote, srcNoteDir) && !crossBoundary) { return { abs: srcAbs, inPlace: true, crossBoundary }; }
+    const r = copyCanvasAsAttachment(srcAbs, dstNote, { keepId: mode === 'move' && !crossBoundary, srcNoteDir });
+    return r ? { abs: r.abs, inPlace: false, crossBoundary } : null;
+}
+
+/** insertSubpageLink（md のサブページのリンクを入れる指示 — webview の受け口は同じ）のキャンバス版 */
+function postCanvasSubpageLink(sender: NotesSender, targetMd: string, canvasAbs: string, title: string, sidePanelFilePath: string | null | undefined, asBlock?: boolean): void {
+    const msg: Record<string, unknown> = {
+        type: 'insertSubpageLink',
+        markdownPath: relCanvasUrl(path.dirname(targetMd), canvasAbs),
+        title: canvasSubpageLabel(title),
+        // webview への合図: md の中でキャンバスの絵を出す（markdownPath の .canvas でも分かる）
+        canvas: true,
+    };
+    if (sidePanelFilePath) { msg.sidePanelFilePath = sidePanelFilePath; }
+    if (asBlock) { msg.asBlock = true; }
+    sender.postMessage(msg);
+}
+
+/**
+ * D6: md（メイン・サイドパネル）の Cmd+/ の「キャンバスを足す」— md の note の直下に新しいキャンバスを作る（台帳には入れない — D1）。
+ * 返す relativePath = md の場所からの相対（webview がカーソルの所に `[[題]](relativePath)` を入れる）。md でない・無い・書けなければ null
+ */
+export function createCanvasForMd(
+    fileManager: NotesFileManager,
+    mdPath: string,
+    title: string,
+): { relativePath: string; canvasId: string; title: string; filePath: string } | null {
+    if (!mdPath || !/\.(md|markdown)$/i.test(mdPath) || !isPlainFile(mdPath)) { return null; }
+    const main = fileManager.getMainFolderPath();
+    const noteDir = canvasNoteDirForMd(mdPath, main);
+    const label = canvasSubpageLabel(title, '');
+    let created: { id: string; filePath: string } | null;
+    if (sameDirAbs(noteDir, main)) {
+        created = fileManager.createAttachedCanvasFile(label || 'Untitled');
+    } else {
+        const r = createAttachedCanvasFileAt(noteDir, label || 'Untitled');
+        created = r ? { id: r.id, filePath: r.abs } : null;
+    }
+    if (!created) { return null; }
+    return { relativePath: relCanvasUrl(path.dirname(mdPath), created.filePath), canvasId: created.id, title: label || 'Untitled', filePath: created.filePath };
+}
+
+/**
+ * D6: ノードの「キャンバスにする」・`@canvas` — webview がノードに書いた canvasId のキャンバスを .out の note の直下に作る
+ * （makePage → createPageMdFile と同じ順）。id は新しく作る形でまだ無いものだけ
+ */
+export function createCanvasForNode(fileManager: NotesFileManager, canvasId: unknown, title: unknown): { id: string; filePath: string } | null {
+    if (!isNewCanvasId(canvasId)) { return null; }
+    const cur = fileManager.getCurrentFilePath();
+    const outDir = cur && cur.endsWith('.out') ? path.dirname(cur) : fileManager.getMainFolderPath();
+    const t = String(title || '').split('\n')[0].trim() || 'Untitled';
+    if (sameDirAbs(outDir, fileManager.getMainFolderPath())) { return fileManager.createAttachedCanvasFile(t, canvasId); }
+    const r = createAttachedCanvasFileAt(outDir, t, canvasId);
+    return r ? { id: r.id, filePath: r.abs } : null;
+}
+
+/** 開くキャンバス（D7）: 絶対パスと、どの note のものか（この note / 登録した別の note / どこでもない） */
+export interface CanvasOpenTarget {
+    abs: string;
+    canvasId: string;
+    /** 'this' = この note の直下 / 'other' = 登録した別の note の直下（その note の画面で開く） / 'outside' = note の外 */
+    where: 'this' | 'other' | 'outside';
+    noteFolder: string | null;
+}
+
+/**
+ * D7: 開くキャンバスを決める（md の中のキャンバス — fromPath = md・href / ノードのキャンバス — canvasId・.out の dir）。
+ * 外から来る値（href・canvasId）は note の直下に収める。無い・形が違うものは null。
+ * href が In-App のキャンバスのリンク（fractal://note/{folder}/canvas/{id} — 正典 parseFractalLink。2026-12-13 レビュー: md の In-App のキャンバスの
+ * リンクの新しいタブ）なら fromPath は使わない。note は fractal.navigateInAppLink と同じ決め方（folders の最初の同じ名前のフォルダ）で、この note なら
+ * その直下のキャンバス（getCanvasFilePath — 直下に収める・実体のあるものだけ）/ ほかの note なら 'other'（その note の画面で開く — 今までどおり navigate）
+ */
+export function resolveCanvasOpenTarget(
+    fileManager: NotesFileManager,
+    folders: string[],
+    msg: { fromPath?: unknown; href?: unknown; canvasId?: unknown; outFileKey?: unknown },
+): CanvasOpenTarget | null {
+    const main = path.resolve(fileManager.getMainFolderPath());
+    let abs: string | null = null;
+    if (typeof msg.href === 'string' && /^fractal:\/\//i.test(msg.href)) {
+        let parsed: { noteFolderName?: string; canvasId?: string } | null = null;
+        try { parsed = InAppLinkCjs.parseFractalLink(msg.href); } catch { parsed = null; }
+        if (!parsed || !isCanvasIdSegment(parsed.canvasId) || typeof parsed.noteFolderName !== 'string') { return null; }
+        const name = parsed.noteFolderName;
+        const folder = folders.find((f) => path.basename(path.resolve(f)) === name) || (path.basename(main) === name ? main : null);
+        if (!folder) { return null; }
+        if (sameDirAbs(folder, main)) {
+            const p = fileManager.getCanvasFilePath(parsed.canvasId);
+            if (!p || !isPlainFile(p) || !fileManager.isNoteCanvasPath(p)) { return null; }
+            return { abs: p, canvasId: parsed.canvasId, where: 'this', noteFolder: main };
+        }
+        return { abs: path.join(path.resolve(folder), `${parsed.canvasId}.canvas`), canvasId: parsed.canvasId, where: 'other', noteFolder: path.resolve(folder) };
+    }
+    if (typeof msg.href === 'string' && msg.href && typeof msg.fromPath === 'string' && msg.fromPath) {
+        abs = resolveCanvasLinkFromMd(msg.fromPath, msg.href, canvasNoteDirForMd(msg.fromPath, main));
+    } else if (isCanvasIdSegment(msg.canvasId)) {
+        // ノードのキャンバスは .out の dir の直下（開いている .out — webview の言うパスは使わない）
+        const cur = fileManager.getCurrentFilePath();
+        const outDir = cur && cur.endsWith('.out') ? path.dirname(path.resolve(cur)) : main;
+        const p = path.join(outDir, `${msg.canvasId}.canvas`);
+        abs = isPlainFile(p) ? p : null;
+    }
+    if (!abs || !isPlainFile(abs)) { return null; }
+    const dir = path.dirname(path.resolve(abs));
+    const canvasId = path.basename(abs).replace(/\.canvas$/i, '');
+    if (sameDirAbs(dir, main) && fileManager.isNoteCanvasPath(path.join(main, path.basename(abs)))) {
+        return { abs: path.join(main, path.basename(abs)), canvasId, where: 'this', noteFolder: main };
+    }
+    const other = folders.find((f) => sameDirAbs(f, dir));
+    if (other) { return { abs, canvasId, where: 'other', noteFolder: path.resolve(other) }; }
+    return { abs, canvasId, where: 'outside', noteFolder: null };
+}
+
+/**
+ * D7: キャンバスを開く。この note のもの: 今のタブ（webview の notesNavigateInAppLink → タブの openFile — 戻るで元の md・outliner へ）/
+ * 新しいタブ（openInWebviewTab kind 'canvas'）。登録した別の note のもの: その note の画面で開く（In-App リンク — この画面では
+ * 保存できない）。note の外: VS Code の canvas のエディタ（openFileInEditor）
+ */
+export function openCanvasTarget(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    platform: NotesPlatformActions,
+    target: CanvasOpenTarget,
+    newTab: boolean,
+): void {
+    if (target.where === 'this') {
+        fileManager.flushSave();
+        if (newTab) {
+            if (!platform.openFileInWebviewTab || platform.openFileInWebviewTab(target.abs) === false) {
+                sender.postMessage({ type: 'openInWebviewTab', filePath: target.abs, kind: 'canvas' });
+            }
+        } else {
+            sender.postMessage({ type: 'notesNavigateInAppLink', mdFilePath: target.abs });
+        }
+        return;
+    }
+    if (target.where === 'other' && target.noteFolder) {
+        platform.navigateInAppLink?.(InAppLinkCjs.buildCanvasLink(path.basename(target.noteFolder), target.canvasId));
+        return;
+    }
+    platform.openFileInEditor(target.abs);
+}
+
+/**
+ * D8: ツリーのキャンバス 1 件 → 開いている md editor（main / sidepanel）。treeMdItemToMdEditor と同じ受け口（insertSubpageLink）。
+ * 同じ note = その md のキャンバスにしてツリーから外す（移動）/ 別の note・linkedfd = 新しい id で写して入れ、ツリーは残す（D8）。
+ * keepSource = ツリーの cmd+c（複製したものを渡す側が決める）。asBlock = 複数件（1 行 1 リンク）
+ */
+export function treeCanvasItemToMdEditor(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    canvasItemId: string,
+    targetMdPath: string,
+    keepSource?: boolean,
+    asBlock?: boolean,
+): boolean | { ok: false; reason: string } {
+    const item: any = fileManager.getStructure().items[canvasItemId];
+    if (!item || item.type !== 'file' || item.ext !== 'canvas') { return { ok: false, reason: 'not_found' }; }
+    const srcAbs = fileManager.getCanvasFilePath(canvasItemId);
+    if (!isPlainFile(srcAbs)) { return { ok: false, reason: 'not_found' }; }
+    if (!targetMdPath || !/\.(md|markdown)$/i.test(targetMdPath)) { return false; }
+    try {
+        const placed = placeCanvasForMd(fileManager, srcAbs, fileManager.getMainFolderPath(), targetMdPath, 'copy', [srcAbs]);
+        if (!placed) { return { ok: false, reason: 'transfer_failed' }; }
+        postCanvasSubpageLink(sender, targetMdPath, placed.abs, String(item.title || readCanvasTitle(srcAbs) || ''), targetMdPath, asBlock);
+        // 同じ note: ツリーから外す（md のキャンバスになる — ファイルはそのまま）。別の note・linkedfd: 写したのでツリーは残す
+        if (placed.inPlace && !keepSource) {
+            fileManager.unregisterCanvasFromStructureOnly(canvasItemId);
+            sendFileListWithStructure(fileManager, sender);
+        }
+        return true;
+    } catch (e) {
+        console.error('[Notes] treeCanvasItemToMdEditor error:', e);
+        return false;
+    }
+}
+
+/**
+ * D8: ツリーのキャンバス → ツリーの md 行（中央帯）。対象 md の末尾に `[[題]](rel)` を書き足し（disk 直書き — treeMdLinkIntoMd と同じ）、
+ * ツリーから外す（同じ note の中の移動）
+ */
+export function treeCanvasLinkIntoMd(fileManager: NotesFileManager, sender: NotesSender, canvasItemId: string, targetMdId: string): boolean {
+    try {
+        const item: any = fileManager.getStructure().items[canvasItemId];
+        if (!item || item.type !== 'file' || item.ext !== 'canvas') { return false; }
+        const srcAbs = fileManager.getCanvasFilePath(canvasItemId);
+        const dstMd = fileManager.getFilePathById(targetMdId);
+        if (!isPlainFile(srcAbs) || !dstMd || !dstMd.endsWith('.md') || !isPlainFile(dstMd)) { return false; }
+        const title = String(item.title || readCanvasTitle(srcAbs) || '');
+        appendLineToMd(dstMd, buildCanvasSubpageLink(title, relCanvasUrl(path.dirname(dstMd), srcAbs)));
+        fileManager.unregisterCanvasFromStructureOnly(canvasItemId);
+        sendFileListWithStructure(fileManager, sender);
+        return true;
+    } catch (e) {
+        console.error('[Notes] treeCanvasLinkIntoMd error:', e);
+        return false;
+    }
+}
+
+/**
+ * D8: ツリーのキャンバス → outliner の drop 位置 / ツリーの .out 行（位置なし = root 先頭）。正典 importCanvasItemIntoOutCore
+ * （同じ note = ノードのキャンバスにしてツリーから外す — 移動）。開いている .out なら updateData（md → page node と同じ — notesImportMdIntoOut）
+ */
+export function treeCanvasImportIntoOut(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    canvasItemId: string,
+    targetOutId: string,
+    targetNodeId?: string | null,
+    position?: string | null,
+): boolean {
+    try {
+        const r = importCanvasItemIntoOutCore(fileManager, canvasItemId, targetOutId, targetNodeId ?? null, position ?? null);
+        if (!r) { return false; }
+        if (fileManager.getCurrentFilePath() === r.outFilePath) {
+            fileManager.openFile(r.outFilePath);
+            sender.postMessage({ type: 'updateData', kind: 'out', data: r.outData, fileChangeId: fileManager.getFileChangeId(), outFileKey: r.outFilePath });
+        }
+        sendFileListWithStructure(fileManager, sender);
+        return true;
+    } catch (e) {
+        console.error('[Notes] treeCanvasImportIntoOut error:', e);
+        return false;
+    }
+}
+
+/**
+ * D8: ノードのキャンバス 1 件 → md editor へ `[[題]](rel)` の挿入指示（postOutPageLinkToMd のキャンバス版。.out は触らない）。
+ * 同じ note = そのキャンバスを指す / 別の note = 写す（移動 — 空いていれば同じ id）/ linkedfd = 複製。
+ * 開いている md 自身は除く必要が無い（キャンバスは md ではない）
+ * @returns 元のキャンバスの絶対パス（境界の判定に使う）/ null = 無い・写せない
+ */
+function postOutCanvasLinkToMd(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    outPath: string,
+    canvasId: string,
+    titleHint: unknown,
+    target: string,
+    sidePanelFilePath: string | null | undefined,
+    asBlock: boolean,
+): string | null {
+    const outDir = path.dirname(path.resolve(outPath));
+    const srcAbs = path.join(outDir, `${canvasId}.canvas`);
+    if (!isCanvasIdSegment(canvasId) || !isPlainFile(srcAbs)) { return null; }
+    const placed = placeCanvasForMd(fileManager, srcAbs, outDir, target, 'move', [srcAbs, outPath]);
+    if (!placed) { return null; }
+    const title = readCanvasTitle(srcAbs) || String(titleHint || '').split('\n')[0];
+    postCanvasSubpageLink(sender, target, placed.abs, title, sidePanelFilePath, asBlock);
+    return srcAbs;
+}
+
+/**
+ * D8: outliner のキャンバスのノード → md editor（main / sidepanel）。importOutPageNodeToMd と同じ: md へリンクを入れ、元のノードからは
+ * キャンバスを外す（canvasId と文字を外す — ノード・子は残す）。linkedfd の境界をまたぐなら元を残す（複製）
+ */
+export function importOutCanvasNodeToMd(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    payload: { outFileKey: string; nodeId: string; canvasId?: string; title?: string },
+    sidePanelFilePath?: string | null,
+): boolean {
+    try {
+        if (!payload || !payload.outFileKey || !payload.nodeId) { return false; }
+        const target = sidePanelFilePath ? sidePanelFilePath : fileManager.getCurrentFilePath();
+        if (!target || !target.endsWith('.md')) { return false; }
+        const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
+        if (!outPath) { return false; }
+        const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
+        const node = outData.nodes && outData.nodes[payload.nodeId];
+        const cid = nodeCanvasIdOf(node);   // disk の node から（webview の canvasId を信じない）
+        if (!cid) { return false; }
+        const src = postOutCanvasLinkToMd(fileManager, sender, outPath, cid, node.text, target, sidePanelFilePath, false);
+        if (!src) { return false; }
+        if (!crossesLinkedfd(fileManager, [src, outPath], target)) {
+            delete node.canvasId;
+            node.text = '';
+            writeOutAndEcho(fileManager, sender, outPath, outData);
+        }
+        return true;
+    } catch (e) {
+        console.error('[Notes] importOutCanvasNodeToMd error:', e);
+        return false;
+    }
+}
+
+/**
+ * D8: outliner のキャンバスのノード → ツリー（root / フォルダ / 行の前後）。正典 importOutCanvasNodeAsTreeItemCore（page node → md item の
+ * notesImportOutPageNodeAsMd と同じ: 同じ note = そのままツリーの項目に・元のノードの canvasId と文字を外す）
+ */
+export function importOutCanvasNodeToTree(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    payload: { outFileKey: string; nodeId: string; canvasId?: string; title?: string },
+    parentId: string | null,
+    index: number,
+): boolean {
+    try {
+        const outPath = payload && payload.outFileKey ? resolveOutPathRef(fileManager, payload.outFileKey) : null;
+        if (!outPath) { return false; }
+        const r = importOutCanvasNodeAsTreeItemCore(fileManager, { ...payload, outFileKey: outPath }, parentId, index, { clearSourceNode: true });
+        if (!r) { return false; }
+        if (r.clearedOutData && fileManager.getCurrentFilePath() === outPath) {
+            fileManager.openFile(outPath);
+            sender.postMessage({ type: 'updateData', kind: 'out', data: r.clearedOutData, fileChangeId: fileManager.getFileChangeId(), outFileKey: outPath });
+        }
+        sendFileListWithStructure(fileManager, sender);
+        return true;
+    } catch (e) {
+        console.error('[Notes] importOutCanvasNodeToTree error:', e);
+        return false;
+    }
+}
+
+/**
+ * D8: md のキャンバスのリンクの先（元の md の note の直下のキャンバス — note の外・無いものは null）と、その note
+ */
+function resolveMdCanvasLink(fileManager: NotesFileManager, payload: { href: string; sourceMdPath: string }): { abs: string; srcNote: string } | null {
+    if (!payload || !payload.href || !payload.sourceMdPath || !isCanvasLinkUrl(payload.href)) { return null; }
+    const srcNote = canvasNoteDirForMd(payload.sourceMdPath, fileManager.getMainFolderPath());
+    const abs = resolveCanvasLinkFromMd(payload.sourceMdPath, payload.href, srcNote);
+    return abs ? { abs, srcNote } : null;
+}
+
+/**
+ * D8: ツリーへキャンバスの実体を 1 件足す（registerMdEntityIntoTree のキャンバス版）。移動 = この note の直下のキャンバスをそのまま台帳へ /
+ * それ以外 = この note の直下へ写して足す（複製 = 新しい id）
+ */
+function registerCanvasEntityIntoTree(
+    fileManager: NotesFileManager,
+    abs: string,
+    titleHint: string,
+    parentId: string | null,
+    index: number,
+    move: boolean,
+    srcNoteDir?: string | null,
+): { ok: boolean; reason?: string } {
+    if (!isPlainFile(abs)) { return { ok: false, reason: 'not_found' }; }
+    const main = fileManager.getMainFolderPath();
+    const title = readCanvasTitle(abs) || titleHint || 'Untitled';
+    const id = canvasIdInNoteRoot(abs, main);
+    if (move && id && !fileManager.getStructure().items[id]) {
+        return fileManager.registerExistingCanvasFile(id, title, parentId, index) ? { ok: true } : { ok: false, reason: 'already_registered' };
+    }
+    const r = copyCanvasAsAttachment(abs, main, { srcNoteDir: srcNoteDir || path.dirname(abs), items: fileManager.getStructure().items });
+    if (!r) { return { ok: false, reason: 'transfer_failed' }; }
+    return fileManager.registerExistingCanvasFile(r.id, title, parentId, index) ? { ok: true } : { ok: false, reason: 'transfer_failed' };
+}
+
+/**
+ * D8: md のキャンバスのリンク（`[[題]](x.canvas)`）→ ツリー（registerSubpageFromMdCore のキャンバス版）。同じ note = そのキャンバスを
+ * ツリーの項目にして元の md からリンクを外す（移動）/ 別の note = 写して足し、元の md からリンクを外す / linkedfd の中の md = 写して足し、
+ * リンクは残す（複製）
+ */
+export function registerCanvasFromMdLinkCore(
+    fileManager: NotesFileManager,
+    payload: { href: string; sourceMdPath: string; title?: string },
+    parentId: string | null,
+    index: number,
+    sender: NotesSender,
+): boolean {
+    try {
+        const src = resolveMdCanvasLink(fileManager, payload);
+        if (!src) { return false; }
+        const main = fileManager.getMainFolderPath();
+        const crossBoundary = crossesLinkedfdBoundary(linkedfdRootsOf(fileManager), payload.sourceMdPath, main);
+        const sameNote = sameDirAbs(src.srcNote, main) && !crossBoundary;
+        const r = registerCanvasEntityIntoTree(fileManager, src.abs, String(payload.title || ''), parentId, index, sameNote, src.srcNote);
+        if (!r.ok) { return false; }
+        sendFileListWithStructure(fileManager, sender);
+        if (crossBoundary) { return true; }
+        removeMdAnchorAndEcho(payload.sourceMdPath, payload.href, sender, 'subpage');
+        return true;
+    } catch (e) {
+        console.error('[Notes] registerCanvasFromMdLinkCore error:', e);
+        return false;
+    }
+}
+
+/**
+ * D8: md のキャンバスのリンク → 別の md editor（linkMdSubpageToMd のキャンバス版 — insertSubpageLink）。同じ note = そのキャンバスを指して
+ * 元の md からリンクを外す（移動）/ 別の note = 写して（空いていれば同じ id）元のリンクを外す / linkedfd をまたぐ = 複製（元のリンクを残す）
+ */
+function linkMdCanvasToMd(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    payload: { href: string; sourceMdPath: string; title?: string },
+    target: string,
+    sidePanelFilePath: string | null | undefined,
+): boolean {
+    const src = resolveMdCanvasLink(fileManager, payload);
+    if (!src) { return false; }
+    const placed = placeCanvasForMd(fileManager, src.abs, src.srcNote, target, 'move', [payload.sourceMdPath, src.abs]);
+    if (!placed) { return false; }
+    postCanvasSubpageLink(sender, target, placed.abs, readCanvasTitle(src.abs) || String(payload.title || ''), sidePanelFilePath);
+    if (placed.crossBoundary) { return true; }
+    removeMdAnchorAndEcho(payload.sourceMdPath, payload.href, sender, 'subpage');
+    return true;
+}
+
+/**
+ * D8: md のキャンバスのリンク → outliner の drop 位置 / ツリーの .out 行（importMdSubpageIntoOut のキャンバス版）。キャンバスが .out の note
+ * の直下にあればそのまま指すノード（移動）、ほかは .out の note の直下へ写す（別の note = 空いていれば同じ id / linkedfd = 複製）。
+ * asDropResult = dropFilesResult（kind 'canvas'）を返す（webview がノードを入れる — 複数のリンクの batch）
+ */
+function importMdCanvasIntoOut(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    payload: { href: string; sourceMdPath: string; title?: string },
+    outFileId: string,
+    targetNodeId: string | null,
+    position: string | null,
+    asDropResult: boolean,
+): boolean {
+    const src = resolveMdCanvasLink(fileManager, payload);
+    if (!src) { return false; }
+    const outPath = resolveOutPathRef(fileManager, outFileId);
+    if (!outPath) { return false; }
+    const outDir = path.dirname(path.resolve(outPath));
+    const crossBoundary = crossesLinkedfd(fileManager, [payload.sourceMdPath, src.abs], outPath);
+    let canvasId = canvasIdInNoteRoot(src.abs, outDir);
+    if (!canvasId || crossBoundary) {
+        const r = copyCanvasAsAttachment(src.abs, outDir, { keepId: !crossBoundary, srcNoteDir: src.srcNote });
+        if (!r) { return false; }
+        canvasId = r.id;
+    }
+    const title = (readCanvasTitle(src.abs) || String(payload.title || '') || canvasId).trim();
+    if (asDropResult) {
+        sender.postMessage({
+            type: 'dropFilesResult',
+            results: [{ kind: 'canvas', ok: true, title, canvasId }],
+            targetNodeId: targetNodeId ?? null,
+            position: position ?? null,
+        });
+    } else {
+        const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
+        const newNodeId = `node-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        outData.nodes = outData.nodes || {};
+        outData.rootIds = outData.rootIds || [];
+        outData.nodes[newNodeId] = buildCanvasNode(newNodeId, canvasId, title);
+        insertNodeAtDropPosition(outData, newNodeId, targetNodeId, position);
+        fs.writeFileSync(outPath, JSON.stringify(outData, null, 2), 'utf8');
+        if (fileManager.getCurrentFilePath() === outPath) {
+            fileManager.openFile(outPath);
+            sender.postMessage({ type: 'updateData', kind: 'out', data: outData, fileChangeId: fileManager.getFileChangeId(), outFileKey: outPath });
+        }
+    }
+    if (crossBoundary) { return true; }
+    removeMdAnchorAndEcho(payload.sourceMdPath, payload.href, sender, 'subpage');
+    return true;
+}
+
+/**
+ * D8: md のキャンバスのリンク → ツリーの md 行（linkMdLinkIntoMdItem の subpage のキャンバス版 — 末尾へ disk 直書き）。
+ * 別の note から = 写す（移動 — 空いていれば同じ id）。linkedfd をまたぐ = 複製（元のリンクを残す）
+ */
+function linkMdCanvasIntoMdItem(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    payload: { href: string; sourceMdPath: string; title?: string },
+    dstMd: string,
+): boolean {
+    const src = resolveMdCanvasLink(fileManager, payload);
+    if (!src) { return false; }
+    const placed = placeCanvasForMd(fileManager, src.abs, src.srcNote, dstMd, 'move', [payload.sourceMdPath, src.abs]);
+    if (!placed) { return false; }
+    appendLineToMd(dstMd, buildCanvasSubpageLink(readCanvasTitle(src.abs) || String(payload.title || ''), relCanvasUrl(path.dirname(dstMd), placed.abs)));
+    if (placed.crossBoundary) { return true; }
+    removeMdAnchorAndEcho(payload.sourceMdPath, payload.href, sender, 'subpage');
+    return true;
+}
+
+/** D10: md の中の絵（止まった SVG）に要るキャンバスの中身の上限（超えたものは「開けません」のカード） */
+const CANVAS_PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
+/** D10: 1 回の頼みで返すキャンバスの数の上限（md の中の絵が多くても一度に読み過ぎない） */
+const CANVAS_PREVIEW_MAX_ITEMS = 50;
+/** D10: 1 枚の絵で題を引くリンクカードの数の上限（多い分は種類だけで描く — webview の renderStaticSvg） */
+const CANVAS_PREVIEW_MAX_LINKS = 200;
+
+/**
+ * D10: md の中のキャンバスの絵の材料（webview の canvas-render が正典 canvas-model で読んで止まった SVG に描く）。
+ * href = md の本文の URL（fromPath = その md）。この note・登録した note の直下のキャンバスだけ。画像は data URL（正典
+ * readCanvasExportImages — キャンバスのフォルダ・note の images/ の中の画像の形のものだけ）
+ * @returns href ごとに { status: 'ok' | 'missing' | 'unreadable' | 'too-large', content?, title, filePath?, images }
+ */
+export async function readCanvasPreviews(
+    fileManager: NotesFileManager,
+    folders: string[],
+    fromPath: string,
+    hrefs: unknown[],
+): Promise<Array<{ href: string; status: 'ok' | 'missing' | 'unreadable' | 'too-large'; filePath?: string; title: string; content?: string; images: Array<{ src: string; dataUrl?: string; error?: string }>; links?: unknown[] }>> {
+    const out: Array<{ href: string; status: 'ok' | 'missing' | 'unreadable' | 'too-large'; filePath?: string; title: string; content?: string; images: Array<{ src: string; dataUrl?: string; error?: string }>; links?: unknown[] }> = [];
+    const list = (Array.isArray(hrefs) ? hrefs : []).filter((h): h is string => typeof h === 'string' && !!h).slice(0, CANVAS_PREVIEW_MAX_ITEMS);
+    for (const href of list) {
+        const target = resolveCanvasOpenTarget(fileManager, folders, { fromPath, href });
+        if (!target || target.where === 'outside') { out.push({ href, status: 'missing', title: '', images: [] }); continue; }
+        let st: fs.Stats;
+        try { st = fs.statSync(target.abs); } catch { out.push({ href, status: 'missing', title: '', images: [] }); continue; }
+        if (st.size > CANVAS_PREVIEW_MAX_BYTES) { out.push({ href, status: 'too-large', filePath: target.abs, title: '', images: [] }); continue; }
+        let content: string;
+        try { content = fs.readFileSync(target.abs, 'utf8'); } catch { out.push({ href, status: 'unreadable', filePath: target.abs, title: '', images: [] }); continue; }
+        const parsed = parseCanvasText(content);
+        if (!parsed.ok || !parsed.canvas) { out.push({ href, status: 'unreadable', filePath: target.abs, title: '', images: [] }); continue; }
+        const title = typeof parsed.canvas.title === 'string' ? parsed.canvas.title : '';
+        let images: Array<{ src: string; dataUrl?: string; error?: string }> = [];
+        try {
+            const srcs = canvasModelCjs.listImageSrcs(parsed.canvas) as unknown[];
+            if (srcs.length > 0) {
+                const noteDir = target.noteFolder || path.dirname(target.abs);
+                images = await readCanvasExportImages(target.abs, [noteDir, path.join(noteDir, 'images')], srcs);
+            }
+        } catch (e) {
+            console.error('[NotesMessageHandler] readCanvasPreviews images failed:', e);
+        }
+        // リンクカードの題・種類（正典 resolveCanvasLinks — キャンバスの画面のリンクカードと同じ引き方。webview の絵が「リンクの題」を描く）
+        let links: unknown[] = [];
+        try {
+            const urls = (canvasModelCjs.listLinks(parsed.canvas) as string[]).slice(0, CANVAS_PREVIEW_MAX_LINKS);
+            if (urls.length > 0) { links = resolveCanvasLinks(folders, urls); }
+        } catch (e) {
+            console.error('[NotesMessageHandler] readCanvasPreviews links failed:', e);
+        }
+        out.push({ href, status: 'ok', filePath: target.abs, title, content, images, links });
+    }
+    return out;
+}
+
 // ── W3: md の 📎 / subpage リンクの複数ドラッグ（1 回の drop = host への message 1 本） ──
 // webview の dragstart（editor.js）が範囲選択の中のリンクを全部積み、受け手が mergeMdLinksBySeq で選択順に
 // 並べた `{ sourceMdPath, items:[{kind,href,title?}] }` を 1 回だけ送ってくる。ここでは**既存の単一経路を
@@ -4580,9 +5323,10 @@ export function normalizeMdLinkBatch(raw: unknown): { sourceMdPath: string; item
     const items: MdLinkBatchItem[] = [];
     if (sourceMdPath && Array.isArray(p.items)) {
         for (const x of p.items as Array<Record<string, unknown>>) {
-            if (!x || (x.kind !== 'file' && x.kind !== 'subpage')) { continue; }
+            // spec 20261208-1235-canvas-as-attachment D4: md のキャンバス（`[[題]](x.canvas)`）はサブページと同じ形 — 'canvas' と書いて来ても subpage
+            if (!x || (x.kind !== 'file' && x.kind !== 'subpage' && x.kind !== 'canvas')) { continue; }
             if (typeof x.href !== 'string' || !x.href) { continue; }
-            const it: MdLinkBatchItem = { kind: x.kind, href: x.href };
+            const it: MdLinkBatchItem = { kind: x.kind === 'canvas' ? 'subpage' : x.kind, href: x.href };
             if (typeof x.title === 'string') { it.title = x.title; }
             items.push(it);
         }
@@ -4642,23 +5386,129 @@ export async function importMdLinksIntoOutBatch(
     deps: MdLinkBatchDeps
 ): Promise<{ verdict: BatchLimitVerdict; outcome: BatchOutcome }> {
     const { sourceMdPath, items } = normalizeMdLinkBatch(batch);
+    const collect = dropResultCollector(sender);   // 元リンクの除去エコー（removeFileLink 等）はそのまま通す
+    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
+    try {
+        const r = await runPlatformBatch(items, (it) => (it.kind === 'file'
+            ? importMdFileLinkIntoOut(fileManager, collect.sender, { href: it.href, sourceMdPath }, outFileId, null, null, { htmlResults })
+            : importMdSubpageIntoOut(fileManager, collect.sender, { href: it.href, sourceMdPath, title: it.title }, outFileId, null, null, { asDropResult: true, htmlResults })), deps);
+        notifyHtmlAssetResults(htmlResults);
+        return r;
+    } finally {
+        deliverDropResults(fileManager, sender, outFileId, collect.results, targetNodeId, position);
+    }
+}
+
+// ── CAA-AC-4 mixed-drop: 開いている outliner の drop 位置へ 1 回の操作で何件も入れる道の受け皿（1 本の dropFilesResult） ──
+
+/**
+ * CAA-AC-4 mixed-drop: 1 件ずつの道が post する dropFilesResult の結果を捕まえる sender（ほかの message — ツリーの一覧の再送・元リンクの
+ * 除去エコー — はそのまま通す）。集めた結果は deliverDropResults で 1 本にして届ける
+ */
+function dropResultCollector(sender: NotesSender): { sender: NotesSender; results: unknown[] } {
     const results: unknown[] = [];
-    const collectSender: NotesSender = {
-        postMessage: (m: unknown) => {
-            const msg = m as { type?: string; results?: unknown[] } | null;
-            if (msg && msg.type === 'dropFilesResult') { results.push(...(msg.results || [])); return; }
-            sender.postMessage(m);   // 元リンクの除去エコー（removeFileLink 等）はそのまま
+    return {
+        results,
+        sender: {
+            postMessage: (m: unknown) => {
+                const msg = m as { type?: string; results?: unknown[] } | null;
+                if (msg && msg.type === 'dropFilesResult') { results.push(...(msg.results || [])); return; }
+                sender.postMessage(m);
+            },
         },
     };
-    const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746: batch = 1 回の操作。HTML の通知はループの後に 1 回
-    const r = await runPlatformBatch(items, (it) => (it.kind === 'file'
-        ? importMdFileLinkIntoOut(fileManager, collectSender, { href: it.href, sourceMdPath }, outFileId, null, null, { htmlResults })
-        : importMdSubpageIntoOut(fileManager, collectSender, { href: it.href, sourceMdPath, title: it.title }, outFileId, null, null, { asDropResult: true, htmlResults })), deps);
-    notifyHtmlAssetResults(htmlResults);
-    if (results.length > 0) {
-        sender.postMessage({ type: 'dropFilesResult', results, targetNodeId: targetNodeId ?? null, position: position ?? null });
+}
+
+/**
+ * CAA-AC-4 mixed-drop: 集めた結果を 1 本の dropFilesResult で開いている outliner へ届ける（webview が選択順に 1 回の model の変更で
+ * 入れる = undo 1 回。1 件目は落とした所、2 件目からは前の 1 件のすぐ後ろ）。
+ * 届け先の .out がもう開いていないとき（件数の確かめの間にほかのファイルへ切り替えた等）は、webview へ送らずに host がその .out へ
+ * 同じ並びで書く（正典 insertDropResultsIntoOutData）— 1 件ずつの道はツリー・元の md から外し終えているので、入れないとどこからも
+ * 指されなくなる（ほかのファイルの model に入れてもいけない）
+ */
+function deliverDropResults(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    outFileId: string,
+    results: unknown[],
+    targetNodeId: string | null | undefined,
+    position: string | null | undefined,
+): void {
+    if (results.length === 0) { return; }
+    const outPath = resolveOutPathRef(fileManager, outFileId);
+    if (outPath && fileManager.getCurrentFilePath() !== outPath) {
+        try {
+            const outData = readOutForRewrite(fileManager, outPath);
+            insertDropResultsIntoOutData(outData, results, targetNodeId, position);
+            fs.writeFileSync(outPath, JSON.stringify(outData, null, 2), 'utf8');
+        } catch (e) {
+            console.error('[Notes] deliverDropResults: could not write the drop into the closed .out:', outPath, e);
+        }
+        return;
     }
-    return r;
+    sender.postMessage({ type: 'dropFilesResult', results, targetNodeId: targetNodeId ?? null, position: position ?? null });
+}
+
+/**
+ * CAA-AC-4 mixed-drop: ツリーの項目 1 件 → 開いている outliner の drop 位置の dropFilesResult 1 件（.out は書かない — webview がノードを入れる）。
+ * md = page node（importMdItemAsPageCore）/ 添付 = 📎 のノード（treeFileImportAtPosition）/ キャンバス = キャンバスのノード
+ * （importCanvasItemAsNodeCore — 同じ note = ツリーから外す・別の note = 写す）/ フォルダ = 受けない（理由付き）。
+ * ツリーから外すのは結果を返す（= 入る）ものだけ。集める sender（dropResultCollector）を渡す — 位置は batch の 1 本が持つ
+ */
+function treeItemDropResultIntoOut(
+    fileManager: NotesFileManager,
+    collectSender: NotesSender,
+    it: TreeBatchItem,
+    outFileId: string,
+): boolean | { ok: boolean; reason?: string } {
+    switch (it.kind) {
+        case 'md': {
+            const r = importMdItemAsPageCore(fileManager, it.id, outFileId);
+            if (!r) { return false; }
+            collectSender.postMessage({ type: 'dropFilesResult', results: [{ kind: 'md', ok: true, title: r.title, pageId: r.pageId }] });
+            sendFileListWithStructure(fileManager, collectSender);
+            return true;
+        }
+        case 'file': return treeFileImportAtPosition(fileManager, collectSender, it.id, outFileId, null, null);
+        case 'folder': return { ok: false, reason: 'kind_unsupported' };
+        case 'canvas': {
+            const r = importCanvasItemAsNodeCore(fileManager, it.id, outFileId);
+            if (!r) { return false; }
+            collectSender.postMessage({ type: 'dropFilesResult', results: [{ kind: 'canvas', ok: true, title: r.title, canvasId: r.canvasId }] });
+            sendFileListWithStructure(fileManager, collectSender);
+            return true;
+        }
+        default: return assertNeverKind(it);
+    }
+}
+
+/**
+ * CAA-AC-4 mixed-drop（spec 20261208-1235-canvas-as-attachment のレビュー 2026-12-12）: ツリーの項目の複数選択（md・添付・キャンバス —
+ * 1 種類の何件でも・混ざっていても）→ 開いている outliner の drop 位置（D&D の batch 3 本 — notesImportTreeItemsBatch・
+ * notesImportTreeFileAtPositionBatch・notesImportMdIntoOutBatch）。1 回の D&D = 1 本の dropFilesResult（importMdLinksIntoOutBatch と同じ —
+ * webview が選択順に 1 回の model の変更で入れる = undo 1 回）。
+ * 前は種類ごとに別の道で入れていた: 添付 = webview への dropFilesResult、md・キャンバス = host が .out を disk から読んで書いて updateData。
+ * 添付の dropFilesResult を webview が入れた後（まだ保存していない）に md・キャンバスの updateData が disk の中身で model を置き換え、
+ * 添付のノードが消えた（添付はツリーから外れたまま — どこからも指されないファイル）。1 件ずつ同じ位置へ送る 'after' は逆順になり、
+ * updateData は undo の履歴も消していた。
+ * 件数ゲート + 集計通知 1 回は runPlatformBatch。ツリーから外すのは入れる（結果に載る）ものだけ — 入れられないもの（無い・読めない・
+ * フォルダ）はツリーに残る（集計に数える）
+ */
+export async function importTreeItemsIntoOutBatch(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    items: TreeBatchItem[],
+    outFileId: string,
+    targetNodeId: string | null,
+    position: string | null,
+    deps: Parameters<typeof runPlatformBatch>[2],
+): Promise<{ verdict: BatchLimitVerdict; outcome: BatchOutcome }> {
+    const collect = dropResultCollector(sender);
+    try {
+        return await runPlatformBatch(items, (it) => treeItemDropResultIntoOut(fileManager, collect.sender, it, outFileId), deps);
+    } finally {
+        deliverDropResults(fileManager, sender, outFileId, collect.results, targetNodeId, position);
+    }
 }
 
 /**
@@ -4717,13 +5567,17 @@ export function outNodeAssetsAttachToMdItem(
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
         if (!outPath) { return false; }
         const outDir = path.dirname(outPath);
-        const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
+        // spec 20261208-1235（レビュー F16）: 書く前の形（linkedfd の .out は写すだけで変えない — 変わっていなければ書き戻さない）
+        const outBefore = JSON.stringify(outData);
         const mainFolder = fileManager.getMainFolderPath();
         const hints = { pageDir: outData.pageDir, imageDir: outData.imageDir, fileDir: outData.fileDir };
         // 直付き画像は転送対象外（R22。node に残す）
         const collect = (node: any): OutNodeAsset[] => {
             const out: OutNodeAsset[] = [];
             if (node.isPage && node.pageId) { out.push({ kind: 'page', pageId: String(node.pageId) }); }
+            const cid = nodeCanvasIdOf(node);   // spec 20261208-1235 D8
+            if (cid) { out.push({ kind: 'canvas', canvasId: cid }); }
             if (node.filePath) { out.push({ kind: 'file', filePath: String(node.filePath) }); }
             return out;
         };
@@ -4755,6 +5609,20 @@ export function outNodeAssetsAttachToMdItem(
                     node.filePath = null; touched++;
                     continue;
                 }
+                // spec 20261208-1235 D8: キャンバス → 対象 md のキャンバス（同じ note の中の移動 — キャンバスのファイルはそのまま）
+                if (asset.kind === 'canvas') {
+                    const cid = nodeCanvasIdOf(node);
+                    if (!cid || (asset.canvasId && asset.canvasId !== cid)) { continue; }
+                    const placed = placeCanvasForMd(fileManager, path.join(outDir, `${cid}.canvas`), outDir, dstMd, 'move', [outPath]);
+                    if (!placed || !isPlainFile(path.join(outDir, `${cid}.canvas`))) { continue; }
+                    const ctitle = readCanvasTitle(placed.abs) || String(node.text || '');
+                    lines.push(buildCanvasSubpageLink(ctitle, relCanvasUrl(path.dirname(dstMd), placed.abs)));
+                    // linkedfd の .out のノードは写すだけ（元のノードの canvasId を外さない — L-20261027-linkedfd-dnd-deleted-source。
+                    // md editor へ落とす attachOutNodeAssetsToMd・importOutCanvasNodeToMd と同じ。レビュー F16）
+                    if (!placed.crossBoundary) { delete node.canvasId; }
+                    touched++;
+                    continue;
+                }
                 // image は対象外（R22）— 旧 payload が届いても無視
 
             }
@@ -4762,10 +5630,12 @@ export function outNodeAssetsAttachToMdItem(
         }
         if (touched === 0) { return false; }
         appendLineToMd(dstMd, lines.join('\n'));
-        fs.writeFileSync(outPath, JSON.stringify(outData, null, 2), 'utf8');
-        if (fileManager.getCurrentFilePath() === outPath) {
-            fileManager.openFile(outPath);
-            sender.postMessage({ type: 'updateData', kind: 'out', data: outData, fileChangeId: fileManager.getFileChangeId(), outFileKey: outPath });
+        if (JSON.stringify(outData) !== outBefore) {
+            fs.writeFileSync(outPath, JSON.stringify(outData, null, 2), 'utf8');
+            if (fileManager.getCurrentFilePath() === outPath) {
+                fileManager.openFile(outPath);
+                sender.postMessage({ type: 'updateData', kind: 'out', data: outData, fileChangeId: fileManager.getFileChangeId(), outFileKey: outPath });
+            }
         }
         return true;
     } catch (e) {
@@ -4812,7 +5682,7 @@ export function treeFileRegisterFromOutNode(
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
         if (!outPath) { return; }
         const outDir = path.dirname(outPath);
-        const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
         const node = outData.nodes && outData.nodes[payload.nodeId];
         if (!node || !node.filePath) { return; }
         // node.filePath は outDir 基準の相対（or 絶対）→ traversal clamp（files/ 外 escape 防御）
@@ -4843,7 +5713,9 @@ export function treeFileRegisterFromOutNode(
 export type OutNodeAsset =
     | { kind: 'page'; pageId: string }
     | { kind: 'file'; filePath: string }
-    | { kind: 'image'; src: string };
+    | { kind: 'image'; src: string }
+    // spec 20261208-1235-canvas-as-attachment D5 / D8: ノードのキャンバス（.out の dir の直下の `<canvasId>.canvas`）
+    | { kind: 'canvas'; canvasId: string };
 
 /**
  * outliner バレット drag の添付 payload（`application/x-fractal-out-node-assets`）。
@@ -4890,7 +5762,11 @@ export function treeNodeAssetsRegister(
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
         if (!outPath) { return; }
         const outDir = path.dirname(outPath);
-        const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
+        // spec 20261208-1235（レビュー F16）: 書く前の形（linkedfd の .out のキャンバスは写すだけ — 変わっていなければ書き戻さない）
+        const outBefore = JSON.stringify(outData);
+        // linkedfd の .out → ツリー = 境界をまたぐ（写すだけ・元のノードのキャンバスを外さない）
+        const outCrossesLinkedfd = crossesLinkedfd(fileManager, [outPath], fileManager.getMainFolderPath());
 
         const mainFolder = fileManager.getMainFolderPath();
         const hints = { pageDir: outData.pageDir, imageDir: outData.imageDir, fileDir: outData.fileDir };
@@ -4938,6 +5814,20 @@ export function treeNodeAssetsRegister(
                 continue;
             }
 
+            // ── spec 20261208-1235 D8: キャンバス → ツリーのキャンバス（page → md item と同じ: 同じ note = そのまま台帳へ・ノードから外す）。
+            //    値は disk のノードから（webview の canvasId を信じない）
+            if (asset.kind === 'canvas') {
+                const cid = nodeCanvasIdOf(node);
+                if (!cid || (asset.canvasId && asset.canvasId !== cid)) { continue; }
+                const res = registerCanvasEntityIntoTree(fileManager, path.join(outDir, `${cid}.canvas`), String(node.text || ''), parentId, cursor,
+                    sameDirAbs(outDir, mainFolder) && !outCrossesLinkedfd, outDir);
+                if (!res.ok) { continue; }
+                // linkedfd の .out のノードは写すだけ（canvasId を外さない — L-20261027-linkedfd-dnd-deleted-source。レビュー F16）
+                if (!outCrossesLinkedfd) { delete node.canvasId; }
+                cursor += 1;
+                continue;
+            }
+
             // ── 直付き画像 → files/ へ複製して file item（§2-5 分岐 B） ──
             // 2026-09-04（ユーザー裁定 R22）: 直付き画像は tree へ移さない（node に残す）。旧 payload（v1 の image asset）が
             // 届いても無視する。旧 §2-5「files/ へ複製」は note 内移動で実体が 2 つになる唯一の経路だったため撤回。
@@ -4949,10 +5839,12 @@ export function treeNodeAssetsRegister(
         notifyHtmlAssetResults(htmlResults);
         if (touched === 0) { return; }
         // .out の保存・UI 反映・ツリー再描画は**全 node 処理後に 1 回**（N 回の updateData / 通知を作らない）
-        fs.writeFileSync(outPath, JSON.stringify(outData, null, 2), 'utf8');
-        if (fileManager.getCurrentFilePath() === outPath) {
-            fileManager.openFile(outPath);
-            sender.postMessage({ type: 'updateData', kind: 'out', data: outData, fileChangeId: fileManager.getFileChangeId(), outFileKey: outPath });
+        if (JSON.stringify(outData) !== outBefore) {
+            fs.writeFileSync(outPath, JSON.stringify(outData, null, 2), 'utf8');
+            if (fileManager.getCurrentFilePath() === outPath) {
+                fileManager.openFile(outPath);
+                sender.postMessage({ type: 'updateData', kind: 'out', data: outData, fileChangeId: fileManager.getFileChangeId(), outFileKey: outPath });
+            }
         }
         sendFileListWithStructure(fileManager, sender);
     } catch (e) {
@@ -4971,8 +5863,9 @@ export function detachOutNodeAssetsOwnership(
 ): void {
     const node = outData.nodes ? outData.nodes[nodeId] : undefined;
     if (!node) { return; }
+    // spec 20261208-1235-canvas-as-attachment D5: キャンバスもノードの添付（まだ持っていればノードを残す）
     const stillHasAsset = !!(node.isPage && node.pageId) || !!node.filePath
-        || (Array.isArray(node.images) && node.images.length > 0);
+        || (Array.isArray(node.images) && node.images.length > 0) || !!nodeCanvasIdOf(node);
     if (stillHasAsset) { return; }
     if (!node.children || node.children.length === 0) {
         delete outData.nodes[nodeId];
@@ -7910,6 +8803,7 @@ export function normalizeTreeClipItems(raw: unknown): TreeClipItem[] {
  *   先に Duplicate（`duplicateTreeItemEntity` = 右クリックの Duplicate と同じ関数）した複製の方を渡す
  * - 別の note・linkedfd の md へ: 正典が実体を複製するので、元をそのまま渡して台帳の項目を残す（keepSource）
  * - フォルダ（folder link）: そのまま渡す（受け手が kind_unsupported として集計に数える）
+ * - キャンバス（spec 20261208-1235-canvas-as-attachment D8）: md・添付と同じ（同じ note = Duplicate の複製を渡す / 別の note の md = keepSource）
  * @param mdTarget md editor 宛てのときの md の絶対パス（それ以外の受け手 = 常に同じ note なので null）
  * @param opts.htmlResults 複製した HTML の結果の受け皿（spec 20261119-1746 N19。無ければこの 1 件で知らせる —
  *   転送の側が積む結果とも 1 回にまとまる）
@@ -7922,10 +8816,10 @@ export function prepareTreeClipCopy(
     opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): { item: TreeBatchItem; keepSource: boolean } | null {
     if (it.kind === 'folder') { return { item: it, keepSource: true }; }
-    // spec 20261201-1713-canvas: canvas は md / outliner へ運ばない（pasteTreeClipIntoEditor が先に kind_unsupported で外す）
-    if (it.kind === 'canvas') { return null; }
     if (mdTarget) {
-        const srcAbs = it.kind === 'md' ? fileManager.getMdFilePath(it.id) : fileManager.getTreeFilePath(it.id);
+        // spec 20261208-1235-canvas-as-attachment D8: キャンバスも md・添付と同じ（別の note・linkedfd の md へは正典が写すので台帳を残す）
+        const srcAbs = it.kind === 'md' ? fileManager.getMdFilePath(it.id)
+            : it.kind === 'canvas' ? fileManager.getCanvasFilePath(it.id) : fileManager.getTreeFilePath(it.id);
         if (srcAbs && (isCrossNoteDrop(fileManager.getMainFolderPath(), mdTarget) || crossesLinkedfd(fileManager, [srcAbs], mdTarget))) {
             return { item: it, keepSource: true };
         }
@@ -7935,6 +8829,7 @@ export function prepareTreeClipCopy(
     if (!newId) { return null; }
     html.commit();
     if (it.kind === 'md') { return { item: { kind: 'md', id: newId, filePath: fileManager.getMdFilePath(newId) }, keepSource: false }; }
+    if (it.kind === 'canvas') { return { item: { kind: 'canvas', id: newId, filePath: null }, keepSource: false }; }
     return { item: { kind: 'file', id: newId, filePath: null }, keepSource: false };
 }
 
@@ -7963,7 +8858,8 @@ function resolveTreeClipItemFromLedger(fileManager: NotesFileManager, raw: TreeB
  * - 1 件ごとに台帳を引き直す（cut を貼り終えた項目は台帳から外れているので not_found で飛ばす =
  *   同じ cut を 2 回貼っても 2 つの md が同じ subpage を指さない）
  * - copy は prepareTreeClipCopy の複製を渡し、転送が失敗したら複製を片付ける（ツリーに余分な項目を残さない）
- * - outliner の 'after'（reverse）は 1 件ずつ「対象 node のすぐ後ろ」に入るので、後ろから処理して選択順に並べる
+ * - reverse = 1 件ずつ「対象のすぐ後ろ」に入れる受け手のとき、後ろから処理して選択順に並べる（outliner は CAA-AC-4 mixed-drop から
+ *   pasteTreeClipIntoOut — 結果を 1 本の dropFilesResult にまとめるので reverse は使わない）
  * @param mdTarget md editor 宛てのときの md の絶対パス（outliner 宛ては null）
  */
 export async function pasteTreeClipIntoEditor(
@@ -7985,14 +8881,19 @@ export async function pasteTreeClipIntoEditor(
         try {
             if (dup.kind === 'md') { await fileManager.deleteFile(fileManager.getMdFilePath(dup.id)); }
             else if (dup.kind === 'file') { await fileManager.deleteTreeFile(dup.id); }
+            else if (dup.kind === 'canvas') {
+                const cp = fileManager.getCanvasFilePath(dup.id);
+                if (cp) { await fileManager.deleteFile(cp); }
+            }
         } catch (e) {
             console.error('[Notes] pasteTreeClipIntoEditor: discard duplicate failed:', dup.id, e);
         }
         sendFileListWithStructure(fileManager, sender);
     };
     return runPlatformBatch(ordered, async (raw) => {
-        // spec 20261201-1713-canvas: canvas も .out と同じく md / outliner に落とす意味論が無い
-        if (raw.kind === 'out' || raw.kind === 'canvas') { return { ok: false, reason: 'kind_unsupported' }; }
+        // .out は md / outliner に落とす意味論が無い。spec 20261208-1235-canvas-as-attachment D8: キャンバスは md のサブページ・
+        // ノードのページと同じく md・outliner へ動く（1 件は transferOne — D&D と同じ関数）
+        if (raw.kind === 'out') { return { ok: false, reason: 'kind_unsupported' }; }
         const it = resolveTreeClipItemFromLedger(fileManager, raw);
         if (!it) { return { ok: false, reason: 'not_found' }; }
         const prep = copy ? prepareTreeClipCopy(fileManager, it, mdTarget) : { item: it, keepSource: false };
@@ -8007,6 +8908,30 @@ export async function pasteTreeClipIntoEditor(
             throw e;
         }
     }, deps);
+}
+
+/**
+ * CAA-AC-4 mixed-drop: ツリーの clipboard → 開いている outliner（provider の pasteTreeClip の outliner の枝）。1 件ずつは D&D の batch と
+ * 同じ treeItemDropResultIntoOut、台帳の引き直し・copy の複製と失敗時の片付けは pasteTreeClipIntoEditor。結果は 1 本の dropFilesResult
+ * （選択順 — D&D の importTreeItemsIntoOutBatch と同じ。前の「'after' は後ろから処理」は 1 件ずつ同じ位置へ入れていたときのもの）
+ */
+export async function pasteTreeClipIntoOut(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    items: TreeClipItem[],
+    copy: boolean,
+    outFileId: string,
+    targetNodeId: string | null,
+    position: string | null,
+    deps: Parameters<typeof runPlatformBatch>[2]
+): Promise<{ verdict: BatchLimitVerdict; outcome: BatchOutcome }> {
+    const collect = dropResultCollector(sender);
+    try {
+        return await pasteTreeClipIntoEditor(fileManager, collect.sender, items, copy, null, false,
+            (item) => treeItemDropResultIntoOut(fileManager, collect.sender, item, outFileId), deps);
+    } finally {
+        deliverDropResults(fileManager, sender, outFileId, collect.results, targetNodeId, position);
+    }
 }
 
 /**
@@ -8200,7 +9125,17 @@ export async function pasteMdClipToTree(
     let cursor = index;
     const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746 N22: 1 回の貼り付け = 1 回の通知（ループの後）
     const r = await runPlatformBatch(links, (lk) => {
-        const abs = resolveMdClipLinkEntity(ctx, lk);
+        // spec 20261208-1235-canvas-as-attachment D8: md のキャンバス（`[[題]](x.canvas)`）→ ツリーのキャンバス（移動 = そのまま台帳へ /
+        // ほか = この note の直下へ写して足す）。元の md の note の中のものだけ
+        if (lk.kind === 'canvas') {
+            const srcNote = canvasNoteDirForMd(srcMdProbe, mainFolder);
+            const cabs = resolveCanvasLinkFromMd(srcMdProbe, lk.href, srcNote);
+            if (!cabs) { return { ok: false, reason: 'not_found' }; }
+            const cres = registerCanvasEntityIntoTree(fileManager, cabs, lk.title, parentId, cursor, move, srcNote);
+            if (cres.ok) { cursor += 1; }
+            return cres;
+        }
+        const abs = resolveMdClipLinkEntity(ctx, { kind: lk.kind, href: lk.href });
         if (!abs) { return { ok: false, reason: 'not_found' }; }
         const res = lk.kind === 'subpage'
             ? registerMdEntityIntoTree(fileManager, abs, parentId, cursor, move, htmlResults)
@@ -8232,7 +9167,8 @@ export async function pasteMdClipToFolderView(
 ): Promise<{ verdict: BatchLimitVerdict; outcome: BatchOutcome } | null> {
     const ctx = asMdClipContext(sourceContext);
     if (!ctx) { return null; }
-    const links = extractMdClipFileLinks(mdText);
+    // spec 20261208-1235-canvas-as-attachment: md のキャンバスは linkedfd へ運ばない（キャンバスは note の直下のもの — 送るのは 📎・サブページの md）
+    const links = extractMdClipFileLinks(mdText).filter((l): l is { kind: 'file' | 'subpage'; href: string; title: string } => l.kind !== 'canvas');
     if (links.length === 0) { return null; }
     const root = fileManager.resolveFolderRoot(folderLinkId);
     if (!root) {
@@ -8277,10 +9213,13 @@ export async function pasteOutlinerClipToTree(
     const srcOut = store.sourceOutFilePath || path.join(store.sourceOutDir, '_.out');
     const move = resolveCrossPasteCut(!!isCut, !!store.isCut).effectiveIsCut
         && !isCrossNoteDrop(mainFolder, srcOut) && !crossesLinkedfd(fileManager, [srcOut], mainFolder);
-    const assets: { kind: 'page' | 'file'; ref: string; text: string }[] = [];
+    const assets: { kind: 'page' | 'file' | 'canvas'; ref: string; text: string }[] = [];
     for (const n of Array.isArray(store.nodes) ? store.nodes : []) {
         if (!n) { continue; }
         if (n.isPage && n.pageId) { assets.push({ kind: 'page', ref: String(n.pageId), text: String(n.text || '') }); }
+        // spec 20261208-1235-canvas-as-attachment D8: ノードのキャンバス → ツリーのキャンバス（page と同じ — 1 つのノードにはどちらか 1 つ）
+        const cid = !(n.isPage && n.pageId) ? nodeCanvasIdOf(n) : null;
+        if (cid) { assets.push({ kind: 'canvas', ref: cid, text: String(n.text || '') }); }
         if (n.filePath) { assets.push({ kind: 'file', ref: String(n.filePath), text: String(n.text || '') }); }
     }
     if (assets.length === 0) { return null; }
@@ -8289,7 +9228,9 @@ export async function pasteOutlinerClipToTree(
     const r = await runPlatformBatch(assets, (a) => {
         const res = a.kind === 'page'
             ? registerMdEntityIntoTree(fileManager, safeResolveUnderDir(store.sourcePagesDirPath, `${a.ref}.md`) || '', parentId, cursor, move, htmlResults)
-            : registerFileEntityIntoTree(fileManager, safeResolveUnderDir(store.sourceOutDir, a.ref) || '', a.text, parentId, cursor, move, htmlResults);
+            : a.kind === 'canvas'
+                ? registerCanvasEntityIntoTree(fileManager, isCanvasIdSegment(a.ref) ? path.join(store.sourceOutDir, `${a.ref}.canvas`) : '', a.text, parentId, cursor, move, store.sourceOutDir)
+                : registerFileEntityIntoTree(fileManager, safeResolveUnderDir(store.sourceOutDir, a.ref) || '', a.text, parentId, cursor, move, htmlResults);
         if (res.ok) { cursor += 1; }
         return res;
     }, deps);

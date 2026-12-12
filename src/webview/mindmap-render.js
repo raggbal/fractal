@@ -58,6 +58,12 @@ var MindmapRender = (function() {
     // (推定 PAD_H では実機 Electron の emoji 幅で不足しアイコン付き短文が折り返した)。
     var ICON_GAP = 6;
 
+    /** spec 20261208-1235-canvas-as-attachment D5: ノードのキャンバスの id（正典 OutlinerModel.canvasIdOf — 欄 canvasId。ページのノードは null） */
+    function mmCanvasIdOf(node) {
+        if (!node || (node.isPage && node.pageId)) { return null; }
+        return (typeof OutlinerModel !== 'undefined' && OutlinerModel.canvasIdOf) ? OutlinerModel.canvasIdOf(node) : null;
+    }
+
     function el(tag, attrs) {
         var e = document.createElementNS(SVGNS, tag);
         if (attrs) {
@@ -93,7 +99,7 @@ var MindmapRender = (function() {
         // iteration 31: pass-1 は live DOM が無く実測できないため、emoji 実幅を font-size で概算し
         // ICON_GAP を足す (fs*1.2 ≒ emoji グリフ幅の余裕込み)。text ノードは pass-2 measureRealWidth が
         // 実測で上書きするので、ここは初期 bounds 用の概算。
-        var iconPad = (node && (node.isPage || node.filePath)) ? (fs * 1.2 + ICON_GAP) : 0;
+        var iconPad = (node && (node.isPage || node.filePath || mmCanvasIdOf(node))) ? (fs * 1.2 + ICON_GAP) : 0;   // canvas: spec 20261208-1235 D5
         var longest = 0;
         for (var i = 0; i < explicitLines.length; i++) {
             if (explicitLines[i].length > longest) { longest = explicitLines[i].length; }
@@ -475,6 +481,51 @@ var MindmapRender = (function() {
                 })(pi, node);
             }
             box.appendChild(pi);
+        } else if (mmCanvasIdOf(node) && ctx.openCanvas) {
+            // spec 20261208-1235-canvas-as-attachment D5 / D7: キャンバスのノード（ページのノードと同じ形 — キャンバスのアイコンと題。中身の絵は出さない）。
+            // クリック・Cmd(Ctrl) 単独のクリック = 今のタブ / Cmd(Ctrl)+Shift+クリック・中ボタン = 新しいタブ（outliner の openNodeCanvas —
+            // 2026-12-13 の改め: outliner のアイコンと同じ ADRL-0112 の修飾）。アイコンの D&D は outliner と同じ MIME
+            var ci = document.createElementNS(XHTMLNS, 'span');
+            ci.setAttribute('class', 'mindmap-node-icon mindmap-node-canvas-icon');
+            ci.innerHTML = ctx.canvasIconSvg ? ctx.canvasIconSvg() : '';
+            (function(iconEl, nid) {
+                iconEl.style.cursor = 'pointer';
+                iconEl.addEventListener('click', function(ev) {
+                    ev.stopPropagation();
+                    ev.preventDefault();
+                    ctx.openCanvas(nid, (ev.metaKey || ev.ctrlKey) && ev.shiftKey);
+                });
+                iconEl.addEventListener('auxclick', function(ev) {
+                    if (ev.button !== 1) { return; }
+                    ev.stopPropagation();
+                    ev.preventDefault();
+                    ctx.openCanvas(nid, true);
+                });
+            })(ci, nodeId);
+            if (ctx.getOutFileKey && ctx.isNotesMode && ctx.isNotesMode()) {
+                ci.setAttribute('draggable', 'true');
+                ci.style.cursor = 'grab';
+                (function(iconEl, dragNode) {
+                    iconEl.addEventListener('mousedown', function(ev) { ev.stopPropagation(); if (ev.button === 1) { ev.preventDefault(); } });
+                    iconEl.addEventListener('dragstart', function(ev) {
+                        ev.stopPropagation();
+                        ev.dataTransfer.effectAllowed = 'copyMove';
+                        try {
+                            ev.dataTransfer.setData('application/x-fractal-out-node-canvas', JSON.stringify({
+                                outFileKey: ctx.getOutFileKey(),
+                                nodeId: dragNode.id,
+                                canvasId: mmCanvasIdOf(dragNode),
+                                title: dragNode.text || '',
+                            }));
+                        } catch (err) { /* ignore */ }
+                        // 1 つでも添付 payload（kind 'canvas'）を積む（outliner のキャンバスのアイコンと同じ関数）
+                        if (typeof window.__outlinerSetIconAssetsPayload === 'function') {
+                            window.__outlinerSetIconAssetsPayload(ev, dragNode);
+                        }
+                    });
+                })(ci, node);
+            }
+            box.appendChild(ci);
         } else if (node.filePath) {
             var fi = document.createElementNS(XHTMLNS, 'span');
             fi.setAttribute('class', 'mindmap-node-icon');
@@ -982,7 +1033,7 @@ var MindmapRender = (function() {
             // 幅 150px vs 実グリフ 96px = 右に ~45px の空白) → ユーザー報告 #10「右側に空白が多い」。
             // 非空テキストがあれば measureRealWidth (intrinsic 実測) を走らせて右空白を padding のみに。
             if ((n.text && n.text.length > 0) ||
-                n.isPage || n.filePath ||
+                n.isPage || n.filePath || mmCanvasIdOf(n) ||
                 (n.images && n.images.length) ||
                 (n.tags && n.tags.length)) {
                 return true;

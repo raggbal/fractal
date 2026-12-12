@@ -55,8 +55,10 @@ test('TC-SRC-07 grep 番人: removeMdAnchorFromFile の裸直呼びが呼び出�
     // ヘルパ経由の呼び出しが実在する（消し忘れでなく置換であることの対の番人）
     const viaHelper = (src: string) => (src.match(/removeMdAnchorAndEcho\(/g) || []).length;
     // 2026-09-05 test_update（sprint 20260901-075849 TASK-69 / TASK-74）: 6 → 8。md リンク → tree md 行の
-    // リンク移動（linkMdLinkIntoMdItem）と linkedfd への md リンク移動（folderViewMoveFromMd）がヘルパ経由で加わった
-    expect(viaHelper(nmh)).toBe(8);
+    // リンク移動（linkMdLinkIntoMdItem）と linkedfd への md リンク移動（folderViewMoveFromMd）がヘルパ経由で加わった。
+    // spec 20261208-1235-canvas-as-attachment D8: 8 → 12。md のキャンバスのリンクの移動 4 経路（→ ツリー registerCanvasFromMdLinkCore・
+    // → md editor linkMdCanvasToMd・→ outliner importMdCanvasIntoOut・→ ツリーの md 行 linkMdCanvasIntoMdItem）もヘルパ経由
+    expect(viaHelper(nmh)).toBe(12);
     expect(viaHelper(nep)).toBe(1);
 });
 

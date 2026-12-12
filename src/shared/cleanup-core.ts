@@ -526,7 +526,8 @@ export function collectHtmlRefsUnion(
 export interface CleanupCandidateCore {
     absPath: string;
     relPath: string;
-    type: 'orphan-md' | 'orphan-image' | 'orphan-file';
+    /** 'orphan-canvas'（spec 20261208-1235-canvas-as-attachment D9）: ツリーに無い note の直下のキャンバスで、どこからも指されていないもの */
+    type: 'orphan-md' | 'orphan-image' | 'orphan-file' | 'orphan-canvas';
     sizeBytes: number;
 }
 
@@ -554,11 +555,12 @@ export interface NoteCleanupScan {
     excluded: ExcludedPath[];
 }
 
-const CANDIDATE_TYPE_ORDER: Record<CleanupCandidateCore['type'], number> = { 'orphan-md': 0, 'orphan-image': 1, 'orphan-file': 2 };
+const CANDIDATE_TYPE_ORDER: Record<CleanupCandidateCore['type'], number> = { 'orphan-md': 0, 'orphan-canvas': 1, 'orphan-image': 2, 'orphan-file': 3 };
 
 /**
  * spec 20261207-1323-cleanup-reference-safety: 1 note の候補（正典 collectNoteReferences で数える — D1）。
- * 候補は Fractal が管理する場所（note 直下の md・images/ の画像・files/）のうち、どこからも参照されていないもの（D5）。
+ * 候補は Fractal が管理する場所（note 直下の md・ツリーに無い直下のキャンバス — spec 20261208-1235 D9・images/ の画像・files/）のうち、
+ * どこからも参照されていないもの（D5）。
  * 読めない・数えきれない note（problems）は候補を出さず、理由を skipped に返す（D4）。読むだけ（vscode 依存なし）。
  */
 export async function scanNoteCleanup(mainFolderPath: string, opts?: CensusOptions): Promise<NoteCleanupScan> {

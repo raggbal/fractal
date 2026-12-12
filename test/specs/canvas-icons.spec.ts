@@ -233,9 +233,10 @@ test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-ico
         await page.locator('.canvas-item[data-id="ec2"]').click();
         await expect(panel(page)).toBeVisible();
         // more = 「…」（spec 20261208-1211-canvas-selection-image D1）・to-frame = フレームにする（spec 20261211-1911-canvas-frame-style-icon-frame D4）
-        expect(await floatOps(page)).toEqual(['rename', 'to-frame', 'front', 'back', 'delete', 'more']);
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 1 つ前へ / 1 つ後ろへ（最前面 / 最背面の間）も
+        expect(await floatOps(page)).toEqual(['rename', 'to-frame', 'front', 'forward', 'backward', 'back', 'delete', 'more']);
         await page.locator('.canvas-item[data-id="pic"]').click();
-        expect(await floatOps(page)).toEqual(['front', 'back', 'delete', 'more']);
+        expect(await floatOps(page)).toEqual(['front', 'forward', 'backward', 'back', 'delete', 'more']);
         await expect(page.locator('.canvas-item[data-id="pic"] .canvas-icon-label')).toHaveCount(0);
         // ダブルクリックで名前を書く
         await page.locator('.canvas-item[data-id="ec2"]').dblclick();

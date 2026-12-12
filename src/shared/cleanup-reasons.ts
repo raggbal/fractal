@@ -70,6 +70,10 @@ export function sourceCleanupWarnings(kind: 'move' | 'delete' | 'folder-move', r
         out.push(fillMessage(t(kind === 'delete' ? 'deleteSubjectKept' : 'moveSubjectKept'), { name: subjectName }));
         return out;
     }
+    // spec 20261208-1235-canvas-as-attachment（レビュー F11）: md・ノードも持っていたキャンバスは本体を残してツリーからだけ外した
+    if (kind !== 'folder-move' && report.kept.some((k) => k.reason === 'owned')) {
+        out.push(fillMessage(t(kind === 'delete' ? 'deleteKeptOwnedCanvas' : 'moveKeptOwnedCanvas'), { name: subjectName }));
+    }
     if (report.problems.length > 0) {
         const key = kind === 'delete' ? 'deleteKeptUnchecked' : kind === 'folder-move' ? 'folderViewMoveKeptUnchecked' : 'moveKeptUnchecked';
         out.push(fillMessage(t(key), { reasons: describeSkipReasons(root, report.problems) }));

@@ -9,7 +9,8 @@
  *     添付（CU-14）も使用中に数える
  *   - 数える前に、開いている画面の保存待ちの編集を書き出す（D6 — ctx.flushPendingSaves）。VS Code のエディタに保存していない変更がある
  *     note は数えない（disk に無い参照があるかもしれない）
- *   - 候補を出さなかった note と理由は一覧の先頭に出す（黙って省かない）。md（ページ）は既定で選ばない（CEN-11 — ユーザーの md かもしれない）
+ *   - 候補を出さなかった note と理由は一覧の先頭に出す（黙って省かない）。md（ページ）は既定で選ばない（CEN-11 — ユーザーの md かもしれない）。
+ *     ツリーに無いキャンバス（md・ノードから外したもの — spec 20261208-1235 D9）も同じく既定で選ばない
  *   - 消す直前に note ごとに数え直し（ほかの note からの参照も集め直す）、その時点でも候補のものだけを OS のゴミ箱へ移す（GEN-3）。
  *     選ばなかった候補は残るので、それが使う画像・添付も使用中として数え直す
  *
@@ -52,7 +53,7 @@ export interface NotesCleanupContext {
 export interface CleanupCandidate {
     absPath: string;
     relPath: string;
-    type: 'orphan-md' | 'orphan-image' | 'orphan-file';
+    type: 'orphan-md' | 'orphan-image' | 'orphan-file' | 'orphan-canvas';
     sizeBytes: number;
 }
 
@@ -106,6 +107,11 @@ function clipboardRefs(): Array<{ absPath: string; from: string }> {
             if (typeof img === 'string' && img && d.sourceOutDir) { out.push({ absPath: abs(d.sourceOutDir, img), from }); }
         }
         if (typeof n.filePath === 'string' && n.filePath && d.sourceOutDir) { out.push({ absPath: abs(d.sourceOutDir, n.filePath), from }); }
+        // spec 20261208-1235-canvas-as-attachment D9: ノードのキャンバス（欄 canvasId — note の直下の <id>.canvas = 元の .out の dir）
+        const canvasId = (n as { canvasId?: unknown }).canvasId;
+        if (typeof canvasId === 'string' && canvasId && !/[/\\]/.test(canvasId) && d.sourceOutDir) {
+            out.push({ absPath: path.join(d.sourceOutDir, `${canvasId}.canvas`), from });
+        }
     }
     return out;
 }
@@ -272,12 +278,14 @@ async function showCleanupQuickPickGrouped(
         items.push({ label: path.basename(scan.noteDir), kind: vscode.QuickPickItemKind.Separator });
         for (const c of scan.candidates) {
             const icon = c.type === 'orphan-md' ? '$(file-text)' :
+                         c.type === 'orphan-canvas' ? '$(layout)' :
                          c.type === 'orphan-file' ? '$(file)' : '$(file-media)';
             items.push({
                 label: `${icon} ${c.relPath}`,
                 description: formatBytes(c.sizeBytes),
-                // CEN-11: md（ページ）は既定で選ばない（台帳に無いユーザーの md かもしれない）。画像・添付は選んだ状態で出す
-                picked: c.type !== 'orphan-md',
+                // CEN-11: md（ページ）は既定で選ばない（台帳に無いユーザーの md かもしれない）。画像・添付は選んだ状態で出す。
+                // spec 20261208-1235 D9: ツリーに無いキャンバス（md・ノードから外したもの）も md と同じく既定で選ばない
+                picked: c.type !== 'orphan-md' && c.type !== 'orphan-canvas',
                 candidate: c,
                 noteDir: scan.noteDir,
             });

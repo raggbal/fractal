@@ -16,6 +16,12 @@ import { DocBacklinksResolver, BacklinkRef } from './doc-backlinks';
 // spec 20261201-1713-canvas AC-5（前方互換）: この版が知っている項目の種類の正典（知らない種類は消さない・出さない・開かない）
 import { isKnownTreeFileExt, isMainPaneDocExt, UNREADABLE_LEDGER_PREFIX, REBUILT_LEDGER_PREFIX } from './tree-item-kinds';
 import { writeFileAtomicSync } from './atomic-write';
+// spec 20261208-1235-canvas-as-attachment: md・ノードのキャンバスの正典（持ち物の印・作る・運ぶ）と、持っているかの数え方（D1）
+import {
+    markAttachedCanvas, isMarkedAttachedCanvas, unmarkAttachedCanvas, createAttachedCanvasFileAt, extractCanvasLinks, resolveCanvasLinkFromMd,
+    copyCanvasAsAttachment, relCanvasUrl, nodeCanvasIdOf, normalizeLinkUrl, setCanvasTitleAt, canvasTitleFromText,
+} from './canvas-attachment';
+import { listOwnedCanvasIds } from './note-references';
 const mdLinkParser = require('./markdown-link-parser');
 // AC-6（spec 20261027-1700-mcp-full-ops D3）: 外部変更の 3-way マージの正典（webview と共有の UMD）
 const externalMerge = require('./external-merge');
@@ -130,6 +136,11 @@ function lexists(p: string): boolean {
     try { fs.lstatSync(p); return true; } catch { return false; }
 }
 
+/** キャンバスの id（ファイル名）を比べる形（macOS・Windows は大文字小文字・NFC / NFD を区別しない — note-references と同じ畳み方） */
+function foldCanvasId(id: string): string {
+    return process.platform === 'darwin' || process.platform === 'win32' ? id.normalize('NFC').toLowerCase() : id;
+}
+
 /** dir の下の全部のパス（dir からの相対。symlink のフォルダはたどらない）。無ければ空 */
 function listTreeRel(dir: string): Set<string> {
     const out = new Set<string>();
@@ -164,17 +175,24 @@ class DstCopyJournal {
     /** 前からあったフォルダと、そのときの中身（dir からの相対）。巻き戻しでは増えた分だけ消す */
     private readonly grown: Array<{ dir: string; before: Set<string> }> = [];
 
+    /** onMade: 作ったパスを外の journal にも知らせる（spec 20261208-1235 — キャンバスの写しを Move to Other Note の巻き戻しに入れる） */
+    constructor(private readonly onMade?: (p: string) => void) {}
+
     /** これから dst（ファイル）を書く。まだ何もなければ巻き戻しで消すものに入れる（あれば消さない） */
     file(dst: string): void {
-        if (!lexists(dst)) { this.made.push(dst); }
+        if (!lexists(dst)) { this.made.push(dst); this.onMade?.(dst); }
     }
     /** これから dir の中に書く。前からあれば今の中身を覚え、無ければ dir ごと消すものに入れる */
     dir(dir: string): void {
-        if (lexists(dir)) { this.grown.push({ dir, before: listTreeRel(dir) }); } else { this.made.push(dir); }
+        if (lexists(dir)) { this.grown.push({ dir, before: listTreeRel(dir) }); } else { this.made.push(dir); this.onMade?.(dir); }
     }
     /** mkdirSync（recursive）が作った一番上のフォルダ（undefined = 作っていない） */
     mkdir(made: string | undefined): void {
-        if (made) { this.made.push(made); }
+        if (made) { this.made.push(made); this.onMade?.(made); }
+    }
+    /** 外（ほかの journal）が作ったパスを、巻き戻しで消すものに入れる */
+    adopt(p: string): void {
+        this.made.push(p);
     }
     rollback(): void {
         for (const g of this.grown) {
@@ -1007,12 +1025,21 @@ export class NotesFileManager {
      * from（前の構造 / 合成する前の UI の構造）にある canvas のうち、to（読み直した / 合成した構造）に無いものを戻す。
      * - 実体があれば from での場所へ戻す（title・color も from のまま）→ 戻した id を返す
      * - 実体が無ければ戻さず、場所を覚える（実体が戻ってきたら — 孤児の走査・保存の ensureCanvasRegistered — そこへ戻す）
-     * 同じ id の別の項目が to にあれば触らない
+     * 同じ id の別の項目が to にあれば触らない。
+     * spec 20261208-1235-canvas-as-attachment D1 / D8（レビュー F12）: md・ノードの持ち物になったキャンバス（ほかの書き手 — 別のウィンドウ・
+     * デスクトップ版・S3 の同期の相手 — が「ツリー → md / outliner」で台帳から外し、md の `[[題]](x.canvas)`・ノードの canvasId にした）は
+     * 戻さず、場所も覚えない（戻すとツリーにも出て、ツリーで消す・移すと md・ノードのキャンバスまで動く — 二重の状態）。
+     * 持っているかはファイルの持ち物の印（attachment — 2026-12-13 の改め: ほかの書き手がどこからも指さないまま移したものも）→ プロセスの中の印 →
+     * 正典 listOwnedCanvasIds（外れたものが複数でも 1 回だけ読む — attachedCanvasIdSet）
      */
     private restoreDroppedCanvases(from: NoteStructure, to: NoteStructure): string[] {
         const restored: string[] = [];
-        for (const [id, it] of Object.entries(from.items || {})) {
-            if (!it || it.type !== 'file' || it.ext !== 'canvas' || to.items[id]) { continue; }
+        const dropped = Object.entries(from.items || {}).filter(([id, it]) => !!it && it.type === 'file' && it.ext === 'canvas' && !to.items[id]);
+        if (dropped.length === 0) { return restored; }
+        const owned = this.attachedCanvasIdSet(dropped.map(([id]) => id));
+        for (const [id, it] of dropped) {
+            if (!it || it.type !== 'file') { continue; }
+            if (owned.has(foldCanvasId(id))) { this.canvasPlacementMemo.delete(id); continue; }
             const placement = this.placementIn(from, id);
             const item: NoteTreeFile = { ...it };
             if (!this.canvasEntityExists(id)) {
@@ -1076,6 +1103,7 @@ export class NotesFileManager {
         const diskOutFiles = new Map<string, string>(); // id → title
         const diskMdIds = new Set<string>();             // id (登録済みのみ意味あり)
         const diskCanvasFiles = new Map<string, string | null>(); // spec 20261201-1713-canvas: id → title（読めなければ null）
+        const markedCanvasIds = new Set<string>();       // spec 20261208-1235（2026-12-13 の改め）: ファイルに持ち物の印（attachment: true）のある id
         let allEntries: string[] = [];
         try {
             allEntries = fs.readdirSync(this.mainFolderPath);
@@ -1101,6 +1129,7 @@ export class NotesFileManager {
                 try {
                     const parsed = parseCanvasText(fs.readFileSync(filePath, 'utf8'));
                     if (parsed.canvas && typeof parsed.canvas.title === 'string' && parsed.canvas.title) { title = parsed.canvas.title; }
+                    if (canvasModel.isAttachmentCanvas(parsed.canvas)) { markedCanvasIds.add(id); }
                 } catch { /* use default */ }
                 diskCanvasFiles.set(id, title);
             }
@@ -1137,11 +1166,25 @@ export class NotesFileManager {
         }
 
         // spec 20261201-1713-canvas: 孤児 .canvas → rootIds 末尾に ext:'canvas' で追加 / 登録済みはタイトル同期（.out と同じ）。
-        // 実体が無い間に台帳から外れた canvas（canvasPlacementMemo）は、外れる前の場所へ戻す（color も）
+        // 実体が無い間に台帳から外れた canvas（canvasPlacementMemo）は、外れる前の場所へ戻す（color も）。
+        // spec 20261208-1235-canvas-as-attachment D1: md・ノードが持っているキャンバス（md の `[[題]](x.canvas)`・ノードの canvasId —
+        // 正典 listOwnedCanvasIds。この版が md・ノードのために作った・写したもの — 持ち物の印）はツリーへ足さない（md のサブページ・ノードの
+        // ページと同じ）。足すのは、どこからも持たれていない直下のキャンバスだけ（古い版・外で作ったもの・外したもの）
+        // 数えるのは、台帳に無い直下のキャンバスがあるときだけ（印の無いものが全部見つかれば読むのをやめる）。外れる前の場所を覚えている
+        // もの（memo）も先に持ち主を確かめる（レビュー F12 — ほかの書き手が md・ノードへ移したものを、実体が戻ったときにツリーへ戻さない）
+        // 2026-12-13 の改め（D1 案 B）: ファイルに持ち物の印のあるもの（上で読んだ — markedCanvasIds）は、どこからも指されていなくても足さない
+        //（md のリンクを消した・ノードから外した・別の note へ移した元 — 起動し直しても戻らない。Clean Unused Files の候補）。台帳にあれば触らない
+        //（古い版が足し直した — ツリーに残る）
+        const unregistered = Array.from(diskCanvasFiles.keys()).filter((id) => !structure.items[id]);
+        const ownedFolded = unregistered.length > 0 ? this.attachedCanvasIdSet(unregistered, markedCanvasIds) : new Set<string>();
         for (const [id, title] of diskCanvasFiles) {
             const item = structure.items[id];
             if (!item) {
                 const memo = this.canvasPlacementMemo.get(id);
+                if (ownedFolded.has(foldCanvasId(id))) {
+                    if (memo) { this.canvasPlacementMemo.delete(id); }
+                    continue;
+                }
                 structure.items[id] = {
                     type: 'file', id, title: title || memo?.item.title || 'Untitled', ext: 'canvas',
                     ...(memo?.item.color ? { color: memo.item.color } : {}),
@@ -1152,8 +1195,11 @@ export class NotesFileManager {
                 } else {
                     structure.rootIds.push(id);
                 }
-            } else if (item.type === 'file' && item.ext === 'canvas' && title) {
-                item.title = title;
+            } else if (item.type === 'file' && item.ext === 'canvas') {
+                // 台帳にある（ツリーの項目 — 古い版・ほかの書き手が足し直したものも）: md・ノードのために付けたプロセスの中の印は外す（古い印で、あとで
+                // ほかの書き手が台帳から外したときに元の場所へ戻さない・どこからも指されないまま足さない、を起こさない — 2026-12-13 レビュー）
+                unmarkAttachedCanvas(path.join(this.mainFolderPath, `${id}.canvas`));
+                if (title) { item.title = title; }
             }
         }
 
@@ -2448,6 +2494,8 @@ export class NotesFileManager {
         // （前からあった dst のファイルは消さない — data-safety F1。journal が cpSync の前に有無を記録する）。
         const journal = new DstCopyJournal();
         let added: MovedAddedAssets = { files: new Map(), html: new Map() };
+        // spec 20261208-1235-canvas-as-attachment D8: 一緒に運んだキャンバス（元の絶対パス → 移動先と運んだ画像・ファイル）
+        let movedCanvases = new Map<string, { dstAbs: string; id: string; carried: string[] }>();
         try {
             const fresh = new Map<string, string>(); // 同じ名前の計画で、前から無かった名前へ運んだファイル（元 → 移動先）
             for (const c of copies) {
@@ -2462,6 +2510,14 @@ export class NotesFileManager {
             added = this._copyAddedAssets(nodeAssets, planHtml, dstFolderPath, fresh, journal);
             if (ext === 'out' && outIsFlat) { this._rewriteMovedOutNodeRefs(path.join(dstFolderPath, `${newId}.out`), added); }
             if (hasMdClosurePlan) { this._rewriteMovedMdHtmlLinks(mdClosureIdMap, dstFm, added.html); }
+            // spec 20261208-1235 D4 / D8: 移す md（起点・closure・page md）が持つキャンバス（`[[題]](x.canvas)`）と .out のノードの
+            // キャンバス（canvasId）も一緒に運ぶ（md のサブページ・ノードのページと同じ）。移動先で空いていれば同じ id、重なれば新しい id
+            // （md のリンク・ノードの欄を書き換える）。画像・ファイルも（正典 copyCanvasEntityTo）。運べなければ移動全体を巻き戻す
+            movedCanvases = this._carryOwnedCanvasesForMove({
+                mdMap: hasMdClosurePlan ? mdClosureIdMap : null,
+                dstOutPath: ext === 'out' ? path.join(dstFolderPath, `${newId}.out`) : null,
+                dstFm, dstFolderPath, dstStructure, journal,
+            });
         } catch (e) {
             journal.rollback();
             console.error('[NotesFileManager] moveFileItemToOtherNote copy error:', e);
@@ -2577,6 +2633,11 @@ export class NotesFileManager {
         // 運べなかった HTML（コピーの失敗・上限）は、HTML も参照先も元に残す（コピー扱い — data-safety F4。移動先の HTML の運べなかった
         // URL は元のまま）
         for (const src of added.files.keys()) { candidates.push({ absPath: src }); }
+        // spec 20261208-1235 D8: 一緒に運んだキャンバスと、その画像・ファイルも候補（残る md・ノード・リンクが使っていれば census が残す）
+        for (const [src, mc] of movedCanvases) {
+            candidates.push({ absPath: src });
+            for (const a of mc.carried) { candidates.push({ absPath: path.resolve(a) }); }
+        }
         for (const [src, h] of added.html) {
             if (h.result.failed.length > 0 || h.result.truncated) { continue; }
             candidates.push({ absPath: src });
@@ -2817,6 +2878,72 @@ export class NotesFileManager {
     }
 
     /**
+     * spec 20261208-1235-canvas-as-attachment D4 / D8: Move to Other Note で、移す md（mdMap = 元の md → 移動先の id — 起点・closure・
+     * page md）が持つキャンバス（`[[題]](x.canvas)`）と、移す .out（dstOutPath = 移動先の写し）のノードのキャンバス（canvasId）を
+     * 移動先の note の直下へ運ぶ（正典 copyCanvasAsAttachment — 移動先で空いていれば同じ id、重なれば新しい id。画像・ファイルも）。
+     * 移動先の md の写しのリンク・.out の写しのノードの欄を書き換える。作ったものは journal に入れる（失敗したら移動全体を巻き戻す —
+     * 運べなければ throw）。同じキャンバスを 2 つの md が指していても 1 回だけ運ぶ
+     * @returns 元のキャンバスの絶対パス → 運んだ先
+     */
+    private _carryOwnedCanvasesForMove(params: {
+        mdMap: Map<string, string> | null;
+        dstOutPath: string | null;
+        dstFm: NotesFileManager;
+        dstFolderPath: string;
+        dstStructure: NoteStructure;
+        journal: DstCopyJournal;
+    }): Map<string, { dstAbs: string; id: string; carried: string[] }> {
+        const moved = new Map<string, { dstAbs: string; id: string; carried: string[] }>();
+        const taken = new Set<string>();
+        const carry = (srcAbs: string): { dstAbs: string; id: string; carried: string[] } => {
+            const k = path.resolve(srcAbs);
+            const hit = moved.get(k);
+            if (hit) { return hit; }
+            const r = copyCanvasAsAttachment(k, params.dstFolderPath, {
+                keepId: true, taken, items: params.dstStructure.items, srcNoteDir: this.mainFolderPath,
+                onCreated: (p) => params.journal.adopt(p),
+            });
+            if (!r) { throw new Error(`canvas could not be carried: ${k}`); }
+            const v = { dstAbs: r.abs, id: r.id, carried: r.carried };
+            moved.set(k, v);
+            return v;
+        };
+        if (params.mdMap) {
+            for (const [srcMdAbs, dstId] of params.mdMap.entries()) {
+                const dstMdAbs = params.dstFm.getMdFilePath(dstId);
+                if (!fs.existsSync(dstMdAbs)) { continue; }
+                const body = fs.readFileSync(dstMdAbs, 'utf8');
+                const renames = new Map<string, string>();
+                for (const l of extractCanvasLinks(body)) {
+                    if (!l.isSubpage) { continue; }   // ふつうのリンクは持たない参照（運ばない）
+                    const src = resolveCanvasLinkFromMd(srcMdAbs, l.url, this.mainFolderPath);
+                    if (!src) { continue; }
+                    const c = carry(src);
+                    const key = normalizeLinkUrl(l.url);
+                    const rel = relCanvasUrl(path.dirname(dstMdAbs), c.dstAbs);
+                    if (rel !== key) { renames.set(key, rel); }
+                }
+                if (renames.size > 0) { fs.writeFileSync(dstMdAbs, applyLinkUrlRewrites(body, renames), 'utf8'); }
+            }
+        }
+        if (params.dstOutPath && fs.existsSync(params.dstOutPath)) {
+            const data = JSON.parse(fs.readFileSync(params.dstOutPath, 'utf8'));
+            const nodes = (data && typeof data.nodes === 'object' && data.nodes) || {};
+            let changed = false;
+            for (const n of Object.values(nodes) as Array<Record<string, unknown> | null>) {
+                const cid = nodeCanvasIdOf(n);
+                if (!n || !cid) { continue; }
+                const src = this.getCanvasFilePath(cid);
+                if (!src || !this.canvasEntityExists(cid)) { continue; }
+                const c = carry(src);
+                if (c.id !== cid) { n.canvasId = c.id; changed = true; }
+            }
+            if (changed) { fs.writeFileSync(params.dstOutPath, JSON.stringify(data, null, 2), 'utf8'); }
+        }
+        return moved;
+    }
+
+    /**
      * spec 20261119-1746 D10: 移動先の .out の node の添付（filePath）・画像（images[]）を、_copyAddedAssets が運んだ先へ書き換える。
      * 参照は元の .out の場所（= note — _outNodeAssetPaths と同じ）から解き、移動先の .out の場所からの相対で書く。運ばなかった参照は元のまま
      */
@@ -3005,6 +3132,14 @@ export class NotesFileManager {
     private canvasDiskBase = new Map<string, string>();
 
     /**
+     * spec 20261208-1235-canvas-as-attachment（2026-12-13 の改め）: 持ち物の印（top-level の attachment）だけが中身と違う ledger の、印の前の中身の
+     * 指紋（hash = canvas-model.hashText）。印は host だけが書く（md・ノードのものにした / ツリーへ戻した・ほかの窓が書いた・保存の中身を disk の印に
+     * 合わせた）— 開いているエディタはその前の中身を元に編集を続けるので、その指紋の保存を古い編集（楽観ロックの conflict）に数えない。
+     * ledger が今の canvasDiskBase と同じときだけ使う（ほかの書き込み・取り込みが来たら効かない）
+     */
+    private canvasMarkAlias = new Map<string, { ledger: string; hash: string }>();
+
+    /**
      * canvas の実体パス（<note>/<id>.canvas）。id は外部入力（In-App リンクの canvasId）でもあるので、
      * note 直下の 1 段に clamp する（traversal・サブフォルダは null）。
      */
@@ -3026,13 +3161,145 @@ export class NotesFileManager {
     }
 
     /**
+     * spec 20261208-1235-canvas-as-attachment D7: filePath がこの note の直下のキャンバスか（ツリーのもの・md / ノードのもの — 開く・
+     * 外の変更を受ける口の検査）。実体が無いもの・note の外・サブフォルダ・同じ id の別の種類の項目は違う
+     */
+    isNoteCanvasPath(filePath: string): boolean {
+        if (!filePath || !filePath.endsWith('.canvas')) { return false; }
+        const id = path.basename(filePath, '.canvas');
+        const p = this.getCanvasFilePath(id);
+        if (!p || path.resolve(filePath) !== p || !this.canvasEntityExists(id)) { return false; }
+        const item = this.getStructure().items[id];
+        return !item || (item.type === 'file' && item.ext === 'canvas');
+    }
+
+    /**
+     * spec 20261208-1235 D1（レビュー F11）: ツリーで消す・別の note へ移すときの「md・ノードも持っているか」— 指しているもの（正典
+     * listOwnedCanvasIds — md の `[[ ]](x.canvas)`・ノードの canvasId・In-App のリンク）だけで数える。プロセスの中の印・ファイルの持ち物の印は
+     * 数えない（2026-12-13 の改め: 印だけのもの — どこからも指されていない — はふつうに消す・移す。前はプロセスの中の印も数えていたので、ファイルの
+     * 印から付いたプロセスの中の印で、ほかの書き手が台帳に戻した印だけのキャンバスを消せず・移すと複製になった — 2026-12-13 レビュー）
+     */
+    private isOwnedCanvasId(id: string): boolean {
+        const k = foldCanvasId(id);
+        return Array.from(listOwnedCanvasIds(this.mainFolderPath, { want: [id] }), foldCanvasId).indexOf(k) !== -1;
+    }
+
+    /**
+     * spec 20261208-1235 D1（レビュー F11 / F12）: 直下のキャンバス ids のうち md・ノードの持ち物のもの（畳んだ id — foldCanvasId）。
+     * 持ち物の印のあるものはそのまま、ほかは正典 listOwnedCanvasIds を 1 回だけ（全部見つかれば読むのをやめる）。持ち物には印を付ける
+     */
+    private ownedCanvasIdSet(ids: string[]): Set<string> {
+        const out = new Set<string>();
+        const rest: string[] = [];
+        for (const id of ids) {
+            if (isMarkedAttachedCanvas(path.join(this.mainFolderPath, `${id}.canvas`))) { out.add(foldCanvasId(id)); } else { rest.push(id); }
+        }
+        if (rest.length === 0) { return out; }
+        const found = new Set(Array.from(listOwnedCanvasIds(this.mainFolderPath, { want: rest }), foldCanvasId));
+        for (const id of rest) {
+            if (!found.has(foldCanvasId(id))) { continue; }
+            out.add(foldCanvasId(id));
+            markAttachedCanvas(path.join(this.mainFolderPath, `${id}.canvas`));
+        }
+        return out;
+    }
+
+    // ── 持ち物の印（ファイルの attachment — spec 20261208-1235-canvas-as-attachment 2026-12-13 の改め・D1 案 B）──
+    //   md・ノードが持つキャンバスのファイルの top-level の attachment: true（正典 canvas-model）。ツリーへの自動の登録（開いたとき — syncStructureWithDisk・
+    //   保存したとき — ensureCanvasRegistered・ほかの書き手が台帳から外したとき — restoreDroppedCanvases）は、印のあるキャンバスを足さない
+    //   （どこからも指されていなくても — 起動し直しても戻らない）。印の無いものは今までどおり（プロセスの中の印 → 正典 listOwnedCanvasIds）。
+    //   ツリーで消す・別の note へ移すときの「md・ノードも持っているか」（isOwnedCanvasId）は指しているものだけで数える（ファイルの印・プロセスの中の印は
+    //   数えない — 指されていなければふつうに消す・移す）。プロセスの中の印はツリーへ自動で足さないかの決めにだけ使い、台帳にあるキャンバスのものは
+    //   開いたとき（syncStructureWithDisk）に外す（ツリーの項目になったもの — 前に md・ノードのために付けた印が残らない。2026-12-13 レビュー）
+
+    /** 中身の文字に持ち物の印があるか（正典 canvas-model で読む — 読めない・空は false。この版より新しい version の中身も top-level の印は読む） */
+    private static canvasTextMarked(text: string | null | undefined): boolean {
+        if (typeof text !== 'string' || /^\s*$/.test(text)) { return false; }
+        try { return !!canvasModel.isAttachmentCanvas(parseCanvasText(text).canvas); } catch { return false; }
+    }
+
+    /** 直下のキャンバス id のファイルに持ち物の印があるか（無い・読めないなら false） */
+    private isCanvasFileMarked(id: string): boolean {
+        const p = this.getCanvasFilePath(id);
+        if (!p) { return false; }
+        try { return NotesFileManager.canvasTextMarked(fs.readFileSync(p, 'utf8')); } catch { return false; }
+    }
+
+    /**
+     * ツリーへ自動で足さないキャンバス（畳んだ id）: プロセスの中の印のあるもの（先に — 読まない。md・ノードのキャンバスの保存のたびに通る
+     * ensureCanvasRegistered を重くしない）・ファイルに持ち物の印のあるもの（marked — 呼ぶ側が読んだ中身から渡せる。無ければ読む。見つけたら
+     * プロセスの中の印も付ける — 次からは読まない。この印はツリーへ足さないかの決めにだけ効く: 消す・移すときの持ち主は isOwnedCanvasId が指している
+     * ものだけで数える）と、md・ノードの持ち物（ownedCanvasIdSet — 正典 listOwnedCanvasIds。印のあるものは数えない — 読むのを減らす）
+     */
+    private attachedCanvasIdSet(ids: string[], marked?: Set<string>): Set<string> {
+        const out = new Set<string>();
+        const rest: string[] = [];
+        for (const id of ids) {
+            const abs = path.join(this.mainFolderPath, `${id}.canvas`);
+            if (isMarkedAttachedCanvas(abs)) { out.add(foldCanvasId(id)); continue; }
+            if (marked ? marked.has(id) : this.isCanvasFileMarked(id)) {
+                out.add(foldCanvasId(id));
+                markAttachedCanvas(abs);
+                continue;
+            }
+            rest.push(id);
+        }
+        if (rest.length > 0) { for (const k of this.ownedCanvasIdSet(rest)) { out.add(k); } }
+        return out;
+    }
+
+    /**
+     * 2 つのキャンバスの中身が持ち物の印のほかは同じか（正典 canvas-model.sameExceptAttachment — VS Code 単体の canvas のエディタと同じ関数。
+     * 読めない・この版より新しい version は false）
+     */
+    private static sameCanvasExceptMark(a: string, b: string): boolean {
+        return !!canvasModel.sameExceptAttachment(a, b);
+    }
+
+    /**
+     * この note の直下のキャンバス（filePath）のファイルに持ち物の印を付ける（on — md・ノードのものになった）/ 外す（!on — ツリーの項目になった）。
+     * 正典 canvas-model.setAttachmentText（読めない・この版より新しい version・空のファイルは触らない — プロセスの中の印と、指している md・ノードで
+     * 数える）。ledger が disk と同じ（外の変更を待っていない）なら、書いた中身へ進めて印の前の中身の指紋を覚える（canvasMarkAlias — 開いている
+     * エディタの次の保存を古い編集にしない。エディタの中身の印は保存のときに disk に合わせる — saveCanvasFile）
+     * @returns 書いたか
+     */
+    setCanvasAttachmentMark(filePath: string, on: boolean): boolean {
+        const abs = path.resolve(filePath);
+        const id = path.basename(abs, '.canvas');
+        if (!/\.canvas$/i.test(abs) || this.getCanvasFilePath(id) !== abs) { return false; }
+        let disk: string;
+        try { disk = fs.readFileSync(abs, 'utf8'); } catch { return false; }
+        const r = canvasModel.setAttachmentText(disk, on, { id }) as { text: string; changed: boolean } | null;
+        if (!r || !r.changed) { return false; }
+        try {
+            fs.writeFileSync(abs, r.text, 'utf8');
+        } catch (e) {
+            console.error('[NotesFileManager] setCanvasAttachmentMark write error:', abs, e);
+            return false;
+        }
+        const base = this.canvasDiskBase.get(abs);
+        if (base === undefined || base === disk) {
+            this.canvasDiskBase.set(abs, r.text);
+            this.canvasMarkAlias.set(abs, { ledger: r.text, hash: canvasModel.hashText(disk) });
+            if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
+                this.lastJsonString = r.text;
+                this.outDiskBase = r.text;
+            }
+        }
+        return true;
+    }
+
+    /**
      * 保存・画像の保存の受け口（AC-5 / AC-7）: filePath が台帳の canvas か。台帳に無くても、この note の直下に実体
      * （getCanvasFilePath(id)）があれば台帳に戻して続ける — 外（canvas を知らない古い版の Fractal 等）が台帳から外しただけで、
      * canvas は消えていない（孤児の走査と同じ扱い。場所は外れる前に覚えた場所 → 無ければ末尾）。
      * note の外・サブフォルダ・実体の無いもの（消した・移した canvas）・同じ id の別の種類の項目は戻さない。
-     * @returns 'registered'（もともと台帳にある）/ 'restored'（台帳に戻した — 呼ぶ側はツリーを描き直す）/ null（受けない）
+     * spec 20261208-1235-canvas-as-attachment D1: md・ノードが持っているキャンバス（台帳に入れない）は戻さずにそのまま受ける（'attachment'）。
+     * 2026-12-13 の改め: ファイルに持ち物の印（attachment: true）のあるものも（どこからも指されていなくても — md のリンクを消した・ノードから外した）
+     * @returns 'registered'（もともと台帳にある）/ 'restored'（台帳に戻した — 呼ぶ側はツリーを描き直す）/ 'attachment'（md・ノードの
+     *   キャンバス — 台帳は触らない）/ null（受けない）
      */
-    ensureCanvasRegistered(filePath: string): 'registered' | 'restored' | null {
+    ensureCanvasRegistered(filePath: string): 'registered' | 'restored' | 'attachment' | null {
         if (this.isRegisteredCanvasPath(filePath)) { return 'registered'; }
         if (!filePath || !filePath.endsWith('.canvas')) { return null; }
         const id = path.basename(filePath, '.canvas');
@@ -3040,6 +3307,8 @@ export class NotesFileManager {
         if (!p || path.resolve(filePath) !== p || !this.canvasEntityExists(id)) { return null; }
         const structure = this.getStructure();
         if (structure.items[id]) { return null; }
+        // 外れる前の場所を覚えていても、先に持ち主を確かめる（ほかの書き手が md・ノードへ移したもの — レビュー F12）。ファイルの印が先（1 つ読むだけ）
+        if (this.attachedCanvasIdSet([id]).has(foldCanvasId(id))) { this.canvasPlacementMemo.delete(id); return 'attachment'; }
         let title = '';
         try {
             const parsed = parseCanvasText(fs.readFileSync(p, 'utf8'));
@@ -3056,6 +3325,81 @@ export class NotesFileManager {
         this.saveStructure();
         this.notifyCanvasRestored(this.getStructure(), [id]);
         return 'restored';
+    }
+
+    /**
+     * spec 20261208-1235-canvas-as-attachment（レビュー F5）: この note の直下のキャンバス（md・ノードのもの・ツリーのもの）の題を変える
+     * （md のキャンバスの名前の変更・ノードの文字の変更 — page の H1 の同期と同じ。正典 canvas-attachment.setCanvasTitleAt）。
+     * 書いた中身を ledger に入れる（watcher のはね返りを外の変更と取り違えない）。台帳にもあれば台帳の題も（renameTitle と同じ）
+     * @returns 今の中身と書いたか / null（この note の直下のキャンバスでない・読めない・知らない版）
+     */
+    setCanvasTitle(filePath: string, title: string): { text: string; changed: boolean } | null {
+        if (!this.isNoteCanvasPath(filePath)) { return null; }
+        const abs = path.resolve(filePath);
+        const r = setCanvasTitleAt(abs, title);
+        if (!r) { return null; }
+        this.canvasDiskBase.set(abs, r.text);
+        const t = canvasTitleFromText(title);
+        const it = this.getStructure().items[path.basename(abs, '.canvas')];
+        if (it && it.type === 'file' && it.ext === 'canvas' && t && it.title !== t) {
+            it.title = t;
+            this.saveStructure();
+        }
+        return r;
+    }
+
+    /**
+     * spec 20261208-1235-canvas-as-attachment D1 / D6: md・ノードのキャンバスを note の直下に作る（台帳には入れない — 正典
+     * canvas-attachment.createAttachedCanvasFileAt。持ち物の印も付く）。id を渡すときは新しく作る形で、まだ無いものだけ（ノードの
+     * 「キャンバスにする」— webview が先にノードへ書いた id）。書いた中身を ledger に入れる（watcher のはね返りを外の変更と取り違えない）
+     * @returns 作ったキャンバス / null（id の形が違う・もうある・書けない）
+     */
+    createAttachedCanvasFile(title: string, id?: string | null): { id: string; filePath: string } | null {
+        const r = createAttachedCanvasFileAt(this.mainFolderPath, title, id);
+        if (!r) { return null; }
+        this.canvasDiskBase.set(path.resolve(r.abs), r.text);
+        return { id: r.id, filePath: r.abs };
+    }
+
+    /**
+     * spec 20261208-1235 D8: ツリーのキャンバスを台帳からだけ外す（ファイルはそのまま — md・ノードのキャンバスになる。md の
+     * unregisterMdFromStructureOnly と同じ）。持ち物の印を付ける（外したすぐ後の読み直しでツリーへ戻さない — D1）。2026-12-13 の改め: ファイルにも
+     * （attachment: true — 起動し直しても・あとで md のリンクを消してもツリーへ戻さない）。台帳より先に書く（台帳の読み直しが印を見る）
+     * @returns 外したキャンバスの絶対パス / null（台帳のキャンバスでない）
+     */
+    unregisterCanvasFromStructureOnly(id: string): string | null {
+        const structure = this.getStructure();
+        const item = structure.items[id];
+        if (!item || item.type !== 'file' || item.ext !== 'canvas') { return null; }
+        const abs = this.getCanvasFilePath(id);
+        if (!abs) { return null; }
+        markAttachedCanvas(abs);
+        this.setCanvasAttachmentMark(abs, true);
+        this.removeItemFromStructure(structure, id);
+        this.saveStructure();
+        return abs;
+    }
+
+    /**
+     * spec 20261208-1235 D8: note の直下にある（md・ノードの）キャンバスを、そのままツリーの項目にする（ノード → ツリー・md → ツリー。
+     * md の registerExistingMdFile と同じ）。台帳に同じ id があれば何もしない。持ち物の印を外す（プロセスの中の印とファイルの attachment —
+     * 2026-12-13 の改め。台帳に足した後に外す — 間の読み直しでも台帳にあるのでツリーに残る）
+     * @returns 足したか
+     */
+    registerExistingCanvasFile(id: string, title: string, parentId: string | null, index: number): boolean {
+        const abs = this.getCanvasFilePath(id);
+        if (!abs || !this.canvasEntityExists(id)) { return false; }
+        const structure = this.getStructure();
+        if (structure.items[id]) { return false; }
+        structure.items[id] = { type: 'file', id, title: title || 'Untitled', ext: 'canvas' };
+        const siblings = parentId && structure.items[parentId]?.type === 'folder'
+            ? (structure.items[parentId] as NoteTreeFolder).childIds
+            : structure.rootIds;
+        siblings.splice(Math.max(0, Math.min(index, siblings.length)), 0, id);
+        unmarkAttachedCanvas(abs);
+        this.saveStructure();
+        this.setCanvasAttachmentMark(abs, false);
+        return true;
     }
 
     /**
@@ -3097,6 +3441,9 @@ export class NotesFileManager {
      *   （呼ぶ側が webview を disk の中身で読み直させる）
      * - 台帳に無くても note の直下に実体があれば台帳に戻して書く（ensureCanvasRegistered — 外が台帳から外しただけ。
      *   reregistered: true を返すので呼ぶ側はツリーを描き直す）。実体も無ければ 'not_registered'（消した・移した canvas）
+     * - spec 20261208-1235-canvas-as-attachment（2026-12-13 の改め）: 持ち物の印（top-level の attachment）は host だけが書く欄 — 書く中身の印は
+     *   disk の印に合わせる（エディタが印の前の中身を持っていても、保存で印を消さない・戻さない — withMarkOf）。印だけの違い（host が印を書いた —
+     *   この窓・ほかの窓・ほかの NotesFileManager）は外の変更・古い編集に数えない（sameCanvasExceptMark・canvasMarkAlias）
      */
     saveCanvasFile(filePath: string, content: string, opts?: { baseHash?: string | null }): { ok: boolean; reason?: string; titleChanged: boolean; disk?: string; reregistered?: boolean } {
         const reg = this.ensureCanvasRegistered(filePath);
@@ -3109,15 +3456,20 @@ export class NotesFileManager {
         const abs = path.resolve(filePath);
         let disk: string | null = null;
         try { disk = fs.readFileSync(abs, 'utf8'); } catch { /* 消えた — 書き直す */ }
+        let diskCanvas: object | null = null;
         if (disk !== null && !/^\s*$/.test(disk)) {
             const onDisk = parseCanvasText(disk);
             if (!onDisk.ok) { return { ok: false, reason: 'disk_broken', titleChanged: false, ...re }; }
             if (onDisk.readOnly) { return { ok: false, reason: 'disk_read_only', titleChanged: false, ...re }; }
+            diskCanvas = onDisk.canvas;
         }
         const base = this.canvasDiskBase.get(abs);
-        const diskMoved = disk !== null && base !== undefined && disk !== base;
-        const staleBase = !!opts?.baseHash && base !== undefined && canvasModel.hashText(base) !== opts.baseHash;
-        if ((diskMoved || staleBase) && disk !== content) {
+        const alias = this.canvasMarkAlias.get(abs);
+        const aliasBase = !!alias && alias.ledger === base && !!opts?.baseHash && alias.hash === opts.baseHash;
+        const diskMoved = disk !== null && base !== undefined && disk !== base && !NotesFileManager.sameCanvasExceptMark(disk, base);
+        const staleBase = !!opts?.baseHash && base !== undefined && canvasModel.hashText(base) !== opts.baseHash && !aliasBase;
+        const text = NotesFileManager.withMarkOf(content, parsed.canvas, diskCanvas);
+        if ((diskMoved || staleBase) && disk !== text) {
             if (disk === null) { return { ok: false, reason: 'conflict', titleChanged: false, ...re }; }
             this.canvasDiskBase.set(abs, disk);
             if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
@@ -3129,16 +3481,28 @@ export class NotesFileManager {
             const titleChanged = onDisk.canvas ? this.syncCanvasTitleToTree(abs, onDisk.canvas.title) : false;
             return { ok: false, reason: 'conflict', titleChanged, disk, ...re };
         }
-        if (disk !== content) {
-            fs.writeFileSync(abs, content, 'utf8');
+        if (disk !== text) {
+            fs.writeFileSync(abs, text, 'utf8');
         }
-        this.canvasDiskBase.set(abs, content);
+        this.canvasDiskBase.set(abs, text);
+        // 印を disk に合わせて書いた: エディタの次の保存はエディタが送った中身（印の前）を元にする — その指紋を古い編集に数えない
+        if (text !== content) { this.canvasMarkAlias.set(abs, { ledger: text, hash: canvasModel.hashText(content) }); }
+        else { this.canvasMarkAlias.delete(abs); }
         if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
-            this.lastJsonString = content;
-            this.outDiskBase = content;
+            this.lastJsonString = text;
+            this.outDiskBase = text;
             this.isDirty = false;
         }
         return { ok: true, titleChanged: this.syncCanvasTitleToTree(abs, parsed.canvas.title), ...re };
+    }
+
+    /**
+     * 2026-12-13 の改め: 保存する中身（content — 読んだ形 contentCanvas）の持ち物の印を disk の印（diskCanvas — 読んだ形。空・無い = null）に合わせた中身。
+     * disk に印（true）= 付ける / disk に欄が無い = 外す / disk の欄がこの版の知らない値 = 触らない。同じなら content のまま（読み直して書かない）。
+     * 正典 canvas-model.matchAttachmentText（VS Code 単体の canvas のエディタの保存と同じ関数 — 2026-12-13 レビュー）
+     */
+    private static withMarkOf(content: string, contentCanvas: object | null, diskCanvas: object | null): string {
+        return canvasModel.matchAttachmentText(content, contentCanvas, diskCanvas) as string;
     }
 
     /** canvas の title を台帳へ（変化したら true）。空の title は触らない */
@@ -3156,13 +3520,29 @@ export class NotesFileManager {
      * D6: canvas の外部変更の照合（watcher から呼ぶ）。disk が ledger と同じなら自分の書き込みのはね返り（null）、
      * 違えば外部変更として ledger を進め、中身を返す（壊れた JSON もそのまま返す — webview が「開けません」を出す）。
      * 台帳の title も中身に合わせる（titleChanged）。
+     * spec 20261208-1235-canvas-as-attachment（2026-12-13 の改め）: 持ち物の印（attachment）だけが変わった（ほかの窓・ほかのプロセスの host が md・
+     * ノードのものにした / ツリーへ戻した）ときは ledger を進めるだけで null（開いているエディタを読み直さない — 見えるものは同じ・undo を消さない。
+     * エディタの次の保存は印の前の中身を元にしている — canvasMarkAlias。書く中身の印は saveCanvasFile が disk に合わせる）
      */
     reconcileExternalCanvasChange(filePath: string): { content: string; titleChanged: boolean } | null {
-        if (!this.isRegisteredCanvasPath(filePath)) { return null; }
+        // spec 20261208-1235 D7: md・ノードのキャンバス（台帳に無い直下のもの）を開いているときも外の変更を受ける
+        if (!this.isNoteCanvasPath(filePath)) { return null; }
         const abs = path.resolve(filePath);
         let disk: string;
         try { disk = fs.readFileSync(abs, 'utf8'); } catch { return null; }
-        if (this.canvasDiskBase.get(abs) === disk) { return null; }
+        const base = this.canvasDiskBase.get(abs);
+        if (base === disk) { return null; }
+        if (base !== undefined && NotesFileManager.sameCanvasExceptMark(disk, base)) {
+            const prev = this.canvasMarkAlias.get(abs);
+            this.canvasMarkAlias.set(abs, { ledger: disk, hash: prev && prev.ledger === base ? prev.hash : canvasModel.hashText(base) });
+            this.canvasDiskBase.set(abs, disk);
+            if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
+                this.lastJsonString = disk;
+                this.outDiskBase = disk;
+                this.isDirty = false;
+            }
+            return null;
+        }
         this.canvasDiskBase.set(abs, disk);
         if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
             this.lastJsonString = disk;
@@ -3238,10 +3618,15 @@ export class NotesFileManager {
      * - 壊れた JSON: 中身はそのまま複製（画像・ファイルは分からないので運ばない）
      * - 未知の version（D9）: 書き換えられないので、画像・ファイルの名前が変わるなら複製しない（null）
      * opts.sourceRoots: 元が note の外（linkedfd・Finder / エクスプローラー）のとき、運ぶ画像・ファイルの範囲（_canvasImageEntries）
+     * opts.attachment（spec 20261208-1235-canvas-as-attachment 2026-12-13 の改め）: 写しの持ち物の印（top-level の attachment）。true = md・ノードの
+     * キャンバスとして写す（canvas-attachment.copyCanvasAsAttachment）/ 無い・false = ツリーの項目として写す（Duplicate・別の note への複製 / 移動・
+     * 取り込み — 元の印は写さない）。書ける中身だけ（壊れた・未知の version はそのまま写す）
      * @returns { dstAbs, carried: 運んだ画像・ファイルの元の絶対パス, text: 書いた中身 } / null（失敗）
      */
-    copyCanvasEntityTo(srcAbs: string, dstFolderPath: string, newId: string, opts?: { title?: string; sourceRoots?: string[] }): { dstAbs: string; carried: string[]; text: string } | null {
-        const journal = new DstCopyJournal();
+    copyCanvasEntityTo(srcAbs: string, dstFolderPath: string, newId: string, opts?: { title?: string; sourceRoots?: string[]; onCreated?: (absPath: string) => void; attachment?: boolean }): { dstAbs: string; carried: string[]; text: string } | null {
+        // spec 20261208-1235-canvas-as-attachment D8: 大きな操作（Move to Other Note）が失敗したときに巻き戻せるよう、作ったものを知らせる
+        //（この関数の中の失敗は自分の journal で巻き戻す）
+        const journal = new DstCopyJournal(opts?.onCreated);
         try {
             const raw = fs.readFileSync(srcAbs, 'utf8');
             const dstAbs = path.join(dstFolderPath, `${newId}.canvas`);
@@ -3316,6 +3701,8 @@ export class NotesFileManager {
                     canvasModel.rewriteFileSrcs(canvas, fileMap);
                     canvas.id = newId;
                     if (opts && typeof opts.title === 'string') { canvas.title = opts.title; }
+                    // 持ち物の印は写す先の役目で決める（md・ノードのキャンバス = 付ける / ツリーの項目 = 外す — 2026-12-13 の改め）
+                    canvasModel.setAttachment(canvas, !!opts?.attachment);
                     text = canvasModel.serializeCanvas(canvas);
                 } else if (renamed) {
                     journal.rollback();
@@ -3370,6 +3757,8 @@ export class NotesFileManager {
         const canvas = plan.canvas as { id?: string; title?: string };
         canvas.id = plan.id;
         canvas.title = plan.title;
+        // ツリーの項目として取り込む（ほかの note の md・ノードのキャンバスを落とした — 元の持ち物の印は写さない: 2026-12-13 の改め）
+        canvasModel.setAttachment(canvas, false);
         const out: string = canvasModel.serializeCanvas(canvas);
         const dstAbs = path.join(this.mainFolderPath, `${plan.id}.canvas`);
         try {
@@ -3470,6 +3859,19 @@ export class NotesFileManager {
         dstStructure.items[newId] = { type: 'file', id: newId, title: item.title, ext: 'canvas', ...(item.color ? { color: item.color } : {}) };
         dstStructure.rootIds.unshift(newId);
         dstFm.saveStructure();
+        // spec 20261208-1235-canvas-as-attachment D1 / D8（レビュー F11）: md・ノードも持っているキャンバス（ツリーにも出ている二重の状態 —
+        // 古い版の足し直し・ほかの書き手）は、元をゴミ箱へ移さない。ツリーからだけ外す（移動先には写しがある。元の md の絵・ノードの
+        // キャンバスはそのまま開ける — 運んだ画像・ファイルも元のキャンバスが使い続ける）。呼ぶ側が知らせる（report.kept の 'owned'）。
+        // ツリーから外すと md・ノードだけのものになる — 持ち物の印を書く（台帳より先に。印の無いもの — rc.7 / rc.8 が直して印を捨てた・手で書いた
+        // [[ ]] のリンク — があとで md のリンクを消されても、起動し直してツリーへ戻らない。2026-12-13 レビュー）
+        if (this.isOwnedCanvasId(itemId)) {
+            report.kept.push({ absPath: path.resolve(srcAbs), reason: 'owned' });
+            markAttachedCanvas(path.resolve(srcAbs));
+            this.setCanvasAttachmentMark(srcAbs, true);
+            this.removeItemFromStructure(structure, itemId);
+            this.saveStructure();
+            return newId;
+        }
         try {
             await assetMover.cleanupSources(
                 { root: this.mainFolderPath, kind: 'note', subjects: [srcAbs], subjectTreeIds: [itemId], candidates: r.carried.map((a) => ({ absPath: path.resolve(a) })) },
@@ -3507,6 +3909,23 @@ export class NotesFileManager {
         this.flushSave();
         const abs = path.resolve(filePath);
         const id = path.basename(abs, '.canvas');
+        // spec 20261208-1235-canvas-as-attachment D1 / D11（レビュー F11）: md の `[[題]](x.canvas)`・ノードの canvasId も持っている直下の
+        // キャンバス（ツリーにも出ている二重の状態 — 古い版の足し直し・ほかの書き手・別のプロセスの自動の登録）は、ツリーから外すだけ
+        // （本体はゴミ箱へ移さない — md の絵・ノードのキャンバスが「開けません」にならない。S3 の同期でほかの機械へも広げない）。
+        // MCP の fractal_tree delete も同じ道。呼ぶ側が知らせる（report.kept の 'owned'）。ツリーから外すと md・ノードだけのものになる — 持ち物の
+        // 印を書く（台帳より先に — 印の無いものがあとで md のリンクを消されても、起動し直してツリーへ戻らない。2026-12-13 レビュー）
+        if (this.getCanvasFilePath(id) === abs && this.isOwnedCanvasId(id)) {
+            const st = this.getStructure();
+            const it = st.items[id];
+            markAttachedCanvas(abs);
+            this.setCanvasAttachmentMark(abs, true);
+            if (it && it.type === 'file' && it.ext === 'canvas') {
+                this.removeItemFromStructure(st, id);
+                this.saveStructure();
+            }
+            report.kept.push({ absPath: abs, reason: 'owned' });
+            return;
+        }
         let owned: string[] = [];
         try {
             const parsed = parseCanvasText(fs.readFileSync(abs, 'utf8'));
@@ -3650,6 +4069,12 @@ export class NotesFileManager {
                                 if (fs.existsSync(mp)) flatPageMdPaths.push(mp);
                             }
                         }
+                    }
+                    // spec 20261208-1235-canvas-as-attachment D8: ノードのキャンバスも page md と同じく、残った参照を数えてから個別にゴミ箱へ
+                    for (const n of Object.values((data.nodes || {}) as Record<string, unknown>)) {
+                        const cid = nodeCanvasIdOf(n);
+                        const cp = cid ? this.getCanvasFilePath(cid) : null;
+                        if (cp && this.canvasEntityExists(cid as string)) { flatPageMdPaths.push(cp); }
                     }
                 } catch { /* ignore parse errors — .out 本体だけ消す */ }
             }

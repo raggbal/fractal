@@ -1561,6 +1561,24 @@ var notesFilePanel = (function() {
         } catch (err) { return null; }
     }
 
+    // spec 20261208-1235-canvas-as-attachment D8: outliner / mindmap のキャンバスのノードのアイコン → tree への drag（payload
+    // {outFileKey, nodeId, canvasId, title}）。添付 payload（x-fractal-out-node-assets — kind 'canvas'）も一緒に積まれるので、ツリーの
+    // 行・余白・フォルダの中への登録は添付の道（tryDispatchNodeAssetsDrop → notesRegisterNodeAssets）。ここは .out 行・md 行の受け手が使う
+    var OUT_NODE_CANVAS_MIME = 'application/x-fractal-out-node-canvas';
+    function isOutNodeCanvasDrag(e) {
+        if (!e || !e.dataTransfer) return false;
+        var types = Array.from(e.dataTransfer.types || []);
+        return types.indexOf(OUT_NODE_CANVAS_MIME) !== -1;
+    }
+    function readOutNodeCanvasPayload(e) {
+        try {
+            var raw = e.dataTransfer.getData(OUT_NODE_CANVAS_MIME);
+            if (!raw) return null;
+            var p = JSON.parse(raw);
+            return (p && p.outFileKey && p.nodeId) ? p : null;
+        } catch (err) { return null; }
+    }
+
     // FR-TF-06b (sprint 20260809): md editor 内の file リンク（📎 アンカー）→ tree への drag。
     // editor.js dragstart が application/x-fractal-md-filelink を setData（payload {href, sourceMdPath}）。
     // 重要: md-subpage と payload shape（href/sourceMdPath）が同一のため、必ず MIME 種別で判別する
@@ -1981,8 +1999,9 @@ var notesFilePanel = (function() {
      */
     function treeSelectionTransferItems() {
         var byExt = treeSelectionByExt();
-        // FR-FDP-01（TASK-03）: folder を第 3 の種別として結合する（選択順は seq で復元）
-        return window.__batchPayload.mergeTreeItemsBySeq(byExt.md, byExt.file, byExt.folder);
+        // FR-FDP-01（TASK-03）: folder を第 3 の種別として結合する（選択順は seq で復元）。
+        // spec 20261208-1235-canvas-as-attachment D8: キャンバスも（.out 行 = ノードのキャンバス・md 行 = md のキャンバス — host の batch が受ける）
+        return window.__batchPayload.mergeTreeItemsBySeq(byExt.md, byExt.file, byExt.folder, null, byExt.canvas);
     }
 
     /** 複数選択 drag 中か（drag した行が選択集合に含まれ、集合が 2 件以上）。 */
@@ -2023,13 +2042,15 @@ var notesFilePanel = (function() {
     function dispatchTreeMove(parentId, indexSingle, indexRaw) {
         var ids = treeMoveIds();
         if (ids.length === 0) { return; }
-        if (ids.length === 1) { bridge.moveItem(ids[0], parentId, indexSingle); return; }
         // FR-MSEL-04 R3 との差: ツリー内移動では `.out` も**実際に動く**（除外していない）ので、
         // dragend の「N outline file(s) skipped」通知を出してはならない（set = dragstart と対の clear）。
-        // フォルダも同じく実際に動くので、フォルダの通知も出さない（W13）
+        // フォルダも同じく実際に動くので、フォルダの通知も出さない（W13）。
+        // spec 20261208-1235（レビュー F4）: 1 件の移動でも先に外す（1 つのキャンバスを掴むと dragstart が数える — 並べ替え・フォルダへ
+        // 入れるたびに「キャンバスを外した」と誤って知らせていた）
         dragExcludedOut = 0;
         dragExcludedFolder = 0;
         dragExcludedCanvas = 0;   // canvas もツリー内では実際に動く
+        if (ids.length === 1) { bridge.moveItem(ids[0], parentId, indexSingle); return; }
         if (typeof bridge.moveItems === 'function') {
             bridge.moveItems(ids, parentId, indexRaw);
             return;
@@ -2055,6 +2076,7 @@ var notesFilePanel = (function() {
         // W13: ここへ渡す items にはフォルダも入り、host が「扱えない」を集計して通知する。
         // dragend の「フォルダを外した」通知と二重にしない
         dragExcludedFolder = 0;
+        dragExcludedCanvas = 0;   // spec 20261208-1235 D8: キャンバスも（.out・md 行は運ぶ・linkedfd 行は host が理由付きで数える）
         if (!items || items.length === 0) { return; }
         var single = items.length === 1 ? items[0] : null;
         if (targetExt === 'out') {
@@ -2114,7 +2136,8 @@ var notesFilePanel = (function() {
         var assetsP = isOutNodeAssetsDrag(e) ? readOutNodeAssetsPayload(e) : null;
         var pageP = isOutNodePageDrag(e) ? readOutNodePagePayload(e) : null;
         var fileP = isOutNodeFileDrag(e) ? readOutNodeFilePayload(e) : null;
-        var nodeRef = subtree || pageP || fileP;   // outliner 発（{ outFileKey, nodeId }）
+        var canvasP = isOutNodeCanvasDrag(e) ? readOutNodeCanvasPayload(e) : null;   // spec 20261208-1235 D8
+        var nodeRef = subtree || pageP || fileP || canvasP;   // outliner 発（{ outFileKey, nodeId }）
         // ── 2026-09-05 R24/R28: linkedfd の entry → tree の .out 行（全域）= その outliner へ / md 行（中央帯）= その md へ移す ──
         var fvP = isFolderViewEntryDrag(e) ? readFolderViewEntryPayload(e) : null;
         if (fvP && fvP.folderLinkId !== undefined) {
@@ -2181,6 +2204,7 @@ var notesFilePanel = (function() {
                 clearAllDragOver(); removeDropIndicator();
                 var ap = assetsP || { v: 1, outFileKey: nodeRef.outFileKey, nodeId: nodeRef.nodeId, assets: [] };
                 if (!assetsP && pageP && pageP.pageId) { ap.assets = [{ kind: 'page', pageId: pageP.pageId }]; }
+                if (!assetsP && canvasP && canvasP.canvasId) { ap.assets = [{ kind: 'canvas', canvasId: canvasP.canvasId }]; }   // spec 20261208-1235 D8
                 // file アイコン単一 drag は assets 空 → host が .out から node の添付を集める
                 if (typeof bridge.notesAttachOutNodeAssetsToMdItem === 'function') { bridge.notesAttachOutNodeAssetsToMdItem(ap, targetId); }
                 return true;
@@ -2291,7 +2315,10 @@ var notesFilePanel = (function() {
             // W13: folder link・仮想フォルダもどの MIME にも積まない（md / outliner / linkedfd に落とす意味論が無い）。
             // 黙って外さず、drop が成立したら dragend で 1 回通知する（.out と同じ）
             dragExcludedFolder = multiSel ? multiSel.folder.length : 0;
-            dragExcludedCanvas = multiSel ? multiSel.canvas.length : 0;
+            // spec 20261208-1235-canvas-as-attachment D8: キャンバスは outliner・md へ運ぶ（受け手が __notesTreeCanvasDropConsumed を立てる）。
+            // 受け取らない所（linkedfd など）へ落としたときだけ「外した」と知らせる（単一のキャンバスも数える）
+            dragExcludedCanvas = multiSel ? multiSel.canvas.length : (dragSourceFileExt === 'canvas' ? 1 : 0);
+            window.__notesTreeCanvasDropConsumed = false;   // one-shot（set = outliner・md の受け手 / clear = ここと dragend）
             window.__notesCanvasConsumedTreeDrop = false;   // one-shot（set = canvas の drop / clear = ここと dragend）
 
             if (multiSel && multiSel.md.length > 0) {
@@ -2322,6 +2349,17 @@ var notesFilePanel = (function() {
                     e.dataTransfer.setData('application/x-fractal-tree-file', JSON.stringify({ id: dragItemId }));
                 } catch(err) { /* ignore */ }
             }
+            // spec 20261208-1235-canvas-as-attachment D8: キャンバスの行は x-fractal-tree-canvas も積む（受け手 = outliner の drop 位置・md editor —
+            // md の項目と同じ規則で、同じ note = ノード / md のキャンバスに・別の note = 複製）。複数選択は選択全体のキャンバス（seq = 選択順）
+            if (multiSel && multiSel.canvas.length > 0) {
+                try {
+                    e.dataTransfer.setData('application/x-fractal-tree-canvas', JSON.stringify({ v: 1, items: multiSel.canvas }));
+                } catch(err) { /* ignore */ }
+            } else if (!multiSel && dragSourceFileExt === 'canvas') {
+                try {
+                    e.dataTransfer.setData('application/x-fractal-tree-canvas', JSON.stringify({ id: dragItemId }));
+                } catch(err) { /* ignore */ }
+            }
             // spec 20261201-1713-canvas D8: md / .out / canvas / 添付の行は In-App リンクも積む（受け側 = 開いている canvas の
             // notes-canvas-dispatcher.js extractDropLinks → リンクカード）。payload は fractal:// だけ（絶対パスを流さない）。
             // 複数選択は選択全体の md / .out / canvas / 添付（選択順）。ほかの受け手は知らない MIME なので不干渉
@@ -2347,6 +2385,9 @@ var notesFilePanel = (function() {
             // spec 20261201-1713-canvas D8: 開いている canvas に落とした = md / .out / canvas はリンクカードとして置かれた（外していない）
             var droppedOnCanvas = !!window.__notesCanvasConsumedTreeDrop;
             window.__notesCanvasConsumedTreeDrop = false;
+            // spec 20261208-1235 D8: outliner・md がキャンバスを受け取った（運んだ）→ 外したとは知らせない
+            if (window.__notesTreeCanvasDropConsumed) { dragExcludedCanvas = 0; }
+            window.__notesTreeCanvasDropConsumed = false;
             if (droppedOnCanvas && dragExcludedForCanvas > 0 && bridge && typeof bridge.notifyError === 'function') {
                 var tplForCanvas = i18n.canvasDropSkipped || '{count} item(s) skipped — folders cannot be placed on a canvas.';
                 bridge.notifyError(String(tplForCanvas).replace('{count}', String(dragExcludedForCanvas)));
@@ -2443,7 +2484,8 @@ var notesFilePanel = (function() {
                 var multiOv = isMultiTreeDrag();
                 if (multiOv && treeSelection.indexOf(target.dataset.itemId) >= 0) { return; }
                 if ((multiOv && (tExtOv === 'out' || tExtOv === 'md' || tExtOv === 'folder'))
-                    || (!multiOv && tExtOv === 'folder' && (dragSourceFileExt === 'md' || dragSourceFileExt === 'file'))) {
+                    || (!multiOv && tExtOv === 'folder' && (dragSourceFileExt === 'md' || dragSourceFileExt === 'file'))
+                    || (!multiOv && dragSourceFileExt === 'canvas' && (tExtOv === 'out' || tExtOv === 'md'))) {   // spec 20261208-1235 D8
                     target.classList.add('file-panel-drag-over-md-into-out');
                     return;
                 }
@@ -2454,7 +2496,7 @@ var notesFilePanel = (function() {
             if (!dragItemId && target.dataset.itemType === 'file') {
                 var extOv = target.dataset.fileExt;
                 var centerOv = ratio >= 0.25 && ratio <= 0.75;
-                var nodeOrigin = fromOutlinerSubtree || fromOutliner || fromOutNodeFile;
+                var nodeOrigin = fromOutlinerSubtree || fromOutliner || fromOutNodeFile || isOutNodeCanvasDrag(e);   // canvas: spec 20261208-1235 D8
                 var mdLinkOrigin = fromMdSubpage || fromMdFileLink;
                 if ((extOv === 'out' && (nodeOrigin || (mdLinkOrigin && centerOv) || fromFolderView))
                     || (extOv === 'md' && centerOv && (nodeOrigin || mdLinkOrigin || fromFolderView))
@@ -2525,6 +2567,8 @@ var notesFilePanel = (function() {
         });
 
         el.addEventListener('drop', function(e) {
+            // spec 20261208-1235（レビュー F4）: 1 つのキャンバスをツリーの中に落とした = ツリーの中の操作（移動・何もしない）。「外した」とは知らせない
+            if (dragItemId && dragSourceFileExt === 'canvas' && !isMultiTreeDrag()) { dragExcludedCanvas = 0; }
             // 2026-09-04: `.out` / md item を drop 先にする外部 payload は最優先（添付の兄弟登録より前）
             if (!dragItemId && dispatchExternalPayloadOnOutOrMdItem(e, el.closest('[data-item-id]') || el)) {
                 e.preventDefault();
@@ -2680,6 +2724,12 @@ var notesFilePanel = (function() {
                         [{ kind: dragSourceFileExt, id: dragItemId, filePath: null }]);
                     return;
                 }
+                // spec 20261208-1235-canvas-as-attachment D8: 1 つのキャンバス → .out 行 = ノードのキャンバス / md 行 = md のキャンバス
+                //（md の項目と同じ帯。host の batch の 1 件 — 同じ note = 移動）
+                if (!multiDp && dragSourceFileExt === 'canvas' && (tExtDp === 'out' || tExtDp === 'md')) {
+                    dispatchTreeItemsOnTreeItem(tExtDp, targetId, [{ kind: 'canvas', id: dragItemId, filePath: null }]);
+                    return;
+                }
             }
 
             // 2026-09-04（rc.7 手動テスト (1)）: tree md → tree md item の中央帯 = subpage として登録
@@ -2830,6 +2880,8 @@ var notesFilePanel = (function() {
         });
         childrenEl.addEventListener('drop', function(e) {
             if (e.target !== childrenEl && e.target.className !== 'file-panel-folder-children') return;
+            // spec 20261208-1235（レビュー F4）: 1 つのキャンバスをツリーの中に落とした = ツリーの中の操作（移動・何もしない）。「外した」とは知らせない
+            if (dragItemId && dragSourceFileExt === 'canvas' && !isMultiTreeDrag()) { dragExcludedCanvas = 0; }
             // FR-NDA-02: 3 面で同一の優先順位（添付 payload が最優先）
             if (!dragItemId && tryDispatchNodeAssetsDrop(e, function() {
                 // 2026-09-04: children の谷間も直近の線（そのフォルダ内の線のみ採用）へ。線が無ければフォルダ末尾
@@ -4368,6 +4420,8 @@ var notesFilePanel = (function() {
             });
             listEl.addEventListener('drop', function(e) {
                 if (e.target !== listEl) return;
+                // spec 20261208-1235（レビュー F4）: 1 つのキャンバスをツリーの中に落とした = ツリーの中の操作（移動・何もしない）。「外した」とは知らせない
+                if (dragItemId && dragSourceFileExt === 'canvas' && !isMultiTreeDrag()) { dragExcludedCanvas = 0; }
                 // FR-NDA-02: 3 面で同一の優先順位（添付 payload が最優先）
                 if (!dragItemId && tryDispatchNodeAssetsDrop(e, function() {
                     // 2026-09-04: 谷間 drop は直近の線の位置へ（線が無ければ末尾）

@@ -417,7 +417,9 @@ test.describe('CFS-AC-1 知らない値・形の違う値を残す（2026-12-11 
 });
 
 test.describe('CFS-AC-3 アイコンをフレームにする（正典 canvas-model.iconToFrame）', () => {
-    test('CFS-AC-3: iconToFrame — 名前（空なら画像のファイル名から拡張子を除いたもの）・直角・実線・色（色の形のときだけ）・角のアイコン（src + icon の写し）・400 × 300・左上・同じ id / 並び / layer。付いていた線はそのまま付く。アイコンでなければ何もしない', () => {
+    // spec 20261212-1730-canvas-zorder-step-frame-fill D4 で並びの決まりを改めた（同じ並びの所 → そのレイヤーの一番奥。layer はそのまま）。
+    // 並びの確かめは CZF-AC-3（下）— ここは名前の「同じ並び」を外し、並びの期待をそのレイヤーの一番奥にした
+    test('CFS-AC-3: iconToFrame — 名前（空なら画像のファイル名から拡張子を除いたもの）・直角・実線・色（色の形のときだけ）・角のアイコン（src + icon の写し）・400 × 300・左上・同じ id / layer（並びはそのレイヤーの一番奥 — CZF D4）。付いていた線はそのまま付く。アイコンでなければ何もしない', () => {
         const c = CM.createCanvas({ id: 'c' });
         const before = CM.addItem(c, 'sticky', { x: 0, y: 0 });
         const ic = CM.addItem(c, 'image', { x: 120, y: 140, w: 64, h: 64, src: 'images/Arch_Private-subnet_32.svg', label: 'Private subnet', icon: { library: 'AWS', path: 'Groups/Private-subnet.svg', extra: 1 } });
@@ -430,7 +432,8 @@ test.describe('CFS-AC-3 アイコンをフレームにする（正典 canvas-mod
             id: ic.id, type: 'frame', x: 120, y: 140, w: 400, h: 300, text: 'Private subnet', color: '#00a4a6', corner: 'square', lineStyle: 'solid',
             icon: { src: 'images/Arch_Private-subnet_32.svg', library: 'AWS', path: 'Groups/Private-subnet.svg', extra: 1 }, layer: 'L2',
         });
-        expect(c.items.map((it: any) => it.id)).toEqual([before.id, ic.id, after.id]);
+        // layer 'L2' はこの canvas の layers に無い id = 一番奥のレイヤー（before・after と同じ）— その一番奥（CZF D4）
+        expect(c.items.map((it: any) => it.id)).toEqual([ic.id, before.id, after.id]);
         expect(CM.findEdge(c, e.id)).toMatchObject({ from: after.id, to: ic.id, label: 'to' });
         expect(c.version).toBe(2);
         // 名前の無いアイコン・色の形でない色: 画像のファイル名・既定の色（color を書かない）。ファイル名は元のアイコンのファイル（icon.path）が先 —
@@ -449,6 +452,83 @@ test.describe('CFS-AC-3 アイコンをフレームにする（正典 canvas-mod
         expect(CM.iconToFrame(c2, pic.id, {})).toBeNull();
         expect(CM.findItem(c2, pic.id).type).toBe('image');
         expect(CM.iconToFrame(c2, 'nope', {})).toBeNull();
+    });
+});
+
+// spec 20261212-1730-canvas-zorder-step-frame-fill D4（正典の側）: 「フレームにする」で作ったフレームは、レイヤーはアイコンのまま、そのレイヤーの一番奥
+// （中身を囲む入れ物なので後ろ — 中の色は不透明: D1）。落ちることの確かめ方: canvas-model.js の iconToFrame の sendToBack の 1 行を外すと落ちる
+// （アイコンの所の並びのまま — 2026-12-12 に外して確かめた）
+test.describe('CZF-AC-3 フレームにしたフレームはそのレイヤーの一番奥（正典 canvas-model.iconToFrame）', () => {
+    test('CZF-AC-3: iconToFrame のフレームは、レイヤーはアイコンのまま、そのレイヤーの一番奥に入る（ほかのレイヤー・ほかの item の並びは変えない）。手前のアイコンから順に変えれば、変えたフレームどうしは元の並びのまま', () => {
+        const parsed = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'c', title: '',
+            items: [
+                { id: 'b1', type: 'sticky', x: 0, y: 0, w: 100, h: 100 },
+                { id: 't1', type: 'sticky', x: 0, y: 0, w: 100, h: 100, layer: 'T' },
+                { id: 'vpc', type: 'image', x: 10, y: 10, w: 64, h: 64, src: 'images/vpc.svg', label: 'VPC', layer: 'T' },
+                { id: 'b2', type: 'sticky', x: 0, y: 0, w: 100, h: 100 },
+                { id: 'sub', type: 'image', x: 40, y: 40, w: 64, h: 64, src: 'images/sub.svg', label: 'Subnet', layer: 'T' },
+                { id: 't2', type: 'sticky', x: 0, y: 0, w: 100, h: 100, layer: 'T' },
+            ],
+            edges: [],
+            layers: [{ id: 'B', name: '奥', visible: true, locked: false }, { id: 'T', name: '手前', visible: true, locked: false }],
+        }));
+        expect(parsed.ok).toBe(true);
+        const c = parsed.canvas;
+        const order = () => CM.layerOrderedItems(c).map((it: any) => it.id);
+        expect(order()).toEqual(['b1', 'b2', 't1', 'vpc', 'sub', 't2']);
+        // 1 つ: レイヤー T の一番奥（レイヤー B のものの手前 — レイヤーの順が先）。layer は T のまま
+        const fr = CM.iconToFrame(c, 'sub', null);
+        expect(fr).toMatchObject({ id: 'sub', type: 'frame', layer: 'T' });
+        expect(order()).toEqual(['b1', 'b2', 'sub', 't1', 'vpc', 't2']);
+        // 奥のレイヤー（layer の欄なし）のアイコンも、そのレイヤーの一番奥（layer は書かない）
+        const c2 = CM.createCanvas({ id: 'c2' });
+        ['a', 'b'].forEach((id) => CM.addItem(c2, 'sticky', { id }));
+        CM.addItem(c2, 'image', { id: 'i', x: 0, y: 0, src: 'images/i.svg', label: 'I' });
+        const f2 = CM.iconToFrame(c2, 'i', null);
+        expect(f2).not.toHaveProperty('layer');
+        expect(c2.items.map((it: any) => it.id)).toEqual(['i', 'a', 'b']);
+        // 2 つをまとめて（webview の「フレームにする」と同じ — 手前のアイコンから順に）: VPC（奥）・Subnet（手前）の並びのまま、どちらもレイヤーの一番奥
+        const c3 = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'c3', title: '',
+            items: [
+                { id: 'ec2', type: 'image', x: 50, y: 50, w: 64, h: 64, src: 'images/ec2.svg' },
+                { id: 'vpc', type: 'image', x: 0, y: 0, w: 64, h: 64, src: 'images/vpc.svg', label: 'VPC' },
+                { id: 'sub', type: 'image', x: 20, y: 20, w: 64, h: 64, src: 'images/sub.svg', label: 'Subnet' },
+            ],
+            edges: [],
+        })).canvas;
+        CM.iconToFrame(c3, 'sub', null);
+        CM.iconToFrame(c3, 'vpc', null);
+        expect(c3.items.map((it: any) => [it.id, it.type])).toEqual([['vpc', 'frame'], ['sub', 'frame'], ['ec2', 'image']]);
+    });
+
+    // 2026-12-12 レビュー: 一番奥に入れたフレームが、それをすっぽり含む色つきのフレームに隠れていた（並びの一番奥 = 外の VPC より奥）。描くのは
+    // D5 の決まり（paintOrderedItems — 入れ子の内のフレームが外の上・フレームでない item はフレームの上）。落ちることの確かめ方: canvas-model.js の
+    // paintGroups を「レイヤーごとに items の並びのまま 1 つの組」に戻すと落ちる（2026-12-12 に作業ツリーの写しで確かめた）
+    test('CZF-AC-3: VPC のアイコンを先にフレームにして大きくし、あとで中の subnet のアイコンをフレームにしても、subnet は VPC の上に描く（並びは一番奥のまま — 描く重なりは D5: 中の EC2 はさらに上）。ツールバーで色つきのフレームの中に置くフレーム（一番奥 — placeNewItem と同じ）も外のフレームの上', () => {
+        const c = CM.parseCanvas(JSON.stringify({
+            version: 2, id: 'c', title: '',
+            items: [{ id: 'vpc', type: 'image', x: 0, y: 0, w: 64, h: 64, src: 'images/vpc.svg', label: 'VPC', icon: { library: 'AWS', path: 'vpc.svg' } }],
+            edges: [],
+        })).canvas;
+        CM.iconToFrame(c, 'vpc', { color: '#8c4fff' });
+        CM.updateItem(c, 'vpc', { w: 900, h: 700 });
+        CM.addItem(c, 'image', { id: 'sub', x: 40, y: 60, w: 64, h: 64, src: 'images/sub.svg', label: 'Public subnet', icon: { library: 'AWS', path: 'sub.svg' } });
+        CM.addItem(c, 'image', { id: 'ec2', x: 80, y: 120, w: 48, h: 48, src: 'images/ec2.svg', label: 'EC2', icon: { library: 'AWS', path: 'ec2.svg' } });
+        CM.iconToFrame(c, 'sub', { color: '#7aa116' });
+        expect(c.items.map((it: any) => it.id)).toEqual(['sub', 'vpc', 'ec2']);   // 並びはそのレイヤーの一番奥（D4 のまま）
+        expect(CM.paintOrderedItems(c).map((it: any) => it.id)).toEqual(['vpc', 'sub', 'ec2']);
+        // ツールバーのフレーム（webview の placeNewItem — addItem の後に sendToBack）: 色つきの VPC の中なら VPC の上・中の付箋の下
+        const t = CM.parseCanvas(JSON.stringify({
+            version: 3, id: 't', title: '',
+            items: [{ id: 'vpc', type: 'frame', x: -600, y: -500, w: 2000, h: 1600, text: 'VPC', color: 'purple' }, { id: 's', type: 'sticky', x: 0, y: 0, w: 160, h: 120 }],
+            edges: [],
+        })).canvas;
+        const nf = CM.addItem(t, 'frame', { x: -100, y: -100, text: 'Frame' });
+        CM.sendToBack(t, [nf.id]);
+        expect(t.items.map((it: any) => it.id)).toEqual([nf.id, 'vpc', 's']);
+        expect(CM.paintOrderedItems(t).map((it: any) => it.id)).toEqual(['vpc', nf.id, 's']);
     });
 });
 

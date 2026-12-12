@@ -255,23 +255,25 @@
      * （round2 D2: 中身は変えない）。複数を選んだら、選んだもの全部にできる操作だけ（floatPanelOpIds）
      */
     // spec 20261208-1211-canvas-selection-image D1: どの種類にも「…」（more — 画像としてコピー・画像として保存…）
+    // spec 20261212-1730-canvas-zorder-step-frame-fill D2 / D3: 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ — Z_OPS）はどの種類の item にも
+    // （フレーム・リンクカード・ファイルのカードにも。線は線の並びなので無し）
     var FLOAT_OPS_BY_KIND = {
-        sticky: ['color', 'front', 'back', 'layer', 'delete', 'more'],
+        sticky: ['color', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
         // spec 20261207-1142-canvas-shapes-uml D6: 「形」は 1 つのボタン — 押すと分類つきで全部の形（四角・丸・ひし形だけの 3 つのボタンの代わり）
-        shape: ['shape', 'color', 'front', 'back', 'layer', 'delete', 'more'],
-        text: ['front', 'back', 'layer', 'delete', 'more'],
-        image: ['front', 'back', 'layer', 'delete', 'more'],
+        shape: ['shape', 'color', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
+        text: ['front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
+        image: ['front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
         // spec 20261207-1143-canvas-icon-libraries D6: アイコン（名前つきの画像）は名前・最前面 / 最背面・削除（floatPanelOpIds の kind 'icon'）
         // spec 20261211-1911-canvas-frame-style-icon-frame D4: アイコンを「フレームにする」
-        icon: ['rename', 'to-frame', 'front', 'back', 'layer', 'delete', 'more'],
+        icon: ['rename', 'to-frame', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
         // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角・色（まとめて・線・中）・線の種類、D5: アイコンを外す（角のアイコンが
         // あるときだけ — floatPanelOpIds）
-        frame: ['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', 'layer', 'delete', 'more'],
+        frame: ['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
         // spec 20261211-0047-canvas-sidepanel-open D1: サイドパネルで開く（md・page・ビューアで見られる添付のリンクカード / ビューアで見られる
         // ファイルのカード — sidePanelTarget）・ファイルのカードの新しいタブ（canOpenInNewTab）
-        link: ['open', 'open-tab', 'open-side', 'layer', 'delete', 'more'],
-        file: ['open', 'open-tab', 'open-side', 'layer', 'delete', 'more'],
-        unknown: ['front', 'back', 'layer', 'delete', 'more'],
+        link: ['open', 'open-tab', 'open-side', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
+        file: ['open', 'open-tab', 'open-side', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
+        unknown: ['front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
         // spec 20261207-1140-canvas-lines D6: 線の形（直線・折れ線・曲線）も。spec 20261211-1925-canvas-line-bend-points D2: 形の決め方（自動 / 手動）も
         edge: ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-bend', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'layer', 'delete', 'more']
     };
@@ -288,10 +290,12 @@
         ['edge-label'],
         ['rename', 'to-frame', 'frame-unicon'],            // D4 フレームにする・D5 アイコンを外す
         ['open', 'open-tab', 'open-side'],
-        ['front', 'back', 'layer'],
+        ['front', 'forward', 'backward', 'back', 'layer'], // spec 20261212-1730 D3: 1 つ前へ / 1 つ後ろへは最前面 / 最背面の間
         ['delete'],
         ['more']
     ];
+    /** spec 20261212-1730-canvas-zorder-step-frame-fill D3: 重なり順の操作（ヘッダーの toolbar・浮くパネル・右クリック・キーで同じ並び・同じ関数 — runZOrder） */
+    var Z_OPS = ['front', 'forward', 'backward', 'back'];
     /** 1 つだけを選んでいるときの操作（名前・開く・ラベルは 1 つのもの — 複数を選んだら出さない） */
     var FLOAT_SINGLE_OPS = { rename: 1, open: 1, 'open-tab': 1, 'open-side': 1, 'edge-label': 1 };
     /** 中身を変えない操作（読み取り専用の canvas でも出す — リンクカード・ファイルのカードを開く） */
@@ -308,11 +312,11 @@
     // spec 20261211-1925-canvas-line-bend-points D2: 線の形の決め方（自動 / 手動）も選択肢
     FLOAT_POPOVERS['edge-bend'] = 1;
     /**
-     * spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの色の選択肢の 3 つ（まとめて = color・線 = stroke・中 = fill）と、どれにも
-     * 出す付箋の 9 色（パレットの名前 — 色は今のパレットの hex: CanvasRender.palette。透明は線と中だけ）
+     * spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの色の選択肢の 3 つ（まとめて = color・線 = stroke・中 = fill）。どれにも付箋と
+     * 同じ色（spec 20261212-1730-canvas-zorder-step-frame-fill D4: 付箋の色の選択肢と同じパレットの全部 — NOTES_COLOR_PALETTE の 20 色・同じ並び:
+     * CanvasRender.palette — frameColorGroups）を出す（透明は線と中だけ）
      */
     var FRAME_COLOR_PARTS = ['color', 'stroke', 'fill'];
-    var FRAME_COLOR_NAMES = ['yellow', 'orange', 'red', 'pink', 'purple', 'blue', 'cyan', 'green', 'gray'];
     /**
      * D4: 「フレームにする」でアイコンの画像（host が読んで data URL で返す — canvasExportImages。webview は画像の画素を読めない: 別 origin）と
      * いちばん多い色を待つ上限（過ぎたら・読めなければ既定の色で作る）
@@ -396,15 +400,29 @@
      * [tag, attrs] の並び。canvas-icon-fill は「選んだもの」を薄く塗る（重なり順の icon で、動くのがどちらの四角かを示す）
      */
     var ICONS = {
-        // 重なり順: 2 枚の四角。塗った方（= 選んだもの）が手前 / 奥（⤒ ⤓ の上下の矢印は「上へ・下へ」に見えるので使わない）
+        // 重なり順: 重なった四角。塗った方（= 選んだもの）が手前 / 奥（⤒ ⤓ の上下の矢印は「上へ・下へ」に見えるので使わない）。spec
+        // 20261212-1730-canvas-zorder-step-frame-fill D3: 最前面 / 最背面 = 3 枚（ほかの 2 枚の上 / 下 — 全部を越える。Lucide の bring-to-front /
+        // send-to-back）、1 つ前へ / 1 つ後ろへ = 2 枚（1 枚だけを越える — 今までの最前面 / 最背面の icon）
         front: [
+            ['path', { d: 'M4 10a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2' }],
+            ['path', { d: 'M14 20a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2' }],
+            ['rect', { x: '8', y: '8', width: '8', height: '8', rx: '2', 'class': 'canvas-icon-fill' }]
+        ],
+        forward: [
             ['path', { d: 'M10 14H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5' }],
             ['rect', { x: '10', y: '10', width: '11', height: '11', rx: '2', 'class': 'canvas-icon-fill' }]
         ],
-        back: [
+        backward: [
             ['path', { d: 'M10 14H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5h-2a2 2 0 0 0-2 2z', 'class': 'canvas-icon-fill canvas-icon-nostroke' }],
             ['path', { d: 'M10 14H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5' }],
             ['rect', { x: '10', y: '10', width: '11', height: '11', rx: '2' }]
+        ],
+        back: [
+            ['path', { d: 'M10 7h5a2 2 0 0 1 2 2v5h-1a2 2 0 0 0-2 2v1H9a2 2 0 0 1-2-2v-5h1a2 2 0 0 0 2-2z', 'class': 'canvas-icon-fill canvas-icon-nostroke' }],
+            ['path', { d: 'M10 7h5a2 2 0 0 1 2 2v5' }],
+            ['path', { d: 'M14 17H9a2 2 0 0 1-2-2v-5' }],
+            ['rect', { x: '2', y: '2', width: '8', height: '8', rx: '2' }],
+            ['rect', { x: '14', y: '14', width: '8', height: '8', rx: '2' }]
         ],
         // 矢印の端: 始点（左）/ 終点（右）の矢じり・向きを反対に（Lucide arrow-left-right）
         startArrow: [['path', { d: 'M4 12h16' }], ['path', { d: 'M9 7l-5 5 5 5' }]],
@@ -527,9 +545,9 @@
         iconBtn('line-tool', 'lineTool', msg('canvasLineTool', 'Line (L)'), { 'data-edit': '1', 'aria-pressed': 'false' });
         sep();
         var colorBtn = btn('color', '●', msg('canvasColor', 'Color'), { 'data-edit': '1' });
-        // 選んだ item の重なり順（選んでいない・もう一番手前 / 奥なら押せない — updateToolbar）
-        iconBtn('front', 'front', msg('canvasBringToFront', 'Bring to front'), { 'data-edit': '1' });
-        iconBtn('back', 'back', msg('canvasSendToBack', 'Send to back'), { 'data-edit': '1' });
+        // 選んだ item の重なり順（選んでいない・もう一番手前 / 奥なら押せない — updateToolbar）。spec 20261212-1730-canvas-zorder-step-frame-fill D3:
+        // 1 つ前へ / 1 つ後ろへ（重なっているものを越えられなければ押せない）
+        Z_OPS.forEach(function (op) { var v = zOrderView(op); iconBtn(op, v.icon, v.label, { 'data-edit': '1' }); });
         btn('delete', '✕', msg('canvasDelete', 'Delete'), { 'data-edit': '1' });
         sep();
         // 選んだ矢印の始点・終点の矢じり（押した状態 = aria-pressed）と向き（矢印を選んでいないと押せない）
@@ -916,9 +934,9 @@
         S.dom.colorBtn.disabled = S.readOnly || !colorable;
         var ids = sel.map(function (it) { return it.id; });
         var edges = selectedEdgeList();
-        // 重なり順は item だけ（矢印はいつも item の上）。もう一番手前 / 奥なら押しても何も変わらないので押せなくする
-        setToolDisabled('front', S.readOnly || !ids.length || M.isFrontmost(S.doc, ids));
-        setToolDisabled('back', S.readOnly || !ids.length || M.isBackmost(S.doc, ids));
+        // 重なり順は item だけ（矢印はいつも item の上）。もう一番手前 / 奥・越える item が無い（1 つ前へ / 後ろへ — spec 20261212-1730 D3）なら
+        // 押しても何も変わらないので押せなくする
+        Z_OPS.forEach(function (op) { setToolDisabled(op, S.readOnly || !zOrderChanges(op, ids)); });
         setToolDisabled('delete', S.readOnly || (!ids.length && !edges.length));
         // 矢印の端: 選んだ矢印が全部その端に矢じりを持つ = 押した状態（一部だけ = mixed）
         ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-style'].forEach(function (a) { setToolDisabled(a, S.readOnly || !edges.length); });
@@ -1322,8 +1340,10 @@
      * 描かれていれば、その item（無ければ null）。ロックの item はポインタを受けない（canvas.css）ので、押した点はその下の item・線・
      * 何も無い所に当たるが、見えているのはロックの item — 作る（ダブルクリックの付箋）・文字を書く・つなぐ（青丸・線を引く・端の丸）は
      * そこで止める（spec 20261207-1141-canvas-layers D5。押して選ぶ・動かすのは下のもののまま — Figma と同じ）。箱で当たりを見る
-     * （フレームは名前のラベルと左上の角のアイコンだけ — 枠の中は透けて見え、いつも当たらない。角のアイコンはフレームの一部: spec
-     * 20261211-1911-canvas-frame-style-icon-frame D3。生存線は名前の箱と点線だけ — itemCoversPoint）。非表示のレイヤーのものは描かないので数えない
+     * （フレームは名前のラベルと左上の角のアイコンだけ — 透明のフレームの枠の中は透けて見え、いつも当たらない。角のアイコンはフレームの一部: spec
+     * 20261211-1911-canvas-frame-style-icon-frame D3。当たったものがあれば、中の色が不透明なフレーム（spec 20261212-1730-canvas-zorder-step-frame-fill
+     * D1 — 2026-12-13 の改めから既定の色のフレームも）は枠の中も — 下のものは見えない: frameOpaque。何も無い所（-1）では枠の中は入れ物の中の空いた所のまま — ロックした背景のフレームの中にも
+     * ダブルクリックで付箋を作れる。生存線は名前の箱と点線だけ — itemCoversPoint）。非表示のレイヤーのものは描かないので数えない
      */
     function lockedCoverAt(cx, cy, layerIndex) {
         var info = M.layerInfo(S.doc);
@@ -1335,6 +1355,7 @@
             var li = M.layerIndexOf(info, it), l = info.list[li];
             if (!l.locked || l.hidden || li <= layerIndex) { continue; }
             if (it.type === 'frame') {
+                if (layerIndex >= 0 && frameOpaque(it) && pointInBox(it, w.x, w.y)) { return it; }
                 var entry = S.itemCache[it.id];
                 var parts = entry ? entry.el.querySelectorAll('.canvas-frame-label, .canvas-frame-badge') : [];
                 for (var j = 0; j < parts.length; j++) {
@@ -2026,15 +2047,69 @@
         change(function () { ids.forEach(function (id) { M.updateItem(S.doc, id, { color: color }); }); });
     }
 
-    /** 選んだ item を最前面へ / 最背面へ（ヘッダーの toolbar と浮くパネルの共通。1 回の undo） */
-    function bringSelectionToFront() {
-        var ids = selectedIds();
-        if (ids.length) { change(function () { M.bringToFront(S.doc, ids); }); }
+    // ── 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ — spec 20261212-1730-canvas-zorder-step-frame-fill D2 / D3）──
+    //   ヘッダーの toolbar・浮くパネル・右クリック・キー（Cmd（Ctrl）+] / [ = 1 つ前へ / 後ろへ、+Shift で最前面 / 最背面 — zOrderKey）の共通
+    //   （Z_OPS の並び）。選んだ item に効き（線の並びは変えない）、どれも正典 CanvasModel の関数で 1 回の undo。重なり順はレイヤーの中だけ。
+    //   何も変わらないとき（もう一番手前 / 奥・重なっている item を越えられない）は undo を積まない（change）・ボタンは押せない（zOrderChanges）。
+    //   見た目で決める（D5 — 2026-12-12 レビュー）: 同じレイヤーではフレームがいつもフレームでない item の下（正典 paintOrderedItems）なので、組の
+    //   違う item（フレームと付箋など）とは並びを変えても上下が変わらない — 数えない（フレームの最前面へは中身を隠さず、フレームどうしの上下だけ）
+
+    /** 操作の名前（i18n）と icon */
+    function zOrderView(op) {
+        if (op === 'front') { return { icon: 'front', label: msg('canvasBringToFront', 'Bring to front') }; }
+        if (op === 'forward') { return { icon: 'forward', label: msg('canvasBringForward', 'Bring forward') }; }
+        if (op === 'backward') { return { icon: 'backward', label: msg('canvasSendBackward', 'Send backward') }; }
+        return { icon: 'back', label: msg('canvasSendToBack', 'Send to back') };
     }
 
-    function sendSelectionToBack() {
+    /** ids の item に op をすると見た目の重なりが変わるか（もう一番手前 / 奥・越える item が無ければ false — 押せない。D5: 同じ描く重なりの組の中で） */
+    function zOrderChanges(op, ids) {
+        if (!ids.length) { return false; }
+        if (op === 'front') { return M.canBringToFront(S.doc, ids); }
+        if (op === 'forward') { return M.canBringForward(S.doc, ids); }
+        if (op === 'backward') { return M.canSendBackward(S.doc, ids); }
+        return M.canSendToBack(S.doc, ids);
+    }
+
+    /**
+     * 選んだ item に op（1 回の undo。見た目が何も変わらなければ何もしない — 並びも変えず undo も積まない: zOrderChanges。D5 で上下の変わらない
+     * 組の違う item の後ろへ並びだけ動かして、何も起きない undo を作らない）
+     */
+    function runZOrder(op) {
         var ids = selectedIds();
-        if (ids.length) { change(function () { M.sendToBack(S.doc, ids); }); }
+        if (!S || S.readOnly || !ids.length || Z_OPS.indexOf(op) < 0 || !zOrderChanges(op, ids)) { return; }
+        change(function () {
+            if (op === 'front') { M.bringToFront(S.doc, ids); }
+            else if (op === 'forward') { M.bringForward(S.doc, ids); }
+            else if (op === 'backward') { M.sendBackward(S.doc, ids); }
+            else { M.sendToBack(S.doc, ids); }
+        });
+    }
+
+    /** item を動かしている（押してから離すまで）・大きさを変えている途中か（離したときに動かす前の中身を 1 回の undo に積む — finishDirectChange） */
+    function directDragActive() {
+        return !!(S && S.drag && (S.drag.mode === 'move' || S.drag.mode === 'resize'));
+    }
+
+    /** 中身を変えるキーか（directDragActive の間は止めて何もしない — onKeyDown） */
+    function keyChangesDoc(e) {
+        var k = e.key;
+        if ((e.metaKey || e.ctrlKey) && /^[zZyYxXvV]$/.test(k)) { return true; }
+        if (zOrderKey(e)) { return true; }
+        return k === 'Delete' || k === 'Backspace' || k === 'Enter' || !!ARROW_DIRS[k] || isTypedCharKey(e);
+    }
+
+    /**
+     * キーの重なり順（D3 — ほかのお絵かきのソフトと同じ）: Cmd（Windows・Linux は Ctrl）+] = 1 つ前へ・+[ = 1 つ後ろへ・+Shift+] = 最前面へ・
+     * +Shift+[ = 最背面へ。字（e.key — JIS の配列でも [ ] の字のキー）で見る（Shift を押した字の { } も）。ほかの修飾キー（Option / Alt・mac の
+     * Ctrl・Windows の Win）と一緒なら null
+     */
+    function zOrderKey(e) {
+        if (!(IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey) { return null; }
+        var k = e.key;
+        if (k === ']' || k === '}') { return e.shiftKey ? 'front' : 'forward'; }
+        if (k === '[' || k === '{') { return e.shiftKey ? 'back' : 'backward'; }
+        return null;
     }
 
     /** 選んだ図形の形を変える（round2 D14 の浮くパネル — 四角・丸・ひし形。正典 updateItem が知っている形だけ書く。1 回の undo） */
@@ -2046,7 +2121,7 @@
 
     // ── フレームの見た目（spec 20261211-1911-canvas-frame-style-icon-frame D2 / D5）──
     //   浮くパネル・右クリックのメニューの「角」（角丸 / 直角）「色」（まとめて・線・中）「線の種類」（破線 / 実線）「アイコンを外す」の共通。選んだ
-    //   フレームの全部に効き、どれも 1 回の undo（正典 CanvasModel.setFrameStyle）。色は付箋と同じ 9 色（FRAME_COLOR_NAMES — 今のパレットの hex）・
+    //   フレームの全部に効き、どれも 1 回の undo（正典 CanvasModel.setFrameStyle）。色は付箋と同じパレットの 20 色（spec 20261212-1730 D4 — CanvasRender.palette）・
     //   透明（線と中だけ）・ほかの色…（OS の色の選び方 — openFrameColorPicker。選んでいる途中も 1 回の undo）・元に戻す（その欄を消す）。今の値に印
     //   （選んだフレームの一部だけ = mixed）
 
@@ -2088,11 +2163,11 @@
      * 印 = その欄の値（欄が無い = 元に戻す・#rrggbb = ほかの色… — 見本はその色）
      */
     function frameColorGroups() {
-        var frames = selectedFrames(), byName = {};
-        R.palette().forEach(function (p) { byName[p.name] = p.hex; });
+        var frames = selectedFrames();
         return FRAME_COLOR_PARTS.map(function (part) {
-            var opts = FRAME_COLOR_NAMES.filter(function (n) { return !!byName[n]; }).map(function (n) {
-                return { value: part + ':' + n, kind: 'swatch', name: n, label: n, hex: byName[n], pressed: pressedState(frames, function (it) { return it[part] === n; }) };
+            // spec 20261212-1730-canvas-zorder-step-frame-fill D4: 付箋と同じパレットの全部（20 色・同じ並び — 付箋の色の選択肢と同じ floatPopChoices の color）
+            var opts = R.palette().map(function (p) {
+                return { value: part + ':' + p.name, kind: 'swatch', name: p.name, label: p.name, hex: p.hex, pressed: pressedState(frames, function (it) { return it[part] === p.name; }) };
             });
             if (part !== 'color') {
                 opts.push({ value: part + ':none', kind: 'none', label: msg('canvasFrameColorNone', 'Transparent'), pressed: pressedState(frames, function (it) { return it[part] === 'none'; }) });
@@ -2105,7 +2180,7 @@
         });
     }
 
-    /** 浮くパネルの「色」の選択肢（見出し 3 つ + 12 列 — まとめてには透明の列の空き。名前は「欄: 色」） */
+    /** 浮くパネルの「色」の選択肢（見出し 3 つ + 10 列 — 20 色の 2 行の次に透明・ほかの色…・元に戻す。まとめてには透明の所の空き。名前は「欄: 色」） */
     function frameColorChoices() {
         var out = [];
         frameColorGroups().forEach(function (g) {
@@ -2309,12 +2384,18 @@
         delete S.iconFrameJobs[job.id];
         if (S.readOnly) { return; }
         var made = change(function () {
-            return job.ids.filter(function (id) {
+            // spec 20261212-1730-canvas-zorder-step-frame-fill D4: 作ったフレームはそのレイヤーの一番奥（正典 iconToFrame）。手前のアイコンから順に
+            // 変えると、変えたフレームどうしは元のアイコンの並びのまま（VPC の上に subnet）
+            var pos = {};
+            S.doc.items.forEach(function (it, i) { if (it) { pos[it.id] = i; } });
+            var ids = job.ids.slice().sort(function (a, b) { return (pos[b] === undefined ? -1 : pos[b]) - (pos[a] === undefined ? -1 : pos[a]); });
+            var done = ids.filter(function (id) {
                 var it = M.findItem(S.doc, id);
                 if (!M.isIconImage(it)) { return false; }
                 var hex = colors && typeof it.src === 'string' ? colors[it.src] : null;
                 return !!M.iconToFrame(S.doc, id, hex ? { color: hex } : null);
             });
+            return job.ids.filter(function (id) { return done.indexOf(id) >= 0; });   // 選ぶ並びは頼んだときのまま
         }) || [];
         if (made.length) { setSelection(made, []); }
     }
@@ -3583,6 +3664,9 @@
                 type: 'button', role: en.role || 'menuitem', tabindex: '-1', 'data-canvas-menu': en.id
             });
             if (en.checked !== undefined) { b.setAttribute('aria-checked', en.checked); }
+            // 押しても何も変わらない項目（spec 20261212-1730-canvas-zorder-step-frame-fill D3 — もう一番手前の「1 つ前へ」など）: 並べたまま押せない
+            // （aria-disabled — キーで止まれるが決めても何もしない・閉じない: runContextMenuItem）
+            if (en.disabled) { b.setAttribute('aria-disabled', 'true'); }
             if (isSwatch) {
                 b.setAttribute('aria-label', en.label);
                 b.setAttribute('title', en.label);
@@ -3607,7 +3691,7 @@
             b.addEventListener('pointermove', function () { if (S && S.ctxMenu && S.ctxMenu.index !== i) { focusContextMenuItem(i); } });
             parent.appendChild(b);
             buttons.push(b);
-            actions.push(en.action);
+            actions.push(en.disabled ? null : en.action);
         }
         entries.forEach(function (en) {
             if (en.sep) {
@@ -3790,6 +3874,9 @@
             entries.push({ id: 'place-link', icon: 'link', label: msg('canvasPlaceLink', 'Place link…'), action: function () { openLinkPicker(target); } });
             var shots = exportImageChoices();
             if (shots.length) { entries.push({ sep: true }); shots.forEach(function (c) { entries.push(c); }); }
+            // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）— レイヤーへ移すの前
+            var zs = zOrderMenuEntries();
+            if (zs.length) { entries.push({ sep: true }); zs.forEach(function (en) { entries.push(en); }); }
             layerMenuEntries(selectedItems(), selectedEdgeList()).forEach(function (en) { entries.push(en); });
             openContextMenu('item', msg('canvasMenuLabel', 'Canvas'), entries, clientX, clientY);
             return;
@@ -3806,6 +3893,19 @@
         return floatPanelOpIds(items, edges).filter(function (id) { return OPEN_OPS.indexOf(id) >= 0; }).map(function (id) {
             var v = floatOpView(id, items, edges);
             return { id: id, icon: v.icon, label: v.label, action: function () { runFloatOp(id); } };
+        });
+    }
+
+    /**
+     * spec 20261212-1730-canvas-zorder-step-frame-fill D3: 右クリックの縦のメニューの重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）— 今の選択で
+     * 浮くパネルに出す重なり順の操作（floatPanelOpIds の Z_OPS — 同じ判定・同じ名前・同じ icon・同じ関数 runFloatOp）。押しても何も変わらない
+     * もの（もう一番手前・越える item が無い）は押せない項目（disabled）のまま並べる
+     */
+    function zOrderMenuEntries() {
+        var items = selectedItems(), edges = selectedEdgeList();
+        return floatPanelOpIds(items, edges).filter(function (id) { return Z_OPS.indexOf(id) >= 0; }).map(function (id) {
+            var v = floatOpView(id, items, edges);
+            return { id: id, icon: v.icon, label: v.label, disabled: !!v.disabled, action: function () { runFloatOp(id); } };
         });
     }
 
@@ -3906,7 +4006,8 @@
             // spec 20261211-0047-canvas-sidepanel-open D1: 読み取り専用でも、カード（リンク・ファイル）の上の右クリックはそのカードだけを選んで
             // 開く操作（浮くパネルと同じ — openMenuEntries）だけの縦のメニュー。中身を変える操作（リンクを置く・レイヤー）や画像は出さない（浮く
             // パネルの FLOAT_READONLY_OPS と同じ）。ほか（何も無い所・線・ほかの item）は今までどおり既定のメニュー
-            var roEl = (t && t.closest && t.closest('.canvas-edge')) ? null : itemElAt(t, e.clientX, e.clientY, null);
+            // spec 20261212-1730-canvas-zorder-step-frame-fill D5: 手前の不透明なフレームに隠れたカードは押せない（visibleItemEl）
+            var roEl = (t && t.closest && t.closest('.canvas-edge')) ? null : visibleItemEl(itemElAt(t, e.clientX, e.clientY, null), e.clientX, e.clientY);
             var roIt = roEl ? M.findItem(S.doc, roEl.getAttribute('data-id')) : null;
             if (!roIt || (roIt.type !== 'link' && roIt.type !== 'file')) { return; }
             e.preventDefault();
@@ -3931,10 +4032,13 @@
         }
         var eg = t && t.closest ? t.closest('.canvas-edge') : null;
         // spec 20261207-1143-canvas-icon-libraries D6: アイコンの名前の上を通る線より名前（アイコンのメニュー）
-        var labelItemEl = eg ? iconLabelElUnderEdge(e.clientX, e.clientY) : null;
+        var labelItemEl = eg ? visibleItemEl(iconLabelElUnderEdge(e.clientX, e.clientY), e.clientX, e.clientY) : null;
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D5（2026-12-12 レビュー）: 手前の不透明なフレームに隠れた線・item のメニューは出さない
+        // （そこはそのフレームの中の何も無い所 — 選んでいればそのフレームのメニュー）
+        eg = visibleEdgeEl(eg, e.clientX, e.clientY);
         if (eg && !labelItemEl) { openEdgeMenu(eg.getAttribute('data-edge-id'), e.clientX, e.clientY); return; }
         // item の右クリック（ロックのレイヤーの item はポインタを受けない — 下の item・何も無い所になる。生存線の点線の下の実行中の箱も）
-        var itemEl = labelItemEl || itemElAt(t, e.clientX, e.clientY, null);
+        var itemEl = labelItemEl || visibleItemEl(itemElAt(t, e.clientX, e.clientY, null), e.clientX, e.clientY);
         // spec 20261211-0014-canvas-frame-click-select D3: 選んでいるフレームの中の何も無い所 = そのフレーム（選んだもの）の右クリック（縦の
         // メニュー — 押せばフレームを動かすのと同じく、フレームの上として扱う）。選んでいないフレームの中は今までどおり何も無い所（置くものの
         // 横のメニュー・選ばない — フレームの中へ置ける。クリックで選んでから右クリックすればフレームのメニュー）
@@ -4195,7 +4299,7 @@
 
     // ── 浮くパネル（round2 D14）──
     //   選んだものの上（上に余地が無ければ下）に浮く、選んだものでできる操作だけのパネル（FLOAT_OPS_BY_KIND — 複数を選んだら全部に
-    //   できるものだけ）。操作はヘッダーの toolbar・線のメニューと同じ関数（setColor・bringSelectionToFront・deleteSelection・
+    //   できるものだけ）。操作はヘッダーの toolbar・線のメニューと同じ関数（setColor・runZOrder・deleteSelection・
     //   toggleEdgeEnd・setEdgeStroke・setEdgeColor・startEdit・startEdgeEdit・openLink・openFileCard）。ヘッダーの toolbar はそのまま。
     //   - パン・ズーム・ホイールに付いていく（applyView のたびに出し直す）。選んだものが画面の外なら出さない
     //   - 動かす・大きさを変える・範囲選択・矢印を引く・文字を書く間と、つなぐ候補・リンクのポップアップ・右クリックのメニューが
@@ -4271,14 +4375,13 @@
                 v.swatch = (colored && R.colorHex(colored.color)) || '';
                 break;
             }
-            case 'front':
-                v.icon = 'front'; v.label = msg('canvasBringToFront', 'Bring to front');
-                v.disabled = M.isFrontmost(S.doc, items.map(function (it) { return it.id; }));
+            // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ（ヘッダーの toolbar と同じ名前・icon・判定）
+            case 'front': case 'forward': case 'backward': case 'back': {
+                var zv = zOrderView(id);
+                v.icon = zv.icon; v.label = zv.label;
+                v.disabled = !zOrderChanges(id, items.map(function (it) { return it.id; }));
                 break;
-            case 'back':
-                v.icon = 'back'; v.label = msg('canvasSendToBack', 'Send to back');
-                v.disabled = M.isBackmost(S.doc, items.map(function (it) { return it.id; }));
-                break;
+            }
             case 'delete': v.icon = 'trash'; v.label = msg('canvasDelete', 'Delete'); v.danger = true; break;
             case 'rename': v.icon = 'label'; v.label = msg('canvasRenameFrame', 'Rename'); break;
             // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角（今の角の見本 — 選んだフレームで混ざっていれば最初のフレーム）・色（今の
@@ -4563,8 +4666,7 @@
         if (floatPanelOpIds(items, edges).indexOf(id) < 0) { return; }
         var one = items[0];
         switch (id) {
-            case 'front': bringSelectionToFront(); break;
-            case 'back': sendSelectionToBack(); break;
+            case 'front': case 'forward': case 'backward': case 'back': runZOrder(id); break;   // spec 20261212-1730 D2 / D3
             case 'delete': deleteSelection(); break;
             case 'rename': startEdit(one.id); break;   // フレーム・アイコンの名前（ダブルクリックと同じ編集）
             case 'open': if (one.type === 'link') { openLink(one.link, false); } else if (one.type === 'file') { openFileCard(one); } break;
@@ -4679,7 +4781,7 @@
             return;
         }
         var pop = S.dom.floatPop;
-        // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの色（3 つの見出し + 12 列）・角 / 線の種類（線の種類と同じ並び）
+        // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの色（3 つの見出し + 10 列 — spec 20261212-1730 D4）・角 / 線の種類（線の種類と同じ並び）
         var frameKind = op === 'frame-color' ? 'canvas-float-pop--frame-colors' : (op === 'frame-corner' || op === 'frame-line' ? 'canvas-float-pop--strokes' : null);
         pop.className = 'canvas-float-pop ' + (frameKind || (op === 'layer' ? 'canvas-float-pop--layers' : op === 'more' ? 'canvas-float-pop--layers canvas-float-pop--more'
             : (op === 'shape' ? 'canvas-float-pop--shapes'
@@ -6217,15 +6319,17 @@
     }
 
     /**
-     * spec 20261211-0014-canvas-frame-click-select D2: world の点 (wx, wy) を中に含む（縁も）フレームのうち、いちばん内側のもの（無ければ
-     * null）。フレームの枠の中はポインタを受けない（canvas.css — 中・下の item に当たる）ので、何も無い所に当たった点からここで引く。
+     * spec 20261211-0014-canvas-frame-click-select D2: world の点 (wx, wy) を中に含む（縁も）フレームのうち、そこに見えているいちばん内側のもの
+     * （無ければ null）。フレームの枠の中はポインタを受けない（canvas.css — 中・下の item に当たる）ので、何も無い所に当たった点からここで引く。
      * 非表示・ロックのレイヤーのフレームは数えない（canPick — spec 20261207-1141-canvas-layers D4 / D5。外側に選べるフレームがあればそれ）。
-     * いちばん内側 = ほかの候補をすっぽり含まないもの（重なり順では決めない — 置いたフレームは一番奥へ入る: placeNewItem。後から置いた
-     * 内側のフレームは外側より奥に描かれる）。内側どうし（一部だけ重なる・同じ箱）は手前に描かれている方（レイヤーの順が先・同じレイヤーの
-     * 中は items の並び — 正典 CanvasModel.layerOrderedItems）。onlySelected = 選んでいるフレームだけから
+     * 見えている = 手前に描いた中の色の不透明なフレームに覆われていない（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 2026-12-12 レビュー:
+     * visibleFramesAtWorld）。いちばん内側 = ほかの候補をすっぽり含まないもの。内側どうし（一部だけ重なる・同じ箱）は手前に描かれている方（描く
+     * 重なりの順 — 正典 CanvasModel.paintOrderedItems: 同じレイヤーでは入れ子の内のフレームが外の上）。onlySelected = 選んでいるフレームだけから
+     * （覆うのは選んでいないフレームでも — その点で見えていない選んだフレームは返さない）
      */
     function frameAtWorld(wx, wy, onlySelected) {
-        var hits = framesAtWorld(wx, wy, onlySelected);
+        var hits = visibleFramesAtWorld(wx, wy);
+        if (onlySelected) { hits = hits.filter(function (f) { return !!S.selected[f.id]; }); }
         var inner = hits.filter(function (f) {
             return !hits.some(function (g) { return g !== f && rectWithin(g, f) && !rectWithin(f, g); });
         });
@@ -6233,17 +6337,79 @@
     }
 
     /**
-     * world の点 (wx, wy) を中に含む（縁も）フレームの全部（入れ子なら外側も。奥から手前の順 — layerOrderedItems）。非表示・ロックの
-     * レイヤーのフレームは数えない（canPick）。onlySelected = 選んでいるフレームだけ。frameAtWorld・Option で押したフレームの中の範囲選択
+     * world の点 (wx, wy) を中に含む（縁も）選べるフレーム（canPick）のうち、その点で見えているもの（描く重なりの順 — 奥から手前）: 手前に描いた
+     * 中の色の不透明なフレーム（frameOpaque）より奥のものは、その点では見えない（D5）
+     */
+    function visibleFramesAtWorld(wx, wy) {
+        var info = M.layerInfo(S.doc), hits = [];
+        M.paintOrderedItems(S.doc).forEach(function (f) {
+            if (!f || f.type !== 'frame' || !canPick(info, f) || !pointInBox(f, wx, wy)) { return; }
+            if (frameOpaque(f)) { hits = []; }
+            hits.push(f);
+        });
+        return hits;
+    }
+
+    /**
+     * world の点 (wx, wy) を中に含む（縁も）フレームの全部（入れ子なら外側も・手前のフレームに覆われていても。描く重なりの順 — paintOrderedItems）。
+     * 非表示・ロックのレイヤーのフレームは数えない（canPick）。onlySelected = 選んでいるフレームだけ。Option で押したフレームの中の範囲選択
      * （押した所を囲むフレームは選ばない — onPointerDown の within）
      */
     function framesAtWorld(wx, wy, onlySelected) {
         var info = M.layerInfo(S.doc), hits = [];
-        M.layerOrderedItems(S.doc).forEach(function (f) {
+        M.paintOrderedItems(S.doc).forEach(function (f) {
             if (!f || f.type !== 'frame' || (onlySelected && !S.selected[f.id]) || !canPick(info, f)) { return; }
-            if (wx >= f.x && wx <= f.x + f.w && wy >= f.y && wy <= f.y + f.h) { hits.push(f); }
+            if (pointInBox(f, wx, wy)) { hits.push(f); }
         });
         return hits;
+    }
+
+    /** world の点 (wx, wy) が item の箱の中か（縁も） */
+    function pointInBox(it, wx, wy) {
+        return wx >= it.x && wx <= it.x + it.w && wy >= it.y && wy <= it.y + it.h;
+    }
+
+    /**
+     * D1 / D5: フレームの中の色が不透明か。2026-12-13 の改め（D1）: 色（パレットの名前・#rrggbb）も、色を選んでいない既定の色（欄が無い・パレットに
+     * 無い名前 — 既定の薄い灰色を地の色と混ぜた不透明な色: canvas.css）も不透明。下が見えるのは透明（fill: 'none'）だけ。読み方は描くのと同じ
+     * （正典 frameStyle → CanvasRender.frameColorHex）
+     */
+    function frameOpaque(f) {
+        if (!f || f.type !== 'frame') { return false; }
+        return R.frameColorHex(M.frameStyle(f).fill, f) !== 'none';
+    }
+
+    /**
+     * D5（2026-12-12 レビュー）: 当たったもの obj（item / isEdge なら線）が、world の点 w で、それより手前に描いた中の色の不透明な選べるフレームに
+     * 覆われているか（見えていない）。フレームの枠の中はポインタを受けない（canvas.css）ので、DOM の当たりは不透明な中の色の下にも届く — 手前の
+     * レイヤーのフレームの下の、奥のレイヤーの item・線と、手前のフレームに隠れたフレームの名前・角のアイコン（同じレイヤーのフレームでない item は
+     * いつもフレームの上 — paintOrderedItems）。ロックのレイヤーのフレームは数えない（ロックの item と同じく押すと下に当たる — 文字を書く・つなぐ
+     * のは lockedCoverAt が止める）。線はそのレイヤーの item の上・手前のレイヤーの item の下に描く（canvas.js の edgeGroups）
+     */
+    function coveredByOpaqueFrame(obj, isEdge, w) {
+        if (!obj || !w) { return false; }
+        var info = M.layerInfo(S.doc), any = false;
+        S.doc.items.forEach(function (f) {
+            if (!any && f && f !== obj && f.type === 'frame' && canPick(info, f) && pointInBox(f, w.x, w.y) && frameOpaque(f)) { any = true; }
+        });
+        if (!any) { return false; }
+        var order = M.paintOrderedItems(S.doc), objLayer = isEdge ? M.layerIndexOf(info, obj) : -1;
+        for (var i = order.length - 1; i >= 0; i--) {
+            var f = order[i];
+            if (isEdge ? M.layerIndexOf(info, f) <= objLayer : f === obj) { return false; }
+            if (f.type === 'frame' && canPick(info, f) && pointInBox(f, w.x, w.y) && frameOpaque(f)) { return true; }
+        }
+        return false;
+    }
+
+    /** D5: 当たった item の要素 n が画面の点 (cx, cy) で手前の不透明なフレームに覆われていれば null（見えていない — そこはそのフレームの中の何も無い所） */
+    function visibleItemEl(n, cx, cy) {
+        return n && coveredByOpaqueFrame(M.findItem(S.doc, n.getAttribute('data-id')), false, toWorld(cx, cy)) ? null : n;
+    }
+
+    /** D5: 当たった線の要素 eg（g.canvas-edge）が画面の点 (cx, cy) で手前の不透明なフレームに覆われていれば null */
+    function visibleEdgeEl(eg, cx, cy) {
+        return eg && coveredByOpaqueFrame(M.findEdge(S.doc, eg.getAttribute('data-edge-id')), true, toWorld(cx, cy)) ? null : eg;
     }
 
     /** world の箱 a（{ x, y, w, h }）が箱 b の中に収まっているか（縁も — 同じ箱どうしは互いに収まる） */
@@ -6348,8 +6514,11 @@
         }
         var eg = t.closest && t.closest('.canvas-edge');
         // spec 20261207-1143-canvas-icon-libraries D6: 線の当たる所がアイコンの名前の上を通っていたら、アイコンを押したことにする
-        var labelItemEl = eg ? iconLabelElUnderEdge(e.clientX, e.clientY) : null;
+        var labelItemEl = eg ? visibleItemEl(iconLabelElUnderEdge(e.clientX, e.clientY), e.clientX, e.clientY) : null;
         if (labelItemEl) { eg = null; }
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D5（2026-12-12 レビュー）: 手前の不透明なフレームに隠れた線・item は押せない（そこは
+        // そのフレームの中の何も無い所 — 下の frameAtWorld。見えない付箋を選んで動かさない）
+        eg = visibleEdgeEl(eg, e.clientX, e.clientY);
         if (eg) {
             var eid = eg.getAttribute('data-edge-id');
             var collapse = null, shiftOffEdge = null;
@@ -6376,7 +6545,7 @@
             }
             return;
         }
-        var itemEl = labelItemEl || itemElAt(t, e.clientX, e.clientY, null);   // 生存線の点線の下の実行中の箱も選べる（D4）
+        var itemEl = labelItemEl || visibleItemEl(itemElAt(t, e.clientX, e.clientY, null), e.clientX, e.clientY);   // 生存線の点線の下の実行中の箱も選べる（D4）
         if (itemEl) {
             var id = itemEl.getAttribute('data-id');
             var it = M.findItem(S.doc, id);
@@ -6708,7 +6877,8 @@
             // 非表示・ロックのレイヤーの item には付けたままにしない（線はそこへ付け直せない — spec 20261207-1141-canvas-layers D5）。上に
             // ロックの item が描かれている所でも付けない（見えているのはロックの item — connectTargetAt と同じ）。すぐ外 = 見えている所の
             // すぐ外（生存線は名前の箱と点線 — 点線の横の何も無い所で離せば引きはがせる: itemCoversPoint）
-            if (st && canPick(M.layerInfo(S.doc), st) && itemCoversPoint(st, w.x, w.y, pad) && !lockedCoverAt(cx, cy, hitLayerIndex(st))) {
+            if (st && canPick(M.layerInfo(S.doc), st) && itemCoversPoint(st, w.x, w.y, pad) && !lockedCoverAt(cx, cy, hitLayerIndex(st)) &&
+                !coveredByOpaqueFrame(st, false, w)) {   // 手前の不透明なフレームに隠れた所でも（spec 20261212-1730 D5）
                 return { item: st.id, anchor: M.anchorAt(st, w.x, w.y), point: null, el: S.itemCache[st.id] ? S.itemCache[st.id].el : null };
             }
         }
@@ -6769,6 +6939,8 @@
         });
         if (!best) { return null; }
         var sc = toClient(best);
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D5: 手前の不透明なフレームに隠れた所の線にも付けない（見えていない）
+        if (coveredByOpaqueFrame(M.findEdge(S.doc, best.edge), true, { x: best.x, y: best.y })) { return null; }
         return lockedCoverAt(sc.x, sc.y, best.layerIndex) ? null : best;
     }
 
@@ -7026,7 +7198,8 @@
     /**
      * 画面の点 (cx, cy) でつなぐ先の item の要素（青丸・線を引く・端の丸 — 印もこれに付ける）。fromId の item は飛ばす。無ければ null。
      * 非表示・ロックのレイヤーの item はつなぐ先にしない。その上にロックの item が描かれている所（ロックの item はポインタを受けないので
-     * 下の item に当たる）もつながない — 見えているのはロックの item（線の端は点になる。spec 20261207-1141-canvas-layers D5 — lockedCoverAt）
+     * 下の item に当たる）もつながない — 見えているのはロックの item（線の端は点になる。spec 20261207-1141-canvas-layers D5 — lockedCoverAt）。
+     * 手前の不透明なフレームに隠れた item にもつながない（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — visibleItemEl）
      */
     function connectTargetAt(cx, cy, fromId) {
         var list = document.elementsFromPoint ? document.elementsFromPoint(cx, cy) : [document.elementFromPoint(cx, cy)];
@@ -7036,7 +7209,7 @@
             if (n && n.getAttribute('data-id') !== fromId && !n.classList.contains('canvas-item--locked') && !n.classList.contains('canvas-item--hidden')) {
                 // 生存線の点線の当たる所の下の実行中の箱（メッセージは箱に付ける — spec 20261207-1142-canvas-shapes-uml D4）
                 n = itemElAt(list[i], cx, cy, fromId);
-                return lockedCoverAt(cx, cy, hitLayerIndex(M.findItem(S.doc, n.getAttribute('data-id')))) ? null : n;
+                return lockedCoverAt(cx, cy, hitLayerIndex(M.findItem(S.doc, n.getAttribute('data-id')))) ? null : visibleItemEl(n, cx, cy);
             }
         }
         return null;
@@ -7302,9 +7475,12 @@
         if (e.target.closest && e.target.closest('.canvas-frame-badge')) { return; }
         var eg = e.target.closest && e.target.closest('.canvas-edge');
         // spec 20261207-1143-canvas-icon-libraries D6: アイコンの名前の上を通る線より名前（ダブルクリックで名前を書く）
-        var labelItemEl = eg ? iconLabelElUnderEdge(e.clientX, e.clientY) : null;
+        var labelItemEl = eg ? visibleItemEl(iconLabelElUnderEdge(e.clientX, e.clientY), e.clientX, e.clientY) : null;
         if (labelItemEl) { eg = null; }
-        var itemEl = eg ? null : (labelItemEl || itemElAt(e.target, e.clientX, e.clientY, null));   // 生存線の点線の下の実行中の箱（D4）
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D5（2026-12-12 レビュー）: 手前の不透明なフレームに隠れた線・item には文字を書かない
+        // （そこはそのフレームの中の何も無い所 — 付箋を作る）
+        eg = visibleEdgeEl(eg, e.clientX, e.clientY);
+        var itemEl = eg ? null : (labelItemEl || visibleItemEl(itemElAt(e.target, e.clientX, e.clientY, null), e.clientX, e.clientY));   // 生存線の点線の下の実行中の箱（D4）
         // spec 20261207-1141-canvas-layers D5: 当たったもの（ロックの item の下の item・線・何も無い所）の上にロックの item が描かれて
         // いれば何もしない — 見えているのはロックの item（文字を書かない・付箋を作らない。隠れた所に文字を打たせない）
         var hitObj = eg ? M.findEdge(S.doc, eg.getAttribute('data-edge-id')) : (itemEl ? M.findItem(S.doc, itemEl.getAttribute('data-id')) : null);
@@ -7439,6 +7615,10 @@
             e.preventDefault();
             return;
         }
+        // item を動かしている・大きさを変えている途中（離したときに動かす前の中身を 1 回の undo に積む — finishDirectChange）は、中身を変えるキー
+        // （重なり順・Delete・矢印・undo / redo・切り取り・貼り付け・Enter・書き始める文字 — keyChangesDoc）を止めて何もしない（2026-12-12 レビュー:
+        // 途中の中身を undo に積み、離したときに動かす前の中身も積むので、undo が一度も決めていない途中の形に戻っていた）
+        if (directDragActive() && keyChangesDoc(e)) { consumeKey(e); return; }
         // undo / redo は canvas の履歴だけを動かす（VS Code に転送すると custom editor の 'undo' が TextDocument も戻す）
         if (mod && (k === 'z' || k === 'Z')) { consumeKey(e); if (e.shiftKey) { redo(); } else { undo(); } return; }
         if (mod && (k === 'y' || k === 'Y')) { consumeKey(e); redo(); return; }
@@ -7487,6 +7667,17 @@
         if (mod && (k === '0')) { consumeKey(e); zoomCenter(1); return; }
         if (mod && (k === '=' || k === '+')) { consumeKey(e); zoomCenter(S.view.scale * 1.2); return; }
         if (mod && k === '-') { consumeKey(e); zoomCenter(S.view.scale / 1.2); return; }
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: Cmd（Ctrl）+] / [ = 1 つ前へ / 後ろへ、+Shift で最前面 / 最背面（zOrderKey）。item を
+        // 選んでいる書ける canvas のときだけ処理する — もう一番手前・越えるものが無くても選んだ item の操作として止める（何も変えない・undo を
+        // 積まない。押すたびに VS Code のタブの切り替え — Cmd+Shift+] / [ — に化けない）。選んでいない・線だけ・読み取り専用ではキーを外へ通す
+        // （L-20261202-key-routing-across-panes — 文字の入力中・レイヤー / 図形の一覧の中は上で外へ通している）
+        var zk = zOrderKey(e);
+        if (zk) {
+            if (S.readOnly || !selectedIds().length) { return; }
+            consumeKey(e);
+            runZOrder(zk);
+            return;
+        }
         // spec 20261211-0047-canvas-sidepanel-open D2: Cmd+/（Windows・Linux は Ctrl+/）= 選んだ 1 つのカード（md・page・ビューアで見られる添付の
         // リンクカード / ビューアで見られるファイルのカード）をサイドパネルで開く（アウトライナー・マインドマップの Cmd+/ と同じ）。開けないカード・
         // 2 つ以上・何も選んでいない・サイドパネルの無い面（VS Code 単体）では処理しない — キーは外へ通す（L-20261202-key-routing-across-panes）。
@@ -7858,8 +8049,7 @@
         else if (a === 'add-image') { takePendingPick(S.dom.fileInput); S.dom.fileInput.value = ''; S.dom.fileInput.click(); }
         else if (a === 'add-file') { takePendingPick(S.dom.anyFileInput); S.dom.anyFileInput.value = ''; S.dom.anyFileInput.click(); }
         else if (a === 'color') { showEdgeStylePop(false); S.dom.palettePop.hidden = !S.dom.palettePop.hidden; }
-        else if (a === 'front') { bringSelectionToFront(); }
-        else if (a === 'back') { sendSelectionToBack(); }
+        else if (Z_OPS.indexOf(a) >= 0) { runZOrder(a); }   // 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ（spec 20261212-1730 D3）
         else if (a === 'delete') { deleteSelection(); }
         else if (a === 'edge-start-arrow') { toggleEdgeEnd('fromEnd'); }
         else if (a === 'edge-end-arrow') { toggleEdgeEnd('toEnd'); }
@@ -8029,6 +8219,7 @@
         S.listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); });
         if (rx && rx.parentNode) { rx.parentNode.removeChild(rx); }   // listener の無い受け口に focus・文字を残さない
         if (S.resizeObserver) { S.resizeObserver.disconnect(); }
+        if (S.themeObserver) { S.themeObserver.disconnect(); }
         clearTimeout(S.saveTimer);
         S = null;
     }
@@ -8216,6 +8407,14 @@
             S.resizeObserver = new ResizeObserver(function () { if (S) { updateFloatPanel(); scheduleMinimap(); } });
             S.resizeObserver.observe(S.dom.viewport);
         }
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D1: テーマ（地の色）が変わったらミニマップを描き直す — フレームの中の色は地の色と混ぜた色
+        // （画面の item は CSS の color-mix がそのまま変わるが、ミニマップは描いたときの色のまま残る）。fractal.theme（data-fr-theme）と OS の配色（auto）
+        if (typeof MutationObserver === 'function') {
+            S.themeObserver = new MutationObserver(function () { if (S) { scheduleMinimap(); } });
+            S.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-fr-theme'] });
+        }
+        var schemeMq = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+        if (schemeMq && typeof schemeMq.addEventListener === 'function') { on(schemeMq, 'change', function () { if (S) { scheduleMinimap(); } }); }
 
         if (S.host && typeof S.host.onMessage === 'function') { S.host.onMessage(onHostMessage); }
 

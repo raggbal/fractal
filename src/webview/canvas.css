@@ -16,7 +16,10 @@
     outline: none;
     font-family: var(--fr-font-sans, system-ui, sans-serif);
     color: var(--fr-color-text-primary, #18181b);
-    background: var(--fr-color-bg-canvas, #f6f7f9);
+    /* canvas の地の色（spec 20261212-1730-canvas-zorder-step-frame-fill D1: フレームの中の色はこの色と混ぜる — canvas-render.js の frameFillCss。
+       テーマを変えると一緒に変わる。選んだ所の画像は書き出しの見た目 — --fr-color-bg-canvas を白にした計算済みの色） */
+    --canvas-bg: var(--fr-color-bg-canvas, #f6f7f9);
+    background: var(--canvas-bg);
     --canvas-inv-scale: 1;
     --canvas-accent: var(--fr-color-primary, #3b82f6);
     /* spec 20261207-1141-canvas-layers D2: 右のレイヤーの一覧の幅（開いている間はミニマップをその左へ） */
@@ -249,11 +252,15 @@
 /* フレームの枠の中はポインタを受けない（中・下の item、線を押せる・つなげる・ダブルクリックで付箋を作れる）。受けるのは名前だけ。
    枠の中の何も無い所のクリック・ドラッグでフレームを選ぶ・動かす（選んでいなくても — 図形と同じ）のと、Option（Alt）+ドラッグの枠の
    中の範囲選択は canvas.js が world の箱で引く（frameAtWorld — spec 20261211-0014-canvas-frame-click-select。ここを pointer-events: auto に
-   すると中の範囲選択・下の item に届かなくなる） */
+   すると中の範囲選択・下の item に届かなくなる）。
+   中の色（spec 20261212-1730-canvas-zorder-step-frame-fill の 2026-12-13 の改め — D1）: 色を選んでいない既定のフレームも不透明 — 今までの既定の
+   薄い灰色（#7f7f7f の 4% — 前の rgba(127, 127, 127, 0.04) を地の色に重ねたのと同じ見た目）を canvas の地の色と混ぜた色（重ねても混ざらない・
+   テーマで変わる。値は canvas-render.js の FRAME_DEFAULT_TINT / FRAME_DEFAULT_TINT_PERCENT — ミニマップ・md の中の絵と同じ）。.canvas-root の外
+   （--canvas-bg が無い）ではテーマの canvas の地の色 */
 .canvas-item--frame {
     border: 1.5px dashed var(--fr-color-border-strong, rgba(0, 0, 0, 0.3));
     border-radius: var(--fr-radius-md, 6px);
-    background: rgba(127, 127, 127, 0.04);
+    background: color-mix(in srgb, #7f7f7f 4%, var(--canvas-bg, var(--fr-color-bg-canvas, #f6f7f9)));
     pointer-events: none;
 }
 .canvas-frame-label {
@@ -270,8 +277,9 @@
     cursor: default;
 }
 /* spec 20261211-1911-canvas-frame-style-icon-frame D3: フレームの角（直角）・線の種類（実線）・線の色（線なし = 透明の線 — 太さは同じ: 中の大きさ・
-   角のアイコンの位置が変わらない）・中の色（色の 12% の不透明度の rgba — canvas-render.js の applyFrameLook。白と混ぜない: 暗いテーマでも同じ
-   考えで見える）。欄の無いフレームは上のまま（1px も変えない） */
+   角のアイコンの位置が変わらない）・中の色（spec 20261212-1730-canvas-zorder-step-frame-fill D1: 色を canvas の地の色 --canvas-bg と 12% で混ぜた
+   不透明な色 — canvas-render.js の frameFillCss。重なったフレームは手前の色だけ・白と混ぜない: 暗いテーマでも地の色と混ぜる）。欄の無いフレームは
+   上のまま（1px も変えない — 中は上の既定の不透明な色）。透明（fill: 'none'）だけが下を見せる */
 .canvas-item--frame[data-frame-corner="square"] { border-radius: 0; }
 .canvas-item--frame[data-frame-line="solid"] { border-style: solid; }
 .canvas-item--frame[data-frame-stroke="color"] { border-color: var(--canvas-frame-stroke); }
@@ -654,6 +662,11 @@
     cursor: pointer;
 }
 .canvas-context-menu-item:hover, .canvas-context-menu-item:focus { background: var(--fr-color-fill-hover, rgba(0, 0, 0, 0.06)); outline: none; }
+/* 押しても何も変わらない項目（spec 20261212-1730-canvas-zorder-step-frame-fill D3 — もう一番手前の「1 つ前へ」など）: 並べたまま薄く・押せない
+   （キーで止まる所の印は残す — ほかの項目と同じ地の色） */
+.canvas-context-menu-item[aria-disabled="true"] { color: var(--fr-color-text-muted, #a1a1aa); cursor: default; }
+.canvas-context-menu-item[aria-disabled="true"]:hover:not(:focus) { background: transparent; }
+.canvas-context-menu-item[aria-disabled="true"] .canvas-icon { color: inherit; }
 .canvas-context-menu-item .canvas-icon { width: 14px; height: 14px; color: var(--fr-color-text-secondary, #52525b); }
 .canvas-context-menu-item .canvas-stroke-preview { flex: 0 0 auto; color: var(--fr-color-text-secondary, #52525b); }
 .canvas-context-menu-item[aria-checked="true"]::before,
@@ -674,6 +687,10 @@
 }
 .canvas-context-menu-sep { flex: 0 0 auto; height: 1px; margin: 4px 6px; background: var(--fr-color-divider, rgba(0, 0, 0, 0.12)); }
 .canvas-context-menu-row { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 8px 4px 26px; }
+/* spec 20261212-1730-canvas-zorder-step-frame-fill D4: 右クリックのフレームの色のメニューも 1 行に 10 色（20 色が 2 行・その次の行に透明・ほかの色…・
+   元に戻す — 浮くパネルの色と同じ並び。1 行に並べるとメニューが画面の半分ほどの幅になる）。10 列の格子（2026-12-12 レビュー: 幅の上限で折り返すと
+   左右の余白の分だけ狭く、1 行に 8 色になっていた） */
+.canvas-context-menu[data-menu-kind="frame-color"] .canvas-context-menu-row { display: grid; grid-template-columns: repeat(10, 20px); }
 /* 色の見本（線の色）: 丸の中に色、選んでいる色は輪 */
 .canvas-context-menu-item.canvas-context-menu-swatch {
     width: 20px;
@@ -853,11 +870,12 @@
     box-shadow: var(--fr-shadow-2, 0 4px 12px rgba(0, 0, 0, 0.12));
 }
 .canvas-float-pop--colors { grid-template-columns: repeat(10, 20px); }
-/* spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの色 — まとめて・線・中の見出しと、付箋の 9 色・透明（線と中）・ほかの色…・元に戻すの
-   12 列（まとめての透明の列は空き — .canvas-float-pop-spacer）。色の見本でない丸（.canvas-swatch--*）は右クリックの色のメニューと同じ。
+/* spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの色 — まとめて・線・中の見出しと、付箋と同じ色（spec 20261212-1730-canvas-zorder-step-frame-fill
+   D4: パレットの 20 色 — 付箋の色の選択肢と同じ 10 列で 2 行）・その次の行に透明（線と中）・ほかの色…・元に戻す（まとめての透明の所は空き —
+   .canvas-float-pop-spacer）。色の見本でない丸（.canvas-swatch--*）は右クリックの色のメニューと同じ。
    押した状態・混ざった状態（今の色の印）でも見本のまま — 印は色の丸と同じく輪だけ（.canvas-float-swatch[aria-pressed] の outline）。
    [aria-pressed] の版は .canvas-float-option[aria-pressed] の地の色（薄い青・灰色）より強い（そうしないと「透明」の白地に赤い斜線が消える） */
-.canvas-float-pop--frame-colors { grid-template-columns: repeat(12, 20px); }
+.canvas-float-pop--frame-colors { grid-template-columns: repeat(10, 20px); }
 .canvas-float-pop-spacer { width: 20px; height: 20px; }
 .canvas-float-option.canvas-swatch--none, .canvas-float-option.canvas-swatch--none:hover, .canvas-float-option.canvas-swatch--none[aria-pressed],
 .canvas-context-menu-item.canvas-swatch--none, .canvas-context-menu-item.canvas-swatch--none:hover, .canvas-context-menu-item.canvas-swatch--none:focus {

@@ -40,6 +40,8 @@ import { getCurrentTheme } from './shared/vscode-settings-provider';
 import { copyImageToClipboard, openImageInNewTab } from './shared/image-clipboard';
 import { buildPlaceholderDrawioSvg, buildUniqueDrawioName } from './shared/drawioTemplate';
 import { parseDataUrl, mimeToExt } from './shared/data-url-image-extractor';
+// spec 20261208-1235-canvas-as-attachment（レビュー F5 / F7）: md の中のキャンバス（[[題]](x.canvas)）の解き方・題・写し方の正典
+import { resolveCanvasLinkFromMd, setCanvasTitleAt, isCanvasLinkUrl, canvasLinkTargetForMenu, duplicateCanvasLinkTarget } from './shared/canvas-attachment';
 
 // ============================================
 // DocumentParser: IMAGE_DIR ディレクティブの解析
@@ -1225,6 +1227,10 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                             // v0.207.23+: 常に新タブで standalone customEditor として開く (fractal.linkOpenMode 設定撤廃済)。
                             // 旧 sidePanel オプションは sidepanel が peek 用途として頻度低く、混乱の元になるため tab 固定化。
                             vscode.commands.executeCommand('vscode.openWith', resolvedUri, 'fractal.editor');
+                        } else if (resolvedPath.endsWith('.canvas')) {
+                            // spec 20261208-1235-canvas-as-attachment D7 / D10: md の中のキャンバス（絵のカードの「開く」・ダブルクリック・ふつうの
+                            // リンク）は Fractal の canvas エディタで開く（OS の既定のアプリへ渡さない — md と同じく VS Code のタブ）
+                            vscode.commands.executeCommand('vscode.openWith', resolvedUri, 'fractal.canvas');
                         } else {
                             openLocalLinkTarget(resolvedUri);
                         }
@@ -1377,6 +1383,13 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                         await vscode.env.clipboard.writeText(href);
                         break;
                     }
+                    // spec 20261208-1235-canvas-as-attachment（レビュー F7）: md の中のキャンバスは md の note の直下の絶対パス
+                    if (kind === 'canvas') {
+                        const cAbs = canvasLinkTargetForMenu(message.sidePanelFilePath || document.uri.fsPath, href);
+                        if (!cAbs) { vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe')); break; }
+                        await vscode.env.clipboard.writeText(cAbs);
+                        break;
+                    }
                     // eslint-disable-next-line @typescript-eslint/no-var-requires
                     const { resolveLinkTargetUnder } = require('./shared/path-safety');
                     const targetMd = message.sidePanelFilePath || document.uri.fsPath;
@@ -1403,6 +1416,13 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                     const dMdDir = path.dirname(dTargetMd);
                     // spec 20261119-1746 N24: 複製した HTML（📎 の HTML・subpage の 📎 の HTML）の参照先の結果を 1 回知らせる
                     const dHtml: HtmlAssetOutcome[] = [];
+                    // spec 20261208-1235-canvas-as-attachment（レビュー F7）: md の中のキャンバスは新しい id で写す（画像・ファイルも）
+                    if (dKind === 'canvas') {
+                        const cd = duplicateCanvasLinkTarget(dTargetMd, dHref);
+                        if (!cd) { vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe')); break; }
+                        webviewPanel.webview.postMessage({ type: 'duplicateLinkEntityResult', newHref: cd.newHref, kind: dKind, destination: message.destination });
+                        break;
+                    }
                     try {
                         const dAbs = resolveLinkTargetUnder(dMdDir, dTargetMd, dHref);
                         if (!dAbs || !fs.existsSync(dAbs)) {
@@ -1443,6 +1463,7 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                     const resolvers = {
                         resolveMd: (url: string) => resolveLinkTargetUnder(rootDir, targetMd, url),
                         resolveFile: (url: string) => resolveLinkTargetUnder(rootDir, targetMd, url),
+                        resolveCanvas: (url: string) => canvasLinkTargetForMenu(targetMd, url),   // spec 20261208-1235（レビュー F7）
                     };
                     if (message.type === 'revealLinkTarget') {
                         if (message.href) await revealMdLinkTarget(message.href, message.kind || 'md', resolvers);
@@ -1722,6 +1743,16 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                         type: 'sidePanelMessage',
                         data: { type: 'pageCreatedAtPath', relativePath: relPath }
                     });
+                    break;
+                }
+
+                // spec 20261208-1235-canvas-as-attachment（レビュー F5）: md のキャンバスのカードの名前の変更 → そのキャンバスの題（Notes と同じ —
+                // 先は md の note の直下 = 正典 resolveCanvasLinkFromMd。md はこの editor の md かサイドパネルの md）
+                case 'syncCanvasLinkTitle': {
+                    const ctMd: string = message.mdFilePath || message.sidePanelFilePath || document.uri.fsPath;
+                    if (typeof message.href !== 'string' || typeof message.title !== 'string' || !isCanvasLinkUrl(message.href)) { break; }
+                    const ctAbs = resolveCanvasLinkFromMd(ctMd, message.href);
+                    if (ctAbs) { setCanvasTitleAt(ctAbs, message.title); }
                     break;
                 }
 

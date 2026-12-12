@@ -243,6 +243,9 @@ export interface NodeView {
     images?: string[];
     filePath?: string;
     fileAbsPath?: string;
+    /** spec 20261208-1235-canvas-as-attachment D5 / D11: ノードのキャンバス（欄 canvasId のまま — 実体は note の直下の `<canvasId>.canvas`） */
+    canvasId?: string;
+    canvasPath?: string;
     subtext?: string;
     tags?: string[];
     collapsed?: true;
@@ -297,6 +300,12 @@ export function nodeView(doc: LoadedOut, id: string, depth: number, maxDepth: nu
     if (n.isPage && n.pageId) { v.isPage = true; v.pageId = n.pageId; v.pageMdPath = pagePathOf(doc, n.pageId); }
     if (n.images && n.images.length) { v.images = n.images.slice(); }
     if (n.filePath) { v.filePath = n.filePath; v.fileAbsPath = path.resolve(doc.noteDir, n.filePath); }
+    // spec 20261208-1235 D11: ノードの欄 canvasId はそのまま出す（1 段の名前だけ — note の直下の実体のパスも）
+    const canvasId = (n as { canvasId?: unknown }).canvasId;
+    if (typeof canvasId === 'string' && canvasId && !/[/\\]/.test(canvasId)) {
+        v.canvasId = canvasId;
+        v.canvasPath = path.join(doc.noteDir, `${canvasId}.canvas`);
+    }
     if (n.subtext) { v.subtext = n.subtext; }
     if (n.tags && n.tags.length) { v.tags = n.tags.slice(); }
     if (n.collapsed) { v.collapsed = true; }

@@ -23,7 +23,13 @@ import {
     folderViewMoveFromMdBatch, normalizeMdLinkBatch, outlinerCutCanMoveToMd, cutClipNodesForOut, buildExportNodesFromClipNodes,
     normalizeTreeClipItems, pasteTreeClipIntoEditor, treeMdItemToMdEditor, pasteTreeClipIntoTree, pasteTreeClipIntoCanvas, pasteMdClipToTree, pasteMdClipToFolderView,
     pasteOutlinerClipToTree, folderViewCopyAcrossLinks,
+    // spec 20261208-1235-canvas-as-attachment: キャンバスを md のサブページ・ノードのページと同じ道で動かす・開く
+    treeCanvasItemToMdEditor, treeCanvasLinkIntoMd, treeCanvasImportIntoOut, registerCanvasFromMdLinkCore,
+    resolveCanvasOpenTarget, openCanvasTarget,
+    // CAA-AC-4 mixed-drop: ツリーの項目の複数件 → 開いている outliner（D&D・clipboard）= 1 本の dropFilesResult
+    importTreeItemsIntoOutBatch, pasteTreeClipIntoOut,
 } from './shared/notes-message-handler';
+import { isCanvasLinkUrl, canvasLinkTargetForMenu, duplicateCanvasLinkTarget, nodeCanvasIdOf } from './shared/canvas-attachment';
 import { getNotesWebviewContent } from './notesWebviewContent';
 import { getNotesMigrationGateContent } from './notesMigrationGate';
 import { t, getWebviewMessages, initLocale } from './i18n/messages';
@@ -76,7 +82,7 @@ import { copyImageToClipboard, openImageInNewTab } from './shared/image-clipboar
 import { buildPlaceholderDrawioSvg, buildUniqueDrawioName } from './shared/drawioTemplate';
 import { getCurrentTheme } from './shared/vscode-settings-provider';
 import { moveSubtreeToOtherOut, OutDoc } from './shared/out-node-move';
-import { importMdItemIntoOutCore, importOutPageNodeAsMdCore, moveOutNodesIntoOtherOutCore } from './shared/notes-ops-core';
+import { importMdItemIntoOutCore, importOutPageNodeAsMdCore, moveOutNodesIntoOtherOutCore, readOutForRewrite } from './shared/notes-ops-core';
 import { buildLlmsTxt, LlmsTxtTreeNode } from './shared/llms-txt-builder';
 import {
     toMarkdownPath,
@@ -533,7 +539,8 @@ export class NotesEditorProvider {
         });
         this.folderProvider?.refresh();
         // 元をゴミ箱へ移せなかった（複製になった）ときは、上の知らせだけ（「移動しました」とは言わない）
-        if (!cleanup.subjectKept) { vscode.window.showInformationMessage(t('notesMoveDone') || 'Moved to the selected note.'); }
+        // md・ノードも持っていたキャンバス（本体を残してツリーからだけ外した — spec 20261208-1235 レビュー F11）も、上の知らせだけ
+        if (!cleanup.subjectKept && !cleanup.kept.some((k) => k.reason === 'owned')) { vscode.window.showInformationMessage(t('notesMoveDone') || 'Moved to the selected note.'); }
     }
 
     async openNotesFolder(folderPath: string): Promise<void> {
@@ -741,6 +748,15 @@ export class NotesEditorProvider {
             },
             {
                 logPrefix: '[Notes]',
+                // spec 20261208-1235-canvas-as-attachment D7: サイドパネルの md の中のキャンバス = 今のタブ（メインペイン）で開く
+                //（webview の notesNavigateInAppLink がサイドパネルを閉じてタブで開く — 戻るで元の画面へ）
+                onOpenCanvas: (href: string, sidePanelFilePath: string): boolean => {
+                    const folders = this.folderProvider?.getAllFolders() || [fileManager.getMainFolderPath()];
+                    const target = resolveCanvasOpenTarget(fileManager, folders, { fromPath: sidePanelFilePath, href });
+                    if (!target) { vscode.window.showWarningMessage(t('canvasAttachmentNotFound')); return true; }
+                    openCanvasTarget(fileManager, sender, platform, target, false);
+                    return true;
+                },
                 // FR-FLV-29（再オープン①）: 開いた md がフォルダリンク配下なら title を返す（🔗 ヘッダ表示用）。
                 // 判定は guardFolderSelection と同じ realpath 正規化の包含（symlink 誤判定回避）
                 resolveLinkedFolderTitle: (fp: string) => {
@@ -1128,11 +1144,15 @@ export class NotesEditorProvider {
             return {
                 resolveMd: (url: string) => resolveLinkTargetUnder(fileManager.getMainFolderPath(), mdFilePath, url),
                 resolveFile: (url: string) => resolveLinkTargetUnder(resolveFilesDirForMd(mdFilePath), mdFilePath, url),
+                // spec 20261208-1235-canvas-as-attachment（レビュー F7）: md の中のキャンバス（md の note の直下）
+                resolveCanvas: (url: string) => canvasLinkTargetForMenu(mdFilePath, url, fileManager.getMainFolderPath()),
             };
         };
         // W10: ツリーの項目 1 件分の転送（D&D の batch と clipboard の pasteTreeClip が**同じ関数**を回す）。
         // keepSource = ツリーの cmd+c を別の note・linkedfd の md へ貼るとき（正典が実体を複製するので台帳を残す）
         // asBlock = 複数件のとき（subpage を 1 行 1 リンクにする）。md の実体は台帳から引く（treeMdItemToMdEditor）
+        // （outliner 宛ての 1 件分は CAA-AC-4 mixed-drop から notes-message-handler の treeItemDropResultIntoOut — D&D の batch と clipboard が
+        //  同じ関数を回し、結果を 1 本の dropFilesResult にまとめる: importTreeItemsIntoOutBatch / pasteTreeClipIntoOut）
         const treeItemToMdEditor = (it: TreeBatchItem, sidePanelFilePath: string | null, senderRef: NotesSender, keepSource?: boolean, asBlock?: boolean) => {
             switch (it.kind) {
                 case 'md': return treeMdItemToMdEditor(
@@ -1141,17 +1161,8 @@ export class NotesEditorProvider {
                     it.id, sidePanelFilePath ?? fileManager.getCurrentFilePath() ?? '', keepSource, asBlock);
                 case 'file': return treeFileAttachToMdEditor(fileManager, senderRef, it.id, sidePanelFilePath, keepSource);
                 case 'folder': return { ok: false, reason: 'kind_unsupported' };
-                // spec 20261201-1713-canvas（ADRL-0125）: canvas を md に落とす意味論は無い（理由付きで集計に数える）
-                case 'canvas': return { ok: false, reason: 'kind_unsupported' };
-                default: return assertNeverKind(it);
-            }
-        };
-        const treeItemToOutliner = async (it: TreeBatchItem, outFileId: string, targetNodeId: string | null, position: string | null, senderRef: NotesSender) => {
-            switch (it.kind) {
-                case 'md': return await platform.notesImportMdIntoOut?.(it.id, outFileId, senderRef, targetNodeId ?? null, position ?? null, true);
-                case 'file': return await platform.notesImportTreeFileAtPosition?.(it.id, outFileId, targetNodeId, position, senderRef);
-                case 'folder': return { ok: false, reason: 'kind_unsupported' };
-                case 'canvas': return { ok: false, reason: 'kind_unsupported' };
+                // spec 20261208-1235-canvas-as-attachment D8: キャンバス = md のキャンバス（同じ note = 移動 / 別の note・linkedfd = 複製してツリーは残す）
+                case 'canvas': return treeCanvasItemToMdEditor(fileManager, senderRef, it.id, sidePanelFilePath ?? fileManager.getCurrentFilePath() ?? '', keepSource, asBlock);
                 default: return assertNeverKind(it);
             }
         };
@@ -1637,6 +1648,14 @@ export class NotesEditorProvider {
                 const content = fs.readFileSync(outFilePath, 'utf8');
                 const data = JSON.parse(content);
                 const node = data.nodes?.[nodeId];
+                // spec 20261208-1235-canvas-as-attachment（レビュー F7）: キャンバスのノード = その .out の note の直下の <canvasId>.canvas
+                const revealCanvasId = !(node?.isPage && node.pageId) ? nodeCanvasIdOf(node) : null;
+                if (revealCanvasId) {
+                    const cAbs = safeResolveUnderDir(path.dirname(outFilePath), `${revealCanvasId}.canvas`);
+                    if (!cAbs || !fs.existsSync(cAbs)) { vscode.window.showErrorMessage(t('fileNotFound')); return; }
+                    await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(cAbs));
+                    return;
+                }
                 if (!node?.isPage || !node.pageId) return;
                 const pagesDir = fm.getPagesDirPath(data);
                 const pagePath = path.join(pagesDir, `${node.pageId}.md`);
@@ -1699,6 +1718,13 @@ export class NotesEditorProvider {
                     await vscode.env.clipboard.writeText(href);
                     return;
                 }
+                // spec 20261208-1235-canvas-as-attachment（レビュー F7）: md の中のキャンバスは md の note の直下の絶対パス（相対の href を写さない）
+                if (kind === 'canvas') {
+                    const cAbs = canvasLinkTargetForMenu(mdFilePath, href, fileManager.getMainFolderPath());
+                    if (!cAbs) { vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe')); return; }
+                    await vscode.env.clipboard.writeText(cAbs);
+                    return;
+                }
                 // eslint-disable-next-line @typescript-eslint/no-var-requires
                 const { resolveLinkTargetUnder } = require('./shared/path-safety');
                 const clampRoot = kind === 'file'
@@ -1723,6 +1749,14 @@ export class NotesEditorProvider {
                 // spec 20261119-1746 N24: 複製した HTML（📎 の HTML・subpage の 📎 の HTML）の参照先の結果を 1 回知らせる
                 const dupHtml: HtmlAssetOutcome[] = [];
                 try {
+                    // spec 20261208-1235-canvas-as-attachment（レビュー F7）: md の中のキャンバスは新しい id で写す（画像・ファイルも — md の
+                    // サブページの Duplicate と同じく Cmd+C → Cmd+V と同じ実体の写し）。webview が元のカードの直下に入れる
+                    if (kind === 'canvas') {
+                        const cd = duplicateCanvasLinkTarget(mdFilePath, href, fileManager.getMainFolderPath());
+                        if (!cd) { vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe')); return; }
+                        panel.webview.postMessage({ type: 'duplicateLinkEntityResult', newHref: cd.newHref, kind, destination });
+                        return;
+                    }
                     if (kind === 'file') {
                         const filesDir = resolveFilesDirForMd(mdFilePath);
                         const abs = resolveLinkTargetUnder(filesDir, mdFilePath, href);
@@ -1800,6 +1834,11 @@ export class NotesEditorProvider {
                         if (!n?.filePath) continue;
                         const safe = safeResolveUnderDir(outDir, n.filePath);
                         if (safe) paths.push(safe);
+                    } else if (e.kind === 'canvas' && e.nodeId) {
+                        // spec 20261208-1235-canvas-as-attachment（レビュー F7）: ノードのキャンバス（.out の note の直下）
+                        const cid = nodeCanvasIdOf(data.nodes?.[e.nodeId]);
+                        const cAbs = cid ? safeResolveUnderDir(outDir, `${cid}.canvas`) : null;
+                        if (cAbs && fs.existsSync(cAbs)) { paths.push(cAbs); }
                     }
                 }
                 if (paths.length > 0) {
@@ -2360,6 +2399,14 @@ export class NotesEditorProvider {
                     });
                     return;
                 }
+                // spec 20261208-1235-canvas-as-attachment D7: md の中のキャンバス（`[[題]](x.canvas)`・ふつうのリンク）= 今のタブで開く
+                //（サイドパネルでは開けない — 戻るで元の md へ）
+                if (currentMdFilePath && isCanvasLinkUrl(href)) {
+                    const target = resolveCanvasOpenTarget(fileManager, platform.getAllNoteFolders?.() || [folderPath], { fromPath: currentMdFilePath, href });
+                    if (target) { openCanvasTarget(fileManager, sender, platform, target, false); }
+                    else { vscode.window.showWarningMessage(t('canvasAttachmentNotFound')); }
+                    return;
+                }
                 // 相対 / 絶対 file path
                 const baseDir = currentMdFilePath ? path.dirname(currentMdFilePath) : fileManager.getMdRootDirPath();
                 const resolvedUri = path.isAbsolute(href)
@@ -2394,10 +2441,17 @@ export class NotesEditorProvider {
                     const abs = this.resolveFractalPageToAbsPath(href);
                     if (abs && fs.existsSync(abs)) {
                         panel.webview.postMessage({ type: 'openInWebviewTab', filePath: abs, kind: 'md' });
-                    } else {
-                        // node リンク等（pageId 無し）は従来どおり navigate（タブ化しない）
-                        vscode.commands.executeCommand('fractal.navigateInAppLink', href);
+                        return;
                     }
+                    // spec 20261208-1235-canvas-as-attachment D7（2026-12-13 の改め・レビュー）: この note のキャンバスへの In-App リンク = 新しいタブ
+                    // （正典 resolveCanvasOpenTarget — ツリーに無いキャンバスも）。ほかの note のもの・無いものは今までどおり navigate
+                    const cv = resolveCanvasOpenTarget(fileManager, platform.getAllNoteFolders?.() || [folderPath], { href });
+                    if (cv && cv.where === 'this') {
+                        openCanvasTarget(fileManager, sender, platform, cv, true);
+                        return;
+                    }
+                    // node リンク等（pageId 無し）は従来どおり navigate（タブ化しない）
+                    vscode.commands.executeCommand('fractal.navigateInAppLink', href);
                     return;
                 }
                 if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('mailto:')) {
@@ -2410,6 +2464,13 @@ export class NotesEditorProvider {
                         type: 'scrollToAnchor',
                         anchor: href.substring(1),
                     });
+                    return;
+                }
+                // spec 20261208-1235 D7: md の中のキャンバス = 新しいタブで開く（Cmd/Ctrl+Shift+クリック）
+                if (currentMdFilePath && isCanvasLinkUrl(href)) {
+                    const target = resolveCanvasOpenTarget(fileManager, platform.getAllNoteFolders?.() || [folderPath], { fromPath: currentMdFilePath, href });
+                    if (target) { openCanvasTarget(fileManager, sender, platform, target, true); }
+                    else { vscode.window.showWarningMessage(t('canvasAttachmentNotFound')); }
                     return;
                 }
                 const baseDir = currentMdFilePath ? path.dirname(currentMdFilePath) : fileManager.getMdRootDirPath();
@@ -2784,7 +2845,8 @@ export class NotesEditorProvider {
                 // 2. .out JSON を読み、pageId に紐づく node を探す
                 let outData: { rootIds?: string[]; nodes?: Record<string, any>; [k: string]: unknown };
                 try {
-                    outData = JSON.parse(fs.readFileSync(outFilePath, 'utf8'));
+                    // CAA-AC-4 flush: 保存待ちの .out を先に disk へ（古い中身に足して書き戻すと、直前の outliner の編集が消える）
+                    outData = readOutForRewrite(fileManager, outFilePath);
                 } catch (e) {
                     vscode.window.showErrorMessage(t('translateSaveFailedParse'));
                     sender.postMessage({ type: 'translateSaveError', message: 'Outliner JSON parse 失敗' });
@@ -2877,10 +2939,11 @@ export class NotesEditorProvider {
             // 🔴 TASK-38 (NFR-MSEL-03): 委譲先の**返り値を捨てない**（`return` する）。
             // 捨てると runPlatformBatch が常に成功扱いになり集計通知が発火しない
             // （reviewer iteration 3 QUAL3-1 / SEC-5）。`suppressToast=true` で個別 popup も抑止する。
+            // CAA-AC-4 mixed-drop: 開いている outliner への何件もは 1 本の dropFilesResult（正典 importTreeItemsIntoOutBatch — 選択順・undo 1 回。
+            // 1 件ずつ .out を書いて updateData を送ると 'after' が逆順になり、undo の履歴も消える。件数ゲート・集計通知・返り値の扱いは正典の中）
             notesImportMdIntoOutBatch: async (mdFileIds: string[], targetOutId: string, senderRef: NotesSender, targetNodeId?: string | null, position?: string | null) => {
-                await runPlatformBatch(mdFileIds, async (id) =>
-                    await platform.notesImportMdIntoOut?.(id, targetOutId, senderRef, targetNodeId ?? null, position ?? null, true),
-                platformBatchDeps);
+                await importTreeItemsIntoOutBatch(fileManager, senderRef, (mdFileIds || []).map((id) => ({ kind: 'md' as const, id: String(id) })),
+                    targetOutId, targetNodeId ?? null, position ?? null, platformBatchDeps);
             },
             notesImportMdIntoOut: async (mdFileId: string, targetOutId: string, senderRef: NotesSender, targetNodeId?: string | null, position?: string | null, suppressToast?: boolean) => {
                 try {
@@ -3045,7 +3108,8 @@ export class NotesEditorProvider {
                         case 'md': return await platform.notesImportMdIntoOut?.(it.id, targetOutId, senderRef, null, null, true);
                         case 'file': return treeFileImportIntoOut(fileManager, senderRef, it.id, targetOutId);
                         case 'folder': return { ok: false, reason: 'kind_unsupported' };
-                        case 'canvas': return { ok: false, reason: 'kind_unsupported' };
+                        // spec 20261208-1235 D8: キャンバス → .out の root 先頭のキャンバスのノード（md → page node と同じ）
+                        case 'canvas': return treeCanvasImportIntoOut(fileManager, senderRef, it.id, targetOutId, null, null);
                         default: return assertNeverKind(it);
                     }
                 }, platformBatchDeps);
@@ -3058,7 +3122,8 @@ export class NotesEditorProvider {
                         case 'md': return treeMdLinkIntoMd(fileManager, senderRef, it.id, targetMdId);
                         case 'file': return treeFileAttachIntoMd(fileManager, senderRef, it.id, targetMdId);
                         case 'folder': return { ok: false, reason: 'kind_unsupported' };
-                        case 'canvas': return { ok: false, reason: 'kind_unsupported' };
+                        // spec 20261208-1235 D8: キャンバス → 対象 md の末尾に `[[題]](x.canvas)`（treeMdLinkIntoMd と同じ — disk 直書き）
+                        case 'canvas': return treeCanvasLinkIntoMd(fileManager, senderRef, it.id, targetMdId);
                         default: return assertNeverKind(it);
                     }
                 }, platformBatchDeps);
@@ -3115,19 +3180,18 @@ export class NotesEditorProvider {
                 await importMdLinksIntoOutItemBatch(fileManager, senderRef, payload, targetOutId, platformBatchDeps);
             },
             // FR-TF-05a (§4d): tree file → outliner の node 位置（dropFilesResult 互換 postback）
-            // 🔴 TASK-38: 委譲先の返り値を `return` する（捨てると集計通知が発火しない）。
+            // CAA-AC-4 mixed-drop: 何件もは 1 本の dropFilesResult（正典 importTreeItemsIntoOutBatch — 1 件ずつ同じ位置へ送ると逆順・undo が件数分）
             notesImportTreeFileAtPositionBatch: async (ids: string[], outFileId: string, targetNodeId: string | null, position: string | null, senderRef: NotesSender) => {
-                await runPlatformBatch(ids, (id) =>
-                    platform.notesImportTreeFileAtPosition?.(id, outFileId, targetNodeId, position, senderRef),
-                platformBatchDeps);
+                await importTreeItemsIntoOutBatch(fileManager, senderRef, (ids || []).map((id) => ({ kind: 'file' as const, id: String(id) })),
+                    outFileId, targetNodeId, position, platformBatchDeps);
             },
             notesImportTreeFileAtPosition: (id: string, outFileId: string, targetNodeId: string | null, position: string | null, senderRef: NotesSender) =>
                 treeFileImportAtPosition(fileManager, senderRef, id, outFileId, targetNodeId, position),
-            // §4-2 rev2（TASK-45 / FR-MSEL-04 rev2）: 種別混在（md + file）の**結合 batch**（outliner）。
-            // runPlatformBatch を **1 回**通し（件数ゲートが合計で効く）、transferOne は kind で既存の単一 platform へ分岐。
-            // 返り値を捨てない（TASK-38）。md は suppressToast=true（集計通知 1 回に一本化）。
+            // §4-2 rev2（TASK-45 / FR-MSEL-04 rev2）: 種別混在（md + file + キャンバス）の**結合 batch**（outliner）。件数ゲートは合計で 1 回。
+            // CAA-AC-4 mixed-drop: 正典 importTreeItemsIntoOutBatch — 1 回の D&D = 1 本の dropFilesResult（前は添付 = webview の dropFilesResult・
+            // md / キャンバス = host が .out を書いて updateData と道が分かれ、後の updateData が先に入った添付のノードを消していた）
             notesImportTreeItemsBatch: async (items: TreeBatchItem[], outFileId: string, targetNodeId: string | null, position: string | null, senderRef: NotesSender) => {
-                await runPlatformBatch(items, (it) => treeItemToOutliner(it, outFileId, targetNodeId, position, senderRef), platformBatchDeps);
+                await importTreeItemsIntoOutBatch(fileManager, senderRef, items, outFileId, targetNodeId, position, platformBatchDeps);
             },
             // W10/W11: ツリーの clipboard → md editor / outliner / ツリーの中 / キャンバス（リンクカード）。受け手ごとに 1 本、1 件ずつは D&D と同じ関数。
             // cut = そのまま（移動）。copy = 先に Duplicate した複製を渡す（別 note・linkedfd の md へは正典が複製するので台帳を残す）。
@@ -3154,13 +3218,16 @@ export class NotesEditorProvider {
                 const targetNodeId = typeof tg.targetNodeId === 'string' ? tg.targetNodeId : null;
                 const position = typeof tg.position === 'string' ? tg.position : null;
                 if (tg.kind !== 'md' && tg.kind !== 'outliner') { return; }
-                // 台帳の引き直し・copy の複製と失敗時の片付け・'after' の逆順は pasteTreeClipIntoEditor。1 件分は D&D と同じ関数
+                // CAA-AC-4 mixed-drop: outliner へ = D&D の batch と同じ 1 件分で、結果を 1 本の dropFilesResult に（選択順・undo 1 回 —
+                // 台帳の引き直し・copy の複製と失敗時の片付けは中の pasteTreeClipIntoEditor）
+                if (tg.kind === 'outliner') {
+                    await pasteTreeClipIntoOut(fileManager, senderRef, items, copy, outFileId, targetNodeId, position, platformBatchDeps);
+                    return;
+                }
+                // 台帳の引き直し・copy の複製と失敗時の片付けは pasteTreeClipIntoEditor。1 件分は D&D と同じ関数
                 const asBlock = tg.kind === 'md' && items.length > 1;   // 複数は 1 行 1 リンク
-                await pasteTreeClipIntoEditor(fileManager, senderRef, items, copy, mdTarget,
-                    tg.kind === 'outliner' && position === 'after',
-                    async (item, keepSource) => (tg.kind === 'md'
-                        ? treeItemToMdEditor(item, sidePanelFilePath, senderRef, keepSource, asBlock)
-                        : await treeItemToOutliner(item, outFileId, targetNodeId, position, senderRef)),
+                await pasteTreeClipIntoEditor(fileManager, senderRef, items, copy, mdTarget, false,
+                    (item, keepSource) => treeItemToMdEditor(item, sidePanelFilePath, senderRef, keepSource, asBlock),
                     platformBatchDeps);
             },
             // W11: md の範囲選択の clipboard → ツリー（root / フォルダ / 行の後ろ）/ linkedfd（view・ツリーの linkedfd 行）
@@ -3322,7 +3389,8 @@ export class NotesEditorProvider {
                 }
                 const dest = dstDirRelPath ? safeResolveUnderFolderRoot(root, dstDirRelPath) : root;
                 if (!dest || !fs.existsSync(dest) || !fs.statSync(dest).isDirectory()) return;
-                const outData = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+                // CAA-AC-4 flush: 読むだけの道も保存待ちを先に disk へ（直前に変えたノードを古い中身で書き出さない）
+                const outData = readOutForRewrite(fileManager, outPath);
                 const ids = Array.isArray(payload.nodeIds) && payload.nodeIds.length > 0 ? payload.nodeIds : [payload.nodeId];
                 // W9: outliner の cut を貼ったときは node が .out から消えている（単一 cut は空）ので、
                 // Store が持つ cut の nodes から書き出す（境界をまたぐので常に複製。元の実体はそのまま）
@@ -3625,8 +3693,9 @@ export class NotesEditorProvider {
                     const srcOutPath = payload.outFileKey;
                     // fs 部分（pageDir 解決 → H1 でタイトル → ツリー登録 → 元 node を空にする）は
                     // 正典 notes-ops-core.importOutPageNodeAsMdCore（MCP の page-to-md と同じ関数。spec 20261027-1700 D1）。
-                    // 元 node を空にするのは開いている .out のときだけ（bridge.notesImportOutPageNodeAsMd 側で
-                    // flushOutlinerSync 済 → disk が最新）。従来と同じ条件。
+                    // 元 node を空にするのは開いている .out のときだけ。従来と同じ条件。disk が最新なのは 2 段の flush:
+                    // webview の未送信の編集は bridge.notesImportOutPageNodeAsMd が flushOutlinerSync で先に送り、host の保存待ちは
+                    // 正典の中の readOutForRewrite が読む前に書き出す（CAA-AC-4 flush — bridge だけでは host の 1 秒の待ちの中の古い disk を読む）
                     const r = importOutPageNodeAsMdCore(fileManager, payload, parentId, index, {
                         clearSourceNode: srcOutPath === fileManager.getCurrentFilePath(),
                     });
@@ -3685,7 +3754,9 @@ export class NotesEditorProvider {
                     const moveIds = Array.isArray(payload.nodeIds) && payload.nodeIds.length > 0 ? payload.nodeIds : [payload.nodeId];
 
                     // fs 部分（両 .out 読込 → asset dir 共有の安全ガード → サブツリー転記 → 両 .out 保存）は
-                    // 正典 notes-ops-core.moveOutNodesIntoOtherOutCore（MCP の別 .out への move と同じ関数。spec 20261027-1700 D1）
+                    // 正典 notes-ops-core.moveOutNodesIntoOtherOutCore（MCP の別 .out への move と同じ関数。spec 20261027-1700 D1）。
+                    // CAA-AC-4 flush: 正典はパスで読むので、開いている .out の保存待ちを先に disk へ（readOutForRewrite と同じ flush）
+                    fileManager.flushSave();
                     const r = moveOutNodesIntoOtherOutCore(srcOutPath, targetOutFilePath, moveIds);
                     if (r.status === 'dirs-differ') {
                         // HIGH-2 安全ガード: dir が食い違う（legacy per-id .out 混在等）と参照引き継ぎが成立しない
@@ -3977,6 +4048,9 @@ export class NotesEditorProvider {
         );
         const onCanvasChanged = (uri: vscode.Uri) => {
             setTimeout(() => {
+                // spec 20261208-1235-canvas-as-attachment D10: md の中のこのキャンバスの絵を描き直させる（外の変更・S3 同期・ほかの画面の編集 —
+                // webview は表に出している絵のキャンバスのときだけ頼み直す）
+                try { panel.webview.postMessage({ type: 'canvasFileChanged', filePath: uri.fsPath }); } catch { /* 閉じた panel */ }
                 try {
                     const r = fileManager.reconcileExternalCanvasChange(uri.fsPath);
                     if (!r) { return; }
@@ -3990,7 +4064,11 @@ export class NotesEditorProvider {
             }, 200);
         };
         disposables.push(canvasWatcher.onDidCreate((uri) => { refreshFileListFromWatcher(); onCanvasChanged(uri); }));
-        disposables.push(canvasWatcher.onDidDelete(refreshFileListFromWatcher));
+        disposables.push(canvasWatcher.onDidDelete((uri) => {
+            refreshFileListFromWatcher();
+            // spec 20261208-1235 D10: 消えたキャンバスの md の中の絵は「開けません」のカードへ
+            try { panel.webview.postMessage({ type: 'canvasFileChanged', filePath: uri.fsPath, deleted: true }); } catch { /* 閉じた panel */ }
+        }));
         disposables.push(canvasWatcher.onDidChange(onCanvasChanged));
         disposables.push(canvasWatcher);
 
@@ -4467,9 +4545,10 @@ export class NotesEditorProvider {
         entry.panel.reveal(vscode.ViewColumn.One);
         if (params.canvasId) {
             // spec 20261201-1713-canvas D4: canvas link。path は getCanvasFilePath（note 直下に clamp — 外は null）で解決し、
-            // 台帳に無い・実体が無いものは開かない。開くのは webview の notesOpenFile 経路（md link と同じ受け口）
+            // 実体が無いものは開かない。開くのは webview の notesOpenFile 経路（md link と同じ受け口）。
+            // spec 20261208-1235-canvas-as-attachment D7: ツリーに無いキャンバス（md・ノードのもの — note の直下）も開く
             const canvasPath = entry.fileManager.getCanvasFilePath(params.canvasId);
-            if (!canvasPath || !fs.existsSync(canvasPath) || !entry.fileManager.isRegisteredCanvasPath(canvasPath)) {
+            if (!canvasPath || !fs.existsSync(canvasPath) || !entry.fileManager.isNoteCanvasPath(canvasPath)) {
                 vscode.window.showWarningMessage('In-app link: canvas not found in this note');
                 return;
             }
@@ -4628,6 +4707,8 @@ export function registerSubpageFromMdCore(
 ): boolean {
     try {
         if (!payload || !payload.href || !payload.sourceMdPath) return false;
+        // spec 20261208-1235-canvas-as-attachment D8: md のキャンバス（`[[題]](x.canvas)`）→ ツリーのキャンバス（同じ道 — 同じ note = 移動）
+        if (isCanvasLinkUrl(payload.href)) { return registerCanvasFromMdLinkCore(fileManager, payload, parentId, index, senderRef); }
         if (!/\.md$/i.test(payload.href)) return false;
         // href の解決 + clamp は兄弟正典（importMdSubpageIntoOut / linkMdSubpageToMd）と同型:
         // source md の note フォルダ（srcMainFolder）基準の safeResolveUnderDir で note 外・

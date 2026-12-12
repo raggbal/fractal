@@ -60,9 +60,11 @@ export interface SourceCleanupInput {
 
 /**
  * referenced = まだ使われている / unchecked = 数えきれなかった / outside = 実体が note（linkedfd）の外（symlink の先 — 共有のフォルダの
- * 本物を消さない。D5 / GEN-2）か、候補そのものが symlink（Clean Unused Files も候補にしない場所）
+ * 本物を消さない。D5 / GEN-2）か、候補そのものが symlink（Clean Unused Files も候補にしない場所）/
+ * owned = ツリーのキャンバスを消す・別の note へ移すとき、md の `[[題]](x.canvas)`・ノードの canvasId も持っていたので本体を残して
+ * ツリーからだけ外した（spec 20261208-1235-canvas-as-attachment — レビュー F11。NotesFileManager が付ける）
  */
-export type SourceCleanupKeepReason = 'referenced' | 'unchecked' | 'outside';
+export type SourceCleanupKeepReason = 'referenced' | 'unchecked' | 'outside' | 'owned';
 
 export interface SourceCleanupPlan {
     /** 消してよい（どこからも使われていない）候補 */

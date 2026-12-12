@@ -180,6 +180,10 @@
         openAttachedFile: function(nodeId) {
             api.postMessage({ type: 'openAttachedFile', nodeId: nodeId });
         },
+        // spec 20261208-1235-canvas-as-attachment D7: ノードのキャンバスを開く（単体の outliner は VS Code のタブ — 値は host が disk のノードから解く）
+        openNodeCanvas: function(nodeId, canvasId, newTab) {
+            api.postMessage({ type: 'openNodeCanvas', nodeId: nodeId, canvasId: canvasId, newTab: !!newTab });
+        },
         // FR-FR-01/02: Finder (OS ファイラ) で選択状態表示
         revealAttachedFileInOS: function(nodeId) {
             api.postMessage({ type: 'revealAttachedFileInOS', nodeId: nodeId });
@@ -189,6 +193,11 @@
         },
         handleFileAssetCross: function(filePath, clipboardPlainText, nodeId, isCut) {
             api.postMessage({ type: 'handleFileAssetCross', filePath: filePath, clipboardPlainText: clipboardPlainText, nodeId: nodeId, isCut: !!isCut });
+        },
+        // spec 20261208-1235-canvas-as-attachment D8（レビュー F17）: ノードのキャンバスの貼り付け（Notes の notes-host-bridge と同じ形 —
+        // 別のフォルダの .out へは host が写す。無いと cut で付けたままの canvasId が貼った先で壊れた参照になる）
+        handleCanvasAssetCross: function(canvasId, newCanvasId, clipboardPlainText, targetNodeId, isCut) {
+            api.postMessage({ type: 'handleCanvasAssetCross', canvasId: canvasId, newCanvasId: newCanvasId || null, clipboardPlainText: clipboardPlainText, targetNodeId: targetNodeId, isCut: !!isCut });
         },
 
         // Outlinerノード画像操作

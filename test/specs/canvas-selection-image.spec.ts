@@ -513,7 +513,8 @@ test.describe('キャンバスの選んだものを画像に（spec 20261208-121
         await expect(menu).toBeVisible();
         await expect(menu).toHaveAttribute('data-menu-kind', 'item');
         await expect(menu.locator('[data-canvas-menu="place-link"]')).toBeFocused();
-        await expect(menu.locator('.canvas-context-menu-item')).toHaveText(['リンクを置く…', '画像としてコピー', '画像として保存…']);
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 画像の後に重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）
+        await expect(menu.locator('.canvas-context-menu-item')).toHaveText(['リンクを置く…', '画像としてコピー', '画像として保存…', '最前面へ', '1 つ前へ', '1 つ後ろへ', '最背面へ']);
         expect(await selection(page)).toEqual({ items: ['a', 'b'], edges: [] });
         await expect(panel(page)).toBeHidden();
         // ↓ で選び Enter（キーはメニューだけが受ける）
@@ -840,3 +841,137 @@ async function bootNotes(page: Page) {
     await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 0, scale: 1 }));
     return env;
 }
+
+// ─── spec 20261212-1730-canvas-zorder-step-frame-fill D1: 選んだ所の画像のフレームの中の色 ───
+// 落ちることの確かめ方: 作業ツリーの写しで canvas-render.js の frameFillCss を前の色の 12% の rgba に戻すと、保存の SVG の中の色が半透明
+// （fill-opacity 0.12）・PNG の重なった所が 2 つの色の混ざった色になって落ちる（2026-12-12 に確かめた）
+test.describe('選んだ所の画像のフレームの色（spec 20261212-1730-canvas-zorder-step-frame-fill）', () => {
+    const hexRgb = (h: string) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+    /** 色を白（書き出しの地 — EXPORT_BG）と 12% で混ぜた色（テストの側で数える） */
+    const onWhite = (hex: string) => hexRgb(hex).map((c) => c * 0.12 + 255 * 0.88);
+    const close = (p: number[], q: number[], tol = 3) => p.slice(0, 3).every((v, i) => Math.abs(v - q[i]) <= tol);
+    const PURPLE = '#a855f7', GREEN = '#22c55e';
+
+    test('CZF-AC-1: 選んだ所の画像（保存の SVG・PNG）でも、フレームの中の色は色を書き出しの地（白）と 12% で混ぜた不透明な色 — 重なったフレームは手前の色だけ（混ざらない）・透明のフレームの下は奥のフレームの色。画面が暗いテーマでも白の地と混ぜる', async ({ page }) => {
+        await setup(page, {
+            version: 2, id: 'c', title: 'フレーム', edges: [],
+            items: [
+                { id: 'vpc', type: 'frame', x: 40, y: 40, w: 600, h: 400, text: 'VPC', color: 'purple' },
+                { id: 'pub', type: 'frame', x: 200, y: 160, w: 300, h: 200, text: 'Public', color: 'green', corner: 'square' },
+                { id: 'glass', type: 'frame', x: 520, y: 300, w: 200, h: 200, text: 'Glass', color: 'red', fill: 'none' },
+            ],
+        }, { theme: 'dark' });
+        for (const [i, id] of ['vpc', 'pub', 'glass'].entries()) {
+            await page.locator(`.canvas-item[data-id="${id}"] .canvas-frame-label`).click({ modifiers: i ? ['Shift'] : [] });
+        }
+        expect((await selection(page)).items.slice().sort()).toEqual(['glass', 'pub', 'vpc']);
+        await chooseFromMore(page, 'save-image');
+        const m = await lastExport(page);
+        // SVG: vpc・pub の中の色の path は不透明（fill-opacity なし）で、色を白と 12% で混ぜた色。半透明の中の色は無い。透明の glass には中の色が無い
+        const fills = await page.evaluate((text) => {
+            const d = new DOMParser().parseFromString(text, 'image/svg+xml');
+            const out: Record<string, Array<[string | null, string | null]>> = {};
+            for (const id of ['vpc', 'pub', 'glass']) {
+                out[id] = Array.from(d.querySelectorAll('g[data-item-id="' + id + '"] > path')).map((p) => [p.getAttribute('fill'), p.getAttribute('fill-opacity')] as [string | null, string | null]);
+            }
+            return out;
+        }, m.svg as string);
+        const isTint = (hex: string) => ([f, o]: [string | null, string | null]) => !!f && /^#[0-9a-f]{6}$/i.test(f) && o === null && close(hexRgb(f), onWhite(hex), 1);
+        expect(fills.vpc.some(isTint(PURPLE)), JSON.stringify(fills.vpc)).toBe(true);
+        expect(fills.pub.some(isTint(GREEN)), JSON.stringify(fills.pub)).toBe(true);
+        expect([...fills.vpc, ...fills.pub, ...fills.glass].filter(([, o]) => o !== null && Number(o) < 0.5), '半透明の中の色').toEqual([]);
+        expect(fills.glass.some(([f]) => !!f && f !== 'none' && !/^#ef4444$/i.test(f)), JSON.stringify(fills.glass)).toBe(false);
+        // PNG（2 倍）: 重なった所は手前の pub の色だけ・透明の glass の下は vpc の色・glass だけの所は白い地
+        const vb = (/viewBox="([-\d.]+) ([-\d.]+) /.exec(m.svg) || []).slice(1).map(Number);
+        expect(vb.length).toBe(2);
+        const at = (x: number, y: number): [number, number] => [Math.round((x - vb[0]) * 2), Math.round((y - vb[1]) * 2)];
+        const png = await readPng(page, m.png, [at(350, 260), at(100, 100), at(580, 380), at(680, 480)]);
+        expect(close(png.px[0], onWhite(GREEN)), `重なった所: ${png.px[0]} / ${onWhite(GREEN)}`).toBe(true);
+        expect(close(png.px[1], onWhite(PURPLE)), `vpc: ${png.px[1]}`).toBe(true);
+        expect(close(png.px[2], onWhite(PURPLE)), `透明の glass の下: ${png.px[2]}`).toBe(true);
+        expect(isWhite(png.px[3]), `glass だけの所: ${png.px[3]}`).toBe(true);
+        // 画面は暗いテーマのまま（中の色は暗い地の色と混ぜた色 — 書き出しの後に戻す）
+        expect(await page.evaluate(() => document.documentElement.getAttribute('data-fr-theme'))).toBe('dark');
+        const shown = await page.locator('.canvas-item[data-id="pub"]').evaluate((el) => getComputedStyle(el).backgroundColor);
+        const srgb = /^color\(srgb ([\d.e-]+) ([\d.e-]+) ([\d.e-]+)/.exec(shown), rgbv = /^rgba?\((\d+), (\d+), (\d+)/.exec(shown);
+        const lum = srgb ? srgb.slice(1).map((v) => Number(v) * 255) : (rgbv ? rgbv.slice(1).map(Number) : []);
+        expect(lum.length, shown).toBe(3);
+        expect(Math.max(...lum), `暗いテーマの画面の pub の中: ${shown}`).toBeLessThan(80);
+    });
+
+    // 2026-12-12 レビュー（D5）: 選んだ所の画像も画面と同じ描く重なり（同じレイヤーではフレームがいつもフレームでない item の下・フレームどうしは入れ子の
+    // 浅い方が下 — 正典 paintOrderedItems）。落ちることの確かめ方: canvas-render.js の exportSvg を前の layerOrderedItems に戻すと落ちる（並びのまま
+    // 外の VPC が上に描かれ、subnet と付箋が VPC の色に隠れる — 2026-12-12 に作業ツリーの写しで確かめた）
+    test('CZF-AC-1: 今までの canvas（並び: 内側の subnet → 中の付箋 → 外の VPC）の選んだ所の画像も、画面と同じく VPC → subnet → 付箋の順に描く（D5）— PNG の subnet の中は subnet の色・付箋は見える', async ({ page }) => {
+        await setup(page, {
+            version: 2, id: 'c', title: 'フレーム', edges: [],
+            items: [
+                { id: 'sub', type: 'frame', x: 100, y: 120, w: 400, h: 300, text: 'Subnet', color: 'green' },
+                { id: 'ec2', type: 'sticky', x: 160, y: 200, w: 160, h: 120, text: '', color: 'yellow' },
+                { id: 'vpc', type: 'frame', x: 40, y: 60, w: 800, h: 500, text: 'VPC', color: 'purple' },
+            ],
+        });
+        for (const [i, id] of ['vpc', 'sub'].entries()) {
+            await page.locator(`.canvas-item[data-id="${id}"] .canvas-frame-label`).click({ modifiers: i ? ['Shift'] : [] });
+        }
+        await page.locator('.canvas-item[data-id="ec2"]').click({ position: { x: 150, y: 110 }, modifiers: ['Shift'] });
+        expect((await selection(page)).items.slice().sort()).toEqual(['ec2', 'sub', 'vpc']);
+        await chooseFromMore(page, 'save-image');
+        const m = await lastExport(page);
+        // SVG の並び（奥から手前）: vpc → sub → ec2
+        const ids = await page.evaluate((text) => Array.from(new DOMParser().parseFromString(text, 'image/svg+xml').querySelectorAll('g[data-item-id]'))
+            .map((g) => g.getAttribute('data-item-id')), m.svg as string);
+        expect(ids).toEqual(['vpc', 'sub', 'ec2']);
+        const vb = (/viewBox="([-\d.]+) ([-\d.]+) /.exec(m.svg) || []).slice(1).map(Number);
+        const at = (x: number, y: number): [number, number] => [Math.round((x - vb[0]) * 2), Math.round((y - vb[1]) * 2)];
+        const png = await readPng(page, m.png, [at(400, 380), at(250, 300), at(700, 500)]);
+        expect(close(png.px[0], onWhite(GREEN)), `subnet の中: ${png.px[0]}`).toBe(true);
+        expect(close(png.px[1], onWhite(PURPLE), 20) || close(png.px[1], onWhite(GREEN), 20), `付箋は見える: ${png.px[1]}`).toBe(false);
+        expect(close(png.px[2], onWhite(PURPLE)), `VPC だけの所: ${png.px[2]}`).toBe(true);
+    });
+
+    // 2026-12-13 の改め（D1）: 色を選んでいない既定のフレームの中も不透明（既定の薄い灰色 #7f7f7f の 4% を地の色と混ぜた色 — 書き出しは白の地）。
+    // 落ちることの確かめ方: この作業の前の src の写し（/tmp/caa2-before）で test/build-standalone-notes.js を回した html を別の port で配って回すと、保存の
+    // SVG の既定のフレームの中が半透明（fill-opacity 0.04）・PNG の重なった所が濃くなって落ちる（2026-12-13 に確かめた）
+    test('CZF-AC-1: 選んだ所の画像（保存の SVG・PNG）でも、色を選んでいない既定のフレームの中は不透明（既定の薄い灰色を白の地と混ぜた色）— 既定どうし・色つきの上の既定のフレームも手前の色だけ（混ざらない）', async ({ page }) => {
+        const onWhiteDefault = hexRgb('#7f7f7f').map((c) => c * 0.04 + 255 * 0.96);
+        await setup(page, {
+            version: 2, id: 'c', title: 'フレーム', edges: [],
+            items: [
+                { id: 'a', type: 'frame', x: 40, y: 40, w: 400, h: 300, text: 'A' },
+                { id: 'b', type: 'frame', x: 240, y: 140, w: 400, h: 300, text: 'B' },
+                { id: 'v', type: 'frame', x: 700, y: 40, w: 300, h: 300, text: 'V', color: 'purple' },
+                { id: 'd', type: 'frame', x: 800, y: 140, w: 300, h: 300, text: 'D' },
+            ],
+        }, { theme: 'dark' });
+        for (const [i, id] of ['a', 'b', 'v', 'd'].entries()) {
+            await page.locator(`.canvas-item[data-id="${id}"] .canvas-frame-label`).click({ modifiers: i ? ['Shift'] : [] });
+        }
+        expect((await selection(page)).items.slice().sort()).toEqual(['a', 'b', 'd', 'v']);
+        await chooseFromMore(page, 'save-image');
+        const m = await lastExport(page);
+        // SVG: 既定のフレームの中の色の path は不透明（fill-opacity なし）で、既定の薄い灰色を白と混ぜた色
+        const fills = await page.evaluate((text) => {
+            const d = new DOMParser().parseFromString(text, 'image/svg+xml');
+            const out: Record<string, Array<[string | null, string | null]>> = {};
+            for (const id of ['a', 'b', 'd']) {
+                out[id] = Array.from(d.querySelectorAll('g[data-item-id="' + id + '"] > path')).map((p) => [p.getAttribute('fill'), p.getAttribute('fill-opacity')] as [string | null, string | null]);
+            }
+            return out;
+        }, m.svg as string);
+        const isDefault = ([f, o]: [string | null, string | null]) => !!f && /^#[0-9a-f]{6}$/i.test(f) && o === null && close(hexRgb(f), onWhiteDefault, 1);
+        for (const id of ['a', 'b', 'd']) {
+            expect(fills[id].some(isDefault), `${id}: ${JSON.stringify(fills[id])}`).toBe(true);
+            expect(fills[id].filter(([, o]) => o !== null && Number(o) < 0.5), `${id} の半透明の中の色`).toEqual([]);
+        }
+        // PNG（2 倍）: 既定どうしの重なりは 1 枚の色（濃くならない）・紫の上の既定の d は既定の色だけ・紫だけの所は紫
+        const vb = (/viewBox="([-\d.]+) ([-\d.]+) /.exec(m.svg) || []).slice(1).map(Number);
+        expect(vb.length).toBe(2);
+        const at = (x: number, y: number): [number, number] => [Math.round((x - vb[0]) * 2), Math.round((y - vb[1]) * 2)];
+        const png = await readPng(page, m.png, [at(340, 240), at(100, 100), at(900, 240), at(740, 80)]);
+        expect(close(png.px[0], onWhiteDefault), `既定どうしの重なり: ${png.px[0]} / ${onWhiteDefault}`).toBe(true);
+        expect(close(png.px[1], onWhiteDefault), `a だけ: ${png.px[1]}`).toBe(true);
+        expect(close(png.px[2], onWhiteDefault), `紫の上の既定の d: ${png.px[2]}`).toBe(true);
+        expect(close(png.px[3], onWhite(PURPLE)), `紫だけ: ${png.px[3]}`).toBe(true);
+    });
+});

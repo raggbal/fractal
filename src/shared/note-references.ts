@@ -9,8 +9,11 @@
  *
  * 数えるもの（参照元 → 参照先。比べるのは note からの相対パス — macOS・Windows は NFC + 小文字に畳む = 同じファイルとして開ける）:
  *   - 台帳（outline.note）: md 項目（<id>.md・_notes_md/<id>.md）・添付（ext 'file' → files/<filename>）・canvas・.out
- *   - .out（note 直下 + files/ の中）: node.images・node.filePath・node.pageId（page の場所は正典 resolvePagesDir）、
- *     node の文字の md リンク・In-App リンク。ほかの欄も、どの深さでも文字の値を全部パスとして試す（新しい版が足した欄 — D4）
+ *   - .out（note 直下 + files/ の中）: node.images・node.filePath・node.pageId（page の場所は正典 resolvePagesDir）・node.canvasId
+ *     （note の直下の `<id>.canvas` — spec 20261208-1235-canvas-as-attachment D9）、node の文字の md リンク・In-App リンク。ほかの欄も、
+ *     どの深さでも文字の値を全部パスとして試す（新しい版が足した欄 — D4。直下のキャンバスの id と同じ値はノードのキャンバスとしても数える）
+ *   - note の直下のキャンバスでツリーに無いもの（md・ノードのキャンバス）は、どこからも指されていなければ候補（'orphan-canvas' — D9）。
+ *     md の `[[題]](x.canvas)`・ふつうのリンクは下の md の参照で数える。持っているか（ツリーへの自動の登録）は listOwnedCanvasIds（D1）
  *   - canvas（note 直下 + files/ の中）: 画像（フレームの角のアイコンの icon.src も — spec 20261211-1911-canvas-frame-style-icon-frame D5）・
  *     ファイルのカード・リンクカード（正典 canvas-model の listImageSrcs / listFileSrcs / listLinks）。知らない種類・欄・version・形も、
  *     どの欄名・深さでも文字の値を全部（"src" の名前に頼らない — CV-10 / CU-13。壊れた・知らない version の canvas の角のアイコンもここで拾う）
@@ -92,11 +95,15 @@ export interface ExcludedPath {
     absPath: string;
 }
 
-/** Fractal が管理する場所のファイル（Clean Unused Files の候補になりうるもの） */
+/**
+ * Fractal が管理する場所のファイル（Clean Unused Files の候補になりうるもの）。
+ * 'orphan-canvas'（spec 20261208-1235-canvas-as-attachment D9）: note の直下の .canvas で、ツリー（台帳）に無いもの
+ * （md・ノードから外したキャンバス — どこからも指されていなければ候補。md と同じく既定では選ばない — CEN-11）
+ */
 export interface ManagedFile {
     absPath: string;
     relPath: string;
-    type: 'orphan-md' | 'orphan-image' | 'orphan-file';
+    type: 'orphan-md' | 'orphan-image' | 'orphan-file' | 'orphan-canvas';
 }
 
 export interface NoteReference {
@@ -428,6 +435,8 @@ class Census implements NoteReferenceCensus {
     private readonly excludeSources = new Set<string>();
     private readonly excludeTreeIds = new Set<string>();
     private readonly rootMdNames = new Set<string>();
+    /** note の直下の .canvas の名前（referenceKey — 知らない版の .out の文字の値をノードの canvasId としても試す。spec 20261208-1235 D9） */
+    private readonly rootCanvasNames = new Set<string>();
     private readonly outHints = new Map<string, { pageDir?: string; imageDir?: string; fileDir?: string }>();
     private readonly htmlCache: HtmlWalkCache = createHtmlWalkCache();
     private items: Record<string, any> = {};
@@ -719,7 +728,7 @@ class Census implements NoteReferenceCensus {
                 // note 直下の canvas / .out の symlink はツリーに出る（statSync）ので中を読む（CV-9）。候補にはしない（消すと先の実体が動きうる）
                 let target: fs.Stats | null = null;
                 try { target = fs.statSync(abs); } catch { target = null; }
-                if (target && target.isFile() && lower.endsWith('.canvas')) { this.enqueue(abs, 'canvas', true, e.name); }
+                if (target && target.isFile() && lower.endsWith('.canvas')) { this.rootCanvasNames.add(referenceKey(e.name)); this.enqueue(abs, 'canvas', true, e.name); }
                 else if (target && target.isFile() && lower.endsWith('.out')) { this.enqueue(abs, 'out', true, e.name); }
                 this.excluded.push({ kind: this.linkPointsOutside(abs) ? 'link-outside' : 'link', absPath: abs });
                 continue;
@@ -749,7 +758,18 @@ class Census implements NoteReferenceCensus {
             }
             if (!e.isFile()) { continue; }
             if (lower.endsWith('.out')) { this.enqueue(abs, 'out', true, e.name); continue; }
-            if (lower.endsWith('.canvas')) { this.enqueue(abs, 'canvas', true, e.name); continue; }
+            if (lower.endsWith('.canvas')) {
+                this.rootCanvasNames.add(referenceKey(e.name));
+                this.enqueue(abs, 'canvas', true, e.name);
+                // spec 20261208-1235 D9: ツリー（台帳）に無い直下のキャンバス（md・ノードのキャンバス）は候補になりうる（どこからも指されて
+                // いなければ — md と同じく既定では選ばない）。中は上で読む（その画像・ファイルは、キャンバスが残る間は使っている — 消すより残す）
+                const id = e.name.slice(0, -'.canvas'.length);
+                const it = Object.prototype.hasOwnProperty.call(this.items, id) ? this.items[id] : null;
+                if (!(it && typeof it === 'object' && it.type === 'file' && it.ext === 'canvas') && !e.name.startsWith('.')) {
+                    this.managedFiles.push({ absPath: abs, relPath: e.name, type: 'orphan-canvas' });
+                }
+                continue;
+            }
             if (e.name.startsWith('.')) { continue; }
             if (lower.endsWith('.md')) {
                 this.rootMdNames.add(referenceKey(e.name));
@@ -868,6 +888,12 @@ class Census implements NoteReferenceCensus {
             if (pageIdFor !== false && /^[\w.\-]{1,200}$/.test(s) && this.rootMdNames.has(referenceKey(`${s}.md`))) {
                 this.addRef(path.join(pageIdFor, `${s}.md`), from, 'out-page-loose');
                 this.addRef(path.join(this.noteLex, `${s}.md`), from, 'out-page-loose');
+            }
+            // spec 20261208-1235 D9: 知らない版・欄の .out の文字の値も、直下のキャンバスの id ならノードのキャンバスとして数える（消すより残す）。
+            // id は ASCII に限らない（Finder で置いた「設計図.canvas」も id のままツリー・ノードへ行く — 持ち物の数え方 listOwnedCanvasIds と同じ
+            // 広さ: 200 字まで・`/`・`\` を含まない 1 段の名前。直下のキャンバスの名前と同じものだけなので広げても数えすぎない — レビュー F18）
+            if (pageIdFor !== false && s.length <= 200 && !/[/\\]/.test(s) && this.rootCanvasNames.has(referenceKey(`${s}.canvas`))) {
+                this.addRef(path.join(this.noteLex, `${s}.canvas`), from, 'out-canvas-loose');
             }
         }
         if (s.indexOf('](') >= 0 || s.indexOf('<') >= 0 || s.indexOf('fractal://') >= 0 || s.indexOf('file://') >= 0) {
@@ -1015,6 +1041,12 @@ class Census implements NoteReferenceCensus {
         if (typeof node.pageId === 'string' && node.pageId) {
             this.addRef(path.join(pagesDir, `${node.pageId}.md`), from, 'out-page');
         }
+        // spec 20261208-1235-canvas-as-attachment D5 / D9: ノードのキャンバス（欄 canvasId — `<id>.canvas` は note の直下。.out の dir も試す —
+        // linkedfd の .out は note の直下を持たない）。1 段の名前だけ（`/`・`\` を含む値はパスとして下の文字の値で試す）
+        if (typeof node.canvasId === 'string' && node.canvasId && !/[/\\]/.test(node.canvasId)) {
+            this.addRef(path.join(this.noteLex, `${node.canvasId}.canvas`), from, 'out-canvas');
+            if (path.resolve(outDir) !== this.noteLex) { this.addRef(path.join(outDir, `${node.canvasId}.canvas`), from, 'out-canvas'); }
+        }
         for (const f of ['text', 'subtext']) {
             if (typeof node[f] === 'string' && node[f]) { this.addMdText(node[f], outDir, from); }
         }
@@ -1156,6 +1188,112 @@ export function collectReferencesFrom(
         outNodes: Array.from(what.outNodes ?? []),
         followInApp: !!what.followInApp,
     });
+}
+
+// ── spec 20261208-1235-canvas-as-attachment D1: md・ノードが持っているキャンバス ─────────────────────────
+
+/** 持ち物を探す文書の大きさの上限（超えたものは読まない — 読まなかった文書は持っていない扱い = そのキャンバスはツリーに出る側） */
+const OWNED_SCAN_MAX_BYTES = 32 * 1024 * 1024;
+/** 持ち物を探すときに見るエントリの数・深さの上限（大きな files/ で止まらない） */
+const OWNED_SCAN_MAX_ENTRIES = 200000;
+const OWNED_SCAN_MAX_DEPTH = 20;
+/** `]](…x.canvas)` の読み直し（正典の parser が読めない書きかけの `[[題]](…)`）— 1 行の中だけ */
+const LOOSE_CANVAS_SUBPAGE_RE = /\]\]\(\s*<?([^)\n>]*?\.canvas)\s*>?(?:\s+["'][^"'\n]*["'])?\s*\)/gi;
+/** .out の中のノードの欄 canvasId（壊れた JSON でも文字のまま拾う） */
+const CANVAS_ID_FIELD_RE = /"canvasId"\s*:\s*"((?:[^"\\\n]|\\.){1,400})"/g;
+
+/**
+ * spec 20261208-1235 D1: note の md・.out が「持っている」キャンバス（md の `[[題]](x.canvas)`・ノードの欄 canvasId）の id
+ * （note の直下の `<id>.canvas` のもの）。ツリーへの自動の登録（NotesFileManager.syncStructureWithDisk・保存の ensureCanvasRegistered）は、
+ * これに入らない直下のキャンバスだけを足す（md に入れた・ノードに付けたキャンバスはツリーに出さない — md のサブページ・ノードのページと同じ）。
+ * - 読むのは note の直下・_notes_md・files/ の中の md（.markdown も）と .out。使われているかは問わない（迷ったら持っている側 = ツリーに出さない。
+ *   消すかどうかは census が別に数える）
+ * - 壊れた .out・知らない版の .out も、文字の `"canvasId": "…"` を拾う（L-20261202-new-file-kind-sites）
+ * - ふつうのリンク `[題](x.canvas)`・In-App リンク・キャンバスのリンクカード（持たない参照）は数えない（ツリーのキャンバスがほかから
+ *   リンクされていても、古い版が台帳から外せばツリーへ戻る — spec 20261201-1713-canvas AC-5）
+ * 読むだけ（書かない）。読めない文書は飛ばす。opts.want を渡すと、その id が全部見つかった所で読むのをやめる（開いたときのツリーの
+ * 読み直し — 孤児のキャンバスが全部持ち物なら note の全部の md を読まない。比べ方は macOS・Windows では大文字小文字・NFC / NFD を畳む）
+ */
+export function listOwnedCanvasIds(noteDir: string, opts?: { want?: Iterable<string> }): Set<string> {
+    const root = path.resolve(noteDir);
+    const owned = new Set<string>();
+    const fold = (x: string) => (FOLD_NAMES ? x.normalize('NFC').toLowerCase() : x);
+    const want = opts?.want ? new Set(Array.from(opts.want, fold)) : null;
+    const wantAny = want !== null && want.size > 0;
+    const addOwned = (id: string): void => {
+        owned.add(id);
+        if (want) { want.delete(fold(id)); }
+    };
+    const allFound = (): boolean => wantAny && want !== null && want.size === 0;
+    const mdDocs: string[] = [];
+    const outDocs: string[] = [];
+    let budget = OWNED_SCAN_MAX_ENTRIES;
+    const take = (abs: string, name: string): void => {
+        const lower = name.toLowerCase();
+        if (lower.endsWith('.md') || lower.endsWith('.markdown')) { mdDocs.push(abs); }
+        else if (lower.endsWith('.out')) { outDocs.push(abs); }
+    };
+    const walk = (dir: string, depth: number): void => {
+        if (depth > OWNED_SCAN_MAX_DEPTH || budget <= 0) { return; }
+        let ents: fs.Dirent[];
+        try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        if (depth > 0 && ents.some((e) => e.name === 'outline.note' || e.name === '.note')) { return; }   // 入れ子の note
+        for (const e of ents) {
+            if (--budget <= 0) { return; }
+            if (e.name.startsWith('.') || e.isSymbolicLink()) { continue; }
+            const abs = path.join(dir, e.name);
+            if (e.isDirectory()) { if (e.name !== 'node_modules') { walk(abs, depth + 1); } continue; }
+            if (e.isFile()) { take(abs, e.name); }
+        }
+    };
+    let rootEnts: fs.Dirent[] = [];
+    try { rootEnts = fs.readdirSync(root, { withFileTypes: true }); } catch { return owned; }
+    for (const e of rootEnts) {
+        if (e.name.startsWith('.')) { continue; }
+        const abs = path.join(root, e.name);
+        if (e.isFile()) { take(abs, e.name); continue; }
+        if (e.isDirectory() && (e.name === 'files' || e.name === LEGACY_MD_DIR)) { walk(abs, 1); }
+    }
+    const readSmall = (abs: string): string | null => {
+        try {
+            const st = fs.statSync(abs);
+            if (!st.isFile() || st.size > OWNED_SCAN_MAX_BYTES) { return null; }
+            return fs.readFileSync(abs, 'utf8');
+        } catch { return null; }
+    };
+    const addIfRootCanvas = (abs: string): void => {
+        if (!/\.canvas$/i.test(abs) || path.dirname(path.resolve(abs)) !== root) { return; }
+        addOwned(path.basename(abs).replace(/\.canvas$/i, ''));
+    };
+    for (const md of mdDocs) {
+        const text = readSmall(md);
+        if (text === null || text.toLowerCase().indexOf('.canvas') < 0) { continue; }
+        const urls: string[] = [];
+        for (const tok of mdParser.parseMarkdownLinks(text) as Array<{ kind: string; url?: string; isSubpage?: boolean }>) {
+            if (tok.kind === 'link' && tok.isSubpage && typeof tok.url === 'string') { urls.push(tok.url); }
+        }
+        LOOSE_CANVAS_SUBPAGE_RE.lastIndex = 0;
+        for (let m = LOOSE_CANVAS_SUBPAGE_RE.exec(text); m; m = LOOSE_CANVAS_SUBPAGE_RE.exec(text)) { urls.push(m[1]); }
+        for (const u of urls) {
+            for (const v of urlPathVariants(u)) {
+                if (!/\.canvas$/i.test(v)) { continue; }
+                addIfRootCanvas(path.isAbsolute(v) ? path.normalize(v) : path.resolve(path.dirname(md), v));
+            }
+        }
+        if (allFound()) { return owned; }
+    }
+    for (const out of outDocs) {
+        const text = readSmall(out);
+        if (text === null || text.indexOf('canvasId') < 0) { continue; }
+        CANVAS_ID_FIELD_RE.lastIndex = 0;
+        for (let m = CANVAS_ID_FIELD_RE.exec(text); m; m = CANVAS_ID_FIELD_RE.exec(text)) {
+            let id: unknown;
+            try { id = JSON.parse('"' + m[1] + '"'); } catch { id = m[1]; }
+            if (typeof id === 'string' && id && !/[/\\]/.test(id) && id !== '.' && id !== '..') { addOwned(id); }
+        }
+        if (allFound()) { return owned; }
+    }
+    return owned;
 }
 
 /**

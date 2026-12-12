@@ -498,8 +498,12 @@ test.describe('canvas edit', () => {
         await expect(front).toHaveAttribute('aria-label', '最前面へ');
         await expect(back).toHaveAttribute('title', '最背面へ');
         await expect(back).toHaveAttribute('aria-label', '最背面へ');
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D3 で 1 つ前へ / 1 つ後ろへ（2 枚の四角 — 今までのこの 2 つの icon）を足し、最前面へ /
+        // 最背面へは 3 枚の四角（ほかの 2 枚の上 / 下）の icon にした — 四角の数ではなく、重なった四角の SVG の icon（文字でない）かを見る
         for (const b of [front, back]) {
-            await expect(b.locator('svg.canvas-icon rect')).toHaveCount(1);
+            await expect(b.locator('svg.canvas-icon')).toHaveCount(1);
+            expect(await b.locator('svg.canvas-icon rect, svg.canvas-icon path').count()).toBeGreaterThanOrEqual(3);
+            await expect(b.locator('svg.canvas-icon .canvas-icon-fill')).toHaveCount(1);   // 選んだもの（塗った四角）は 1 つ
             expect(((await b.textContent()) || '').trim()).toBe('');
         }
         // 何も選んでいない: 選んだものに効くボタン（重なり順・削除・色）は押せず、見て分かる（不透明度 .3）

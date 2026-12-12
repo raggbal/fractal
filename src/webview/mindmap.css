@@ -183,6 +183,10 @@
     font-size: 12px;
     line-height: 1.4;
 }
+/* spec 20261208-1235-canvas-as-attachment D5: キャンバスのノードのアイコン（outliner の .outliner-canvas-icon と同じ svg） */
+.mindmap-node-canvas-icon { display: inline-flex; align-items: center; opacity: 0.8; }
+.mindmap-node-canvas-icon:hover { opacity: 1; }
+.mindmap-node-canvas-icon svg { width: 1.2em; height: 1.2em; display: block; }
 
 .mindmap-node-images {
     flex: 1 1 100%;

@@ -262,3 +262,94 @@ test.describe('AC-10 VS Code の custom editor（fractal.canvas）の host', () 
         expect(env.state.posted.find((m) => m.type === 'canvasImageSaved' && m.requestId === 'r2')).toMatchObject({ error: 'not-image' });
     });
 });
+
+// spec 20261208-1235-canvas-as-attachment（2026-12-13 レビュー）: 同じキャンバスを VS Code 単体の canvas のエディタ（Open in Standalone）で開いたまま、
+// Notes がツリー ⇄ md・ノードで持ち物の印（top-level の attachment）を書く・外しても、画面を読み直さない（undo を消さない）・印の前の中身を元にした
+// 保存を古い編集にしない・保存で印を消さない（正典 canvas-model の sameExceptAttachment / matchAttachmentText — Notes の NotesFileManager と同じ）。
+// 直す前に落ちることの確かめ（2026-12-13）: canvasProvider.ts の印だけの変化の枝（onDidChangeTextDocument・reconcileExternal）と保存の markBase・
+// matchAttachmentText を前に戻すと落ちる（updateData で読み直す・「外で変わったので読み直した」・保存で印が消える）
+test.describe('CAA-AC-1 VS Code 単体の canvas のエディタと持ち物の印（レビュー 2026-12-13）', () => {
+    const board = (stickies: string[]) => canvasText({
+        version: 1, id: 'board', title: 'board', edges: [],
+        items: stickies.map((s, i) => ({ id: 's' + i, type: 'sticky', x: 0, y: i * 100, w: 100, h: 80, text: s, color: 'yellow' })),
+    });
+    const withMark = (t: string, on: boolean) => CM.setAttachmentText(t, on).text as string;
+    const reloads = (env: any) => env.state.posted.filter((m: any) => m.type === 'updateData');
+
+    test('CAA-AC-1: 印だけの変化（VS Code がディスクから読み直した・ファイルの watcher）は画面を読み直さず文書だけ進める。印の前の中身を元にした保存は古い編集にしない（編集は残る）・書く中身の印は今の文書に合わせる。VS Code の undo でも印は戻らない。中身が本当に変わった外の変更は今までどおり読み直させる', async () => {
+        // open() と同じ組み方 + ファイルの watcher（reconcileExternal の道）を捕まえ、ディスクは本物のファイルを読む
+        const dir = tmp('canvas-prov-mark-');
+        const canvasPath = path.join(dir, 'board.canvas');
+        const v0 = board(['a']);
+        fs.writeFileSync(canvasPath, v0);
+        const env0 = makeEnv(canvasPath, v0);
+        let onDiskChange: ((uri: unknown) => void) | null = null;
+        env0.vscodeNs.workspace.createFileSystemWatcher = () => ({
+            onDidChange: (cb: (uri: unknown) => void) => { onDiskChange = cb; return { dispose: () => { /* noop */ } }; },
+            dispose: () => { /* noop */ },
+        });
+        env0.vscodeNs.workspace.fs.readFile = async () => new TextEncoder().encode(fs.readFileSync(canvasPath, 'utf8'));
+        const mod = loadProvider(env0.vscodeNs);
+        const provider = new mod.CanvasProvider({ extensionUri: { fsPath: '/ext' }, globalState: { get: () => true } } as any, { getNoteFolders: () => [] });
+        await provider.resolveCustomTextEditor(env0.document as any, env0.panel, {} as any);
+        const env = { ...env0, canvasPath, v0 };
+        const v1 = board(['a', 'b']);
+        await env.state.receive!({ type: 'saveCanvas', content: v1, baseHash: CM.hashText(env.v0) });
+        expect(env.state.text).toBe(v1);
+        env.state.posted.length = 0;
+
+        // Notes がツリー → md へ移して印を書いた（VS Code が閉じていない文書をディスクから読み直す — onDidChangeTextDocument）
+        const v1m = withMark(v1, true);
+        env.state.text = v1m;
+        env.fire(undefined);
+        await flush();
+        expect(reloads(env), '印だけの変化で画面を読み直さない（undo が消える）').toEqual([]);
+        // 画面の次の保存（印の前の v1 を元に付箋を足した — 印の無い中身）: 古い編集にしない・印は残す・付箋も書く
+        const v2 = board(['a', 'b', 'c']);
+        await env.state.receive!({ type: 'saveCanvas', content: v2, baseHash: CM.hashText(v1) });
+        expect(env.state.infos, '「外で変わったので読み直した」にしない').toEqual([]);
+        expect(reloads(env)).toEqual([]);
+        expect(JSON.parse(env.state.text).attachment, '保存で印を消さない').toBe(true);
+        expect(JSON.parse(env.state.text).items.map((it: any) => it.text)).toEqual(['a', 'b', 'c']);
+        // その次の保存（画面は v2 を元にする — 画面の中身には印が無いまま）も通る
+        const v3 = board(['a', 'b', 'c', 'd']);
+        await env.state.receive!({ type: 'saveCanvas', content: v3, baseHash: CM.hashText(v2) });
+        expect(env.state.infos).toEqual([]);
+        expect(JSON.parse(env.state.text)).toMatchObject({ attachment: true });
+        expect(JSON.parse(env.state.text).items.length).toBe(4);
+        // VS Code の undo（Edit メニュー）: 文書は最後に揃えた中身（印つき）へ戻す — 印を消して保存しない
+        env.state.posted.length = 0;
+        env.nativeUndo(v1, 1);
+        await flush();
+        expect(JSON.parse(env.state.text).attachment).toBe(true);
+        expect(env.state.posted.map((m: any) => m.type)).toEqual(['canvasUndo']);
+
+        // Notes がツリーへ戻して印を外した（ファイルの watcher の道 — 文書はまだ古い）: 文書だけ進めて画面は読み直さない
+        const noMark = withMark(env.state.text, false);
+        fs.writeFileSync(env.canvasPath, noMark);
+        env.state.posted.length = 0;
+        expect(onDiskChange, 'ファイルの watcher を登録している').toBeTruthy();
+        (onDiskChange as unknown as (uri: unknown) => void)(env.document.uri);
+        await new Promise((r) => setTimeout(r, 200));
+        expect(env.state.text).toBe(noMark);
+        expect(env.state.dirty).toBe(false);
+        expect(reloads(env)).toEqual([]);
+        // 画面の次の保存（画面は v3 — 印の無い中身 — を元にする）: 通り、印は付けない
+        const v4 = board(['a', 'b', 'c', 'd', 'e']);
+        await env.state.receive!({ type: 'saveCanvas', content: v4, baseHash: CM.hashText(v3) });
+        expect(env.state.infos).toEqual([]);
+        expect(env.state.text).toBe(v4);
+        expect('attachment' in JSON.parse(env.state.text)).toBe(false);
+
+        // 中身が本当に変わった外の変更は今までどおり（読み直させる — 印の扱いで外の変更を消さない）
+        const ext = board(['外']);
+        env.state.text = ext;
+        env.fire(undefined);
+        await flush();
+        expect(reloads(env)).toEqual([{ type: 'updateData', content: ext }]);
+        const stale = board(['a', 'b', 'c', 'd', 'e', '古い']);
+        await env.state.receive!({ type: 'saveCanvas', content: stale, baseHash: CM.hashText(v4) });
+        expect(env.state.text).toBe(ext);
+        expect(env.state.infos.length).toBe(1);
+    });
+});

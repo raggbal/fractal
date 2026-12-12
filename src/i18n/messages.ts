@@ -236,6 +236,9 @@ export interface Messages {
   canvasNotSaved: string;
   canvasNotSavedMissing: string;
   canvasRestoredByOtherApp: string;
+  // spec 20261208-1235-canvas-as-attachment: md・ノードのキャンバス（開く・作る）
+  canvasAttachmentNotFound: string;
+  canvasAttachmentCreateFailed: string;
   // spec 20261207-1323-cleanup-reference-safety: Clean Unused Files（notesCleanupCommand — {name} {count} {notes} {size} {index} {total} {kinds}）
   cleanupNoNotes: string;
   cleanupProgressTitle: string;
@@ -285,6 +288,9 @@ export interface Messages {
   sourceTrashFailed: string;
   moveSubjectKept: string;
   deleteSubjectKept: string;
+  // spec 20261208-1235-canvas-as-attachment（レビュー F11）: ツリーのキャンバスを消す・移すとき、md・ノードも持っていたので本体を残した
+  deleteKeptOwnedCanvas: string;
+  moveKeptOwnedCanvas: string;
 }
 
 export interface WebviewMessages {
@@ -424,6 +430,22 @@ export interface WebviewMessages {
   // （host 側 Messages に置くと全 locale 英語固定になる）。
   outlinerOpenPageInNewTab: string;
   outlinerOpenFileInNewTab: string;
+  // spec 20261208-1235-canvas-as-attachment D6 / D7: outliner のノードのキャンバス（キャンバスにする・外す・開く — Make Page / Delete Page の隣）
+  outlinerMakeCanvas: string;
+  outlinerRemoveCanvas: string;
+  outlinerOpenCanvas: string;
+  outlinerOpenCanvasInNewTab: string;
+  // 〃 D6 / D10: md の Cmd+/ の「キャンバス: キャンバスを足す」と、md の中のキャンバスの絵（題・空・開けない・開くのボタン）
+  commandPaletteCanvas: string;
+  addCanvas: string;
+  canvasEmbedNewTitle: string;
+  canvasEmbedEmpty: string;
+  canvasEmbedCannotOpen: string;
+  canvasEmbedTooLarge: string;
+  canvasEmbedLoading: string;
+  canvasEmbedOpen: string;
+  canvasEmbedHint: string;
+  canvasEmbedNoPreview: string;
   // FR-OCM-01 (sprint 20260818-183407): outliner 統合パスコピー
   outlinerCopyPath: string;
   outlinerDuplicate: string;
@@ -461,6 +483,9 @@ export interface WebviewMessages {
   canvasColor: string;
   canvasBringToFront: string;
   canvasSendToBack: string;
+  /** spec 20261212-1730-canvas-zorder-step-frame-fill D3: 重なっている item を 1 つ越えて前 / 後ろへ（ツールバー・浮くパネル・右クリック） */
+  canvasBringForward: string;
+  canvasSendBackward: string;
   canvasDelete: string;
   canvasUndo: string;
   canvasRedo: string;

@@ -19,6 +19,14 @@
         }
     });
 
+    // spec 20261208-1235-canvas-as-attachment D10: md の中のキャンバスの絵の返事・キャンバスのファイルの変化を editor.js の絵の口へ渡す
+    //（editor.js は message の listener を持たない — notesWebviewContent の "null" origin の capture 遮断の後ろのここで聞く）
+    window.addEventListener('message', function(e) {
+        var m = e.data;
+        if (!m || (m.type !== 'canvasPreviewData' && m.type !== 'canvasFileChanged')) { return; }
+        if (window.__mdCanvasHub && typeof window.__mdCanvasHub.receive === 'function') { window.__mdCanvasHub.receive(m); }
+    });
+
     // spec 20261207-1323-cleanup-reference-safety D6: Clean Unused Files が数える前・消す前に、保存待ちの編集（outliner・md・canvas・
     // サイドパネルの md — どれも debounce で host へ送る）をすぐ送り、送り終えたことを返す（host はこの返事のあとで disk を数える）。
     // 送るのは今の画面の編集だけ（stale は host が fileChangeId で捨てる）。どれかが失敗しても返事は返す（host は待ちすぎない）
@@ -99,6 +107,35 @@
             api.postMessage({ type: 'attachOutNodeAssetsToMd', payload: payload, sidePanelFilePath: sidePanelFilePath || null });
         },
 
+        // ── spec 20261208-1235-canvas-as-attachment: md のキャンバス（サイドパネルの md の _mainHost — notesMarkdownHostBridge ブロックと対で定義） ──
+        // D6: サイドパネルの md の Cmd+/「キャンバスを足す」（返事は sidePanelMessage で包んだ canvasCreatedAtPath）
+        createCanvasAutoForSidePanel: function(sidePanelFilePath, title) {
+            api.postMessage({ type: 'createCanvasAutoForSidePanel', sidePanelFilePath: sidePanelFilePath || '', title: title || '' });
+        },
+        // D10: md の中のキャンバスの絵の材料（fromPath = その md・hrefs = 本文の URL。返事は canvasPreviewData — requestId で受ける）
+        requestCanvasPreview: function(requestId, fromPath, hrefs) {
+            api.postMessage({ type: 'notesCanvasPreview', requestId: requestId, fromPath: fromPath || '', hrefs: (hrefs || []).slice() });
+        },
+        // D7: md の中のキャンバスを開く（newTab = Cmd/Ctrl+Shift+クリック・中ボタン — 2026-12-13 の改め。Cmd/Ctrl 単独のクリック・ダブルクリック =
+        // 今のタブ = 戻るで md へ）
+        openCanvasAttachment: function(href, newTab, fromPath) {
+            api.postMessage({ type: 'notesOpenCanvasAttachment', fromPath: fromPath || '', href: String(href || ''), newTab: !!newTab });
+        },
+        // D8: outliner のキャンバスのノード（アイコンの D&D）→ md editor（sidePanelFilePath 省略 = メインペインの md）
+        importOutCanvasNodeToMd: function(payload, sidePanelFilePath) {
+            flushOutlinerSync();   // host は src .out を disk から読んで書き戻す（忘れると 1 操作前の状態を読む）
+            api.postMessage({ type: 'importOutCanvasNodeToMd', payload: payload, sidePanelFilePath: sidePanelFilePath || null });
+        },
+
+        // 翻訳の保存（サイドパネルの md の「翻訳結果を保存」→ 開いている .out の page node の子）。CAA-AC-4 flush: host は .out を disk から
+        // 読んで書き戻す — 未送信の outliner の編集を先に送る（送る中身は共通のメソッドのまま）
+        saveTranslationToOutlinerNode: (function(sharedSave) {
+            return function() {
+                flushOutlinerSync();
+                return sharedSave.apply(this, arguments);
+            };
+        })(shared.saveTranslationToOutlinerNode),
+
         // データ同期
         syncData: function(jsonString) {
             api.postMessage({ type: 'syncData', content: jsonString, fileChangeId: currentFileChangeId });
@@ -116,6 +153,26 @@
         },
         handlePageAssetsCross: function(pageId, newPageId, clipboardPlainText, targetNodeId, nodeImages, isCut) {
             api.postMessage({ type: 'handlePageAssetsCross', pageId: pageId, newPageId: newPageId, clipboardPlainText: clipboardPlainText, targetNodeId: targetNodeId, nodeImages: nodeImages || [], isCut: !!isCut });
+        },
+        // ── spec 20261208-1235-canvas-as-attachment D5 / D6 / D7 / D8: ノードのキャンバス（欄 canvasId — note の直下の <canvasId>.canvas） ──
+        // makePage と同じ順: webview がノードに canvasId を書いてから host が作る（返事 canvasCreated — ok=false ならノードから外す）
+        makeCanvas: function(nodeId, canvasId, title) {
+            api.postMessage({ type: 'makeCanvas', nodeId: nodeId, canvasId: canvasId, title: title || '' });
+        },
+        // 「キャンバスを外す」= ノードから外すだけ（ファイルは残す — removePage と同じ）
+        removeCanvas: function(nodeId, canvasId) {
+            api.postMessage({ type: 'removeCanvas', nodeId: nodeId, canvasId: canvasId });
+        },
+        // 開く: newTab = Cmd/Ctrl+Shift+クリック・中ボタン・Cmd+/（2026-12-13 の改め。クリック・Cmd/Ctrl 単独のクリック = 今のタブ = 戻るで
+        // outliner へ）。パスは host が開いている .out の場所から解く
+        openNodeCanvas: function(nodeId, canvasId, newTab) {
+            flushOutlinerSync();
+            api.postMessage({ type: 'notesOpenCanvasAttachment', nodeId: nodeId, canvasId: canvasId, newTab: !!newTab });
+        },
+        // 貼り付け（handlePageAssetsCross のキャンバス版）: copy = newCanvasId で写す / cut = 同じ note ならそのまま・別の note なら写す。
+        // 決まった id が違えば updateNodeCanvasId が返る（null = ノードから外す）
+        handleCanvasAssetCross: function(canvasId, newCanvasId, clipboardPlainText, targetNodeId, isCut) {
+            api.postMessage({ type: 'handleCanvasAssetCross', canvasId: canvasId, newCanvasId: newCanvasId || null, clipboardPlainText: clipboardPlainText, targetNodeId: targetNodeId, isCut: !!isCut });
         },
         copyImagesCross: function(images, clipboardPlainText, targetNodeId, isCut) {
             api.postMessage({ type: 'copyImagesCross', images: images, clipboardPlainText: clipboardPlainText, targetNodeId: targetNodeId, isCut: !!isCut });
@@ -561,6 +618,25 @@
             api.postMessage({ type: 'attachOutNodeAssetsToMd', payload: payload, sidePanelFilePath: sidePanelFilePath || null });
         },
 
+        // ── spec 20261208-1235-canvas-as-attachment: md のキャンバス（outlinerHostBridge ブロックと対で定義 — サイドパネルの md の _mainHost） ──
+        // D6: メインペインの md の Cmd+/「キャンバスを足す」（返事は canvasCreatedAtPath）
+        createCanvasAuto: function(title) {
+            api.postMessage({ type: 'notesMdCreateCanvasAuto', filePath: window.notesMarkdownHostBridge.filePath || '', title: title || '' });
+        },
+        createCanvasAutoForSidePanel: function(sidePanelFilePath, title) {
+            api.postMessage({ type: 'createCanvasAutoForSidePanel', sidePanelFilePath: sidePanelFilePath || '', title: title || '' });
+        },
+        requestCanvasPreview: function(requestId, fromPath, hrefs) {
+            api.postMessage({ type: 'notesCanvasPreview', requestId: requestId, fromPath: fromPath || window.notesMarkdownHostBridge.filePath || '', hrefs: (hrefs || []).slice() });
+        },
+        openCanvasAttachment: function(href, newTab, fromPath) {
+            api.postMessage({ type: 'notesOpenCanvasAttachment', fromPath: fromPath || window.notesMarkdownHostBridge.filePath || '', href: String(href || ''), newTab: !!newTab });
+        },
+        importOutCanvasNodeToMd: function(payload, sidePanelFilePath) {
+            flushOutlinerSync();   // host は src .out を disk から読んで書き戻す（忘れると 1 操作前の状態を読む）
+            api.postMessage({ type: 'importOutCanvasNodeToMd', payload: payload, sidePanelFilePath: sidePanelFilePath || null });
+        },
+
         // v0.207.81: 画像 cmd+v が複数枚同時挿入されるバグの修正。
         // sidepanel-bridge-methods.js の onMessage は呼ばれるたびに
         // window.addEventListener('message') を新規登録する。Notes は .md ファイルを切替えるたび
@@ -761,6 +837,7 @@
         // v0.207.77: D&D — Notes 内 .md を .out item にドロップして import
         // FR-MSEL-04 / NFR-MSEL-02 (TASK-35): 複数選択は配列 1 回（host 側で件数ゲート）
         notesImportMdIntoOutBatch: function(mdFileIds, targetOutId, targetNodeId, position) {
+            flushOutlinerSync();   // CAA-AC-4 flush: host はこの .out を disk から読んで書き戻す（未送信の編集を先に送る — 忘れると直前の編集が消える）
             api.postMessage({
                 type: 'notesImportMdIntoOutBatch', mdFileIds: mdFileIds || [], targetOutId: targetOutId,
                 targetNodeId: targetNodeId || null, position: position || null,
@@ -768,6 +845,7 @@
         },
         // §4-2 rev2（TASK-45）: 種別混在（md + file）の結合 batch — items = [{kind, id, filePath}]（seq 順）
         notesImportTreeItemsBatch: function(items, outFileId, targetNodeId, position) {
+            flushOutlinerSync();   // CAA-AC-4 flush: host はこの .out を disk から読んで書き戻す（未送信の編集を先に送る — 忘れると直前の編集が消える）
             api.postMessage({
                 type: 'notesImportTreeItemsBatch', items: items || [], outFileId: outFileId,
                 targetNodeId: targetNodeId || null, position: position || null,
@@ -775,7 +853,19 @@
         },
         notesImportMdIntoOut: function(mdFileId, targetOutId, targetNodeId, position) {
             // FR-TF-14 (2026-08-10): targetNodeId/position は任意（省略時 = 従来の rootIds 先頭 unshift）
+            flushOutlinerSync();   // CAA-AC-4 flush: host はこの .out を disk から読んで書き戻す（未送信の編集を先に送る — 忘れると直前の編集が消える）
             api.postMessage({ type: 'notesImportMdIntoOut', mdFileId: mdFileId, targetOutId: targetOutId, targetNodeId: targetNodeId ?? null, position: position ?? null });
+        },
+        // spec 20261208-1235-canvas-as-attachment D8: ツリーのキャンバス → outliner の drop 位置 / ツリーの .out 行（notesImportMdIntoOut の
+        // キャンバス版 — 同じ note = ノードのキャンバスにしてツリーから外す。複数・md と混ざったときは notesImportTreeItemsBatch）
+        notesImportCanvasIntoOut: function(canvasId, targetOutId, targetNodeId, position) {
+            flushOutlinerSync();
+            api.postMessage({ type: 'notesImportCanvasIntoOut', canvasId: canvasId, targetOutId: targetOutId, targetNodeId: targetNodeId ?? null, position: position ?? null });
+        },
+        // D8: outliner のキャンバスのノード → ツリー（notesImportOutPageNodeAsMd のキャンバス版。値は host が disk のノードから読む）
+        notesImportOutCanvasNodeToTree: function(payload, parentId, index) {
+            flushOutlinerSync();
+            api.postMessage({ type: 'notesImportOutCanvasNodeToTree', payload: payload, parentId: parentId || null, index: index || 0 });
         },
 
         // TASK-19: md editor 内 subpage リンク → ツリー D&D（host が href を sourceMd 基準で解決）
@@ -828,6 +918,7 @@
         },
         // md editor の subpage / 📎 リンク → tree `.out` item（中央帯）: page / file node を root 先頭へ
         notesImportMdLinkIntoOutItem: function(payload, kind, targetOutId) {
+            flushOutlinerSync();   // CAA-AC-4 flush: host はこの .out を disk から読んで書き戻す（未送信の編集を先に送る — 忘れると直前の編集が消える）
             api.postMessage({ type: 'notesImportMdLinkIntoOutItem', payload: payload, kind: kind, targetOutId: targetOutId });
         },
         // md editor の subpage / 📎 リンク → tree md item（中央帯）: 対象 md へリンクを移す
@@ -842,6 +933,7 @@
             api.postMessage({ type: 'linkMdLinksIntoMdItemBatch', payload: payload, targetMdId: targetMdId });
         },
         importMdLinksIntoOutItemBatch: function(payload, targetOutId) {
+            flushOutlinerSync();   // CAA-AC-4 flush: host はこの .out を disk から読んで書き戻す（未送信の編集を先に送る — 忘れると直前の編集が消える）
             api.postMessage({ type: 'importMdLinksIntoOutItemBatch', payload: payload, targetOutId: targetOutId });
         },
 
@@ -857,6 +949,7 @@
         },
         // FR-TF-03 (§4b :82): ツリー file → .out item ドロップ（.out root 先頭に file node）
         notesImportFileIntoOut: function(dragItemId, targetOutId) {
+            flushOutlinerSync();   // CAA-AC-4 flush: host はこの .out を disk から読んで書き戻す（未送信の編集を先に送る — 忘れると直前の編集が消える）
             api.postMessage({ type: 'notesImportFileIntoOut', dragItemId: dragItemId, targetOutId: targetOutId });
         },
         // FR-TF-04 (§4c :86): ツリー file → md item ドロップ（md 末尾に 📎 リンク追記）
@@ -866,6 +959,7 @@
         // FR-MSEL-04 rev3（2026-09-04 手動テスト (1)）: ツリー複数選択 → ツリー内 `.out` item の中央帯。
         // md → page node / file → file node を **結合 batch 1 回**（対象 .out は未オープンでも host が JSON を直接更新）。
         notesImportTreeItemsIntoOutItemBatch: function(items, targetOutId) {
+            flushOutlinerSync();   // CAA-AC-4 flush: host はこの .out を disk から読んで書き戻す（未送信の編集を先に送る — 忘れると直前の編集が消える）
             api.postMessage({ type: 'notesImportTreeItemsIntoOutItemBatch', items: items || [], targetOutId: targetOutId });
         },
         // FR-MSEL-04 rev3: ツリー複数選択 → ツリー内 md item の中央帯。md → subpage リンク / file → 📎 リンクを
@@ -894,6 +988,7 @@
             api.postMessage({ type: 'importMdFileLinkIntoOut', payload: payload, outFileId: outFileId, targetNodeId: targetNodeId || null, position: position || null });
         },
         importMdSubpageIntoOut: function(payload, outFileId, targetNodeId, position) {
+            flushOutlinerSync();   // CAA-AC-4 flush: host はこの .out を disk から読んで書き戻す（未送信の編集を先に送る — 忘れると直前の編集が消える）
             api.postMessage({ type: 'importMdSubpageIntoOut', payload: payload, outFileId: outFileId, targetNodeId: targetNodeId || null, position: position || null });
         },
         // W3: md リンクの複数ドラッグ → outliner の drop 位置（配列 1 回。host が 1 本の dropFilesResult にまとめる）
@@ -989,6 +1084,7 @@
         },
         // FR-FTM-03 (sprint 20260818-183407): tree item の Duplicate
         duplicateTreeItem: function(id) {
+            flushOutlinerSync();   // CAA-AC-4 duplicate-flush: host は .out の写しを disk から作る（未送信の編集を先に送る — 忘れると直前の編集の無い写しになる）
             api.postMessage({ type: 'duplicateTreeItem', id: id });
         },
         addFolderLink: function(parentId) {
@@ -1110,6 +1206,11 @@
         // W10/W11: ツリーの clipboard（data-fractal-tree-clip）→ md editor / outliner / ツリーの中。
         // target = { kind:'md', sidePanelFilePath } | { kind:'outliner', outFileId, targetNodeId, position } | { kind:'tree', parentId, index }
         pasteTreeClip: function(clip, target) {
+            // CAA-AC-4 flush: outliner へ貼るとき — host は貼り先の .out を disk から読む（md・キャンバスへは .out を読まない）。
+            // CAA-AC-4 duplicate-flush: ツリーへの Cmd+C → Cmd+V で .out を写すときも（host は写しを disk の .out から作る — Duplicate と同じ）
+            var copiesOut = !!(target && target.kind === 'tree' && clip && !clip.isCut && Array.isArray(clip.items)
+                && clip.items.some(function(it) { return it && it.kind === 'out'; }));
+            if ((target && target.kind === 'outliner') || copiesOut) { flushOutlinerSync(); }
             api.postMessage({ type: 'pasteTreeClip', clip: clip || null, target: target || null });
         },
         // W11: md の範囲選択の clipboard → ツリー / linkedfd。target = { kind:'tree', parentId, index } | { kind:'fv', folderLinkId, dstDirRelPath }

@@ -725,6 +725,25 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
     opacity: 1;
 }
 
+/* --- Canvas Icon --- spec 20261208-1235-canvas-as-attachment D5: ノードのキャンバス（ページのノードと同じ形・ツリーのキャンバスと同じアイコン）。
+   クリック・Cmd/Ctrl 単独のクリック = 今のタブ・Cmd/Ctrl+Shift+クリック・中ボタン = 新しいタブ（outliner.js — 2026-12-13 の改め）。
+   mindmap の .mindmap-node-icon も同じ svg */
+.outliner-canvas-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 1.35em;
+    flex-shrink: 0;
+    cursor: pointer;
+    color: var(--outliner-page-icon-color);
+    opacity: 0.8;
+}
+.outliner-canvas-icon svg { width: 14px; height: 14px; display: block; }
+.outliner-canvas-icon:hover {
+    opacity: 1;
+}
+
 /* --- File Icon --- */
 .outliner-file-icon {
     display: flex;

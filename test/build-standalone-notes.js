@@ -171,6 +171,14 @@ const testNotesHostBridge = `
 
     var currentFileChangeId = 0;
 
+    // spec 20261208-1235-canvas-as-attachment D10: 本番 notes-host-bridge.js と同じく、md の中のキャンバスの絵の返事・キャンバスの
+    // ファイルの変化を editor.js の絵の口（__mdCanvasHub.receive）へ渡す（editor.js は message の listener を持たない）
+    window.addEventListener('message', function(e) {
+        var m = e.data;
+        if (!m || (m.type !== 'canvasPreviewData' && m.type !== 'canvasFileChanged')) { return; }
+        if (window.__mdCanvasHub && typeof window.__mdCanvasHub.receive === 'function') { window.__mdCanvasHub.receive(m); }
+    });
+
     // spec 20261207-0012: host の notesSearchStart / Partial / End を本番 notes-host-bridge.js と同じく window の message で受ける。
     // このハーネスは init が 2 回走る（読み込み時 + テストの initNotesPanel）ので、受け口は 1 つにして最後に登録された handler を呼ぶ
     var searchHandlers = {};
@@ -197,19 +205,29 @@ const testNotesHostBridge = `
         // FR-TF-19 / W8: outliner の page / file アイコンの単一 drag → md editor（本番 notes-host-bridge.js のミラー。
         // 複数選択との経路の分かれ目をテストで観測するため）
         attachOutNodeFileToMd: function(payload, sidePanelFilePath) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'attachOutNodeFileToMd', payload: payload, sidePanelFilePath: sidePanelFilePath || null });
         },
         importOutPageNodeToMd: function(payload, sidePanelFilePath) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'importOutPageNodeToMd', payload: payload, sidePanelFilePath: sidePanelFilePath || null });
         },
         // W8: outliner の複数選択 / bullet → md editor（本番 notes-host-bridge.js の両ブロックのミラー）
         attachOutNodeAssetsToMd: function(payload, sidePanelFilePath) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'attachOutNodeAssetsToMd', payload: payload, sidePanelFilePath: sidePanelFilePath || null });
         },
         // TASK-17: ツリー md → sidepanel md D&D（SidePanelHostBridge の _mainHost = このブリッジ）
         linkMdAsSubpageForSidePanel: function(filePath, mdFileId, sidePanelFilePath) {
             window.__testApi.notesMessages.push({ type: 'linkMdAsSubpage', filePath: filePath, mdFileId: mdFileId, sidePanelFilePath: sidePanelFilePath });
         },
+        // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）: 翻訳の保存は送る前に未送信の outliner の編集を送る
+        saveTranslationToOutlinerNode: (function(sharedSave) {
+            return function() {
+                if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }
+                return sharedSave.apply(this, arguments);
+            };
+        })(shared.saveTranslationToOutlinerNode),
         syncData: function(jsonString) {
             var msg = { type: 'syncData', content: jsonString, fileChangeId: currentFileChangeId };
             window.__testApi.messages.push(msg);
@@ -237,6 +255,38 @@ const testNotesHostBridge = `
         // （Duplicate = pasteNodesFromText 流用が page node で呼ぶ。従来 mock 不在で TypeError）
         handlePageAssetsCross: function(pageId, newPageId, clipboardPlainText, targetNodeId, nodeImages, isCut) {
             window.__testApi.messages.push({ type: 'handlePageAssetsCross', pageId: pageId, newPageId: newPageId, clipboardPlainText: clipboardPlainText, targetNodeId: targetNodeId, nodeImages: nodeImages, isCut: isCut });
+        },
+        // spec 20261208-1235-canvas-as-attachment: ノードのキャンバス・md のキャンバス（本番 notes-host-bridge.js の outlinerHostBridge ブロックと
+        // 同じ type。notesMessages に積む — spec が node 側の本物の handleNotesMessage に渡し、返事を __testApi.emitHostMessage で返す）
+        makeCanvas: function(nodeId, canvasId, title) {
+            window.__testApi.notesMessages.push({ type: 'makeCanvas', nodeId: nodeId, canvasId: canvasId, title: title || '' });
+        },
+        removeCanvas: function(nodeId, canvasId) {
+            window.__testApi.notesMessages.push({ type: 'removeCanvas', nodeId: nodeId, canvasId: canvasId });
+        },
+        openNodeCanvas: function(nodeId, canvasId, newTab) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }
+            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasAttachment', nodeId: nodeId, canvasId: canvasId, newTab: !!newTab });
+        },
+        // FR-FR-02（本番 notes-host-bridge.js と同じ type）: ページ・キャンバスのノードの Reveal in Finder（spec 20261208-1235 レビュー F7 — 本物の host まで往復させる）
+        revealPageInOS: function(nodeId) {
+            window.__testApi.notesMessages.push({ type: 'revealPageInOS', nodeId: nodeId });
+        },
+        handleCanvasAssetCross: function(canvasId, newCanvasId, clipboardPlainText, targetNodeId, isCut) {
+            window.__testApi.notesMessages.push({ type: 'handleCanvasAssetCross', canvasId: canvasId, newCanvasId: newCanvasId || null, clipboardPlainText: clipboardPlainText, targetNodeId: targetNodeId, isCut: !!isCut });
+        },
+        createCanvasAutoForSidePanel: function(sidePanelFilePath, title) {
+            window.__testApi.notesMessages.push({ type: 'createCanvasAutoForSidePanel', sidePanelFilePath: sidePanelFilePath || '', title: title || '' });
+        },
+        requestCanvasPreview: function(requestId, fromPath, hrefs) {
+            window.__testApi.notesMessages.push({ type: 'notesCanvasPreview', requestId: requestId, fromPath: fromPath || '', hrefs: (hrefs || []).slice() });
+        },
+        openCanvasAttachment: function(href, newTab, fromPath) {
+            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasAttachment', fromPath: fromPath || '', href: String(href || ''), newTab: !!newTab });
+        },
+        importOutCanvasNodeToMd: function(payload, sidePanelFilePath) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }
+            window.__testApi.notesMessages.push({ type: 'importOutCanvasNodeToMd', payload: payload, sidePanelFilePath: sidePanelFilePath || null });
         },
         handleFileAssetCross: function(filePath, clipboardPlainText, targetNodeId, isCut) {
             window.__testApi.messages.push({ type: 'handleFileAssetCross', filePath: filePath, clipboardPlainText: clipboardPlainText, targetNodeId: targetNodeId, isCut: isCut });
@@ -379,6 +429,7 @@ const testNotesHostBridge = `
             window.__testApi.notesMessages.push({ type: 'addFolderLink', parentId: parentId || null });
         },
         duplicateTreeItem: function(id) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 duplicate-flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'duplicateTreeItem', id: id });
         },
         deleteFile: function(filePath) {
@@ -414,10 +465,26 @@ const testNotesHostBridge = `
         },
         // node-move-to-other-outliner: E2E 用モック（file-panel drop が呼ぶ）
         notesImportOutPageNodeAsMd: function(payload, parentId, index) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesImportOutPageNodeAsMd', payload: payload, parentId: parentId, index: index });
         },
         notesImportMdIntoOut: function(mdFileId, targetOutId, targetNodeId, position) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesImportMdIntoOut', mdFileId: mdFileId, targetOutId: targetOutId, targetNodeId: targetNodeId || null, position: position || null });
+        },
+        // spec 20261208-1235-canvas-as-attachment D8（本番 notes-host-bridge.js の notesHostBridge と同じ type）
+        notesImportCanvasIntoOut: function(canvasId, targetOutId, targetNodeId, position) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }
+            window.__testApi.notesMessages.push({ type: 'notesImportCanvasIntoOut', canvasId: canvasId, targetOutId: targetOutId, targetNodeId: targetNodeId || null, position: position || null });
+        },
+        notesImportOutCanvasNodeToTree: function(payload, parentId, index) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }
+            window.__testApi.notesMessages.push({ type: 'notesImportOutCanvasNodeToTree', payload: payload, parentId: parentId || null, index: index || 0 });
+        },
+        // FR-TF-20: md の subpage リンク（キャンバスの絵のカードも — spec 20261208-1235 D8）→ outliner の drop 位置（本番と同じ type）
+        importMdSubpageIntoOut: function(payload, outFileId, targetNodeId, position) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
+            window.__testApi.notesMessages.push({ type: 'importMdSubpageIntoOut', payload: payload, outFileId: outFileId, targetNodeId: targetNodeId || null, position: position || null });
         },
         // FR-TF-05a / FR-MSEL-04: ツリー file item → outliner node 位置（複数選択では N 回）
         notesImportTreeFileAtPosition: function(id, outFileId, targetNodeId, position) {
@@ -437,6 +504,7 @@ const testNotesHostBridge = `
         },
         // FR-TF-05b: Outliner file node → ツリー D&D（既存経路。回帰番人 TC-NDA-10c が観測する）
         notesRegisterFileFromOutNode: function(payload, parentId, index) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesRegisterFileFromOutNode', payload: payload, parentId: parentId, index: index });
         },
         // FR-TF-06b: md editor 内 📎 file リンク → ツリー D&D（既存経路）
@@ -453,6 +521,7 @@ const testNotesHostBridge = `
         },
         // FR-MSEL-04 / NFR-MSEL-02 (TASK-35): note tree 複数選択 → outliner（配列 1 回）
         notesImportMdIntoOutBatch: function(mdFileIds, targetOutId, targetNodeId, position) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesImportMdIntoOutBatch', mdFileIds: mdFileIds, targetOutId: targetOutId, targetNodeId: targetNodeId || null, position: position || null });
         },
         notesImportTreeFileAtPositionBatch: function(ids, outFileId, targetNodeId, position) {
@@ -460,6 +529,7 @@ const testNotesHostBridge = `
         },
         // §4-2 rev2（TASK-45）: 種別混在の結合 batch（本番 notes-host-bridge.js のミラー）
         notesImportTreeItemsBatch: function(items, outFileId, targetNodeId, position) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesImportTreeItemsBatch', items: items, outFileId: outFileId, targetNodeId: targetNodeId || null, position: position || null });
         },
         // FR-MSEL-02 / NFR-MSEL-02 (TASK-29): 複数選択は配列 bridge を 1 回（件数ゲートは host 側）
@@ -484,6 +554,7 @@ const testNotesHostBridge = `
         },
         // FR-MSEL-04 rev3（2026-09-04）: ツリー内 .out / md item 宛ての結合 batch（本番 notes-host-bridge.js のミラー）
         notesImportTreeItemsIntoOutItemBatch: function(items, targetOutId) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesImportTreeItemsIntoOutItemBatch', items: items, targetOutId: targetOutId });
         },
         attachTreeItemsIntoMdItemBatch: function(items, targetMdId) {
@@ -491,6 +562,7 @@ const testNotesHostBridge = `
         },
         // FR-TF-03 / FR-TF-04: 単一 tree item → .out / md item（既存経路の単一 bridge）
         notesImportFileIntoOut: function(dragItemId, targetOutId) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesImportFileIntoOut', dragItemId: dragItemId, targetOutId: targetOutId });
         },
         notesAttachFileIntoMd: function(dragItemId, targetMdId) {
@@ -512,6 +584,11 @@ const testNotesHostBridge = `
         },
         // W10/W11/W12: clipboard の貼り付け（本番 notes-host-bridge.js のミラー）
         pasteTreeClip: function(clip, target) {
+            // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）: outliner へ貼るとき・ツリーへの Cmd+V で .out を写すとき（duplicate-flush）
+            // だけ未送信の編集を先に送る
+            var copiesOut = !!(target && target.kind === 'tree' && clip && !clip.isCut && Array.isArray(clip.items)
+                && clip.items.some(function(it) { return it && it.kind === 'out'; }));
+            if (((target && target.kind === 'outliner') || copiesOut) && window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }
             window.__testApi.notesMessages.push({ type: 'pasteTreeClip', clip: clip, target: target });
         },
         pasteMdClip: function(mdText, sourceContext, isCut, target) {
@@ -524,6 +601,7 @@ const testNotesHostBridge = `
             window.__testApi.notesMessages.push({ type: 'folderViewCopyAcrossLinks', srcLinkId: srcLinkId, relPaths: relPaths, dstLinkId: dstLinkId, dstDirRelPath: dstDirRelPath || '' });
         },
         sendOutNodesToFolderLinkFromDrop: function(payload, folderLinkId, dstDirRelPath) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'sendOutNodesToFolderLinkFromDrop', payload: payload, folderLinkId: folderLinkId, dstDirRelPath: dstDirRelPath });
         },
         notesRegisterExternalFolder: function(payload, parentId, index) {
@@ -546,9 +624,11 @@ const testNotesHostBridge = `
         },
         // FR-NDA-02 (sprint 20260901-075849): outliner node の添付集合 → ツリー D&D
         notesRegisterNodeAssets: function(payload, parentId, index) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesRegisterNodeAssets', payload: payload, parentId: parentId, index: index });
         },
         notesMoveOutNodeSubtreeIntoOut: function(payload, targetOutFilePath) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesMoveOutNodeSubtreeIntoOut', payload: payload, targetOutFilePath: targetOutFilePath });
         },
         // 2026-09-04: note tree の .out / md item を drop 先にする新経路（本番 notes-host-bridge.js のミラー）
@@ -556,9 +636,11 @@ const testNotesHostBridge = `
             window.__testApi.notesMessages.push({ type: 'notesLinkMdIntoMd', dragItemId: dragItemId, targetMdId: targetMdId });
         },
         notesAttachOutNodeAssetsToMdItem: function(payload, targetMdId) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesAttachOutNodeAssetsToMdItem', payload: payload, targetMdId: targetMdId });
         },
         notesImportMdLinkIntoOutItem: function(payload, kind, targetOutId) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'notesImportMdLinkIntoOutItem', payload: payload, kind: kind, targetOutId: targetOutId });
         },
         notesLinkMdLinkIntoMdItem: function(payload, kind, targetMdId) {
@@ -575,6 +657,7 @@ const testNotesHostBridge = `
             window.__testApi.notesMessages.push({ type: 'linkMdLinksIntoMdItemBatch', payload: payload, targetMdId: targetMdId });
         },
         importMdLinksIntoOutItemBatch: function(payload, targetOutId) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }   // CAA-AC-4 flush（本番 notes-host-bridge.js と同じ）
             window.__testApi.notesMessages.push({ type: 'importMdLinksIntoOutItemBatch', payload: payload, targetOutId: targetOutId });
         },
         folderViewMoveFromMdBatch: function(id, dstDirRelPath, payload) {
@@ -1029,6 +1112,32 @@ const html = `<!DOCTYPE html>
         // FR-TF-06a / FR-MSEL-04: ツリー file item → md 本文へ 📎 添付（複数選択では N 回）
         attachTreeFileToMd: function(id) {
             window.__testApi.messages.push({ type: 'attachTreeFileToMd', id: id });
+        },
+        // spec 20261208-1235-canvas-as-attachment D6: メインペインの md の「キャンバスを足す」（本番 notes-host-bridge.js の notesMarkdownHostBridge と同じ）
+        createCanvasAuto: function(title) {
+            window.__testApi.notesMessages.push({ type: 'notesMdCreateCanvasAuto', filePath: window.notesMarkdownHostBridge.filePath || '', title: title || '' });
+        },
+        requestCanvasPreview: function(requestId, fromPath, hrefs) {
+            window.__testApi.notesMessages.push({ type: 'notesCanvasPreview', requestId: requestId, fromPath: fromPath || window.notesMarkdownHostBridge.filePath || '', hrefs: (hrefs || []).slice() });
+        },
+        openCanvasAttachment: function(href, newTab, fromPath) {
+            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasAttachment', fromPath: fromPath || window.notesMarkdownHostBridge.filePath || '', href: String(href || ''), newTab: !!newTab });
+        },
+        // FR-MDM-01 / 02・md リンクの Reveal in Finder: 本番 notes-host-bridge.js の notesMarkdownHostBridge の override をミラー（メインペインの md は
+        // 自分の filePath を宛先として畳む — 共有 factory 版は sidePanelFilePath 引数前提で、メインペインでは宛先が無く host が受けない）。
+        // spec 20261208-1235（レビュー F7）: md のキャンバスのカードの Copy Path・Duplicate・Reveal in Finder を本物の host まで往復させる
+        copyLinkPath: function(href, kind) {
+            window.__testApi.messages.push({ type: 'copyLinkPath', href: href, kind: kind, sidePanelFilePath: window.notesMarkdownHostBridge.filePath || '' });
+        },
+        revealLinkTarget: function(href, kind, sidePanelFilePath) {
+            window.__testApi.messages.push({ type: 'revealLinkTarget', href: href, kind: kind, sidePanelFilePath: sidePanelFilePath || window.notesMarkdownHostBridge.filePath || '' });
+        },
+        duplicateLinkEntity: function(href, kind) {
+            window.__testApi.messages.push({ type: 'duplicateLinkEntity', href: href, kind: kind, sidePanelFilePath: window.notesMarkdownHostBridge.filePath || '', destination: 'main-md' });
+        },
+        // W3 / spec 20261208-1235 D8: md の 1 件 / 複数のリンクの D&D → md（本番と同じ type — 往復させるため notesMessages へ）
+        linkMdSubpageToMd: function(payload, sidePanelFilePath) {
+            window.__testApi.notesMessages.push({ type: 'linkMdSubpageToMd', payload: payload, sidePanelFilePath: sidePanelFilePath || null });
         },
         // FR-XP-01 (sprint 20260808-000219): 本番 notes-host-bridge.js の pasteWithAssetCopy
         // override をミラー（自 filePath を宛先として畳む + destination='main-md'）。

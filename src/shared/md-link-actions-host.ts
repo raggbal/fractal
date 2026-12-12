@@ -11,9 +11,12 @@ import {
     MdLinkResolvers, buildMdSelectionExportTree, makeMdSelectionExportMd, selectionBundleRootPath,
 } from './md-selection-export';
 
-/** md / subpage / file リンクのリンク先を OS のファイラで選択表示する。解決できない・実体が無いときは警告 */
+/** md / subpage / file / キャンバスのリンクのリンク先を OS のファイラで選択表示する。解決できない・実体が無いときは警告 */
 export async function revealMdLinkTarget(href: string, kind: string, r: MdLinkResolvers): Promise<void> {
-    const abs = kind === 'file' ? r.resolveFile(href) : (kind === 'md' ? r.resolveMd(href) : null);
+    // spec 20261208-1235（レビュー F7）: md の中のキャンバス（kind 'canvas'）も（md の note の直下 — resolveCanvas）
+    const abs = kind === 'file' ? r.resolveFile(href)
+        : kind === 'md' ? r.resolveMd(href)
+            : kind === 'canvas' ? (r.resolveCanvas ? r.resolveCanvas(href) : null) : null;
     if (!abs || !fs.existsSync(abs)) {
         vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe'));
         return;

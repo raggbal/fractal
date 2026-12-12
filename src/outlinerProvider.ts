@@ -22,6 +22,10 @@ import { isHtmlFileName, htmlDestForNote } from './shared/html-asset-transfer';
 import { notifyHtmlAssetResults, notifyDropWithoutPath, queueHtmlAssetResults, queueDropWithoutPath } from './shared/html-asset-notify';
 import { setFirstH1, writeFileIfChanged } from './shared/md-h1-utils';
 import { safeResolveUnderDir } from './shared/path-safety';
+import {
+    nodeCanvasIdOf, resolvePastedNodeCanvas, isCanvasIdSegment, setCanvasTitleAt, resolveCanvasLinkFromMd, isCanvasLinkUrl, canvasLinkTargetForMenu,
+    duplicateCanvasLinkTarget,
+} from './shared/canvas-attachment';
 import * as flatLayout from './shared/flat-layout';
 import { handleExportMindmap } from './shared/mindmap-export-host';
 import { translateText, TRANSLATE_LANGUAGES } from './shared/aws-translate';
@@ -681,6 +685,24 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         break;
                     }
 
+                    // spec 20261208-1235-canvas-as-attachment D7: ノードのキャンバス（単体の .out — Notes の外）を Fractal の canvas エディタで
+                    // 開く。単体はタブの戻る / 進むを持たない（ADRL-0008）ので、今のタブ・新しいタブとも VS Code のタブ（openNodeFileInTab と
+                    // 同じ到達点）。値は disk のノードから（webview の canvasId を信じない）・場所は .out と同じフォルダの <canvasId>.canvas
+                    case 'openNodeCanvas': {
+                        const data = JSON.parse(document.getText());
+                        const cid = nodeCanvasIdOf(data.nodes?.[message.nodeId]);
+                        if (!cid) { break; }
+                        const canvasAbs = safeResolveUnderDir(path.dirname(document.uri.fsPath), cid + '.canvas');
+                        let isFile = false;
+                        try { isFile = !!canvasAbs && fs.statSync(canvasAbs).isFile(); } catch { isFile = false; }
+                        if (!canvasAbs || !isFile) {
+                            vscode.window.showErrorMessage(t('fileNotFound'));
+                            break;
+                        }
+                        await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(canvasAbs), 'fractal.canvas');
+                        break;
+                    }
+
                     case 'openAttachedFile': {
                         const data = JSON.parse(document.getText());
                         const node = data.nodes?.[message.nodeId];
@@ -728,6 +750,14 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                     case 'revealPageInOS': {
                         const data = JSON.parse(document.getText());
                         const node = data.nodes?.[message.nodeId];
+                        // spec 20261208-1235-canvas-as-attachment（レビュー F7）: キャンバスのノード = .out と同じフォルダの <canvasId>.canvas
+                        const revealCanvasId = !(node?.isPage && node.pageId) ? nodeCanvasIdOf(node) : null;
+                        if (revealCanvasId) {
+                            const cAbs = safeResolveUnderDir(path.dirname(document.uri.fsPath), `${revealCanvasId}.canvas`);
+                            if (!cAbs || !fs.existsSync(cAbs)) { vscode.window.showErrorMessage(t('fileNotFound')); break; }
+                            await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(cAbs));
+                            break;
+                        }
                         if (!node?.isPage || !node.pageId) break;
                         const pageDir = this.getPagesDirPath(document);
                         const pagePath = path.join(pageDir, `${node.pageId}.md`);
@@ -788,6 +818,11 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                 if (!n?.filePath) continue;
                                 const safe = safeResolveUnderDir(outDir, n.filePath);
                                 if (safe) paths.push(safe);
+                            } else if (e.kind === 'canvas' && e.nodeId) {
+                                // spec 20261208-1235-canvas-as-attachment（レビュー F7）: ノードのキャンバス（.out と同じフォルダ）
+                                const cid = nodeCanvasIdOf(data.nodes?.[e.nodeId]);
+                                const cAbs = cid ? safeResolveUnderDir(outDir, `${cid}.canvas`) : null;
+                                if (cAbs && fs.existsSync(cAbs)) { paths.push(cAbs); }
                             }
                         }
                         if (paths.length > 0) {
@@ -864,6 +899,24 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                                 const body = fs.readFileSync(pagePath, 'utf8');
                                 writeFileIfChanged(pagePath, setFirstH1(body, message.text));
                             }
+                        }
+                        break;
+                    }
+
+                    // spec 20261208-1235-canvas-as-attachment（レビュー F5）: キャンバスのノードの文字の確定 → そのキャンバスの題（page の H1 と同じ —
+                    // キャンバスは .out と同じフォルダの <canvasId>.canvas）/ サイドパネルの md のキャンバスのカードの名前の変更 → そのキャンバスの題
+                    case 'syncNodeTextToCanvasTitle': {
+                        if (typeof message.text === 'string' && isCanvasIdSegment(message.canvasId)) {
+                            const ctAbs = safeResolveUnderDir(path.dirname(document.uri.fsPath), `${message.canvasId}.canvas`);
+                            if (ctAbs) { setCanvasTitleAt(ctAbs, message.text); }
+                        }
+                        break;
+                    }
+                    case 'syncCanvasLinkTitle': {
+                        const ctMd = String(message.mdFilePath || message.sidePanelFilePath || '');
+                        if (ctMd && typeof message.href === 'string' && typeof message.title === 'string' && isCanvasLinkUrl(message.href)) {
+                            const ctAbs = resolveCanvasLinkFromMd(ctMd, message.href);
+                            if (ctAbs) { setCanvasTitleAt(ctAbs, message.title); }
                         }
                         break;
                     }
@@ -1088,6 +1141,23 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         break;
                     }
 
+                    // spec 20261208-1235-canvas-as-attachment D8（レビュー F17）: ノードのキャンバスの貼り付け（Notes の handleCanvasAssetCross と同じ
+                    // 正典 resolvePastedNodeCanvas）。キャンバスは .out のフォルダの直下の <canvasId>.canvas — 別のフォルダの .out へは写す
+                    //（cut = 空いていれば同じ id / copy = 新しい id。画像・ファイルも）。決まった id が webview と違えば updateNodeCanvasId
+                    case 'handleCanvasAssetCross': {
+                        const cvClipData = OutlinerClipboardStore.get(message.clipboardPlainText);
+                        if (!cvClipData) { break; }
+                        const cvCut = resolveCrossPasteCut(!!message.isCut, cvClipData.isCut);
+                        const r = resolvePastedNodeCanvas({
+                            srcOutDir: cvClipData.sourceOutDir, dstOutDir: path.dirname(document.uri.fsPath),
+                            canvasId: message.canvasId, newCanvasId: message.newCanvasId, isCut: cvCut.effectiveIsCut,
+                        });
+                        if (r.changed) {
+                            webviewPanel.webview.postMessage({ type: 'updateNodeCanvasId', nodeId: message.targetNodeId ?? null, newCanvasId: r.canvasId });
+                        }
+                        break;
+                    }
+
                     case 'handleFileAssetCross': {
                         const fileClipData = OutlinerClipboardStore.get(message.clipboardPlainText);
                         if (fileClipData && message.filePath) {
@@ -1281,6 +1351,13 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                             await vscode.env.clipboard.writeText(href);
                             break;
                         }
+                        // spec 20261208-1235-canvas-as-attachment（レビュー F7）: md の中のキャンバスは md の note の直下の絶対パス
+                        if (kind === 'canvas') {
+                            const cAbs = canvasLinkTargetForMenu(message.sidePanelFilePath, href);
+                            if (!cAbs) { vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe')); break; }
+                            await vscode.env.clipboard.writeText(cAbs);
+                            break;
+                        }
                         // eslint-disable-next-line @typescript-eslint/no-var-requires
                         const { resolveLinkTargetUnder } = require('./shared/path-safety');
                         const outDir = path.dirname(document.uri.fsPath);
@@ -1307,6 +1384,13 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         const dMdDir = path.dirname(message.sidePanelFilePath);
                         // spec 20261119-1746 N24: 複製した HTML（📎 の HTML・subpage の 📎 の HTML）の参照先の結果を 1 回知らせる
                         const dHtml: HtmlAssetOutcome[] = [];
+                        // spec 20261208-1235-canvas-as-attachment（レビュー F7）: md の中のキャンバスは新しい id で写す（画像・ファイルも）
+                        if (dKind === 'canvas') {
+                            const cd = duplicateCanvasLinkTarget(message.sidePanelFilePath, dHref);
+                            if (!cd) { vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe')); break; }
+                            webviewPanel.webview.postMessage({ type: 'duplicateLinkEntityResult', newHref: cd.newHref, kind: dKind, destination: message.destination });
+                            break;
+                        }
                         try {
                             const dAbs = resolveLinkTargetUnder(dOutDir, message.sidePanelFilePath, dHref);
                             if (!dAbs || !fs.existsSync(dAbs)) {
@@ -1349,6 +1433,7 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         const resolvers = {
                             resolveMd: (url: string) => resolveLinkTargetUnder(outDir3, spMd, url),
                             resolveFile: (url: string) => resolveLinkTargetUnder(outDir3, spMd, url),
+                            resolveCanvas: (url: string) => canvasLinkTargetForMenu(spMd, url),   // spec 20261208-1235（レビュー F7）
                         };
                         if (message.type === 'revealLinkTarget') {
                             if (message.href) await revealMdLinkTarget(message.href, message.kind || 'md', resolvers);

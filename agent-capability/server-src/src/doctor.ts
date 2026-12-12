@@ -28,6 +28,7 @@ import { readRelations, relationsPathOf, findDanglingPairs, outPathOf, readOutSu
 
 const canvasModel = canvasModelCjs as {
     parseCanvas(text: string): { ok: boolean; canvas: { version?: unknown } | null; readOnly: boolean; error?: string };
+    isAttachmentCanvas(canvas: unknown): boolean;
     listImageSrcs(canvas: unknown): string[];
     listFileSrcs(canvas: unknown): string[];
     isSafeFileSrc(src: unknown): boolean;
@@ -206,11 +207,14 @@ export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; f
     for (const f of canvasFiles) {
         const canvasAbs = path.join(noteDir, f);
         const id = f.replace(/\.canvas$/, '');
-        if (structure && !(items[id] && items[id].type === 'file' && items[id].ext === 'canvas')) {
+        let parsed: ReturnType<typeof canvasModel.parseCanvas> | null = null;
+        try { parsed = canvasModel.parseCanvas(fs.readFileSync(canvasAbs, 'utf8')); } catch { parsed = null; }
+        // spec 20261208-1235-canvas-as-attachment（2026-12-13 の改め）: 持ち物の印（top-level の attachment: true）のあるキャンバスは md・ノードのもの —
+        // 台帳に無いのが正しい（Fractal はツリーへ自動で足さない。どこからも指されていなければ Clean Unused Files の候補）
+        if (structure && !(items[id] && items[id].type === 'file' && items[id].ext === 'canvas') && !(parsed && canvasModel.isAttachmentCanvas(parsed.canvas))) {
             add('WARN', 'structure', `${f} exists on disk but is not registered in outline.note`);
         }
-        let parsed: ReturnType<typeof canvasModel.parseCanvas>;
-        try { parsed = canvasModel.parseCanvas(fs.readFileSync(canvasAbs, 'utf8')); } catch { continue; }
+        if (!parsed) { continue; }
         if (!parsed.ok || !parsed.canvas) {
             add('ERROR', 'refs', `${f} cannot be opened as a canvas (${parsed.error ?? 'invalid'}) — Fractal shows "cannot open" and never overwrites it`, canvasAbs);
             continue;

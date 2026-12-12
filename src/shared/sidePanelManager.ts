@@ -44,6 +44,12 @@ export interface SidePanelManagerConfig {
      * webview へは表示用文字列のみ渡る（絶対パス不出 — INV-4）。未指定の provider（editor/outliner）には無影響。
      */
     resolveLinkedFolderTitle?: (filePath: string) => string | undefined;
+    /**
+     * spec 20261208-1235-canvas-as-attachment D7: sidepanel の md の中のキャンバスのリンク（`[[題]](x.canvas)`・ふつうのリンク）を開く（任意）。
+     * キャンバスはサイドパネルで開けないので、notes provider が今のタブ（メインペイン）で開く。true = 開いた（扱った）。
+     * 未指定の provider（editor/outliner）は VS Code の canvas のエディタで開く
+     */
+    onOpenCanvas?: (href: string, sidePanelFilePath: string) => boolean;
 }
 
 // Re-export TocItem for backward compatibility
@@ -456,6 +462,14 @@ export class SidePanelManager {
                 ? vscode.Uri.file(href)
                 : vscode.Uri.joinPath(spBaseUri, '..', href);
             const resolvedPath = resolvedUri.fsPath.toLowerCase();
+            // spec 20261208-1235-canvas-as-attachment D7: キャンバス（`.canvas`）はサイドパネルで開けない — provider に任せる（Notes = 今のタブ）
+            if (/\.canvas$/i.test(resolvedPath.split(/[?#]/)[0])) {
+                if (this.config.onOpenCanvas && this.config.onOpenCanvas(href, sidePanelFilePath)) { return; }
+                if (fs.existsSync(resolvedUri.fsPath)) {
+                    vscode.commands.executeCommand('vscode.openWith', resolvedUri, 'fractal.canvas');
+                }
+                return;
+            }
             if (resolvedPath.endsWith('.md') || resolvedPath.endsWith('.markdown')) {
                 // v15+: push current side panel file to back stack, clear forward stack
                 if (sidePanelFilePath && sidePanelFilePath !== resolvedUri.fsPath) {

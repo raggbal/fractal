@@ -102,6 +102,9 @@ test.describe('v7 Cleanup Logic - Static Verification', () => {
             // spec 20261211-1033-db-relations-two-way D1: tmp + rename で書く正典 atomic-write（outline.note の台帳・outline.relations・相手の .out の列 —
             // 前は notes-file-manager.ts の中・outline-relations(-host).ts に写しがあった）が、書けなかった一時ファイル（同じフォルダの .<名前>.tmp-* — 自分で作ったもの）
             { file: /\/shared\/atomic-write\.ts$/, line: /fs\.unlinkSync\(tmp\)/, why: 'tmp + rename で書くときの一時ファイル（書けなかったときだけ消す — 自分で作ったもの）' },
+            // spec 20261208-1235-canvas-as-attachment（レビュー — MCP の move・別の note の .out へのノードの移動）: ノードのキャンバスを写せなかったとき、
+            // この移動が写して作ったもの（carryNodeCanvas の onCreated — NotesFileManager の DstCopyJournal が前から無かったパスだけを知らせる）を巻き戻す
+            { file: /\/shared\/notes-ops-core\.ts$/, line: /try \{ fs\.rmSync\(p, \{ recursive: true, force: true \}\); \} catch \{ \/\* 消せなければ残す（孤児 — Clean Unused Files の候補） \*\/ \}/, why: 'ノードのキャンバスを写せず移動をやめたときの、この移動が作った写しの巻き戻し（前から無かったものだけ — 元のユーザーのファイルは消さない）' },
         ];
         const offending = output.split('\n').filter((l) => l.trim()).filter((l) => {
             const file = l.slice(0, l.indexOf(':'));

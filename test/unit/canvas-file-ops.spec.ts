@@ -290,7 +290,7 @@ test.describe('AC-7 host: canvas のファイル操作', () => {
         expect(orphanImages).not.toContain('b.png');
     });
 
-    test('AC-7: ツリーの複数選択 / clipboard — canvas の枝は 1 件の Duplicate と同じ経路、md / outliner へは理由付きで外す', async () => {
+    test('AC-7: ツリーの複数選択 / clipboard — canvas の枝は 1 件の Duplicate と同じ経路、md / outliner へは md の項目と同じ規則で渡す', async () => {
         // ADRL-0125: 境界で 1 回だけ検証（canvas は判別可能 union の枝）
         expect(normalizeTreeBatchItems([{ kind: 'canvas', id: 'c1' }, { kind: 'bogus', id: 'x' }])).toEqual([{ kind: 'canvas', id: 'c1', filePath: null }]);
         expect(normalizeTreeClipItems([{ kind: 'canvas', id: 'c1', seq: 1 }, { kind: 'out', id: 'o1', seq: 0 }]).map((x: any) => x.kind)).toEqual(['out', 'canvas']);
@@ -305,11 +305,15 @@ test.describe('AC-7 host: canvas のファイル操作', () => {
         const dupId = `${src.id}-1`;
         expect(src.fm.getStructure().rootIds[0]).toBe(dupId);
         expect(imageSrcs(readCanvas(path.join(src.note, `${dupId}.canvas`)))).toEqual(['images/a-1.png', 'images/b-1.png', 'images/a-1.png']);
-        // md editor / outliner へは canvas を落とさない（kind_unsupported で数える — 黙って落とさない）
-        let called = 0;
-        const r2 = await pasteTreeClipIntoEditor(src.fm, sender, [{ kind: 'canvas', id: src.id }], true, null, false, () => { called++; return true; }, deps as any);
-        expect(called).toBe(0);
-        expect(r2.outcome.skipped + r2.outcome.failed).toBe(1);
+        // spec 20261208-1235-canvas-as-attachment D8（この版で変えた決まり — 以前は kind_unsupported で外していた）: md editor / outliner へも
+        // md の項目と同じ規則で渡す。cmd+c（複製）は先に Duplicate した写しを 1 件の転送（D&D と同じ関数）へ渡す
+        const handed: any[] = [];
+        const r2 = await pasteTreeClipIntoEditor(src.fm, sender, [{ kind: 'canvas', id: src.id }], true, null, false, (item: any) => { handed.push(item); return true; }, deps as any);
+        expect(handed.length).toBe(1);
+        expect(handed[0].kind).toBe('canvas');
+        expect(handed[0].id).not.toBe(src.id);   // 写し（元はツリーに残る）
+        expect(r2.outcome.succeeded).toBe(1);
+        expect(src.fm.getStructure().items[src.id]).toBeTruthy();
     });
 
     test('AC-7: Notes の message — 作成・開く・保存が .canvas に届き、webview へは kind canvas の updateData', async () => {

@@ -198,6 +198,8 @@ export const messages = {
   canvasNotSaved: 'キャンバスを保存できませんでした。直前の変更はファイルに入っていません。',
   canvasNotSavedMissing: 'このキャンバスはもうこの note にありません（消された・移された）。変更は保存していません。',
   canvasRestoredByOtherApp: 'ほかのアプリがこの note のツリーからキャンバスを外しました（キャンバスに対応していない古い版の Fractal — デスクトップ版・別のエディタ — と思われます）。元の場所へ戻しました。そちらの Fractal を更新すると止まります。',
+  canvasAttachmentNotFound: 'キャンバスが見つかりません（消された・移された）。',
+  canvasAttachmentCreateFailed: 'キャンバスを作れませんでした。',
   // spec 20261207-1323-cleanup-reference-safety: 未参照ファイルのクリーンアップ（Clean Unused Files）
   cleanupNoNotes: '登録した note がありません。先にアクティビティバーで note のフォルダを登録してください。',
   cleanupProgressTitle: 'Fractal: 未参照ファイルのクリーンアップ',
@@ -243,6 +245,8 @@ export const messages = {
   sourceTrashFailed: '一部のファイルはゴミ箱へ移せなかったので、残しています: {names}',
   moveSubjectKept: '別の note へ写しましたが、元をゴミ箱へ移せなかったので、この note にも残っています: {name}',
   deleteSubjectKept: 'ゴミ箱へ移せなかったので、消していません: {name}',
+  deleteKeptOwnedCanvas: 'md・アウトライナーでも使っているキャンバスなので、ツリーから外しただけでファイルは残しました: {name}',
+  moveKeptOwnedCanvas: '別の note へ写しました。元は md・アウトライナーでも使っているキャンバスなので、ツリーから外しただけでファイルは残しました: {name}',
 };
 
 export const webviewMessages = {
@@ -363,6 +367,7 @@ export const webviewMessages = {
   // Command palette
   commandPaletteFilter: '入力して絞り込み...',
   commandPalettePage: 'ページ',
+  commandPaletteCanvas: 'キャンバス',
   commandPaletteInline: 'インライン',
   commandPaletteHeadings: '見出し',
   commandPaletteLists: 'リスト',
@@ -370,6 +375,16 @@ export const webviewMessages = {
   commandPaletteInsert: '挿入',
   // Action Panel
   addPage: 'サブページ挿入 (Ctrl+N)',
+  // spec 20261208-1235-canvas-as-attachment D6 / D10: md の Cmd+/ の「キャンバスを足す」・md の中のキャンバスの絵
+  addCanvas: 'キャンバスを足す',
+  canvasEmbedNewTitle: '新しいキャンバス',
+  canvasEmbedEmpty: '空のキャンバス',
+  canvasEmbedCannotOpen: '開けません',
+  canvasEmbedTooLarge: '大きすぎて絵を出せません',
+  canvasEmbedLoading: '読み込み中…',
+  canvasEmbedOpen: '開く',
+  canvasEmbedHint: 'ダブルクリックで開きます。Cmd/Ctrl+Shift+クリック・中ボタンのクリックで新しいタブに開きます。',
+  canvasEmbedNoPreview: '開くとキャンバスが見られます',
   addPageAuto: 'サブページ追加',
   addPageAtPath: 'パス指定でサブページ追加',
   addPageAtPathTitle: 'パスを入力 (.md)',
@@ -398,6 +413,11 @@ export const webviewMessages = {
   notesAddFile: 'ファイルを追加',
   notesDuplicateItem: '複製',
   outlinerMakePage: 'ページ化',
+  // spec 20261208-1235-canvas-as-attachment D6 / D7: ノードのキャンバス（キャンバスにする・外す・開く）
+  outlinerMakeCanvas: 'キャンバスにする',
+  outlinerRemoveCanvas: 'キャンバスを外す',
+  outlinerOpenCanvas: 'キャンバスを開く',
+  outlinerOpenCanvasInNewTab: 'キャンバスを新しいタブで開く',
   outlinerOpenFile: 'ファイルを開く',
   outlinerRemoveFile: 'ファイル添付を解除',
   outlinerCopyFilePath: 'ファイルパスをコピー',
@@ -480,6 +500,8 @@ export const webviewMessages = {
   canvasColor: '色',
   canvasBringToFront: '最前面へ',
   canvasSendToBack: '最背面へ',
+  canvasBringForward: '1 つ前へ',
+  canvasSendBackward: '1 つ後ろへ',
   canvasDelete: '削除',
   canvasUndo: '元に戻す',
   canvasRedo: 'やり直す',

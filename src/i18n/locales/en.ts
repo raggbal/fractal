@@ -198,6 +198,8 @@ export const messages = {
   canvasNotSaved: 'Could not save the canvas. The last change is not on disk.',
   canvasNotSavedMissing: 'This canvas is no longer in this note (it was deleted or moved), so the change was not saved.',
   canvasRestoredByOtherApp: 'Another app removed a canvas from this note’s tree — probably an older Fractal (the desktop app or another editor) that does not support canvases. Fractal put it back. Update Fractal there to stop this.',
+  canvasAttachmentNotFound: 'The canvas was not found (it was deleted or moved).',
+  canvasAttachmentCreateFailed: 'Could not create the canvas.',
   // spec 20261207-1323-cleanup-reference-safety: Clean Unused Files
   cleanupNoNotes: 'No registered notes found. Add a note folder in the Activity Bar first.',
   cleanupProgressTitle: 'Fractal: Clean Unused Files',
@@ -243,6 +245,8 @@ export const messages = {
   sourceTrashFailed: 'Some files could not be moved to the trash, so they were kept: {names}',
   moveSubjectKept: 'A copy was made in the other note, but the original could not be moved to the trash, so it is still in this note: {name}',
   deleteSubjectKept: 'It could not be moved to the trash, so nothing was deleted: {name}',
+  deleteKeptOwnedCanvas: 'This canvas is also used in a Markdown file or an outline, so it was only removed from the tree and the file was kept: {name}',
+  moveKeptOwnedCanvas: 'Copied to the other note. The original canvas is also used in a Markdown file or an outline, so it was only removed from the tree and the file was kept: {name}',
 };
 
 export const webviewMessages = {
@@ -363,6 +367,7 @@ export const webviewMessages = {
   // Command palette
   commandPaletteFilter: 'Type to filter...',
   commandPalettePage: 'Page',
+  commandPaletteCanvas: 'Canvas',
   commandPaletteInline: 'Inline',
   commandPaletteHeadings: 'Headings',
   commandPaletteLists: 'Lists',
@@ -370,6 +375,16 @@ export const webviewMessages = {
   commandPaletteInsert: 'Insert',
   // Action Panel
   addPage: 'Add SubPage (Ctrl+N)',
+  // spec 20261208-1235-canvas-as-attachment D6 / D10: md の Cmd+/ の「キャンバスを足す」・md の中のキャンバスの絵
+  addCanvas: 'Add Canvas',
+  canvasEmbedNewTitle: 'New canvas',
+  canvasEmbedEmpty: 'Empty canvas',
+  canvasEmbedCannotOpen: 'Cannot open',
+  canvasEmbedTooLarge: 'Too large to show a picture',
+  canvasEmbedLoading: 'Loading…',
+  canvasEmbedOpen: 'Open',
+  canvasEmbedHint: 'Double-click to open. Cmd/Ctrl+Shift+click or middle-click opens it in a new tab.',
+  canvasEmbedNoPreview: 'Open it to see the canvas',
   addPageAuto: 'Add SubPage',
   addPageAtPath: 'Add SubPage at Path',
   addPageAtPathTitle: 'Enter path (.md)',
@@ -398,6 +413,11 @@ export const webviewMessages = {
   notesAddFile: 'Add File',
   notesDuplicateItem: 'Duplicate',
   outlinerMakePage: 'Make Page',
+  // spec 20261208-1235-canvas-as-attachment D6 / D7: ノードのキャンバス（キャンバスにする・外す・開く）
+  outlinerMakeCanvas: 'Make Canvas',
+  outlinerRemoveCanvas: 'Remove Canvas',
+  outlinerOpenCanvas: 'Open Canvas',
+  outlinerOpenCanvasInNewTab: 'Open canvas in new tab',
   outlinerOpenFile: 'Open File',
   outlinerRemoveFile: 'Remove File',
   outlinerCopyFilePath: 'Copy File Path',
@@ -480,6 +500,8 @@ export const webviewMessages = {
   canvasColor: 'Color',
   canvasBringToFront: 'Bring to front',
   canvasSendToBack: 'Send to back',
+  canvasBringForward: 'Bring forward',
+  canvasSendBackward: 'Send backward',
   canvasDelete: 'Delete',
   canvasUndo: 'Undo',
   canvasRedo: 'Redo',

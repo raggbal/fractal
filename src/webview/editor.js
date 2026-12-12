@@ -231,6 +231,36 @@ class SidePanelHostBridge {
             this._mainHost.createPageAuto();
         }
     }
+    // spec 20261208-1235-canvas-as-attachment: サイドパネルの md のキャンバス（作る・絵の材料・開く・ノードのキャンバスを受ける）。
+    // 🔴 SidePanelHostBridge は共有 factory 非経由の手書きクラス — _mainHost（outlinerHostBridge / notesMarkdownHostBridge の両ブロック）へ渡す。
+    // _mainHost に口が無い面（単体の outliner のサイドパネル）ではメソッドごと無いのと同じ（editor.js は typeof で見て、絵の代わりに「開く」のカード）
+    get createCanvasAuto() {
+        if (typeof this._mainHost.createCanvasAutoForSidePanel !== 'function') { return undefined; }
+        var self = this;
+        return function(title) { self._mainHost.createCanvasAutoForSidePanel(self.filePath, title); };
+    }
+    get requestCanvasPreview() {
+        if (typeof this._mainHost.requestCanvasPreview !== 'function') { return undefined; }
+        var self = this;
+        return function(requestId, fromPath, hrefs) { self._mainHost.requestCanvasPreview(requestId, fromPath || self.filePath, hrefs); };
+    }
+    get openCanvasAttachment() {
+        if (typeof this._mainHost.openCanvasAttachment !== 'function') { return undefined; }
+        var self = this;
+        return function(href, newTab, fromPath) { self._mainHost.openCanvasAttachment(href, newTab, fromPath || self.filePath); };
+    }
+    importOutCanvasNodeToMd(payload) {
+        if (this._onImageRequest) this._onImageRequest();
+        if (typeof this._mainHost.importOutCanvasNodeToMd === 'function') {
+            this._mainHost.importOutCanvasNodeToMd(payload, this.filePath);
+        }
+    }
+    // レビュー F5: md のキャンバスのカードの名前の変更 → そのキャンバスの題（宛先 md = this.filePath — 共有 factory の syncCanvasLinkTitle へ）
+    syncCanvasLinkTitle(href, title) {
+        if (typeof this._mainHost.syncCanvasLinkTitle === 'function') {
+            this._mainHost.syncCanvasLinkTitle(href, title, this.filePath);
+        }
+    }
     sidePanelNavigateBack(filePath) {
         if (typeof this._mainHost.sidePanelNavigateBack === 'function') {
             this._mainHost.sidePanelNavigateBack(filePath || this.filePath);
@@ -382,6 +412,91 @@ if (typeof window !== 'undefined') {
     };
 }
 
+// spec 20261208-1235-canvas-as-attachment D10: md の中のキャンバスの絵の口（webview に 1 つ — main の md・サイドパネルの md の instance が共有）。
+// - 返事 canvasPreviewData は頼んだ instance だけが受ける（requestId — host は webview 全体へ送る）。canvasFileChanged は全部の instance へ
+// - 絵（止まった SVG）は data URL の CSS の規則に置き、editor の中の要素には短い印（data-canvas-pic）だけを付ける（md の DOM・undo・保存の
+//   直列化に大きな文字を載せない — 打つたびの htmlToMarkdown が重くならない）。規則は instance が消えるときに外す
+// - host の message はここで聞かない（editor.js は message の listener を持たない — "null" origin の capture 遮断の前提・TC-FV-48）。
+//   Notes の bridge（notes-host-bridge.js — 遮断の後ろで聞く）が receive へ渡す。絵の口の無い面（単体の md・単体の outliner）は渡さない
+if (typeof window !== 'undefined' && !window.__mdCanvasHub) {
+    window.__mdCanvasHub = (function() {
+        var waiting = Object.create(null);
+        var listeners = [];
+        var seq = 0;
+        var picSeq = 0;
+        var sheet = null;
+        var picRules = Object.create(null);   // key → CSSRule
+        function receive(m) {
+            if (!m || typeof m !== 'object') { return; }
+            if (m.type === 'canvasPreviewData' && typeof m.requestId === 'string' && waiting[m.requestId]) {
+                var w = waiting[m.requestId];
+                delete waiting[m.requestId];
+                if (w.timer) { clearTimeout(w.timer); }
+                try { w.cb(m); } catch (err) { console.error('[md canvas] preview handler failed:', err); }
+            } else if (m.type === 'canvasFileChanged' && typeof m.filePath === 'string') {
+                listeners.slice().forEach(function(fn) { try { fn(m); } catch (err) { console.error('[md canvas] change handler failed:', err); } });
+            }
+        }
+        function ensureSheet() {
+            if (sheet) { return sheet; }
+            var st = document.createElement('style');
+            st.setAttribute('data-md-canvas-pics', '1');
+            (document.head || document.documentElement).appendChild(st);
+            sheet = st.sheet;
+            return sheet;
+        }
+        function utf8Base64(s) {
+            var bytes = new TextEncoder().encode(s), bin = '';
+            for (var i = 0; i < bytes.length; i += 0x8000) { bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); }
+            return btoa(bin);
+        }
+        return {
+            nextRequestId: function() { return 'mdcv-' + Date.now().toString(36) + '-' + (++seq); },
+            /** 返事を待つ（timeoutMs を過ぎたら onTimeout — 返事が来なくても次の描画で頼み直せるように） */
+            wait: function(requestId, cb, timeoutMs, onTimeout) {
+                var w = { cb: cb, timer: null };
+                if (timeoutMs) {
+                    w.timer = setTimeout(function() {
+                        if (waiting[requestId] === w) { delete waiting[requestId]; if (onTimeout) { onTimeout(); } }
+                    }, timeoutMs);
+                }
+                waiting[requestId] = w;
+            },
+            cancel: function(requestId) { var w = waiting[requestId]; if (w && w.timer) { clearTimeout(w.timer); } delete waiting[requestId]; },
+            /** host の message（canvasPreviewData・canvasFileChanged）を受ける — 呼ぶのは Notes の bridge だけ（上の説明） */
+            receive: receive,
+            onFileChanged: function(fn) {
+                listeners.push(fn);
+                return function() { var i = listeners.indexOf(fn); if (i >= 0) { listeners.splice(i, 1); } };
+            },
+            /** 絵（SVG の文字）を規則に置いて印（key）を返す。置けなければ null */
+            putPicture: function(svgText) {
+                try {
+                    var sh = ensureSheet();
+                    var key = 'p' + (++picSeq);
+                    var url = 'data:image/svg+xml;base64,' + utf8Base64(String(svgText));
+                    var idx = sh.insertRule('.md-canvas-pic[data-canvas-pic="' + key + '"]{background-image:url("' + url + '")}', sh.cssRules.length);
+                    picRules[key] = sh.cssRules[idx];
+                    return key;
+                } catch (err) {
+                    console.error('[md canvas] putPicture failed:', err);
+                    return null;
+                }
+            },
+            /** 印の規則を外す（同じ絵を使う要素が無くなったとき・描き直したとき） */
+            dropPicture: function(key) {
+                var rule = key && picRules[key];
+                if (!rule || !sheet) { return; }
+                delete picRules[key];
+                for (var i = sheet.cssRules.length - 1; i >= 0; i--) {
+                    if (sheet.cssRules[i] === rule) { sheet.deleteRule(i); break; }
+                }
+            },
+            pictureCount: function() { return Object.keys(picRules).length; }
+        };
+    })();
+}
+
 // EditorInstance class — Phase 2 skeleton wrapping legacy IIFE code
 class EditorInstance {
     // ===== Static members =====
@@ -463,6 +578,12 @@ class EditorInstance {
             }
         } catch (e) {
             console.error('[DEBUG] _cancelPendingSync failed:', e);
+        }
+        // spec 20261208-1235-canvas-as-attachment D10: md の中のキャンバスの絵（規則・待っている返事・知らせの受け口）を片付ける
+        try {
+            if (typeof this._canvasEmbedCleanup === 'function') { this._canvasEmbedCleanup(); }
+        } catch (e) {
+            console.error('[md canvas] cleanup failed:', e);
         }
         const idx = EditorInstance.instances.indexOf(this);
         if (idx !== -1) EditorInstance.instances.splice(idx, 1);
@@ -1018,6 +1139,11 @@ class EditorInstance {
             var isSub = !!(linkEl.classList && linkEl.classList.contains('link-subpage'));
             return { kind: 'md', href: href, isSubpage: isSub };
         }
+        // spec 20261208-1235-canvas-as-attachment（レビュー F7）: md の中のキャンバス（絵のカード [[題]](x.canvas)・ふつうのリンク [題](x.canvas)）。
+        // md のサブページと同じく Copy Path（host が md の note の直下の絶対パスにする）・Duplicate・Reveal in Finder
+        if (isCanvasEmbedHref(href)) {
+            return { kind: 'canvas', href: href, isSubpage: linkEl.getAttribute('data-subpage') === 'true' };
+        }
         var label = (linkEl.textContent || '').trim();
         if (linkEl.getAttribute('data-is-file-attachment') === 'true' || label.indexOf('📎') === 0) {
             return { kind: 'file', href: href, isSubpage: false };
@@ -1056,11 +1182,477 @@ class EditorInstance {
     }
     function buildLinkMarkdownForFullPath(linkEl, info) {
         var label = (linkEl && linkEl.textContent || '').trim();
-        if (info.kind === 'md' && info.isSubpage) {
+        // spec 20261208-1235-canvas-as-attachment D4: md のキャンバス（[[題]](x.canvas)）もサブページの形のまま
+        var isSubpageEl = !!(linkEl && linkEl.getAttribute && linkEl.getAttribute('data-subpage') === 'true');
+        if ((info.kind === 'md' && info.isSubpage) || isSubpageEl) {
             return '[[' + label + ']](' + info.href + ')';
         }
         return '[' + label + '](' + info.href + ')';
     }
+
+    // ========== spec 20261208-1235-canvas-as-attachment D2 / D7 / D10: md の中のキャンバス（[[題]](x.canvas)）==========
+    //   書き方は md のサブページと同じ `[[題]](<id>.canvas)`（D4 — その md が持つキャンバス）。画面では 1 つの塊のカード（a.md-canvas-embed —
+    //   contenteditable=false・draggable）: 題（中の文字 = リンクの文字。直列化はサブページのリンクと同じ道 — collectCharStyles）・「開く」のボタン・
+    //   止まった絵（.md-canvas-pic）。ボタンと絵は文字を持たない飾り（文字は CSS の attr() — md に出ない）。絵は window.__mdCanvasHub の CSS の
+    //   規則に置き、要素には印（data-canvas-pic）だけ。絵の材料（中身・画像・リンクカードの題）は host に頼む（notesCanvasPreview）— カードが
+    //   現れたとき（開いた・貼った・入れた・undo）とそのキャンバスのファイルが変わったとき（canvasFileChanged）だけ。打つたびには描き直さない。
+    //   開き方（D7 — 2026-12-13 の改め: ADRL-0112 と同じ修飾）: ダブルクリック・「開く」・Cmd(Ctrl) 単独のクリック = 今のタブ（戻るで md へ）/
+    //   Cmd(Ctrl)+Shift+クリック・中ボタン = 新しいタブ / クリック = カードを選ぶ。
+    //   絵の材料を頼めない面（host の口が無い・canvas-render が無い — VS Code 単体の outliner のサイドパネルなど）は題と「開く」のカード
+    var CANVAS_EMBED_MSG_KEYS = {
+        loading: 'canvasEmbedLoading', empty: 'canvasEmbedEmpty', missing: 'canvasEmbedCannotOpen', unreadable: 'canvasEmbedCannotOpen',
+        'too-large': 'canvasEmbedTooLarge', nopreview: 'canvasEmbedNoPreview'
+    };
+    var CANVAS_EMBED_MSG_FALLBACK = {
+        loading: 'Loading…', empty: 'Empty canvas', missing: 'Cannot open', unreadable: 'Cannot open',
+        'too-large': 'Too large to show a picture', nopreview: 'Open it to see the canvas'
+    };
+    /** host の 1 回の上限（notes-message-handler の CANVAS_PREVIEW_MAX_ITEMS）と同じ */
+    var CANVAS_PREVIEW_BATCH = 50;
+    /** 返事が来ないときに頼み直せるようにするまでの時間 */
+    var CANVAS_PREVIEW_TIMEOUT = 20000;
+    var canvasEmbedCache = Object.create(null);     // fromPath + '\n' + href → { state, pic, w, h, filePath }
+    var canvasEmbedPending = Object.create(null);   // 同じ鍵 → 待っている requestId
+    var canvasEmbedRaf = 0;
+    var canvasEmbedObserver = null;
+    var canvasEmbedUnsub = null;
+    var canvasEmbedSelected = null;
+    var canvasEmbedSelHandler = null;
+
+    /** URL が .canvas を指す相対のパスか（スキーム付き・#… は違う — host の canvas-attachment.isCanvasLinkUrl と同じ決まり） */
+    function isCanvasEmbedHref(href) {
+        var u = String(href || '').trim().replace(/^<|>$/g, '').replace(/\s+["'][^"']*["']\s*$/, '').split(/[?#]/)[0];
+        if (!u || u.charAt(0) === '#') { return false; }
+        if (/^[a-z][a-z0-9+.-]*:/i.test(u) && !/^[a-z]:[\\/]/i.test(u)) { return false; }
+        return /\.canvas$/i.test(u);
+    }
+    function canvasEmbedMsg(state) {
+        var k = CANVAS_EMBED_MSG_KEYS[state];
+        return (k && i18n[k]) || CANVAS_EMBED_MSG_FALLBACK[state] || '';
+    }
+    function canvasEmbedHrefOf(a) { return (a && (a.getAttribute('data-markdown-path') || a.getAttribute('href'))) || ''; }
+    /** カードの題（題の span の文字 — 飾りの span は文字を持たない。形がそろう前のアンカーは文字そのもの） */
+    function canvasEmbedTitleOf(a) {
+        if (!a) { return ''; }
+        var t = a.querySelector ? a.querySelector('.md-canvas-embed-title') : null;
+        return (t ? t.textContent : a.textContent) || '';
+    }
+    function canvasEmbedFromPath() { return (host && host.filePath) || (self.options && self.options.filePath) || ''; }
+    function canCanvasPreview() {
+        return !!(window.CanvasModel && window.CanvasRender && typeof window.CanvasRender.renderStaticSvg === 'function' &&
+            window.__mdCanvasHub && host && typeof host.requestCanvasPreview === 'function');
+    }
+
+    /** カードの HTML（markdownToHtml — url・題は escape 済みの文字で来る）。形は ensureCanvasEmbedShape と同じ */
+    function canvasEmbedHtml(urlEscaped, titleHtml) {
+        var openLabel = escapeHtml(i18n.canvasEmbedOpen || 'Open');
+        var hint = escapeHtml(i18n.canvasEmbedHint || 'Double-click to open. Cmd/Ctrl+Shift+click or middle-click opens it in a new tab.');
+        return '<a href="' + urlEscaped + '" data-markdown-path="' + urlEscaped + '" data-subpage="true" draggable="true" contenteditable="false"' +
+            ' class="md-canvas-embed" title="' + hint + '"><span class="md-canvas-embed-title">' + titleHtml + '</span>' +
+            '<span class="md-canvas-embed-open" role="button" data-label="' + openLabel + '" aria-label="' + openLabel + '" title="' + openLabel + '"></span>' +
+            '<span class="md-canvas-pic" aria-hidden="true"></span></a>';
+    }
+
+    /** host の指示（insertSubpageLink・canvasCreatedAtPath）で入れるカード（DOM で作る — 形は canvasEmbedHtml と同じ） */
+    function buildCanvasEmbedAnchor(href, title) {
+        var a = document.createElement('a');
+        a.setAttribute('href', href);
+        a.setAttribute('data-markdown-path', href);
+        a.setAttribute('data-subpage', 'true');
+        a.textContent = title || 'Canvas';
+        ensureCanvasEmbedShape(a);
+        return a;
+    }
+
+    /** カードの形をそろえる（題の span・「開く」・絵の 3 つ。文字だけになったアンカー — 名前の変更・ほかの道で入ったもの — も直す） */
+    function ensureCanvasEmbedShape(a) {
+        if (!a.classList.contains('md-canvas-embed')) {
+            a.classList.add('md-canvas-embed');
+            a.classList.remove('link-internal-md', 'link-subpage');
+        }
+        if (a.getAttribute('contenteditable') !== 'false') { a.setAttribute('contenteditable', 'false'); }
+        if (a.getAttribute('draggable') !== 'true') { a.setAttribute('draggable', 'true'); }
+        if (!a.getAttribute('data-markdown-path')) { a.setAttribute('data-markdown-path', a.getAttribute('href') || ''); }
+        if (!a.getAttribute('title')) { a.setAttribute('title', i18n.canvasEmbedHint || 'Double-click to open. Cmd/Ctrl+Shift+click or middle-click opens it in a new tab.'); }
+        var kids = a.children;
+        var ok = kids.length === 3 && a.childNodes.length === 3 && kids[0].classList.contains('md-canvas-embed-title') &&
+            kids[1].classList.contains('md-canvas-embed-open') && kids[2].classList.contains('md-canvas-pic');
+        if (ok) { return false; }
+        var title = a.textContent || '';
+        while (a.firstChild) { a.removeChild(a.firstChild); }
+        var t = document.createElement('span');
+        t.className = 'md-canvas-embed-title';
+        t.textContent = title;
+        var openLabel = i18n.canvasEmbedOpen || 'Open';
+        var op = document.createElement('span');
+        op.className = 'md-canvas-embed-open';
+        op.setAttribute('role', 'button');
+        op.setAttribute('data-label', openLabel);
+        op.setAttribute('aria-label', openLabel);
+        op.setAttribute('title', openLabel);
+        var pic = document.createElement('span');
+        pic.className = 'md-canvas-pic';
+        pic.setAttribute('aria-hidden', 'true');
+        a.appendChild(t);
+        a.appendChild(op);
+        a.appendChild(pic);
+        return true;
+    }
+
+    /** カードの見た目を今の状態に（絵の印・空 / 開けない / 読み込み中の文字・絵の縦横の比）。変わらない値は書かない */
+    function applyCanvasEmbedState(a, ent) {
+        var pic = a.lastElementChild;
+        if (!pic) { return; }
+        var state = ent ? ent.state : (canCanvasPreview() ? 'loading' : 'nopreview');
+        if (a.getAttribute('data-canvas-state') !== state) { a.setAttribute('data-canvas-state', state); }
+        var msg = state === 'ok' ? '' : canvasEmbedMsg(state);
+        if ((pic.getAttribute('data-canvas-msg') || '') !== msg) { pic.setAttribute('data-canvas-msg', msg); }
+        var key = state === 'ok' && ent && ent.pic ? ent.pic : '';
+        if ((pic.getAttribute('data-canvas-pic') || '') !== key) {
+            if (key) { pic.setAttribute('data-canvas-pic', key); } else { pic.removeAttribute('data-canvas-pic'); }
+        }
+        if (key) {
+            var ratio = ent.w + ' / ' + ent.h;
+            if (pic.style.getPropertyValue('--md-canvas-ratio') !== ratio) {
+                pic.style.setProperty('--md-canvas-ratio', ratio);
+                pic.style.setProperty('--md-canvas-h', ent.h + 'px');
+            }
+        } else if (pic.style.getPropertyValue('--md-canvas-ratio')) {
+            pic.style.removeProperty('--md-canvas-ratio');
+            pic.style.removeProperty('--md-canvas-h');
+        }
+    }
+
+    /** editor の中のキャンバスのカードをそろえ、絵の材料の無いものを host に頼む（変わらなければ DOM を触らない — 何度呼んでもよい） */
+    function decorateCanvasEmbeds() {
+        canvasEmbedRaf = 0;
+        if (self._destroyed || !editor || !editor.isConnected) { return; }
+        var anchors = editor.querySelectorAll('a[data-subpage="true"]');
+        var need = [];
+        var fromPath = canvasEmbedFromPath();
+        var any = false;
+        for (var i = 0; i < anchors.length; i++) {
+            var a = anchors[i];
+            var href = canvasEmbedHrefOf(a);
+            if (!isCanvasEmbedHref(href)) { continue; }
+            any = true;
+            ensureCanvasEmbedShape(a);
+            var key = fromPath + '\n' + href;
+            var ent = canvasEmbedCache[key] || null;
+            applyCanvasEmbedState(a, ent);
+            if (!ent && !canvasEmbedPending[key] && need.indexOf(href) < 0) { need.push(href); }
+        }
+        if (need.length > 0 && canCanvasPreview()) { requestCanvasPreviews(fromPath, need); }
+        if (any && !canvasEmbedUnsub && window.__mdCanvasHub) { canvasEmbedUnsub = window.__mdCanvasHub.onFileChanged(onCanvasEmbedFileChanged); }
+    }
+    function scheduleCanvasEmbedDecorate() {
+        if (canvasEmbedRaf || self._destroyed) { return; }
+        canvasEmbedRaf = requestAnimationFrame(decorateCanvasEmbeds);
+    }
+
+    function requestCanvasPreviews(fromPath, hrefs) {
+        var hub = window.__mdCanvasHub;
+        for (var i = 0; i < hrefs.length; i += CANVAS_PREVIEW_BATCH) {
+            (function(part) {
+                var rid = hub.nextRequestId();
+                part.forEach(function(h) { canvasEmbedPending[fromPath + '\n' + h] = rid; });
+                var release = function() {
+                    part.forEach(function(h) { var k = fromPath + '\n' + h; if (canvasEmbedPending[k] === rid) { delete canvasEmbedPending[k]; } });
+                };
+                hub.wait(rid, function(m) { onCanvasPreviewData(m, fromPath, part, rid); }, CANVAS_PREVIEW_TIMEOUT, release);
+                try {
+                    host.requestCanvasPreview(rid, fromPath, part);
+                } catch (err) {
+                    console.error('[md canvas] requestCanvasPreview failed:', err);
+                    hub.cancel(rid);
+                    release();
+                }
+            })(hrefs.slice(i, i + CANVAS_PREVIEW_BATCH));
+        }
+    }
+
+    function onCanvasPreviewData(m, fromPath, asked, rid) {
+        if (self._destroyed) { return; }
+        var results = Array.isArray(m.results) ? m.results : [];
+        var got = Object.create(null);
+        results.forEach(function(r) {
+            if (!r || typeof r.href !== 'string') { return; }
+            got[r.href] = true;
+            var key = fromPath + '\n' + r.href;
+            if (canvasEmbedPending[key] !== rid) { return; }   // あとから頼み直した（このキャンバスが変わった）— 古い返事は使わない
+            delete canvasEmbedPending[key];
+            setCanvasEmbedEntry(key, buildCanvasEmbedEntry(r));
+        });
+        asked.forEach(function(h) {
+            var k = fromPath + '\n' + h;
+            if (!got[h] && canvasEmbedPending[k] === rid) { delete canvasEmbedPending[k]; setCanvasEmbedEntry(k, { state: 'missing', filePath: '' }); }
+        });
+        scheduleCanvasEmbedDecorate();
+    }
+
+    /** host の返事 1 件 → カードの状態（中身を正典 CanvasModel で読み、正典 CanvasRender.renderStaticSvg で絵にする） */
+    function buildCanvasEmbedEntry(r) {
+        var filePath = typeof r.filePath === 'string' ? r.filePath : '';
+        if (r.status !== 'ok') {
+            return { state: r.status === 'too-large' || r.status === 'unreadable' ? r.status : 'missing', filePath: filePath, href: r.href };
+        }
+        var parsed = null;
+        try { parsed = window.CanvasModel.parseCanvas(String(r.content || '')); } catch (err) { parsed = null; }
+        if (!parsed || !parsed.ok || !parsed.canvas) { return { state: 'unreadable', filePath: filePath, href: r.href }; }
+        var imgs = Object.create(null);
+        (Array.isArray(r.images) ? r.images : []).forEach(function(im) {
+            if (im && typeof im.src === 'string' && typeof im.dataUrl === 'string') { imgs[im.src] = im.dataUrl; }
+        });
+        var links = Object.create(null);
+        (Array.isArray(r.links) ? r.links : []).forEach(function(l) { if (l && typeof l.url === 'string') { links[l.url] = l; } });
+        var out = null;
+        try {
+            out = window.CanvasRender.renderStaticSvg(parsed.canvas, {
+                imageHref: function(src) { return Object.prototype.hasOwnProperty.call(imgs, src) ? imgs[src] : null; },
+                linkInfo: links,
+                messages: i18n
+            });
+        } catch (err) {
+            console.error('[md canvas] renderStaticSvg failed:', err);
+            return { state: 'unreadable', filePath: filePath, href: r.href };
+        }
+        if (!out) { return { state: 'empty', filePath: filePath, href: r.href }; }
+        var pic = window.__mdCanvasHub.putPicture(out.svg);
+        if (!pic) { return { state: 'unreadable', filePath: filePath, href: r.href }; }
+        return { state: 'ok', pic: pic, w: out.width, h: out.height, filePath: filePath, href: r.href };
+    }
+
+    function setCanvasEmbedEntry(key, ent) {
+        var old = canvasEmbedCache[key];
+        canvasEmbedCache[key] = ent;
+        if (old && old.pic && old.pic !== ent.pic && window.__mdCanvasHub) { window.__mdCanvasHub.dropPicture(old.pic); }
+    }
+
+    function canvasEmbedNormPath(p) { return String(p || '').replace(/\\/g, '/').toLowerCase(); }
+    function canvasEmbedBaseName(p) {
+        var s = String(p || '').split(/[?#]/)[0].replace(/\\/g, '/');
+        var b = s.slice(s.lastIndexOf('/') + 1);
+        try { b = decodeURIComponent(b); } catch (err) { /* 生の形 */ }
+        return b.toLowerCase();
+    }
+
+    /** D10: キャンバスのファイルが変わった（外の変更・S3 の同期・ほかのタブの編集・消えた・現れた）→ その絵だけ頼み直す */
+    function onCanvasEmbedFileChanged(m) {
+        if (self._destroyed) { return; }
+        var fp = canvasEmbedNormPath(m.filePath);
+        var base = canvasEmbedBaseName(m.filePath);
+        var hit = false;
+        Object.keys(canvasEmbedCache).forEach(function(k) {
+            var ent = canvasEmbedCache[k];
+            if (!ent) { return; }
+            var same = ent.filePath ? canvasEmbedNormPath(ent.filePath) === fp
+                : (ent.state === 'missing' && canvasEmbedBaseName(ent.href) === base);   // 無かったキャンバスが現れた（戻した・同期で届いた）
+            if (!same) { return; }
+            if (ent.pic && window.__mdCanvasHub) { window.__mdCanvasHub.dropPicture(ent.pic); }
+            delete canvasEmbedCache[k];
+            delete canvasEmbedPending[k];   // 変わる前の中身の返事は使わない
+            hit = true;
+        });
+        if (hit) { scheduleCanvasEmbedDecorate(); }
+    }
+
+    /** D7: キャンバスを開く（今のタブ = 戻るで md へ / newTab = 新しいタブ）。host の口が無い面はリンクを開く道へ */
+    function openCanvasEmbed(a, newTab) {
+        var href = canvasEmbedHrefOf(a);
+        if (!href) { return; }
+        openCanvasHref(href, newTab);
+    }
+
+    /**
+     * D7: キャンバスのリンク（`[[題]](x.canvas)`・ふつうのリンク・In-App のキャンバスのリンク）を開く。キャンバスを開く口（openCanvasAttachment —
+     * Notes のメインペイン・サイドパネル）があれば、この editor の md（サイドパネルならその md）から解いて今のタブ / 新しいタブ。口の無い面（VS Code
+     * 単体の md エディタ・outliner のサイドパネル）はキャンバスがいつも VS Code のタブ（canvas のエディタ）で開くので、今のタブと新しいタブは同じ
+     * openLink（サイドパネルではその md から解く sidePanelOpenLink）。openLinkInTab へは渡さない（サイドパネルの openLinkInTab はヘッダーの
+     * 「タブで開く」の絶対パスの口 — 相対の href を渡すと別のファイルを開いた。2026-12-13 レビュー）
+     */
+    function openCanvasHref(href, newTab) {
+        if (host && typeof host.openCanvasAttachment === 'function') { host.openCanvasAttachment(href, !!newTab, canvasEmbedFromPath()); return; }
+        if (host && typeof host.openLink === 'function') { host.openLink(href); }
+    }
+
+    /** In-App のキャンバスのリンク（fractal://note/{folder}/canvas/{id} — 正典 InAppLinkUtils.parseFractalLink で読む。読み込んでいない面は false） */
+    function isInAppCanvasHref(href) {
+        var U = typeof window !== 'undefined' ? window.InAppLinkUtils : null;
+        var s = String(href || '');
+        if (!U || typeof U.parseFractalLink !== 'function' || !/^fractal:\/\//i.test(s)) { return false; }
+        var p = null;
+        try { p = U.parseFractalLink(s); } catch (err) { p = null; }
+        return !!(p && p.canvasId);
+    }
+
+    /**
+     * クリック = カードに印（md-canvas-embed--selected）を付け、caret はカードの後ろに置く（画像のクリックと同じ — 選んだ範囲を
+     * カードにしない。範囲にすると、次の Enter・文字・パレットからの挿入・貼り付けがカードを置き換え、キャンバスがどこからも
+     * 指されなくなる — レビュー F3）。消す（Delete / Backspace）・写す（Cmd+C）・切り取る（Cmd+X）は印のカードに対して（keydown — 下）
+     */
+    function selectCanvasEmbed(a) {
+        try {
+            if (document.activeElement !== editor && !editor.contains(document.activeElement)) { editor.focus({ preventScroll: true }); }
+            var r = document.createRange();
+            r.setStartAfter(a);
+            r.collapse(true);
+            var s = window.getSelection();
+            s.removeAllRanges();
+            s.addRange(r);
+        } catch (err) { /* noop */ }
+        markCanvasEmbedSelected(a);
+    }
+    function markCanvasEmbedSelected(a) {
+        if (canvasEmbedSelected && canvasEmbedSelected !== a) { canvasEmbedSelected.classList.remove('md-canvas-embed--selected'); }
+        canvasEmbedSelected = a || null;
+        if (a) { a.classList.add('md-canvas-embed--selected'); }
+    }
+    /** caret（畳んだ範囲 r）がカード a のすぐ後ろか（間に文字も要素も無い — Chrome が次の文字のノードの頭へ寄せた位置も同じに見る） */
+    function caretRightAfterEmbed(a, r) {
+        if (!a || !r || !r.collapsed || !a.parentNode) { return false; }
+        try {
+            var after = document.createRange();
+            after.setStartAfter(a);
+            after.collapse(true);
+            if (after.compareBoundaryPoints(Range.START_TO_START, r) === 0) { return true; }
+            if (after.compareBoundaryPoints(Range.START_TO_START, r) > 0) { return false; }   // caret がカードより前
+            var gap = document.createRange();
+            gap.setStartAfter(a);
+            gap.setEnd(r.startContainer, r.startOffset);
+            return gap.toString() === '' && !gap.cloneContents().querySelector('*');
+        } catch (err) { return false; }
+    }
+    /** 範囲 r がちょうどカード a 1 つを囲むか（Cmd+C / Cmd+X の間だけ・ほかの道で選んだ形） */
+    function rangeWrapsEmbed(a, r) {
+        if (!a || !r || r.collapsed || !a.parentNode) { return false; }
+        var i = Array.prototype.indexOf.call(a.parentNode.childNodes, a);
+        return r.startContainer === a.parentNode && r.startOffset === i && r.endContainer === a.parentNode && r.endOffset === i + 1;
+    }
+    /** 印のカードを消す（1 回の undo — 画像を消すのと同じく、キャンバスのファイルは残す。md から外すだけ） */
+    function deleteCanvasEmbed(a) {
+        undoManager.saveSnapshot();
+        var parent = a.parentNode;
+        var r = document.createRange();
+        r.setStartBefore(a);
+        r.collapse(true);
+        a.remove();
+        markCanvasEmbedSelected(null);
+        // 段落が空になったら <br> を置く（caret を置ける形 — ふつうの消し方と同じ）
+        if (parent && parent !== editor && parent.nodeType === 1 && /^(P|LI|DIV|H[1-6])$/.test(parent.nodeName) &&
+            !parent.textContent && !parent.querySelector('img, a, br, input')) {
+            parent.appendChild(document.createElement('br'));
+        }
+        try {
+            var s = window.getSelection();
+            s.removeAllRanges();
+            s.addRange(r);
+        } catch (err) { /* noop */ }
+        markAsEdited();
+        syncMarkdown();
+    }
+    /** Cmd+C / Cmd+X の間だけ印のカードを範囲にする（md の copy / cut の道 — [[題]](x.canvas) と、別の note へ貼るときの素材の文脈）。
+     *  写したあとは caret をカードの後ろへ戻す（印も残す）。切り取ったらカードは無い */
+    var canvasEmbedClipPending = false;
+    function selectCanvasEmbedForClipboard(a) {
+        canvasEmbedClipPending = true;
+        try {
+            var r = document.createRange();
+            r.selectNode(a);
+            var s = window.getSelection();
+            s.removeAllRanges();
+            s.addRange(r);
+        } catch (err) { /* noop */ }
+        setTimeout(function() {
+            canvasEmbedClipPending = false;
+            if (a.isConnected && editor.contains(a)) { selectCanvasEmbed(a); } else { markCanvasEmbedSelected(null); }
+        }, 0);
+    }
+
+    if (editor) {
+        // カードが現れたら（開いた・貼った・入れた・undo / redo・外の変更の取り込み・名前の変更）そろえる。打つ文字（characterData）は見ない
+        canvasEmbedObserver = new MutationObserver(function(muts) {
+            for (var mi = 0; mi < muts.length; mi++) {
+                if (muts[mi].addedNodes && muts[mi].addedNodes.length) { scheduleCanvasEmbedDecorate(); return; }
+            }
+        });
+        canvasEmbedObserver.observe(editor, { childList: true, subtree: true });
+        scheduleCanvasEmbedDecorate();
+        editor.addEventListener('dblclick', function(e) {
+            var t0 = e.target && e.target.nodeType === 3 ? e.target.parentElement : e.target;
+            var a = t0 && t0.closest ? t0.closest('a.md-canvas-embed') : null;
+            if (!a || !editor.contains(a)) { return; }
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.metaKey || e.ctrlKey) { return; }   // Cmd/Ctrl(+Shift)+クリックの 1 回目で開いた（Shift = 新しいタブ / 無し = 今のタブ）
+            openCanvasEmbed(a, false);
+        });
+        // 中ボタンのクリック = 新しいタブ（押したときの既定の動き — 自動スクロール・貼り付け — は止める）
+        editor.addEventListener('mousedown', function(e) {
+            if (e.button !== 1) { return; }
+            var t0 = e.target && e.target.nodeType === 3 ? e.target.parentElement : e.target;
+            if (t0 && t0.closest && t0.closest('a.md-canvas-embed')) { e.preventDefault(); }
+        });
+        editor.addEventListener('auxclick', function(e) {
+            if (e.button !== 1) { return; }
+            var t0 = e.target && e.target.nodeType === 3 ? e.target.parentElement : e.target;
+            var a = t0 && t0.closest ? t0.closest('a.md-canvas-embed') : null;
+            if (!a || !editor.contains(a)) { return; }
+            e.preventDefault();
+            e.stopPropagation();
+            openCanvasEmbed(a, true);
+        });
+        canvasEmbedSelHandler = function() {
+            if (!canvasEmbedSelected || canvasEmbedClipPending) { return; }
+            var s = window.getSelection();
+            var r = s && s.rangeCount ? s.getRangeAt(0) : null;
+            // 印を残すのは caret がカードのすぐ後ろ（クリックで置いた所）・ちょうどカードを囲むときだけ（ほかへ動いたら外す）
+            if (!r || !canvasEmbedSelected.isConnected || !(caretRightAfterEmbed(canvasEmbedSelected, r) || rangeWrapsEmbed(canvasEmbedSelected, r))) {
+                markCanvasEmbedSelected(null);
+            }
+        };
+        document.addEventListener('selectionchange', canvasEmbedSelHandler);
+        // 印のカードへのキー（capture — editor のほかの keydown より先）: Delete / Backspace = カードを消す・Cmd+C / Cmd+X = カードを写す / 切り取る。
+        // ほかのキー（文字・Enter・Cmd+/・Cmd+V など）は caret（カードの後ろ）でふつうに動く（カードを置き換えない — レビュー F3）
+        editor.addEventListener('keydown', function(e) {
+            var a = canvasEmbedSelected;
+            if (!a) { return; }
+            if (!a.isConnected || !editor.contains(a)) { markCanvasEmbedSelected(null); return; }
+            if (e.isComposing || e.keyCode === 229) { return; }
+            var s = window.getSelection();
+            var r = s && s.rangeCount ? s.getRangeAt(0) : null;
+            if (!r || !(caretRightAfterEmbed(a, r) || rangeWrapsEmbed(a, r))) { markCanvasEmbedSelected(null); return; }
+            var mod = e.metaKey || e.ctrlKey;
+            if ((e.key === 'Backspace' || e.key === 'Delete') && !mod && !e.altKey && !e.shiftKey) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                deleteCanvasEmbed(a);
+                return;
+            }
+            var k = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+            if (mod && !e.altKey && !e.shiftKey && (k === 'c' || k === 'x')) {
+                selectCanvasEmbedForClipboard(a);   // 既定の動き（copy / cut のイベント — editor の copy / cut の道）へ通す
+            }
+        }, true);
+    }
+    self._canvasEmbedCleanup = function() {
+        if (canvasEmbedObserver) { canvasEmbedObserver.disconnect(); canvasEmbedObserver = null; }
+        if (canvasEmbedSelHandler) { document.removeEventListener('selectionchange', canvasEmbedSelHandler); canvasEmbedSelHandler = null; }
+        if (canvasEmbedRaf) { cancelAnimationFrame(canvasEmbedRaf); canvasEmbedRaf = 0; }
+        if (canvasEmbedUnsub) { canvasEmbedUnsub(); canvasEmbedUnsub = null; }
+        var hub = window.__mdCanvasHub;
+        if (hub) {
+            Object.keys(canvasEmbedPending).forEach(function(k) { hub.cancel(canvasEmbedPending[k]); });
+            Object.keys(canvasEmbedCache).forEach(function(k) { var e = canvasEmbedCache[k]; if (e && e.pic) { hub.dropPicture(e.pic); } });
+        }
+        canvasEmbedCache = Object.create(null);
+        canvasEmbedPending = Object.create(null);
+    };
+    // テストの見る口（今の絵の状態 — href → state）
+    self._canvasEmbedStates = function() {
+        var out = {};
+        Object.keys(canvasEmbedCache).forEach(function(k) { var e = canvasEmbedCache[k]; out[k.slice(k.indexOf('\n') + 1)] = e ? e.state : null; });
+        return out;
+    };
 
     // Resolve relative image path to full webview URI
     function resolveImagePath(src) {
@@ -1175,6 +1767,13 @@ class EditorInstance {
                     ctxLinkEl.textContent = newText;
                     markAsEdited();
                     syncMarkdown();
+                    // spec 20261208-1235-canvas-as-attachment（レビュー F5）: md のキャンバスのカード（[[題]](x.canvas) — その md が持つキャンバス）は、
+                    // キャンバスの題も同じ名前に（Add Page のリンクの名前 → page の H1 と同じ。タブ・Recent・リンクカード・ツリーへ動かしたときの題）。
+                    // ふつうのリンク [題](x.canvas)（持たない参照）はリンクの文字だけ
+                    var rnHref = canvasEmbedHrefOf(ctxLinkEl);
+                    if (ctxLinkEl.getAttribute('data-subpage') === 'true' && isCanvasEmbedHref(rnHref) && host && typeof host.syncCanvasLinkTitle === 'function') {
+                        host.syncCanvasLinkTitle(rnHref, String(newText).trim(), canvasEmbedFromPath());
+                    }
                 });
             });
             addCtxSeparator();
@@ -1218,8 +1817,8 @@ class EditorInstance {
                 host.copyMdWithFullPaths(mdText);
             }
         }, null, !hasSelection && !ctxLinkInfo);
-        // Duplicate（subpage/md・file リンクのみ表示。cmd+c → cmd+v と同一 = 実体複製 — FR-MDM-02 / TASK-10）
-        if (ctxLinkInfo && (ctxLinkInfo.kind === 'md' || ctxLinkInfo.kind === 'file')) {
+        // Duplicate（subpage/md・file・キャンバスのリンクのみ表示。cmd+c → cmd+v と同一 = 実体複製 — FR-MDM-02 / TASK-10・spec 20261208-1235）
+        if (ctxLinkInfo && (ctxLinkInfo.kind === 'md' || ctxLinkInfo.kind === 'file' || ctxLinkInfo.kind === 'canvas')) {
             addCtxItem(i18n.mdDuplicateLink || 'Duplicate', function() {
                 if (typeof host.duplicateLinkEntity === 'function') {
                     // 応答（duplicateLinkEntityResult）で直下挿入する対象を one-shot 保持
@@ -1235,8 +1834,8 @@ class EditorInstance {
             document.execCommand('paste');
         }, mod + '+V');
 
-        // md / subpage / file リンク上: Reveal in Finder（リンク先を OS のファイラで選択表示）
-        if (ctxLinkInfo && (ctxLinkInfo.kind === 'md' || ctxLinkInfo.kind === 'file')) {
+        // md / subpage / file / キャンバスのリンク上: Reveal in Finder（リンク先を OS のファイラで選択表示）
+        if (ctxLinkInfo && (ctxLinkInfo.kind === 'md' || ctxLinkInfo.kind === 'file' || ctxLinkInfo.kind === 'canvas')) {
             addCtxSeparator();
             addCtxItem(i18n.notesRevealInFinder || 'Reveal in Finder', function() {
                 if (typeof host.revealLinkTarget === 'function') {
@@ -2706,6 +3305,14 @@ class EditorInstance {
                         if (!linkAltHtml) { linkAltHtml = ln.alt; } // alt が 📎 のみの degenerate は原文維持
                     }
                     var linkHtml = '<a href="' + ln.url + '"' + classAttr + subpageAttr + fileAttachAttr + '>' + linkAltHtml + '</a>';
+                    // spec 20261208-1235-canvas-as-attachment D2 / D4: `[[題]](x.canvas)` = その md が持つキャンバス → 絵のカード（1 つの塊 —
+                    // contenteditable=false。題は中の文字・絵と「開く」は文字を持たない飾り = 直列化は今までどおり [[題]](x.canvas)）
+                    if (ln.isSubpage && isCanvasEmbedHref(ln.url)) {
+                        linkHtml = canvasEmbedHtml(ln.url, linkAltHtml);
+                    } else if (isCanvasEmbedHref(ln.url) && !fileAttachAttr) {
+                        // ふつうのリンク `[題](x.canvas)`（持たない参照 — D4）: 絵は出さず、キャンバスのアイコンだけ
+                        linkHtml = '<a href="' + ln.url + '" class="link-canvas">' + linkAltHtml + '</a>';
+                    }
                     var linkPlaceholder = '\x00LINK' + (placeholderIndex++) + '\x00';
                     placeholders.push({ placeholder: linkPlaceholder, html: linkHtml });
                     html = html.slice(0, ln.start) + linkPlaceholder + html.slice(ln.end);
@@ -7072,6 +7679,18 @@ class EditorInstance {
         let target = e.target;
         if (target.nodeType === 3) target = target.parentElement; // text node → parent element
         const clickedLink = target ? (target.closest ? target.closest('a') : (target.tagName === 'A' ? target : null)) : null;
+        // spec 20261208-1235-canvas-as-attachment D7（2026-12-13 の改め — ADRL-0112 と同じ修飾）: md の中のキャンバスのカード — クリックは選ぶだけ
+        // （開くのはダブルクリック・「開く」）。Cmd/Ctrl+Shift+クリック = 新しいタブ（カードのどこでも・「開く」も）、Cmd/Ctrl 単独のクリック =
+        // ふつうに開く（今のタブ — md の <a> の Cmd 単独と同じ）、「開く」= 今のタブ
+        if (clickedLink && clickedLink.classList && clickedLink.classList.contains('md-canvas-embed')) {
+            e.preventDefault();
+            e.stopPropagation();
+            const embedNewTab = (e.metaKey || e.ctrlKey) && e.shiftKey;
+            if (target.closest('.md-canvas-embed-open')) { openCanvasEmbed(clickedLink, embedNewTab); return; }
+            if (e.metaKey || e.ctrlKey) { openCanvasEmbed(clickedLink, embedNewTab); return; }
+            selectCanvasEmbed(clickedLink);
+            return;
+        }
         if (clickedLink && clickedLink.getAttribute('href')) {
             e.preventDefault();
             e.stopPropagation();
@@ -7080,8 +7699,11 @@ class EditorInstance {
             // FR-CT-05 rev2（ADRL-0112）: **cmd/ctrl+shift+click = 新規タブ**。
             // cmd/ctrl 単独は通常 open に戻す（裁定 R13）。適用範囲は従来どおり**全 <a href>**
             // （C は修飾キーの差し替えであってアンカー種別の絞り込みではない = 裁定 R12）。
+            // spec 20261208-1235-canvas-as-attachment D7（2026-12-13 レビュー）: キャンバスのリンク（ふつうのリンク `[題](x.canvas)`・In-App のキャンバスの
+            // リンク）の新しいタブは絵のカードと同じ口（openCanvasHref — この editor の md から解く。サイドパネルの md でも）
             if ((e.metaKey || e.ctrlKey) && e.shiftKey) {
-                host.openLinkInTab(linkHref);
+                if (isCanvasEmbedHref(linkHref) || isInAppCanvasHref(linkHref)) { openCanvasHref(linkHref, true); }
+                else { host.openLinkInTab(linkHref); }
             } else {
                 host.openLink(linkHref);
             }
@@ -16487,7 +17109,82 @@ class EditorInstance {
                     openActionPanel();
                 }
                 break;
+            case 'addCanvas':
+                // spec 20261208-1235-canvas-as-attachment D6: カーソルの所に印を置き（Add Page と同じ — 返事を待つ間に caret が動いても
+                // その場所へ入れる）、host が note の直下に新しいキャンバスを作って canvasCreatedAtPath を返す（handleCanvasCreatedAtPath）。
+                // 題は「新しいキャンバス」（D6 — 名前は聞かない。キャンバスを開いて付け直す）。undo の区切りは呼ぶ側（パレット）が取った 1 回
+                if (!host || typeof host.createCanvasAuto !== 'function') { break; }
+                try {
+                    var acOld = editor.querySelector('span[data-canvas-insert-marker]');
+                    if (acOld) acOld.remove();
+                    var acMarker = document.createElement('span');
+                    acMarker.setAttribute('data-canvas-insert-marker', '1');
+                    acMarker.setAttribute('contenteditable', 'false');
+                    acMarker.style.cssText = 'display:inline-block;width:0;height:0;overflow:hidden;';
+                    var acSel = window.getSelection();
+                    var acPlaced = false;
+                    if (acSel && acSel.rangeCount) {
+                        var acRange = acSel.getRangeAt(0);
+                        if (editor.contains(acRange.startContainer) || acRange.startContainer === editor) {
+                            // レビュー F2: ほかのリンク・カードの中には入れない（a の中に a — 直列化でリンクが消える）。その後ろへ
+                            var acPlaced = placeDropRangeOutsideBlocks(acRange, editor, null, true);
+                            if (acPlaced.block) { acRange = acPlaced.range; }
+                            acRange.deleteContents();
+                            acRange.insertNode(acMarker);
+                            acRange.setStartAfter(acMarker);
+                            acRange.collapse(true);
+                            acSel.removeAllRanges();
+                            acSel.addRange(acRange);
+                            acPlaced = true;
+                        }
+                    }
+                    if (!acPlaced) {
+                        var acTail = document.createElement('p');
+                        acTail.appendChild(acMarker);
+                        editor.appendChild(acTail);
+                    }
+                } catch (eAc) { /* 印が置けなくても末尾に入れる（handleCanvasCreatedAtPath） */ }
+                host.createCanvasAuto(i18n.canvasEmbedNewTitle || 'New canvas');
+                break;
         }
+    }
+
+    /**
+     * spec 20261208-1235-canvas-as-attachment D6: host がキャンバスを作った（canvasCreatedAtPath — relativePath は md の場所からの相対）→
+     * 印の所へカード（[[題]](relativePath)）を入れ、すぐ絵を頼む。印が無ければ（外の変更で消えた）今の caret・無ければ末尾
+     */
+    function handleCanvasCreatedAtPath(message) {
+        var rel = message && typeof message.relativePath === 'string' ? message.relativePath : '';
+        if (!rel || !isCanvasEmbedHref(rel)) { return; }
+        var a = buildCanvasEmbedAnchor(rel, message.title || i18n.canvasEmbedNewTitle || 'New canvas');
+        var marker = editor.querySelector('span[data-canvas-insert-marker]');
+        if (marker && marker.parentNode) {
+            marker.parentNode.replaceChild(a, marker);
+        } else {
+            var sel0 = window.getSelection();
+            var placed = false;
+            if (sel0 && sel0.rangeCount) {
+                var r0 = sel0.getRangeAt(0);
+                if (editor.contains(r0.startContainer) || r0.startContainer === editor) { r0.insertNode(a); placed = true; }
+            }
+            if (!placed) {
+                var tail = document.createElement('p');
+                tail.appendChild(a);
+                editor.appendChild(tail);
+            }
+        }
+        try {
+            var after = document.createRange();
+            after.setStartAfter(a);
+            after.collapse(true);
+            var sel1 = window.getSelection();
+            sel1.removeAllRanges();
+            sel1.addRange(after);
+        } catch (eSel) { /* noop */ }
+        markAsEdited();
+        syncMarkdown();
+        undoManager.saveSnapshot();
+        decorateCanvasEmbeds();
     }
 
     // ========== COMMAND PALETTE ==========
@@ -16495,6 +17192,9 @@ class EditorInstance {
     var COMMAND_PALETTE_ITEMS = [
         // Group: Page
         { group: 'page', action: 'addPage', i18nKey: 'addPage', icon: 'addPage' },
+        // spec 20261208-1235-canvas-as-attachment D6: 「キャンバス: キャンバスを足す」（Page: Add Page の隣 — note の直下に新しいキャンバスを作って
+        // カーソルの所に [[新しいキャンバス]](<id>.canvas) を入れる）。host に作る口がある面だけ（available — Notes の md・サイドパネルの md）
+        { group: 'canvas', action: 'addCanvas', i18nKey: 'addCanvas', icon: 'addCanvas', available: function() { return !!(host && typeof host.createCanvasAuto === 'function'); } },
         // Group: Inline
         { group: 'inline', action: 'bold',          i18nKey: 'bold',          icon: 'bold' },
         { group: 'inline', action: 'italic',        i18nKey: 'italic',        icon: 'italic' },
@@ -16532,6 +17232,7 @@ class EditorInstance {
 
     var COMMAND_PALETTE_GROUPS = {
         page:     function() { return i18n.commandPalettePage     || 'Page'; },
+        canvas:   function() { return i18n.commandPaletteCanvas   || 'Canvas'; },   // spec 20261208-1235-canvas-as-attachment D6
         inline:   function() { return i18n.commandPaletteInline   || 'Inline'; },
         headings: function() { return i18n.commandPaletteHeadings  || 'Headings'; },
         lists:    function() { return i18n.commandPaletteLists     || 'Lists'; },
@@ -16639,6 +17340,7 @@ class EditorInstance {
 
         for (var idx = 0; idx < COMMAND_PALETTE_ITEMS.length; idx++) {
             var item = COMMAND_PALETTE_ITEMS[idx];
+            if (typeof item.available === 'function' && !item.available()) continue;   // spec 20261208-1235 D6: 使えない面では出さない
             var parsed = parseI18nLabel(item.i18nKey);
 
             // Filter: match against label, action name, or shortcut
@@ -17953,6 +18655,13 @@ class EditorInstance {
         _insertPastedMarkdown(linkMd, { isInternal: false, plainText: linkMd });
         return true;
     };
+    // spec 20261208-1235-canvas-as-attachment D8（AC-4「1 回の undo」）: document の drop（別 closure）が、落とした時点の md を undo の
+    // 1 点として積む。host が後から入れるもの（insertSubpageLink・insertFileLink — 複数の batch は 1 件ずつ届く）も、md の中のリンクの
+    // 移動も、1 回の D&D = 1 回の undo で戻る（キャンバス・サブページ・📎 で同じ — 前は D&D で入ったリンクが undo で戻らなかった）
+    this._saveUndoPoint = function() {
+        if (isSourceMode) { return; }
+        undoManager.saveSnapshot();
+    };
     this._toggleSourceMode = function() { toggleSourceMode(); };
     this._showAttachmentsPanel = function(anchorBtn) { showAttachmentsPanel(anchorBtn); };
     this._getMarkdown = function() {
@@ -19111,7 +19820,10 @@ class EditorInstance {
             undoManager.saveSnapshot();
             var dupA = document.createElement('a');
             dupA.setAttribute('href', message.newHref);
-            if (pendingDup.kind === 'file') {
+            if (pendingDup.kind === 'canvas' && pendingDup.el.getAttribute('data-subpage') === 'true') {
+                // spec 20261208-1235（レビュー F7）: md のキャンバスの複製 = 新しいキャンバスのカード（題は元と同じ — 絵は host に頼む）
+                dupA = buildCanvasEmbedAnchor(message.newHref, (canvasEmbedTitleOf(pendingDup.el) || '').trim() || 'Canvas');
+            } else if (pendingDup.kind === 'file') {
                 var newLabel = '📎 ' + (message.newFileName || message.newHref.replace(/^.*\//, ''));
                 dupA.textContent = newLabel;
                 dupA.setAttribute('data-is-file-attachment', 'true');
@@ -19575,18 +20287,24 @@ class EditorInstance {
                         type: 'insertSubpageLink',
                         markdownPath: message.markdownPath,
                         title: message.title,
-                        asBlock: !!message.asBlock   // W3: 複数リンクの batch は 1 行 1 リンク
+                        asBlock: !!message.asBlock,   // W3: 複数リンクの batch は 1 行 1 リンク
+                        canvas: !!message.canvas      // spec 20261208-1235-canvas-as-attachment D8
                     });
                 }
                 return;
             }
-            const spA = document.createElement('a');
-            spA.href = message.markdownPath;
-            spA.textContent = message.title || 'untitled';
-            spA.dataset.markdownPath = message.markdownPath;
-            spA.dataset.subpage = 'true';
-            spA.draggable = true; // TASK-19
-            spA.className = 'link-internal-md link-subpage';
+            // spec 20261208-1235-canvas-as-attachment D8: キャンバス（canvas: true・.canvas の markdownPath）は md のキャンバスのカード
+            //（書き方はサブページと同じ [[題]](x.canvas) — 入れる場所・asBlock の扱いは下の page と同じ道）
+            const spIsCanvas = !!message.canvas || isCanvasEmbedHref(message.markdownPath);
+            const spA = spIsCanvas ? buildCanvasEmbedAnchor(message.markdownPath, message.title || 'untitled') : document.createElement('a');
+            if (!spIsCanvas) {
+                spA.href = message.markdownPath;
+                spA.textContent = message.title || 'untitled';
+                spA.dataset.markdownPath = message.markdownPath;
+                spA.dataset.subpage = 'true';
+                spA.draggable = true; // TASK-19
+                spA.className = 'link-internal-md link-subpage';
+            }
 
             // W3: 複数リンクの batch（host が asBlock を付ける）は 📎 と同じく段落に包んで 1 行 1 リンク
             //（inline のままだと N 件が 1 行に連結される）。単一は従来どおり caret の位置へ inline
@@ -19603,7 +20321,10 @@ class EditorInstance {
                 spSel.getRangeAt(0).startContainer === editor
             ));
             if (spSel && spSel.rangeCount && spSelInEditor) {
-                const spRange = spSel.getRangeAt(0);
+                let spRange = spSel.getRangeAt(0);
+                // spec 20261208-1235（レビュー F1 / F2）: 絵のカード・ほかのリンクの中には入れない（a の中に a — 直列化でリンクが消える）。その後ろへ
+                const spPlaced = placeDropRangeOutsideBlocks(spRange, editor, null, true);
+                if (spPlaced.block) { spRange = spPlaced.range; }
                 spRange.deleteContents();
                 spRange.insertNode(spA);
                 spRange.setStartAfter(spA);
@@ -19663,6 +20384,10 @@ class EditorInstance {
             handleFileSearchResults(message.results, message.query);
         } else if (message.type === 'pageCreatedAtPath') {
             handlePageCreatedAtPath(message.relativePath);
+        } else if (message.type === 'canvasCreatedAtPath') {
+            // spec 20261208-1235-canvas-as-attachment D6: Cmd+/「キャンバスを足す」の返事（サイドパネル宛ては sidePanelMessage で包んで来て、
+            // 持ち主の instance — この editor・outliner.js — がサイドパネルの instance へ渡す）
+            handleCanvasCreatedAtPath(message);
         } else if (message.type === 'droppedPathsResolved') {
             // 2026-09-05 FR-DFI-02: host がフォルダを展開した結果 → 従来の 1 ファイル経路を順に呼ぶ（要求元 instance の host へ）
             var pend = window.__pendingDroppedPathResolutions && window.__pendingDroppedPathResolutions[message.requestId];
@@ -20881,10 +21606,52 @@ class EditorInstance {
         }
     }
     
+    /**
+     * spec 20261208-1235-canvas-as-attachment（レビュー F1 / F2）: D&D の落とす所（caretRangeFromPoint）が、文字を持たない塊（キャンバスの
+     * 絵のカード a.md-canvas-embed・ほかの contenteditable="false"）の中なら、その塊の前（落とした点が塊の上半分）か後ろ（下半分）に置き直す。
+     * 塊の中に選択を残すと、host が後から入れるリンク（insertSubpageLink・insertFileLink など）を Chrome が文書の先頭（H1 の中 — 保存で
+     * リンクが消え、題が変わる）へ入れ、塊の中へ動かしたアンカーは入れ子になる（直列化でリンクが消える）。
+     * withAnchors: ほかのリンク（a）の中も同じに外へ（md の中のリンクを動かすとき — a の中に a を入れない）。
+     * 置き直したときは block（その塊）と before を返す（落とす所の印の位置にも使う）。塊の外ならそのまま
+     */
+    function placeDropRangeOutsideBlocks(range, editorEl, clientY, withAnchors) {
+        if (!range || !editorEl) { return { range: range, block: null, before: false }; }
+        var n = range.startContainer;
+        var el = n && n.nodeType === 3 ? n.parentElement : n;
+        if (!el || el.nodeType !== 1 || !editorEl.contains(el)) { return { range: range, block: null, before: false }; }
+        var block = null;
+        for (var cur = el; cur && cur !== editorEl; cur = cur.parentElement) {
+            var ce = cur.getAttribute ? cur.getAttribute('contenteditable') : null;
+            // 書ける島（表のセル・mermaid / 数式の編集中の source — contenteditable="true"）の中は、その中で決める（外へ出さない）
+            if (ce === 'true') { break; }
+            // いちばん外の塊（書ける島・editor の中だけ）
+            if (ce === 'false') { block = cur; }
+            else if (withAnchors && cur.tagName === 'A') { block = cur; }
+        }
+        if (!block || !block.parentNode) { return { range: range, block: null, before: false }; }
+        var rect = block.getBoundingClientRect();
+        var before = typeof clientY === 'number' && rect.height > 0 && clientY < rect.top + rect.height / 2;
+        var nr = document.createRange();
+        if (before) { nr.setStartBefore(block); } else { nr.setStartAfter(block); }
+        nr.collapse(true);
+        return { range: nr, block: block, before: before };
+    }
+
     function showDragCursor(x, y, targetEditorEl) {
         createDragCursor();
         // Try to get caret position
         const range = document.caretRangeFromPoint(x, y);
+        // spec 20261208-1235（レビュー F1）: 絵のカードなど文字を持たない塊の上では、落とす所（塊の前 / 後ろ — drop と同じ決め方）に出す
+        var dcPlaced = placeDropRangeOutsideBlocks(range, targetEditorEl || editor, y, false);
+        if (dcPlaced.block) {
+            var bRect = dcPlaced.block.getBoundingClientRect();
+            var lineH = Math.min(Math.max(bRect.height, 16), 24);
+            dragCursor.style.left = (dcPlaced.before ? bRect.left : bRect.right) + 'px';
+            dragCursor.style.top = (dcPlaced.before ? bRect.top : bRect.bottom - lineH) + 'px';
+            dragCursor.style.height = lineH + 'px';
+            dragCursor.style.display = 'block';
+            return;
+        }
         if (range) {
             const rect = range.getBoundingClientRect();
             // If rect has valid dimensions, use it
@@ -21208,12 +21975,17 @@ class EditorInstance {
         logger.log('types:', e.dataTransfer?.types);
         
         // Get drop position first
-        const dropRange = document.caretRangeFromPoint(e.clientX, e.clientY);
+        // spec 20261208-1235-canvas-as-attachment（レビュー F1）: 絵のカードなど文字を持たない塊の上に落としたら、その前 / 後ろへ（塊の中に
+        // 選択を残すと host が後から入れるリンクが文書の先頭 = H1 の中へ入る）。rawDropRange = 落とした点そのもの（自分の上に落としたかの判定）
+        const rawDropRange = document.caretRangeFromPoint(e.clientX, e.clientY);
+        const dropRange = placeDropRangeOutsideBlocks(rawDropRange, t.editorEl, e.clientY, false).range;
         if (dropRange) {
             const sel = window.getSelection();
             sel.removeAllRanges();
             sel.addRange(dropRange);
         }
+        // spec 20261208-1235 D8: 1 回の D&D = 1 回の undo（host が後から入れるリンクも含めて — _saveUndoPoint の説明）
+        if (t.instance && typeof t.instance._saveUndoPoint === 'function') { t.instance._saveUndoPoint(); }
 
         // spec 20261207-0012-search-result-links D1: リンクだけの D&D（検索結果のファイル名）→ 落とした位置へ [title](fractal://…)。
         // ファイルは動かさない・複製しない（ほかの経路 = 所有の移し替え・取り込みへ落とさない）。先頭で見る（印がある = リンクだけ）
@@ -21276,6 +22048,26 @@ class EditorInstance {
         try {
             var mixMdRaw = e.dataTransfer ? e.dataTransfer.getData('application/x-fractal-tree-md') : '';
             var mixFileRaw = e.dataTransfer ? e.dataTransfer.getData('application/x-fractal-tree-file') : '';
+            // spec 20261208-1235-canvas-as-attachment D8: ツリーのキャンバス（x-fractal-tree-canvas — 1 件でも複数でも・md / 添付と混ざっても）は
+            // 結合 batch（attachTreeItemsToMdBatch）を 1 回 — host が同じ note = md のキャンバスに（ツリーから外す）/ 別の note = 複製（D8）。
+            // 1 件だけのキャンバスも同じ口（host の transferOne が 1 件の道 — treeCanvasItemToMdEditor）
+            var mixCanvasRaw = e.dataTransfer ? e.dataTransfer.getData('application/x-fractal-tree-canvas') : '';
+            if (mixCanvasRaw) {
+                var mixCv = null, mixMd0 = null, mixFile0 = null;
+                try { mixCv = JSON.parse(mixCanvasRaw); } catch (err) { mixCv = null; }
+                try { mixMd0 = mixMdRaw ? JSON.parse(mixMdRaw) : null; } catch (err) { mixMd0 = null; }
+                try { mixFile0 = mixFileRaw ? JSON.parse(mixFileRaw) : null; } catch (err) { mixFile0 = null; }
+                var cvItems = window.__batchPayload.mergeTreeItemsBySeq(
+                    window.__batchPayload.extractBatchItems(mixMd0).filter(function(x) { return x && x.id && x.filePath; }),
+                    window.__batchPayload.extractBatchItems(mixFile0).filter(function(x) { return x && x.id; }),
+                    null, null,
+                    window.__batchPayload.extractBatchItems(mixCv).filter(function(x) { return x && x.id; }));
+                window.__notesTreeCanvasDropConsumed = true;   // ツリーの dragend:「キャンバスを外した」の知らせを出さない（受け取った）
+                if (cvItems.length > 0 && typeof targetHost.attachTreeItemsToMdBatch === 'function') {
+                    targetHost.attachTreeItemsToMdBatch(cvItems);
+                }
+                return;
+            }
             if (mixMdRaw && mixFileRaw) {
                 var mixMd = null, mixFile = null;
                 try { mixMd = JSON.parse(mixMdRaw); } catch (err) { mixMd = null; }
@@ -21361,7 +22153,8 @@ class EditorInstance {
                 try { onaPayload = JSON.parse(onaRaw); } catch (err) { onaPayload = null; }
                 var onaTypes = Array.from((e.dataTransfer && e.dataTransfer.types) || []);
                 var onaIcon = onaTypes.indexOf('application/x-fractal-out-node-file') >= 0 ||
-                    onaTypes.indexOf('application/x-fractal-out-node-page') >= 0;
+                    onaTypes.indexOf('application/x-fractal-out-node-page') >= 0 ||
+                    onaTypes.indexOf('application/x-fractal-out-node-canvas') >= 0;   // spec 20261208-1235 D8
                 var onaMulti = !!(onaPayload && Array.isArray(onaPayload.items) && onaPayload.items.length > 0);
                 if (onaPayload && onaPayload.v === 1 && onaPayload.outFileKey && onaPayload.nodeId && (onaMulti || !onaIcon)) {
                     if (typeof targetHost.attachOutNodeAssetsToMd === 'function') {
@@ -21390,6 +22183,18 @@ class EditorInstance {
                 }
                 return;
             }
+            // spec 20261208-1235-canvas-as-attachment D8: outliner のキャンバスのノードのアイコン → この md のキャンバス（page node と同じ道 —
+            // 同じ note = そのキャンバスを指してノードから外す / 別の note = 写す / linkedfd = 複製。値は host が disk のノードから読む）
+            var oncRaw = e.dataTransfer ? e.dataTransfer.getData('application/x-fractal-out-node-canvas') : '';
+            if (oncRaw) {
+                var oncPayload = null;
+                try { oncPayload = JSON.parse(oncRaw); } catch (err) { /* ignore */ }
+                if (oncPayload && oncPayload.outFileKey && oncPayload.nodeId &&
+                    typeof targetHost.importOutCanvasNodeToMd === 'function') {
+                    targetHost.importOutCanvasNodeToMd(oncPayload);
+                }
+                return;
+            }
             // md リンク 2 種（📎 file / subpage）
             var selfMdPath = (t.instance.host && t.instance.host.filePath) ||
                 (t.instance.options && t.instance.options.filePath) || '';
@@ -21402,13 +22207,20 @@ class EditorInstance {
             var dragAnchors = (_draggingMdAnchors || []).filter(function(x) { return x && t.editorEl.contains(x); });
             if ((mflRaw || mspRaw) && dragAnchors.length > 0) {
                 _draggingMdAnchors = null; // one-shot 消費
-                var dropInsideDragged = !!dropRange && dragAnchors.some(function(x) { return x.contains(dropRange.startContainer); });
-                if (dropRange && !dropInsideDragged) {
+                // 自分（掴んだアンカー）の上に落とした = 動かさない（落とした点そのもので見る）
+                var dropInsideDragged = !!rawDropRange && dragAnchors.some(function(x) { return x.contains(rawDropRange.startContainer); });
+                // spec 20261208-1235（レビュー F2）: ほかのカード・リンク（a）の中に落としたら、その前 / 後ろへ（a の中に a を入れない —
+                // 直列化で動かしたリンクが消え、相手の題が変わる）
+                var mvPlaced = rawDropRange ? placeDropRangeOutsideBlocks(rawDropRange, t.editorEl, e.clientY, true) : null;
+                var mvDropRange = mvPlaced ? mvPlaced.range : null;
+                // 絵のカードの上に落とした = そのカードの行の前 / 後ろの行へ（カードどうしを 1 行に詰めない — 複数のリンクと同じ 1 行 1 リンク）
+                var mvOntoCard = !!(mvPlaced && mvPlaced.block && mvPlaced.block.classList && mvPlaced.block.classList.contains('md-canvas-embed'));
+                if (mvDropRange && !dropInsideDragged) {
                     // 移動元ブロック（li/p）を記録 — 移動後に殻なら掃除
                     var mvSrcBlocks = dragAnchors.map(function(x) { return x.parentElement ? x.parentElement.closest('li, p') : null; });
-                    var mvLast = dragAnchors.length === 1
-                        ? moveMdAnchorToCaret(dragAnchors[0], dropRange)
-                        : moveMdAnchorsAsLines(dragAnchors, dropRange, t.editorEl);
+                    var mvLast = dragAnchors.length === 1 && !mvOntoCard
+                        ? moveMdAnchorToCaret(dragAnchors[0], mvDropRange)
+                        : moveMdAnchorsAsLines(dragAnchors, mvDropRange, t.editorEl);
                     // caret を（最後に動かした）アンカー / 行の後ろへ
                     var mvR = document.createRange();
                     mvR.setStartAfter(mvLast);
@@ -22652,6 +23464,7 @@ class EditorInstance {
             if (fvClip && fvClip.folderLinkId && Array.isArray(fvClip.relPaths) && fvClip.relPaths.length > 0 && clipMdPath) {
                 // フォルダは md 本文に置けない（D&D と同じ不受理）。clipboard に isDir は無いので host が 1 件ずつ数える
                 if (typeof clipBridge.folderViewMoveIntoMdBatch === 'function') {
+                    undoManager.saveSnapshot();   // spec 20261208-1235 D8: 1 回の貼り付け = 1 回の undo（host が後から入れるリンクも — D&D と同じ）
                     clipBridge.folderViewMoveIntoMdBatch(fvClip.folderLinkId, fvClip.relPaths, clipMdPath, 'copy');
                 }
                 return;
@@ -22660,6 +23473,7 @@ class EditorInstance {
             var treeClip = clipBp.readHtmlClipMeta(html, clipBp.TREE_CLIP_ATTR);
             if (treeClip && Array.isArray(treeClip.items) && treeClip.items.length > 0) {
                 if (typeof clipBridge.pasteTreeClip === 'function') {
+                    undoManager.saveSnapshot();   // spec 20261208-1235 D8: 1 回の貼り付け = 1 回の undo（上と同じ）
                     clipBridge.pasteTreeClip({ items: treeClip.items, isCut: !!treeClip.isCut },
                         { kind: 'md', sidePanelFilePath: clipInSidePanel ? clipMdPath : null });
                 }
@@ -22679,8 +23493,9 @@ class EditorInstance {
                 if (metaMatch) {
                     const meta = JSON.parse(decodeURIComponent(metaMatch[1]));
                     const nodes = (meta && meta.nodes) || [];
+                    // spec 20261208-1235-canvas-as-attachment D8: ノードのキャンバス（canvasId）も添付 — host が写して [[題]](x.canvas) にする
                     const hasAssets = nodes.some(n =>
-                        (n.isPage && n.pageId) || n.filePath || (n.images && n.images.length));
+                        (n.isPage && n.pageId) || n.filePath || (n.images && n.images.length) || n.canvasId);
                     if (hasAssets) {
                         // caret snapshot (TASK-B4 / review MED-2): 既存 pasteWithAssetCopy 経路
                         // (:17726-17740) と同じ。無いと async 受信が editor.focus() フォール

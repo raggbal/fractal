@@ -349,7 +349,8 @@ test.describe('canvas in Notes', () => {
         await expect(page.locator('.canvas-container .canvas-link-title', { hasText: 'メモ' })).toHaveCount(1);
         expect(handled.filter((m) => m.type === 'notifyError')).toEqual([]);
 
-        // 対: canvas を含む選択を canvas 以外（outliner）へ落とすと、canvas は外して 1 回だけ知らせる（黙って落とさない）
+        // 対: canvas を含む選択を outliner へ落とすと、canvas も運ぶ（spec 20261208-1235-canvas-as-attachment D8 — ノードのキャンバスになる。
+        // 前の版は canvas を外して知らせていた）。外すのは .out だけで、知らせは 1 回（黙って落とさない）
         await page.locator(`#notesFileList [data-item-id="${outId}"]`).click();
         await env.pump();
         await expect(page.locator('.outliner-container')).toBeVisible();
@@ -369,11 +370,17 @@ test.describe('canvas in Notes', () => {
             const end = new DragEvent('dragend', { bubbles: true });
             Object.defineProperty(end, 'dataTransfer', { value: { dropEffect: 'copy', getData: () => '' } });
             src.dispatchEvent(end);
-            return api.notesMessages.filter((m: any) => m.type === 'notifyError').map((m: any) => m.message);
+            return {
+                errors: api.notesMessages.filter((m: any) => m.type === 'notifyError').map((m: any) => m.message),
+                batch: api.notesMessages.filter((m: any) => m.type === 'notesImportTreeItemsBatch').map((m: any) => m.items.map((it: any) => it.kind)),
+            };
         }, { mdId });
-        // 選択は .out（クリックで開いた行）+ md + canvas。通知は 1 回にまとめる（.out の分と canvas の分）
-        expect(notified).toHaveLength(1);
-        expect(notified[0]).toContain('1 canvas file(s) skipped — canvases cannot be dropped here.');
+        // 選択は .out（クリックで開いた行）+ md + canvas。md と canvas は結合 batch 1 回で（ツリーの並び順 — 新しい canvas は先頭）運び、
+        // .out の分だけ 1 回知らせる
+        expect(notified.batch).toEqual([['canvas', 'md']]);
+        expect(notified.errors).toHaveLength(1);
+        expect(notified.errors[0]).toContain('1 outline file(s) skipped');
+        expect(notified.errors[0]).not.toContain('canvas');
     });
 
     test('AC-5: フォルダビュー（linkedfd）を開くと canvas は隠れ（1 面ずつ）、編集中の付箋の文字も保存される', async ({ page }) => {

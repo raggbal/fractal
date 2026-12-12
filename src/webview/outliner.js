@@ -1322,12 +1322,13 @@ var Outliner = (function() {
                 var isTreeMdDrop = isTreeMdDragEvent(e);
                 // FR-TF-05a (§4d): ツリー file item drop も files drop と同じ位置解決経路で受ける。
                 var isTreeFileDrop = isTreeFileDragEvent(e);
+                var isTreeCanvasDrop = isTreeCanvasDragEvent(e);   // spec 20261208-1235-canvas-as-attachment D8
                 // FR-TF-20 (§4n): md 📎 file リンク / subpage リンクの drop も同じ位置解決経路で受ける。
                 var isMdFlDrop = isMdFileLinkDragEvent(e);
                 var isMdSpDrop = !isMdFlDrop && isMdSubpageDragEvent(e);
                 var isFvDrop = isFolderViewEntryDragEvent(e);   // 2026-09-05 R28: linkedfd の entry → outliner 面
                 var isLinkOnlyDrop = isLinkOnlyDragEvent(e);   // spec 20261207-0012: リンクだけの D&D（検索結果のファイル名）
-                if (!isAnyFilesDragEvent(e) && !isTreeFileDrop && !isTreeMdDrop && !isMdFlDrop && !isMdSpDrop && !isFvDrop && !isLinkOnlyDrop) { return; }
+                if (!isAnyFilesDragEvent(e) && !isTreeFileDrop && !isTreeMdDrop && !isTreeCanvasDrop && !isMdFlDrop && !isMdSpDrop && !isFvDrop && !isLinkOnlyDrop) { return; }
                 e.preventDefault();
                 e.stopPropagation(); // bubble 段の既存 handler との重複処理を防ぐ（本 handler が一元処理点）
                 clearDropZoneHighlight();
@@ -1369,6 +1370,8 @@ var Outliner = (function() {
                     handleLinkOnlyDrop(e, targetId, pos, linkInto);
                 } else if (isFvDrop) {
                     handleFolderViewEntriesDrop(e, targetId, pos);
+                } else if (isTreeCanvasDrop) {
+                    handleTreeCanvasDrop(e, targetId, pos);   // キャンバスが入っていれば md / 添付と混ざっても結合 batch 1 回
                 } else if (isTreeMdDrop && isTreeFileDrop) {
                     handleTreeItemsMixedDrop(e, targetId, pos);
                 } else if (isTreeMdDrop) {
@@ -1394,7 +1397,8 @@ var Outliner = (function() {
             //   mindmap では発火させない（二重発火 → targetNodeId=null で誤ノード化を防ぐ）。
             if (VIEW_MODE === 'mindmap') { return; }
             // FR-B08: ファイルツリー md item のドラッグを受理（preventDefault しないと drop が発火しない）
-            if (isTreeMdDragEvent(e)) {
+            // spec 20261208-1235-canvas-as-attachment D8: ツリーのキャンバスも
+            if (isTreeMdDragEvent(e) || isTreeCanvasDragEvent(e)) {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'copy';
                 treeEl.classList.add('outliner-tree-drop-zone-active');
@@ -1520,7 +1524,7 @@ var Outliner = (function() {
                 if (VIEW_MODE === 'mindmap') { return null; }
                 var t = e.target;
                 if (!t || t.nodeType !== 1 || !t.closest) { return null; }
-                if (t.closest('.outliner-page-icon, .outliner-file-icon, a[href]')) { return null; }
+                if (t.closest('.outliner-page-icon, .outliner-canvas-icon, .outliner-file-icon, a[href]')) { return null; }   // canvas: spec 20261208-1235 D7
                 // spec 20261211-1033 D8: 選んだ DB リンクのセルの chip の Cmd/Ctrl+クリック = 相手の行を新しいタブで（行の選択にしない）
                 if (t.closest('.outliner-dblink-chip') && dbLinkChipJumpTarget(e)) { return null; }
                 var nodeEl = t.closest('.outliner-node[data-id]');
@@ -1882,6 +1886,41 @@ var Outliner = (function() {
         if (typeof notesBridgeForFile.notesImportTreeFileAtPositionBatch === 'function') {
             notesBridgeForFile.notesImportTreeFileAtPositionBatch(
                 fileIds, outFileId, targetNodeId || null, position || null);
+        }
+    }
+
+    /** spec 20261208-1235-canvas-as-attachment D8: Notes ファイルツリーのキャンバスのドラッグ（notes-file-panel.js の dragstart が
+     *  application/x-fractal-tree-canvas を setData — `{id}` / `{v:1, items}`）。drop は md の項目（→ page node）と同じ規則で、
+     *  同じ note = ノードのキャンバスにしてツリーから外す（移動）/ 別の note = 複製（host — treeCanvasImportIntoOut）。
+     *  1 件 = notesImportCanvasIntoOut、複数・md / 添付と混ざった = 結合 batch（notesImportTreeItemsBatch — 件数ゲートを合計で 1 回） */
+    var TREE_CANVAS_MIME = 'application/x-fractal-tree-canvas';
+    function isTreeCanvasDragEvent(e) {
+        return !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).indexOf(TREE_CANVAS_MIME) >= 0);
+    }
+    function handleTreeCanvasDrop(e, targetNodeId, position) {
+        var rawC = '', rawMd = '', rawF = '';
+        try { rawC = e.dataTransfer.getData(TREE_CANVAS_MIME) || ''; } catch (err) { /* ignore */ }
+        try { rawMd = e.dataTransfer.getData(TREE_MD_MIME) || ''; } catch (err) { /* ignore */ }
+        try { rawF = e.dataTransfer.getData(TREE_FILE_MIME) || ''; } catch (err) { /* ignore */ }
+        var pC = null, pMd = null, pF = null;
+        try { pC = rawC ? JSON.parse(rawC) : null; } catch (err) { pC = null; }
+        try { pMd = rawMd ? JSON.parse(rawMd) : null; } catch (err) { pMd = null; }
+        try { pF = rawF ? JSON.parse(rawF) : null; } catch (err) { pF = null; }
+        window.__notesTreeCanvasDropConsumed = true;   // ツリーの dragend:「キャンバスを外した」の知らせを出さない（受け取った）
+        var notesBridgeCv = window.notesHostBridge;
+        var outFileIdCv = (typeof notesFilePanel !== 'undefined' && notesFilePanel.getCurrentOutFileId)
+            ? notesFilePanel.getCurrentOutFileId() : null;
+        if (!notesBridgeCv || !outFileIdCv) return;
+        var bp = window.__batchPayload;
+        var items = bp.mergeTreeItemsBySeq(bp.extractBatchItems(pMd), bp.extractBatchItems(pF), null, null, bp.extractBatchItems(pC))
+            .filter(function(it) { return !(it.kind === 'md' && it.id === outFileIdCv); });
+        if (items.length === 0) return;
+        if (items.length === 1 && items[0].kind === 'canvas' && typeof notesBridgeCv.notesImportCanvasIntoOut === 'function') {
+            notesBridgeCv.notesImportCanvasIntoOut(items[0].id, outFileIdCv, targetNodeId || null, position || null);
+            return;
+        }
+        if (typeof notesBridgeCv.notesImportTreeItemsBatch === 'function') {
+            notesBridgeCv.notesImportTreeItemsBatch(items, outFileIdCv, targetNodeId || null, position || null);
         }
     }
 
@@ -2560,6 +2599,9 @@ var Outliner = (function() {
                     handleTreeFileDrop: function (e, targetNodeId, position) { return handleTreeFileDrop(e, targetNodeId, position); },
                     // §4-2 rev2（TASK-45）: 種別混在の結合 drop（mindmap 面も同じ 1 回の結合 bridge へ）
                     handleTreeItemsMixedDrop: function (e, targetNodeId, position) { return handleTreeItemsMixedDrop(e, targetNodeId, position); },
+                    // spec 20261208-1235-canvas-as-attachment D8: ツリーのキャンバス（mindmap 面も outliner と同じ口）
+                    isTreeCanvasDragEvent: function (e) { return isTreeCanvasDragEvent(e); },
+                    handleTreeCanvasDrop: function (e, targetNodeId, position) { return handleTreeCanvasDrop(e, targetNodeId, position); },
                     handleMdFileLinkDrop: function (e, targetNodeId, position) { return handleMdFileLinkDrop(e, targetNodeId, position); },
                     handleMdSubpageDrop: function (e, targetNodeId, position) { return handleMdSubpageDrop(e, targetNodeId, position); },
                     // FR-MMC (sprint 20260812-110538, ADRL-0056): mindmap の cmd+c/x/v は
@@ -2634,6 +2676,12 @@ var Outliner = (function() {
                     openAttachedFile: function (nodeId) { openAttachedFileFromNode(nodeId); },
                     // cmd+enter で md 未添付 node を @page 相当で md 作成+添付する（sidepanel は openPage で開く）
                     makePage: function (nodeId) { if (typeof makePage === 'function') makePage(nodeId); },
+                    // spec 20261208-1235-canvas-as-attachment D5 / D7: ノードのキャンバス（アイコンのクリック・Cmd/Ctrl 単独のクリック・ダブルクリック =
+                    // 今のタブ / Cmd/Ctrl+Shift+クリック・中ボタン・Cmd+/ = 新しいタブ — 2026-12-13 の改め。outliner と同じ openNodeCanvas）。
+                    // canvasIdOf = 欄の読み方（正典 OutlinerModel.canvasIdOf）
+                    openCanvas: function (nodeId, newTab) { openNodeCanvas(nodeId, !!newTab); },
+                    canvasIdOf: function (node) { return OutlinerModel.canvasIdOf(node); },
+                    canvasIconSvg: function () { return CANVAS_ICON_SVG; },
                     // FR-MM-FD: mindmap の外部ファイル D&D は outliner の drop 機構を ctx フックで共有する
                     //   （ADRL-0001: 重い drop ロジック= FileReader/triage/サイズ制限/streaming を複製しない）。
                     //   これらは Outliner IIFE 内 module-local なので、closure を ctx 経由で mindmap に渡す。
@@ -3655,7 +3703,7 @@ var Outliner = (function() {
      *  drag = D&D の掴み: mousedown を止めると drag が始まらない（Chromium で実測）ので止めない */
     function tableCellControlOf(t, cellEl) {
         if (!t || !t.closest) return null;
-        var c = t.closest('.outliner-bullet, .outliner-page-icon, .outliner-file-icon, .outliner-images');
+        var c = t.closest('.outliner-bullet, .outliner-page-icon, .outliner-canvas-icon, .outliner-file-icon, .outliner-images');
         if (c && cellEl.contains(c)) return { el: c, drag: true };
         // spec 20261207-1300: 右端のボタン（カレンダー・時刻・▾）も。選択モードで押しても focus は受け口のまま（mousedown を止める）。
         // 止めても click は届き、native の picker は開く（Chromium で実測。showPicker() は使わない — L-20261106-native-date-input）
@@ -8112,6 +8160,53 @@ var Outliner = (function() {
             el.appendChild(pageIcon);
         }
 
+        // キャンバスのアイコン（spec 20261208-1235-canvas-as-attachment D5 / D7 — ページのノードと同じ形。欄 canvasId）。
+        // クリック・Cmd(Ctrl) 単独のクリック = 今のタブ（戻るで outliner へ）/ Cmd(Ctrl)+Shift+クリック・中ボタン = 新しいタブ
+        // （2026-12-13 の改め — 📄・📎 のアイコンと同じ FR-CT-03 rev2 / ADRL-0112 の修飾）。
+        // アイコンを掴む D&D = x-fractal-out-node-canvas（ツリー・md へ — page の 📄 と同じ）
+        var nodeCanvasId = OutlinerModel.canvasIdOf(node);
+        if (nodeCanvasId && !node.isPage) {
+            var canvasIcon = document.createElement('div');
+            canvasIcon.className = 'outliner-canvas-icon';
+            canvasIcon.innerHTML = CANVAS_ICON_SVG;   // 固定の svg（中身の文字を入れない）
+            canvasIcon.setAttribute('title', i18n.outlinerOpenCanvas || 'Open Canvas');
+            canvasIcon.addEventListener('click', function(e) {
+                e.stopPropagation();
+                e.preventDefault();
+                openNodeCanvas(node.id, (e.metaKey || e.ctrlKey) && e.shiftKey);
+            });
+            canvasIcon.addEventListener('mousedown', function(e) { if (e.button === 1) { e.preventDefault(); } });
+            canvasIcon.addEventListener('auxclick', function(e) {
+                if (e.button !== 1) { return; }
+                e.stopPropagation();
+                e.preventDefault();
+                openNodeCanvas(node.id, true);
+            });
+            if (isNotesMode()) {
+                canvasIcon.draggable = true;
+                canvasIcon.style.cursor = 'grab';
+                canvasIcon.addEventListener('dragstart', function(e) {
+                    e.stopPropagation(); // bullet/node の dragstart（並べ替え）に流さない
+                    e.dataTransfer.effectAllowed = 'copyMove';
+                    try {
+                        e.dataTransfer.setData('application/x-fractal-out-node-canvas', JSON.stringify({
+                            outFileKey: currentOutFileKey,
+                            nodeId: node.id,
+                            canvasId: OutlinerModel.canvasIdOf(node),
+                            title: node.text || '',
+                        }));
+                    } catch (err) { /* ignore */ }
+                    // 添付 payload（kind 'canvas'）も積む — ツリーの行・余白・フォルダの中は添付の道（notesRegisterNodeAssets）で受ける。
+                    // 複数選択中は選択集合全体（page の 📄 と同じ関数）
+                    setIconAssetsPayload(e, node);
+                });
+                canvasIcon.addEventListener('dragend', function() {
+                    removeDropIndicator();
+                });
+            }
+            el.appendChild(canvasIcon);
+        }
+
         // ファイルアイコン
         if (node.filePath) {
             var fileIcon = document.createElement('div');
@@ -8377,7 +8472,7 @@ var Outliner = (function() {
             // Files D&D と同じ補助線（before/after/child）を出す（zone 点線と共存）。
             // drop 側（capture handler :1197）が同じしきい値で位置解決する = 表示=挿入の一致。
             // spec 20261207-0012: リンクだけの D&D（検索結果のファイル名）も同じ補助線（中央 = そのノードの文字へ）
-            if (isTreeMdDragEvent(e) || isTreeFileDragEvent(e) || isMdFileLinkDragEvent(e) || isMdSubpageDragEvent(e) || isLinkOnlyDragEvent(e)) {
+            if (isTreeMdDragEvent(e) || isTreeFileDragEvent(e) || isTreeCanvasDragEvent(e) || isMdFileLinkDragEvent(e) || isMdSubpageDragEvent(e) || isLinkOnlyDragEvent(e)) {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'copy';
                 var rectT = el.getBoundingClientRect();
@@ -9096,6 +9191,7 @@ var Outliner = (function() {
                 pageId: nd.pageId || null,
                 images: (nd.images && nd.images.length > 0) ? nd.images.slice() : [],
                 filePath: nd.filePath || null,
+                canvasId: OutlinerModel.canvasIdOf(nd),   // spec 20261208-1235-canvas-as-attachment D5 / D8
                 collapsed: !!nd.collapsed,
                 // Phase F2: 列値も保持 (paste 時に同一 outliner なら復元)
                 columnValues: nd.columnValues ? JSON.parse(JSON.stringify(nd.columnValues)) : null,
@@ -9133,6 +9229,7 @@ var Outliner = (function() {
                 pageId: nd.pageId || null,
                 images: (nd.images && nd.images.length > 0) ? nd.images.slice() : [],
                 filePath: nd.filePath || null,
+                canvasId: OutlinerModel.canvasIdOf(nd),   // spec 20261208-1235-canvas-as-attachment D5 / D8
                 // Mindmap の copy / cut・複製もこの形: 列の値（Gantt の日付）と依存関係を getSelectedNodesData と同じく運ぶ
                 columnValues: nd.columnValues ? JSON.parse(JSON.stringify(nd.columnValues)) : null,
                 id: nd.id,
@@ -9385,7 +9482,7 @@ var Outliner = (function() {
 
         // 内部クリップボードにページノードまたは画像が含まれるか判定
         var hasMetadataInClipboard = clipNodes && clipNodes.some(function(cn) {
-            return cn.isPage || (cn.images && cn.images.length > 0) || cn.filePath;
+            return cn.isPage || (cn.images && cn.images.length > 0) || cn.filePath || !!OutlinerModel.canvasIdOf(cn);   // canvas: spec 20261208-1235
         });
 
         // 単一行かつメタデータなし: 現在ノードの選択範囲を置換 (or カーソル位置に挿入)
@@ -9600,6 +9697,22 @@ var Outliner = (function() {
                         host.copyImagesCross(clipImages, text, newNode.id, false);
                     }
                 }
+                // spec 20261208-1235-canvas-as-attachment D5 / D8: ノードのキャンバス（page と同じ規則 — 1 つのノードにはどちらか 1 つ）。
+                // cut = 同じ id（別のファイルなら host が運ぶ — 別の note へは写す）/ copy・Duplicate = 新しい id で写す（画像・ファイルも）。
+                // host が決めた id が違えば updateNodeCanvasId（null = 写せない — ノードから外す）。写す口の無い面（単体の outliner）の
+                // copy はキャンバスを付けない（2 つのノードが 1 つのキャンバスを持たない — 1:1）
+                var clipCanvasId = !(clipNode.isPage && clipNode.pageId) ? OutlinerModel.canvasIdOf(clipNode) : null;
+                if (clipCanvasId) {
+                    var canCarryCanvas = typeof host.handleCanvasAssetCross === 'function';
+                    if (isCut) {
+                        newNode.canvasId = clipCanvasId;
+                        if (isCrossFile && canCarryCanvas) { host.handleCanvasAssetCross(clipCanvasId, null, text, newNode.id, true); }
+                    } else if (canCarryCanvas) {
+                        var newCanvasId = OutlinerModel.generateCanvasId();
+                        newNode.canvasId = newCanvasId;
+                        host.handleCanvasAssetCross(clipCanvasId, newCanvasId, text, newNode.id, false);
+                    }
+                }
                 // filePath 処理 (isPage と filePath は相互排他的なので独立分岐)
                 if (clipNode.filePath) {
                     // page コピーと同じパターン: まず filePath を即座に設定
@@ -9748,6 +9861,8 @@ var Outliner = (function() {
             if (pn.images && pn.images.length > 0) { newNode.images = pn.images.slice(); }
             if (pn.filePath) { newNode.filePath = pn.filePath; }
             if (pn.isPage && pn.pageId) { newNode.isPage = true; newNode.pageId = pn.pageId; }
+            // spec 20261208-1235-canvas-as-attachment D8: md のキャンバスの行 → キャンバスのノード（host が写した id — note の直下）
+            else if (OutlinerModel.canvasIdOf(pn)) { newNode.canvasId = OutlinerModel.canvasIdOf(pn); }
             levelToLastId[level] = newNode.id;
             lastId = newNode.id;
             for (var cl = level + 1; cl <= 10; cl++) { delete levelToLastId[cl]; }
@@ -9929,6 +10044,9 @@ var Outliner = (function() {
                     if (!pageNode) return;
                     if (pageNode.isPage) {
                         openPage(nodeId);
+                    } else if (OutlinerModel.canvasIdOf(pageNode)) {
+                        // spec 20261208-1235-canvas-as-attachment D7: キャンバスのノード = キャンバスを開く（今のタブ — ページを作らない）
+                        openNodeCanvas(nodeId, false);
                     } else if (pageNode.filePath) {
                         // FR-OL-CMDENTER-1: file 添付ノードを外部アプリで開く
                         openAttachedFileFromNode(nodeId);
@@ -9947,6 +10065,14 @@ var Outliner = (function() {
                 // @page チェック (Enter確定時)
                 if (model.checkPageTrigger(nodeId)) {
                     makePage(nodeId);
+                    renderTree();
+                    focusNode(nodeId);
+                    scheduleSyncToHost();
+                    return;
+                }
+                // spec 20261208-1235-canvas-as-attachment D6: @canvas（@page と同じ打ち方 — 文字を外してキャンバスを付ける）
+                if (canMakeCanvas(node) && model.checkCanvasTrigger(nodeId)) {
+                    makeCanvas(nodeId);
                     renderTree();
                     focusNode(nodeId);
                     scheduleSyncToHost();
@@ -10020,6 +10146,12 @@ var Outliner = (function() {
                     model.updateText(nodeId, currentText);
                     if (model.checkPageTrigger(nodeId)) {
                         makePage(nodeId);
+                        renderTree();
+                        focusNode(nodeId);
+                        scheduleSyncToHost();
+                    } else if (canMakeCanvas(model.getNode(nodeId)) && model.checkCanvasTrigger(nodeId)) {
+                        // spec 20261208-1235-canvas-as-attachment D6: @canvas（Space 確定 — @page と同じ）
+                        makeCanvas(nodeId);
                         renderTree();
                         focusNode(nodeId);
                         scheduleSyncToHost();
@@ -10428,11 +10560,14 @@ var Outliner = (function() {
         // 何もしない（キーは外へ通す — L-20261202-key-routing-across-panes）。押し続けた repeat はキーを止めるだけで開き直さない（開くたびに
         // サイドパネルの md を読み直して作り直し、戻る履歴を消していた）
         if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === '/') {   // e.key だけ（md のアクションパレットと同じ — e.code は配列で別の字）
-            if ((node.isPage && node.pageId) || node.filePath) {
+            // spec 20261208-1235-canvas-as-attachment D7: キャンバスのノード = 新しいタブで開く（キャンバスはサイドパネルで開けない — 今の画面を
+            // 残して開く代わり）。page と同じく repeat は開き直さない
+            var slashCanvas = !(node.isPage && node.pageId) ? OutlinerModel.canvasIdOf(node) : null;
+            if ((node.isPage && node.pageId) || node.filePath || slashCanvas) {
                 e.preventDefault();
                 e.stopPropagation();
                 if (e.repeat) { return; }
-                if (node.isPage && node.pageId) { openPage(nodeId); } else { openAttachedFileFromNode(nodeId); }
+                if (node.isPage && node.pageId) { openPage(nodeId); } else if (slashCanvas) { openNodeCanvas(nodeId, true); } else { openAttachedFileFromNode(nodeId); }
             }
             return;
         }
@@ -10491,7 +10626,8 @@ var Outliner = (function() {
                                 isPage: node.isPage || false,
                                 pageId: node.pageId || null,
                                 images: (node.images && node.images.length > 0) ? node.images.slice() : [],
-                                filePath: node.filePath || null
+                                filePath: node.filePath || null,
+                                canvasId: OutlinerModel.canvasIdOf(node)   // spec 20261208-1235 D8: キャンバスも（複数選択の getSelectedNodesData と同じ）
                             }];
                             var copyIdCS = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
                             // W9: カーソルを置いただけの単一 copy にも nodeIds を載せる（無いと linkedfd の cmd+v が何もしない）
@@ -10542,7 +10678,8 @@ var Outliner = (function() {
                                 isPage: node.isPage || false,
                                 pageId: node.pageId || null,
                                 images: (node.images && node.images.length > 0) ? node.images.slice() : [],
-                                filePath: node.filePath || null
+                                filePath: node.filePath || null,
+                                canvasId: OutlinerModel.canvasIdOf(node)   // spec 20261208-1235 D8: キャンバスも（copy と同じ）
                             }];
                             var copyIdXS = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
                             writeClipboardWithHtml(cutSingleText, cutSingleNodesData, true, copyIdXS, [nodeId]);
@@ -10557,12 +10694,14 @@ var Outliner = (function() {
                             host.saveOutlinerClipboard(cutSingleText, true, cutSingleNodesData);
                             saveSnapshot();
                             // W9: 添付（page / 画像 / ファイル）を外したらアイコンを描き直す（残すと元に添付が見えたまま）
-                            var hadAssetXS = !!(node.isPage || node.filePath || (node.images && node.images.length > 0));
+                            var hadAssetXS = !!(node.isPage || node.filePath || (node.images && node.images.length > 0) || OutlinerModel.canvasIdOf(node));
                             // カット: ページ属性とテキストを除去（ノード自体は残す）
                             if (node.isPage) {
                                 node.isPage = false;
                                 node.pageId = null;
                             }
+                            // spec 20261208-1235 D8: キャンバスもページと同じく外す（貼り付け先へ運ぶ — 残すと 2 か所が同じキャンバスを指す）
+                            model.removeCanvas(nodeId);
                             if (node.images && node.images.length > 0) {
                                 node.images = [];
                             }
@@ -10995,6 +11134,48 @@ var Outliner = (function() {
         }
         renderTree();
         scheduleSyncToHost();
+    }
+
+    // --- キャンバス（spec 20261208-1235-canvas-as-attachment D5 / D6 / D7）---
+    //   欄 canvasId（ページとは別の欄 — 1 つのノードにはどちらか 1 つ）。作る・外すは makePage / removePage と同じ順（webview がノードの欄を
+    //   書き、host が note の直下に <canvasId>.canvas を作る — 外すはノードから外すだけでファイルは残す）。1 操作 = undo 1 回
+
+    /** ツリーのキャンバスと同じアイコン（固定の svg） */
+    var CANVAS_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="6.5" y="6.5" width="4.5" height="4.5" rx="0.5"/><rect x="13" y="13" width="4.5" height="4.5" rx="0.5"/><path d="M11 9h3.5a1 1 0 0 1 1 1v3"/></svg>';
+
+    /** このノードにキャンバスを付けられるか（ページ・キャンバスが無く、host に作る口がある — 単体の outliner では出さない） */
+    function canMakeCanvas(node) {
+        return !!(node && !node.isPage && !node.pageId && !OutlinerModel.canvasIdOf(node) && host && typeof host.makeCanvas === 'function');
+    }
+
+    function makeCanvas(nodeId) {
+        var node = model.getNode(nodeId);
+        if (!canMakeCanvas(node)) { return; }
+        saveSnapshot();
+        var canvasId = model.makeCanvas(nodeId);
+        if (!canvasId) { return; }
+        host.makeCanvas(nodeId, canvasId, String(node.text || '').split('\n')[0].trim());
+        renderTree();
+        scheduleSyncToHost();
+    }
+
+    function removeCanvas(nodeId) {
+        var node = model.getNode(nodeId);
+        var canvasId = node ? OutlinerModel.canvasIdOf(node) : null;
+        if (!canvasId) { return; }
+        saveSnapshot();
+        model.removeCanvas(nodeId);
+        if (typeof host.removeCanvas === 'function') { host.removeCanvas(nodeId, canvasId); }
+        renderTree();
+        scheduleSyncToHost();
+    }
+
+    /** D7: ノードのキャンバスを開く（newTab = 新しいタブ / 今のタブ = 戻るで outliner へ）。パスは host が開いている .out の場所から解く */
+    function openNodeCanvas(nodeId, newTab) {
+        var node = model.getNode(nodeId);
+        var canvasId = node ? OutlinerModel.canvasIdOf(node) : null;
+        if (!canvasId || !host || typeof host.openNodeCanvas !== 'function') { return; }
+        host.openNodeCanvas(nodeId, canvasId, !!newTab);
     }
 
     /** ファイル添付ノード → ホストに開くよう要求（viewer で開いたら ✗ / Esc の close でこのノードへ戻す） */
@@ -12230,6 +12411,9 @@ var Outliner = (function() {
         var out = [];
         if (!node) { return out; }
         if (node.isPage && node.pageId) { out.push({ kind: 'page', pageId: node.pageId }); }
+        // spec 20261208-1235-canvas-as-attachment D5 / D8: ノードのキャンバス（page → canvas → file の順 — host の attachOutNodeAssetsToMd と同じ）
+        var assetCanvasId = !(node.isPage && node.pageId) ? OutlinerModel.canvasIdOf(node) : null;
+        if (assetCanvasId) { out.push({ kind: 'canvas', canvasId: assetCanvasId }); }
         if (node.filePath) { out.push({ kind: 'file', filePath: node.filePath }); }
         // 2026-09-04（ユーザー裁定 R22）: **直付き画像は D&D の転送対象外**（node に残す）。
         // 旧 FR-NDA-01/03 は画像も運び、tree 側は files/ へ複製していた（§2-5）— note 内の「移動」で
@@ -12341,6 +12525,21 @@ var Outliner = (function() {
     }
     // もう 1 つの送り手（mindmap-render.js の page / file icon）が使うため公開する
     window.__outlinerSetMultiSelectAssetsPayload = setMultiSelectAssetsPayload;
+
+    /**
+     * spec 20261208-1235-canvas-as-attachment D8: キャンバスのアイコンの drag は 1 つでも添付 payload（kind 'canvas'）を積む（ツリーの行・余白・
+     * フォルダの中への登録は添付の道 — notesRegisterNodeAssets。.out 行・md 行・md editor は x-fractal-out-node-canvas を読む）。
+     * 複数選択中は setMultiSelectAssetsPayload（選択集合全体 + 選択の根）。outliner と mindmap のアイコンが同じ関数を使う
+     */
+    function setIconAssetsPayload(e, node) {
+        if (!node) { return; }
+        if (selectedNodeIds.size > 1 && selectedNodeIds.has(node.id)) { setMultiSelectAssetsPayload(e, node); return; }
+        try {
+            var ap = buildNodeAssetsPayload(node);
+            if (ap) { e.dataTransfer.setData('application/x-fractal-out-node-assets', JSON.stringify(ap)); }
+        } catch (err) { /* ignore */ }
+    }
+    window.__outlinerSetIconAssetsPayload = setIconAssetsPayload;
 
     function buildExportTree(rootNodeId) {
         function build(id) {
@@ -12543,6 +12742,9 @@ var Outliner = (function() {
                 if (n && n.isPage && n.pageId) {
                     selectedPageIds.push(n.pageId);
                     selectedPathEntries.push({ kind: 'page', pageId: n.pageId });
+                } else if (n && OutlinerModel.canvasIdOf(n)) {
+                    // spec 20261208-1235-canvas-as-attachment（レビュー F7）: キャンバスのノードも Copy Path に（host がノードの欄から解く）
+                    selectedPathEntries.push({ kind: 'canvas', nodeId: id });
                 } else if (n && n.filePath) {
                     selectedFileNodeIds.push(id);
                     selectedPathEntries.push({ kind: 'file', nodeId: id });
@@ -12610,11 +12812,46 @@ var Outliner = (function() {
                 removePage(nodeId);
                 hideContextMenu();
             }));
+        } else if (OutlinerModel.canvasIdOf(node)) {
+            // spec 20261208-1235-canvas-as-attachment D6 / D7: キャンバスのノード（ページにはしない — 1 つのノードにはどちらか 1 つ）
+            addMenuItem(contextMenuEl, i18n.outlinerOpenCanvas || 'Open Canvas', function() {
+                openNodeCanvas(nodeId, false);
+                hideContextMenu();
+            });
+            // 2026-12-13 の改め: shortcut ラベルは 📄・📎 の「新しいタブで開く」と同じ Cmd(Ctrl)+Shift+Click（ADRL-0112 D3 — 新しい修飾を見せる）。
+            // ノードを選んで Cmd(Ctrl)+/ も新しいタブ（キーの一覧 — shortcut-list.js）
+            addMenuItem(contextMenuEl, i18n.outlinerOpenCanvasInNewTab || 'Open canvas in new tab', function() {
+                openNodeCanvas(nodeId, true);
+                hideContextMenu();
+            }, modLabel + '+Shift+Click');
+            // レビュー F7: ページのノードと同じく Reveal in Finder・Copy Path（host がノードの欄 canvasId と .out の場所から解く —
+            // Reveal は page と同じ revealPageInOS の口）
+            addMenuItem(contextMenuEl, i18n.outlinerRevealInFinder || 'Reveal in Finder', function() {
+                if (host.revealPageInOS) { host.revealPageInOS(nodeId); }
+                hideContextMenu();
+            });
+            if (selectedNodeIds.size === 0 && host.copyNodePaths) {
+                addMenuItem(contextMenuEl, i18n.outlinerCopyPath || 'Copy Path', function() {
+                    host.copyNodePaths([{ kind: 'canvas', nodeId: nodeId }]);
+                    hideContextMenu();
+                });
+            }
+            markDangerMenuItem(addMenuItem(contextMenuEl, i18n.outlinerRemoveCanvas || 'Remove Canvas', function() {
+                removeCanvas(nodeId);
+                hideContextMenu();
+            }));
         } else {
             addMenuItem(contextMenuEl, i18n.outlinerMakePage || 'Make Page', function() {
                 makePage(nodeId);
                 hideContextMenu();
             }, '@page');
+            // spec 20261208-1235 D6:「キャンバスにする」（Make Page の隣・@canvas の近道）
+            if (canMakeCanvas(node)) {
+                addMenuItem(contextMenuEl, i18n.outlinerMakeCanvas || 'Make Canvas', function() {
+                    makeCanvas(nodeId);
+                    hideContextMenu();
+                }, '@canvas');
+            }
         }
 
         // --- ファイル操作 ---
@@ -14158,7 +14395,16 @@ var Outliner = (function() {
     function syncPageH1FromNodeText(nodeId) {
         if (_applyingH1ToNode) { return; }
         var node = model.getNode(nodeId);
-        if (!node || !node.isPage || !node.pageId) { return; }
+        if (!node) { return; }
+        // spec 20261208-1235-canvas-as-attachment（レビュー F5）: キャンバスのノードは、同じ時（文字の確定）にそのキャンバスの題を同じ規則
+        // （先頭の行）で変える（page の H1 と同じ — ツリー・md へ動かしたとき・タブ・Recent・リンクカードの題がノードの文字と同じになる）
+        var canvasIdForTitle = !(node.isPage && node.pageId) ? OutlinerModel.canvasIdOf(node) : null;
+        if (canvasIdForTitle) {
+            var ctext = String(node.text || '').split('\n')[0].trim();
+            if (ctext && host && typeof host.syncNodeTextToCanvasTitle === 'function') { host.syncNodeTextToCanvasTitle(canvasIdForTitle, ctext); }
+            return;
+        }
+        if (!node.isPage || !node.pageId) { return; }
         // FR-SE-04: H1 は 1 行しか表現できないため、text の先頭行のみを送る（先頭行同期）。
         // 改行入り text をそのまま送ると setFirstH1 が H1 行を破壊する。
         var text = String(node.text || '').split('\n')[0].trim();
@@ -14947,6 +15193,31 @@ var Outliner = (function() {
                     break;
                 }
 
+                case 'canvasCreated': {
+                    // spec 20261208-1235-canvas-as-attachment D6: host がキャンバスを作れなかった（ok=false）→ ノードから外す（無いファイルを指さない）
+                    if (msg.ok || !msg.nodeId) break;
+                    if (!model.getNode(msg.nodeId) || !OutlinerModel.canvasIdOf(model.getNode(msg.nodeId))) break;
+                    model.removeCanvas(msg.nodeId);
+                    renderTree();
+                    scheduleSyncToHost();
+                    break;
+                }
+
+                case 'updateNodeCanvasId': {
+                    // spec 20261208-1235 D8: 貼り付けで host が決めたキャンバスの id（webview の id と違ったとき）。null = 元が無い・写せない → 外す
+                    if (!msg.nodeId) break;
+                    var ucNode = model.getNode(msg.nodeId);
+                    if (!ucNode) break;
+                    if (msg.newCanvasId && OutlinerModel.canvasIdOf({ canvasId: msg.newCanvasId })) {
+                        ucNode.canvasId = String(msg.newCanvasId);
+                    } else {
+                        model.removeCanvas(msg.nodeId);
+                    }
+                    renderTree();
+                    scheduleSyncToHost();
+                    break;
+                }
+
                 case 'updateNodeFilePath': {
                     // host が file asset copy/move 完了後に新 filePath を返してくる
                     if (!msg.nodeId) break;
@@ -15343,6 +15614,9 @@ var Outliner = (function() {
                     var results = msg.results || [];
                     var targetId = msg.targetNodeId;
                     var position = msg.position;
+                    // CAA-AC-4 mixed-drop: 落とした所のノードが返事の前に無くなった（外の変更・同期で消えた）ら root の末尾へ入れる。host は
+                    // ツリー・元の md から外し終えているので、入れないと添付・ページ・キャンバスがどこからも指されなくなる
+                    if (targetId && !model.getNode(targetId)) { targetId = null; position = 'root-end'; }
                     // spec 20261207-0013 D1: ノードの上（中央）に落とした画像（imageDrop 'attach'）はそのノードの images に足し、
                     // 子ノードを作らない（page・📎 のノードでも）。画像以外は今までどおり子ノード。上下（'file'）の画像は host が 📎 にして返す
                     var attachNode = (msg.imageDrop === 'attach' && targetId) ? model.getNode(targetId) : null;
@@ -15403,6 +15677,13 @@ var Outliner = (function() {
                             newNode.pageId = null;
                             newNode.filePath = null;
                             model.addImage(newNode.id, r.imagePath);
+                        } else if (r.kind === 'canvas') {
+                            // spec 20261208-1235-canvas-as-attachment D8: md のキャンバスのリンク → キャンバスのノード（host が置いた id）
+                            newNode.text = r.title || '';
+                            newNode.isPage = false;
+                            newNode.pageId = null;
+                            newNode.filePath = null;
+                            if (r.canvasId) { newNode.canvasId = String(r.canvasId); }
                         } else { // 'file'
                             newNode.text = r.title;
                             newNode.isPage = false;
@@ -16270,8 +16551,13 @@ var Outliner = (function() {
                 return;
             }
 
-            // グローバル Cmd+] スコープイン / Cmd+Shift+] スコープアウト (ノード内keydownで未処理の場合)
-            if ((e.metaKey || e.ctrlKey) && (e.key === ']' || e.code === 'BracketRight')) {
+            // グローバル Cmd+] スコープイン / Cmd+Shift+] スコープアウト (ノード内keydownで未処理の場合)。outliner の面を隠している間・Notes の
+            // canvas に focus があるとき（canvas が処理しなかった Cmd+] / Cmd+[ — 何も選んでいない重なり順のキー: spec 20261212-1730-canvas-zorder-step-frame-fill
+            // D3 — は外へ通る。JIS の配列の [ の字のキーは code が BracketRight）は処理しない（不可視の outliner の scope を変えて focus を奪っていた —
+            // L-20261202-key-routing-across-panes）
+            var aeScope = document.activeElement;
+            var inCanvasScope = !!(aeScope && aeScope.closest && aeScope.closest('.canvas-container'));
+            if ((e.metaKey || e.ctrlKey) && (e.key === ']' || e.code === 'BracketRight') && !inCanvasScope && !isOutlinerPaneHidden()) {
                 e.preventDefault();
                 e.stopPropagation();
                 if (e.shiftKey) {

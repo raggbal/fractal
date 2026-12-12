@@ -22,6 +22,26 @@ import { importMdFiles } from './markdown-import';
 import { moveSubtreeToOtherOut, collectSubtreeIds, OutDoc, OutNode } from './out-node-move';
 import { handlePageAssets, copyImageAssets, handleFileAsset, extractAllAssetRefs } from './paste-asset-handler';
 import type { HtmlAssetOutcome } from './paste-asset-handler';
+// spec 20261208-1235-canvas-as-attachment: md・ノードのキャンバスの正典
+import { nodeCanvasIdOf, readCanvasTitle, carryNodeCanvas } from './canvas-attachment';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// host が .out を disk から読んで書き戻す道の読み込みの正典
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * CAA-AC-4 flush（spec 20261208-1235-canvas-as-attachment のレビュー 2026-12-12）: host が .out を disk から読んで書き戻す道
+ * （D&D・貼り付けの取り込み・移動・ノードの後始末・翻訳の保存）の読み込みの正典。開いている .out の保存待ち
+ * （NotesFileManager.saveCurrentFile の 1 秒の debounce）を先に disk へ書き出してから読む — 正典の flush（S3 の同期 runS3Operation・
+ * 別の note への移動と同じ fileManager.flushSave）。書き出さずに読むと、直前の編集の無い中身に取り込んで書き戻し、続く openFile が
+ * それを基準にして待っていた保存（編集だけ・取り込み無し）がそのまま上書きし、webview の updateData も編集の無い中身で置き換える。
+ * webview の未送信の編集は、頼む前に notes-host-bridge.js が flushOutlinerSync で送り終えている（同じ postMessage の列 — host は先に受ける）。
+ * MCP（保存待ちを持たない NotesFileManager）からは何もしない flush になる
+ */
+export function readOutForRewrite(fileManager: NotesFileManager, outPath: string): any {
+    fileManager.flushSave();
+    return JSON.parse(fs.readFileSync(outPath, 'utf8'));
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 小さな書式・位置の正典
@@ -135,42 +155,17 @@ export function importMdItemIntoOutCore(
     targetNodeId?: string | null,
     position?: string | null
 ): ImportMdIntoOutResult | null {
-    const mdSourcePath = fileManager.getFilePathById(mdFileId);
-    const outFilePath = fileManager.getFilePathById(targetOutId);
-    if (!mdSourcePath || !outFilePath) { return null; }
-    if (!fs.existsSync(mdSourcePath) || !fs.existsSync(outFilePath)) { return null; }
-    if (!outFilePath.endsWith('.out')) { return null; }
+    const p = mdItemAndOutPaths(fileManager, mdFileId, targetOutId);
+    if (!p) { return null; }
+    const { outFilePath } = p;
 
     // 1. 対象 .out の json 読込 + pageDir 解決 (target が currentFile でなくても解決できる)
-    // US-08 (sprint 20260804-145603): 自前計算（legacy <outDir>/<stem>/ default）を
-    // 正典 flat-layout.resolvePagesDir に置換（flat note では note 直下を返す =
-    // 本体の page 読み取りと同じ解決。ミラー実装乖離の教訓 designer_failures 2026-07-26）。
-    const outRaw = fs.readFileSync(outFilePath, 'utf8');
-    const outData = JSON.parse(outRaw);
-    const pagesDir = resolvePagesDir(outFilePath, fileManager.getMainFolderPath(), {
-        pageDir: outData.pageDir,
-        imageDir: outData.imageDir,
-        fileDir: outData.fileDir,
-    });
-    const imagesDir = fileManager.getOutlinerImageDirPath();
+    // CAA-AC-4 flush: 保存待ちの .out を先に disk へ（readOutForRewrite — 古い中身に取り込んで直前の編集を消さない）
+    const outData = readOutForRewrite(fileManager, outFilePath);
 
-    // 2. md を page 化する。
-    // US-08 (sprint 20260804-145603): note 内 D&D で pagesDir が md の現在地と同じ
-    //（flat 構成の通常ケース）なら、コピー・リネームせず**既存ファイルをそのまま**
-    // page として参照する（pageId = 既存ファイル名 stem・ファイル名不変）。
-    // pagesDir が別の場所（legacy pageDir 指定の .out）のときだけ従来どおり import コピー。
-    let r: { title: string; pageId: string };
-    if (path.resolve(path.dirname(mdSourcePath)) === path.resolve(pagesDir)) {
-        const content = fs.readFileSync(mdSourcePath, 'utf8');
-        r = {
-            title: resolveSubpageTitle(content, path.basename(mdSourcePath)),
-            pageId: path.basename(mdSourcePath, '.md'),
-        };
-    } else {
-        const imported = importMdFiles([mdSourcePath], pagesDir, imagesDir);
-        if (!imported || imported.length === 0) { return null; }
-        r = imported[0];
-    }
+    // 2. md を page 化する（pageOfMdItemForOut — pagesDir の解決・そのまま指す / import コピー）
+    const r = pageOfMdItemForOut(fileManager, p.mdSourcePath, outFilePath, outData);
+    if (!r) { return null; }
 
     // 3. page-node を追加。FR-TF-14 (2026-08-10): targetNodeId/position 指定時は
     // drop 位置（補助線の位置 = before/after/child）に挿入。省略時は従来の rootIds 先頭
@@ -204,6 +199,284 @@ export function importMdItemIntoOutCore(
     fileManager.unregisterMdFromStructureOnly(mdFileId);
 
     return { outFilePath, outData, newNodeId, pageId: r.pageId, title: r.title || '' };
+}
+
+/**
+ * md item と取り込み先の .out の絶対パス（importMdItemIntoOutCore / importMdItemAsPageCore の入口の検査）。
+ * md item でない（.out などの id — page にすると .out を page として指し、ツリーから外してしまう）・実体が無い・.out でないときは null
+ */
+function mdItemAndOutPaths(fileManager: NotesFileManager, mdFileId: string, targetOutId: string): { mdSourcePath: string; outFilePath: string } | null {
+    const mdSourcePath = fileManager.getFilePathById(mdFileId);
+    const outFilePath = fileManager.getFilePathById(targetOutId);
+    if (!mdSourcePath || !outFilePath) { return null; }
+    if (!mdSourcePath.endsWith('.md') || !outFilePath.endsWith('.out')) { return null; }
+    if (!fs.existsSync(mdSourcePath) || !fs.existsSync(outFilePath)) { return null; }
+    return { mdSourcePath, outFilePath };
+}
+
+/**
+ * md を .out の page にする（page 化だけ — .out は書かない・ツリーは触らない）。
+ * pageDir は .out の hints（pageDir / imageDir / fileDir）から正典 resolvePagesDir で解く
+ * （US-08 sprint 20260804-145603: 自前計算（legacy <outDir>/<stem>/ default）をやめた — flat note では note 直下 = 本体の page 読み取りと
+ * 同じ解決。ミラー実装乖離の教訓 designer_failures 2026-07-26）。
+ * note 内 D&D で pagesDir が md の現在地と同じ（flat 構成の通常ケース）なら、コピー・リネームせず**既存ファイルをそのまま**
+ * page として参照する（pageId = 既存ファイル名 stem・ファイル名不変）。pagesDir が別の場所（legacy pageDir 指定の .out）のときだけ import コピー
+ */
+function pageOfMdItemForOut(
+    fileManager: NotesFileManager,
+    mdSourcePath: string,
+    outFilePath: string,
+    outHints: { pageDir?: unknown; imageDir?: unknown; fileDir?: unknown },
+): { title: string; pageId: string } | null {
+    const pagesDir = resolvePagesDir(outFilePath, fileManager.getMainFolderPath(), {
+        pageDir: outHints.pageDir as string | undefined,
+        imageDir: outHints.imageDir as string | undefined,
+        fileDir: outHints.fileDir as string | undefined,
+    });
+    if (path.resolve(path.dirname(mdSourcePath)) === path.resolve(pagesDir)) {
+        const content = fs.readFileSync(mdSourcePath, 'utf8');
+        return { title: resolveSubpageTitle(content, path.basename(mdSourcePath)), pageId: path.basename(mdSourcePath, '.md') };
+    }
+    const imported = importMdFiles([mdSourcePath], pagesDir, fileManager.getOutlinerImageDirPath());
+    if (!imported || imported.length === 0) { return null; }
+    return imported[0];
+}
+
+/**
+ * CAA-AC-4 mixed-drop: md item を「開いている outliner」の page にする（importMdItemIntoOutCore の page 化とツリーから外す所だけ —
+ * .out は書かない）。ノードは webview が dropFilesResult（kind 'md'）で入れる（1 回の D&D・貼り付けの何件もを 1 回の model の変更にする —
+ * notes-message-handler の importTreeItemsIntoOutBatch）。.out は pageDir などの hints を読むだけ（読むのは正典 readOutForRewrite —
+ * host が .out を disk から読む道はどれも保存待ちを先に書き出す）
+ * @returns 失敗（対象が無い・md でない・.out でない等）は null（ツリーは触らない）。例外は呼び出し側へ投げる
+ */
+export function importMdItemAsPageCore(
+    fileManager: NotesFileManager,
+    mdFileId: string,
+    targetOutId: string,
+): { outFilePath: string; pageId: string; title: string } | null {
+    const p = mdItemAndOutPaths(fileManager, mdFileId, targetOutId);
+    if (!p) { return null; }
+    const hints = readOutForRewrite(fileManager, p.outFilePath);
+    const r = pageOfMdItemForOut(fileManager, p.mdSourcePath, p.outFilePath, hints || {});
+    if (!r) { return null; }
+    // 画面上のデータ（ツリーの項目）は外す・物理 md は page として使い続ける（importMdItemIntoOutCore と同じ）
+    fileManager.unregisterMdFromStructureOnly(mdFileId);
+    return { outFilePath: p.outFilePath, pageId: r.pageId, title: r.title || '' };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// spec 20261208-1235-canvas-as-attachment: ツリーのキャンバス ⇄ ノードのキャンバス（md item ⇄ page node と同じ道）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** .out に入れるキャンバスのノード（outliner-model.js のノードの形 — ページの欄は空。キャンバスは欄 canvasId — D5） */
+export function buildCanvasNode(id: string, canvasId: string, title: string): Record<string, unknown> {
+    return {
+        id, parentId: null, children: [], text: title || '', tags: [],
+        isPage: false, pageId: null, collapsed: false, checked: null, subtext: '', images: [], filePath: null,
+        canvasId,
+    };
+}
+
+export interface ImportCanvasIntoOutResult {
+    outFilePath: string;
+    outData: any;
+    newNodeId: string;
+    canvasId: string;
+    title: string;
+    /** true = ツリーから外した（移動）/ false = 写した（ツリーは残る — 別の note の .out） */
+    moved: boolean;
+}
+
+/**
+ * spec 20261208-1235 D8: ツリーのキャンバスを .out のノードのキャンバスにする（md item → page node — importMdItemIntoOutCore と同じ道）。
+ * - .out が同じ note の直下: そのキャンバスをそのまま指すノードを drop 位置（targetNodeId/position。無ければ root 先頭）に足し、
+ *   キャンバスをツリーから外す（移動 — ファイルは動かさない）
+ * - .out が別の場所（別の note など）: キャンバスを .out の note の直下へ新しい id で写す（画像・ファイルも — D3）。ツリーは残す
+ * webview への反映（updateData / notesFileListChanged）は呼ぶ側。対象が無い・.out でない・写せないときは null
+ */
+export function importCanvasItemIntoOutCore(
+    fileManager: NotesFileManager,
+    canvasItemId: string,
+    targetOutId: string,
+    targetNodeId?: string | null,
+    position?: string | null
+): ImportCanvasIntoOutResult | null {
+    const t = canvasItemAndOutPaths(fileManager, canvasItemId, targetOutId);
+    if (!t) { return null; }
+    const outData = readOutForRewrite(fileManager, t.outFilePath);   // CAA-AC-4 flush: 保存待ちを先に disk へ
+    const c = canvasOfItemForOut(fileManager, canvasItemId, t);
+    if (!c) { return null; }
+    const newNodeId = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    outData.nodes = outData.nodes || {};
+    outData.rootIds = outData.rootIds || [];
+    outData.nodes[newNodeId] = buildCanvasNode(newNodeId, c.canvasId, c.title);
+    insertNodeAtDropPosition(outData, newNodeId, targetNodeId, position);
+    fs.writeFileSync(t.outFilePath, JSON.stringify(outData, null, 2), 'utf8');
+    // 画面上のデータ（ツリーの項目）は外す・ファイルは動かさない（md の importMdItemIntoOutCore と同じ）
+    if (c.sameNote) { fileManager.unregisterCanvasFromStructureOnly(canvasItemId); }
+    return { outFilePath: t.outFilePath, outData, newNodeId, canvasId: c.canvasId, title: c.title, moved: c.sameNote };
+}
+
+/** ツリーのキャンバスの項目と取り込み先の .out（importCanvasItemIntoOutCore / importCanvasItemAsNodeCore の入口の検査）。無い・.out でない = null */
+function canvasItemAndOutPaths(
+    fileManager: NotesFileManager,
+    canvasItemId: string,
+    targetOutId: string,
+): { title: string; canvasAbs: string; outFilePath: string } | null {
+    const item = fileManager.getStructure().items[canvasItemId];
+    if (!item || item.type !== 'file' || item.ext !== 'canvas') { return null; }
+    const canvasAbs = fileManager.getCanvasFilePath(canvasItemId);
+    const outFilePath = fileManager.getFilePathById(targetOutId) || (targetOutId.endsWith('.out') ? targetOutId : '');
+    if (!canvasAbs || !outFilePath || !fs.existsSync(canvasAbs) || !fs.existsSync(outFilePath) || !outFilePath.endsWith('.out')) { return null; }
+    return { title: String(item.title || ''), canvasAbs, outFilePath };
+}
+
+/**
+ * ノードに付けるキャンバスの id と題（.out は書かない・ツリーは触らない）。.out が同じ note の直下 = そのキャンバスをそのまま（移動）/
+ * 別の場所（別の note など）= .out の note の直下へ新しい id で写す（画像・ファイルも — D3。ツリーは残す）。写せないときは null
+ */
+function canvasOfItemForOut(
+    fileManager: NotesFileManager,
+    canvasItemId: string,
+    t: { title: string; canvasAbs: string; outFilePath: string },
+): { canvasId: string; title: string; sameNote: boolean } | null {
+    const outDir = path.dirname(path.resolve(t.outFilePath));
+    const sameNote = outDir === path.resolve(fileManager.getMainFolderPath());
+    let canvasId = canvasItemId;
+    if (!sameNote) {
+        const r = carryNodeCanvas({ srcNoteDir: fileManager.getMainFolderPath(), dstNoteDir: outDir, canvasId: canvasItemId, isCut: false });
+        if (!r.canvasId) { return null; }
+        canvasId = r.canvasId;
+    }
+    return { canvasId, title: String(t.title || readCanvasTitle(t.canvasAbs) || ''), sameNote };
+}
+
+/**
+ * CAA-AC-4 mixed-drop: ツリーのキャンバスを「開いている outliner」のノードのキャンバスにする（importCanvasItemIntoOutCore のキャンバスの id を
+ * 決める所とツリーから外す所だけ — .out は書かない）。ノードは webview が dropFilesResult（kind 'canvas'）で入れる（importMdItemAsPageCore と同じ）
+ * @returns 対象が無い・.out でない・写せないときは null（ツリーは触らない）
+ */
+export function importCanvasItemAsNodeCore(
+    fileManager: NotesFileManager,
+    canvasItemId: string,
+    targetOutId: string,
+): { outFilePath: string; canvasId: string; title: string; moved: boolean } | null {
+    const t = canvasItemAndOutPaths(fileManager, canvasItemId, targetOutId);
+    if (!t) { return null; }
+    const c = canvasOfItemForOut(fileManager, canvasItemId, t);
+    if (!c) { return null; }
+    if (c.sameNote) { fileManager.unregisterCanvasFromStructureOnly(canvasItemId); }
+    return { outFilePath: t.outFilePath, canvasId: c.canvasId, title: c.title, moved: c.sameNote };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CAA-AC-4 mixed-drop: dropFilesResult の結果を開いていない .out へ書く（webview の dropFilesResult と同じ並べ方）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * CAA-AC-4 mixed-drop: dropFilesResult の結果（kind 'md' / 'file' / 'canvas'）を .out のデータへ入れる。並べ方は webview の dropFilesResult
+ * （outliner.js）と同じ: 1 件目 = 落とした所（targetNodeId / position — ノードが無い・消えた・位置が無いときは root の末尾）、2 件目から = 前の
+ * 1 件のすぐ後ろ（選択順）。'child' はそのノードを開く。届け先の .out がもう開いていないとき（host が書く — notes-message-handler の
+ * deliverDropResults）に使う。ok でない・知らない種類（画像など — この道では来ない）は入れない
+ * @returns 入れたノードの id（並び順）
+ */
+export function insertDropResultsIntoOutData(
+    outData: { nodes?: Record<string, any>; rootIds?: string[] },
+    results: unknown[],
+    targetNodeId: string | null | undefined,
+    position: string | null | undefined,
+): string[] {
+    const data = outData as { nodes: Record<string, any>; rootIds: string[] };
+    data.nodes = data.nodes || {};
+    data.rootIds = data.rootIds || [];
+    const target = targetNodeId && data.nodes[targetNodeId] ? data.nodes[targetNodeId] : null;
+    const placed: string[] = [];
+    for (const raw of Array.isArray(results) ? results : []) {
+        const r = (raw || {}) as Record<string, unknown>;
+        if (r.ok === false) { continue; }
+        const id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + placed.length.toString(36);
+        const base = { id, parentId: null, children: [], text: String(r.title || ''), tags: [], isPage: false, pageId: null, collapsed: false, checked: null, subtext: '', images: [], filePath: null };
+        if (r.kind === 'md' && typeof r.pageId === 'string' && r.pageId) {
+            data.nodes[id] = Object.assign(base, { isPage: true, pageId: r.pageId });
+        } else if (r.kind === 'file' && typeof r.filePath === 'string' && r.filePath) {
+            data.nodes[id] = Object.assign(base, { filePath: r.filePath });
+        } else if (r.kind === 'canvas' && typeof r.canvasId === 'string' && r.canvasId) {
+            data.nodes[id] = buildCanvasNode(id, r.canvasId, String(r.title || ''));
+        } else {
+            continue;
+        }
+        if (placed.length > 0) {
+            insertNodeAtDropPosition(data, id, placed[placed.length - 1], 'after');
+        } else if (target && (position === 'before' || position === 'after' || position === 'child')) {
+            insertNodeAtDropPosition(data, id, targetNodeId, position);
+            if (position === 'child') { target.collapsed = false; }
+        } else {
+            data.rootIds.push(id);
+        }
+        placed.push(id);
+    }
+    return placed;
+}
+
+export interface ImportOutCanvasNodeAsTreeResult {
+    /** ツリーに足したキャンバスの id */
+    canvasId: string;
+    /** clearSourceNode=true で元 node の canvasId を外した後の .out データ（書けなかった / しなかったら null） */
+    clearedOutData: any | null;
+}
+
+/**
+ * spec 20261208-1235 D8: ノードのキャンバスをツリーの項目にする（page node → md item — importOutPageNodeAsMdCore と同じ道）。
+ * - キャンバスが note の直下にある（同じ note の .out）: そのままツリーに足す（id・ファイル名は変えない）
+ * - ほか（別の note の .out など）: この note の直下へ写してから足す（新しい id。画像・ファイルも）
+ * - clearSourceNode: 元のノードの canvasId と文字を外す（ノード・子は残す — page の「画面上のデータは消す、ファイルは消さない」と同じ）
+ * 対象が無いときは null
+ */
+export function importOutCanvasNodeAsTreeItemCore(
+    fileManager: NotesFileManager,
+    payload: { outFileKey: string; nodeId: string; canvasId?: string | null; title?: string },
+    parentId: string | null,
+    index: number,
+    opts: { clearSourceNode: boolean }
+): ImportOutCanvasNodeAsTreeResult | null {
+    if (!payload || !payload.outFileKey || !payload.nodeId) { return null; }
+    const srcOutPath = payload.outFileKey;
+    if (!srcOutPath.endsWith('.out') || !fs.existsSync(srcOutPath)) { return null; }
+    // CAA-AC-4 flush: 保存待ちを先に disk へ（直前に付けたキャンバス・直前の編集を古い .out で見失わない・消さない）
+    const outData = readOutForRewrite(fileManager, srcOutPath);
+    const node = outData.nodes?.[payload.nodeId];
+    // 値は disk の node から読む（webview の canvasId を信じない）
+    const cid = nodeCanvasIdOf(node);
+    if (!cid || (payload.canvasId && payload.canvasId !== cid)) { return null; }
+    const outDir = path.dirname(path.resolve(srcOutPath));
+    const srcAbs = path.join(outDir, `${cid}.canvas`);
+    if (!fs.existsSync(srcAbs)) { return null; }
+    const mainFolder = path.resolve(fileManager.getMainFolderPath());
+    const title = (readCanvasTitle(srcAbs) || String(node.text || '').split('\n')[0] || payload.title || 'Untitled').trim() || 'Untitled';
+    let treeId = cid;
+    if (outDir === mainFolder && !fileManager.getStructure().items[cid]) {
+        if (!fileManager.registerExistingCanvasFile(cid, title, parentId, index)) { return null; }
+    } else {
+        const r = carryNodeCanvas({ srcNoteDir: outDir, dstNoteDir: mainFolder, canvasId: cid, isCut: false, items: fileManager.getStructure().items });
+        if (!r.canvasId || !fileManager.registerExistingCanvasFile(r.canvasId, title, parentId, index)) { return null; }
+        treeId = r.canvasId;
+    }
+    let clearedOutData: any | null = null;
+    if (opts.clearSourceNode) {
+        try {
+            const fresh = JSON.parse(fs.readFileSync(srcOutPath, 'utf8'));
+            const target = fresh.nodes?.[payload.nodeId];
+            if (target) {
+                delete target.canvasId;
+                target.text = '';
+                fs.writeFileSync(srcOutPath, JSON.stringify(fresh, null, 2), 'utf8');
+                clearedOutData = fresh;
+            }
+        } catch (e) {
+            console.error('[Notes] clear source canvas node error:', e);
+        }
+    }
+    return { canvasId: treeId, clearedOutData };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -241,8 +514,8 @@ export function importOutPageNodeAsMdCore(
     // 1. 元 .out の pageDir を解決。
     // (3) 2026-08-05: 自前計算（legacy <outDir>/<stem>/ default）を正典
     // flat-layout.resolvePagesDir に置換（flat note では note 直下を返す）。
-    const outRaw = fs.readFileSync(srcOutPath, 'utf8');
-    const outData = JSON.parse(outRaw);
+    // CAA-AC-4 flush: 保存待ちを先に disk へ（元のノードを空にして書き戻すとき、直前の編集を消さない）
+    const outData = readOutForRewrite(fileManager, srcOutPath);
     const srcPageDir = resolvePagesDir(srcOutPath, fileManager.getMainFolderPath(), {
         pageDir: outData.pageDir,
         imageDir: outData.imageDir,
@@ -395,8 +668,9 @@ export function transferOutNodesToOtherNoteCore(
     targetOutFilePath: string,
     nodeIds: string[],
     idSeed?: string,
-    // spec 20261119-1746: HTML を参照先ごと運んだ結果（外を指す・失敗・上限）を積む受け皿（呼ぶ側が 1 回知らせる）
-    opts?: { htmlResults?: HtmlAssetOutcome[] }
+    // spec 20261119-1746: HTML を参照先ごと運んだ結果（外を指す・失敗・上限）を積む受け皿（呼ぶ側が 1 回知らせる）。
+    // failure: null を返したときの理由（spec 20261208-1235 レビュー F13 — ノードのキャンバスを写せなかった）
+    opts?: { htmlResults?: HtmlAssetOutcome[]; failure?: { reason?: string; absPath?: string } }
 ): TransferNodesToOtherNoteResult | null {
     if (!fs.existsSync(srcOutPath) || !fs.existsSync(targetOutFilePath)) { return null; }
     const srcData = JSON.parse(fs.readFileSync(srcOutPath, 'utf8')) as OutDoc;
@@ -416,6 +690,34 @@ export function transferOutNodesToOtherNoteCore(
 
     const pageIdMap: Record<string, string> = {};
     const srcAssetCandidates: string[] = [];
+    const canvasTaken = new Set<string>();   // spec 20261208-1235: この移動で写したキャンバスの id（重ならない）
+    // 0. spec 20261208-1235-canvas-as-attachment D8（レビュー F13）: ノードのキャンバスを先に別の note の直下へ写す（移動 — 空いていれば
+    //    同じ id。画像・ファイルも — 正典 carryNodeCanvas）。1 つでも写せなければ（元が無い・知らない版のキャンバスで画像の名前が重なる・
+    //    I/O の失敗）写したものを消して移動全体をやめる（null — 呼ぶ側は何も書かない。欄を外して元を後始末の候補にすると、写しの無いまま
+    //    元のキャンバスがゴミ箱へ行く。Move to Other Note が写せなければ全体を巻き戻すのと同じ決まり）
+    const canvasCreated: string[] = [];
+    const canvasCarried = new Map<string, { canvasId: string; srcCanvas: string; carried: string[]; copied: boolean }>();
+    for (const rootId of moveIds) {
+        for (const id of collectSubtreeIds(srcData, rootId)) {
+            const n = srcData.nodes[id] as OutNode;
+            const cid = n ? nodeCanvasIdOf(n) : null;
+            if (!cid) { continue; }
+            const srcCanvas = path.join(srcOutDir, `${cid}.canvas`);
+            const r = carryNodeCanvas({
+                srcNoteDir: srcOutDir, dstNoteDir: dstOutDir, canvasId: cid, isCut: true, taken: canvasTaken,
+                onCreated: (p) => { canvasCreated.push(p); },
+            });
+            if (!r.canvasId) {
+                for (const p of canvasCreated.slice().reverse()) {
+                    try { fs.rmSync(p, { recursive: true, force: true }); } catch { /* 消せなければ残す（孤児 — Clean Unused Files の候補） */ }
+                }
+                console.warn('[notes-ops-core] transferOutNodesToOtherNoteCore: the node canvas could not be carried — move cancelled:', srcCanvas);
+                if (opts?.failure) { opts.failure.reason = 'canvas-not-carried'; opts.failure.absPath = srcCanvas; }
+                return null;
+            }
+            canvasCarried.set(id, { canvasId: r.canvasId, srcCanvas, carried: r.carried, copied: r.copied });
+        }
+    }
     // 1. アセット複製（node を書き換えるのは src の node 自体。この後 moveSubtreeToOtherOut が target へ写す）
     for (const rootId of moveIds) {
         for (const id of collectSubtreeIds(srcData, rootId)) {
@@ -455,6 +757,16 @@ export function transferOutNodesToOtherNoteCore(
                     newNodeId: id, nodeImages: images,
                 });
                 n.images = r.newNodeImages;
+            }
+            // spec 20261208-1235-canvas-as-attachment D8: ノードのキャンバス（上の 0. で写した先の id）。写したときだけ、元のキャンバスと
+            // 一緒に写した画像・ファイルを候補に（使われていなければ孤児 — Move to Other Note の運んだキャンバスと同じ。レビュー F13）
+            const cv = canvasCarried.get(id);
+            if (cv) {
+                (n as Record<string, unknown>).canvasId = cv.canvasId;
+                if (cv.copied) {
+                    srcAssetCandidates.push(cv.srcCanvas);
+                    for (const a of cv.carried) { srcAssetCandidates.push(path.resolve(a)); }
+                }
             }
             if (n.filePath) {
                 const abs = safeResolveUnderDir(srcOutDir, n.filePath);
@@ -578,6 +890,11 @@ export function duplicateTreeItemEntity(fileManager: NotesFileManager, itemId: s
             // .out item（ext なし）
             const outPath = path.join(mainFolder, `${itemId}.out`);
             if (!fs.existsSync(outPath)) { return null; }
+            // CAA-AC-4 duplicate-flush: 写しは disk の .out から作る（duplicateOutEntity はパスで読む）— 開いている .out の保存待ち
+            // （NotesFileManager.saveCurrentFile の 1 秒の debounce）を先に disk へ（readOutForRewrite・Move to Other Note と同じ flushSave）。
+            // 書き出さずに読むと直前の編集の無い写しになる。webview の未送信の編集は、頼む前に notes-host-bridge.js が flushOutlinerSync で送る
+            // （duplicateTreeItem・ツリーの Cmd+C → ツリーの Cmd+V）。MCP（保存待ちを持たない NotesFileManager）からは何もしない flush
+            fileManager.flushSave();
             const r = dup.duplicateOutEntity(outPath, mainFolder, { htmlResults: opts?.htmlResults });
             structure.items[r.newOutId] = {
                 type: 'file', id: r.newOutId,

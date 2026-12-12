@@ -20,6 +20,15 @@ window.__createSidePanelBridgeMethods = function(postFn) {
         syncNodeTextToPageH1: function(pageId, text) {
             postFn({ type: 'syncNodeTextToPageH1', pageId: pageId, text: text });
         },
+        // spec 20261208-1235-canvas-as-attachment（レビュー F5）: キャンバスのノードの文字の確定 → そのキャンバスの題（page の H1 と同じ — 先頭の行）
+        syncNodeTextToCanvasTitle: function(canvasId, text) {
+            postFn({ type: 'syncNodeTextToCanvasTitle', canvasId: canvasId, text: text });
+        },
+        // 同上: md のキャンバスのカード（[[題]](x.canvas)）の名前の変更 → そのキャンバスの題。mdFilePath = その md（main の editor は
+        // 自分のパス・サイドパネルは SidePanelHostBridge が自分の md を付ける）
+        syncCanvasLinkTitle: function(href, title, mdFilePath) {
+            postFn({ type: 'syncCanvasLinkTitle', href: href, title: title, mdFilePath: mdFilePath || '' });
+        },
 
         // リンク
         openLink: function(href) {

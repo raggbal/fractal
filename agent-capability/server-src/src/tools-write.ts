@@ -75,6 +75,10 @@ function cleanupView(report: SourceCleanupReport): Json {
     // 実体が note の外（images/・files/ が共有のフォルダへの symlink など）なので消さなかったもの（D5 / GEN-2）
     const outside = report.kept.filter((k) => k.reason === 'outside');
     if (outside.length) { out.sourceKeptOutside = outside.map((k) => k.absPath); }
+    // spec 20261208-1235-canvas-as-attachment（レビュー F11）: md の `[[題]](x.canvas)`・ノードの canvasId も持っていたキャンバスは、
+    // 本体を残してツリーからだけ外した（md の絵・ノードのキャンバスがそのまま開ける）
+    const owned = report.kept.filter((k) => k.reason === 'owned');
+    if (owned.length) { out.sourceKeptOwned = owned.map((k) => k.absPath); }
     if (report.failed.length) { out.sourceTrashFailed = report.failed.map((f) => ({ absPath: f.absPath, error: f.error })); }
     if (report.problems.length) { out.sourceUncheckedReasons = report.problems.map((p) => ({ kind: p.kind, absPath: p.path, ...(p.detail ? { detail: p.detail } : {}) })); }
     if (report.subjectKept) { out.sourceKept = true; }
@@ -491,8 +495,15 @@ export async function toolModify(a: ModifyArgs): Promise<Json> {
                     if (r.status !== 'moved') { throw new ToolError('FAILED', '移動できませんでした'); }
                     newRootId = r.newRootIds[0];
                 } else {
-                    const r = transferOutNodesToOtherNoteCore(x.outPath, x.toOut, [tid!], undefined, { htmlResults: htmlMoved });
-                    if (!r) { throw new ToolError('FAILED', '移動できませんでした'); }
+                    const failure: { reason?: string; absPath?: string } = {};
+                    const r = transferOutNodesToOtherNoteCore(x.outPath, x.toOut, [tid!], undefined, { htmlResults: htmlMoved, failure });
+                    if (!r) {
+                        // spec 20261208-1235-canvas-as-attachment（レビュー F13）: ノードのキャンバスを写せなければ移動全体をやめる（何も書かない）
+                        if (failure.reason === 'canvas-not-carried') {
+                            throw new ToolError('FAILED', `ノードのキャンバスを移動先の note へ写せなかったので、移動しませんでした（何も変えていません）: ${failure.absPath ?? ''}`, { absPath: failure.absPath ?? null });
+                        }
+                        throw new ToolError('FAILED', '移動できませんでした');
+                    }
                     newRootId = r.newRootIds[0];
                     pageIdMap = r.pageIdMap;
                     // spec 20261207-1323 CU-05: 移動先へ写した物だけを申告する（transitive: false — 写さなかった物は孤児になっても消さない）
@@ -514,6 +525,11 @@ export async function toolModify(a: ModifyArgs): Promise<Json> {
             case 'make-page': {
                 if (node!.isPage) { throw new ToolError('INVALID', 'このノードはもうページです'); }
                 if (node!.filePath) { throw new ToolError('INVALID', '添付ファイル付きのノードはページにできません（page と file は排他）。子ノードを作ってそちらをページにしてください。'); }
+                // spec 20261208-1235-canvas-as-attachment D5: キャンバスの付いたノードはページにしない（1 つのノードにはページかキャンバスのどちらか 1 つ —
+                // 正典 OutlinerModel.makePage も断る）
+                if (typeof (node as { canvasId?: unknown }).canvasId === 'string' && (node as { canvasId?: string }).canvasId) {
+                    throw new ToolError('INVALID', 'キャンバスの付いたノードはページにできません（page と canvas は排他）。子ノードを作ってそちらをページにしてください。');
+                }
                 const pageId = model.makePage(tid!)!;
                 // UI（outliner.js makePage）と同じ: 先頭行を H1 にした page md を作る（正典 createPageMdFile）
                 const title = String(node!.text || '').split('\n')[0].trim();

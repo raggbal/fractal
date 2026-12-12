@@ -19,6 +19,11 @@ import {
 import type { HtmlDest, HtmlTransferResult } from './html-asset-transfer';
 import { digestBuffer } from './moved-copy-check';
 import type { BodyDigest } from './moved-copy-check';
+// spec 20261208-1235-canvas-as-attachment: md・ノードのキャンバスの正典（md の `[[題]](x.canvas)` の読み・解決・写し）
+import {
+    extractCanvasLinks, resolveCanvasLinkFromMd, copyCanvasAsAttachment, relCanvasUrl, normalizeLinkUrl, canvasIdInNoteRoot,
+    canvasNoteDirForMd, nodeCanvasIdOf, readCanvasTitle, carryNodeCanvas,
+} from './canvas-attachment';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const parser = require('./markdown-link-parser');
 
@@ -28,6 +33,11 @@ export interface PasteAssetResult {
 
 function ensureDir(dir: string): void {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+}
+
+/** decodeURIComponent（壊れた %xx はそのまま） */
+function decodeURIComponentSafe(s: string): string {
+    try { return decodeURIComponent(s); } catch { return s; }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -336,6 +346,86 @@ export function applyLinkUrlRewrites(body: string, renames: Map<string, string>)
     return out;
 }
 
+// ────────────────────────────────────────────────────────────────────────────
+// spec 20261208-1235-canvas-as-attachment D3 / D4 / D8: md が持つキャンバス（`[[題]](x.canvas)`）を md と一緒に運ぶ
+// ────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 1 回の操作（貼り付け・複製・closure の写し）でキャンバスを運ぶときの文脈。carried は操作の中で共有する
+ * （同じキャンバスを 2 枚の md が持っていても 1 回だけ写す — 1:1 所有。closure の md 群・起点の md で同じものを渡す）
+ */
+export interface MdCanvasCarryCtx {
+    /** 元のキャンバスの置き場（元の md の note — 中だけ運ぶ。実体で比べる） */
+    srcNoteDir: string;
+    /** 写す先（貼り付け先の md の note の直下） */
+    dstNoteDir: string;
+    /**
+     * 'copy' = 複製（新しい id。同じ note の中でも写す — md のサブページの複製と同じ）/
+     * 'move' = 移動（同じ note ならそのまま指す、別の note なら空いていれば同じ id で写す）
+     */
+    mode: 'copy' | 'move';
+    /** 元の絶対パス → 写した先（1 回の操作の中で共有） */
+    carried: Map<string, { abs: string; id: string }>;
+    /** 写した id（1 回の操作の中で重ならない） */
+    taken?: Set<string>;
+    /** 写す先の台帳の項目（id が重ならない） */
+    dstItems?: Record<string, unknown> | null;
+    /** 写せなかった（元が無い・読めない）キャンバスの元の絶対パス */
+    failed?: string[];
+}
+
+/** 2 つのフォルダが同じか（字面が違っても実体が同じなら同じ） */
+function sameDirReal(a: string, b: string): boolean {
+    if (path.resolve(a) === path.resolve(b)) { return true; }
+    try { return fs.realpathSync.native(a) === fs.realpathSync.native(b); } catch { return false; }
+}
+
+/**
+ * md 1 枚の本文のキャンバスのリンクを運ぶ（md のサブページの closure と同じ扱い — D4）。
+ * - `[[題]](x.canvas)`（その md が持つキャンバス）: 写す（ctx.mode）。リンクは写した md の場所（destMdDir）からの相対に書き換える
+ * - `[題](x.canvas)`（持たない参照）: 運ばない。元のキャンバスがあれば、写した md の場所からの相対に書き換える（md の参照リンクと同じ —
+ *   rewriteMdLinksInBody）
+ * - リンクカードの先（キャンバスの中の In-App リンク）は運ばない（copyCanvasEntityTo — L-20261124-nav-links-are-not-assets）
+ * 元のキャンバスは ctx.srcNoteDir の中のものだけ（`..` で外へ出る・絶対パス・無いものはそのまま）
+ * @param srcMdDir 本文の相対リンクを解く場所（元の md の dir）
+ */
+export function carryCanvasLinksInMd(body: string, srcMdDir: string, destMdDir: string, ctx: MdCanvasCarryCtx): string {
+    const links = extractCanvasLinks(body);
+    if (links.length === 0) { return body; }
+    const probe = path.join(srcMdDir, '__canvas_probe__.md');
+    const renames = new Map<string, string>();
+    const sameNote = sameDirReal(ctx.srcNoteDir, ctx.dstNoteDir);
+    // 持つキャンバス（[[ ]]）を先に写してから、ふつうのリンクを書き換える（同じキャンバスを指すふつうのリンクは写しを指す —
+    // md の参照リンクが closure の写しを指すのと同じ）
+    const ordered = links.filter((l) => l.isSubpage).concat(links.filter((l) => !l.isSubpage));
+    for (const l of ordered) {
+        const src = resolveCanvasLinkFromMd(probe, l.url, ctx.srcNoteDir);
+        if (!src) { continue; }
+        const key = normalizeLinkUrl(l.url);
+        if (renames.has(key)) { continue; }
+        const k = path.resolve(src);
+        let target = src;
+        if (l.isSubpage && !(ctx.mode === 'move' && sameNote)) {
+            let hit = ctx.carried.get(k);
+            if (!hit) {
+                const r = copyCanvasAsAttachment(src, ctx.dstNoteDir, {
+                    keepId: ctx.mode === 'move', taken: ctx.taken, items: ctx.dstItems ?? null, srcNoteDir: ctx.srcNoteDir,
+                });
+                if (!r) { ctx.failed?.push(k); continue; }
+                hit = { abs: r.abs, id: r.id };
+                ctx.carried.set(k, hit);
+            }
+            target = hit.abs;
+        } else if (!l.isSubpage) {
+            const hit = ctx.carried.get(k);
+            if (hit) { target = hit.abs; }
+        }
+        const rel = relCanvasUrl(destMdDir, target);
+        if (rel !== key) { renames.set(key, rel); }
+    }
+    return renames.size > 0 ? applyLinkUrlRewrites(body, renames) : body;
+}
+
 /**
  * 1 枚の md（curDir 基準）が参照する画像/添付を dest（共有 destImageDir/destFileDir）へ複製し、
  * body 内のリンクを複製先相対（destMdDir でなく当該 md の位置 = destMdDir と同じ）に書換える。
@@ -608,6 +698,13 @@ export function handlePageAssets(opts: {
         newMdContent = applyLinkUrlRewrites(newMdContent, htmlRenames);
     }
 
+    // spec 20261208-1235-canvas-as-attachment D4 / D8: page md（と closure の md）が持つキャンバス（`[[題]](x.canvas)`）。
+    // copy = 新しい id で写す（md のサブページの closure と同じ）/ cut = 移動（別の note へは空いていれば同じ id で写す。同じ dir への cut は
+    // 上の sameDirSkip で何もしない）。キャンバスの置き場は page md の dir（flat の note = note の直下 — D1）
+    const pageCanvasCtx: MdCanvasCarryCtx = {
+        srcNoteDir: opts.srcPagesDir, dstNoteDir: opts.destPagesDir, mode: isCut ? 'move' : 'copy', carried: new Map(), taken: new Set(),
+    };
+
     // ── mdLinks: [text](*.md) の完全再帰複製（scope3） ────────────────────────
     // cut 経路は再帰しない（同一 note 内移動 / 名前維持の従来挙動を温存）。
     if (!isCut) {
@@ -619,10 +716,12 @@ export function handlePageAssets(opts: {
         const closureNameMap = replicateMdClosureToDest({
             closure, destMdDir: opts.destPagesDir, destImageDir: destImagesDir, destFileDir: destFilesDir,
             htmlSourceRoots: [opts.srcOutDir, opts.srcPagesDir], htmlResults: opts.htmlResults, // spec 20261119-1746 C3
+            canvasCtx: pageCanvasCtx,
         });
         // 起点(newMdContent) の md-link のみ書換（★LOW-1: 起点の画像/添付は scope2 で処理済み・二重処理しない）
         newMdContent = rewriteMdLinksInBody(newMdContent, sourceMdDir, opts.destPagesDir, closureNameMap);
     }
+    newMdContent = carryCanvasLinksInMd(newMdContent, opts.srcPagesDir, opts.destPagesDir, pageCanvasCtx);
 
     try { fs.writeFileSync(destMdPath, newMdContent, 'utf8'); } catch { /* ignore */ }
 
@@ -1007,6 +1106,8 @@ export function replicateMdClosureToDest(opts: {
     htmlResults?: HtmlAssetOutcome[];
     /** spec 20261119-1746: 📎 の HTML の `<a href>` の先を運ぶか（'embedded' = 運ばず元を指す） */
     htmlFollowLinks?: 'all' | 'embedded';
+    /** spec 20261208-1235-canvas-as-attachment D4: closure の md が持つキャンバス（`[[題]](x.canvas)`）も運ぶ文脈（無ければ運ばない） */
+    canvasCtx?: MdCanvasCarryCtx;
 }): Map<string, string> {
     const { closure, destMdDir, destImageDir, destFileDir } = opts;
     if (closure.length > 0) ensureDir(destMdDir);
@@ -1038,6 +1139,8 @@ export function replicateMdClosureToDest(opts: {
         body = copyAssetsAndRewriteForMd(body, curSrcDir, destImageDir, destFileDir, destAbs, closureImgCopier, opts.restrictSourceRoots, opts.report,
             { sourceRoots: opts.htmlSourceRoots, results: opts.htmlResults, followLinks: opts.htmlFollowLinks });
         body = rewriteMdLinksInBody(body, curSrcDir, destMdDir, closureNameMap);
+        // spec 20261208-1235 D4: closure の md が持つキャンバスも写す（その md の場所から解き、写した md の場所からの相対に）
+        if (opts.canvasCtx) { body = carryCanvasLinksInMd(body, curSrcDir, path.dirname(destAbs), opts.canvasCtx); }
         try { fs.writeFileSync(destAbs, body, 'utf8'); } catch { /* ignore */ }
     }
     return closureNameMap;
@@ -1357,7 +1460,21 @@ export function copyMdPasteAssets(opts: {
     htmlResults?: HtmlAssetOutcome[];
     /** spec 20261119-1746: 📎 の HTML の `<a href>` の先を運ぶか（同じ linkedfd の中では 'embedded'） */
     htmlFollowLinks?: 'all' | 'embedded';
+    /**
+     * spec 20261208-1235-canvas-as-attachment D4 / D8: md が持つキャンバス（`[[題]](x.canvas)`）の運び方。省略 = 複製（新しい id —
+     * md のサブページの closure と同じ。元の note = sourceFileDir の 1 つ上、写す先 = destFileDir の 1 つ上 = note の直下）。
+     * 渡せば 1 回の操作の中で共有する（同じキャンバスを 1 回だけ写す）。false = 運ばない（リンクも触らない）
+     */
+    canvasCtx?: MdCanvasCarryCtx | false;
 }): MdPasteAssetResult {
+    // spec 20261208-1235 D4: md が持つキャンバスの運び方（既定 = 複製。note = 添付の置き場の 1 つ上）
+    const canvasCtx: MdCanvasCarryCtx | null = opts.canvasCtx === false ? null : (opts.canvasCtx || {
+        srcNoteDir: path.dirname(path.resolve(opts.sourceFileDir || path.join(opts.sourceMdDir, 'files'))),
+        dstNoteDir: path.dirname(path.resolve(opts.destFileDir || path.join(opts.destMdDir, 'files'))),
+        mode: 'copy',
+        carried: new Map(),
+        taken: new Set(),
+    });
     // Step 1: webview URL 接頭辞を strip して、後段が絶対パスとして扱えるようにする
     let rewrittenMarkdown = stripWebviewUrlPrefixes(opts.markdown);
 
@@ -1493,6 +1610,7 @@ export function copyMdPasteAssets(opts: {
         restrictSourceRoots: opts.restrictSourceRoots,
         report: opts.report,
         htmlSourceRoots, htmlResults: opts.htmlResults, htmlFollowLinks: opts.htmlFollowLinks, // spec 20261119-1746 C3
+        canvasCtx: canvasCtx ?? undefined,   // spec 20261208-1235 D4: closure の md のキャンバスも
     });
 
     // 起点 md（rewrittenMarkdown）の md-link 書換のみ呼び出し側で実施
@@ -1500,6 +1618,8 @@ export function copyMdPasteAssets(opts: {
     rewrittenMarkdown = rewriteMdLinksInBody(
         rewrittenMarkdown, opts.sourceMdDir, opts.destMdDir, closureNameMap,
     );
+    // spec 20261208-1235 D4 / D8: 起点の md が持つキャンバス（`[[題]](x.canvas)`）を写してリンクを書き換える（ふつうのリンクは元を指す）
+    if (canvasCtx) { rewrittenMarkdown = carryCanvasLinksInMd(rewrittenMarkdown, opts.sourceMdDir, opts.destMdDir, canvasCtx); }
 
     return { rewrittenMarkdown };
 }
@@ -1528,6 +1648,8 @@ export interface OutlinerPasteNode {
     pageId?: string | null;
     images?: string[];
     filePath?: string | null;
+    /** spec 20261208-1235-canvas-as-attachment D5: ノードのキャンバス（元の note の直下の `<canvasId>.canvas` — srcOutDir の中） */
+    canvasId?: string | null;
 }
 
 export function buildOutlinerNodesPasteMd(opts: {
@@ -1554,6 +1676,9 @@ export function buildOutlinerNodesPasteMd(opts: {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         || (() => (require('crypto') as typeof import('crypto')).randomUUID());
     const lines: string[] = [];
+    // spec 20261208-1235-canvas-as-attachment D8: ノードのキャンバスの写し先（貼り付け先の md の note の直下 — D1）と、この貼り付けで写した id
+    const canvasDstNote = canvasNoteDirForMd(opts.destMdPath);
+    const canvasTaken = new Set<string>();
 
     for (const node of opts.nodes || []) {
         const indent = '  '.repeat(Math.max(0, node.level || 0));
@@ -1601,6 +1726,21 @@ export function buildOutlinerNodesPasteMd(opts: {
             }
         }
 
+        // (a') spec 20261208-1235 D5 / D8: ノードのキャンバス → md のキャンバス `[[題]](<id>.canvas)`（page と同じ規則: cut で同じ note =
+        //      そのキャンバスをそのまま指す / それ以外 = 新しい id で写す — 画像・ファイルも）。1 つのノードにはページかキャンバスのどちらか
+        const nodeCanvas = (node.isPage && node.pageId) ? null : nodeCanvasIdOf(node);
+        if (nodeCanvas) {
+            const r = carryNodeCanvas({ srcNoteDir: opts.srcOutDir, dstNoteDir: canvasDstNote, canvasId: nodeCanvas, isCut, taken: canvasTaken });
+            if (r.canvasId) {
+                const canvasAbs = path.join(canvasDstNote, `${r.canvasId}.canvas`);
+                const label = sanitizeSubpageLabel(node.text || readCanvasTitle(canvasAbs));
+                line = `${indent}- [[${label}]](${relCanvasUrl(destMdDir, canvasAbs)})`;
+            } else {
+                // 参照切れ: リンクなしで行は残す（page と同じ — 貼り付け全体は失敗させない）
+                console.warn(`[buildOutlinerNodesPasteMd] canvas not found: ${nodeCanvas}`);
+            }
+        }
+
         // (b) ファイル添付 → 複製 + 📎 リンク (FR-NP-03)
         if (node.filePath) {
             // W9: cut = 移動。同じ files/ なら実体をそのまま指す（handleFileAssetCross の cut と同じ呼び方）
@@ -1628,7 +1768,7 @@ export function buildOutlinerNodesPasteMd(opts: {
                 const rel = path.relative(destMdDir, abs).replace(/\\/g, '/');
                 // 改善2: nodetext をリンクテキストに使い、素の text の繰り返しを避ける
                 // (page 添付と併存する場合は line が既にリンク化済みなので append)
-                if (node.isPage && node.pageId) {
+                if ((node.isPage && node.pageId) || nodeCanvas) {
                     line += ` [📎 ${path.basename(abs)}](${rel})`;
                 } else {
                     line = `${indent}- [📎 ${plainText || path.basename(abs)}](${rel})`;
@@ -1809,12 +1949,14 @@ interface MdLinkToken { kind: string; alt: string; url: string; isSubpage?: bool
  * md のリンク token 1 個を 画像 / 📎 file / subpage に分ける（それ以外 = null）。
  * runMdIntoOutlinerPaste の行分類と W11 の extractMdClipFileLinks が共有する（判定を 2 か所に書かない）。
  */
-function classifyMdLinkToken(t: MdLinkToken): { kind: 'image' | 'file' | 'subpage'; alt: string; url: string } | null {
+function classifyMdLinkToken(t: MdLinkToken): { kind: 'image' | 'file' | 'subpage' | 'canvas'; alt: string; url: string } | null {
     const url = (t.url || '').trim().replace(/^<|>$/g, '').split(/[?#]/)[0];
     if (!url) return null;
     const altTrim = (t.alt || '').trim();
     if (t.kind === 'image') return { kind: 'image', alt: altTrim, url };
     if (t.isSubpage && url.toLowerCase().endsWith('.md')) return { kind: 'subpage', alt: altTrim, url };
+    // spec 20261208-1235-canvas-as-attachment D4: `[[題]](x.canvas)` = md が持つキャンバス（サブページと同じ形）
+    if (t.isSubpage && url.toLowerCase().endsWith('.canvas')) { return { kind: 'canvas', alt: altTrim, url }; }
     if (altTrim.indexOf('📎') === 0) return { kind: 'file', alt: altTrim.replace(/^📎\s*/, ''), url };
     return null;
 }
@@ -1824,8 +1966,8 @@ function classifyMdLinkToken(t: MdLinkToken): { kind: 'image' | 'file' | 'subpag
  * 間の文字・画像は運ばない（範囲選択の中のファイル参照だけが行き先へ行く = 複数選択 D&D と同じ決め）。
  * @returns `{ kind, href, title }`（href は元 md の dir 基準の相対のまま。解決と containment は呼び出し側）
  */
-export function extractMdClipFileLinks(md: string): { kind: 'file' | 'subpage'; href: string; title: string }[] {
-    const out: { kind: 'file' | 'subpage'; href: string; title: string }[] = [];
+export function extractMdClipFileLinks(md: string): { kind: 'file' | 'subpage' | 'canvas'; href: string; title: string }[] {
+    const out: { kind: 'file' | 'subpage' | 'canvas'; href: string; title: string }[] = [];
     const toks = parser.parseMarkdownLinks(String(md || '')) as MdLinkToken[];
     for (const t of toks) {
         const c = classifyMdLinkToken(t);
@@ -1842,6 +1984,8 @@ export interface MdOutlinerPasteNode {
     filePath?: string;
     isPage?: boolean;
     pageId?: string;
+    /** spec 20261208-1235-canvas-as-attachment D8: 行全体が `[[題]](x.canvas)` → キャンバスのノード（note の直下の `<canvasId>.canvas`） */
+    canvasId?: string;
 }
 
 /**
@@ -1903,7 +2047,7 @@ export function runMdIntoOutlinerPaste(opts: {
     // 行全体が単一リンクか（bugfix 2026-08-09: 旧 regex `[^)\s"]+` はスペース入り
     // ファイル名にマッチせず、docx がテキスト node に落ちてリンク切れになった。
     // 正典パーサで解析し「行 == リンクトークン 1 個」を判定する）。
-    const classifyLine = (content: string): { kind: 'image' | 'file' | 'subpage'; alt: string; url: string } | null => {
+    const classifyLine = (content: string): { kind: 'image' | 'file' | 'subpage' | 'canvas'; alt: string; url: string } | null => {
         const toks = parser.parseMarkdownLinks(content) as MdLinkToken[];
         if (toks.length !== 1) return null;
         const t = toks[0];
@@ -1935,6 +2079,16 @@ export function runMdIntoOutlinerPaste(opts: {
         } else if (cls && cls.kind === 'subpage') {
             const stem = path.basename(cls.url, '.md');
             nodes.push({ text: cls.alt, level, isPage: true, pageId: stem });
+        } else if (cls && cls.kind === 'canvas') {
+            // spec 20261208-1235 D8: md のキャンバス → キャンバスのノード。リンクは destPagesDir 基準（写した先 / cut + 同じ outliner は元）。
+            // ノードが指せるのは note の直下のキャンバスだけ（それ以外 — 写せなかった・note の外 — は文字のノード）
+            const abs = path.resolve(opts.destPagesDir, decodeURIComponentSafe(cls.url));
+            const cid = canvasIdInNoteRoot(abs, opts.destOutDir);
+            if (cid && fs.existsSync(abs)) {
+                nodes.push({ text: cls.alt || readCanvasTitle(abs), level, canvasId: cid });
+            } else {
+                nodes.push({ text: content, level });
+            }
         } else {
             nodes.push({ text: content, level });
         }
@@ -2032,6 +2186,9 @@ export function duplicateMdEntity(
         fs.writeFileSync(newAbs, '');
         nameMap.set(abs, { newAbs, newName });
     }
+    // spec 20261208-1235-canvas-as-attachment D4: 複製する md（起点・closure）が持つキャンバスも新しい id で写す（同じ note の直下 —
+    // md のサブページの複製と同じく 1:1 所有。複製の中で同じキャンバスは 1 回だけ）
+    const dupCanvasCtx: MdCanvasCarryCtx = { srcNoteDir: noteDir, dstNoteDir: noteDir, mode: 'copy', carried: new Map(), taken: new Set() };
     // pass 2: 各 member の asset 複製 + リンク書換 → 予約先へ書出
     for (const abs of members) {
         const dir = path.dirname(abs);
@@ -2073,7 +2230,8 @@ export function duplicateMdEntity(
             const mapped = nameMap.get(target);
             if (mapped) { renames.set(ref.url, replaceRelBasename(ref.url, mapped.newName)); }
         }
-        const newBody = renames.size > 0 ? applyLinkUrlRewrites(body, renames) : body;
+        const renamed = renames.size > 0 ? applyLinkUrlRewrites(body, renames) : body;
+        const newBody = carryCanvasLinksInMd(renamed, dir, dir, dupCanvasCtx);
         fs.writeFileSync(nameMap.get(abs)!.newAbs, newBody);
     }
     const rootNew = nameMap.get(rootAbs)!;
@@ -2097,6 +2255,7 @@ export function duplicateOutEntity(outPathAbs: string, noteDirAbs: string, opts?
     const data = JSON.parse(fs.readFileSync(outPathAbs, 'utf8'));
     const dup = JSON.parse(JSON.stringify(data));
     const nodes = (dup && dup.nodes && typeof dup.nodes === 'object') ? dup.nodes : {};
+    const dupCanvasIds = new Set<string>();   // spec 20261208-1235: この複製で写したキャンバスの id（重ならない）
     for (const id of Object.keys(nodes)) {
         const node = nodes[id];
         if (!node || typeof node !== 'object') continue;
@@ -2129,6 +2288,13 @@ export function duplicateOutEntity(outPathAbs: string, noteDirAbs: string, opts?
                     node.filePath = replaceRelBasename(node.filePath, newName);
                 }
             }
+        }
+        // spec 20261208-1235-canvas-as-attachment D5 / D8: ノードのキャンバスも新しい id で写す（画像・ファイルも — page md と同じく 1:1 所有）。
+        // 写せなければ欄を外す（2 つの .out が同じキャンバスを指さない）
+        const cid = nodeCanvasIdOf(node);
+        if (cid) {
+            const r = carryNodeCanvas({ srcNoteDir: outDir, dstNoteDir: outDir, canvasId: cid, isCut: false, taken: dupCanvasIds });
+            if (r.canvasId) { node.canvasId = r.canvasId; } else { delete node.canvasId; }
         }
         // 画像（outDir 相対）
         if (Array.isArray(node.images)) {

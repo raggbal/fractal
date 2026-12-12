@@ -565,9 +565,12 @@ var MindmapInteractions = (function() {
             // ノードを覚え、ビューアを ✗ / Esc で閉じたらそのノードへ focus を戻す）。ctx に無い面は host を直接（今までどおり）
             var openAttached = ctx.openAttachedFile ? ctx.openAttachedFile
                 : (host && typeof host.openAttachedFile === 'function' ? function (id) { host.openAttachedFile(id); } : null);
+            // spec 20261208-1235-canvas-as-attachment D7: キャンバスのノード（ページのノードは null）
+            var mmCanvas = node && !(node.isPage && node.pageId) && ctx.canvasIdOf ? ctx.canvasIdOf(node) : null;
             if (mod && e.key === 'Enter') {
                 e.preventDefault();
                 if (node && node.isPage && ctx.openPage) { ctx.openPage(nodeId); }
+                else if (mmCanvas && ctx.openCanvas) { ctx.openCanvas(nodeId, false); }   // キャンバス = 今のタブで開く（ページを作らない）
                 else if (node && node.filePath && openAttached) { openAttached(nodeId); }
                 else if (node && ctx.makePage && ctx.openPage) {
                     // md もファイルも添付なし → @page 相当で md を作成+添付し sidepanel で開く
@@ -586,6 +589,8 @@ var MindmapInteractions = (function() {
             // 押し続けた repeat はキーを止めるだけで開き直さない（開くたびにサイドパネルの md を読み直して作り直し、戻る履歴を消していた）
             if (mod && !e.shiftKey && !e.altKey && e.key === '/') {   // e.key だけ（md のアクションパレットと同じ — e.code は配列で別の字）
                 var openSide = (node && node.isPage && node.pageId && ctx.openPage) ? function () { ctx.openPage(nodeId); }
+                    // spec 20261208-1235 D7: キャンバスのノード = 新しいタブ（キャンバスはサイドパネルで開けない — 今の画面を残して開く代わり）
+                    : (mmCanvas && ctx.openCanvas) ? function () { ctx.openCanvas(nodeId, true); }
                     : (node && node.filePath && openAttached) ? function () { openAttached(nodeId); } : null;
                 if (openSide) {
                     e.preventDefault();
@@ -1230,6 +1235,8 @@ var MindmapInteractions = (function() {
             if (nid === '__title__') { focusNode(nid, true); return; } // title 編集
             var node = model.getNode(nid);
             if (node && node.isPage && ctx.openPage) { ctx.openPage(nid); return; }
+            // spec 20261208-1235-canvas-as-attachment D7: キャンバスのノードのダブルクリック = 今のタブで開く（ページのノードと同じ）
+            if (node && ctx.canvasIdOf && ctx.canvasIdOf(node) && ctx.openCanvas) { ctx.openCanvas(nid, false); return; }
             focusNode(nid, true);
         });
 
@@ -1387,10 +1394,11 @@ var MindmapInteractions = (function() {
         //  dragover/drop に合流し、drop 位置語彙も同じ before/after/child)
         var isTreeMd = ctx.isTreeMdDragEvent || function() { return false; };
         var isTreeFile = ctx.isTreeFileDragEvent || function() { return false; };
+        var isTreeCanvas = ctx.isTreeCanvasDragEvent || function() { return false; };   // spec 20261208-1235-canvas-as-attachment D8
         var isMdFileLink = ctx.isMdFileLinkDrag || function() { return false; };
         var isMdSubpage = ctx.isMdSubpageDrag || function() { return false; };
         function isMindmapAcceptedDrag(e) {
-            return isAnyFilesDrag(e) || isTreeMd(e) || isTreeFile(e) || isMdFileLink(e) || isMdSubpage(e);
+            return isAnyFilesDrag(e) || isTreeMd(e) || isTreeFile(e) || isTreeCanvas(e) || isMdFileLink(e) || isMdSubpage(e);
         }
 
         on(treeEl, 'dragover', function(e) {
@@ -1429,7 +1437,9 @@ var MindmapInteractions = (function() {
             // FR-MDD-02/04: custom MIME を Files より先に dispatch(outliner capture drop
             // :1237-1250 と同順。Excel 等が Files と custom を同時に積むケースの排他)
             // §4-2 rev2（TASK-45）: md + file 混在は結合 drop（outliner 面と同じ 1 回の結合 bridge）
-            if (isTreeMd(e) && isTreeFile(e) && ctx.handleTreeItemsMixedDrop) {
+            if (isTreeCanvas(e) && ctx.handleTreeCanvasDrop) {
+                ctx.handleTreeCanvasDrop(e, targetId, pos);   // キャンバスが入っていれば md / 添付と混ざっても結合 batch 1 回（outliner と同じ）
+            } else if (isTreeMd(e) && isTreeFile(e) && ctx.handleTreeItemsMixedDrop) {
                 ctx.handleTreeItemsMixedDrop(e, targetId, pos);
             } else if (isTreeMd(e) && ctx.handleTreeMdDrop) {
                 ctx.handleTreeMdDrop(e, targetId, pos);

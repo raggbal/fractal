@@ -90,10 +90,18 @@ test.describe('TASK-04 batch item の kind union', () => {
         // allowlist の silent skip 構造が残っていない
         expect(/x\.kind !== 'md' && x\.kind !== 'file'\) \|\| !x\.id\) \{ continue; \}/.test(src)).toBe(false);
         // provider 側の 4 つの platform batch が網羅 switch になっている
+        // 🔄 期待更新（CAA-AC-4 mixed-drop — 2026-12-13）: outliner 宛ての 1 件分（旧 provider の treeItemToOutliner）は正典
+        // notes-message-handler の treeItemDropResultIntoOut へ移した（D&D の batch とツリーの clipboard が同じ関数 — 結果を 1 本の
+        // dropFilesResult にまとめる）。provider に 3 つ + 正典に 1 つ = 4 つの網羅 switch
         const prov = fs.readFileSync(path.join(SRC_PREFIX, 'notesEditorProvider.ts'), 'utf8');
         expect((prov.match(/case 'folder': return \{ ok: false, reason: 'kind_unsupported' \}/g) || []).length,
-            'folder を理由付き除外にする分岐が 4 つの platform batch に揃っていない').toBe(4);
-        expect((prov.match(/default: return assertNeverKind\(it\)/g) || []).length).toBe(4);
+            'folder を理由付き除外にする分岐が provider の 3 つの platform batch に揃っていない').toBe(3);
+        expect((prov.match(/default: return assertNeverKind\(it\)/g) || []).length).toBe(3);
+        const at = src.indexOf('function treeItemDropResultIntoOut(');
+        expect(at, 'outliner 宛ての 1 件分（treeItemDropResultIntoOut）が無い').toBeGreaterThan(-1);
+        const body = src.slice(at, src.indexOf('\n}\n', at));
+        expect(body.includes("case 'folder': return { ok: false, reason: 'kind_unsupported' }"), 'outliner 宛てで folder を理由付き除外にしていない').toBe(true);
+        expect(body.includes('default: return assertNeverKind(it)'), 'outliner 宛ての switch が網羅検査をしていない').toBe(true);
     });
 
     test('TC-KIND-5: runPlatformBatch が理由付き除外を集計に載せる（folder の受け皿）', async () => {
