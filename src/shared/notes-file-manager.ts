@@ -14,7 +14,7 @@ import { extractFirstH1, parseAtxHeadingText, setFirstH1, writeFileIfChanged } f
 import { DocExtractCache } from './doc-extract-cache';
 import { DocBacklinksResolver, BacklinkRef } from './doc-backlinks';
 // spec 20261201-1713-canvas AC-5（前方互換）: この版が知っている項目の種類の正典（知らない種類は消さない・出さない・開かない）
-import { isKnownTreeFileExt, UNREADABLE_LEDGER_PREFIX, REBUILT_LEDGER_PREFIX } from './tree-item-kinds';
+import { isKnownTreeFileExt, isMainPaneDocExt, UNREADABLE_LEDGER_PREFIX, REBUILT_LEDGER_PREFIX } from './tree-item-kinds';
 import { writeFileAtomicSync } from './atomic-write';
 const mdLinkParser = require('./markdown-link-parser');
 // AC-6（spec 20261027-1700-mcp-full-ops D3）: 外部変更の 3-way マージの正典（webview と共有の UMD）
@@ -3826,8 +3826,9 @@ export class NotesFileManager {
         for (const id of ids) {
             const item = structure.items[id];
             if (!item) continue;
-            // AC-5 前方互換: この版が知らない種類（ツリーに出さない・開かない）は飛ばす
-            if (item.type === 'file' && isKnownTreeFileExt(item.ext)) return id;
+            // AC-5 前方互換: この版が知らない種類（ツリーに出さない・開かない）は飛ばす。ツリーの添付（ext 'file'）・リンクしたフォルダ
+            // （'folder'）も文書ではないので飛ばす（.out として読むと「outliner データが壊れています」— 2026-12-12 目次の先頭の html の添付）
+            if (item.type === 'file' && isMainPaneDocExt(item.ext)) return id;
             if (item.type === 'folder') {
                 const found = this._findFirstFileInIds(structure, item.childIds);
                 if (found) return found;

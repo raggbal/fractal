@@ -18,6 +18,15 @@ export function isKnownTreeFileExt(ext: unknown): boolean {
     return ext === undefined || ext === null || (typeof ext === 'string' && KNOWN_TREE_FILE_EXTS.includes(ext));
 }
 
+/**
+ * ext がメインペインで開く文書（.out — 省略も・md・canvas）か。ツリーの添付（'file' — files/ の実体）・リンクしたフォルダ（'folder'）・
+ * 知らない種類は文書ではない（note を開いたとき・開いているファイルを消したときに最初に開くものを選ぶ所 — findFirstFileId — は
+ * これで選ぶ。添付を .out として読むと「outliner データが壊れています」になる — 2026-12-12 ユーザー報告: 目次の先頭の html の添付）
+ */
+export function isMainPaneDocExt(ext: unknown): boolean {
+    return ext === undefined || ext === null || ext === 'out' || ext === 'md' || ext === 'canvas';
+}
+
 /** outline.note の項目がこの版の知っている種類か（仮想フォルダ / 知っている ext の file） */
 export function isKnownTreeItem(item: unknown): boolean {
     if (!item || typeof item !== 'object') { return false; }
