@@ -5,7 +5,7 @@
 //
 // 形（D1）:
 //   { version: 1 | 2 | 3, id, title, items: [{ id, type, x, y, w, h, text?, color?, shape?, sections?, link?, src?, name?, size?, layer? }],
-//     edges: [{ id, from?, fromAnchor?, fromPoint?, to?, toAnchor?, toPoint?, label?, color?, fromEnd?, toEnd?, style?, width?, route?, layer? }],
+//     edges: [{ id, from?, fromAnchor?, fromPoint?, to?, toAnchor?, toPoint?, label?, color?, fromEnd?, toEnd?, style?, width?, route?, fromOn?, toOn?, points?, manual?, layer? }],
 //     layers?: [{ id, name, visible, locked }] }
 //   - 重なり順は items の並び順（後ろほど手前）。spec 20261207-1141-canvas-layers D6: レイヤーがあればレイヤーの順（layers の並び =
 //     奥から手前）が先で、同じレイヤーの中が items の並び。D1: item・線の layer = レイヤーの id（無い・知らない id = 一番奥の既定の
@@ -39,11 +39,29 @@
 //   - spec 20261207-1143-canvas-icon-libraries D2: アイコン = アイコン集から置いた画像 { type:'image', src, label, icon: { library, path } }
 //     （label = 下に出す名前・icon = どの集のどのファイルから来たか）。label・icon を持つ canvas は version 2（rc.9 は知らない欄として
 //     残し、画像としては見える — IC-AC-2）
+//   - spec 20261211-1333-canvas-line-to-line D1: 線の端の 3 つめの形「線に付く」= fromOn / toOn（{ edge: 相手の線の id, t: 相手の線の形に
+//     沿った長さの割合 0〜1 }）。付いた端も今の位置の点（fromPoint / toPoint）を必ず一緒に書く（古い版はつながりの無い点の端として読む —
+//     version は 3 のまま）。位置はいつも相手の線から決める（下の「── 線に付く端 ──」）。ファイルのつながりには書いたときの点 x・y も入れる
+//     （{ edge, t, x, y } — 古い版での変更を読むときに見分ける。中身のモデルには持たない — 2026-12-11 改め）。spec 20261211-1925-canvas-line-
+//     bend-points D6: 相手の線の端（始点・終点 — t が 0 / 1）に吸い付けて付けた端は end: true（{ edge, t, end }）— 相手の線のその端が動けば
+//     一緒に動く。途中に付けた端・縮められて端へ寄った端は持たない（今の決まり — 動かなかった端からの距離）
+//   - spec 20261211-1925-canvas-line-bend-points D1: 線の曲がり点 points = [{ x, y }, …]（world — 直角の線なら手で決めた角）と manual: true
+//     （手動）。manual が無ければ自動（今の描き方 — points があっても使わない。覚えておくだけ）。手動の線は points を通る形（直線 = 折れ線・
+//     曲線 = なめらかに通る・直角の線 = 直角に折れる — 下の「── 曲がり点 ──」）。点の無い手動の線は自動の形と同じ。既定と同じ値（空の
+//     points・manual: false）は書かない。知らない値・形の違う値は残して自動で描く。version 2（rc.9 は知らない欄として残し、自動の形で描く）
+//   - spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの見た目の欄 corner: 'square'（無い = 角丸）・color（まとめての色 —
+//     線はその色・中はその色を薄くした色。色名（パレット）か #rrggbb）・stroke / fill（線だけ・中だけの色 — 色名・#rrggbb・'none' = 線なし /
+//     透明。color より先）・lineStyle: 'solid'（無い = 破線）・icon（左上の角の小さなアイコン { src, library?, path? } — アイコンの icon と
+//     同じ形 + src = canvas からの相対パス）。どれも無ければ今の見た目（既定と同じ値は書かない）。読み方は frameStyle（知らない値・形の
+//     違う値は残し、その欄が無いのと同じに描く）、書き方は setFrameStyle / updateItem（下の「── フレームの見た目 ──」）。color だけは
+//     rc.8 も残すので version 1 のまま、ほかの欄を持つ canvas は version 2（rc.9〜rc.17 は知らない欄として残し、今の見た目で描く）
 //
 // 不変条件:
 //   - items・edges の id は 1 枚の中で一意（normalize で重複は振り直す）
 //   - edge の両端は「存在する item を指す from / to」か「数の x・y を持つ fromPoint / toPoint」（どちらも無い端の edge は捨てる。
 //     item を消すと付いていた edge も消す — D8 の線は点にして残す）。from と to は同じ item を指さない（自分へのループは作らない）
+//   - 線に付く端（fromOn / toOn — spec 20261211-1333-canvas-line-to-line）も点（fromPoint / toPoint）をいつも持つ（読むときに無ければ
+//     相手の線から求める。書き出しの前に今の位置へ書き直す）。線に付いた端の鎖は輪にならない（輪のつながりは点として描く）
 //   - この版より新しい version（CURRENT_VERSION より上）は読み取り専用（mutator / serialize が例外を投げる — D9）
 //
 // 形を変えるときは、足すだけ（古い形もそのまま読める）なら新しい種類・欄を使ったときだけ version を上げる（D2 —
@@ -124,8 +142,16 @@
     /** 書き出しのキー順（安定させる — diff を小さく保つ。この版が知らない欄はこの後ろに読んだ順で — D2） */
     var CANVAS_KEYS = ['version', 'id', 'title', 'items', 'edges'];
     // label・icon（spec 20261207-1143-canvas-icon-libraries D2）は rc.9 が知らない欄として後ろに書く所と同じ並び（rc.9 で読んで書いても同じ文字列）
-    var ITEM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'sections', 'link', 'src', 'name', 'size', 'label', 'icon'];
-    var EDGE_KEYS = ['id', 'from', 'fromAnchor', 'fromPoint', 'to', 'toAnchor', 'toPoint', 'label', 'color', 'fromEnd', 'toEnd', 'style', 'width', 'route'];
+    // corner・stroke・fill・lineStyle（spec 20261211-1911-canvas-frame-style-icon-frame D1 — フレームの見た目）は icon の後ろ（rc.9 / rc.17 は
+    // 知らない欄として icon の後ろ・layer の前に読んだ順で書く — 古い版で読んで書いても同じ文字列）
+    var ITEM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'text', 'color', 'shape', 'sections', 'link', 'src', 'name', 'size', 'label', 'icon',
+        'corner', 'stroke', 'fill', 'lineStyle'];
+    // fromOn / toOn（spec 20261211-1333-canvas-line-to-line D1）は rc.10〜rc.17 が知らない欄として後ろに書く所と同じ並び（route の後ろ・
+    // layer などの知らない欄の前 — 古い版で読んで書いても同じ文字列）。points・manual（spec 20261211-1925-canvas-line-bend-points D1 — 曲がり点・
+    // 手動）も同じ考えで toOn の後ろ（rc.9 / rc.17 は知らない欄として読んだ順のまま書く）。pointsEnds = 曲がり点を書いたときの両端と点の指紋（ファイル・
+    // 中のクリップボードの断片の中だけ — 書き出し・extractFragment が足し、読む・貼るときに使って外す: bendPointsForEnds。中身のモデルには持たない）
+    var EDGE_KEYS = ['id', 'from', 'fromAnchor', 'fromPoint', 'to', 'toAnchor', 'toPoint', 'label', 'color', 'fromEnd', 'toEnd', 'style', 'width', 'route', 'fromOn', 'toOn',
+        'points', 'manual', 'pointsEnds'];
     /**
      * 種類ごとにこの版が知っている欄（createItem が作る欄）。ITEM_KEYS に載っていても、その種類が使わない欄（画像の text・name・size、
      * 付箋の link・src など）は知らない欄として残す（D2: 新しい版がその種類に足した欄を、version を上げなくても消さない）
@@ -135,7 +161,8 @@
         sticky: ITEM_COMMON_KEYS.concat(['text']),
         text: ITEM_COMMON_KEYS.concat(['text']),
         shape: ITEM_COMMON_KEYS.concat(['text', 'shape', 'sections']),
-        frame: ITEM_COMMON_KEYS.concat(['text']),
+        // spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの角・色（まとめて・線・中）・線の種類・角のアイコン
+        frame: ITEM_COMMON_KEYS.concat(['text', 'corner', 'stroke', 'fill', 'lineStyle', 'icon']),
         // spec 20261207-1143-canvas-icon-libraries D2: アイコン（アイコン集から置いた画像）の名前と、どの集のどのファイルから来たか
         image: ITEM_COMMON_KEYS.concat(['src', 'label', 'icon']),
         link: ITEM_COMMON_KEYS.concat(['link']),
@@ -305,8 +332,72 @@
         return o;
     }
 
+    /**
+     * 線に付く端の欄（fromOn / toOn — spec 20261211-1333-canvas-line-to-line D1）の知っている形: { edge: 相手の線の id（空でない文字。
+     * 有限の数は文字にする）, t: 相手の線の形に沿った長さの割合（数 — 0〜1 に丸める）}。違う形なら null（その端は点として描く — 欄は残す）。
+     * end = 相手の線の端（始点・終点）に吸い付けて付けた端か（spec 20261211-1925-canvas-line-bend-points D6: end が true で t がちょうど 0 / 1
+     * のときだけ — ほかの end の値は知らない値として残すだけ）
+     */
+    function onValue(v) {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) { return null; }
+        var id = typeof v.edge === 'string' ? v.edge : (typeof v.edge === 'number' && isFinite(v.edge) ? String(v.edge) : '');
+        var t = num(v.t, NaN);
+        if (!id || !isFinite(t)) { return null; }
+        var tt = clamp01(t);
+        return { edge: id, t: tt, end: v.end === true && (tt === 0 || tt === 1) };
+    }
+
+    /**
+     * 線に付く端の割合の書き方: 0〜1 に収めるだけ（丸めない — 丸めると Shift で角度をそろえて付けた線が少し傾き、折れ線に曲がりが増える:
+     * 2026-12-11 レビュー。割合は操作のたびに形から求め直すので、端数は積もらない）
+     */
+    function roundT(t) { return clamp01(t); }
+
+    /**
+     * この版が書いたときの付いた端の点（fromOn / toOn の x・y — spec 20261211-1333-canvas-line-to-line D1 の 2026-12-11 改め）。読むときに
+     * fromPoint / toPoint と比べ、古い版（つながりを知らない — 点だけを動かす）が端を動かしたかを見分ける。無い・数でなければ null
+     */
+    function savedOnPoint(v) {
+        return v && typeof v === 'object' && typeof v.x === 'number' && isFinite(v.x) && typeof v.y === 'number' && isFinite(v.y) ? { x: v.x, y: v.y } : null;
+    }
+
+    /** 付いた端の点（fromPoint / toPoint）の書き方（小数 6 桁） */
+    function roundPos(v) { return Math.round(v * 1e6) / 1e6; }
+
+    /**
+     * 線に付く端の欄に書く値: 知っている形は edge・t をそろえた値（keepUnknown — 読み・貼り付け — ならこの版が知らない欄も残す）。違う形は
+     * keepUnknown のときだけそのまま残し（新しい版の形かもしれない — 点の端として描く）、ほか（作る・変える）は書かない（undefined）
+     */
+    function onFieldValue(v, keepUnknown) {
+        var o = onValue(v);
+        if (o) {
+            var out = keepUnknown ? clone(v) : {};
+            out.edge = o.edge;
+            out.t = roundT(o.t);
+            if (o.end) { out.end = true; }   // spec 20261211-1925-canvas-line-bend-points D6（相手の線の端に付けた端）
+            return out;
+        }
+        return keepUnknown && v !== undefined && v !== null && v !== '' ? clone(v) : undefined;
+    }
+
     /** item の id の欄（from / to）の文字（無い・空なら ''） */
     function endIdOf(v) { return v === undefined || v === null ? '' : String(v); }
+
+    /**
+     * edge の which の端が線に付く端の形か（item に付かず、知っている形の fromOn / toOn を持つ — spec 20261211-1333-canvas-line-to-line D1）。
+     * 相手の線があるか・輪にならないか（付いているとして描くか）は lineResolver の target が決める（無ければ点の端として描く）
+     */
+    function isOnEnd(e, which) { return !!e && endIdOf(e[which]) === '' && !!onValue(e[which + 'On']); }
+
+    /** 線に付く端の欄（形を問わない）を持つ線がこの中身にあるか（無ければ線に付く端の計算をしない — 今までと同じ速さ） */
+    function hasOnFields(doc) {
+        var edges = (doc && Array.isArray(doc.edges)) ? doc.edges : [];
+        for (var i = 0; i < edges.length; i++) {
+            var e = edges[i];
+            if (e && typeof e === 'object' && (e.fromOn !== undefined || e.toOn !== undefined)) { return true; }
+        }
+        return false;
+    }
 
     /** edge の which（'from' | 'to'）の端が点か（item を指さず、数の x・y の点を持つ） */
     function isPointEnd(e, which) {
@@ -458,6 +549,167 @@
         return isPlainObject(v) ? clone(v) : undefined;
     }
 
+    // ── フレームの見た目（spec 20261211-1911-canvas-frame-style-icon-frame）──
+    //   D1: corner: 'square'（無い = 角丸）・color（まとめて — 線はその色・中はその色を薄く）・stroke / fill（線だけ・中だけ — 'none' = 線なし /
+    //   透明。color より先）・lineStyle: 'solid'（無い = 破線）・icon（左上の角のアイコン { src, library?, path? }）。既定と同じ値（角丸・破線・
+    //   既定の色 = 欄が無い）は書かない。読むときは知らない値・形の違う値も残し（keepUnknownItemValues）、その欄が無いのと同じに描く（frameStyle）。
+    //   色の欄の値は色名（小文字の英字で始まる英数字と - — パレットにあるかは描く側の canvas-render の colorHex が決め、無ければ既定の色）か
+    //   #rrggbb。D4: アイコンからフレームを作る（iconToFrame）
+
+    /** フレームの見た目の欄（updateItem・setFrameStyle が値を確かめて書く — color は ITEM_COMMON_KEYS にもある） */
+    var FRAME_STYLE_KEYS = ['corner', 'color', 'stroke', 'fill', 'lineStyle', 'icon'];
+    /** 欄が無いのと同じ値（書かない — 読んでも残さない） */
+    var FRAME_STYLE_DEFAULTS = { corner: 'round', lineStyle: 'dashed' };
+    /** この版が知っている角・線の種類（ほかの値は知らない値 — 残して既定で描く） */
+    var FRAME_CORNERS = ['round', 'square'];
+    var FRAME_LINE_STYLES = ['dashed', 'solid'];
+    /** D4: アイコンから作るフレームの大きさ（world px — 左上はアイコンの箱の左上） */
+    var FRAME_FROM_ICON_SIZE = { w: 400, h: 300 };
+
+    /**
+     * 色の欄の値（D1）: #rrggbb・色名（小文字の英字で始まる英数字と - の 32 文字まで）・allowNone なら 'none'（線なし / 透明 — stroke・fill だけ。
+     * まとめての color には無い）。それ以外（無い・文字でない・知らない書き方）は undefined
+     */
+    function frameColorValue(v, allowNone) {
+        if (typeof v !== 'string') { return undefined; }
+        if (v === 'none') { return allowNone ? 'none' : undefined; }
+        return /^#[0-9a-f]{6}$/i.test(v) || /^[a-z][a-z0-9-]{0,31}$/.test(v) ? v : undefined;
+    }
+
+    /** 角のアイコンの欄が知っている形か（D1: 空でない文字の src を持つオブジェクト — library・path・この版が知らない欄は問わない） */
+    function isFrameIcon(v) { return isPlainObject(v) && typeof v.src === 'string' && v.src !== ''; }
+
+    /** 角のアイコンの欄に書く値: src を先頭にした写し（library・path・この版が知らない欄も残す）。知らない形なら undefined */
+    function frameIconFieldValue(v) {
+        if (!isFrameIcon(v)) { return undefined; }
+        var o = { src: v.src };
+        Object.keys(v).forEach(function (k) { if (k !== 'src' && k !== '__proto__' && v[k] !== undefined) { o[k] = clone(v[k]); } });
+        return o;
+    }
+
+    /**
+     * フレームの描き方（D1 / D3 — 描画・書き出し・ミニマップ・浮くパネル・右クリックの印はこれで読む）: { corner: 'round' | 'square',
+     * lineStyle: 'dashed' | 'solid', stroke・fill: 色の値 | 'none' | null（= 既定の色）, icon: { src, library, path } | null }。
+     * stroke / fill は自分の欄が先、無い・知らない値なら color（知っている形のとき）、それも無ければ既定。フレームでなければ既定の形。
+     * 色名の形でもこの版のパレットに無い名前（新しい版の色名 — 例 'brown'）は、描く側がその欄が無いのと同じに color の色へ戻す（パレットを
+     * 知っているのは描く側 — canvas-render の frameColorHex。color もパレットに無ければ既定の色）
+     */
+    function frameStyle(it) {
+        var st = { corner: 'round', lineStyle: 'dashed', stroke: null, fill: null, icon: null };
+        if (!it || it.type !== 'frame') { return st; }
+        if (it.corner === 'square') { st.corner = 'square'; }
+        if (it.lineStyle === 'solid') { st.lineStyle = 'solid'; }
+        var base = frameColorValue(it.color, false) || null;
+        var s = frameColorValue(it.stroke, true), f = frameColorValue(it.fill, true);
+        st.stroke = s !== undefined ? s : base;
+        st.fill = f !== undefined ? f : base;
+        if (isFrameIcon(it.icon)) {
+            st.icon = { src: it.icon.src, library: typeof it.icon.library === 'string' ? it.icon.library : '', path: typeof it.icon.path === 'string' ? it.icon.path : '' };
+        }
+        return st;
+    }
+
+    /**
+     * 欄 k（FRAME_STYLE_KEYS）の今の値 v がこの版の知っている形か（描いている値 — frameStyle が読む形）: 角・線の種類は FRAME_CORNERS /
+     * FRAME_LINE_STYLES の値、角のアイコンは src を持つオブジェクト（isFrameIcon）、色は frameColorValue を通る値（stroke / fill は 'none' も）
+     */
+    function isKnownFrameValue(k, v) {
+        if (k === 'corner') { return FRAME_CORNERS.indexOf(v) >= 0; }
+        if (k === 'lineStyle') { return FRAME_LINE_STYLES.indexOf(v) >= 0; }
+        if (k === 'icon') { return isFrameIcon(v); }
+        return frameColorValue(v, k !== 'color') !== undefined;
+    }
+
+    /**
+     * フレームの見た目の欄 k（FRAME_STYLE_KEYS）に v を書く（updateItem・setFrameStyle・createItem の中身）: null・undefined・''・既定と同じ値
+     * （角丸・破線）は欄を消す、知っている値は書く、形の違う値（知らない角・線の種類、色の形でない値、まとめての 'none'、src の無いアイコン）は
+     * 何もしない。消すのは今の値がこの版の知っている形のときだけ（isKnownFrameValue — 知らない値・形の違う値は新しい版の値かもしれず、この版は
+     * 欄が無いのと同じに描いている。「アイコンを外す」「元に戻す」を描いていない値に黙って効かせない: D1・L-20261203-old-version-drops-unknown-kind
+     * — 中の画像も「使っている」のまま: listUnknownSrcsLoose）。変えたら true
+     */
+    function applyFrameField(it, k, v) {
+        var next;   // undefined = 欄を消す
+        if (v === undefined || v === null || v === '') { next = undefined; }
+        else if (k === 'corner' || k === 'lineStyle') {
+            if ((k === 'corner' ? FRAME_CORNERS : FRAME_LINE_STYLES).indexOf(v) < 0) { return false; }
+            next = v === FRAME_STYLE_DEFAULTS[k] ? undefined : v;
+        } else if (k === 'icon') {
+            next = frameIconFieldValue(v);
+            if (next === undefined) { return false; }
+        } else {
+            next = frameColorValue(v, k !== 'color');
+            if (next === undefined) { return false; }
+        }
+        if (next === undefined) {
+            if (!hasOwn(it, k) || !isKnownFrameValue(k, it[k])) { return false; }
+            delete it[k];
+            return true;
+        }
+        if (JSON.stringify(it[k]) === JSON.stringify(next)) { return false; }
+        it[k] = next;
+        return true;
+    }
+
+    /**
+     * フレームの見た目の欄を変える（D2 — 浮くパネル・右クリック。選んだフレームの全部に同じ値 — ids のうちフレームでないものは飛ばす。呼ぶ側の
+     * 1 回の undo の中で）。patch: corner（'square' | 'round' | null）・lineStyle（'solid' | 'dashed' | null）・color（色 | null）・stroke / fill
+     * （色 | 'none' | null）・icon（{ src, … } | null = アイコンを外す — 画像のファイルは消さない: D5）。null は欄を消す（= 元に戻す — 今の値が
+     * この版の知っている形のときだけ。描いていない知らない値・形の違う値は残す: applyFrameField）。形の違う値は書かない。変えたフレームの数を
+     * 返す。要る version まで上げる（itemVersion）
+     */
+    function setFrameStyle(canvas, ids, patch) {
+        assertWritable(canvas);
+        if (!patch || typeof patch !== 'object') { return 0; }
+        var s = toSet(ids || []), n = 0;
+        canvas.items.forEach(function (it) {
+            if (!it || it.type !== 'frame' || !s[it.id]) { return; }
+            var changed = false;
+            FRAME_STYLE_KEYS.forEach(function (k) { if (hasOwn(patch, k) && applyFrameField(it, k, patch[k])) { changed = true; } });
+            if (changed) { n++; raiseVersion(canvas, itemVersion(it)); }
+        });
+        return n;
+    }
+
+    /** 画像のファイル名（src の最後の段）から拡張子を除いた名前（D4 — 名前の無いアイコンから作るフレームの名前） */
+    function iconFileStem(src) {
+        var base = srcBaseName(src), dot = base.lastIndexOf('.');
+        return dot > 0 ? base.slice(0, dot) : base;
+    }
+
+    /**
+     * D4: アイコン（isIconImage）を直角・実線のフレームにする（大きなアイコンは残さず、角の小さなアイコンになる — 1 つのフレームの item）。
+     * 同じ id・同じ並びの所・同じ layer に置き換える（レイヤー・重なりの順はアイコンの所。付いていた線は id のままフレームに付く — もう片方の端・
+     * その線に付いた線もそのまま。呼ぶ側の change が線に付いた端の位置を決め直す）。名前 = アイコンの名前（空なら画像のファイル名から拡張子を
+     * 除いたもの — 元のアイコンのファイル（icon.path）の名前が先: images/ の写しの名前は重なると -1 などが付く。無ければ写しの src）、左上 =
+     * アイコンの箱の左上、大きさ = FRAME_FROM_ICON_SIZE、角のアイコン = { src, library, path }（アイコンの src と icon の写し — 同じ写しの画像を
+     * 指す。写し直さない）、色 = opts.color（画像のいちばん多い色 — webview が求める。色の形でなければ書かない = 既定の色）。アイコンの item の
+     * この版が知らない欄（新しい版が足した欄 — 中に画像の src があるかもしれない）は捨てずにフレームへ写す（D2。画像・フレームの知っている欄と
+     * 同じ名前のものは写さない — フレームの欄として読まれない）。作ったフレームを返す（アイコンでなければ何もしないで null）
+     */
+    function iconToFrame(canvas, id, opts) {
+        assertWritable(canvas);
+        var it = findItem(canvas, id);
+        if (!isIconImage(it)) { return null; }
+        var label = typeof it.label === 'string' ? it.label : '';
+        var icon = { src: str(it.src) };
+        if (isPlainObject(it.icon)) {
+            Object.keys(it.icon).forEach(function (k) { if (k !== 'src' && k !== '__proto__' && it.icon[k] !== undefined) { icon[k] = clone(it.icon[k]); } });
+        }
+        var stem = isPlainObject(it.icon) && typeof it.icon.path === 'string' ? iconFileStem(it.icon.path) : '';
+        var props = {
+            id: it.id, x: it.x, y: it.y, w: FRAME_FROM_ICON_SIZE.w, h: FRAME_FROM_ICON_SIZE.h,
+            text: /\S/.test(label) ? label : (stem || iconFileStem(it.src)), corner: 'square', lineStyle: 'solid', icon: icon
+        };
+        var color = frameColorValue(opts && opts.color, false);
+        if (color) { props.color = color; }
+        var fr = createItem('frame', props, canvas);
+        copyExtraKeys(fr, it, KNOWN_ITEM_KEYS.image.concat(KNOWN_ITEM_KEYS.frame, ['layer']));
+        if (it.layer !== undefined) { fr.layer = clone(it.layer); }
+        canvas.items[canvas.items.indexOf(it)] = fr;
+        raiseVersion(canvas, itemVersion(fr));
+        return fr;
+    }
+
     // ── 作る ──
 
     /** 空のキャンバス（D1）。version は BASE_VERSION（新しい種類・欄を使ったときに上がる — D2） */
@@ -495,8 +747,15 @@
         }
         if (type === 'sticky' || type === 'shape') {
             item.color = props.color ? str(props.color) : size.color;
-        } else if (props.color) {
+        } else if (props.color && (type !== 'frame' || typeof props.color === 'string')) {
+            // フレームの文字でない color（新しい版の形かもしれない）は文字にしない — keepUnknownItemValues がそのまま残す
+            // （spec 20261211-1911-canvas-frame-style-icon-frame D1）
             item.color = str(props.color);
+        }
+        if (type === 'frame') {
+            // spec 20261211-1911-canvas-frame-style-icon-frame D1: 角・線の色・中の色・線の種類・角のアイコン（知っている値だけ — 既定と同じ値は
+            // 書かない。読み・貼り付けの知らない値は keepUnknownItemValues が残す）
+            ['corner', 'stroke', 'fill', 'lineStyle', 'icon'].forEach(function (k) { applyFrameField(item, k, props[k]); });
         }
         if (type === 'shape') {
             item.shape = SHAPES.indexOf(props.shape) >= 0 ? props.shape : d.shape;
@@ -601,8 +860,8 @@
     function buildEdge(from, to, props, canvas, keepUnknown) {
         props = props || {};
         var e = { id: props.id ? String(props.id) : uniqueId(canvas, 'e') };
-        setEndFields(e, 'from', from, props.fromAnchor, props.fromPoint, keepUnknown);
-        setEndFields(e, 'to', to, props.toAnchor, props.toPoint, keepUnknown);
+        setEndFields(e, 'from', from, props.fromAnchor, props.fromPoint, keepUnknown, props.fromOn);
+        setEndFields(e, 'to', to, props.toAnchor, props.toPoint, keepUnknown, props.toOn);
         if (props.label) { e.label = str(props.label); }
         if (props.color) { e.color = str(props.color); }
         var fromEnd = edgeEndValue('fromEnd', props.fromEnd, keepUnknown), toEnd = edgeEndValue('toEnd', props.toEnd, keepUnknown);
@@ -613,14 +872,20 @@
         if (width !== undefined) { e.width = width; }
         var route = edgeRouteValue(props.route, keepUnknown);
         if (route !== undefined) { e.route = route; }
+        // spec 20261211-1925-canvas-line-bend-points D1: 曲がり点・手動（既定 — 空の点・自動 — は書かない。知らない値は読み・貼り付けだけ残す）
+        var pts = bendPointsFieldValue(props.points, keepUnknown);
+        if (pts !== undefined) { e.points = pts; }
+        var man = manualFieldValue(props.manual, keepUnknown);
+        if (man !== undefined) { e.manual = man; }
         return e;
     }
 
     /**
      * edge の which（'from' | 'to'）の端の欄: item の id があれば付く端（+ 付く位置。持ち主の item = その id — 貼った線は貼った item に
-     * 書き直す）、無ければ点の端（point の形が違えば欄を書かない）
+     * 書き直す。線に付く端の欄は書かない — item が先）、無ければ点の端（point の形が違えば欄を書かない）と、線に付く端の欄（on —
+     * spec 20261211-1333-canvas-line-to-line D1: { edge, t }。点もいつも一緒に書く — 無ければ呼ぶ側が相手の線から求める）
      */
-    function setEndFields(e, which, itemId, anchor, point, keepUnknown) {
+    function setEndFields(e, which, itemId, anchor, point, keepUnknown, on) {
         var id = endIdOf(itemId);
         if (id) {
             e[which] = id;
@@ -630,6 +895,8 @@
         }
         var p = pointFieldValue(point);
         if (p) { e[which + 'Point'] = p; }
+        var o = onFieldValue(on, keepUnknown);
+        if (o !== undefined) { e[which + 'On'] = o; }
     }
 
     // ── version（D2）──
@@ -644,7 +911,8 @@
      *    （spec 20261207-1141-canvas-layers D1: canvas の layers・item / 線の layer — rc.9 は知らない欄として残す。rc.8 までは
      *    知らない欄を捨てるので 1 では書かない — rc.8 は version 2 を読み取り専用で開く）・図形の区画の欄 sections（spec
      *    20261207-1142-canvas-shapes-uml D3 — クラスは形が 3 なので、2 になるのはクラスから形を変えた図形・貼った写しだけ）・アイコンの
-     *    label・icon（spec 20261207-1143-canvas-icon-libraries D2 — rc.9 は知らない欄として残し、画像としては見える）
+     *    label・icon（spec 20261207-1143-canvas-icon-libraries D2 — rc.9 は知らない欄として残し、画像としては見える）・フレームの corner・
+     *    stroke・fill・lineStyle・icon（spec 20261211-1911-canvas-frame-style-icon-frame D1 — 同じ。フレームの color だけなら 1）
      *  - 無ければ BASE_VERSION
      * 知らない item・欄は数えない（書いた版が決めた version のまま — 読んだ version より下げないので残る）
      */
@@ -674,13 +942,17 @@
         if (it.type === 'shape' && isUnknownValue(it.shape, RC9_VALUES.shape)) { return 3; }
         if (it.type === 'file' || it.layer !== undefined || (it.type === 'shape' && it.sections !== undefined)) { return 2; }
         if (it.type === 'image' && (it.label !== undefined || it.icon !== undefined)) { return 2; }
+        // spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの角・線 / 中の色・線の種類・角のアイコン = 2（rc.9 は知らない欄として残す。
+        // rc.8 までは知らない欄を捨てる）。color だけは 1 のまま（rc.8 も残す — 最初の版から item の color を読み書きする）
+        if (it.type === 'frame' && (it.corner !== undefined || it.stroke !== undefined || it.fill !== undefined || it.lineStyle !== undefined || it.icon !== undefined)) { return 2; }
         return BASE_VERSION;
     }
 
     /** 線 1 本を書くのに要る version（requiredVersion の線の分） */
     function edgeVersion(e) {
         if (!e || typeof e !== 'object') { return BASE_VERSION; }
-        if (isPointEnd(e, 'from') || isPointEnd(e, 'to')) { return 3; }
+        // 線に付く端（spec 20261211-1333-canvas-line-to-line D1）はいつも点と一緒 — 点の端と同じ 3（点が欠けた中身でも 3）
+        if (isPointEnd(e, 'from') || isPointEnd(e, 'to') || isOnEnd(e, 'from') || isOnEnd(e, 'to')) { return 3; }
         if (isUnknownValue(e.fromEnd, RC9_VALUES.end) || isUnknownValue(e.toEnd, RC9_VALUES.end) ||
             isUnknownValue(e.style, RC9_VALUES.style) || isUnknownValue(e.width, RC9_VALUES.width)) { return 3; }
         // 付く位置は version 3（rc.9 は知らない欄として残すが、rc.9 で向きを反対にすると付く位置が逆の item に付く —
@@ -689,6 +961,9 @@
         if (anchorValue(e.fromAnchor) || anchorValue(e.toAnchor)) { return 3; }
         if (edgeStrokeValue('style', e.style) || edgeStrokeValue('width', e.width)) { return 2; }
         if (edgeRouteValue(e.route)) { return 2; }
+        // spec 20261211-1925-canvas-line-bend-points D1: 曲がり点・手動（rc.9 は知らない欄として残し、自動の形で描く — route と同じ 2。rc.8 までは
+        // 知らない欄を捨てるので 1 では書かない。古い版で向きを反対にした・線ごと動かした点は読むときに直す — pointsEnds）
+        if (e.points !== undefined || e.manual !== undefined) { return 2; }
         if (e.layer !== undefined) { return 2; }   // spec 20261207-1141-canvas-layers D1
         return BASE_VERSION;
     }
@@ -800,27 +1075,38 @@
             c.items.push(it);
         });
         var byId = itemMap(c);
+        var rawOn = [];   // 線に付く端の欄を持つ線 { e, from, to }（読んだままの値 — 下の settleReadOnEnds が整える）
+        var rawBends = [];   // 書いたときの端（pointsEnds）を持つ曲がり点の線 { e, saved }（spec 20261211-1925-canvas-line-bend-points — settleReadBends）
         (Array.isArray(raw.edges) ? raw.edges : []).forEach(function (r) {
             if (!r || typeof r !== 'object' || Array.isArray(r)) { return; }
-            // 端: 指す item があれば付く端（知らない種類の item でもよい — D2）、無ければ点（spec 20261207-1140-canvas-lines D1）。
-            // どちらも無い端・同じ item を指す両端（自分へのループ）の線は捨てる（今までどおり）
+            // 端: 指す item があれば付く端（知らない種類の item でもよい — D2）、無ければ点（spec 20261207-1140-canvas-lines D1）か線に付く端
+            // （spec 20261211-1333-canvas-line-to-line D1 — 点が無ければ相手の線から求める: settleReadOnEnds）。
+            // どれも無い端・同じ item を指す両端（自分へのループ）の線は捨てる（今までどおり）
             var from = endIdOf(r.from), to = endIdOf(r.to);
             if (!byId[from]) { from = ''; }
             if (!byId[to]) { to = ''; }
-            if ((!from && !pointValue(r.fromPoint)) || (!to && !pointValue(r.toPoint)) || (from && from === to)) { return; }
+            if ((!from && !pointValue(r.fromPoint) && !onValue(r.fromOn)) || (!to && !pointValue(r.toPoint) && !onValue(r.toOn)) || (from && from === to)) { return; }
             // rc.9 で向きを反対にした線は付く位置が反対の端に残っている — 持ち主（anchor.item）の端へ戻す（D1 2026-12-07 追記）
             var sw = anchorsSwapped(r, from, to);
             var e = copyExtraKeys(buildEdge(from, to, {
                 id: (r.id && !used[String(r.id)]) ? r.id : null, label: r.label, color: r.color, fromEnd: r.fromEnd, toEnd: r.toEnd,
                 style: r.style, width: r.width, route: r.route,
-                fromAnchor: sw ? r.toAnchor : r.fromAnchor, toAnchor: sw ? r.fromAnchor : r.toAnchor, fromPoint: r.fromPoint, toPoint: r.toPoint
+                fromAnchor: sw ? r.toAnchor : r.fromAnchor, toAnchor: sw ? r.fromAnchor : r.toAnchor, fromPoint: r.fromPoint, toPoint: r.toPoint,
+                fromOn: r.fromOn, toOn: r.toOn, points: r.points, manual: r.manual
             }, c, true), r, EDGE_KEYS);
             while (used[e.id]) { e.id = randomId('e'); }
             used[e.id] = true;
             c.edges.push(e);
+            if (r.fromOn !== undefined || r.toOn !== undefined) { rawOn.push({ e: e, from: r.fromOn, to: r.toOn }); }
+            if (r.pointsEnds !== undefined && e.points !== undefined) { rawBends.push({ e: e, saved: r.pointsEnds }); }
         });
         refitClampedLifelines(c, clamped);
         normalizeLayerRefs(c, layerNums);   // spec 20261207-1141-canvas-layers D1（item・線の layer の null・''・数の id）
+        // spec 20261211-1333-canvas-line-to-line: 線に付く端は整えた後の形（生存線の端の付け直し・レイヤー）で決める
+        // spec 20261211-1925-canvas-line-bend-points: 古い版で向きを反対にした・線ごと動かした線の曲がり点も直す（pointsEnds — 線ごとに、その線の端が
+        // 決まった後。線に付く端があれば相手の線が先の順 — settleReadOnEnds の中で）
+        if (rawOn.length) { settleReadOnEnds(c, rawOn, rawBends); }
+        else if (rawBends.length) { settleReadBends(c, rawBends); }
         raiseVersion(c, requiredVersion(c));
         return c;
     }
@@ -859,6 +1145,17 @@
         if (it && r && it.type === 'image') {
             if (r.label !== undefined && r.label !== null && typeof r.label !== 'string') { it.label = clone(r.label); }
             if (r.icon !== undefined && r.icon !== null && !isPlainObject(r.icon)) { it.icon = clone(r.icon); }
+        }
+        // spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの見た目の欄の知らない値・形（知らない角・線の種類・色の形でない値・src の
+        // 無いアイコン・文字でない color — 新しい版の値かもしれない）も残す（描くときはその欄が無いのと同じ — frameStyle）。既定と同じ値（角丸・
+        // 破線）と無い値（null・''）は残さない
+        if (it && r && it.type === 'frame') {
+            ['corner', 'stroke', 'fill', 'lineStyle', 'icon'].forEach(function (k) {
+                var v = r[k];
+                if (it[k] !== undefined || v === undefined || v === null || v === '' || v === FRAME_STYLE_DEFAULTS[k]) { return; }
+                it[k] = clone(v);
+            });
+            if (r.color !== undefined && r.color !== null && typeof r.color !== 'string') { it.color = clone(r.color); }
         }
         return it;
     }
@@ -945,6 +1242,9 @@
                 var size = fileSizeValue(v);
                 if (size !== undefined) { it.size = size; } else if (v === undefined || v === null) { delete it.size; }
             }
+            // spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの角・色（まとめて・線・中）・線の種類・角のアイコンは値を確かめて書く
+            // （既定と同じ値・null は欄を消す。形の違う値は書かない — setFrameStyle と同じ applyFrameField）
+            else if (it.type === 'frame' && FRAME_STYLE_KEYS.indexOf(k) >= 0) { applyFrameField(it, k, v); }
             else if (k === 'icon') {
                 // spec 20261207-1143-canvas-icon-libraries D2: どの集のどのファイルから来たか（オブジェクトだけ。null は欄を消す）
                 var iv = iconFieldValue(v);
@@ -961,6 +1261,8 @@
         }
         // spec 20261207-1143-canvas-icon-libraries D2: アイコンの label・icon を書いた画像も要る version へ（2 — rc.8 までは読み取り専用）
         if (known && it.type === 'image') { raiseVersion(canvas, itemVersion(it)); }
+        // spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの見た目の欄を書いたフレームも（color だけなら 1 のまま）
+        if (known && it.type === 'frame') { raiseVersion(canvas, itemVersion(it)); }
         return it;
     }
 
@@ -998,12 +1300,15 @@
      * opts.keepEdgeIds の線（spec 20261207-1141-canvas-layers D4 / D5 — 非表示・ロックのレイヤーの線。どれかは webview が決める）は
      * 消さず、消す item に付いていた端（両端とも消す item なら両端）をその場の点にして残す（見えない・選べない線を黙って消さない）。点は
      * 画面に描く形（edgeGeometries の visibleOnly — 束のずらしも）の端、描かない線（非表示のレイヤー）は束にしない形の端。
-     * 点の端ができたら version 3（D8 と同じ）。消した edge の id を返す
+     * 点の端ができたら version 3（D8 と同じ）。消した edge の id を返す。
+     * spec 20261211-1333-canvas-line-to-line D5: 消した線に付いていた線の端は、その場の点にする（線は残す — 消す前の位置）
      */
     function removeItems(canvas, ids, opts) {
         assertWritable(canvas);
         var s = toSet(ids), ks = toSet((opts && opts.keepEdgeIds) || []);
         var on = function (e, which) { var id = endIdOf(e[which]); return id !== '' && !!s[id]; };
+        // 線に付いた端の消す前の位置（D5 — 消す線に付いていた端を点にする）
+        var onPos = hasOnFields(canvas) ? onEndPositions(canvas) : null;
         // 点にする端の位置は、消す前の形（item がある間）で決める
         var toPoint = [];
         canvas.edges.forEach(function (e) {
@@ -1014,13 +1319,13 @@
             } else if (f !== t && isPointEnd(e, f ? 'to' : 'from')) { toPoint.push({ e: e, which: f ? 'from' : 'to' }); }
         });
         if (toPoint.length) {
-            var byId = itemMap(canvas), drawn = null;
+            var LR = lineResolver(canvas, { visibleOnly: true });
             toPoint.forEach(function (x) {
-                if (x.drawn && !drawn) { drawn = edgeGeometries(canvas, { visibleOnly: true }); }
-                var g = (x.drawn && drawn[x.e.id]) || edgeShape(byId, x.e, 0);
+                // 残す非表示・ロックの線は画面に描く形（見えている線の束 — 非表示のレイヤーの線は束にしない形）、D8 の線は束にしない形
+                var g = x.drawn && LR.edgeById[String(x.e.id)] === x.e ? LR.shape(x.e.id) : edgeShape(LR, x.e, 0);
                 if (g) { x.point = x.which === 'from' ? { x: g.x1, y: g.y1 } : { x: g.x2, y: g.y2 }; return; }
                 // 形の無い残す線（端の item の位置が数でない など）: 消す item の真ん中を点にする（求められなければ消す）
-                var it = x.drawn ? byId[endIdOf(x.e[x.which])] : null;
+                var it = x.drawn ? LR.byId[endIdOf(x.e[x.which])] : null;
                 var cx = it ? num(it.x, NaN) + num(it.w, 0) / 2 : NaN, cy = it ? num(it.y, NaN) + num(it.h, 0) / 2 : NaN;
                 if (isFinite(cx) && isFinite(cy)) { x.point = { x: cx, y: cy }; }
             });
@@ -1031,15 +1336,17 @@
             if (!x.point) { return; }
             delete x.e[x.which];
             delete x.e[x.which + 'Anchor'];
+            delete x.e[x.which + 'On'];
             x.e[x.which + 'Point'] = { x: x.point.x, y: x.point.y };
             converted++;
         });
         // 消した item をまだ指している線（点にしなかった・できなかった端のある線）を消す
-        var removedEdges = [];
+        var removedEdges = [], gone = Object.create(null);
         canvas.edges = canvas.edges.filter(function (e) {
-            if (on(e, 'from') || on(e, 'to')) { removedEdges.push(e.id); return false; }
+            if (on(e, 'from') || on(e, 'to')) { removedEdges.push(e.id); gone[String(e.id)] = true; return false; }
             return true;
         });
+        if (onPos && removedEdges.length) { detachEndsFrom(canvas, gone, onPos); }
         if (converted) { raiseVersion(canvas, 3); }
         return removedEdges;
     }
@@ -1095,32 +1402,52 @@
 
     /**
      * edge を足す。from / to = 付ける item の id（null・'' = 点の端 — props.fromPoint / toPoint。spec 20261207-1140-canvas-lines D1）。
-     * 付ける item が無い・点の端に点が無い・両端が同じ item（自分へのループ）なら null。要る version まで上げる（既定でない線の種類・
-     * 太さ・付く位置・route = 2、点の端 = 3 — requiredVersion）
+     * 線に付く端（spec 20261211-1333-canvas-line-to-line D1）は from / to を null にして props.fromOn / toOn（{ edge, t }）— 点は相手の線から
+     * 求めて書く。付ける item・相手の線が無い・点の端に点が無い・両端が同じ item（自分へのループ）なら null。要る version まで上げる
+     * （既定でない線の種類・太さ・付く位置・route = 2、点の端・線に付く端 = 3 — requiredVersion）
      */
     function addEdge(canvas, from, to, props) {
         return insertEdge(canvas, from, to, props, false);
     }
 
-    /** addEdge の中身。keepUnknown = 知らない値も残す（貼り付け — D1） */
+    /**
+     * addEdge の中身。keepUnknown = 知らない値も残す（貼り付け — D1。線に付く端の相手の線はまだ無くてもよい — 貼り付けが後で付け直す:
+     * pasteFragment。そのときは点で描く）
+     */
     function insertEdge(canvas, from, to, props, keepUnknown) {
         assertWritable(canvas);
         props = props || {};
         var f = endIdOf(from), t = endIdOf(to);
         if ((f && !findItem(canvas, f)) || (t && !findItem(canvas, t))) { return null; }
-        if ((!f && !pointValue(props.fromPoint)) || (!t && !pointValue(props.toPoint)) || (f && f === t)) { return null; }
+        var fOn = !f && onValue(props.fromOn), tOn = !t && onValue(props.toOn);
+        if (!keepUnknown && ((fOn && !findEdge(canvas, fOn.edge)) || (tOn && !findEdge(canvas, tOn.edge)))) { return null; }
+        if ((!f && !pointValue(props.fromPoint) && !fOn) || (!t && !pointValue(props.toPoint) && !tOn) || (f && f === t)) { return null; }
         var e = buildEdge(f, t, props, canvas, keepUnknown);
         if (findEdge(canvas, e.id) || findItem(canvas, e.id)) { e.id = uniqueId(canvas, 'e'); }
         canvas.edges.push(e);
+        if ((fOn || tOn) && !keepUnknown) {
+            // 線に付いた端の点は相手の線から（求められなければ足さない）。貼り付けは貼り終えてから（settlePastedOnEnds — 相手の線を後で貼るかもしれない）
+            var R = lineResolver(canvas, { visibleOnly: true });
+            var ok = ['from', 'to'].every(function (w) {
+                if (!isOnEnd(e, w)) { return true; }
+                var tg = R.target(e, w), at = tg ? R.pointOn(tg, onValue(e[w + 'On']).t) : null;
+                if (at) { writeEndPoint(e, w, at.x, at.y); }
+                return !!at;
+            });
+            if (!ok) { canvas.edges.pop(); return null; }
+        }
         raiseVersion(canvas, edgeVersion(e));
         return e;
     }
 
     /**
      * 線の端を付け替える（spec 20261207-1140-canvas-lines D5: くっつけ直し・引きはがし）。which = 'from' | 'to'。
-     * end = { item: id, anchor? }（その item に付ける — anchor は箱の中の割合。無い・中心なら中心）/ { point: { x, y } }（その場の点）。
-     * 付ける item が無い・もう片方の端と同じ item（自分へのループは作らない — 呼ぶ側は点にする）・点の形が違うなら何も変えずに null。
-     * 変えた edge を返す。要る version まで上げる（点 = 3・付く位置 = 2）
+     * end = { item: id, anchor? }（その item に付ける — anchor は箱の中の割合。無い・中心なら中心）/ { on: { edge, t, end? } }（その線の形の上の
+     * 割合 t の所に付ける — spec 20261211-1333-canvas-line-to-line D1 / D2。点は相手の線から求めて一緒に書く。end: true = 相手の線の端に付けた
+     * 端 — t がちょうど 0 / 1 のときだけ書く: spec 20261211-1925-canvas-line-bend-points D6）/ { point: { x, y } }（その場の点）。
+     * 付ける item が無い・もう片方の端と同じ item（自分へのループは作らない — 呼ぶ側は点にする）・相手の線が無い・自分・輪になる（相手の線が
+     * この線に — 間を挟んでも — 付いている）・相手の線の形が無い・点の形が違うなら何も変えずに null。
+     * 変えた edge を返す。要る version まで上げる（点・線に付く端 = 3・付く位置 = 2）
      */
     function setEdgeEnd(canvas, id, which, end) {
         assertWritable(canvas);
@@ -1132,13 +1459,26 @@
             if (!findItem(canvas, itemId) || endIdOf(e[other]) === itemId) { return null; }
             e[which] = itemId;
             delete e[which + 'Point'];
+            delete e[which + 'On'];
             var a = anchorFieldValue(end.anchor, false, itemId);
             if (a !== undefined) { e[which + 'Anchor'] = a; } else { delete e[which + 'Anchor']; }
+        } else if (end.on !== undefined && end.on !== null) {
+            var o = onValue(end.on), tg = o ? findEdge(canvas, o.edge) : null;
+            if (!tg || tg === e || o.edge === String(e.id) || lineDependents(canvas, e.id)[o.edge]) { return null; }
+            // 相手の線の形はこの線によらない（輪にならない）— 変える前に求める
+            var at = lineResolver(canvas, { visibleOnly: true }).pointOn(tg, o.t);
+            if (!at) { return null; }
+            delete e[which];
+            delete e[which + 'Anchor'];
+            e[which + 'On'] = { edge: o.edge, t: roundT(o.t) };
+            if (o.end) { e[which + 'On'].end = true; }   // spec 20261211-1925-canvas-line-bend-points D6（相手の線の端に付けた）
+            writeEndPoint(e, which, at.x, at.y);
         } else {
             var p = pointValue(end.point);
             if (!p) { return null; }
             delete e[which];
             delete e[which + 'Anchor'];
+            delete e[which + 'On'];
             e[which + 'Point'] = { x: p.x, y: p.y };
         }
         raiseVersion(canvas, edgeVersion(e));
@@ -1149,17 +1489,24 @@
      * 線の点の端を dx, dy だけ動かす（spec 20261207-1140-canvas-lines: 線ごと動かす・矢印キー。付いている端は item に付いたまま）。動かした端の数を返す。
      * base（{ 線の id: { from?: { x, y }, to?: { x, y } } } — 動かし始めたときの点）を渡すと、その点から dx, dy の所に置く（ドラッグの間に何度
      * 置き直しても、足した端数が積もらない — spec 20261208-1204-canvas-shift-straighten: Shift で吸い付けた端数のある分だけ動かす）。base に
-     * 無い端は今の点から動かす
+     * 無い端は今の点から動かす。
+     * spec 20261211-1333-canvas-line-to-line D4: 線に付いている端は動かさない（相手の線に沿って滑らせるのは settleLineEnds の slide — 呼ぶ側が
+     * 同じ操作の中で呼ぶ）。相手の線が無い・輪のつながり（点として描いていた端）は点として動かし、つながりの欄を消す（D5 — 動かしたら書き直す）
      */
     function moveEdges(canvas, ids, dx, dy, base) {
         assertWritable(canvas);
-        var s = toSet(ids), n = 0;
+        var s = toSet(ids), n = 0, R = null;
         dx = num(dx, 0); dy = num(dy, 0);
         canvas.edges.forEach(function (e) {
             if (!s[e.id]) { return; }
             var b = base && hasOwn(base, e.id) ? base[e.id] : null;
             ['from', 'to'].forEach(function (w) {
                 if (!isPointEnd(e, w)) { return; }
+                if (isOnEnd(e, w)) {
+                    if (!R) { R = lineResolver(canvas); }
+                    if (R.target(e, w)) { return; }
+                    delete e[w + 'On'];
+                }
                 var p = e[w + 'Point'], o = b ? pointValue(b[w]) : null;
                 p.x = (o ? o.x : num(p.x, 0)) + dx;
                 p.y = (o ? o.y : num(p.y, 0)) + dy;
@@ -1205,19 +1552,36 @@
     }
 
     /**
-     * edge の向きを反対にする（from と to を入れ替える。付く位置・点の端も端と一緒に入れ替える。fromEnd / toEnd は「始点の側・
-     * 終点の側」のまま — 終点だけ矢じりの A→B は B→A になり、矢じりが A の側へ移る）。入れ替えた数を返す
+     * edge の向きを反対にする（from と to を入れ替える。付く位置・点の端・線に付く端も端と一緒に入れ替える。fromEnd / toEnd は「始点の側・
+     * 終点の側」のまま — 終点だけ矢じりの A→B は B→A になり、矢じりが A の側へ移る）。入れ替えた数を返す。
+     * spec 20261211-1333-canvas-line-to-line: 反対にした線に付いていた線の端は、反対にした線の上の同じ所のまま（割合は始点から測るので
+     * 決め直す — 反対にする前の位置にいちばん近い所）
      */
     function reverseEdges(canvas, ids) {
         assertWritable(canvas);
         var s = toSet(ids), n = 0;
+        var pos = hasOnFields(canvas) ? onEndPositions(canvas) : null;
         canvas.edges.forEach(function (e) {
             if (!s[e.id]) { return; }
             swapFields(e, 'from', 'to');
             swapFields(e, 'fromAnchor', 'toAnchor');
             swapFields(e, 'fromPoint', 'toPoint');
+            swapFields(e, 'fromOn', 'toOn');
+            // spec 20261211-1925-canvas-line-bend-points: 曲がり点は始点の側からの並び — 反対にする（形は同じ）
+            if (Array.isArray(e.points)) { e.points = e.points.slice().reverse(); }
             n++;
         });
+        if (pos && n) {
+            var R = lineResolver(canvas, { visibleOnly: true });
+            settleInOrder(R, function (e, w, tg, o) {
+                if (!s[tg.id]) { return undefined; }
+                // 反対にした線の端は入れ替わっている — 反対にする前のその端の位置
+                var was = s[e.id] ? (w === 'from' ? 'to' : 'from') : w, p = pos[String(e.id)] ? pos[String(e.id)][was] : null;
+                var g = R.shape(tg.id);
+                return p && g ? tableNearest(shapeTable(g), p.x, p.y).t : 1 - o.t;
+            });
+            refreshLinePoints(canvas, R);
+        }
         return n;
     }
 
@@ -1228,10 +1592,20 @@
         if (va === undefined) { delete o[b]; } else { o[b] = va; }
     }
 
+    /**
+     * 線を消す。spec 20261211-1333-canvas-line-to-line D5: 消す線に付いていた線の端は、その場の点にする（線は残す — item を消したときの
+     * 片方だけ付いていた線と同じ。消す前の位置）
+     */
     function removeEdges(canvas, ids) {
         assertWritable(canvas);
         var s = toSet(ids);
-        canvas.edges = canvas.edges.filter(function (e) { return !s[e.id]; });
+        var pos = hasOnFields(canvas) ? onEndPositions(canvas) : null, gone = Object.create(null);
+        canvas.edges = canvas.edges.filter(function (e) {
+            if (!s[e.id]) { return true; }
+            gone[String(e.id)] = true;
+            return false;
+        });
+        if (pos) { detachEndsFrom(canvas, gone, pos); }
     }
 
     // ── コピー・貼り付け ──
@@ -1239,28 +1613,46 @@
     /**
      * 選んだ item と、両端がその中にある edge を取り出す（深いコピー）。edgeIds（選んだ線 — spec 20261207-1140-canvas-lines）も入れる:
      * その線の端のうち、取り出さない item に付いていた端は、その場の点（今の線の端 — 画面に描く形: edgeGeometries の visibleOnly。
-     * 非表示のレイヤーの線は束に数えない — spec 20261207-1141-canvas-layers。描かない線は束にしない形）にする
+     * 非表示のレイヤーの線は束に数えない — spec 20261207-1141-canvas-layers。描かない線は束にしない形）にする。
+     * spec 20261211-1333-canvas-line-to-line D5: 線に付いた端は、相手の線も取り出すならつながりのまま（貼るときに新しい id に付け替える —
+     * 鎖も）、取り出さないならその場の点（今の位置）にする
      */
     function extractFragment(canvas, ids, edgeIds) {
         var s = toSet(ids), es = toSet(edgeIds || []);
         var items = canvas.items.filter(function (it) { return s[it.id]; }).map(clone);
         var inSet = function (e, which) { var id = endIdOf(e[which]); return id !== '' && !!s[id]; };
-        var geoms = null, byId = null;
-        var edges = [];
-        canvas.edges.forEach(function (e) {
-            if (inSet(e, 'from') && inSet(e, 'to')) { edges.push(clone(e)); return; }
-            if (!es[e.id]) { return; }
+        var LR = null;
+        // 画面に描く形（見えている線の束 — edgeGeometries の visibleOnly と同じ。非表示のレイヤーの線は束にしない形）を 1 つの道具で
+        var prep = function () { if (!LR) { LR = lineResolver(canvas, { visibleOnly: true }); } return LR; };
+        var picked = canvas.edges.filter(function (e) { return (inSet(e, 'from') && inSet(e, 'to')) || !!es[e.id]; });
+        var inFrag = Object.create(null);
+        picked.forEach(function (e) { inFrag[String(e.id)] = true; });
+        var edges = picked.map(function (e) {
             var c = clone(e);
             ['from', 'to'].forEach(function (w) {
-                if (endIdOf(e[w]) === '' || inSet(e, w)) { return; }
-                if (!geoms) { geoms = edgeGeometries(canvas, { visibleOnly: true }); byId = itemMap(canvas); }
-                var g = geoms[e.id] || edgeShape(byId, e, 0);
+                if (endIdOf(e[w]) === '') {
+                    var o = onValue(e[w + 'On']);
+                    if (!o) { return; }
+                    var tg = prep().target(e, w), at = tg ? LR.pointOn(tg, o.t) : null;
+                    if (at) { writeEndPoint(c, w, at.x, at.y); }   // 今の位置（つながりのままでも — 相手の線を貼らなかったときの点）
+                    if (!inFrag[o.edge] && pointValue(c[w + 'Point'])) { delete c[w + 'On']; }
+                    return;
+                }
+                if (inSet(e, w)) { return; }
+                var g = prep().edgeById[String(e.id)] === e ? LR.shape(e.id) : edgeShape(LR, e, 0);
                 if (!g) { return; }
                 delete c[w];
                 delete c[w + 'Anchor'];
                 c[w + 'Point'] = w === 'from' ? { x: g.x1, y: g.y1 } : { x: g.x2, y: g.y2 };
             });
-            edges.push(c);
+            // spec 20261211-1925-canvas-line-bend-points D4: 曲がり点の線には写したときの両端（pointsEnds — 端を点に直した後の端。書き出しと同じ形）も
+            // 入れる（中のクリップボードの断片を古い版が貼ってこの版で開いた・古い版で動かしてから写した断片をこの版で貼ったときに、点を直す — pasteFragment
+            // と読むとき。2026-12-11 レビュー）
+            if (Array.isArray(c.points) && c.points.length && bendPointsValue(c.points)) {
+                var pe = bendEndsField(prep(), c);
+                if (pe) { c.pointsEnds = pe; }
+            }
+            return c;
         });
         return { items: items, edges: edges };
     }
@@ -1269,7 +1661,9 @@
      * fragment を dx, dy ずらして貼る（id は振り直し、edge の from / to も付け替える。点の端も dx, dy ずらす — spec 20261207-1140-canvas-lines）。
      * 付いていた item が fragment に無い端は、点があれば点に、無ければその線を貼らない。
      * この版が知らない種類の item・知らない欄・知っている欄の知らない値もそのまま貼る（D2 / D1）。貼った item の id を返す。
-     * out を渡すと out.edges に貼った線の id を入れる
+     * out を渡すと out.edges に貼った線の id を入れる。
+     * spec 20261211-1333-canvas-line-to-line D5: 線に付いた端は、相手の線も貼るならそれに付け替え（新しい id — 鎖も。並びの後ろの線でも）、
+     * 貼らないならずらした点にする
      */
     function pasteFragment(canvas, fragment, dx, dy, out) {
         assertWritable(canvas);
@@ -1308,32 +1702,88 @@
             map[r.id] = it.id;
             ids.push(it.id);
         });
-        ((fragment && fragment.edges) || []).forEach(function (r) {
+        // 線の id も先に振り直す（線に付く端の相手の線が並びの後ろにあっても付け替えられる — spec 20261211-1333-canvas-line-to-line D5）
+        var frEdges = (fragment && Array.isArray(fragment.edges)) ? fragment.edges : [];
+        var edgeMap = Object.create(null), pastedOn = [];
+        // spec 20261211-1925-canvas-line-bend-points D4: 断片の曲がり点の線の写したときの両端（pointsEnds）で、古い版が写す前に反対にした・動かした
+        // 線の点を直してから（読むときと同じ — bendPointsForEnds。断片の中の item・線で端を求める）、貼り付けのずらし分だけ動かす
+        var FR = null;
+        var fragmentPoints = function (r) {
+            if (r.pointsEnds === undefined || !Array.isArray(r.points) || !r.points.length) { return r.points; }
+            if (!FR) { FR = lineResolver({ items: (fragment && Array.isArray(fragment.items)) ? fragment.items : [], edges: frEdges }, null); }
+            return bendPointsForEnds(FR, r, r.pointsEnds) || r.points;
+        };
+        frEdges.forEach(function (r) {
+            if (r && typeof r === 'object' && r.id !== undefined && r.id !== null && !edgeMap[String(r.id)]) { edgeMap[String(r.id)] = freshId('e'); }
+        });
+        frEdges.forEach(function (r) {
             if (!r || typeof r !== 'object') { return; }
             var f = pastedEnd(r, 'from'), t = pastedEnd(r, 'to');
             if (!f || !t) { return; }
             // rc.9 で向きを反対にした線の写し（rc.9 の clipboard）も付く位置を持ち主の端へ戻す（normalizeCanvas と同じ — D1 2026-12-07 追記）
             var sw = anchorsSwapped(r, endIdOf(r.from), endIdOf(r.to));
+            var rid = r.id !== undefined && r.id !== null ? edgeMap[String(r.id)] : null;
             var e = insertEdge(canvas, f.id, t.id, {
-                id: freshId('e'),
+                id: rid || freshId('e'),   // 振り直した id は使用中の id の表に入れてある（重ならない）
                 label: r.label, color: r.color, fromEnd: r.fromEnd, toEnd: r.toEnd, style: r.style, width: r.width, route: r.route,
-                fromAnchor: sw ? r.toAnchor : r.fromAnchor, toAnchor: sw ? r.fromAnchor : r.toAnchor, fromPoint: f.point, toPoint: t.point
+                fromAnchor: sw ? r.toAnchor : r.fromAnchor, toAnchor: sw ? r.fromAnchor : r.toAnchor, fromPoint: f.point, toPoint: t.point,
+                fromOn: f.on, toOn: t.on,
+                // spec 20261211-1925-canvas-line-bend-points D4 / D5: 曲がり点も写し、貼り付けのずらし分だけ動かす（両端が同じだけ動く — 知らない形は残すだけ）
+                points: shiftedBendPoints(fragmentPoints(r), dx, dy), manual: r.manual
             }, true);
             if (e) {
                 copyExtraKeys(e, r, EDGE_KEYS);
                 if (out) { out.edges.push(e.id); }
+                if (f.on || t.on) { pastedOn.push(e); }
             }
         });
+        if (pastedOn.length) { settlePastedOnEnds(canvas, pastedOn, out); }
         refitClampedLifelines(canvas, clamped);
         return ids;
 
-        /** 貼る線の端: 貼った item（{ id }）/ ずらした点（{ id: null, point }）/ 無い（null） */
+        /**
+         * 貼る線の端: 貼った item（{ id }）/ ずらした点（{ id: null, point }）/ 一緒に貼る線に付く端（{ id: null, point, on — 新しい id の
+         * 相手の線 }）/ 無い（null）。相手の線を一緒に貼らない線に付く端は、ずらした点（D5）
+         */
         function pastedEnd(r, which) {
             var id = endIdOf(r[which]);
-            if (id && map[id]) { return { id: map[id], point: null }; }
+            if (id && map[id]) { return { id: map[id], point: null, on: null }; }
+            var o = id ? null : onValue(r[which + 'On']), on = null;
+            // 書いたときの点（x・y — ファイルの中だけの値）は写さない（貼った線の点は貼った相手の線から求める）
+            if (o && edgeMap[o.edge]) { on = clone(r[which + 'On']); on.edge = edgeMap[o.edge]; delete on.x; delete on.y; }
             var p = pointValue(r[which + 'Point']);
+            if (on) { return { id: null, point: p ? { x: p.x + dx, y: p.y + dy } : null, on: on }; }
             return p ? { id: null, point: { x: p.x + dx, y: p.y + dy } } : null;
         }
+    }
+
+    /**
+     * 貼った線（list）の線に付く端の後始末（pasteFragment — D5）: 付け替えた相手の線が貼られなかった（端が無くて貼れなかった）端は、ずらした点に
+     * する（点も無い線は貼らなかったことにする — out.edges からも外す。その線に付いた端も同じく直す）。点を今の位置に書き直す
+     */
+    function settlePastedOnEnds(canvas, list, out) {
+        var dropped = Object.create(null);
+        for (var guard = 0; guard < 50; guard++) {
+            var gone = false;
+            list.forEach(function (e) {
+                if (dropped[e.id]) { return; }
+                ['from', 'to'].forEach(function (w) {
+                    var o = isOnEnd(e, w) ? onValue(e[w + 'On']) : null;
+                    if (!o || findEdge(canvas, o.edge)) { return; }
+                    if (pointValue(e[w + 'Point'])) { delete e[w + 'On']; } else { dropped[e.id] = true; gone = true; }
+                });
+            });
+            if (!gone) {
+                // 点を今の位置に（相手の線の形から）。点の無いまま求められない端（相手の線の形が無い）の線も貼らない
+                refreshLinePoints(canvas);
+                list.forEach(function (e) {
+                    if (!dropped[e.id] && (['from', 'to'].some(function (w) { return endIdOf(e[w]) === '' && !pointValue(e[w + 'Point']); }))) { dropped[e.id] = true; gone = true; }
+                });
+                if (!gone) { break; }
+            }
+            canvas.edges = canvas.edges.filter(function (e) { return !dropped[e.id]; });
+        }
+        if (out && out.edges) { out.edges = out.edges.filter(function (id) { return !dropped[id]; }); }
     }
 
     // ── レイヤー（spec 20261207-1141-canvas-layers）──
@@ -1651,11 +2101,12 @@
 
     /**
      * edge の which（'from' | 'to'）の端: { item, anchor }（付く端 — anchor は割合・null = 中心）/ { point }（点の端）/ null（端が無い）。
-     * 指す item が無ければ点を見る（整える前の中身でも描ける）
+     * 指す item が無ければ線に付く端（spec 20261211-1333-canvas-line-to-line D1 — 相手の線の形の上の割合 t の所: { point, on: true }。相手の線が
+     * 無い・自分・輪なら点の端として描く — R.target）、それも無ければ点を見る（整える前の中身でも描ける）。R = lineResolver
      */
-    function edgeEnd(byId, e, which) {
+    function edgeEnd(R, e, which) {
         var id = endIdOf(e[which]);
-        var it = id !== '' ? byId[id] : null;
+        var it = id !== '' ? R.byId[id] : null;
         if (it && isLifeline(it)) { return lifelineEnd(it, anchorValue(e[which + 'Anchor'])); }
         if (it) {
             var end = { item: it, anchor: centerless(anchorValue(e[which + 'Anchor'])), point: null };
@@ -1663,6 +2114,11 @@
             var band = iconLabelBand(it);
             if (band) { end.band = band; }
             return end;
+        }
+        var tg = id === '' ? R.target(e, which) : null;
+        if (tg) {
+            var at = R.pointOn(tg, onValue(e[which + 'On']).t);
+            if (at) { return { item: null, anchor: null, point: { x: at.x, y: at.y }, on: true }; }
         }
         var p = pointValue(e[which + 'Point']);
         return p ? { item: null, anchor: null, point: p } : null;
@@ -1713,14 +2169,18 @@
 
     /**
      * 1 本の線の形。lane = 同じ 2 つの item の間の束の中の位置（edgeGeometries が決める — 両端とも item のときだけ。直線・折れ線・曲線の
-     * どれも — D7）。loIsA = from の側が id の小さい item（束のずらしの向きを決める — 向きを入れ替えても同じ形）。知らない route は直線（D1）
+     * どれも — D7）。loIsA = from の側が id の小さい item（束のずらしの向きを決める — 向きを入れ替えても同じ形）。知らない route は直線（D1）。
+     * R = lineResolver（線に付く端は相手の線の形から — spec 20261211-1333-canvas-line-to-line）
      */
-    function edgeShape(byId, e, lane) {
-        var A = edgeEnd(byId, e, 'from'), B = edgeEnd(byId, e, 'to');
+    function edgeShape(R, e, lane) {
+        var A = edgeEnd(R, e, 'from'), B = edgeEnd(R, e, 'to');
         if (!A || !B) { return null; }
         var both = !!(A.item && B.item);
         var ln = both ? (lane || 0) : 0, loIsA = both && String(A.item.id) <= String(B.item.id);
         var route = edgeRoute(e);
+        // spec 20261211-1925-canvas-line-bend-points D1: 手動の線は曲がり点を通る形（束のずらしは使わない — 点の無い手動の線は下の自動の形）
+        var bends = drawnBendPoints(e);
+        if (bends && bends.length) { return manualShape(route, A, B, bends, ln, loIsA); }
         if (route === 'elbow') { return elbowShape(A, B, ln, loIsA); }
         if (route === 'curve') { return curveShape(A, B, ln, loIsA); }
         return straightShape(A, B, ln, loIsA);
@@ -1913,6 +2373,18 @@
     function elbowShape(A, B, lane, loIsA) {
         if (lane && !loIsA) { return reverseShape(elbowShape(B, A, lane, true)); }
         var sp = portOf(A, endRef(B)), ep = portOf(B, endRef(A));
+        var best = elbowRoutePts(sp, ep);
+        if (lane) { best = offsetElbow(best, lane * EDGE_LANE_STEP, sp, ep, !A.anchor, !B.anchor); }
+        var m = polylineMidpoint(best);
+        var last = best[best.length - 1];
+        return { kind: 'poly', pts: best, x1: best[0].x, y1: best[0].y, x2: last.x, y2: last.y, cx: m.x, cy: m.y, curved: false, mx: m.x, my: m.y };
+    }
+
+    /**
+     * 2 つの出口（portOf の形 — sp から出て ep へ入る）の間の直角の点の並び（elbowShape の中身 — 手動の直角の線の端の区間の
+     * つなぎ直しにも使う: spec 20261211-1925-canvas-line-bend-points D4）。端を含む・曲がる所だけ
+     */
+    function elbowRoutePts(sp, ep) {
         var S1 = { x: sp.ox, y: sp.oy }, E1 = { x: ep.ox, y: ep.oy };
         var mx = (S1.x + E1.x) / 2, my = (S1.y + E1.y) / 2;
         var cands = [
@@ -1936,10 +2408,7 @@
             var sc = elbowScore(pts, sp, ep);
             if (sc < bestScore - 1e-9) { best = pts; bestScore = sc; }
         });
-        if (lane) { best = offsetElbow(best, lane * EDGE_LANE_STEP, sp, ep, !A.anchor, !B.anchor); }
-        var m = polylineMidpoint(best);
-        var last = best[best.length - 1];
-        return { kind: 'poly', pts: best, x1: best[0].x, y1: best[0].y, x2: last.x, y2: last.y, cx: m.x, cy: m.y, curved: false, mx: m.x, my: m.y };
+        return best;
     }
 
     /** 折れ線の長さの真ん中の点 */
@@ -2006,37 +2475,38 @@
      * 1 本ならずらさない（D7: 付く位置が違う・点の端の線はずらさない）
      * opts.visibleOnly（画面の描画 — spec 20261207-1141-canvas-layers D4）: 非表示のレイヤーの線は描かず・束にも数えない（見えている線
      * だけで分ける。端の item は非表示のレイヤーにあっても、その箱へ向けて描く）
+     * spec 20261211-1333-canvas-line-to-line D1: 線に付いた端は相手の線の形（束のずらしも — 描いた線の上）の割合 t の所（鎖もたどる。相手の線が
+     * 非表示のレイヤーにあっても、その形の上 — 束にしない形）
      * @returns {object} edge id → 形（上の形）
      */
     function edgeGeometries(doc, opts) {
-        var byId = itemMap(doc);
-        var groups = Object.create(null), lanes = Object.create(null);
-        var edges = (doc && doc.edges) || [];
-        if (opts && opts.visibleOnly) {
-            var info = layerInfo(doc);
-            edges = edges.filter(function (e) { return !!e && !info.list[layerIndexOf(info, e)].hidden; });
-        }
-        edges.forEach(function (e) {
-            if (!e) { return; }
-            var k = laneKey(byId, e);
-            if (k !== null) { (groups[k] || (groups[k] = [])).push(e.id); }
-        });
-        Object.keys(groups).forEach(function (k) {
-            var g = groups[k], n = g.length;
-            if (n > 1) { g.forEach(function (id, i) { lanes[id] = i - (n - 1) / 2; }); }
-        });
+        var R = lineResolver(doc, opts);
         var out = Object.create(null);
-        edges.forEach(function (e) {
+        if (!hasOnFields(doc)) {
+            // 線に付く端の無い中身（今までの canvas）: 形を覚えずにそのまま求める（鎖が無い — 今までと同じ速さ）
+            var lanes = R.lanes();
+            R.list.forEach(function (e) {
+                if (!e) { return; }
+                var g0 = edgeShape(R, e, lanes[String(e.id)] || 0);
+                if (g0) { out[e.id] = g0; }
+            });
+            return out;
+        }
+        R.list.forEach(function (e) {
             if (!e) { return; }
-            var geo = edgeShape(byId, e, lanes[e.id] || 0);
+            // 同じ id の 2 本目（整える前の中身）は、その線の形を束のずらしなしで（id の表は 1 本目）
+            var geo = R.edgeById[String(e.id)] === e ? R.shape(e.id) : edgeShape(R, e, 0);
             if (geo) { out[e.id] = geo; }
         });
         return out;
     }
 
-    /** 1 本の線の形（束のずらしなし — doc.edges に無い線の写しなど）。端が無ければ null */
+    /**
+     * 1 本の線の形（束のずらしなし — doc.edges に無い線の写しなど）。端が無ければ null。線に付いた端の相手の線は描く形（見えている線の
+     * 束 — edgeGeometries の visibleOnly と同じ）
+     */
     function edgeGeometry(doc, e) {
-        return e ? edgeShape(itemMap(doc), e, 0) : null;
+        return e ? edgeShape(lineResolver(doc, { visibleOnly: true }), e, 0) : null;
     }
 
     /**
@@ -2047,15 +2517,29 @@
      * @returns {{ from: {x, y} | null, to: {x, y} | null }}
      */
     function edgeEndRefs(doc, e) {
-        var byId = itemMap(doc);
-        var a = e ? edgeEnd(byId, e, 'from') : null, b = e ? edgeEnd(byId, e, 'to') : null;
+        var R = e ? lineResolver(doc, { visibleOnly: true }) : null;
+        var a = e ? edgeEnd(R, e, 'from') : null, b = e ? edgeEnd(R, e, 'to') : null;
         return { from: a ? endRef(a) : null, to: b ? endRef(b) : null };
+    }
+
+    /**
+     * 線 e の which の端から見た隣の点（world）: 手動の線（曲がり点が 1 つ以上 — spec 20261211-1925-canvas-line-bend-points D3）は隣の曲がり点
+     * （始点なら points の最初・終点なら最後 — 見えている端の区間の向き）、ほかはもう片方の端の基準の点（edgeEndRefs）。spec
+     * 20261208-1204-canvas-shift-straighten の Shift（item を動かして線を水平 / 垂直にそろえる・端の丸の角度・線に付けるときの半直線）の基準
+     * （2026-12-11 レビュー: 手動の線でも、もう片方の端を基準にしていて、見えている区間がまっすぐにならなかった）。無ければ null
+     */
+    function edgeEndNeighbor(doc, e, which) {
+        var pts = e ? drawnBendPoints(e) : null;
+        if (pts && pts.length) { var p = which === 'to' ? pts[pts.length - 1] : pts[0]; return { x: p.x, y: p.y }; }
+        var refs = edgeEndRefs(doc, e);
+        return which === 'to' ? refs.from : refs.to;
     }
 
     /** 形をなぞる点の並び（範囲・範囲選択に使う。曲線は segments 個に分ける） */
     function edgePathPoints(geo, segments) {
         if (!geo) { return []; }
         if (geo.kind === 'poly') { return geo.pts.map(function (p) { return { x: p.x, y: p.y }; }); }
+        if (geo.kind === 'spline') { return splinePathPoints(geo, segments); }   // spec 20261211-1925-canvas-line-bend-points（手動の曲線）
         if (geo.kind !== 'quad' && geo.kind !== 'cubic') { return [{ x: geo.x1, y: geo.y1 }, { x: geo.x2, y: geo.y2 }]; }
         var n = Math.max(2, segments || 16), out = [];
         for (var i = 0; i <= n; i++) {
@@ -2100,6 +2584,809 @@
         return out;
     }
 
+    // ── 線に付く端（spec 20261211-1333-canvas-line-to-line）──
+    //   D1: 線の端の 3 つめの形 = fromOn / toOn（{ edge: 相手の線の id, t: 相手の線の形に沿った長さの割合 0〜1 }）+ 今の位置の点（fromPoint /
+    //   toPoint — いつも一緒に書く。古い版（rc.10〜rc.17）はつながりの無い点の端として読み、知らない欄の fromOn / toOn を残す）。位置はいつも
+    //   相手の線の形（描く形 — 束のずらし・曲線・折れ線も。鎖もたどる）から決め、点は読む・操作の後・書き出しの前に今の位置へ書き直す
+    //   （refreshLinePoints — つながりが勝つ）。相手の線が無い・自分・輪（相手の線がこの線に — 間を挟んでも — 付いている。強連結成分で決める —
+    //   並びによらない）は、その端を点として描き、欄は残す（D5 — 次にその端を動かしたときに書き直す）。item に付いた端は item が先（古い版で
+    //   その端を item に付け直した — 残ったつながりは読むときに外す: normalizeCanvas）
+    //   D3: 1 回の操作の前に captureLineEnds、後に settleLineEnds — 相手の線の両端の基準の点（端の item の付く位置・中心 / 点 / 線に付いた端の
+    //   位置）の片方だけが動いたら、付いた端は動かなかった端からの線に沿った距離のまま（新しい長さより遠ければ動いた端へ）。両方動いた・どちらも
+    //   動かない（形だけが変わった）なら割合のまま。相手の線から先に決める（鎖 — 依存の順）
+    //   D4: 付いた線を動かす（ドラッグ・矢印キー）は settleLineEnds の slide — 付いた端を「動かし始めた所 + 動き」にいちばん近い相手の線の上へ
+    //   （まっすぐな相手の線なら動きのうち相手の線の向きの分だけ — 平行な 2 本の間の線は向きを変えずに滑る）
+    //   D1 の改め（2026-12-11 レビュー）: 書き出す付いた端のつながりには、書いたときの点（x・y — fromPoint / toPoint と同じ値）も入れる（中身の
+    //   モデルには持たない — 読むときに使って外す）。読むとき（settleReadOnEnds）: 点が x・y と違う = この版の外（古い版）で端を動かした → 点が
+    //   勝つ（相手の線の上（LINE_STAY_PX 以内）なら付いたままその所・離れていれば外して点の端）。同じで相手の線の上の割合の所と違う = 相手の線が
+    //   この版の外で変わった → 点にいちばん近い相手の線の上の所（古い版で見えていた所のまま付く — 伸ばした生存線でもメッセージは傾かない）。
+    //   x・y が無い（手で書いた中身など）は今までどおり割合が勝つ。操作で輪がほどけた端は描いていた所に残す（settleLineEnds の drawn）
+
+    /** 曲線を長さの表にするときの分け方（線に付く端の割合 t = 形に沿った長さの割合。点は曲線の上で求め直す — tablePointAt） */
+    var CURVE_TABLE_SEGMENTS = 64;
+    /** 端の基準の点が動いたとみなす差（world px — 浮動小数の端数は動いていない） */
+    var LINE_END_MOVE_EPS = 1e-6;
+    /** 読んだ点がその位置にあるとみなす差（world px — この版は点を小数 6 桁で書く。古い版で向きを反対にした線を見分ける — settleReadOnEnds） */
+    var LINE_POINT_EPS = 1e-3;
+    /**
+     * 外で動いた・輪がほどけた付いた端を、相手の線に付いたままにする近さ（world px — 線の太さほど。古い版で線に沿って動かしたときの手の
+     * ぶれ・端数は付いたまま、それより離した端は外す）
+     */
+    var LINE_STAY_PX = 2;
+    /** 線に付く端の鎖をたどる深さの上限（それより深い端は点として描く — 呼び出しの深さの守り） */
+    var MAX_LINE_CHAIN = 2000;
+
+    function sq(v) { return v * v; }
+
+    /**
+     * 線の形を決める道具（1 回の描画・操作の間だけ使う — 中身を変えたら作り直す）。items（byId）・線（edgeById — 同じ id は 1 本目）・束のずらし
+     * （opts.visibleOnly なら見えている線だけで分ける — edgeGeometries と同じ）・線に付く端の輪（遅れて 1 度だけ）を求め、線の形は求めた順に
+     * 覚える。
+     *  - target(e, which): 線 e の which の端が付いている相手の線（item に付いた端・形の違う欄・相手の線が無い・自分・輪なら null — 点として描く）
+     *  - shape(id): 線の形（edgeShape — 線に付いた端は相手の線の形から）。pointOn(相手の線, t): その線の割合 t の点と向き { x, y, ux, uy }
+     *  - lineState(id): 線の両端の基準の点と長さ { rf, rt, len }（D3 の「端が動いたか」— captureLineEnds / settleLineEnds）
+     *  - order(): 線に付く端を持つ線を、相手の線が先の順に（D3 の鎖）
+     * 🔴 shape は覚えるので、線に付く端の割合を変えるときは order の順に変え、変える前にその線の形を求めない（settleInOrder）
+     */
+    function lineResolver(doc, opts) {
+        var byId = itemMap(doc);
+        var all = doc && Array.isArray(doc.edges) ? doc.edges : [];
+        var edgeById = null;   // id → 線（同じ id は 1 本目）— 使うときに 1 度だけ（線に付く端の無い中身の描画では作らない）
+        var edgeMap = function () {
+            if (edgeById) { return edgeById; }
+            edgeById = Object.create(null);
+            all.forEach(function (e) {
+                if (e && typeof e === 'object' && e.id !== undefined && e.id !== null) {
+                    var k = String(e.id);
+                    if (!edgeById[k]) { edgeById[k] = e; }
+                }
+            });
+            return edgeById;
+        };
+        var list = all;
+        if (opts && opts.visibleOnly) {
+            var info = layerInfo(doc);
+            list = all.filter(function (e) { return !!e && !info.list[layerIndexOf(info, e)].hidden; });
+        }
+        var lanes = null;   // 束のずらし — 形を求めるときに 1 度だけ（target だけを見る使い方では求めない）
+        var cyc = null, memo = Object.create(null), busy = Object.create(null), depth = 0;
+        var R = { byId: byId, list: list, all: all };
+        Object.defineProperty(R, 'edgeById', { get: edgeMap });
+        R.lanes = function () { if (!lanes) { lanes = laneMap(byId, list); } return lanes; };
+        R.target = function (e, which) {
+            if (!e || typeof e !== 'object' || endIdOf(e[which]) !== '') { return null; }
+            var o = onValue(e[which + 'On']);
+            if (!o) { return null; }
+            var tg = edgeMap()[o.edge];
+            var self = e.id !== undefined && e.id !== null ? String(e.id) : null;
+            if (!tg || tg === e || self === o.edge) { return null; }
+            if (!cyc) { cyc = onCycleComponents(all, edgeMap()); }
+            var ce = self !== null ? cyc[self] : undefined;
+            return ce !== undefined && ce === cyc[o.edge] ? null : tg;
+        };
+        var compute = function (k, e) {
+            busy[k] = true;
+            depth++;
+            var g = null;
+            try { g = edgeShape(R, e, R.lanes()[k] || 0); } finally { busy[k] = false; depth--; }
+            memo[k] = g;
+            return g;
+        };
+        /**
+         * 線 root の相手の線（鎖の先まで）のうちまだ求めていない形を、相手の線が先の順に求めて覚える（深い鎖でも呼び出しを深くしない —
+         * 求める線の相手の線はもう覚えてある）。輪の端は R.target が数えないので終わる
+         */
+        var prefetch = function (root) {
+            var seen = Object.create(null), stack = [{ e: root, i: 0, d: null }];
+            seen[String(root.id)] = true;
+            while (stack.length) {
+                var top = stack[stack.length - 1];
+                if (!top.d) {
+                    top.d = [];
+                    ['from', 'to'].forEach(function (w) { var tg = R.target(top.e, w); if (tg && !(String(tg.id) in memo)) { top.d.push(tg); } });
+                }
+                if (top.i < top.d.length) {
+                    var n = top.d[top.i++], nk = String(n.id);
+                    if (!seen[nk]) { seen[nk] = true; stack.push({ e: n, i: 0, d: null }); }
+                    continue;
+                }
+                stack.pop();
+                var tk = String(top.e.id);
+                if (top.e !== root && !(tk in memo) && edgeMap()[tk] === top.e) { compute(tk, top.e); }
+            }
+        };
+        R.shape = function (id) {
+            var k = String(id);
+            if (k in memo) { return memo[k]; }
+            var e = edgeMap()[k];
+            if (!e || busy[k] || depth > MAX_LINE_CHAIN) { return null; }
+            if (e.fromOn !== undefined || e.toOn !== undefined) { prefetch(e); }
+            return compute(k, e);
+        };
+        R.pointOn = function (tg, t) {
+            var g = tg ? R.shape(tg.id) : null;
+            return g ? tablePointAt(shapeTable(g), t) : null;
+        };
+        var states = Object.create(null);
+        R.lineState = function (id) {
+            var k = String(id);
+            if (k in states) { return states[k]; }
+            var e = edgeMap()[k], g = e ? R.shape(k) : null, st = null;
+            if (g) {
+                var A = edgeEnd(R, e, 'from'), B = edgeEnd(R, e, 'to');
+                var rf = A ? endRef(A) : null, rt = B ? endRef(B) : null;
+                st = { rf: rf ? { x: rf.x, y: rf.y } : null, rt: rt ? { x: rt.x, y: rt.y } : null, len: shapeTable(g).len };
+            }
+            states[k] = st;
+            return st;
+        };
+        R.order = function () { return lineDependencyOrder(R); };
+        return R;
+    }
+
+    /** 束のずらし（lanes — 線の id → 束の中の位置）。edges = 束に数える線（見えている線 — edgeGeometries の visibleOnly） */
+    function laneMap(byId, edges) {
+        var groups = Object.create(null), lanes = Object.create(null);
+        edges.forEach(function (e) {
+            if (!e || typeof e !== 'object') { return; }
+            var k = laneKey(byId, e);
+            if (k !== null) { (groups[k] || (groups[k] = [])).push(String(e.id)); }
+        });
+        Object.keys(groups).forEach(function (k) {
+            var g = groups[k], n = g.length;
+            if (n > 1) { g.forEach(function (id, i) { lanes[id] = i - (n - 1) / 2; }); }
+        });
+        return lanes;
+    }
+
+    /**
+     * 線に付く端の輪（D2 / D5）: 線 → 付いている相手の線（item に付かない端の、形の合う fromOn / toOn で、相手の線がある・自分でないもの）の
+     * 依存の強連結成分のうち 2 本以上のもの。線の id → 成分の番号（輪に入らない線は入れない）。同じ成分の線へのつながりは輪 — 点として描く
+     * （どちらが先に並んでいても同じ — 並びによらない）。Tarjan（呼び出しの深さを使わない形）
+     */
+    function onCycleComponents(all, edgeById) {
+        var succ = Object.create(null), nodes = [];
+        all.forEach(function (e) {
+            if (!e || typeof e !== 'object' || e.id === undefined || e.id === null) { return; }
+            var k = String(e.id);
+            if (edgeById[k] !== e) { return; }
+            ['from', 'to'].forEach(function (w) {
+                if (endIdOf(e[w]) !== '') { return; }
+                var o = onValue(e[w + 'On']);
+                if (!o || o.edge === k || !edgeById[o.edge]) { return; }
+                if (!succ[k]) { succ[k] = []; nodes.push(k); }
+                succ[k].push(o.edge);
+            });
+        });
+        var comp = Object.create(null);
+        // 輪は相手の線もつながりを持つときだけ（鎖が無ければ輪も無い — 数えない）
+        if (!nodes.some(function (k) { return succ[k].some(function (t) { return !!succ[t]; }); })) { return comp; }
+        var index = 0, idx = Object.create(null), low = Object.create(null), onStack = Object.create(null), stack = [], cc = 0;
+        nodes.forEach(function (start) {
+            if (idx[start] !== undefined) { return; }
+            idx[start] = low[start] = index++;
+            stack.push(start);
+            onStack[start] = true;
+            var work = [{ v: start, i: 0 }];
+            while (work.length) {
+                var top = work[work.length - 1], v = top.v, ss = succ[v] || [];
+                if (top.i < ss.length) {
+                    var w = ss[top.i++];
+                    if (idx[w] === undefined) {
+                        idx[w] = low[w] = index++;
+                        stack.push(w);
+                        onStack[w] = true;
+                        work.push({ v: w, i: 0 });
+                    } else if (onStack[w] && idx[w] < low[v]) { low[v] = idx[w]; }
+                    continue;
+                }
+                work.pop();
+                if (work.length) { var p = work[work.length - 1].v; if (low[v] < low[p]) { low[p] = low[v]; } }
+                if (low[v] === idx[v]) {
+                    var members = [], x;
+                    do { x = stack.pop(); onStack[x] = false; members.push(x); } while (x !== v);
+                    if (members.length > 1) { members.forEach(function (m) { comp[m] = cc; }); cc++; }
+                }
+            }
+        });
+        return comp;
+    }
+
+    /** 線に付く端を持つ線（R.target が線を返す端があるもの）を、相手の線が先の順に（深さ優先の帰りがけ — 輪の端は数えない） */
+    function lineDependencyOrder(R) {
+        var order = [], mark = Object.create(null);
+        var deps = function (e) {
+            var out = [];
+            ['from', 'to'].forEach(function (w) { var tg = R.target(e, w); if (tg) { out.push(tg); } });
+            return out;
+        };
+        R.all.forEach(function (root) {
+            if (!root || typeof root !== 'object' || root.id === undefined || root.id === null) { return; }
+            var rk = String(root.id);
+            if (R.edgeById[rk] !== root || mark[rk]) { return; }
+            mark[rk] = 1;
+            var stack = [{ e: root, k: rk, i: 0, d: deps(root) }];
+            while (stack.length) {
+                var top = stack[stack.length - 1];
+                if (top.i < top.d.length) {
+                    var n = top.d[top.i++], nk = String(n.id);
+                    if (!mark[nk]) { mark[nk] = 1; stack.push({ e: n, k: nk, i: 0, d: deps(n) }); }
+                    continue;
+                }
+                stack.pop();
+                mark[top.k] = 2;
+                if (top.d.length) { order.push(top.e); }
+            }
+        });
+        return order;
+    }
+
+    // ── 形に沿った長さ（線に付く端の割合 t — D1）──
+
+    /** 2 次 / 3 次ベジェの点（u = 0〜1） */
+    function curvePoint(g, u) {
+        if (g.kind === 'spline') { var sp = splineAt(g, u); return cubicPoint(sp.s, sp.t); }   // 手動の曲線（区間ごとの 3 次ベジェ）
+        var v = 1 - u;
+        if (g.kind === 'quad') {
+            return { x: v * v * g.x1 + 2 * v * u * g.cx + u * u * g.x2, y: v * v * g.y1 + 2 * v * u * g.cy + u * u * g.y2 };
+        }
+        return {
+            x: v * v * v * g.x1 + 3 * v * v * u * g.c1x + 3 * v * u * u * g.c2x + u * u * u * g.x2,
+            y: v * v * v * g.y1 + 3 * v * v * u * g.c1y + 3 * v * u * u * g.c2y + u * u * u * g.y2
+        };
+    }
+
+    /** ベジェの接線（微分 — 長さは単位でない） */
+    function curveTangent(g, u) {
+        if (g.kind === 'spline') { var sp = splineAt(g, u); return cubicTangent(sp.s, sp.t); }
+        var v = 1 - u;
+        if (g.kind === 'quad') {
+            return { x: 2 * v * (g.cx - g.x1) + 2 * u * (g.x2 - g.cx), y: 2 * v * (g.cy - g.y1) + 2 * u * (g.y2 - g.cy) };
+        }
+        return {
+            x: 3 * v * v * (g.c1x - g.x1) + 6 * v * u * (g.c2x - g.c1x) + 3 * u * u * (g.x2 - g.c2x),
+            y: 3 * v * v * (g.c1y - g.y1) + 6 * v * u * (g.c2y - g.c1y) + 3 * u * u * (g.y2 - g.c2y)
+        };
+    }
+
+    /** 形の長さの表（同じ形のオブジェクトには 1 度だけ作る）: { geo, pts, cum（始まりからの長さ）, len, us（曲線の媒介変数 — 曲線だけ） } */
+    var _shapeTables = typeof WeakMap === 'function' ? new WeakMap() : null;
+    function shapeTable(geo) {
+        var hit = _shapeTables ? _shapeTables.get(geo) : null;
+        if (hit) { return hit; }
+        var pts, us = null;
+        if (geo.kind === 'quad' || geo.kind === 'cubic') {
+            pts = [];
+            us = [];
+            for (var i = 0; i <= CURVE_TABLE_SEGMENTS; i++) {
+                var u = i / CURVE_TABLE_SEGMENTS;
+                us.push(u);
+                pts.push(curvePoint(geo, u));
+            }
+        } else if (geo.kind === 'spline' && Array.isArray(geo.segs) && geo.segs.length) {
+            // spec 20261211-1925-canvas-line-bend-points: 手動の曲線 — 区間ごとに同じ数に分ける（媒介変数は全体で 0〜1 の等間隔 — tableLengthAt）
+            var per = Math.max(8, Math.ceil(CURVE_TABLE_SEGMENTS / geo.segs.length)), total = per * geo.segs.length;
+            pts = [];
+            us = [];
+            for (var k = 0; k <= total; k++) {
+                var uk = k / total;
+                us.push(uk);
+                pts.push(curvePoint(geo, uk));
+            }
+        } else if (geo.kind === 'poly' && Array.isArray(geo.pts) && geo.pts.length >= 2) {
+            pts = geo.pts.map(function (p) { return { x: p.x, y: p.y }; });
+        } else {
+            pts = [{ x: geo.x1, y: geo.y1 }, { x: geo.x2, y: geo.y2 }];
+        }
+        var cum = [0];
+        for (var j = 1; j < pts.length; j++) { cum.push(cum[j - 1] + Math.sqrt(sq(pts[j].x - pts[j - 1].x) + sq(pts[j].y - pts[j - 1].y))); }
+        var tab = { geo: geo, pts: pts, cum: cum, len: cum[cum.length - 1], us: us };
+        if (_shapeTables) { _shapeTables.set(geo, tab); }
+        return tab;
+    }
+
+    /** 長さ s（0〜len）の入る区間の番号（cum[i] ≤ s ≤ cum[i + 1] — 0〜pts.length − 2） */
+    function tableSegment(tab, s) {
+        var cum = tab.cum, lo = 0, hi = cum.length - 2;
+        while (lo < hi) {
+            var mid = (lo + hi + 1) >> 1;
+            if (cum[mid] <= s) { lo = mid; } else { hi = mid - 1; }
+        }
+        return lo < 0 ? 0 : lo;
+    }
+
+    /** 曲線の媒介変数 u の所の、始まりからの長さ（表の区間の中は弦の長さで割り振る — tablePointAt の逆） */
+    function tableLengthAt(tab, u) {
+        var n = tab.us.length - 1, j = Math.min(n - 1, Math.max(0, Math.floor(u * n)));
+        var du = tab.us[j + 1] - tab.us[j];
+        return tab.cum[j] + (du > 0 ? (u - tab.us[j]) / du : 0) * (tab.cum[j + 1] - tab.cum[j]);
+    }
+
+    /** 形の割合 t（長さの割合）の点と、そこの進む向き（単位）: { x, y, ux, uy }。長さ 0 の形は始まりの点（向き 0） */
+    function tablePointAt(tab, t) {
+        var pts = tab.pts;
+        if (pts.length < 2 || !(tab.len > 0)) { return { x: pts[0].x, y: pts[0].y, ux: 0, uy: 0 }; }
+        var s = clamp01(num(t, 0)) * tab.len, i = tableSegment(tab, s);
+        var seg = tab.cum[i + 1] - tab.cum[i], f = seg > 0 ? (s - tab.cum[i]) / seg : 0;
+        var a = pts[i], b = pts[i + 1], dx = b.x - a.x, dy = b.y - a.y;
+        if (tab.us) {
+            var u = tab.us[i] + (tab.us[i + 1] - tab.us[i]) * f;
+            var p = curvePoint(tab.geo, u), d = curveTangent(tab.geo, u), dl = Math.sqrt(d.x * d.x + d.y * d.y);
+            if (!(dl > 1e-12)) { d = { x: dx, y: dy }; dl = Math.sqrt(dx * dx + dy * dy); }
+            return { x: p.x, y: p.y, ux: dl > 0 ? d.x / dl : 0, uy: dl > 0 ? d.y / dl : 0 };
+        }
+        return { x: a.x + dx * f, y: a.y + dy * f, ux: seg > 0 ? dx / seg : 0, uy: seg > 0 ? dy / seg : 0 };
+    }
+
+    /** 曲線の [lo, hi] の中で点 (px, py) にいちばん近い媒介変数（黄金分割で詰める。u0 = 弦から求めた初めの値 — それより遠くはしない） */
+    function refineCurveNearest(g, px, py, lo, hi, u0) {
+        var d2 = function (u) { var p = curvePoint(g, u); return sq(p.x - px) + sq(p.y - py); };
+        var r = 0.6180339887498949, a = lo, b = hi;
+        var c = b - r * (b - a), d = a + r * (b - a), fc = d2(c), fd = d2(d);
+        for (var k = 0; k < 40; k++) {
+            if (fc < fd) { b = d; d = c; fd = fc; c = b - r * (b - a); fc = d2(c); } else { a = c; c = d; fc = fd; d = a + r * (b - a); fd = d2(d); }
+        }
+        var best = (a + b) / 2, fb = d2(best);
+        [u0, lo, hi].forEach(function (u) { var fu = d2(u); if (fu < fb) { fb = fu; best = u; } });
+        return best;
+    }
+
+    /** 点 (px, py) にいちばん近い形の上の点: { t（長さの割合）, x, y, dist } */
+    function tableNearest(tab, px, py) {
+        var pts = tab.pts, best = null;
+        for (var i = 0; i + 1 < pts.length; i++) {
+            var a = pts[i], b = pts[i + 1], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+            var f = l2 > 0 ? ((px - a.x) * dx + (py - a.y) * dy) / l2 : 0;
+            f = f < 0 ? 0 : (f > 1 ? 1 : f);
+            var x = a.x + dx * f, y = a.y + dy * f, dd = sq(px - x) + sq(py - y);
+            if (!best || dd < best.dd - 1e-12) { best = { i: i, f: f, x: x, y: y, dd: dd }; }
+        }
+        if (!best) { return { t: 0, x: pts[0].x, y: pts[0].y, dist: Math.sqrt(sq(px - pts[0].x) + sq(py - pts[0].y)) }; }
+        if (tab.us) {
+            var n = tab.us.length - 1, u0 = tab.us[best.i] + (tab.us[best.i + 1] - tab.us[best.i]) * best.f;
+            var u = refineCurveNearest(tab.geo, px, py, tab.us[Math.max(0, best.i - 1)], tab.us[Math.min(n, best.i + 2)], u0);
+            var p = curvePoint(tab.geo, u);
+            return { t: tab.len > 0 ? clamp01(tableLengthAt(tab, u) / tab.len) : 0, x: p.x, y: p.y, dist: Math.sqrt(sq(p.x - px) + sq(p.y - py)) };
+        }
+        var s = tab.cum[best.i] + (tab.cum[best.i + 1] - tab.cum[best.i]) * best.f;
+        return { t: tab.len > 0 ? clamp01(s / tab.len) : 0, x: best.x, y: best.y, dist: Math.sqrt(best.dd) };
+    }
+
+    /**
+     * 点 (ox, oy) から向き (ux, uy) へ伸ばした半直線と形の交わる所（D2 の Shift — 角度をそろえた向きの直線が相手の線と交わる所）:
+     * [{ t, x, y, along（半直線の上の長さ） }]。曲線は弦で見つけて曲線の上で詰める（二分法）
+     */
+    function tableRayHits(tab, ox, oy, ux, uy) {
+        var pts = tab.pts, out = [];
+        var cross = function (ax, ay, bx, by) { return ax * by - ay * bx; };
+        var side = function (p) { return cross(p.x - ox, p.y - oy, ux, uy); };
+        for (var i = 0; i + 1 < pts.length; i++) {
+            var a = pts[i], b = pts[i + 1], ex = b.x - a.x, ey = b.y - a.y;
+            var den = cross(ux, uy, ex, ey);
+            if (Math.abs(den) < 1e-12) { continue; }   // 平行（重なる線は交わる所が 1 つに決まらない — 付けない）
+            var lam = cross(a.x - ox, a.y - oy, ex, ey) / den, mu = cross(a.x - ox, a.y - oy, ux, uy) / den;
+            if (lam < -1e-9 || mu < -1e-9 || mu > 1 + 1e-9) { continue; }
+            mu = mu < 0 ? 0 : (mu > 1 ? 1 : mu);
+            var hx = a.x + ex * mu, hy = a.y + ey * mu, s = tab.cum[i] + (tab.cum[i + 1] - tab.cum[i]) * mu;
+            if (tab.us) {
+                // 曲線の上で詰める: 半直線の両側に分かれる媒介変数の間を二分（分かれていなければ弦の所のまま）
+                var lo = tab.us[i], hi = tab.us[i + 1], slo = side(curvePoint(tab.geo, lo)), shi = side(curvePoint(tab.geo, hi));
+                if (slo === 0 || shi === 0 || (slo < 0) !== (shi < 0)) {
+                    for (var k = 0; k < 50 && slo !== 0 && shi !== 0; k++) {
+                        var mid = (lo + hi) / 2, sm = side(curvePoint(tab.geo, mid));
+                        if (sm === 0) { lo = hi = mid; break; }
+                        if ((sm < 0) === (slo < 0)) { lo = mid; slo = sm; } else { hi = mid; shi = sm; }
+                    }
+                    var u = slo === 0 ? lo : (shi === 0 ? hi : (lo + hi) / 2), p = curvePoint(tab.geo, u);
+                    hx = p.x; hy = p.y; s = tableLengthAt(tab, u);
+                    lam = (hx - ox) * ux + (hy - oy) * uy;
+                    if (lam < -1e-9) { continue; }
+                }
+            }
+            var t = tab.len > 0 ? clamp01(s / tab.len) : 0;
+            if (out.some(function (h) { return Math.abs(h.x - hx) < 1e-9 && Math.abs(h.y - hy) < 1e-9; })) { continue; }   // 折れ目の重なり
+            out.push({ t: t, x: hx, y: hy, along: lam });
+        }
+        return out;
+    }
+
+    /** 形の長さ（world px — 線に付く端の割合の分母） */
+    function edgeShapeLength(geo) { return geo ? shapeTable(geo).len : 0; }
+
+    /** 形の割合 t（長さの割合 — D1）の点と進む向き { x, y, ux, uy }（形が無ければ null） */
+    function edgeShapePointAt(geo, t) { return geo ? tablePointAt(shapeTable(geo), t) : null; }
+
+    /** 点 (x, y) にいちばん近い形の上の点 { t, x, y, dist }（形が無ければ null — D2 の吸い付き・D4 の滑り） */
+    function edgeShapeNearest(geo, x, y) { return geo ? tableNearest(shapeTable(geo), num(x, 0), num(y, 0)) : null; }
+
+    /** (ox, oy) から (ux, uy) の向きの半直線と形の交わる所 [{ t, x, y, along }]（向きは単位にする。D2 の Shift） */
+    function edgeShapeRayHits(geo, ox, oy, ux, uy) {
+        var l = Math.sqrt(sq(num(ux, 0)) + sq(num(uy, 0)));
+        return geo && l > 0 ? tableRayHits(shapeTable(geo), num(ox, 0), num(oy, 0), ux / l, uy / l) : [];
+    }
+
+    // ── 線に付く端の操作（D1 / D3 / D4 / D5）──
+
+    /** 2 つの点が LINE_POINT_EPS のうちにあるか */
+    function nearPt(p, q) { return !!p && !!q && Math.abs(p.x - q.x) <= LINE_POINT_EPS && Math.abs(p.y - q.y) <= LINE_POINT_EPS; }
+
+    /** 端の基準の点が動いたか（片方だけ無いのも動いた） */
+    function endMoved(p, q) {
+        if (!p || !q) { return !!p !== !!q; }
+        return Math.abs(p.x - q.x) > LINE_END_MOVE_EPS || Math.abs(p.y - q.y) > LINE_END_MOVE_EPS;
+    }
+
+    /**
+     * D3: 相手の線の前（b — lineState）と後（a）の両端の基準の点から、付いた端の割合 t0 を決め直す。片方の端だけが動いたら、動かなかった端から
+     * の形に沿った距離のまま（新しい長さより遠ければ動いた端 — 0 / 1）。両方動いた（同じだけでも違うようにでも）・どちらも動かない（形だけが
+     * 変わった — 線の形・束）なら割合のまま
+     */
+    function followT(t0, b, a) {
+        if (!b || !a) { return t0; }
+        var mf = endMoved(b.rf, a.rf), mt = endMoved(b.rt, a.rt);
+        if (mf === mt || !(a.len > 1e-9)) { return t0; }
+        if (!mf) { return Math.min(t0 * b.len, a.len) / a.len; }            // 始点が動かない — 始点からの距離
+        return 1 - Math.min((1 - t0) * b.len, a.len) / a.len;              // 終点が動かない — 終点からの距離
+    }
+
+    /** keep（線の id → true（両端）| { from?, to? }）が線 id の which の端を持つか */
+    function keepsEnd(keep, id, which) {
+        var k = keep ? keep[id] : null;
+        return k === true || !!(k && typeof k === 'object' && k[which]);
+    }
+
+    /**
+     * 線に付いた端の点（fromPoint / toPoint）を今の位置に書き直す（D1 — 付いた端はいつも今の位置の点も持つ。相手の線に付いている端だけ — 相手の
+     * 線が無い・輪の端は読んだ点のまま描く）。点のこの版が知らない欄は残す。書き直した端の数を返す
+     */
+    function refreshLinePoints(doc, R) {
+        if (!doc || !hasOnFields(doc)) { return 0; }
+        R = R || lineResolver(doc, { visibleOnly: true });
+        var n = 0;
+        R.all.forEach(function (e) {
+            if (!e || typeof e !== 'object') { return; }
+            ['from', 'to'].forEach(function (w) {
+                var tg = R.target(e, w);
+                var at = tg ? R.pointOn(tg, onValue(e[w + 'On']).t) : null;
+                if (!at) { return; }
+                if (writeEndPoint(e, w, at.x, at.y)) { n++; }
+            });
+        });
+        return n;
+    }
+
+    /** 線 e の which の端の点を (x, y)（小数 6 桁）にする。点のこの版が知らない欄は残す。変えたら true */
+    function writeEndPoint(e, which, x, y) {
+        var rx = roundPos(x), ry = roundPos(y), cur = e[which + 'Point'];
+        if (isPlainObject(cur)) {
+            if (cur.x === rx && cur.y === ry) { return false; }
+            cur.x = rx;
+            cur.y = ry;
+            return true;
+        }
+        e[which + 'Point'] = { x: rx, y: ry };
+        return true;
+    }
+
+    /**
+     * 線に付いた端の割合を、相手の線が先の順（R.order — 鎖）に決め直す。decide(e, which, 相手の線, 今の { edge, t }) が数を返したら、その割合に
+     * する（undefined なら変えない。{ detach: true } ならつながりを外して今の点の端にする — 点はそのまま。{ t, end: true } ならその割合にして相手の
+     * 線の端に付けた印も付ける — t が 0 / 1 のときだけ）。after(e) があれば、線 e の両端を決めた後・e の形を後ろの線のために求める前に呼ぶ
+     * （曲がり点の決め直し — spec 20261211-1925-canvas-line-bend-points D4）。変えた端の数を返す。R は決め直す前に作ったもの（決め直した線の形は、
+     * その線の後ろの線を決めるときに求める）
+     */
+    function settleInOrder(R, decide, after) {
+        var n = 0;
+        R.order().forEach(function (e) {
+            ['from', 'to'].forEach(function (w) {
+                var tg = R.target(e, w);
+                if (!tg) { return; }
+                var o = onValue(e[w + 'On']), t = decide(e, w, tg, o), mark = false;
+                // 外す: 描く点はこの端の点（fromPoint / toPoint）— 後ろの線はこの線の形をまだ求めていない（order の順）ので、点の端として求める
+                if (t && typeof t === 'object' && t.detach && pointValue(e[w + 'Point'])) { delete e[w + 'On']; n++; return; }
+                if (t && typeof t === 'object' && typeof t.t === 'number') { mark = t.end === true; t = t.t; }
+                if (typeof t !== 'number' || !isFinite(t)) { return; }
+                t = roundT(t);
+                // 変わった端だけ書く（同じ割合は触らない — 写しで決め直す端の丸のドラッグは、付いていない線を写さない: webview の edgeEndPreview）。
+                // 相手の線の端に付けた印（end — spec 20261211-1925-canvas-line-bend-points D6）は、端（0 / 1）から離れたら外す（途中に付いた端になる）
+                if (Math.abs(t - o.t) > 1e-12) {
+                    e[w + 'On'].t = t;
+                    if (t !== 0 && t !== 1) { delete e[w + 'On'].end; }
+                    n++;
+                }
+                if (mark && (t === 0 || t === 1) && e[w + 'On'].end !== true) { e[w + 'On'].end = true; n++; }
+            });
+            if (after) { after(e); }
+        });
+        return n;
+    }
+
+    /**
+     * D3 の前: 1 回の操作の前の、線に付いた端の様子（settleLineEnds に渡す）。線に付いた端（点として描いている端も）が無ければ null。
+     * { lines: { 相手の線の id: { rf, rt（両端の基準の点）, len（形に沿った長さ）} }, ends: { 線の id: { from?: { edge, t, x, y, end? }, to?: … } } }
+     * （end = 相手の線の端に付けた印 — spec 20261211-1925-canvas-line-bend-points D6）。
+     * 点として描いているつながり（輪・相手の線が無い — D5）は { edge, t, x, y（描いている点）, drawn: true }（操作で輪がほどけても、描いていた
+     * 所に残す — settleLineEnds。2026-12-11 レビュー: 触っていない端が飛んでいた）
+     */
+    function captureLineEnds(doc) {
+        if (!doc) { return null; }
+        // spec 20261211-1925-canvas-line-bend-points D4: 曲がり点を持つ線の両端と点（bends — settleBends）
+        var bends = captureBends(doc);
+        if (!hasOnFields(doc)) { return bends ? { lines: Object.create(null), ends: Object.create(null), bends: bends } : null; }
+        var R = lineResolver(doc, { visibleOnly: true });
+        var lines = Object.create(null), ends = Object.create(null), any = false;
+        R.all.forEach(function (e) {
+            if (!e || typeof e !== 'object') { return; }
+            ['from', 'to'].forEach(function (w) {
+                var tg = R.target(e, w);
+                if (!tg) {
+                    var od = isOnEnd(e, w) ? onValue(e[w + 'On']) : null, pd = od ? pointValue(e[w + 'Point']) : null;
+                    if (pd) { (ends[String(e.id)] || (ends[String(e.id)] = {}))[w] = { edge: od.edge, t: od.t, x: pd.x, y: pd.y, drawn: true }; any = true; }
+                    return;
+                }
+                var tid = String(tg.id), o = onValue(e[w + 'On']);
+                if (!(tid in lines)) { lines[tid] = R.lineState(tid); }
+                var at = lines[tid] ? R.pointOn(tg, o.t) : null;
+                if (!at) { return; }
+                var k = String(e.id), be = { edge: tid, t: o.t, x: at.x, y: at.y };
+                // spec 20261211-1925-canvas-line-bend-points D6: 相手の線の端に付けた印（ドラッグの途中で端から離れて戻ったら付け直す — settleLineEnds）
+                if (o.end) { be.end = true; }
+                (ends[k] || (ends[k] = {}))[w] = be;
+                any = true;
+            });
+        });
+        if (!any && !bends) { return null; }
+        var out = { lines: lines, ends: ends };
+        if (bends) { out.bends = bends; }
+        return out;
+    }
+
+    /**
+     * D3 / D4 の後: 1 回の操作（の今）の後に、線に付いた端の割合を base（captureLineEnds — 操作の前）と比べて決め直し、点を今の位置に書き直す
+     * （D1）。相手の線が先の順（鎖 — 相手の線の端が決まってからその線の形を比べる）。opts:
+     *  - keep: 線の id → true | { from?, to? }（この操作が決めた端 — 決め直さない。端の丸のドラッグの端など）
+     *  - slide: 線の id → { dx, dy }（D4: その線の付いた端を、base の位置 + (dx, dy) にいちばん近い相手の線の上へ — 付いた線を動かす）
+     *  - restart: ドラッグの途中（base は動かし始めたとき）— どの端も base の割合から決め直す（無ければ、操作が割合を変えた端はそのまま）。
+     *    点（fromPoint / toPoint）は書き直さない（描くのは割合から — 書き出し・離したときの snapshot で書き直す: serializeCanvas）
+     *  - points: restart でも点を今の位置に書き直す（矢印キー — 離したときの snapshot が無い。中身の点を古いままにしない）
+     * base に無い端（この操作で付けた）・相手の線が base と違う端はそのまま。base で点として描いていた端（drawn — 輪など）の相手の線が、この
+     * 操作で決まるようになった（輪がほどけた）ら、描いていた所に残す: その所が相手の線の上（LINE_STAY_PX 以内）なら付いたまま、離れていれば
+     * 外して点の端（D5 — 触っていない端を飛ばさない）。決め直した端の数を返す
+     */
+    function settleLineEnds(doc, base, opts) {
+        if (!doc) { return 0; }
+        opts = opts || {};
+        var bends = base && base.bends ? base.bends : null;
+        // spec 20261211-1925-canvas-line-bend-points D4: 曲がり点は線ごとに、その線の端が決まってから（settleBendOf）
+        if (!hasOnFields(doc)) { return bends ? settleBends(doc, bends, opts) : 0; }
+        var R = lineResolver(doc, { visibleOnly: true });
+        var keep = opts.keep || null, slide = opts.slide || null, nb = 0;
+        // 曲がり点の決め直しは、その線の形を R が覚える前に（R は形を覚える — 点を動かす前の形で後ろの線を決めない）: 線に付く端の無い線を先に、
+        // 付いた端を持つ線は相手の線が先の順（settleInOrder の after — その線の両端を決めた直後）。2026-12-11 レビュー: 前は全部の線の端を決めて
+        // 点の位置を書き直してから曲がり点を doc の並びの順に動かしていたので、手動の線に付いた線の割合・点が古い形で決まり、鎖の後ろの線の
+        // 曲がり点が置いていかれた（並びの順で結果が変わった）
+        if (bends) {
+            Object.keys(bends).forEach(function (eid) {
+                var e = R.edgeById[eid];
+                if (e && !R.target(e, 'from') && !R.target(e, 'to') && settleBendOf(R, e, bends[eid], opts)) { nb++; }
+            });
+        }
+        var afterLine = bends ? function (e) {
+            var eid = String(e.id);
+            if (bends[eid] && R.edgeById[eid] === e && settleBendOf(R, e, bends[eid], opts)) { nb++; }
+        } : null;
+        var n = base ? settleInOrder(R, function (e, w, tg, o) {
+            var eid = String(e.id), tid = String(tg.id), b = base.ends[eid] ? base.ends[eid][w] : null;
+            if (!b || b.edge !== tid || keepsEnd(keep, eid, w)) { return undefined; }
+            if (b.drawn) {
+                if (!opts.restart && Math.abs(b.t - o.t) > 1e-12) { return undefined; }   // この操作が割合を変えた
+                var gd = R.shape(tid), q = gd ? tableNearest(shapeTable(gd), b.x, b.y) : null;
+                return q && q.dist <= LINE_STAY_PX ? q.t : { detach: true };
+            }
+            var sl = slide ? slide[eid] : null;
+            if (sl) {
+                var g = R.shape(tid);
+                if (!g) { return undefined; }
+                var ts = tableNearest(shapeTable(g), b.x + num(sl.dx, 0), b.y + num(sl.dy, 0)).t;
+                // D6: ドラッグの途中（restart — 動かし始めから決め直す）で端から離れて、また動かし始めの端（0 / 1）へ戻したら印も戻す（2026-12-11
+                // レビュー: 途中で外した印が戻らず、最後の位置が同じでも道すじで結果が変わった）
+                return opts.restart && b.end && ts === b.t ? { t: ts, end: true } : ts;
+            }
+            if (!opts.restart && Math.abs(b.t - o.t) > 1e-12) { return undefined; }   // この操作が割合を変えた
+            // spec 20261211-1925-canvas-line-bend-points D6: 相手の線の端に付けた端は、その端についていく（割合 0 / 1 のまま — 伸ばす・縮める・
+            // 向きを変えるのどれでも）。途中に付けた端・縮められて端へ寄った端（end を持たない）は今の決まり。restart は動かし始めの印で決める
+            if (opts.restart ? b.end : o.end) { return opts.restart && !o.end ? { t: b.t, end: true } : undefined; }
+            return followT(b.t, base.lines[tid], R.lineState(tid));
+        }, afterLine) : 0;
+        // R はそのまま使える（決め直した・外した線・曲がり点を動かした線の形は、決めた後に初めて求める — settleInOrder の順）
+        if (!opts.restart || opts.points) { refreshLinePoints(doc, R); }
+        return n + nb;
+    }
+
+    /**
+     * 線 id に（間を挟んでも）付いている線の id（自分も入れる）: id → true。端を動かしている線の吸い付く先から外す（輪にしない — D2）。
+     * 形の合う fromOn / toOn の欄（item に付いた端は数えない）でたどる — 輪・相手の線が無いつながりも数える（付けると輪になる）
+     */
+    function lineDependents(doc, id) {
+        var all = doc && Array.isArray(doc.edges) ? doc.edges : [];
+        var rev = Object.create(null);
+        all.forEach(function (e) {
+            if (!e || typeof e !== 'object' || e.id === undefined || e.id === null) { return; }
+            ['from', 'to'].forEach(function (w) {
+                if (endIdOf(e[w]) !== '') { return; }
+                var o = onValue(e[w + 'On']);
+                if (o) { (rev[o.edge] || (rev[o.edge] = [])).push(String(e.id)); }
+            });
+        });
+        var start = String(id), out = Object.create(null), stack = [start];
+        out[start] = true;
+        while (stack.length) {
+            (rev[stack.pop()] || []).forEach(function (d) { if (!out[d]) { out[d] = true; stack.push(d); } });
+        }
+        return out;
+    }
+
+    /** 線 e の両端が付いている相手の線の id（{ from, to } — 付いていない・相手の線が無い・輪の端は null）。doc = e のある中身 */
+    function lineEndTargets(doc, e) {
+        var R = lineResolver(doc);
+        var f = e ? R.target(e, 'from') : null, t = e ? R.target(e, 'to') : null;
+        return { from: f ? String(f.id) : null, to: t ? String(t.id) : null };
+    }
+
+    /**
+     * 読んだ・貼った中身の線に付く端を整える（normalizeCanvas — D1 / D5。rawOn = [{ e: 整えた線, from, to: 読んだままの fromOn / toOn }]）:
+     *  1. 古い版（rc.10〜rc.17）で向きを反対にした線: from / to・付く位置・点だけが入れ替わり、知らない欄の fromOn / toOn は元の端に残る
+     *     （L-20261203-old-version-drops-unknown-kind — rc.9 の付く位置と同じ）。つながりの位置が反対の端の点にあり、自分の端の点に無ければ
+     *     fromOn と toOn を入れ替えて直す（反対の端が item に付いていれば入れ替えない）
+     *  2. item に付いた端のつながりは外す（item が先 — 古い版でその端を item に付け直した。残すと item を消したときに古いつながりが戻る）
+     *  3. この版が書いたときの点（つながりの x・y — D1 の 2026-12-11 改め）を持つ端は、この版の外での変更を見分ける（相手の線が先の順 — 鎖）:
+     *     点が x・y と違う = 外（古い版）でこの端を動かした（付いた線を動かす・端の丸で外す・貼った写し — 古い版は点だけを動かす）→ 点が勝つ
+     *     （相手の線の上 — LINE_STAY_PX 以内 — ならそのいちばん近い所に付いたまま、離れていれば外して点の端）。同じで、相手の線の上の割合の所と
+     *     違う = 外で相手の線が変わった（伸ばした・向きを反対にした・動かした）→ 点にいちばん近い相手の線の上の所（古い版で見えていた所のまま —
+     *     伸ばした生存線の線でもメッセージは傾かない）。x・y は読んだら外す（中身のモデルには持たない — serializeCanvas が今の点で書く）
+     *  4. 点の無い付いた端は相手の線から点を求める（求められない端の線は、端の無い線として捨てる — 今までの決まり）
+     *  5. 点を今の位置に書き直す（つながりが勝つ — x・y の無い端は割合のまま）
+     */
+    function settleReadOnEnds(c, rawOn, rawBends) {
+        var R = lineResolver(c, { visibleOnly: true });
+        // つながりの位置: この版が書いた点（x・y — 古い版が相手の線を変えても動かない）、無ければ相手の線の上の割合の所
+        var posOf = function (v, e) {
+            var o = onValue(v), s = o ? savedOnPoint(v) : null, tg = o && !s ? R.edgeById[o.edge] : null;
+            if (s) { return s; }
+            return tg && tg !== e && o.edge !== String(e.id) ? R.pointOn(tg, o.t) : null;
+        };
+        var swapped = [];
+        rawOn.forEach(function (x) {
+            var e = x.e, oF = onValue(x.from), oT = onValue(x.to);
+            if (!oF && !oT) { return; }
+            var fItem = endIdOf(e.from) !== '', tItem = endIdOf(e.to) !== '';
+            var PF = pointValue(e.fromPoint), PT = pointValue(e.toPoint);
+            var QF = oF ? posOf(x.from, e) : null, QT = oT ? posOf(x.to, e) : null;
+            var fOther = !!(QF && !tItem && PT && nearPt(QF, PT) && !(PF && nearPt(QF, PF)));
+            var tOther = !!(QT && !fItem && PF && nearPt(QT, PF) && !(PT && nearPt(QT, PT)));
+            if ((!oF || fOther) && (!oT || tOther)) { swapped.push(x); }
+        });
+        rawOn.forEach(function (x) {
+            var sw = swapped.indexOf(x) >= 0;
+            setReadOnField(x.e, 'from', sw ? x.to : x.from);
+            setReadOnField(x.e, 'to', sw ? x.from : x.to);
+        });
+        // 3: この版の外での変更（x・y を持つ端だけ）
+        R = lineResolver(c, { visibleOnly: true });
+        // spec 20261211-1925-canvas-line-bend-points: 古い版での変更で曲がり点を直す線（rawBends — pointsEnds）は、その線の端が決まってから・その線の
+        // 形で後ろの線の端を決める前に直す（相手の線を持たない線は先に。持つ線は相手の線が先の順 — settleInOrder の after）
+        var bendOf = null;
+        if (rawBends && rawBends.length) {
+            bendOf = Object.create(null);
+            rawBends.forEach(function (x) { bendOf[String(x.e.id)] = x; });
+            rawBends.forEach(function (x) {
+                if (R.target(x.e, 'from') || R.target(x.e, 'to')) { return; }
+                var fixed = bendPointsForEnds(R, x.e, x.saved);
+                if (fixed) { x.e.points = fixed; }
+            });
+        }
+        settleInOrder(R, function (e, w, tg, o) {
+            var s = savedOnPoint(e[w + 'On']), p = pointValue(e[w + 'Point']);
+            var g = s && p ? R.shape(String(tg.id)) : null;
+            if (!g) { return undefined; }
+            var tab = shapeTable(g);
+            if (!nearPt(p, s)) {
+                var q = tableNearest(tab, p.x, p.y);
+                return q.dist <= LINE_STAY_PX ? q.t : { detach: true };
+            }
+            return nearPt(tablePointAt(tab, o.t), p) ? undefined : tableNearest(tab, p.x, p.y).t;
+        }, bendOf ? function (e) {
+            var x = bendOf[String(e.id)];
+            if (!x || x.e !== e) { return; }
+            var fixed = bendPointsForEnds(R, e, x.saved);
+            if (fixed) { e.points = fixed; }
+        } : null);
+        c.edges.forEach(function (e) { stripSavedOnPoint(e, 'from'); stripSavedOnPoint(e, 'to'); });
+        // 4: 点の無い付いた端（手で書いた中身など）— 鎖の相手も点が無いかもしれないので、捨てる線が無くなるまで
+        for (var guard = 0; guard < 50; guard++) {
+            R = lineResolver(c, { visibleOnly: true });
+            var dropped = false;
+            c.edges = c.edges.filter(function (e) {
+                var ok = ['from', 'to'].every(function (w) {
+                    if (endIdOf(e[w]) !== '' || pointValue(e[w + 'Point'])) { return true; }
+                    var tg = R.target(e, w), at = tg ? R.pointOn(tg, onValue(e[w + 'On']).t) : null;
+                    if (!at) { return false; }
+                    e[w + 'Point'] = { x: roundPos(at.x), y: roundPos(at.y) };
+                    return true;
+                });
+                if (!ok) { dropped = true; }
+                return ok;
+            });
+            if (!dropped) { break; }
+        }
+        refreshLinePoints(c, lineResolver(c, { visibleOnly: true }));
+    }
+
+    /** 読んだ線の which の端のつながりの欄を書く（item に付いた端は書かない — 古いつながり。形の違う値も残す — 点として描く） */
+    function setReadOnField(e, which, v) {
+        var o = endIdOf(e[which]) !== '' ? undefined : onFieldValue(v, true);
+        if (o === undefined) { delete e[which + 'On']; } else { e[which + 'On'] = o; }
+    }
+
+    /** 線 e の which の端の知っている形のつながりから、書いたときの点（x・y — savedOnPoint）を外す（中身のモデルには持たない） */
+    function stripSavedOnPoint(e, which) {
+        var o = e ? e[which + 'On'] : null;
+        if (onValue(o)) { delete o.x; delete o.y; }
+    }
+
+    /**
+     * 書き出す線 e の which の端のつながり（相手の線に付いている端だけ — serializeCanvas）: edge・t の後ろに、書いたときの点（x・y = 今の
+     * fromPoint / toPoint — D1 の 2026-12-11 改め。読むときに古い版の変更を見分ける）、その後ろにこの版が知らない欄。元の欄は変えない
+     */
+    function savedOnField(e, which) {
+        var on = e[which + 'On'], p = pointValue(e[which + 'Point']), o = onValue(on);
+        if (!o || !p) { return on; }
+        var out = { edge: on.edge, t: on.t, x: p.x, y: p.y };
+        Object.keys(on).forEach(function (k) { if (!(k in out) && k !== '__proto__') { out[k] = clone(on[k]); } });
+        return out;
+    }
+
+    /**
+     * 線に付いた端の今の位置（相手の線に付いている端だけ — { 線の id: { from?: { x, y }, to?: … } }）。消す・反対にする操作の前にとる
+     * （D5: 消した線に付いていた端はその場の点に）
+     */
+    function onEndPositions(doc) {
+        var out = Object.create(null);
+        if (!hasOnFields(doc)) { return out; }
+        var R = lineResolver(doc, { visibleOnly: true });
+        R.all.forEach(function (e) {
+            if (!e || typeof e !== 'object') { return; }
+            ['from', 'to'].forEach(function (w) {
+                var tg = R.target(e, w), at = tg ? R.pointOn(tg, onValue(e[w + 'On']).t) : null;
+                if (at) { (out[String(e.id)] || (out[String(e.id)] = {}))[w] = { x: at.x, y: at.y }; }
+            });
+        });
+        return out;
+    }
+
+    /**
+     * D5: 消した線（removed — 線の id → true）に付いていた端を、その場の点にする（pos = onEndPositions — 消す前の位置。無ければ読んだ点のまま）。
+     * つながりの欄を消す（次からは点の端 — 今までの点の端と同じ）。点にした端の数を返す（点がどこにも無い端はつながりの欄を残す — 読み直すと
+     * 端の無い線として捨てる: normalizeCanvas）
+     */
+    function detachEndsFrom(canvas, removed, pos) {
+        var n = 0;
+        canvas.edges.forEach(function (e) {
+            if (!e || typeof e !== 'object') { return; }
+            ['from', 'to'].forEach(function (w) {
+                if (endIdOf(e[w]) !== '') { return; }
+                var o = onValue(e[w + 'On']);
+                if (!o || !removed[o.edge]) { return; }
+                var p = pos && pos[String(e.id)] ? pos[String(e.id)][w] : null;
+                if (p) { writeEndPoint(e, w, p.x, p.y); }
+                if (!pointValue(e[w + 'Point'])) { return; }
+                delete e[w + 'On'];
+                n++;
+            });
+        });
+        return n;
+    }
+
     /**
      * item の上の点 (wx, wy) に線の端を付けるときの付く位置（spec 20261207-1140-canvas-lines D2）: 箱の中の割合（0〜1 に丸め、小数 4 桁）。
      * 中心から幅・高さの CENTER_SNAP（20%）以内なら中心 = null（付く位置の欄を書かない — 今までと同じ描き方）
@@ -2119,6 +3406,760 @@
         }
         if (Math.abs(ax - 0.5) <= CENTER_SNAP + 1e-9 && Math.abs(ay - 0.5) <= CENTER_SNAP + 1e-9) { return null; }
         return { x: Math.round(ax * 10000) / 10000, y: Math.round(ay * 10000) / 10000 };
+    }
+
+    // ── 曲がり点（spec 20261211-1925-canvas-line-bend-points）──
+    //   D1: 線の points（曲がり点の world 座標の並び — 始点の側から）と manual: true（手動）。手動の線は点を通る形: 直線 = 端と点を結ぶ折れ線・
+    //   曲線 = 点をなめらかに通る曲線（区間ごとの 3 次ベジェ — kind 'spline'。両端の向きは自動の曲線と同じ出口 portOf・点では 2 階微分まで
+    //   つながる）・直角の線 = 点（手で決めた角）を直角に通り、端と最初 / 最後の点の間は直角でつなぎ直す（D4）。点の無い手動の線と自動の線は
+    //   今の形（1px も変わらない — 自動の線の points は覚えておくだけ）。
+    //   D2: 手動にしたとき覚えた点が無ければ今の自動の形から点を作る（直角 = 今の角・曲線 = 曲線の上の点 1 つ — その点で割った自動の曲線と
+    //   同じ形になる所: curveSplitParam・直線 = 点なし — setEdgeManual）。
+    //   D4: 1 回の操作の前後で、両端が同じだけ動いたら点も一緒に・片方の端だけなら点はその場（captureBends / settleBendOf — 線に付く端の
+    //   決め直しと同じ口 captureLineEnds / settleLineEnds。線ごとに、その線の端が決まってから — 相手の線が先の順）。古い版（点を知らない — 端だけを
+    //   動かす・反対にする）での変更は、書き出しが足す pointsEnds（書いたときの両端と点の指紋 — ファイル・中のクリップボードの断片の中だけ）で
+    //   読む・貼るときに直す（bendPointsForEnds）
+
+    /** 描く曲がり点の上限（これより多い手動の線は自動の形で描く — 欄は残す。ふつうの図で届かない数） */
+    var MAX_BEND_POINTS = 2000;
+    /** 手動の曲線の両端の制御点の長さの下限（端の区間の半分まで — 点が端から遠い・両端が近いときも、端の向きから急に曲がらない） */
+    var BEND_HANDLE_MIN = CURVE_HANDLE_MIN / 2;
+    /** D2: 自動の曲線を手動にするときに点を探す所（曲線の媒介変数 — 端の近くは細かく: curveBendPoint） */
+    var CURVE_BEND_GRID = [0.02, 0.04, 0.06, 0.08, 0.11, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.89, 0.92, 0.94, 0.96, 0.98];
+
+    /** points の知っている形（{ x, y } の並び — x・y が数）なら x・y だけの写し、違う形なら null */
+    function bendPointsValue(v) {
+        if (!Array.isArray(v)) { return null; }
+        var out = [];
+        for (var i = 0; i < v.length; i++) {
+            var p = pointValue(v[i]);
+            if (!p) { return null; }
+            out.push(p);
+        }
+        return out;
+    }
+
+    /**
+     * points の欄に書く値: 知っている形は点ごとに x・y を数にした写し（点のこの版が知らない欄は残す）。空の並び（既定 — 点なし）は書かない
+     * （undefined）。違う形は keepUnknown（読み・貼り付け）のときだけそのまま残す（自動で描く — D1）
+     */
+    function bendPointsFieldValue(v, keepUnknown) {
+        var pts = bendPointsValue(v);
+        if (pts) {
+            if (!pts.length) { return undefined; }
+            return v.map(function (p, i) { var o = clone(p); o.x = pts[i].x; o.y = pts[i].y; return o; });
+        }
+        return keepUnknown && v !== undefined && v !== null && v !== '' ? clone(v) : undefined;
+    }
+
+    /** manual の欄に書く値: true だけ（false・無い = 自動 — 書かない）。知らない値は keepUnknown のときだけ残す（自動で描く） */
+    function manualFieldValue(v, keepUnknown) {
+        if (v === true) { return true; }
+        if (v === undefined || v === null || v === false) { return undefined; }
+        return keepUnknown ? clone(v) : undefined;
+    }
+
+    /**
+     * 手動の線の描く曲がり点（manual が true の線の points — 無い = 点なし []）。自動の線・points の形が違う・MAX_BEND_POINTS より多い線は
+     * null（自動の形で描く）
+     */
+    function drawnBendPoints(e) {
+        if (!e || typeof e !== 'object' || e.manual !== true) { return null; }
+        if (e.points === undefined || e.points === null) { return []; }
+        var pts = bendPointsValue(e.points);
+        return pts && pts.length <= MAX_BEND_POINTS ? pts : null;
+    }
+
+    /** 手動の線か（曲がり点の丸を出す線 — manual が true で points が知っている形） */
+    function isManualEdge(e) { return !!drawnBendPoints(e); }
+
+    /** 曲がり点を持つ線がこの中身にあるか（無ければ曲がり点の決め直しをしない — 今までと同じ速さ） */
+    function hasBendFields(doc) {
+        var edges = (doc && Array.isArray(doc.edges)) ? doc.edges : [];
+        for (var i = 0; i < edges.length; i++) {
+            var e = edges[i];
+            if (e && typeof e === 'object' && Array.isArray(e.points) && e.points.length) { return true; }
+        }
+        return false;
+    }
+
+    /** points を (dx, dy) ずらした写し（小数 6 桁 — 点のこの版が知らない欄は残す）。違う形は写しをそのまま返す（残すだけ） */
+    function shiftedBendPoints(v, dx, dy) {
+        var pts = bendPointsValue(v);
+        if (!pts || !pts.length) { return v === undefined ? v : clone(v); }
+        dx = num(dx, 0); dy = num(dy, 0);
+        if (!dx && !dy) { return clone(v); }
+        return v.map(function (p, i) { var o = clone(p); o.x = roundPos(pts[i].x + dx); o.y = roundPos(pts[i].y + dy); return o; });
+    }
+
+    /**
+     * 手動の線の形（曲がり点が 1 つ以上 — 点の無い手動の線は自動の形: edgeShape）。A, B = edgeEnd の端。lane・loIsA = 束の中の位置
+     * （edgeShape と同じ — 直角の線・曲線は、付く位置の無い端を自動の束と同じだけ辺に沿ってずらす: 束の線を手動にしても端が動かない・
+     * 重ならない。直線は端を隣の点へ向けて切るのでずらさない）
+     */
+    function manualShape(route, A, B, pts, lane, loIsA) {
+        var off = lane ? lane * EDGE_LANE_STEP * (loIsA ? 1 : -1) : 0;
+        if (route === 'elbow') { return manualElbowShape(A, B, pts, off); }
+        if (route === 'curve') { return manualCurveShape(A, B, pts, off); }
+        return polyGeo([manualEndPoint(A, pts[0])].concat(pts.map(function (p) { return { x: p.x, y: p.y }; }), [manualEndPoint(B, pts[pts.length - 1])]));
+    }
+
+    /** 手動の直線の端: 付く位置の無い item の端は隣の点へ向かう線を箱の縁で切った所、ほか（付く位置・生存線・点・線に付く端）はその点 */
+    function manualEndPoint(end, toward) {
+        return end.item && !end.anchor ? clipEnd(end, toward.x, toward.y) : endRef(end);
+    }
+
+    /** 点の並びの形（kind 'poly' — 真ん中は長さの真ん中。斜めの区間も長さで） */
+    function polyGeo(path) {
+        var m = pathMidpoint(path), last = path[path.length - 1];
+        return { kind: 'poly', pts: path, x1: path[0].x, y1: path[0].y, x2: last.x, y2: last.y, cx: m.x, cy: m.y, curved: false, mx: m.x, my: m.y };
+    }
+
+    /** 折れ線（斜めの区間も）の長さの真ん中の点 */
+    function pathMidpoint(pts) {
+        var total = 0, i;
+        for (i = 0; i + 1 < pts.length; i++) { total += Math.sqrt(sq(pts[i + 1].x - pts[i].x) + sq(pts[i + 1].y - pts[i].y)); }
+        var half = total / 2;
+        for (i = 0; i + 1 < pts.length; i++) {
+            var p = pts[i], q = pts[i + 1], seg = Math.sqrt(sq(q.x - p.x) + sq(q.y - p.y));
+            if (half <= seg && seg > 0) { var k = half / seg; return { x: p.x + (q.x - p.x) * k, y: p.y + (q.y - p.y) * k }; }
+            half -= seg;
+        }
+        return { x: pts[0].x, y: pts[0].y };
+    }
+
+    /**
+     * 手動の曲線（D1）: 端・曲がり点・端をなめらかに通る 3 次ベジェの並び（kind 'spline' — segs）。区間の長さ（弦）を媒介変数にした 3 次の
+     * スプライン（点で 2 階微分までつながる — 中の点の向きは 3 重対角の式で決める）。両端の向きは自動の曲線と同じ出口（manualCurvePort —
+     * もう片方の端へ向けた portOf。隣の点が出口の後ろなら隣の点へ向けた出口）。両端の制御点の長さは、自動の曲線の長さ（端どうしの長さの 4 割を
+     * CURVE_HANDLE_MIN〜MAX に。束の線は自動の束と同じだけ傾ける）を、端の区間の長さの全体（区間の長さの和）に対する割合で分けた長さ
+     * （BEND_HANDLE_MIN 以上・区間の半分まで）— 自動の曲線の上の点 1 つで割った形と同じか近い（D2: 手動にしても見た目が変わらない — 左右が同じ
+     * 形ならぴったり・ほかは curveBendPoint が探した点で数 px 以内）。真ん中（ラベル）は媒介変数（区間の長さの和）の真ん中 — 自動の曲線を
+     * ぴったり割った形なら自動の曲線のラベルと同じ所
+     * 2026-12-11 レビュー: 前は出口を隣の点へ向けて選び直し・制御点を区間ごとの長さで決めていたので、手動にすると形が跳んだ（束・点の端で
+     * 100px を超える・付く位置の線で 27px）
+     */
+    function manualCurveShape(A, B, pts, off) {
+        var sp0 = manualCurvePort(A, B, pts[0]), ep0 = manualCurvePort(B, A, pts[pts.length - 1]);
+        var sp = lanePort(sp0, !A.anchor, off, true), ep = lanePort(ep0, !B.anchor, off, false);
+        var nodes = [{ x: sp.x, y: sp.y }].concat(pts.map(function (p) { return { x: p.x, y: p.y }; }), [{ x: ep.x, y: ep.y }]);
+        var n = nodes.length - 1, h = [], total = 0, i;
+        for (i = 0; i < n; i++) { h.push(Math.max(1e-9, Math.sqrt(sq(nodes[i + 1].x - nodes[i].x) + sq(nodes[i + 1].y - nodes[i].y)))); total += h[i]; }
+        // 両端の制御点: 自動の曲線（curveShape）と同じ向き・長さ（端どうしの長さの 4 割を範囲に。束の線は自動の束と同じだけ傾ける — curveBundleTilt）を、
+        // 端の区間の長さの全体に対する割合で縮めたもの（BEND_HANDLE_MIN 以上・区間の半分まで）
+        var k = Math.min(CURVE_HANDLE_MAX, Math.max(CURVE_HANDLE_MIN, 0.4 * Math.sqrt(sq(ep0.x - sp0.x) + sq(ep0.y - sp0.y))));
+        var w = curveBundleTilt(sp0, ep0, sp, ep, k, off);
+        var handle = function (vx, vy, len) {
+            var l = Math.sqrt(vx * vx + vy * vy), want = Math.min(0.5 * len, Math.max(Math.min(BEND_HANDLE_MIN, 0.5 * len), l * len / total));
+            return l > 1e-9 ? { x: vx * want / l, y: vy * want / l } : { x: 0, y: 0 };
+        };
+        var vs = handle(sp0.dx * k + w.x, sp0.dy * k + w.y, h[0]), ve = handle(ep0.dx * k + w.x, ep0.dy * k + w.y, h[n - 1]);
+        // 端の微分（媒介変数 = 区間の長さ — 制御点 = 端 + 微分 × 長さ / 3）
+        var m = [];
+        m[0] = { x: vs.x * 3 / h[0], y: vs.y * 3 / h[0] };
+        m[n] = { x: -ve.x * 3 / h[n - 1], y: -ve.y * 3 / h[n - 1] };
+        if (n >= 2) { solveSplineTangents(nodes, h, m); }
+        var segs = [];
+        for (i = 0; i < n; i++) {
+            var a = nodes[i], b = nodes[i + 1], f = h[i] / 3;
+            segs.push({ x1: a.x, y1: a.y, c1x: a.x + m[i].x * f, c1y: a.y + m[i].y * f, c2x: b.x - m[i + 1].x * f, c2y: b.y - m[i + 1].y * f, x2: b.x, y2: b.y });
+        }
+        var g = { kind: 'spline', segs: segs, x1: nodes[0].x, y1: nodes[0].y, x2: ep.x, y2: ep.y, curved: true };
+        // 真ん中: 媒介変数（区間の長さの和）の真ん中の区間とその中の所
+        var half = total / 2, j = 0;
+        while (j < n - 1 && half > h[j]) { half -= h[j]; j++; }
+        var mid = cubicPoint(segs[j], Math.min(1, Math.max(0, half / h[j])));
+        g.mx = g.cx = mid.x;
+        g.my = g.cy = mid.y;
+        return g;
+    }
+
+    /**
+     * 手動の曲線の端 end の出口（D1: 自動の曲線と同じ出口 — もう片方の端 other の基準の点へ向けた portOf）。隣の点 adj がその出口の後ろ（出口の
+     * 向きと逆の側 — 箱の中・反対の側）にあるときだけ、隣の点へ向けた出口（手で後ろへ引いた点には、その点の側から出る）
+     */
+    function manualCurvePort(end, other, adj) {
+        var p = portOf(end, endRef(other));
+        return (adj.x - p.x) * p.dx + (adj.y - p.y) * p.dy < 0 ? portOf(end, adj) : p;
+    }
+
+    /**
+     * 束の曲線（off ≠ 0 — 符号つき: manualShape）の両端の制御点に足す傾き（自動の束の曲線 curveShape の w と同じ式 — 真ん中を真ん中の接線の右手へ
+     * off ずらすぶんから、端を辺に沿ってずらしたぶん（lanePort の sp − sp0・ep − ep0）を引いたもの）。手動の束の線も自動の束と同じだけ端で開く
+     * （手動にしても形が跳ばない・重ならない）。束でなければ 0
+     */
+    function curveBundleTilt(sp0, ep0, sp, ep, k, off) {
+        if (!off) { return { x: 0, y: 0 }; }
+        var tx = (ep0.x - sp0.x) + ((ep0.x + ep0.dx * k) - (sp0.x + sp0.dx * k)), ty = (ep0.y - sp0.y) + ((ep0.y + ep0.dy * k) - (sp0.y + sp0.dy * k));
+        var tl = Math.sqrt(tx * tx + ty * ty), nm = tl > 1e-9 ? { x: -ty / tl, y: tx / tl } : { x: -sp0.dy, y: sp0.dx };
+        var sx = (sp.x - sp0.x) + (ep.x - ep0.x), sy = (sp.y - sp0.y) + (ep.y - ep0.y);
+        return { x: (off * nm.x - sx / 2) / 0.75, y: (off * nm.y - sy / 2) / 0.75 };
+    }
+
+    /**
+     * D2: 自動の曲線 g（線 e の今の形 — 3 次 / 2 次ベジェ）を手動にするときの点 1 つ: 曲線の上の点のうち、そこを通る手動の曲線
+     * （manualCurveShape — 弦の長さを媒介変数にしたスプライン）が g といちばん近い所。まず curveSplitParam の所（左右が同じ形・多くの曲線は
+     * ここでぴったり同じ）、離れていれば曲線の上を探す（CURVE_BEND_GRID の 25 か所 + 黄金分割で詰める — 近さは 2 つの形の両方向の離れの最大:
+     * pathGap）。2026-12-11 レビュー: 媒介変数の真ん中の点では、付く位置から外へ回り込む曲線などで最大 27px 離れた（区間の媒介変数の幅を
+     * そろえれば点 1 つでぴったりになるが、点の間の長さが違う手動の曲線が大きくふくらむ・輪になるので採らない — 探した所で数 px 以内）
+     */
+    function curveBendPoint(R, e, g) {
+        var A = edgeEnd(R, e, 'from'), B = edgeEnd(R, e, 'to');
+        var t0 = curveSplitParam(g);
+        if (!A || !B) { return curvePoint(g, t0); }
+        var both = !!(A.item && B.item), lane = both ? (R.lanes()[String(e.id)] || 0) : 0;
+        var off = lane ? lane * EDGE_LANE_STEP * (String(A.item.id) <= String(B.item.id) ? 1 : -1) : 0;
+        // 近さ = 2 つの形の離れ（両方向 — 細かくなぞった折れ線への近さの最大。同じ形なら折れ線の弦の分だけ: 0.2px 未満）
+        var fine = edgePathPoints(g, 96), coarse = edgePathPoints(g, 12);
+        var gapAt = function (t) {
+            var m = manualCurveShape(A, B, [curvePoint(g, t)], off);
+            return Math.max(pathGap(splinePathPoints(m, 24), fine), pathGap(coarse, splinePathPoints(m, 48)));
+        };
+        var bestT = t0, best = gapAt(t0);
+        if (best > 0.2) {
+            // 探す所: 端の近くは細かく（外へ回り込む曲線は端の近くの点がいちばん近いことが多い）
+            var grid = CURVE_BEND_GRID, gi = -1;
+            for (var n = 0; n < grid.length; n++) { var dn = gapAt(grid[n]); if (dn < best) { best = dn; bestT = grid[n]; gi = n; } }
+            // 詰める（いちばん近かった所の前後の探す所の間を黄金分割で）
+            var lo = gi > 0 ? grid[gi - 1] : Math.max(0.005, bestT - 0.02), hi = gi >= 0 && gi + 1 < grid.length ? grid[gi + 1] : Math.min(0.995, bestT + 0.02), r = 0.6180339887498949;
+            var c = hi - r * (hi - lo), d2 = lo + r * (hi - lo), fc = gapAt(c), fd = gapAt(d2);
+            for (var k = 0; k < 10; k++) {
+                if (fc < fd) { hi = d2; d2 = c; fd = fc; c = hi - r * (hi - lo); fc = gapAt(c); } else { lo = c; c = d2; fc = fd; d2 = lo + r * (hi - lo); fd = gapAt(d2); }
+            }
+            if (fc < best) { best = fc; bestT = c; }
+            if (fd < best) { best = fd; bestT = d2; }
+        }
+        return curvePoint(g, bestT);
+    }
+
+    /**
+     * 点の並び P（形をなぞった点 — 始まりから順に）の、折れ線 Q（同じ向きになぞった点）への近さの最大（world px）。どちらも同じ端から同じ端へ
+     * 進むので、近い区間は前の点の近い区間のあたりだけを見る（点の数 × 数区間）
+     */
+    function pathGap(P, Q) {
+        var mx = 0, j = 0, last = Q.length - 2;
+        if (last < 0) { return Infinity; }
+        for (var i = 0; i < P.length; i++) {
+            var p = P[i], bd = Infinity, bj = j, lo = Math.max(0, j - 8), hi = Math.min(last, j + 24);
+            for (var s = lo; s <= hi; s++) {
+                var a = Q[s], b = Q[s + 1], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+                var f = l2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0;
+                f = f < 0 ? 0 : (f > 1 ? 1 : f);
+                var d = sq(p.x - a.x - dx * f) + sq(p.y - a.y - dy * f);
+                if (d < bd) { bd = d; bj = s; }
+            }
+            j = bj;
+            if (bd > mx) { mx = bd; }
+        }
+        return Math.sqrt(mx);
+    }
+
+    /**
+     * 自動の曲線（g — 3 次 / 2 次ベジェ）の上の、その点までの弦の長さと残りの弦の長さの比が媒介変数 t と同じ所（t = |C(t) − 始点| /
+     * (|C(t) − 始点| + |終点 − C(t)|) の 0 と 1 のほかの解のうち真ん中にいちばん近いもの — 左右が同じ形なら 0.5）。弦の長さを媒介変数にした
+     * 手動の曲線（manualCurveShape）は、この点で割った自動の曲線とぴったり同じになる（端の向きが自動と同じとき）。解が無ければ 0.5
+     */
+    function curveSplitParam(g) {
+        var f = function (t) {
+            var p = curvePoint(g, t), a = Math.sqrt(sq(p.x - g.x1) + sq(p.y - g.y1)), b = Math.sqrt(sq(g.x2 - p.x) + sq(g.y2 - p.y));
+            return a + b > 1e-9 ? a / (a + b) - t : 0;
+        };
+        var N = 64, best = 0.5, bestGap = Infinity, pt = 1 / N, pf = f(pt);
+        var take = function (t) { if (Math.abs(t - 0.5) < bestGap) { bestGap = Math.abs(t - 0.5); best = t; } };
+        if (pf === 0) { take(pt); }
+        for (var i = 2; i < N; i++) {
+            var t = i / N, ft = f(t);
+            if (ft === 0) { take(t); }
+            else if (pf !== 0 && (pf < 0) !== (ft < 0)) {
+                var lo = pt, hi = t, flo = pf;
+                for (var k = 0; k < 60; k++) {
+                    var mid = (lo + hi) / 2, fm = f(mid);
+                    if (fm === 0) { lo = hi = mid; break; }
+                    if ((fm < 0) === (flo < 0)) { lo = mid; flo = fm; } else { hi = mid; }
+                }
+                take((lo + hi) / 2);
+            }
+            pt = t;
+            pf = ft;
+        }
+        return best;
+    }
+
+    /**
+     * 中の点の微分（m[1]〜m[n-1]）を求める（m[0]・m[n] は端の向き — 与える）。点 i で 2 階微分が等しい式
+     * h[i]·m[i-1] + 2(h[i-1]+h[i])·m[i] + h[i-1]·m[i+1] = 3(h[i]·(N[i]-N[i-1])/h[i-1] + h[i-1]·(N[i+1]-N[i])/h[i]) を 3 重対角のまま解く
+     * （対角が優位 — ピボットなしで安定。点の数だけの 1 回の往復）
+     */
+    function solveSplineTangents(N, h, m) {
+        var n = N.length - 1, k = n - 1, cp = [], px = [], py = [], j;
+        for (j = 0; j < k; j++) {
+            var i = j + 1, a = h[i], b = 2 * (h[i - 1] + h[i]), c = h[i - 1];
+            var rx = 3 * (h[i] * (N[i].x - N[i - 1].x) / h[i - 1] + h[i - 1] * (N[i + 1].x - N[i].x) / h[i]);
+            var ry = 3 * (h[i] * (N[i].y - N[i - 1].y) / h[i - 1] + h[i - 1] * (N[i + 1].y - N[i].y) / h[i]);
+            if (j === 0) { rx -= a * m[0].x; ry -= a * m[0].y; }
+            if (j === k - 1) { rx -= c * m[n].x; ry -= c * m[n].y; }
+            var den = j === 0 ? b : b - a * cp[j - 1];
+            cp.push(c / den);
+            px.push((rx - (j === 0 ? 0 : a * px[j - 1])) / den);
+            py.push((ry - (j === 0 ? 0 : a * py[j - 1])) / den);
+        }
+        for (j = k - 1; j >= 0; j--) {
+            var last = j === k - 1;
+            m[j + 1] = { x: px[j] - (last ? 0 : cp[j] * m[j + 2].x), y: py[j] - (last ? 0 : cp[j] * m[j + 2].y) };
+        }
+    }
+
+    /** 手動の曲線の媒介変数 u（全体で 0〜1 — 区間ごとに同じ幅）の区間と、その中の媒介変数 */
+    function splineAt(g, u) {
+        var ns = g.segs.length, f = clamp01(num(u, 0)) * ns, i = Math.min(ns - 1, Math.floor(f));
+        return { s: g.segs[i], t: f - i };
+    }
+
+    /** 3 次ベジェの区間 s（{ x1, y1, c1x, c1y, c2x, c2y, x2, y2 }）の点・接線（微分） */
+    function cubicPoint(s, t) {
+        var v = 1 - t;
+        return {
+            x: v * v * v * s.x1 + 3 * v * v * t * s.c1x + 3 * v * t * t * s.c2x + t * t * t * s.x2,
+            y: v * v * v * s.y1 + 3 * v * v * t * s.c1y + 3 * v * t * t * s.c2y + t * t * t * s.y2
+        };
+    }
+
+    function cubicTangent(s, t) {
+        var v = 1 - t;
+        return {
+            x: 3 * v * v * (s.c1x - s.x1) + 6 * v * t * (s.c2x - s.c1x) + 3 * t * t * (s.x2 - s.c2x),
+            y: 3 * v * v * (s.c1y - s.y1) + 6 * v * t * (s.c2y - s.c1y) + 3 * t * t * (s.y2 - s.c2y)
+        };
+    }
+
+    /** 手動の曲線をなぞる点（区間ごとに分ける — 全体でおよそ segments 個・区間ごとに 2 つ以上） */
+    function splinePathPoints(geo, segments) {
+        var ns = geo.segs.length, per = Math.max(2, Math.ceil(Math.max(2, segments || 16) / ns)), out = [];
+        geo.segs.forEach(function (s, i) {
+            for (var k = i ? 1 : 0; k <= per; k++) { out.push(cubicPoint(s, k / per)); }
+        });
+        return out;
+    }
+
+    /**
+     * 手動の直角の線（D1 / D4）: 端の出口（manualElbowPort — 自動の折れ線と同じ出口から最初 / 最後の角へそのまま結べればその出口、結べなければ
+     * 角の向きの辺）から角（曲がり点）を順に直角に通る点の並び。端と最初 / 最後の角が出口の向きの上・出口の辺に沿った所にそろっていれば
+     * そのまま、ずれていれば（端だけが動いた — D4）直角につなぎ直す（自動の折れ線と同じ選び方 — elbowRoutePts。角の側は次の区間と逆向きに
+     * 入らない・前の区間と逆向きに出ない）。角どうしがずれていれば（手で書いた中身）来た向きと直角に曲がる 1 つの角を足す。同じ点の続き・
+     * まっすぐ並んだ点は描かない（simplifyPolyline — 丸めずに）
+     */
+    function manualElbowShape(A, B, pts, off) {
+        var first = pts[0], last = pts[pts.length - 1];
+        var sp = manualElbowPort(A, B, first, off, true), ep = manualElbowPort(B, A, last, off, false);
+        var path = [{ x: sp.x, y: sp.y }], i;
+        if (onPortRay(sp, first) || alongPortSide(sp, first)) { path.push({ x: first.x, y: first.y }); }
+        else {
+            var lead = axisDir(first, pts.length > 1 ? pts[1] : ep);
+            var r1 = elbowRoutePts(sp, pointPort(first, { dx: -lead.dx, dy: -lead.dy }));
+            for (i = 1; i < r1.length; i++) { path.push(r1[i]); }
+        }
+        for (i = 1; i < pts.length; i++) { joinCorner(path, pts[i], sp); }
+        if (onPortRay(ep, last) || alongPortSide(ep, last)) { path.push({ x: ep.x, y: ep.y }); }
+        else {
+            var r2 = elbowRoutePts(pointPort(last, pathHeading(path, sp)), ep);
+            for (i = 1; i < r2.length; i++) { path.push(r2[i]); }
+        }
+        var simple = simplifyPolyline(path);
+        if (simple.length < 2) { simple = [{ x: sp.x, y: sp.y }, { x: ep.x, y: ep.y }]; }
+        return polyGeo(simple);
+    }
+
+    /**
+     * 手動の直角の線の端 end の出口（束のずらしも — lanePort）: 自動の折れ線と同じ出口（もう片方の端 other の基準の点へ向けた portOf）から角
+     * corner へそのまま結べる（角が出口の向きの上か、出口の辺に沿った所 — 自動の折れ線を手動にしたときの角はいつもこれ）ならその出口、
+     * 結べなければ角へ向けた出口（手で動かした角 — つなぎ直す）。2026-12-11 レビュー: 前はいつも角へ向けた出口で、図形が近いと自動の
+     * 折れ線（辺に沿って出る）を手動にしたときに別の辺から出直していた
+     */
+    function manualElbowPort(end, other, corner, off, isStart) {
+        var p = lanePort(portOf(end, endRef(other)), !end.anchor, off, isStart);
+        if (onPortRay(p, corner) || alongPortSide(p, corner)) { return p; }
+        return lanePort(portOf(end, corner), !end.anchor, off, isStart);
+    }
+
+    /** 角 P が出口 pt の辺に沿った所（辺の線の上 — 出口から辺に沿って結んでも箱の中を通らない）か。箱の無い出口（点の端・生存線）は false */
+    function alongPortSide(pt, P) {
+        if (!pt.box) { return false; }
+        return pt.dx !== 0 ? Math.abs(P.x - pt.x) <= 1e-6 : Math.abs(P.y - pt.y) <= 1e-6;
+    }
+
+    /**
+     * 束の線（off ≠ 0 — manualShape）の出口を、自動の束と同じく辺に沿って off ずらした出口（付く位置の無い端で、ずらしても辺の上に残るとき
+     * だけ — slidesOnSide。始点は出ていく向きの右手・終点は入ってくる向きの右手 — curveShape・offsetElbow と同じ）。ずらさなければ pt のまま
+     */
+    function lanePort(pt, can, off, isStart) {
+        if (!off || !can || !pt.box) { return pt; }
+        var n = isStart ? { nx: -pt.dy, ny: pt.dx } : { nx: pt.dy, ny: -pt.dx };
+        if (!slidesOnSide(pt, { x: pt.x, y: pt.y }, n, off)) { return pt; }
+        return { x: pt.x + n.nx * off, y: pt.y + n.ny * off, dx: pt.dx, dy: pt.dy, ox: pt.ox + n.nx * off, oy: pt.oy + n.ny * off, box: pt.box };
+    }
+
+    /** 点 P が出口 pt の向き（dx, dy）の上（前 — 出口の点を含む）にそろっているか */
+    function onPortRay(pt, P) {
+        var vx = P.x - pt.x, vy = P.y - pt.y;
+        if (pt.dx !== 0) { return Math.abs(vy) <= 1e-6 && vx * pt.dx >= -1e-6; }
+        return Math.abs(vx) <= 1e-6 && vy * pt.dy >= -1e-6;
+    }
+
+    /** 角 P を出口の形にしたもの（向き d — 足はなし・箱なし）— elbowRoutePts で角へつなぐ・角から出る */
+    function pointPort(P, d) { return { x: P.x, y: P.y, dx: d.dx, dy: d.dy, ox: P.x, oy: P.y, box: null }; }
+
+    /** P から Q への横か縦（大きいほう）の向き（同じ点なら右） */
+    function axisDir(P, Q) {
+        var vx = Q.x - P.x, vy = Q.y - P.y;
+        if (Math.abs(vx) >= Math.abs(vy)) { return { dx: vx < 0 ? -1 : 1, dy: 0 }; }
+        return { dx: 0, dy: vy < 0 ? -1 : 1 };
+    }
+
+    /** 点の並びの最後の区間の向き（長さ 0 の区間は飛ばす。無ければ出口 sp の向き） */
+    function pathHeading(path, sp) {
+        for (var i = path.length - 1; i > 0; i--) {
+            var a = path[i - 1], b = path[i];
+            if (Math.abs(b.x - a.x) > 1e-9 || Math.abs(b.y - a.y) > 1e-9) { return axisDir(a, b); }
+        }
+        return { dx: sp.dx, dy: sp.dy };
+    }
+
+    /** 角 C を並びに足す（前の点とずれていれば、来た向きと直角に曲がる角を 1 つ挟む） */
+    function joinCorner(path, C, sp) {
+        var P = path[path.length - 1];
+        if (Math.abs(P.x - C.x) > 1e-6 && Math.abs(P.y - C.y) > 1e-6) {
+            var hd = pathHeading(path, sp);
+            path.push(hd.dx !== 0 ? { x: P.x, y: C.y } : { x: C.x, y: P.y });
+        }
+        path.push({ x: C.x, y: C.y });
+    }
+
+    /**
+     * D2: 手動にしたとき覚えた点が無い線の、今の自動の形（描いている形 — 束のずらしも）から作る曲がり点: 直角の線 = 今の角（端を除く折れ目）・
+     * 曲線 = 曲線の上の点 1 つ（curveBendPoint — そこを通る手動の曲線がいちばん近い所。左右が同じ形なら真ん中でぴったり同じ）・直線 = 点なし
+     * （点の無い手動の線は自動の形 — 見た目は変わらない）
+     */
+    function autoBendPoints(R, e) {
+        var g = R.edgeById[String(e.id)] === e ? R.shape(e.id) : edgeShape(R, e, 0);
+        if (!g) { return []; }
+        var route = edgeRoute(e);
+        if (route === 'elbow' && g.kind === 'poly') {
+            return g.pts.slice(1, -1).map(function (p) { return { x: roundPos(p.x), y: roundPos(p.y) }; });
+        }
+        if (route === 'curve' && (g.kind === 'cubic' || g.kind === 'quad')) {
+            var c = curveBendPoint(R, e, g);
+            return [{ x: roundPos(c.x), y: roundPos(c.y) }];
+        }
+        return [];
+    }
+
+    /**
+     * 線の形の決め方を変える（D2 — 浮くパネル・右クリックの「形: 自動 / 手動」）。on = true（手動）: 覚えた点（points）があればそれに戻す、
+     * 無ければ今の自動の形から作る（autoBendPoints）。on = false（自動）: 手動で描いている線（isManualEdge）の manual を消す（点は覚えたまま —
+     * 自動の形で描く。知らない値の manual・形の違う points の線は自動で描いているので変えない — 新しい版の値を消さない）。points が知らない形
+     * （新しい版の形）の線は手動にしない（null — 上書きして消さない）。変えた線（変わらなければそのまま）を返す。要る version まで上げる
+     */
+    function setEdgeManual(canvas, id, on) {
+        assertWritable(canvas);
+        var e = findEdge(canvas, id);
+        if (!e) { return null; }
+        return setEdgesManual(canvas, [e.id], on)[0] || null;
+    }
+
+    /**
+     * 線（ids）をまとめて手動 / 自動にする（setEdgeManual と同じ決まり — 浮くパネル・右クリックで選んだ線全部。1 回の操作）。手動にする線の点は、
+     * 変える前の今の形から 1 つの道具で全部求めてから書く（線ごとに道具を作り直さない — 2000 本でも線の数に比例。手動にしてもほかの線の
+     * 自動の形・束のずらしは変わらない）。中身の線の並びの順に、線ごとの setEdgeManual の返り値（無い線は入れない）を返す
+     */
+    function setEdgesManual(canvas, ids, on) {
+        assertWritable(canvas);
+        var s = toSet(ids), list = canvas.edges.filter(function (e) { return !!e && typeof e === 'object' && !!s[e.id]; });
+        var R = null, auto = [];
+        if (on) {
+            list.forEach(function (e, i) {
+                if (drawnBendPoints(e)) { return; }
+                var kept = e.points === undefined || e.points === null ? [] : bendPointsValue(e.points);
+                if (kept && !kept.length) {
+                    if (!R) { R = lineResolver(canvas, { visibleOnly: true }); }
+                    auto[i] = autoBendPoints(R, e);
+                }
+            });
+        }
+        return list.map(function (e, i) {
+            if (!on) {
+                if (isManualEdge(e)) { delete e.manual; }
+                return e;
+            }
+            if (drawnBendPoints(e)) { return e; }   // もう手動
+            if (e.points !== undefined && e.points !== null) {
+                var kept = bendPointsValue(e.points);
+                if (!kept || kept.length > MAX_BEND_POINTS) { return null; }
+                if (!kept.length) { delete e.points; }
+            }
+            if (e.points === undefined || e.points === null) {
+                var pts = auto[i] || [];
+                if (pts.length) { e.points = pts; } else { delete e.points; }
+            }
+            e.manual = true;
+            raiseVersion(canvas, edgeVersion(e));
+            return e;
+        });
+    }
+
+    /**
+     * 線の曲がり点を points（{ x, y } の並び — 始点の側から）にする（D3 の足す・動かす・消す・「形を元に戻す」= 空の並び — 欄を消す）。
+     * 形が違う・MAX_BEND_POINTS より多いなら何も変えずに null。変えた線を返す。要る version まで上げる
+     */
+    function setEdgePoints(canvas, id, points) {
+        assertWritable(canvas);
+        var e = findEdge(canvas, id);
+        if (!e) { return null; }
+        var pts = bendPointsValue(points);
+        if (!pts || pts.length > MAX_BEND_POINTS) { return null; }
+        // 渡された点の、この版が知らない欄（新しい版が点に足した欄）は残す（x・y は数にそろえる — 2026-12-11 レビュー: 動かした点も、触っていない
+        // 点も、知らない欄が消えていた。webview は元の点を写して x・y だけ変えて渡す）
+        if (pts.length) { e.points = bendPointsFieldValue(points, false); } else { delete e.points; }
+        raiseVersion(canvas, edgeVersion(e));
+        return e;
+    }
+
+    /**
+     * D3: 手動の線を選んだときの丸（webview が描く — geo = 描いている形）。{ elbow, bends: [{ x, y, index }]（曲がり点の白い丸 — 直線・曲線だけ。
+     * index = points の位置）, mids: [{ x, y, index, axis? }]（区間の真ん中の青い点 — 直線・曲線は index = 足す所の points の位置、直角の線は
+     * index = 描いている形の区間の番号・axis = 'h'（横の区間）| 'v'（縦）— elbowSegmentPoints。len = 区間の端どうしの長さ）}。手動でない線は丸なし
+     */
+    function edgeBendHandles(geo, e) {
+        var out = { elbow: false, bends: [], mids: [] };
+        var pts = geo ? drawnBendPoints(e) : null;
+        if (!pts) { return out; }
+        var i;
+        if (edgeRoute(e) === 'elbow') {
+            out.elbow = true;
+            var gp = geo.kind === 'poly' && Array.isArray(geo.pts) ? geo.pts : [{ x: geo.x1, y: geo.y1 }, { x: geo.x2, y: geo.y2 }];
+            for (i = 0; i + 1 < gp.length; i++) {
+                var a = gp[i], b = gp[i + 1];
+                out.mids.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, index: i, axis: Math.abs(a.y - b.y) <= 1e-6 && Math.abs(a.x - b.x) > 1e-9 ? 'h' : 'v', len: dist2(a, b) });
+            }
+            return out;
+        }
+        out.bends = pts.map(function (p, j) { return { x: p.x, y: p.y, index: j }; });
+        if (!pts.length) { out.mids.push({ x: geo.mx, y: geo.my, index: 0, len: edgeShapeLength(geo) }); return out; }
+        if (geo.kind === 'spline') {
+            geo.segs.forEach(function (s, j) { var c = cubicPoint(s, 0.5); out.mids.push({ x: c.x, y: c.y, index: j, len: dist2({ x: s.x1, y: s.y1 }, { x: s.x2, y: s.y2 }) }); });
+        } else if (geo.kind === 'poly') {
+            for (i = 0; i + 1 < geo.pts.length; i++) {
+                out.mids.push({ x: (geo.pts[i].x + geo.pts[i + 1].x) / 2, y: (geo.pts[i].y + geo.pts[i + 1].y) / 2, index: i, len: dist2(geo.pts[i], geo.pts[i + 1]) });
+            }
+        }
+        return out;
+    }
+
+    /** 2 つの点の間の長さ */
+    function dist2(a, b) { return Math.sqrt(sq(b.x - a.x) + sq(b.y - a.y)); }
+
+    /**
+     * D3: 直角の線の区間 k（描いている形 pts — 端を含む — の k 番目と k + 1 番目の間）を、区間と直角の向きへ (dx, dy) のうちその向きの分だけ
+     * 平行に動かした後の角（曲がり点 — 端を除く）。直角は保ち、隣の区間が伸び縮みする。端に付いた区間は、端から ELBOW_STUB（区間の長さの
+     * 半分まで — 両端なら 3 分の 1）出た所に段を足して動かす（端は動かない — 端と動かした区間を直角につなぐ）。区間が無い・区間と直角の向きに
+     * 動いていない（区間に沿ってだけ動かした — 形は変わらない。点を焼き込まない・undo を積まない: 2026-12-11 レビュー）なら null
+     */
+    function elbowSegmentPoints(pts, k, dx, dy) {
+        var n = Array.isArray(pts) ? pts.length : 0;
+        if (n < 2 || !(k >= 0 && k <= n - 2) || Math.floor(k) !== k) { return null; }
+        var a = pts[k], b = pts[k + 1];
+        var horiz = Math.abs(a.y - b.y) <= 1e-6 && Math.abs(a.x - b.x) > 1e-9;
+        var d = horiz ? { x: 0, y: num(dy, 0) } : { x: num(dx, 0), y: 0 };
+        if (!d.x && !d.y) { return null; }
+        var len = Math.sqrt(sq(b.x - a.x) + sq(b.y - a.y)), ux = len > 0 ? (b.x - a.x) / len : 0, uy = len > 0 ? (b.y - a.y) / len : 0;
+        var stub = Math.min(ELBOW_STUB, len / (n === 2 ? 3 : 2));
+        var mv = function (p) { return { x: roundPos(p.x + d.x), y: roundPos(p.y + d.y) }; };
+        var out = [], i;
+        for (i = 1; i < k; i++) { out.push({ x: pts[i].x, y: pts[i].y }); }
+        if (k === 0) {
+            var t0 = { x: a.x + ux * stub, y: a.y + uy * stub };
+            out.push({ x: roundPos(t0.x), y: roundPos(t0.y) }, mv(t0));
+        } else {
+            out.push(mv(a));
+        }
+        if (k + 1 === n - 1) {
+            var t1 = { x: b.x - ux * stub, y: b.y - uy * stub };
+            out.push(mv(t1), { x: roundPos(t1.x), y: roundPos(t1.y) });
+        } else {
+            out.push(mv(b));
+        }
+        for (i = k + 2; i < n - 1; i++) { out.push({ x: pts[i].x, y: pts[i].y }); }
+        return out;
+    }
+
+    /**
+     * D4 の前: 曲がり点を持つ線（自動の線の覚えた点も）の、1 回の操作の前の両端の基準の点と点（settleBends に渡す — captureLineEnds の bends）。
+     * { 線の id: { rf, rt, points } }。無ければ null
+     */
+    function captureBends(doc) {
+        if (!hasBendFields(doc)) { return null; }
+        var R = lineResolver(doc, { visibleOnly: true }), out = Object.create(null), any = false;
+        R.all.forEach(function (e) {
+            if (!e || typeof e !== 'object' || e.id === undefined || e.id === null || !Array.isArray(e.points) || !e.points.length) { return; }
+            if (R.edgeById[String(e.id)] !== e || !bendPointsValue(e.points)) { return; }
+            var A = edgeEnd(R, e, 'from'), B = edgeEnd(R, e, 'to'), rf = A ? endRef(A) : null, rt = B ? endRef(B) : null;
+            out[String(e.id)] = { rf: rf ? { x: rf.x, y: rf.y } : null, rt: rt ? { x: rt.x, y: rt.y } : null, points: clone(e.points) };
+            any = true;
+        });
+        return any ? out : null;
+    }
+
+    /**
+     * D4 の後（線に付く端の無い中身 — settleLineEnds）: base（captureBends）の線の曲がり点を決め直す（settleBendOf — どの線も相手の線を持たない
+     * ので並びの順でよい）。変えた線の数を返す
+     */
+    function settleBends(doc, bends, opts) {
+        var R = lineResolver(doc, { visibleOnly: true }), n = 0;
+        Object.keys(bends).forEach(function (eid) {
+            var e = R.edgeById[eid];
+            if (e && settleBendOf(R, e, bends[eid], opts)) { n++; }
+        });
+        return n;
+    }
+
+    /**
+     * D4 の後: 線 e（base の様子 b — captureBends）の曲がり点を、両端が同じだけ動いていればその分だけ動かし、片方の端だけ・違うように動いた・
+     * どちらも動かなければそのまま（restart なら base の点に戻す）。R = 今の中身の道具（e の端の位置 — 線に付いた端は相手の線の今の形の上。
+     * 呼ぶ側は e の端を決めた後・e の形を R に覚えさせる前に呼ぶ: settleLineEnds）。opts.slide（動かした線 — 線ごとドラッグ・矢印キー）の線の
+     * うち、ポインタと一緒に動く点の端（線にも item にも付いていない端）を持つ線は、点もポインタと一緒に（その分だけ — 片方の端が item に
+     * 付いていても: 動かしたのは線）。両端とも item・線に付いた線は、slide でも両端の動きで決める（線に付いた端は相手の線に沿って滑る —
+     * ポインタの動きと違う。2026-12-11 レビュー: 点だけがポインタと一緒に動いて形が崩れた）。opts.keep の線の id → true / { points: true } と、
+     * restart でないときにこの操作が点を変えた線（足す・動かす・消す・反対にする）はそのまま。点を変えたら true
+     */
+    function settleBendOf(R, e, b, opts) {
+        var eid = String(e.id), keep = opts.keep || null, slide = opts.slide || null;
+        if (!b || keepsEnd(keep, eid, 'points')) { return false; }
+        if (!opts.restart && JSON.stringify(e.points) !== JSON.stringify(b.points)) { return false; }   // この操作が点を変えた
+        var sl = slide ? slide[eid] : null, dx = 0, dy = 0;
+        if (sl && (freePointEnd(R, e, 'from') || freePointEnd(R, e, 'to'))) {
+            dx = num(sl.dx, 0);
+            dy = num(sl.dy, 0);
+        } else {
+            var A = edgeEnd(R, e, 'from'), B = edgeEnd(R, e, 'to'), rf = A ? endRef(A) : null, rt = B ? endRef(B) : null;
+            if (rf && rt && b.rf && b.rt) {
+                var fx = rf.x - b.rf.x, fy = rf.y - b.rf.y, tx = rt.x - b.rt.x, ty = rt.y - b.rt.y;
+                if (Math.abs(fx - tx) <= LINE_END_MOVE_EPS && Math.abs(fy - ty) <= LINE_END_MOVE_EPS) { dx = (fx + tx) / 2; dy = (fy + ty) / 2; }
+            }
+        }
+        var next = shiftedBendPoints(b.points, dx, dy);
+        if (JSON.stringify(e.points) === JSON.stringify(next)) { return false; }
+        e.points = next;
+        return true;
+    }
+
+    /** 線 e の which の端が、ポインタと一緒に動く点の端か（item にも、相手の線にも付いていない点 — 相手の線が無い・輪のつながりは点として動く） */
+    function freePointEnd(R, e, which) { return isPointEnd(e, which) && !R.target(e, which); }
+
+    /**
+     * 書き出す線・写す断片の線の pointsEnds（曲がり点を書いたときの両端の基準の点 — item に付く端は item の id も — と、そのときの点の指紋 hash —
+     * bendPointsHash）。端が無ければ null
+     */
+    function bendEndsField(R, e) {
+        var A = edgeEnd(R, e, 'from'), B = edgeEnd(R, e, 'to');
+        if (!A || !B) { return null; }
+        var sig = function (end, which) {
+            var r = endRef(end), o = { x: roundPos(r.x), y: roundPos(r.y) };
+            if (end.item) { o.item = endIdOf(e[which]); }
+            return o;
+        };
+        var out = { from: sig(A, 'from'), to: sig(B, 'to') }, pts = bendPointsValue(e.points);
+        if (pts) { out.hash = bendPointsHash(pts); }
+        return out;
+    }
+
+    /**
+     * 曲がり点の並びの指紋（pointsEnds.hash — 2026-12-11 レビュー）: 読むときに今の points がこれと同じ（= 古い版は点に触っていない — 古い版は
+     * points を知らない欄として残すだけ）ときだけ、両端の変化で点を直す。外の道具が点も一緒に直した（図を丸ごとずらした・向きを反対にして点も
+     * 反対にした）ときは直さない（2 回直さない）
+     */
+    function bendPointsHash(pts) {
+        return hashText(pts.map(function (p) { return roundPos(p.x) + ',' + roundPos(p.y); }).join(';'));
+    }
+
+    /**
+     * 線 e（R の中身の線・断片の線）の曲がり点を、書いたときの両端（saved — pointsEnds）と今の両端で直した並び（直さないなら null）: 古い版（点を
+     * 知らない）で
+     *  - 向きを反対にした（両端が入れ替わった — item の端は item の id・点の端は位置で見る。点の並びは元の向きのまま）→ 点の並びを反対に
+     *  - 両端が同じだけ動いた（線ごと動かした・両端の図形を一緒に動かした・写して貼った）→ 点も同じだけ（D4 と同じ）
+     * 片方の端だけ動いたなら点はそのまま（D4）。見分けられない（入れ替えて動かした点の端など）・点が書いたときと違う（hash — 外で点も直した）
+     * ときもそのまま
+     */
+    function bendPointsForEnds(R, e, saved) {
+        var pts = bendPointsValue(e.points);
+        if (!pts || !pts.length || !isPlainObject(saved)) { return null; }
+        if (typeof saved.hash === 'string' && saved.hash !== bendPointsHash(pts)) { return null; }
+        var sf = savedBendEnd(saved.from), st = savedBendEnd(saved.to);
+        var A = edgeEnd(R, e, 'from'), B = edgeEnd(R, e, 'to');
+        if (!sf || !st || !A || !B) { return null; }
+        var cf = endRef(A), ct = endRef(B), fid = A.item ? endIdOf(e.from) : '', tid = B.item ? endIdOf(e.to) : '';
+        var same = function (sv, ref, id) { return sv.item ? sv.item === id : (!id && nearPt(sv, ref)); };
+        var out = null;
+        if (!(same(sf, cf, fid) && same(st, ct, tid)) && same(sf, ct, tid) && same(st, cf, fid)) {
+            out = e.points.slice().reverse();
+            var tmp = sf; sf = st; st = tmp;
+        }
+        var dfx = cf.x - sf.x, dfy = cf.y - sf.y, dtx = ct.x - st.x, dty = ct.y - st.y;
+        if (Math.abs(dfx - dtx) <= LINE_POINT_EPS && Math.abs(dfy - dty) <= LINE_POINT_EPS && (Math.abs(dfx) > LINE_POINT_EPS || Math.abs(dfy) > LINE_POINT_EPS)) {
+            out = shiftedBendPoints(out || e.points, (dfx + dtx) / 2, (dfy + dty) / 2);
+        }
+        return out;
+    }
+
+    /**
+     * 読んだ線の曲がり点を直す（normalizeCanvas — 線に付く端の無い中身。list = [{ e, saved: pointsEnds }] — bendPointsForEnds）。線に付く端の
+     * ある中身は settleReadOnEnds が線ごとに、その線の端を決めた後に直す（相手の線が先の順 — 直す前の形で付いた端を決めない）
+     */
+    function settleReadBends(c, list) {
+        var R = lineResolver(c, { visibleOnly: true });
+        list.forEach(function (x) {
+            var fixed = bendPointsForEnds(R, x.e, x.saved);
+            if (fixed) { x.e.points = fixed; }
+        });
+    }
+
+    /**
+     * 線 e（中身 doc の線）の曲がり点を書いたときの両端（pointsEnds の形 — bendEndsField。書き出しと同じ値）。曲がり点が無い・違う形・端が無ければ
+     * null。S3 同期の 3-way（s3-sync-merge）が、points を取った側の両端として混ぜた線に付ける（読むときに混ぜた両端に合わせて点を直す —
+     * 反対にした・同じだけ動いた: bendPointsForEnds）
+     */
+    function edgeBendEnds(doc, e) {
+        if (!e || typeof e !== 'object' || !Array.isArray(e.points) || !e.points.length || !bendPointsValue(e.points)) { return null; }
+        return bendEndsField(lineResolver(doc, { visibleOnly: true }), e);
+    }
+
+    /**
+     * 線の曲がり点が、前（beforeDoc の beforeEdge）から後（afterDoc の afterEdge）へ「両端に付いていっただけ」か（同じ並び・両端の基準の点が同じだけ
+     * 動いて点もその分だけ動いた・向きを反対にして（両端が入れ替わって）点の並びも反対になった — D4 と反対にする操作が書き直すだけの値。S3 同期の
+     * 3-way が「点を変えていない」と数える: 片方が消した線を、もう片方が両端の図形を動かしただけで戻さない・片方が向きを反対にし、もう片方が点を
+     * 動かしたら、動かした点を反対にした線に付ける）
+     */
+    function bendPointsFollowed(beforeDoc, beforeEdge, afterDoc, afterEdge) {
+        var bp = beforeEdge ? beforeEdge.points : undefined, ap = afterEdge ? afterEdge.points : undefined;
+        if (JSON.stringify(bp === undefined ? null : bp) === JSON.stringify(ap === undefined ? null : ap)) { return true; }
+        var b = bendPointsValue(bp), a = bendPointsValue(ap);
+        if (!b || !a || !b.length || b.length !== a.length) { return false; }
+        var rb = edgeEndRefs(beforeDoc, beforeEdge), ra = edgeEndRefs(afterDoc, afterEdge);
+        if (!rb.from || !rb.to || !ra.from || !ra.to) { return false; }
+        var near = function (p, q) { return Math.abs(p.x - q.x) <= LINE_POINT_EPS && Math.abs(p.y - q.y) <= LINE_POINT_EPS; };
+        // 向きを反対にした（両端が入れ替わり、点の並びも反対 — 形は同じ）
+        if (near(ra.from, rb.to) && near(ra.to, rb.from) && !(near(ra.from, rb.from) && near(ra.to, rb.to)) &&
+            b.every(function (p, i) { return near(p, a[a.length - 1 - i]); })) { return true; }
+        var fx = ra.from.x - rb.from.x, fy = ra.from.y - rb.from.y, tx = ra.to.x - rb.to.x, ty = ra.to.y - rb.to.y;
+        if (Math.abs(fx - tx) > LINE_POINT_EPS || Math.abs(fy - ty) > LINE_POINT_EPS) { return false; }
+        var dx = (fx + tx) / 2, dy = (fy + ty) / 2;
+        return b.every(function (p, i) { return near({ x: p.x + dx, y: p.y + dy }, a[i]); });
+    }
+
+    /** pointsEnds の 1 つの端 { x, y, item? }（x・y が数。item は文字）。違う形なら null */
+    function savedBendEnd(v) {
+        var p = pointValue(v);
+        if (!p) { return null; }
+        if (v.item !== undefined && v.item !== null && v.item !== '') { p.item = String(v.item); }
+        return p;
     }
 
     // ── 生存線と実行中の箱（spec 20261207-1142-canvas-shapes-uml D4）──
@@ -2259,11 +4300,28 @@
      */
     function serializeCanvas(canvas) {
         assertWritable(canvas);
+        // spec 20261211-1333-canvas-line-to-line D1: 線に付いた端の点は今の位置で書く（古い版はこの点を点の端として描く）。相手の線に付いている
+        // 端のつながりには、書いたときの点も入れる（x・y — 読むときに古い版での変更を見分ける: settleReadOnEnds。2026-12-11 改め）
+        var LR = hasOnFields(canvas) ? lineResolver(canvas, { visibleOnly: true }) : null;
+        if (LR) { refreshLinePoints(canvas, LR); }
         raiseVersion(canvas, requiredVersion(canvas));
         if (Array.isArray(canvas.layers) && canvas.layers.length > 1) { canvas.items = layerOrderedItems(canvas); }
         var c = ordered(canvas, CANVAS_KEYS);
         c.items = canvas.items.map(function (it) { return ordered(it, ITEM_KEYS); });
-        c.edges = canvas.edges.map(function (e) { return ordered(e, EDGE_KEYS); });
+        var BR = null;   // spec 20261211-1925-canvas-line-bend-points: 曲がり点の線の書いたときの両端（pointsEnds）を求める道具 — 曲がり点の線があるときだけ
+        c.edges = canvas.edges.map(function (e) {
+            var src = e;
+            if (e && typeof e === 'object' && Array.isArray(e.points) && e.points.length && bendPointsValue(e.points)) {
+                if (!BR) { BR = LR || lineResolver(canvas, { visibleOnly: true }); }
+                var pe = bendEndsField(BR, e);
+                if (pe) { src = {}; Object.keys(e).forEach(function (k) { if (k !== '__proto__') { src[k] = e[k]; } }); src.pointsEnds = pe; }
+            }
+            var o = ordered(src, EDGE_KEYS);
+            if (LR && e && typeof e === 'object') {
+                ['from', 'to'].forEach(function (w) { if (LR.target(e, w)) { o[w + 'On'] = savedOnField(e, w); } });
+            }
+            return o;
+        });
         if (Array.isArray(canvas.layers)) {
             c.layers = canvas.layers.map(function (l) { return isPlainObject(l) ? ordered(l, LAYER_KEYS) : l; });
         }
@@ -2329,11 +4387,15 @@
         return out;
     }
 
-    /** 画像の src（重複なし） */
+    /**
+     * 画像の src（重複なし）。spec 20261211-1911-canvas-frame-style-icon-frame D5: フレームの角のアイコンの icon.src も（画像と同じく
+     * Clean Unused Files・移動 / 削除の後始末が使用中に数え、canvas の複製・別の note への移動で一緒に写す — rewriteImageSrcs も書き換える）
+     */
     function listImageSrcs(canvas) {
         var seen = Object.create(null), out = [];
         listableItemsOf(canvas).forEach(function (it) {
             if (it && it.type === 'image' && typeof it.src === 'string' && it.src && !seen[it.src]) { seen[it.src] = true; out.push(it.src); }
+            if (it && it.type === 'frame' && isFrameIcon(it.icon) && !seen[it.icon.src]) { seen[it.icon.src] = true; out.push(it.icon.src); }
         });
         return out;
     }
@@ -2407,11 +4469,18 @@
                 if (it.type === 'shape') { addObjectValues(it, ['shape', 'sections']); }
                 // アイコンの label・icon の中（spec 20261207-1143-canvas-icon-libraries D2 — 新しい版が足した欄の src も数える）
                 if (it.type === 'image') { addObjectValues(it, ['label', 'icon']); }
+                // spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの見た目の欄の知らない形（オブジェクト）の中と、角のアイコンのこの版が
+                // 知らない欄の中（角のアイコンの src は listImageSrcs — ここに入れると、複製で名前を変えるときに「知らない欄の画像」として断ってしまう）。
+                // 知らない形の角のアイコン（src の無いもの）は中を全部
+                if (it.type === 'frame') {
+                    addObjectValues(it, ['color', 'corner', 'stroke', 'fill', 'lineStyle']);
+                    if (isFrameIcon(it.icon)) { addExtras(it.icon, ['src', 'library', 'path']); } else { addObjectValues(it, ['icon']); }
+                }
             }
         });
         (Array.isArray(canvas.edges) ? canvas.edges : []).forEach(function (e) {
             addExtras(e, EDGE_KEYS);
-            addObjectValues(e, ['fromAnchor', 'toAnchor', 'fromPoint', 'toPoint', 'fromEnd', 'toEnd', 'style', 'width', 'route']);
+            addObjectValues(e, ['fromAnchor', 'toAnchor', 'fromPoint', 'toPoint', 'fromEnd', 'toEnd', 'style', 'width', 'route', 'fromOn', 'toOn', 'points', 'manual']);
         });
         addExtras(canvas, CANVAS_KEYS);
         return parts.length ? listImageSrcsLoose(parts.join(',')) : [];
@@ -2441,6 +4510,10 @@
         ((canvas && canvas.items) || []).forEach(function (it) {
             if (it && it.type === 'image' && it.src && Object.prototype.hasOwnProperty.call(map, it.src)) {
                 it.src = String(map[it.src]); n++;
+            }
+            // spec 20261211-1911-canvas-frame-style-icon-frame D5: フレームの角のアイコンも（同じ写しを指すアイコンと同じ名前へ）
+            if (it && it.type === 'frame' && isFrameIcon(it.icon) && Object.prototype.hasOwnProperty.call(map, it.icon.src)) {
+                it.icon.src = String(map[it.icon.src]); n++;
             }
         });
         return n;
@@ -2483,6 +4556,12 @@
         // spec 20261207-1143-canvas-icon-libraries: アイコン（label・icon を持つ画像）・下の名前の帯の高さ（線の端・下の青丸）
         isIconImage: isIconImage,
         iconLabelBand: iconLabelBand,
+        // spec 20261211-1911-canvas-frame-style-icon-frame: フレームの見た目（読む・書く — D1 / D2）・アイコンからフレームを作る（D4）
+        FRAME_FROM_ICON_SIZE: { w: FRAME_FROM_ICON_SIZE.w, h: FRAME_FROM_ICON_SIZE.h },
+        frameStyle: frameStyle,
+        frameColorValue: frameColorValue,
+        setFrameStyle: setFrameStyle,
+        iconToFrame: iconToFrame,
         DEFAULTS: DEFAULTS,
         UPGRADERS: UPGRADERS,
         createCanvas: createCanvas,
@@ -2539,6 +4618,27 @@
         anchorAt: anchorAt,
         setEdgeEnd: setEdgeEnd,
         moveEdges: moveEdges,
+        // spec 20261211-1333-canvas-line-to-line: 線に付く端（fromOn / toOn）・操作の前後で決め直す（D3 / D4）・形の上の点
+        isOnEnd: isOnEnd,
+        captureLineEnds: captureLineEnds,
+        settleLineEnds: settleLineEnds,
+        lineDependents: lineDependents,
+        lineEndTargets: lineEndTargets,
+        edgeShapeLength: edgeShapeLength,
+        edgeShapePointAt: edgeShapePointAt,
+        edgeShapeNearest: edgeShapeNearest,
+        edgeShapeRayHits: edgeShapeRayHits,
+        // spec 20261211-1925-canvas-line-bend-points: 曲がり点（手動の線）— 形の決め方・点・丸・直角の線の区間の平行な移動
+        MAX_BEND_POINTS: MAX_BEND_POINTS,
+        isManualEdge: isManualEdge,
+        setEdgeManual: setEdgeManual,
+        setEdgesManual: setEdgesManual,
+        setEdgePoints: setEdgePoints,
+        edgeBendHandles: edgeBendHandles,
+        elbowSegmentPoints: elbowSegmentPoints,
+        edgeBendEnds: edgeBendEnds,
+        bendPointsFollowed: bendPointsFollowed,
+        edgeEndNeighbor: edgeEndNeighbor,
         edgeGeometries: edgeGeometries,
         edgeGeometry: edgeGeometry,
         edgeEndRefs: edgeEndRefs,

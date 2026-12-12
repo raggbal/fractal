@@ -6,11 +6,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveFilesDir, resolveMdFilesDir, resolvePagesDir } from '../../../src/shared/flat-layout';
 import { extractFirstH1 } from '../../../src/shared/md-h1-utils';
-import { classifyCanvasFileSrc } from '../../../src/shared/notes-canvas-host';
+import { classifyCanvasFileSrc, resolveCanvasLinkTargetPath } from '../../../src/shared/notes-canvas-host';
+// spec 20261211-1033-db-relations-two-way D8: .out の DB リンクの値は中間のファイル outline.relations から、画面と同じ正典で引く
+// （L-20261027-mcp-mirror-drift — 写さない）
+import { dbLinkViewOfOut } from '../../../src/shared/outline-relations';
 // @ts-ignore — CJS の素の JS（webview・host と共用。module.exports = api）。canvas の読み方の正典（spec 20261201-1713-canvas）
 import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import { ToolError, findNoteRoot, hashOfBuffer, hashOfFile, requireAbs } from './guard';
-import { MatchMode, firstLine, loadOut, nodeCandidate, nodeView, resolveNodeRef, textMatches, truncate } from './outdoc';
+import { MatchMode, NodeView, firstLine, loadOut, nodeCandidate, nodeView, resolveNodeRef, textMatches, truncate } from './outdoc';
 import { TreeItem, buildTree, findMdOwner, flattenTree, readStructure } from './notes';
 import { collectMdLinks, scanHeadings } from './md';
 import { runDoctor, statusOf } from './doctor';
@@ -43,7 +46,31 @@ const canvasModel = canvasModelCjs as {
 
 export interface GetArgs { path: string; node?: string; match?: MatchMode; depth?: number; maxBodyChars?: number }
 
-export function toolGet(a: GetArgs): Json {
+/**
+ * 古い形の DB リンク列の相手（target の In-App リンク）を解く: まずこの note、解けない列があれば登録した note の全部（画面の
+ * resolveDbLinkTargets と同じ — 登録した全一覧の和集合。L-20261027-mcp-mirror-drift）。D7 の後も古い形のまま残るのは相手がほかの note に
+ * ある列なので、この note だけで解くと、ちょうどその列の値を MCP だけが返さない。登録簿を読めなければこの note だけ（解けない列は
+ * dbLinkViewOfOut が unresolved の印を付ける）。返すのは url → .out のパス
+ */
+async function legacyTargetResolver(noteDir: string | null, original: any, registeredFolders?: () => Promise<string[]>): Promise<(url: string) => string | null> {
+    const cols: any[] = Array.isArray(original && original.columns) ? original.columns : [];
+    const urls = cols.filter((c) => c && c.type === 'dblink' && typeof c.target === 'string' && c.target && !c.relation).map((c) => String(c.target));
+    const resolved = new Map<string, string | null>();
+    const tryIn = (folders: string[], url: string): string | null => {
+        try { const t = resolveCanvasLinkTargetPath(folders, url); return t && t.kind === 'out' ? t.filePath : null; } catch { return null; }
+    };
+    for (const u of urls) { resolved.set(u, noteDir ? tryIn([noteDir], u) : null); }
+    const rest = urls.filter((u) => !resolved.get(u));
+    if (rest.length && registeredFolders) {
+        let folders: string[] = [];
+        try { folders = await registeredFolders(); } catch { folders = []; }
+        const all = noteDir ? [noteDir, ...folders.filter((f) => path.resolve(f) !== path.resolve(noteDir))] : folders;
+        if (all.length) { for (const u of rest) { resolved.set(u, tryIn(all, u)); } }
+    }
+    return (url: string) => resolved.get(url) ?? null;
+}
+
+export async function toolGet(a: GetArgs, opts?: { registeredFolders?: () => Promise<string[]> }): Promise<Json> {
     const abs = requireAbs(a.path, 'path');
     let st: fs.Stats;
     try { st = fs.statSync(abs); } catch { throw new ToolError('NOT_FOUND', `見つかりません: ${abs}`, { absPath: abs }); }
@@ -71,14 +98,24 @@ export function toolGet(a: GetArgs): Json {
             rootIds = [id];
             focus = nodeCandidate(doc.model, id);
         }
+        const nodes = rootIds.map((id) => nodeView(doc, id, 0, maxDepth));
+        // DB リンク（双方向 — spec 20261211-1033）: 列（つながり・相手の .out・状態）と、各ノードの相手のノード（見つからない組は出さない —
+        // 画面と同じ）。古い形の列（target とセルの id）はセルの id を相手から引く（Fractal で開くと新しい形へ移る。相手は登録した note の
+        // 全部で解く — 画面と同じ。解けない列は unresolved）
+        const dbl = dbLinkViewOfOut(noteDir, abs, doc.original, {
+            resolveLegacyTarget: await legacyTargetResolver(noteDir, doc.original, opts?.registeredFolders),
+        });
+        if (dbl) { attachDbLinks(nodes, dbl.values); }
         return {
             ok: true, kind: 'out', absPath: abs, noteDir, contentHash: doc.contentHash,
             title: doc.original.title ?? '', taskMode: !!doc.original.taskMode,
             pagesDir: resolvePagesDir(abs, doc.noteDir, { pageDir: doc.original.pageDir, imageDir: doc.original.imageDir, fileDir: doc.original.fileDir }),
             nodeCount: Object.keys(doc.model.nodes).length,
             ...(focus ? { focus } : {}),
-            nodes: rootIds.map((id) => nodeView(doc, id, 0, maxDepth)),
-            hint: 'ノードは id で指定すると確実です。書き込み（fractal_modify / fractal_add / fractal_attach）には expectedHash に contentHash を付けてください。',
+            ...(dbl ? { dbLinkColumns: dbl.columns, ...(dbl.relationsStatus === 'broken' ? { dbLinkRelationsUnreadable: true } : {}) } : {}),
+            nodes,
+            hint: 'ノードは id で指定すると確実です。書き込み（fractal_modify / fractal_add / fractal_attach）には expectedHash に contentHash を付けてください。'
+                + (dbl ? ' DB リンクの値（各ノードの dbLinks = 列の id → 相手のノード）は outline.relations から引いたもので読むだけです（MCP では付け外しできません）。' : ''),
         };
     }
 
@@ -106,6 +143,20 @@ export function toolGet(a: GetArgs): Json {
         return getCanvas(abs);
     }
     throw new ToolError('INVALID', `fractal_get は Notes フォルダ / outline.note / .out / .md / .canvas を読みます: ${abs}`);
+}
+
+/** ノード木（nodeView の結果）の各ノードに DB リンクの値を付ける（values = 列の id → ノードの id → 相手のノード） */
+function attachDbLinks(views: NodeView[], values: Record<string, Record<string, Array<{ id: string; text: string }>>>): void {
+    const walk = (v: NodeView) => {
+        const links: Record<string, Array<{ id: string; text: string }>> = {};
+        for (const colId of Object.keys(values)) {
+            const list = values[colId][v.id];
+            if (list && list.length) { links[colId] = list; }
+        }
+        if (Object.keys(links).length) { v.dbLinks = links; }
+        for (const c of (Array.isArray(v.children) ? v.children : [])) { walk(c); }
+    };
+    for (const v of views) { walk(v); }
 }
 
 /**
@@ -310,8 +361,12 @@ export async function toolDoctor(a: { noteDir: string }): Promise<Json> {
     return {
         ok: true, noteDir: r.noteDir, status: statusOf(r.findings), counts, findings: r.findings,
         // 孤児は UI の Cleanup（cleanup-core.scanSingleNoteCore）と同じ判定
-        cleanup: { orphanCount: r.orphans.length, orphans: r.orphans },
-        hint: 'doctor は読むだけです。修復するかはユーザーと相談してください（孤児は Fractal の Clean Unused Files で消せます）。',
+        cleanup: {
+            orphanCount: r.orphans.length, orphans: r.orphans,
+            // DB リンクの見つからない組（spec 20261211-1033 D5 — Clean Unused Files と同じ判定）
+            ...(r.danglingPairs ? { danglingPairs: r.danglingPairs } : {}),
+        },
+        hint: 'doctor は読むだけです。修復するかはユーザーと相談してください（孤児・DB リンクの見つからない組は Fractal の Clean Unused Files で消せます）。',
     };
 }
 

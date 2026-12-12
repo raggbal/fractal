@@ -337,7 +337,9 @@ test.describe('canvas の線（spec 20261207-1140-canvas-lines）', () => {
         await expect.poll(async () => (await doc(page)).edges.length).toBe(2);
         const [e1, e2] = (await doc(page)).edges;
         expect(e1).toEqual(first);
-        expect(e2).toEqual({ id: expect.any(String), fromPoint: { x: 300, y: 400 }, toPoint: { x: 300, y: 560 } });
+        // spec 20261211-1333-canvas-line-to-line D2: 線の上から引き始めた始点はその線に付く（前の線の終点 = t 1。点もいつも一緒に書く — D1）。
+        // spec 20261211-1925-canvas-line-bend-points D6: 前の線の端に付けた端の印（end — 前の線の終点を伸ばしても付いていく: CBP-AC-4）
+        expect(e2).toEqual({ id: expect.any(String), fromPoint: { x: 300, y: 400 }, fromOn: { edge: e1.id, t: 1, end: true }, toPoint: { x: 300, y: 560 } });
         expect(await selection(page)).toEqual({ items: [], edges: [e2.id] });
         // Esc でモードをやめると、選んだ線の端に丸が出る（付け直し・引きはがしはモードの外で）。L で入り直すと消える
         await page.keyboard.press('Escape');
@@ -354,7 +356,8 @@ test.describe('canvas の線（spec 20261207-1140-canvas-lines）', () => {
         await expect(handles(page)).toHaveCount(2);
         await expect(handleOf(page, 'from')).toHaveClass(/canvas-edge-handle--attached/);
         await expect(handleOf(page, 'to')).toHaveClass(/canvas-edge-handle--attached/);
-        await expect(handleOf(page, 'to')).toHaveAttribute('title', 'ドラッグして、ものの上で離すと付け直す・何も無い所で離すと外す');
+        // 案内は線にも付くこと・Option で線に付けないことも言う（spec 20261211-1333-canvas-line-to-line D2 — 振る舞いを説明する文も兄弟として直す）
+        await expect(handleOf(page, 'to')).toHaveAttribute('title', 'ドラッグして、ものや線の上で離すと付け直す・何も無い所で離すと外す（Option（Alt）を押していると線には付けない）');
         // 丸は線の端（a の右の縁・b の左の縁）
         const hb = (await handleOf(page, 'to').boundingBox())!;
         const toEnd = await screenOf(page, { x: 500, y: 150 });
@@ -670,5 +673,602 @@ test.describe('canvas の線（spec 20261207-1140-canvas-lines）', () => {
         expect(await selection(page)).toEqual({ items: [], edges: ['c1'] });
         await clickEdge(page, 'c2');
         expect(await selection(page)).toEqual({ items: [], edges: ['c2'] });
+    });
+});
+
+/**
+ * spec 20261211-1333-canvas-line-to-line — 線の端を別の線につなぐ（CLL-AC-2〜4）。決まりは向き（縦・横・斜め）・形（直線・折れ線・曲線）に
+ * よらないので、斜めの線・曲線でも確かめる（L-20261211-reference-image-current-vs-target）。倍率 1 の画面で（吸い付く近さは画面で 8px）
+ */
+test.describe('canvas の線を線につなぐ（spec 20261211-1333-canvas-line-to-line）', () => {
+    const setupAt = async (page: Page, data: unknown) => {
+        await setup(page, data);
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 20, y: 20, scale: 1 }));
+    };
+    const free = (id: string, from: P, to: P, extra: Record<string, unknown> = {}) => ({ id, fromPoint: from, toPoint: to, toEnd: 'none', ...extra });
+    const dist = (a: P, b: P) => Math.hypot(a.x - b.x, a.y - b.y);
+    const target = (page: Page) => page.locator('.canvas-edge--connect-target');
+    const dot = (page: Page) => page.locator('.canvas-line-snap-dot');
+    /** 線 id の形の上の、点 p にいちばん近い所までの始まりからの長さ・離れ・全体の長さ（細かく 4000 に分けて測る — 正典とは別の測り方） */
+    const alongOf = (page: Page, id: string, p: P) => page.evaluate(({ eid, q }) => {
+        const w = window as any;
+        const g = w.CanvasRender.edgeGeometries(w.FractalCanvas.getDoc())[eid];
+        const pts = w.CanvasModel.edgePathPoints(g, 4000);
+        let cum = 0, best = { s: 0, d: Infinity };
+        for (let i = 1; i < pts.length; i++) {
+            const a = pts[i - 1], b = pts[i], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+            const k = l2 > 0 ? Math.max(0, Math.min(1, ((q.x - a.x) * dx + (q.y - a.y) * dy) / l2)) : 0;
+            const d = Math.hypot(q.x - (a.x + dx * k), q.y - (a.y + dy * k));
+            if (d < best.d) { best = { s: cum + Math.sqrt(l2) * k, d }; }
+            cum += Math.sqrt(l2);
+        }
+        return { s: best.s, d: best.d, len: cum };
+    }, { eid: id, q: p });
+    const endOf = async (page: Page, id: string, which: 'from' | 'to'): Promise<P> => {
+        const g = await geoOf(page, id);
+        return which === 'from' ? { x: g.x1, y: g.y1 } : { x: g.x2, y: g.y2 };
+    };
+    /** world の点をクリックする（線の真ん中に別の線が付いているときは、付いていない所を押す） */
+    const clickAt = async (page: Page, p: P, shift = false) => {
+        const s = await screenOf(page, p);
+        if (shift) { await page.keyboard.down('Shift'); }
+        await page.mouse.click(s.x, s.y);
+        if (shift) { await page.keyboard.up('Shift'); }
+    };
+    const tempEnd = async (page: Page): Promise<P> => {
+        const d = (await page.locator('.canvas-edge-temp').getAttribute('d')) || '';
+        const nums = (d.match(/-?\d+(\.\d+)?(e-?\d+)?/g) || []).map(Number);
+        return { x: nums[nums.length - 2], y: nums[nums.length - 1] };
+    };
+
+    test('CLL-AC-2: 線を引くモードで、終点を別の線（縦・斜め・曲線）に画面で 8px のうちまで近づけると、その線が強調されて付く所（いちばん近い所）に丸が出て、離すとその線に付く（fromOn / toOn + 今の位置の点・version 3）。始点も線の上なら付く。図形の上なら図形が先・遠ければ点', async ({ page }) => {
+        await setupAt(page, canvasOf([shape('box', 640, 380, 200, 100)], [
+            free('v', { x: 100, y: 60 }, { x: 100, y: 460 }),
+            free('d', { x: 260, y: 60 }, { x: 560, y: 460 }),
+            free('cv', { x: 600, y: 60 }, { x: 900, y: 300 }, { route: 'curve' }),
+            free('under', { x: 600, y: 430 }, { x: 900, y: 430 }),
+        ], 3));
+        await page.locator('.canvas-root').focus();
+        await page.keyboard.press('l');
+        // 始点: 縦の線 v の 4px 右。終点: 斜めの線 d の真ん中 (410, 260) から法線の向きへ 5px（d の向き (3, 4) / 5 — 法線 (0.8, -0.6)）
+        await dragWorld(page, { x: 104, y: 160 }, { x: 414, y: 257 }, {
+            holdAt: async (p) => {
+                await expect(target(p)).toHaveCount(1);
+                await expect(p.locator('.canvas-edge[data-edge-id="d"]')).toHaveClass(/canvas-edge--connect-target/);
+                await expect(dot(p)).not.toHaveAttribute('display', 'none');
+                expect(Number(await dot(p).getAttribute('cx'))).toBeCloseTo(410, 3);
+                expect(Number(await dot(p).getAttribute('cy'))).toBeCloseTo(260, 3);
+                expect(Number(await dot(p).getAttribute('r'))).toBeCloseTo(4, 6);   // 画面で 4px（倍率 1）
+                const te = await tempEnd(p);   // 引いている途中の線も付く所まで
+                expect(dist(te, { x: 410, y: 260 })).toBeLessThan(1e-3);
+            },
+        });
+        await expect(target(page)).toHaveCount(0);   // 離したら強調と丸は消える（つないだ所に印は出さない — D6）
+        await expect(dot(page)).toHaveAttribute('display', 'none');
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(5);
+        const e1 = (await doc(page)).edges[4];
+        expect(e1).toMatchObject({ fromOn: { edge: 'v', t: 0.25 }, fromPoint: { x: 100, y: 160 }, toOn: { edge: 'd' } });
+        expect(e1.toOn.t).toBeCloseTo(0.5, 6);
+        expect(dist(e1.toPoint, { x: 410, y: 260 })).toBeLessThan(1e-5);
+        await expect.poll(async () => (await saved(page))?.version).toBe(3);
+        // ファイルのつながりには書いたときの点（x・y = 点 — D1 の 2026-12-11 改め）も入る。中身のモデル（e1）には持たない
+        expect((await saved(page)).edges[4]).toEqual({ ...e1, fromOn: { ...e1.fromOn, x: e1.fromPoint.x, y: e1.fromPoint.y }, toOn: { ...e1.toOn, x: e1.toPoint.x, y: e1.toPoint.y } });
+        // 曲線: cv の真ん中の 6px 上で離す → cv に付き、付く所は曲線の上
+        const cmid = await page.evaluate(() => { const w = window as any; const d = w.FractalCanvas.getDoc(); return w.CanvasRender.edgeMidpoint(d, d.edges.find((e: any) => e.id === 'cv')); });
+        await dragWorld(page, { x: 450, y: 560 }, { x: cmid.x, y: cmid.y - 6 });
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(6);
+        const e2 = (await doc(page)).edges[5];
+        expect(e2.fromOn).toBeUndefined();
+        expect(e2.toOn.edge).toBe('cv');
+        expect((await alongOf(page, 'cv', e2.toPoint)).d).toBeLessThan(0.5);
+        expect(dist(e2.toPoint, await endOf(page, e2.id, 'to'))).toBeLessThan(1e-5);
+        // 図形の上なら図形が先: 線 under が図形 box の上を通る所で離す → box に付く（線には付かない）
+        await dragWorld(page, { x: 450, y: 600 }, { x: 760, y: 432 });
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(7);
+        const e3 = (await doc(page)).edges[6];
+        expect(e3.to).toBe('box');
+        expect(e3.toOn).toBeUndefined();
+        // 線から遠ければ（画面で 8px より）点のまま
+        await dragWorld(page, { x: 450, y: 640 }, { x: 112, y: 300 });
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(8);
+        expect((await doc(page)).edges[7]).toEqual({ id: expect.any(String), fromPoint: { x: 450, y: 640 }, toPoint: { x: 112, y: 300 } });
+    });
+
+    test('CLL-AC-2: Option（Alt）を押している間は線に吸い付かない（図形には今までどおり付く — 押した・離したときも置き直す）。自分自身・輪になる線（この線に — 間を挟んでも — 付いている線）・非表示 / ロックのレイヤーの線には吸い付かない', async ({ page }) => {
+        const board = () => ({
+            version: 3, id: 'c', title: '',
+            layers: [{ id: 'L1', name: '線' }, { id: 'L2', name: '隠す', visible: false }, { id: 'L3', name: 'ロック', locked: true }],
+            items: [{ ...shape('b', 640, 40), layer: 'L1' }],
+            edges: [
+                free('x', { x: 100, y: 100 }, { x: 400, y: 100 }, { layer: 'L1' }),
+                { id: 'y', fromPoint: { x: 250, y: 100 }, toPoint: { x: 250, y: 300 }, fromOn: { edge: 'x', t: 0.5 }, layer: 'L1' },
+                { id: 'z', fromPoint: { x: 250, y: 200 }, toPoint: { x: 500, y: 200 }, fromOn: { edge: 'y', t: 0.5 }, layer: 'L1' },
+                free('hid', { x: 100, y: 400 }, { x: 400, y: 400 }, { layer: 'L2' }),
+                free('lock', { x: 100, y: 500 }, { x: 400, y: 500 }, { layer: 'L3' }),
+            ],
+        });
+        // 自分自身・輪: x の終点の丸を y（x に付いている）・z（y に付いている — 間を挟んで x に）・x 自身の近くへ動かしても付かない（点になる）
+        await setupAt(page, board());
+        await clickAt(page, { x: 150, y: 100 });   // x の真ん中には y が付いている — 付いていない所で x を選ぶ
+        expect(await selection(page)).toEqual({ items: [], edges: ['x'] });
+        const xBefore = await edgeOf(page, 'x');
+        for (const to of [{ x: 254, y: 260 }, { x: 420, y: 204 }, { x: 160, y: 104 }]) {
+            await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', to, async (p) => { await expect(target(p)).toHaveCount(0); });
+            const xe = await edgeOf(page, 'x');
+            expect(xe.toOn).toBeUndefined();
+            expect(xe.toPoint).toEqual(to);
+            await page.keyboard.press(`${MOD}+z`);   // 1 回の undo で元の形（y・z も元の所）へ — 次の確かめのため
+            await expect.poll(() => edgeOf(page, 'x')).toEqual(xBefore);
+        }
+        // 輪でなければ付く: z の終点の丸を x の近くへ（z は y に、y は x に付いている — x は z に付いていない）
+        await clickAt(page, { x: 450, y: 200 });
+        expect(await selection(page)).toEqual({ items: [], edges: ['z'] });
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 350, y: 104 }, async (p) => { await expect(target(p)).toHaveCount(1); });
+        await expect.poll(async () => (await edgeOf(page, 'z')).toOn).toEqual({ edge: 'x', t: expect.any(Number) });
+
+        await setupAt(page, board());
+        await page.locator('.canvas-root').focus();
+        await page.keyboard.press('l');
+        // Option を押したまま x の 4px 下で離す → 点（強調も丸も出ない）。Option を押したまま図形の上なら図形に付く
+        await page.keyboard.down('Alt');
+        await dragWorld(page, { x: 60, y: 300 }, { x: 320, y: 104 }, { holdAt: async (p) => { await expect(target(p)).toHaveCount(0); await expect(dot(p)).toHaveAttribute('display', 'none'); } });
+        await dragWorld(page, { x: 60, y: 320 }, { x: 700, y: 90 });
+        await page.keyboard.up('Alt');
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(7);
+        let es = (await doc(page)).edges;
+        expect(es[5]).toEqual({ id: expect.any(String), fromPoint: { x: 60, y: 300 }, toPoint: { x: 320, y: 104 } });   // 一番奥のレイヤー（L1）— layer は書かない
+        expect(es[6]).toMatchObject({ to: 'b' });
+        // 引いている途中で Option を押す・離す: マウスを動かさなくても吸い付き・外れる
+        const a = await screenOf(page, { x: 60, y: 340 }), b = await screenOf(page, { x: 340, y: 104 });   // 前の線の終点（320, 104）から離す
+        await page.mouse.move(a.x, a.y);
+        await page.mouse.down();
+        await page.mouse.move(b.x, b.y, { steps: 6 });
+        await expect(target(page)).toHaveCount(1);
+        await page.keyboard.down('Alt');
+        await expect(target(page)).toHaveCount(0);
+        await page.keyboard.up('Alt');
+        await expect(target(page)).toHaveCount(1);
+        await page.mouse.up();
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(8);
+        expect((await doc(page)).edges[7].toOn).toEqual({ edge: 'x', t: expect.any(Number) });
+        // 非表示・ロックのレイヤーの線には付かない
+        await dragWorld(page, { x: 60, y: 360 }, { x: 300, y: 403 }, { holdAt: async (p) => { await expect(target(p)).toHaveCount(0); } });
+        await dragWorld(page, { x: 60, y: 380 }, { x: 300, y: 503 }, { holdAt: async (p) => { await expect(target(p)).toHaveCount(0); } });
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(10);
+        es = (await doc(page)).edges;
+        expect([es[8].toOn, es[9].toOn]).toEqual([undefined, undefined]);
+    });
+
+    test('CLL-AC-2: 端の丸のドラッグで線に付け直す（離した所のいちばん近い所 — 斜めの線にも）・何も無い所で離して外す（その場の点）。どれも 1 回の undo で戻る', async ({ page }) => {
+        await setupAt(page, canvasOf([], [
+            free('a', { x: 100, y: 100 }, { x: 100, y: 500 }),
+            free('b', { x: 400, y: 100 }, { x: 700, y: 500 }),
+            { id: 'm', fromPoint: { x: 200, y: 300 }, toPoint: { x: 300, y: 300 } },
+        ], 3));
+        await clickEdge(page, 'm');
+        await expect(handles(page)).toHaveCount(2);
+        // 終点の丸を a の 5px 右へ: a に付く（a の上 (100, 250)）
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 105, y: 250 }, async (p) => {
+            await expect(p.locator('.canvas-edge[data-edge-id="a"]')).toHaveClass(/canvas-edge--connect-target/);
+        });
+        await expect.poll(() => edgeOf(page, 'm')).toEqual({ id: 'm', fromPoint: { x: 200, y: 300 }, toPoint: { x: 100, y: 250 }, toOn: { edge: 'a', t: 0.375 } });
+        await expect(handleOf(page, 'to')).toHaveClass(/canvas-edge-handle--attached/);   // 付いた端の丸は塗った丸
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(() => edgeOf(page, 'm')).toEqual({ id: 'm', fromPoint: { x: 200, y: 300 }, toPoint: { x: 300, y: 300 } });
+        await page.keyboard.press(`${MOD}+Shift+z`);
+        await expect.poll(async () => (await edgeOf(page, 'm')).toOn).toEqual({ edge: 'a', t: 0.375 });
+        // 始点の丸を斜めの線 b の真ん中 (550, 300) の近くへ: b に付く
+        await dragElementTo(page, '.canvas-edge-handle[data-end="from"]', { x: 554, y: 297 });
+        await expect.poll(async () => (await edgeOf(page, 'm')).fromOn?.edge).toBe('b');
+        const m1 = await edgeOf(page, 'm');
+        expect(m1.fromOn.t).toBeCloseTo(0.5, 6);
+        expect(dist(m1.fromPoint, { x: 550, y: 300 })).toBeLessThan(1e-5);
+        // 付いた終点の丸を何も無い所へ: 外れてその場の点（つながりの欄は消える）。1 回の undo で付いた形に戻る
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 300, y: 560 });
+        await expect.poll(() => edgeOf(page, 'm')).toEqual({ id: 'm', fromPoint: m1.fromPoint, fromOn: m1.fromOn, toPoint: { x: 300, y: 560 } });
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(() => edgeOf(page, 'm')).toEqual(m1);
+    });
+
+    test('CLL-AC-3: シーケンス図 — 部品の図形の下から生存線の線を引き、メッセージを Shift で引いて両端を生存線の線に付ける。生存線の線の下の端を伸ばす・縮めてもメッセージは傾かない（同じ高さ — 画像 #19）。部品の図形を動かす（線の上の端だけが動く）と、メッセージの端は動かなかった下の端からの距離のまま', async ({ page }) => {
+        await setupAt(page, canvasOf([shape('p1', 60, 40, 160, 60), shape('p2', 460, 40, 160, 60)], [], 1));
+        await page.locator('.canvas-root').focus();
+        await page.keyboard.press('l');
+        // 生存線の線: 図形の下の辺の真ん中から下へ（始点は図形に付く — 図形が先）
+        await dragWorld(page, { x: 140, y: 100 }, { x: 140, y: 520 });
+        await dragWorld(page, { x: 540, y: 100 }, { x: 540, y: 520 });
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(2);
+        const [l1, l2] = (await doc(page)).edges;
+        expect([l1.from, l2.from]).toEqual(['p1', 'p2']);
+        // メッセージ: l1 の 3px 右から Shift で l2 の近く（少し下）へ — 横にそろえた直線と l2 の交わる所に付く
+        await page.keyboard.down('Shift');
+        await dragWorld(page, { x: 143, y: 200 }, { x: 545, y: 205 });
+        await page.keyboard.up('Shift');
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(3);
+        const msg = (await doc(page)).edges[2];
+        expect(msg).toMatchObject({ fromOn: { edge: l1.id }, toOn: { edge: l2.id }, fromPoint: { x: 140, y: 200 }, toPoint: { x: 540, y: 200 } });
+        const heights = async () => { const g = await geoOf(page, msg.id); return [g.y1, g.y2].map((y) => Math.round(y * 1e6) / 1e6); };
+        expect(await heights()).toEqual([200, 200]);
+        // l1 の下の端を伸ばす（端の丸）・l2 の下の端を縮める: メッセージは同じ高さ（傾かない）
+        await page.keyboard.press('Escape');
+        await clickEdge(page, l1.id);
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 140, y: 640 });
+        await expect.poll(async () => (await edgeOf(page, l1.id)).toPoint).toEqual({ x: 140, y: 640 });
+        expect(await heights()).toEqual([200, 200]);
+        await clickEdge(page, l2.id);
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 540, y: 300 });
+        await expect.poll(async () => (await edgeOf(page, l2.id)).toPoint).toEqual({ x: 540, y: 300 });
+        expect(await heights()).toEqual([200, 200]);
+        // 1 回の undo で端の丸の 1 回分だけ戻る（メッセージも同じ高さのまま）
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => (await edgeOf(page, l2.id)).toPoint).toEqual({ x: 540, y: 520 });
+        expect(await heights()).toEqual([200, 200]);
+        // 部品の図形 p1 を右へ動かす: l1 は上の端だけが動く（下の端は点のまま — D7）→ メッセージの端は l1 の下の端から 440 のまま
+        const before = await alongOf(page, l1.id, await endOf(page, msg.id, 'from'));
+        expect(before.len - before.s).toBeCloseTo(440, 6);
+        await page.locator('.canvas-item[data-id="p1"]').click();
+        const c = await screenOf(page, { x: 140, y: 70 }), c2 = await screenOf(page, { x: 200, y: 70 });
+        await page.mouse.move(c.x, c.y);
+        await page.mouse.down();
+        await page.mouse.move(c2.x, c2.y, { steps: 6 });
+        await page.mouse.up();
+        await expect.poll(async () => (await itemOf(page, 'p1')).x).toBe(120);
+        const after = await alongOf(page, l1.id, await endOf(page, msg.id, 'from'));
+        expect(after.d).toBeLessThan(1e-6);
+        expect(after.len - after.s).toBeCloseTo(440, 5);
+        expect((await edgeOf(page, l1.id)).toPoint).toEqual({ x: 140, y: 640 });
+        // 部品の図形 p2 の大きさを変える（右下の角 — l2 の上の端が動く）: メッセージの端は l2 の動かなかった下の端から 320 のまま
+        await page.locator('.canvas-item[data-id="p2"]').click();
+        await dragElementTo(page, '.canvas-resize-handle--se', { x: 660, y: 140 });
+        await expect.poll(async () => (await itemOf(page, 'p2')).w).toBe(200);
+        const r2 = await alongOf(page, l2.id, await endOf(page, msg.id, 'to'));
+        expect(r2.d).toBeLessThan(1e-6);
+        expect(r2.len - r2.s).toBeCloseTo(320, 5);
+        expect((await geoOf(page, l2.id)).x1).toBe(560);
+    });
+
+    test('CLL-AC-3: 斜めの線・曲線でも、端の丸でその端だけを動かす（向きを変える・縮める）と付いた端は動かなかった端からの線に沿った距離のまま（縮めすぎれば動いた端へ）。相手の線ごと動かす（真ん中のドラッグ）と付いた端も一緒に動く', async ({ page }) => {
+        await setupAt(page, canvasOf([], [
+            free('d', { x: 100, y: 100 }, { x: 400, y: 500 }),
+            { id: 'm', fromPoint: { x: 0, y: 0 }, toPoint: { x: 600, y: 260 }, fromOn: { edge: 'd', t: 0.4 } },
+            free('c', { x: 500, y: 100 }, { x: 800, y: 400 }, { route: 'curve' }),
+            { id: 'n', fromPoint: { x: 0, y: 0 }, toPoint: { x: 900, y: 100 }, fromOn: { edge: 'c', t: 0.3 } },
+        ], 3));
+        expect(await endOf(page, 'm', 'from')).toEqual({ x: 220, y: 260 });
+        // 斜めの線 d の終点を動かして向きを変える: m の端は d の始点から 200 のまま
+        await clickEdge(page, 'd');
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 550, y: 300 });
+        await expect.poll(async () => (await edgeOf(page, 'd')).toPoint).toEqual({ x: 550, y: 300 });
+        const md = await endOf(page, 'm', 'from');
+        expect((await alongOf(page, 'd', md)).d).toBeLessThan(1e-6);
+        expect(dist(md, { x: 100, y: 100 })).toBeCloseTo(200, 5);
+        // 縮めすぎる（始点から 150 の所へ）: 動いた端（終点）へ
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 190, y: 220 });
+        await expect.poll(async () => (await edgeOf(page, 'd')).toPoint).toEqual({ x: 190, y: 220 });
+        expect(await endOf(page, 'm', 'from')).toEqual({ x: 190, y: 220 });
+        expect((await edgeOf(page, 'm')).fromOn).toEqual({ edge: 'd', t: 1 });
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => (await edgeOf(page, 'd')).toPoint).toEqual({ x: 550, y: 300 });
+        // 曲線 c の始点を動かす: n の端は c の終点からの曲線に沿った長さのまま
+        const n0 = await alongOf(page, 'c', await endOf(page, 'n', 'from'));
+        await clickEdge(page, 'c');
+        await dragElementTo(page, '.canvas-edge-handle[data-end="from"]', { x: 450, y: 40 });
+        await expect.poll(async () => (await edgeOf(page, 'c')).fromPoint).toEqual({ x: 450, y: 40 });
+        const n1 = await alongOf(page, 'c', await endOf(page, 'n', 'from'));
+        expect(n1.d).toBeLessThan(0.5);
+        expect(Math.abs((n1.len - n1.s) - (n0.len - n0.s))).toBeLessThan(1);
+        // 相手の線ごと動かす（d の真ん中をドラッグ — 両端が同じだけ動く）: m の端も同じだけ
+        const mBefore = await endOf(page, 'm', 'from');
+        const dg = await geoOf(page, 'd');
+        await dragWorld(page, { x: dg.mx, y: dg.my }, { x: dg.mx + 50, y: dg.my + 30 });
+        await expect.poll(async () => (await edgeOf(page, 'd')).fromPoint).toEqual({ x: 150, y: 130 });
+        expect(dist(await endOf(page, 'm', 'from'), { x: mBefore.x + 50, y: mBefore.y + 30 })).toBeLessThan(1e-5);
+    });
+
+    test('CLL-AC-4: 付いた線の真ん中をドラッグすると、付いた端は相手の線に沿って滑る — 平行な 2 本の間のメッセージは向きを変えずに滑り、平行でなければそれぞれの線に沿って滑る。点の端はポインタと一緒・図形に付いた端は動かない。1 回の undo', async ({ page }) => {
+        await setupAt(page, canvasOf([shape('b', 200, 560, 100, 60)], [
+            free('l1', { x: 100, y: 100 }, { x: 100, y: 600 }),
+            free('l2', { x: 500, y: 100 }, { x: 500, y: 600 }),
+            free('d', { x: 700, y: 100 }, { x: 1000, y: 500 }),
+            { id: 'm', fromPoint: { x: 0, y: 0 }, toPoint: { x: 0, y: 0 }, fromOn: { edge: 'l1', t: 0.2 }, toOn: { edge: 'l2', t: 0.2 } },
+            { id: 'n', fromPoint: { x: 0, y: 0 }, toPoint: { x: 0, y: 0 }, fromOn: { edge: 'l2', t: 0.6 }, toOn: { edge: 'd', t: 0.5 } },
+            { id: 'q', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 520 }, fromOn: { edge: 'l1', t: 0.8 } },
+            { id: 'r', from: 'b', fromAnchor: { x: 1, y: 0.5, item: 'b' }, toPoint: { x: 0, y: 0 }, toOn: { edge: 'l2', t: 0.9 } },
+        ], 3));
+        const ends = async (id: string) => [await endOf(page, id, 'from'), await endOf(page, id, 'to')];
+        expect(await ends('m')).toEqual([{ x: 100, y: 200 }, { x: 500, y: 200 }]);
+        // m（平行な l1・l2 の間）を右下へドラッグ: 両端とも縦に 60 だけ滑る — 横のまま
+        await dragWorld(page, { x: 300, y: 200 }, { x: 340, y: 260 });
+        await expect.poll(async () => ends('m')).toEqual([{ x: 100, y: 260 }, { x: 500, y: 260 }]);
+        expect((await edgeOf(page, 'm'))).toMatchObject({ fromOn: { edge: 'l1', t: 0.32 }, toOn: { edge: 'l2', t: 0.32 }, fromPoint: { x: 100, y: 260 }, toPoint: { x: 500, y: 260 } });
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => ends('m')).toEqual([{ x: 100, y: 200 }, { x: 500, y: 200 }]);
+        // n（縦の l2 と斜めの d の間）を下へ 50: l2 の上は 50、d の上は d の向き (0.6, 0.8) の分 = 40 滑る（向きが変わる）
+        const [n0f, n0t] = await ends('n');
+        expect(n0f).toEqual({ x: 500, y: 400 });
+        expect(n0t).toEqual({ x: 850, y: 300 });
+        await dragWorld(page, { x: 675, y: 350 }, { x: 675, y: 400 });
+        await expect.poll(async () => (await ends('n'))[0]).toEqual({ x: 500, y: 450 });
+        expect(dist((await ends('n'))[1], { x: 874, y: 332 })).toBeLessThan(1e-5);
+        // q（l1 に付いた端と点の端）を (30, -20): 付いた端は l1 に沿って -20、点の端はポインタと一緒
+        await dragWorld(page, { x: 200, y: 510 }, { x: 230, y: 490 });
+        await expect.poll(async () => ends('q')).toEqual([{ x: 100, y: 480 }, { x: 330, y: 500 }]);
+        // r（図形に付いた端と l2 に付いた端）を下へ 40: 図形に付いた端は動かず、l2 の上は 40 滑る
+        const r0 = await ends('r');
+        await dragWorld(page, { x: (r0[0].x + r0[1].x) / 2, y: (r0[0].y + r0[1].y) / 2 }, { x: (r0[0].x + r0[1].x) / 2, y: (r0[0].y + r0[1].y) / 2 + 40 });
+        await expect.poll(async () => (await ends('r'))[1]).toEqual({ x: 500, y: 590 });
+        expect((await ends('r'))[0]).toEqual(r0[0]);
+        expect(await itemOf(page, 'b')).toMatchObject({ x: 200, y: 560 });
+        // 矢印キーでも同じ（相手の線に沿って滑る — 付いた線だけを選んで ↓）
+        await clickEdge(page, 'm');
+        await page.keyboard.press('ArrowDown');
+        await expect.poll(async () => ends('m')).toEqual([{ x: 100, y: 210 }, { x: 500, y: 210 }]);
+    });
+
+    test('CLL-AC-4: 相手の線を消すと付いていた端はその場の点になり（付いた線は残る — 鎖の先も）、undo でつながりも戻る', async ({ page }) => {
+        await setupAt(page, canvasOf([], [
+            free('l', { x: 100, y: 100 }, { x: 100, y: 500 }),
+            { id: 'm', fromPoint: { x: 0, y: 0 }, toPoint: { x: 400, y: 300 }, fromOn: { edge: 'l', t: 0.5 } },
+            { id: 'k', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 500 }, fromOn: { edge: 'm', t: 0.5 } },
+        ], 3));
+        const before = await doc(page);
+        const kPoint = (await edgeOf(page, 'k')).fromPoint;
+        await clickAt(page, { x: 100, y: 150 });   // l の真ん中には m が付いている — 付いていない所で l を選ぶ
+        expect(await selection(page)).toEqual({ items: [], edges: ['l'] });
+        await page.keyboard.press('Delete');
+        await expect.poll(async () => (await doc(page)).edges.map((e: any) => e.id)).toEqual(['m', 'k']);
+        expect(await edgeOf(page, 'm')).toEqual({ id: 'm', fromPoint: { x: 100, y: 300 }, toPoint: { x: 400, y: 300 } });
+        expect(await endOf(page, 'm', 'from')).toEqual({ x: 100, y: 300 });
+        expect(await edgeOf(page, 'k')).toEqual({ id: 'k', fromPoint: kPoint, toPoint: { x: 300, y: 500 }, fromOn: { edge: 'm', t: 0.5 } });   // m に付いたまま
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => (await doc(page)).edges).toEqual(before.edges);
+    });
+
+    test('CLL-AC-4: 付いた線と相手の線を一緒にコピー・貼り付け（切り取り＋貼り付けも）すると、つながりも写る（貼った相手の線の新しい id に — 鎖も）。付いた線だけなら写した線の端はその場の点', async ({ page }) => {
+        await setupAt(page, canvasOf([], [
+            free('l', { x: 100, y: 100 }, { x: 100, y: 500 }),
+            { id: 'm', fromPoint: { x: 0, y: 0 }, toPoint: { x: 400, y: 300 }, fromOn: { edge: 'l', t: 0.5 } },
+            { id: 'k', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 500 }, fromOn: { edge: 'm', t: 0.5 } },
+        ], 3));
+        // 3 本とも範囲選択でコピー → 貼る: 写しの k は写しの m に、写しの m は写しの l に付く（20px ずれた所）
+        await dragWorld(page, { x: 60, y: 60 }, { x: 460, y: 560 });
+        expect((await selection(page)).edges.sort()).toEqual(['k', 'l', 'm']);
+        await page.keyboard.press(`${MOD}+c`);
+        await page.keyboard.press(`${MOD}+v`);
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(6);
+        let es = (await doc(page)).edges;
+        const [l2, m2, k2] = es.slice(3);
+        expect(new Set([l2.id, m2.id, k2.id, 'l', 'm', 'k']).size).toBe(6);
+        expect(m2).toEqual({ id: m2.id, fromPoint: { x: 120, y: 320 }, toPoint: { x: 420, y: 320 }, fromOn: { edge: l2.id, t: 0.5 } });
+        expect(k2.fromOn).toEqual({ edge: m2.id, t: 0.5 });
+        expect(dist(k2.fromPoint, { x: 270, y: 320 })).toBeLessThan(1e-6);
+        // 貼った写しの相手の線を動かすと写しの線が付いてくる（元の線ではない）
+        await clickAt(page, { x: 120, y: 170 });
+        expect(await selection(page)).toEqual({ items: [], edges: [l2.id] });
+        await page.keyboard.press('ArrowRight');
+        await expect.poll(async () => (await edgeOf(page, m2.id)).fromPoint).toEqual({ x: 130, y: 320 });
+        expect((await edgeOf(page, 'm')).fromPoint).toEqual({ x: 100, y: 300 });
+        // m だけをコピー → 貼る: 写しの端はその場の点（つながりの欄は写さない）。m の真ん中には k が付いている — 付いていない所で選ぶ
+        await clickAt(page, { x: 350, y: 300 });
+        expect(await selection(page)).toEqual({ items: [], edges: ['m'] });
+        await page.keyboard.press(`${MOD}+c`);
+        await page.keyboard.press(`${MOD}+v`);
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(7);
+        es = (await doc(page)).edges;
+        expect(es[6]).toEqual({ id: expect.any(String), fromPoint: { x: 120, y: 320 }, toPoint: { x: 420, y: 320 } });
+        // 切り取り（l と m）→ 貼る: 消した l に付いていた k は点にならない（m と一緒に切り取った — k は m に付いたまま）。貼った m は貼った l に付く
+        await clickAt(page, { x: 100, y: 150 });
+        await clickAt(page, { x: 350, y: 300 }, true);
+        expect((await selection(page)).edges.sort()).toEqual(['l', 'm']);
+        await page.keyboard.press(`${MOD}+x`);
+        await expect.poll(async () => (await doc(page)).edges.some((e: any) => e.id === 'l' || e.id === 'm')).toBe(false);
+        expect((await edgeOf(page, 'k')).fromOn).toBeUndefined();   // m を消したので k の端はその場の点
+        await page.keyboard.press(`${MOD}+v`);
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(7);
+        es = (await doc(page)).edges;
+        const [lp, mp] = es.slice(5);
+        expect(mp.fromOn).toEqual({ edge: lp.id, t: 0.5 });
+        expect(mp.fromPoint).toEqual({ x: 120, y: 320 });
+    });
+
+    test('CLL-AC-2: 端の丸を線に吸い付けている間は、動かしている端の丸を出さず付く所の丸が見える（丸の上に端の丸が重ならない）。何も無い所へ動かすと端の丸が戻る。強調は太い線でも細くならず（太い線 5px）、縮小しても画面で 3px より細くない（2026-12-11 レビュー）', async ({ page }) => {
+        await setupAt(page, canvasOf([], [
+            free('v', { x: 400, y: 60 }, { x: 400, y: 460 }, { width: 'thick' }),
+            free('n', { x: 600, y: 60 }, { x: 600, y: 460 }),
+            { id: 'm', fromPoint: { x: 100, y: 200 }, toPoint: { x: 250, y: 200 } },
+        ], 3));
+        await clickEdge(page, 'm');
+        await expect(handles(page)).toHaveCount(2);
+        const strokeOf = (p: Page, id: string) => p.evaluate((eid) => {
+            const el = document.querySelector(`.canvas-edge[data-edge-id="${eid}"] .canvas-edge-line`) as SVGElement;
+            return parseFloat(getComputedStyle(el).strokeWidth);
+        }, id);
+        // 終点の丸を太い線 v の 5px 右へ（押したまま）: 付く所 (400, 250) に丸。動かしている終点の丸は出さない（始点の丸は出す）
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 405, y: 250 }, async (p) => {
+            await expect(target(p)).toHaveCount(1);
+            await expect(dot(p)).not.toHaveAttribute('display', 'none');
+            await expect(handleOf(p, 'to')).toHaveCount(0);
+            await expect(handleOf(p, 'from')).toHaveCount(1);
+            const db = (await dot(p).boundingBox())!;
+            const under = await p.evaluate(({ x, y }) => document.elementsFromPoint(x, y).map((el) => el.className && (el.className as any).baseVal !== undefined ? (el.className as any).baseVal : String(el.className)), { x: db.x + db.width / 2, y: db.y + db.height / 2 });
+            expect(under.some((c: string) => /canvas-edge-handle/.test(c))).toBe(false);
+            expect(await strokeOf(p, 'v')).toBeGreaterThanOrEqual(5);   // 太い線（4）は強調で 5 — 細くしない
+            // 何も無い所へ動かすと（押したまま）付く所の丸は消え、終点の丸が戻る
+            const off = await screenOf(p, { x: 300, y: 380 });
+            await p.mouse.move(off.x, off.y, { steps: 4 });
+            await expect(dot(p)).toHaveAttribute('display', 'none');
+            await expect(handleOf(p, 'to')).toHaveCount(1);
+            const back = await screenOf(p, { x: 405, y: 250 });
+            await p.mouse.move(back.x, back.y, { steps: 4 });
+            await expect(handleOf(p, 'to')).toHaveCount(0);
+        });
+        await expect.poll(async () => (await edgeOf(page, 'm')).toOn).toEqual({ edge: 'v', t: 0.475 });
+        await expect(handleOf(page, 'to')).toHaveCount(1);   // 離したら付いた端の丸（塗った丸）
+        // 25% に縮小: ふつうの線 n の強調は画面で 3px 以上（world で 12px 以上 — 倍率によらず見える）
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 20, y: 20, scale: 0.25 }));
+        await clickEdge(page, 'm');
+        await dragElementTo(page, '.canvas-edge-handle[data-end="from"]', { x: 612, y: 300 }, async (p) => {
+            await expect(p.locator('.canvas-edge[data-edge-id="n"]')).toHaveClass(/canvas-edge--connect-target/);
+            expect(await strokeOf(p, 'n') * 0.25).toBeGreaterThanOrEqual(3 - 1e-6);
+        });
+    });
+
+    test('CLL-AC-2: 端の丸のドラッグの途中（離すまで）は中身を変えない — 束のずらしが変わる線に、間を挟んで付いた線の割合も。離すと 1 回の操作として決め直し、1 回の undo で元の割合へ戻る。付け替えずに離すと何も変えない（2026-12-11 レビュー）', async ({ page }) => {
+        await setupAt(page, canvasOf([shape('p', 60, 60, 100, 60), shape('q', 460, 60, 100, 60)], [
+            { id: 'y', from: 'p', to: 'q' },
+            { id: 'd', from: 'p', to: 'q' },   // y と同じ 2 つの間 — 束（どちらも曲線にずれる）
+            // y は上へ・d は下へふくらむ — t・z は上へ（d の真ん中を押せるように）
+            { id: 't', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: -260 }, fromOn: { edge: 'y', t: 0.5 } },
+            { id: 'z', fromPoint: { x: 0, y: 0 }, toPoint: { x: 600, y: -260 }, fromOn: { edge: 't', t: 0.5 } },
+        ], 3));
+        const before = await doc(page);
+        const savesBefore = await page.evaluate(() => (window as any).__testApi.saves.length);
+        await clickEdge(page, 'd');
+        expect(await selection(page)).toEqual({ items: [], edges: ['d'] });
+        // d の終点の丸を何も無い所へ（押したまま）: d が束から外れて y がまっすぐになる形を描くが、中身（z の割合も）は変えない
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 360, y: 520 }, async (p) => {
+            expect((await edgeOf(p, 'z')).fromOn).toEqual({ edge: 't', t: 0.5 });
+            expect((await doc(p)).edges).toEqual(before.edges);
+            expect(await p.evaluate(() => (window as any).__testApi.saves.length)).toBe(savesBefore);
+        });
+        await expect.poll(async () => (await edgeOf(page, 'd')).toPoint).toEqual({ x: 360, y: 520 });
+        const zt = (await edgeOf(page, 'z')).fromOn.t;
+        expect(zt).not.toBe(0.5);   // y がまっすぐになって t の始点が動いた分（1 回の操作 — D3）
+        // 1 回の undo で、z の割合も元へ
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => (await doc(page)).edges).toEqual(before.edges);
+        // 付け替えずに離す（一度離してから元の所へ戻して離す）: 何も変えない・保存しない
+        await clickEdge(page, 'd');
+        const savesNow = await page.evaluate(() => (window as any).__testApi.saves.length);
+        const hb = (await handleOf(page, 'to').boundingBox())!;
+        const h0 = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 }, away = await screenOf(page, { x: 360, y: 520 });
+        await page.mouse.move(h0.x, h0.y);
+        await page.mouse.down();
+        await page.mouse.move(away.x, away.y, { steps: 6 });
+        await page.mouse.move(h0.x, h0.y, { steps: 6 });
+        await page.mouse.up();
+        await page.waitForTimeout(400);
+        expect((await doc(page)).edges).toEqual(before.edges);
+        expect(await page.evaluate(() => (window as any).__testApi.saves.length)).toBe(savesNow);
+    });
+
+    test('CLL-AC-2: 青丸からのドラッグも、item の上でなく別の線の近くで離すとその線に付く（強調と丸 — 候補は出さない。1 回の undo）。Option を押していれば線には付かず今までどおり候補（2026-12-11 レビュー）', async ({ page }) => {
+        await setupAt(page, canvasOf([shape('a', 100, 100, 160, 100)], [free('v', { x: 500, y: 60 }, { x: 500, y: 460 })], 3));
+        const menu = page.locator('.canvas-connect-menu');
+        await page.locator('.canvas-item[data-id="a"]').click();
+        await dragElementTo(page, '.canvas-connect-handle--right', { x: 505, y: 200 }, async (p) => {
+            await expect(target(p)).toHaveCount(1);
+            await expect(dot(p)).not.toHaveAttribute('display', 'none');
+            expect(Number(await dot(p).getAttribute('cx'))).toBeCloseTo(500, 6);
+            expect(Number(await dot(p).getAttribute('cy'))).toBeCloseTo(200, 6);
+            const te = await tempEnd(p);   // 仮の線も付く所まで
+            expect(dist(te, { x: 500, y: 200 })).toBeLessThan(1e-6);
+        });
+        await expect(menu).toHaveCount(0);
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(2);
+        const e1 = (await doc(page)).edges[1];
+        expect(e1).toEqual({ id: expect.any(String), from: 'a', toPoint: { x: 500, y: 200 }, toOn: { edge: 'v', t: 0.35 } });
+        expect(await selection(page)).toEqual({ items: [], edges: [e1.id] });
+        await expect(target(page)).toHaveCount(0);
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(1);
+        // Option を押したまま同じ所で離す: 線には付かない（強調も丸も無い）— 何も無い所と同じ候補
+        await page.locator('.canvas-item[data-id="a"]').click();
+        await page.keyboard.down('Alt');
+        await dragElementTo(page, '.canvas-connect-handle--right', { x: 505, y: 200 }, async (p) => {
+            await expect(target(p)).toHaveCount(0);
+            await expect(dot(p)).toHaveAttribute('display', 'none');
+        });
+        await page.keyboard.up('Alt');
+        await expect(menu).toBeVisible();
+        await page.keyboard.press('Escape');
+        expect((await doc(page)).edges).toHaveLength(1);
+    });
+
+    test('CLL-AC-4: 矢印キーで付いた線を動かしても何も変わらない（縦の線どうしの間のメッセージを →）ときは undo を積まず保存もしない。動いたら中身の点もすぐ今の位置（押し続けも — 保存を待たない）（2026-12-11 レビュー）', async ({ page }) => {
+        await setupAt(page, canvasOf([shape('b', 700, 400, 100, 60)], [
+            free('l1', { x: 100, y: 100 }, { x: 100, y: 600 }),
+            free('l2', { x: 500, y: 100 }, { x: 500, y: 600 }),
+            { id: 'm', fromPoint: { x: 0, y: 0 }, toPoint: { x: 0, y: 0 }, fromOn: { edge: 'l1', t: 0.2 }, toOn: { edge: 'l2', t: 0.2 } },
+        ], 3));
+        // 前の 1 歩: b を矢印で動かす
+        await page.locator('.canvas-item[data-id="b"]').click();
+        await page.keyboard.press('ArrowRight');
+        await expect.poll(async () => (await itemOf(page, 'b')).x).toBe(710);
+        await page.waitForTimeout(400);
+        const saves0 = await page.evaluate(() => (window as any).__testApi.saves.length);
+        // m だけを選んで → : 相手の線（縦）の向きの分は 0 — 何も変わらない（undo も保存も無い）
+        await clickEdge(page, 'm');
+        const m0 = await edgeOf(page, 'm');
+        await page.keyboard.press('ArrowRight');
+        await page.waitForTimeout(400);
+        expect(await edgeOf(page, 'm')).toEqual(m0);
+        expect(await page.evaluate(() => (window as any).__testApi.saves.length)).toBe(saves0);
+        // undo は前の 1 歩（b の移動）を戻す
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => (await itemOf(page, 'b')).x).toBe(700);
+        expect(await edgeOf(page, 'm')).toEqual(m0);
+        // ↓: 両端とも 10 滑る — 中身の点（fromPoint / toPoint）も押してすぐ今の位置（描く端と同じ）
+        await clickEdge(page, 'm');
+        await page.keyboard.press('ArrowDown');
+        const sameAsDrawn = async () => {
+            const e = await edgeOf(page, 'm');
+            return [e.fromPoint, e.toPoint].map((p: P) => ({ x: Math.round(p.x * 1e6) / 1e6, y: Math.round(p.y * 1e6) / 1e6 }));
+        };
+        expect(await sameAsDrawn()).toEqual([{ x: 100, y: 210 }, { x: 500, y: 210 }]);
+        // 押し続け（repeat）も同じ — 保存の前に中身の点が今の位置
+        await page.keyboard.down('ArrowDown');
+        await page.keyboard.down('ArrowDown');
+        await page.keyboard.up('ArrowDown');
+        expect(await sameAsDrawn()).toEqual([await endOf(page, 'm', 'from'), await endOf(page, 'm', 'to')]);
+        expect((await sameAsDrawn())[0].y).toBeGreaterThan(210);
+    });
+});
+
+test.describe('canvas の線の端に付けた線（spec 20261211-1925-canvas-line-bend-points D6 — spec 20261211-1333-canvas-line-to-line の問い (a)）', () => {
+    test('CBP-AC-4: 線を引くモードで前の線の終点（画面で 8px のうち）から続けて引いた線は前の線の端に付き（t = 1・端の印）、前の線の終点を伸ばす・縮める・向きを変えても付いていく。途中に付けた線は動かなかった端からの距離のまま、縮められて端へ寄った線は伸ばしてもついていかない。1 回ずつの undo', async ({ page }) => {
+        await setup(page, canvasOf([], [], 1));
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 20, y: 20, scale: 1 }));
+        await page.locator('.canvas-root').focus();
+        await page.keyboard.press('l');
+        await dragWorld(page, { x: 100, y: 100 }, { x: 400, y: 100 });
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(1);
+        const A = (await doc(page)).edges[0].id;
+        // 前の線の終点の 3px 横から続けて引く → 前の線の端に付く（端の所 — 丸めて t = 1・end: true）
+        await dragWorld(page, { x: 403, y: 103 }, { x: 400, y: 300 });
+        // 前の線の真ん中から引く → 途中に付く（印なし）
+        await dragWorld(page, { x: 250, y: 104 }, { x: 250, y: 300 });
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(3);
+        const [, B, C] = (await doc(page)).edges;
+        expect(B).toMatchObject({ fromOn: { edge: A, t: 1, end: true }, fromPoint: { x: 400, y: 100 } });
+        expect(C.fromOn).toEqual({ edge: A, t: 0.5 });
+        await expect.poll(async () => (await saved(page))?.edges?.[1]?.fromOn?.end).toBe(true);   // ファイルにも端の印
+        await page.keyboard.press('Escape');
+        // 前の線の終点の丸を伸ばす: B は付いていく・C は始点からの距離のまま（真ん中には C が付いている — 付いていない所で A を選ぶ）
+        const a150 = await screenOf(page, { x: 150, y: 100 });
+        await page.mouse.click(a150.x, a150.y);
+        expect(await selection(page)).toEqual({ items: [], edges: [A] });
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 600, y: 100 });
+        await expect.poll(async () => (await edgeOf(page, A)).toPoint).toEqual({ x: 600, y: 100 });
+        expect((await edgeOf(page, B.id)).fromPoint).toEqual({ x: 600, y: 100 });
+        expect((await edgeOf(page, C.id)).fromPoint).toEqual({ x: 250, y: 100 });
+        // 向きを変える（斜め下へ）: B は付いていく
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 500, y: 400 });
+        await expect.poll(async () => (await edgeOf(page, B.id)).fromPoint).toEqual({ x: 500, y: 400 });
+        // 1 回の undo で前の形（B も前の所）
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => (await edgeOf(page, A)).toPoint).toEqual({ x: 600, y: 100 });
+        expect((await edgeOf(page, B.id)).fromPoint).toEqual({ x: 600, y: 100 });
+        // 縮める（C の所より短く）: C は動いた端へ寄る（印は付かない）・B は付いていく
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 200, y: 100 });
+        await expect.poll(async () => (await edgeOf(page, A)).toPoint).toEqual({ x: 200, y: 100 });
+        expect((await edgeOf(page, C.id)).fromOn).toEqual({ edge: A, t: 1 });
+        expect((await edgeOf(page, C.id)).fromPoint).toEqual({ x: 200, y: 100 });
+        expect((await edgeOf(page, B.id)).fromPoint).toEqual({ x: 200, y: 100 });
+        // また伸ばす: B は付いていき、縮められて端へ寄った C はついていかない（途中に付けた扱いのまま）
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 700, y: 100 });
+        await expect.poll(async () => (await edgeOf(page, A)).toPoint).toEqual({ x: 700, y: 100 });
+        expect((await edgeOf(page, B.id)).fromPoint).toEqual({ x: 700, y: 100 });
+        expect((await edgeOf(page, C.id)).fromPoint).toEqual({ x: 200, y: 100 });
     });
 });

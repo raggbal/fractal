@@ -23,6 +23,8 @@ import { classifyCanvasFileSrc } from '../../../src/shared/notes-canvas-host';
 import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import { collectMdLinks } from './md';
 import { canvasPathOf } from './notes';
+// spec 20261211-1033-db-relations-two-way: DB リンクのつながり（outline.relations）を Fractal と同じ正典で読む（L-20261027-mcp-mirror-drift）
+import { readRelations, relationsPathOf, findDanglingPairs, outPathOf, readOutSummary, ledgerItems } from '../../../src/shared/outline-relations';
 
 const canvasModel = canvasModelCjs as {
     parseCanvas(text: string): { ok: boolean; canvas: { version?: unknown } | null; readOnly: boolean; error?: string };
@@ -39,7 +41,9 @@ const FLAT_PAGE_DIR = '.';
 function isFile(p: string): boolean { try { return fs.statSync(p).isFile(); } catch { return false; } }
 function isDir(p: string): boolean { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
 
-export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; findings: Finding[]; orphans: { absPath: string; relPath: string; type: string }[] }> {
+export interface DanglingSummary { relId: string; a: string; b: string; count: number; oldestMissingSince?: string }
+
+export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; findings: Finding[]; orphans: { absPath: string; relPath: string; type: string }[]; danglingPairs?: DanglingSummary[] }> {
     const noteDir = path.resolve(noteDirIn);
     const findings: Finding[] = [];
     const add = (level: Level, check: string, message: string, file?: string) => findings.push({ level, check, message, ...(file ? { file } : {}) });
@@ -233,6 +237,44 @@ export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; f
         }
     }
 
+    // ── DB リンクのつながり（outline.relations — spec 20261211-1033）: 読めるか・両側の .out と列・見つからない組（Fractal の
+    // Clean Unused Files で消せる。消さなければ 30 日で消える — D5）。判定は Fractal と同じ正典（findDanglingPairs）──
+    const danglingPairs: DanglingSummary[] = [];
+    try {
+        const rel = readRelations(noteDir);
+        if (rel.status === 'broken') {
+            add('ERROR', 'relations', `outline.relations cannot be read (${rel.error ?? 'invalid'}) — Fractal shows "cannot read" in DB link columns and never overwrites it`, relationsPathOf(noteDir));
+        } else if (rel.status === 'ok') {
+            const ledger = ledgerItems(noteDir);
+            for (const [relId, r] of Object.entries(rel.data.relations)) {
+                for (const side of ['a', 'b'] as const) {
+                    const sd = r[side];
+                    const p = outPathOf(noteDir, sd.outId);
+                    const sum = p ? readOutSummary(p) : undefined;
+                    if (sum === null && (!ledger || Object.prototype.hasOwnProperty.call(ledger, sd.outId))) {
+                        // 台帳にはある（同期の途中・iCloud が置き換えた等）・台帳が読めない: Fractal も組を数えない（見つからない組にしない — D5）
+                        add('WARN', 'relations', `DB link ${relId}: ${sd.outId}.out (side ${side}) is not on disk but ${ledger ? 'is in outline.note' : 'outline.note cannot be read'} — its pairs are not checked`, relationsPathOf(noteDir));
+                    } else if (sum === null) {
+                        add('WARN', 'relations', `DB link ${relId}: ${sd.outId}.out (side ${side}) does not exist — all its pairs point to missing nodes`, relationsPathOf(noteDir));
+                    } else if (sum === undefined) {
+                        add('WARN', 'relations', `DB link ${relId}: ${sd.outId}.out (side ${side}) cannot be read — its pairs are not checked`, p || undefined);
+                    } else if (!sum.columns.some((c) => c && c.id === sd.columnId && c.type === 'dblink' && c.relation === relId && c.side === side)) {
+                        add('INFO', 'relations', `DB link ${relId}: ${sd.outId}.out has no column ${sd.columnId} (side ${side}) — Fractal adds it again when the outline is opened`, p || undefined);
+                    }
+                }
+            }
+            const d = findDanglingPairs(noteDir);
+            for (const x of d.relations) {
+                const since = x.pairs.map((p) => p.missingSince).filter((v): v is string => typeof v === 'string').sort()[0];
+                const label = (s: { title: string; columnName: string }) => (s.columnName ? `${s.title}.${s.columnName}` : s.title);
+                danglingPairs.push({ relId: x.relId, a: label(x.a), b: label(x.b), count: x.pairs.length, ...(since ? { oldestMissingSince: since } : {}) });
+                add('INFO', 'relations', `DB link ${x.relId} (${label(x.a)} ⇄ ${label(x.b)}): ${x.pairs.length} pair(s) point to missing nodes — removed after 30 days, or now with Fractal's Clean Unused Files`, relationsPathOf(noteDir));
+            }
+        }
+    } catch (e: any) {
+        add('WARN', 'relations', `checking outline.relations failed: ${e?.message || e}`);
+    }
+
     // ── md の参照（page md / md item から subpage を再帰でたどる） ──
     const visited = new Set<string>();
     const queue = [...new Set(liveMd.map((p) => path.resolve(p)))];
@@ -280,7 +322,7 @@ export async function runDoctor(noteDirIn: string): Promise<{ noteDir: string; f
         }
         add('INFO', 'orphans', `unreferenced (${o.type}): ${o.relPath}`, o.absPath);
     }
-    return { noteDir, findings, orphans };
+    return { noteDir, findings, orphans, ...(danglingPairs.length ? { danglingPairs } : {}) };
 }
 
 export function statusOf(findings: Finding[]): 'errors' | 'warnings' | 'clean' | 'info' {

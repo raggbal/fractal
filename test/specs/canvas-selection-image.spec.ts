@@ -671,6 +671,47 @@ test.describe('キャンバスの選んだものを画像に（spec 20261208-121
         expect(written).toContain('xlink:href="data:image/png;base64,');
         await expect(notice(page)).toHaveText('Saved the image (board.svg).');
     });
+
+    test('CLL-AC-4: 線に付いた線を選んだ所の画像（保存の SVG・PNG）でも、付いた端は相手の線の上の位置で描く（相手の線を選んでいなくても — ファイルの古い点ではなく、縦の線・曲線の上の割合の所。範囲もその位置で）', async ({ page }) => {
+        await setup(page, {
+            version: 3, id: 'c', title: '付いた線', items: [],
+            edges: [
+                { id: 'l', fromPoint: { x: 100, y: 100 }, toPoint: { x: 100, y: 500 }, toEnd: 'none' },
+                { id: 'cv', fromPoint: { x: 400, y: 100 }, toPoint: { x: 600, y: 400 }, route: 'curve', toEnd: 'none' },
+                // ファイルの点は古い値（古い版で書き換わった — つながりが勝つ: D1）
+                { id: 'm', fromPoint: { x: 5, y: 5 }, toPoint: { x: 7, y: 7 }, fromOn: { edge: 'l', t: 0.25 }, toOn: { edge: 'cv', t: 0.5 } },
+            ],
+        });
+        const want = await page.evaluate(() => {
+            const w = window as any;
+            const g = w.CanvasRender.edgeGeometries(w.FractalCanvas.getDoc());
+            return { from: { x: g.m.x1, y: g.m.y1 }, to: { x: g.m.x2, y: g.m.y2 }, cv: w.CanvasModel.edgeShapePointAt(g.cv, 0.5) };
+        });
+        expect(want.from).toEqual({ x: 100, y: 200 });
+        expect(Math.hypot(want.to.x - want.cv.x, want.to.y - want.cv.y)).toBeLessThan(1e-9);
+        await clickEdge(page, 'm');
+        expect(await selection(page)).toEqual({ items: [], edges: ['m'] });
+        await chooseFromMore(page, 'save-image');
+        const m = await lastExport(page);
+        const got = await page.evaluate((text) => {
+            const d = new DOMParser().parseFromString(text, 'image/svg+xml');
+            const path = d.querySelector('g[data-edge-id="m"] path');
+            const nums = ((path && path.getAttribute('d')) || '').match(/-?\d+(\.\d+)?(e-?\d+)?/g) || [];
+            return { edges: Array.from(d.querySelectorAll('g[data-edge-id]')).map((g) => g.getAttribute('data-edge-id')), nums: nums.map(Number), viewBox: d.documentElement.getAttribute('viewBox') };
+        }, m.svg);
+        // 選んだ線だけ（相手の線は選んでいない — 入れない）。線の始まり・終わりは付いた端の位置
+        expect(got.edges).toEqual(['m']);
+        expect(got.nums[0]).toBeCloseTo(want.from.x, 3);
+        expect(got.nums[1]).toBeCloseTo(want.from.y, 3);
+        expect(got.nums[got.nums.length - 2]).toBeCloseTo(want.to.x, 3);
+        expect(got.nums[got.nums.length - 1]).toBeCloseTo(want.to.y, 3);
+        // 範囲（viewBox）も付いた端の位置から（古い点 (5, 5) を含まない）
+        const [vx, vy, vw, vh] = String(got.viewBox).split(' ').map(Number);
+        expect(vx).toBeGreaterThan(50);
+        expect(vy).toBeGreaterThan(150);
+        expect(vx + vw).toBeGreaterThanOrEqual(Math.floor(want.to.x));
+        expect(vy + vh).toBeLessThan(400);
+    });
 });
 
 /** vscode.Uri.file の代わり（scheme・path・fsPath・with） */

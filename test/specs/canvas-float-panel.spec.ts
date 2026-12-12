@@ -120,7 +120,8 @@ const ORDER = ['s', 'p', 't', 'i', 'u', 'f', 'l', 'd'];
 // 'edge-route'（線の形 — 直線・折れ線・曲線）は spec 20261207-1140-canvas-lines D6 で足した（切り替えは canvas-lines.spec.ts の LN-AC-5）
 // 'more'（「…」— 画像としてコピー・画像として保存…）は spec 20261208-1211-canvas-selection-image D1 で足した（どの種類にも。読み取り専用では出さない —
 // 中身は canvas-selection-image.spec.ts の CSI-AC-2）
-const EDGE_OPS = ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'delete', 'more'];
+// 'edge-bend'（形 — 自動 / 手動）は spec 20261211-1925-canvas-line-bend-points D2 で足した（切り替えは canvas-line-bend-points.spec.ts の CBP-AC-2）
+const EDGE_OPS = ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-bend', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'delete', 'more'];
 
 test.describe('浮くパネル（round2 D14）', () => {
     test('R2-AC-10: 選ぶと選んだものの上に浮くパネルが出て、付箋・図形・テキスト・画像・フレーム・リンクカード・ファイルのカード・線・混ざった複数でそれぞれできる操作だけが並ぶ（名前は aria-label と tooltip）', async ({ page }) => {
@@ -136,7 +137,8 @@ test.describe('浮くパネル（round2 D14）', () => {
             ['テキスト', () => clickItem(page, 't'), ['front', 'back', 'delete', 'more']],
             ['画像', () => clickItem(page, 'i'), ['front', 'back', 'delete', 'more']],
             ['この版が知らない種類（round2 D2: 重なり順と削除だけ）', () => clickItem(page, 'u'), ['front', 'back', 'delete', 'more']],
-            ['フレーム', () => clickFrame(page, 'f'), ['rename', 'delete', 'more']],
+            // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角・色・線の種類（アイコンを外すは角のアイコンのあるフレームだけ）
+            ['フレーム', () => clickFrame(page, 'f'), ['frame-corner', 'frame-color', 'frame-line', 'rename', 'delete', 'more']],
             ['リンクカード', () => clickItem(page, 'l'), ['open', 'open-tab', 'delete', 'more']],
             // spec 20261211-0047-canvas-sidepanel-open D1: ファイルのカードにも「新しいタブで開く」（サイドパネルは Notes だけ — このハーネスは VS Code 単体の口）
             ['ファイルのカード', () => clickItem(page, 'd'), ['open', 'open-tab', 'delete', 'more']],
@@ -178,13 +180,14 @@ test.describe('浮くパネル（round2 D14）', () => {
         await expect(opBtn(page, 'shape')).toHaveAttribute('aria-haspopup', 'true');
         await expect(opBtn(page, 'shape').locator('svg')).toHaveAttribute('data-shape', 'rect');
         await clickFrame(page, 'f');
-        expect(await panelLabels(page)).toEqual(['名前を変える', '削除', 'ほかの操作']);
+        expect(await panelLabels(page)).toEqual(['角', '色', '線の種類', '名前を変える', '削除', 'ほかの操作']);   // spec 20261211-1911 D2
         await clickItem(page, 'l');
         expect(await panelLabels(page)).toEqual(['開く', '新しいタブで開く', '削除', 'ほかの操作']);
         await clickItem(page, 'd');
         expect(await panelLabels(page)).toEqual(['開く', '新しいタブで開く', '削除', 'ほかの操作']);
         await clickEdge(page, 'e1');
-        expect(await panelLabels(page)).toEqual(['始点の矢印', '終点の矢印', '矢印の向きを反対にする', '線の形', '線の種類', '太さ', '色', 'ラベルを編集', '削除', 'ほかの操作']);
+        // 「形（自動 / 手動）」は spec 20261211-1925-canvas-line-bend-points D2
+        expect(await panelLabels(page)).toEqual(['始点の矢印', '終点の矢印', '矢印の向きを反対にする', '線の形', '形（自動 / 手動）', '線の種類', '太さ', '色', 'ラベルを編集', '削除', 'ほかの操作']);
         // 始点・終点の矢じりは形の選択肢のボタン（今の形の見本 — 始点なし・終点に矢印。spec 20261207-1142-canvas-shapes-uml D5）
         await expect(opBtn(page, 'edge-start-arrow')).toHaveAttribute('aria-haspopup', 'true');
         await expect(opBtn(page, 'edge-start-arrow').locator('svg')).toHaveAttribute('data-head', 'none');

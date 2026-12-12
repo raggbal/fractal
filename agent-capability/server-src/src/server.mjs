@@ -186,7 +186,7 @@ async function startServer() {
             maxBodyChars: N('md の本文の最大文字数（既定 400000。超えたら truncated: true）'),
         },
         annotations: { readOnlyHint: true },
-    }, async (a) => json(toolGet(a)));
+    }, async (a) => json(await toolGet(a, { registeredFolders: registeredNoteFolders })));
 
     reg('fractal_search', {
         description: 'Fractal の outline ノード / page md / ルート md / キャンバスの文字（付箋・テキスト・図形・フレームの名前・矢印のラベル・タイトル。kind: "canvas"・canvasPath・matches[].itemId = 当たった item / 矢印の id）/ 添付ファイル（PDF / Office / テキストの中身も）を横断検索し、JSON で返す。全フィルタは AND（note → outliner → md(H1) → 行）。tags / checked / outlineName / h1 を指定すれば query は省略できる（キャンバスは query があるときだけ・outlineName / h1 を指定したら対象外）。',

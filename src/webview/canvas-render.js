@@ -424,7 +424,73 @@
             var finfo = ctx.fileInfo ? ctx.fileInfo[it.src] : null;
             s += '|' + (it.name || '') + '|' + (it.size === undefined ? '' : it.size) + '|' + (finfo ? JSON.stringify(finfo) : 'pending');
         }
+        // spec 20261211-1911-canvas-frame-style-icon-frame D3: フレームの角・色（線・中）・線の種類・角のアイコン（画像の基点が変われば角のアイコンも）
+        if (it.type === 'frame') {
+            s += '|' + JSON.stringify([it.corner, it.stroke, it.fill, it.lineStyle, it.icon, typeof it.color === 'string' ? null : it.color]) + '|' + (ctx.imageBaseUri || '');
+        }
         return s;
+    }
+
+    /** #rgb / #rrggbb を、その色の a の不透明度の rgba() にする（形が違えば null） */
+    function hexToRgba(hex, a) {
+        var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex || ''));
+        if (!m) { return null; }
+        var h = m[1].length === 3 ? m[1].replace(/(.)/g, '$1$1') : m[1];
+        return 'rgba(' + parseInt(h.slice(0, 2), 16) + ', ' + parseInt(h.slice(2, 4), 16) + ', ' + parseInt(h.slice(4, 6), 16) + ', ' + a + ')';
+    }
+
+    /** spec 20261211-1911-canvas-frame-style-icon-frame D3: フレームの中の「薄くした色」の不透明度（色の 12% — 白と混ぜない: 暗いテーマでも同じ考えで見える） */
+    var FRAME_TINT_ALPHA = 0.12;
+
+    /**
+     * spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの線・中の描く色（v = 正典 CanvasModel.frameStyle の stroke / fill）。'none' は
+     * 'none'（線なし / 透明）、hex にできれば hex。色名の形でもこの版のパレットに無い名前（新しい版の色名）は、その欄が無いのと同じにまとめての
+     * color の色（frameStyle の決まり — 知らない値は color へ）、それもパレットに無ければ null（= 既定の色）。描画・ミニマップ・浮くパネルの色の丸・
+     * 「ほかの色…」の始めの色で同じ
+     */
+    function frameColorHex(v, it) {
+        if (v === 'none') { return 'none'; }
+        var M0 = window.CanvasModel;
+        return colorHex(v) || (it && M0 && typeof M0.frameColorValue === 'function' ? colorHex(M0.frameColorValue(it.color, false)) : null);
+    }
+
+    /**
+     * spec 20261211-1911-canvas-frame-style-icon-frame D3: フレームの見た目（読み方は正典 CanvasModel.frameStyle）— 角（data-frame-corner）・
+     * 線の種類（data-frame-line）・線の色（data-frame-stroke + --canvas-frame-stroke / 線なし = 'none'）・中の色（data-frame-fill +
+     * --canvas-frame-fill = 色の FRAME_TINT_ALPHA の rgba / 透明 = 'none'）・左上の角のアイコン（.canvas-frame-badge — 32 × 32 の world の
+     * 枠の中の img。フレームの一部 — canvas.css: 押すとフレームを選ぶ）。色はパレットの名前・#rrggbb を検査した hex だけ（frameColorHex — パレットに
+     * 無い名前はその欄が無いのと同じに color の色、それも無ければ既定の色）。欄の無いフレームには何も付けない（今の見た目のまま — canvas.css の既定）
+     */
+    function applyFrameLook(node, it, ctx) {
+        ['data-frame-corner', 'data-frame-line', 'data-frame-stroke', 'data-frame-fill'].forEach(function (a) { node.removeAttribute(a); });
+        node.style.removeProperty('--canvas-frame-stroke');
+        node.style.removeProperty('--canvas-frame-fill');
+        var M0 = window.CanvasModel;
+        var st = M0 && typeof M0.frameStyle === 'function' ? M0.frameStyle(it) : null;
+        if (!st) { return; }
+        if (st.corner === 'square') { node.setAttribute('data-frame-corner', 'square'); }
+        if (st.lineStyle === 'solid') { node.setAttribute('data-frame-line', 'solid'); }
+        var sh = frameColorHex(st.stroke, it);
+        if (sh === 'none') { node.setAttribute('data-frame-stroke', 'none'); }
+        else if (sh) { node.setAttribute('data-frame-stroke', 'color'); node.style.setProperty('--canvas-frame-stroke', sh); }
+        var fh = frameColorHex(st.fill, it);
+        if (fh === 'none') { node.setAttribute('data-frame-fill', 'none'); }
+        else {
+            var ft = hexToRgba(fh, FRAME_TINT_ALPHA);
+            if (ft) { node.setAttribute('data-frame-fill', 'color'); node.style.setProperty('--canvas-frame-fill', ft); }
+        }
+        var url = st.icon ? resolveImageSrc(st.icon.src, ctx.imageBaseUri) : '';
+        if (url) {
+            var badge = el('div', 'canvas-frame-badge');
+            var img = el('img', 'canvas-frame-badge-img');
+            img.setAttribute('draggable', 'false');
+            img.setAttribute('alt', '');
+            // 書き出し（exportImg）が埋め込む画像を引く src（item の src ではなく角のアイコンの src — D5）
+            img.setAttribute('data-canvas-src', st.icon.src);
+            img.src = url;
+            badge.appendChild(img);
+            node.appendChild(badge);
+        }
     }
 
     function buildItemContent(node, it, ctx) {
@@ -477,6 +543,7 @@
             var label = el('div', 'canvas-frame-label canvas-item-text');
             label.textContent = it.text || '';
             node.appendChild(label);
+            applyFrameLook(node, it, ctx);   // spec 20261211-1911-canvas-frame-style-icon-frame D3
         } else if (it.type === 'image') {
             var url = resolveImageSrc(it.src, ctx.imageBaseUri);
             if (url) {
@@ -651,6 +718,12 @@
         if (geo.kind === 'cubic') {
             return 'M' + geo.x1 + ',' + geo.y1 + ' C' + geo.c1x + ',' + geo.c1y + ' ' + geo.c2x + ',' + geo.c2y + ' ' + geo.x2 + ',' + geo.y2;
         }
+        // spec 20261211-1925-canvas-line-bend-points: 手動の曲線（曲がり点をなめらかに通る 3 次ベジェの並び — 正典 CanvasModel の kind 'spline'）
+        if (geo.kind === 'spline' && geo.segs && geo.segs.length) {
+            return 'M' + geo.x1 + ',' + geo.y1 + geo.segs.map(function (s) {
+                return ' C' + s.c1x + ',' + s.c1y + ' ' + s.c2x + ',' + s.c2y + ' ' + s.x2 + ',' + s.y2;
+            }).join('');
+        }
         return geo.curved
             ? 'M' + geo.x1 + ',' + geo.y1 + ' Q' + geo.cx + ',' + geo.cy + ' ' + geo.x2 + ',' + geo.y2
             : 'M' + geo.x1 + ',' + geo.y1 + ' L' + geo.x2 + ',' + geo.y2;
@@ -819,8 +892,11 @@
 
     /**
      * 選んだ線が 1 本だけ（item は選んでいない）なら、その両端に丸を出す（spec 20261207-1140-canvas-lines D5: ドラッグで付け直し・
-     * 引きはがし — canvas.js の 'edge-end'）。付いている端は塗った丸、点の端は白い丸。位置は線の端（正典 edgeGeometries の形）。
-     * 線を引くモード（ctx.lineMode — D4）の間は出さない（引いたばかりの線の端から次の線を引くと、前の線の端を動かしてしまう）
+     * 引きはがし — canvas.js の 'edge-end'）。付いている端（item・線 — spec 20261211-1333-canvas-line-to-line）は塗った丸、点の端は白い丸。
+     * 位置は線の端（正典 edgeGeometries の形）。
+     * 線を引くモード（ctx.lineMode — D4）の間は出さない（引いたばかりの線の端から次の線を引くと、前の線の端を動かしてしまう）。
+     * ctx.hideEdgeEnd = { id, which }（canvas.js — 端の丸を線に吸い付けている間）の端の丸は出さない（付く所の小さな丸を隠さない —
+     * spec 20261211-1333-canvas-line-to-line D6）
      */
     function renderEdgeEndHandles(overlay, doc, ctx) {
         var eids = Object.keys(ctx.selectedEdges || {});
@@ -829,10 +905,15 @@
         for (var i = 0; i < (doc.edges || []).length; i++) { if (doc.edges[i].id === eids[0]) { e = doc.edges[i]; break; } }
         var geo = e ? edgeGeometries(doc)[e.id] : null;
         if (!geo) { return; }
-        var hint = (ctx.messages && ctx.messages.canvasEdgeEndHint) || 'Drag onto an item to attach, or onto empty space to detach';
+        renderEdgeBendHandles(overlay, e, geo, ctx);   // spec 20261211-1925-canvas-line-bend-points D3（端の丸より奥 — 先に置く）
+        var hint = (ctx.messages && ctx.messages.canvasEdgeEndHint) || 'Drag onto an item or a line to attach, or onto empty space to detach (hold Option (Alt) to skip lines)';
         var M = window.CanvasModel;
+        // spec 20261211-1333-canvas-line-to-line D6: 線に付いた端も付いている端（塗った丸）— 相手の線が無い・輪の端は点の端（白い丸 — 点として描く）
+        var onT = M.lineEndTargets ? M.lineEndTargets(doc, e) : { from: null, to: null };
+        var hide = ctx.hideEdgeEnd && String(ctx.hideEdgeEnd.id) === String(e.id) ? ctx.hideEdgeEnd.which : null;
         [['from', geo.x1, geo.y1], ['to', geo.x2, geo.y2]].forEach(function (p) {
-            var attached = !M.isPointEnd(e, p[0]);
+            if (p[0] === hide) { return; }
+            var attached = !M.isPointEnd(e, p[0]) || !!onT[p[0]];
             var h = el('div', 'canvas-edge-handle canvas-edge-handle--' + p[0] + (attached ? ' canvas-edge-handle--attached' : ''));
             h.setAttribute('data-edge-id', e.id);
             h.setAttribute('data-end', p[0]);
@@ -840,6 +921,48 @@
             h.style.left = p[1] + 'px';
             h.style.top = p[2] + 'px';
             overlay.appendChild(h);
+        });
+    }
+
+    /** spec 20261211-1925-canvas-line-bend-points D3: 区間の真ん中の青い点を出す区間の画面の長さの下限（px — 短い区間の点は端・曲がり点の丸に重なる） */
+    var BEND_MID_MIN_PX = 24;
+
+    /**
+     * spec 20261211-1925-canvas-line-bend-points D3: 手動の線を 1 本だけ選んでいるとき（renderEdgeEndHandles — 読み取り専用・線を引くモード・
+     * ラベルの編集の間は出さない）、曲がり点の白い丸（.canvas-edge-bend — data-index = points の位置。直線・曲線だけ）と区間の真ん中の小さな
+     * 青い点（.canvas-edge-bend-mid — data-index = 足す所の points の位置 / 直角の線は描いている形の区間の番号・data-axis = 'h' | 'v'）を出す
+     * （位置・どれを出すかは正典 CanvasModel.edgeBendHandles）。自動の線には出さない。画面で BEND_MID_MIN_PX より短い区間の青い点は出さない
+     * （ctx.viewScale = 今の倍率）。ctx.hideBendMids = true（曲がり点・区間をドラッグしている間 — 動かしている形の青い点は出さない）
+     */
+    function renderEdgeBendHandles(overlay, e, geo, ctx) {
+        var M = window.CanvasModel;
+        if (!M || typeof M.edgeBendHandles !== 'function' || !M.isManualEdge(e)) { return; }
+        var hs = M.edgeBendHandles(geo, e), msgs = ctx.messages || {};
+        var minLen = BEND_MID_MIN_PX / (ctx.viewScale > 0 ? ctx.viewScale : 1);
+        var pointHint = msgs.canvasEdgeBendPointHint || 'Drag to move the bend point (hold Shift to snap to 0°, 45° or 90°). Double-click to delete it';
+        var addHint = msgs.canvasEdgeBendAddHint || 'Drag to add a bend point';
+        var segHint = msgs.canvasEdgeSegmentHint || 'Drag to move this segment in parallel';
+        if (!ctx.hideBendMids) {
+            hs.mids.forEach(function (m) {
+                if (!(m.len >= minLen)) { return; }
+                var d = el('div', 'canvas-edge-bend-mid' + (hs.elbow ? ' canvas-edge-bend-mid--segment' : ''));
+                d.setAttribute('data-edge-id', e.id);
+                d.setAttribute('data-index', String(m.index));
+                if (m.axis) { d.setAttribute('data-axis', m.axis); }
+                d.setAttribute('title', hs.elbow ? segHint : addHint);
+                d.style.left = m.x + 'px';
+                d.style.top = m.y + 'px';
+                overlay.appendChild(d);
+            });
+        }
+        hs.bends.forEach(function (b) {
+            var c = el('div', 'canvas-edge-bend');
+            c.setAttribute('data-edge-id', e.id);
+            c.setAttribute('data-index', String(b.index));
+            c.setAttribute('title', pointHint);
+            c.style.left = b.x + 'px';
+            c.style.top = b.y + 'px';
+            overlay.appendChild(c);
         });
     }
 
@@ -973,7 +1096,9 @@
         var oy = (H - (maxY - minY) * s) / 2 - minY * s;
         items.forEach(function (it) {
             var hex = colorHex(it.color);
-            g.fillStyle = it.type === 'frame' ? 'rgba(128,128,128,0.15)' : (hex || 'rgba(128,128,128,0.6)');
+            // spec 20261211-1911-canvas-frame-style-icon-frame D3: フレームは中の色があればその色を薄く（無ければ・透明なら今までの薄い灰色）
+            var frameFill = it.type === 'frame' && typeof M.frameStyle === 'function' ? hexToRgba(frameColorHex(M.frameStyle(it).fill, it), 0.3) : null;
+            g.fillStyle = it.type === 'frame' ? (frameFill || 'rgba(128,128,128,0.15)') : (hex || 'rgba(128,128,128,0.6)');
             // 図形は形のまま（spec 20261207-1142-canvas-shapes-uml — 本体と同じ shapeGeometry。Path2D が無い環境・小さすぎる図形は四角）
             if (it.type === 'shape' && typeof Path2D === 'function' && it.w * s >= 3 && it.h * s >= 3 && minimapShape(g, it, s, ox, oy, hex)) { return; }
             g.fillRect(it.x * s + ox, it.y * s + oy, Math.max(1, it.w * s), Math.max(1, it.h * s));
@@ -990,6 +1115,10 @@
             g.moveTo(q.x1 * s + ox, q.y1 * s + oy);
             if (q.kind === 'poly') { q.pts.slice(1).forEach(function (p) { g.lineTo(p.x * s + ox, p.y * s + oy); }); }
             else if (q.kind === 'cubic') { g.bezierCurveTo(q.c1x * s + ox, q.c1y * s + oy, q.c2x * s + ox, q.c2y * s + oy, q.x2 * s + ox, q.y2 * s + oy); }
+            else if (q.kind === 'spline' && q.segs) {
+                // 手動の曲線（spec 20261211-1925-canvas-line-bend-points — 本体と同じ形）
+                q.segs.forEach(function (sg) { g.bezierCurveTo(sg.c1x * s + ox, sg.c1y * s + oy, sg.c2x * s + ox, sg.c2y * s + oy, sg.x2 * s + ox, sg.y2 * s + oy); });
+            }
             else if (q.curved) { g.quadraticCurveTo(q.cx * s + ox, q.cy * s + oy, q.x2 * s + ox, q.y2 * s + oy); }
             else { g.lineTo(q.x2 * s + ox, q.y2 * s + oy); }
             g.stroke();
@@ -999,6 +1128,118 @@
         g.lineWidth = 1.5;
         g.strokeRect(viewRect.x * s + ox, viewRect.y * s + oy, viewRect.w * s, viewRect.h * s);
         return { scale: s, ox: ox, oy: oy };
+    }
+
+    // ── アイコンのいちばん多い色（spec 20261211-1911-canvas-frame-style-icon-frame D4 — 「フレームにする」の色）──
+    //   host が読んだ画像（data URL — 同じ origin なので canvas が汚れず画素を読める。webview の画像の URL は別 origin で読めない）を小さな canvas に
+    //   描いて数える: 白・透明・灰色に近い色（黒も）を除き、近い色をまとめた（成分ごとに 16 段）中でいちばん画素の多いまとまりの平均の色。白に近い
+    //   淡い色（DOMINANT_PALE_LUMINANCE — 白の地で線・中の 12% が見えない）は、ほかの色の画素が十分あればそちらのまとまりを選ぶ（淡い色しか無い
+    //   ときだけ淡い色）。色の画素が少なすぎる（白黒・灰色だけのアイコン）なら null（= 既定の色）。画素を読めない SVG（読み込めない・canvas が
+    //   汚れた）は中の fill / stroke / stop-color の色を数える（書かれた回数 — 面積は分からない。淡い色は同じく後回し）
+
+    /** 数える画像の大きさ（長い辺の画素 — 小さなアイコンは元の大きさのまま） */
+    var DOMINANT_SAMPLE_PX = 64;
+    /** これより透明な画素は数えない（縁のなめらかにした所 — 色が背景の透明と混ざる） */
+    var DOMINANT_MIN_ALPHA = 200;
+    /** いちばん大きい成分といちばん小さい成分の差がこれより小さい = 灰色に近い（白・黒も） */
+    var DOMINANT_MIN_CHROMA = 40;
+    /** どの成分もこれ以上 = 白に近い */
+    var DOMINANT_WHITE_MIN = 225;
+    /** 色の画素が不透明な画素のこの割合より少なければ「色が取れない」（灰色のアイコンの小さな色の点・縁の端数） */
+    var DOMINANT_MIN_SHARE = 0.02;
+    /**
+     * 相対輝度（WCAG — 0〜1）がこれより大きい色 = 白に近い淡い色（白の地とのコントラストが 1.6 : 1 に届かない — 明るいテーマで線も中の 12% も
+     * ほとんど見えない。例 Azure の #c8e6fb・#50e6ff。AWS のアイコン 1842 件の色はどれも 0.3 以下で変わらない — 2026-12-11 に数えた）。ほかの色の
+     * 画素が DOMINANT_MIN_SHARE あればそちらを選ぶ
+     */
+    var DOMINANT_PALE_LUMINANCE = 0.6;
+
+    /** 白・灰色（黒も）に近くない色か（0〜255 の成分） */
+    function isColorfulRgb(r, g, b) {
+        var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+        return mx - mn >= DOMINANT_MIN_CHROMA && mn < DOMINANT_WHITE_MIN;
+    }
+
+    /** 白に近い淡い色か（0〜255 の成分 — 相対輝度が DOMINANT_PALE_LUMINANCE より大きい） */
+    function isPaleRgb(r, g, b) {
+        var lin = function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) > DOMINANT_PALE_LUMINANCE;
+    }
+
+    /**
+     * 画素（RGBA の並び — getImageData の data）でいちばん多い色 '#rrggbb'（白・透明・灰色に近い色を除く。淡い色はほかの色の画素が十分あれば
+     * 後回し — まとまりの淡さはまとまりの真ん中の色で決める）。取れなければ null
+     */
+    function dominantColorOfPixels(data) {
+        var buckets = Object.create(null), opaque = 0, colorful = 0, strong = 0, best = null, bestStrong = null;
+        for (var i = 0; i + 3 < data.length; i += 4) {
+            if (data[i + 3] < DOMINANT_MIN_ALPHA) { continue; }
+            opaque++;
+            var r = data[i], g = data[i + 1], b = data[i + 2];
+            if (!isColorfulRgb(r, g, b)) { continue; }
+            colorful++;
+            var k = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+            var c = buckets[k] || (buckets[k] = { n: 0, r: 0, g: 0, b: 0, pale: isPaleRgb(((r >> 4) << 4) + 8, ((g >> 4) << 4) + 8, ((b >> 4) << 4) + 8) });
+            c.n++; c.r += r; c.g += g; c.b += b;
+            if (!best || c.n > best.n) { best = c; }
+            if (!c.pale) {
+                strong++;
+                if (!bestStrong || c.n > bestStrong.n) { bestStrong = c; }
+            }
+        }
+        var min = Math.max(1, opaque * DOMINANT_MIN_SHARE);
+        if (!best || colorful < min) { return null; }
+        var pick = bestStrong && strong >= min ? bestStrong : best;
+        return '#' + hex2(pick.r / pick.n) + hex2(pick.g / pick.n) + hex2(pick.b / pick.n);
+    }
+
+    /**
+     * SVG の文字の中の色（fill / stroke / stop-color の #hex・rgb()）でいちばん多く書かれている色（白・透明・灰色に近い色を除く。淡い色はほかの
+     * 色があれば後回し）。無ければ null
+     */
+    function svgDominantColor(text) {
+        var counts = Object.create(null), best = null, bestStrong = null, m;
+        var re = /(?:fill|stroke|stop-color)\s*[:=]\s*["']?\s*(#[0-9a-f]{6}\b|#[0-9a-f]{3}\b|rgba?\([^)]*\))/gi;
+        var s = String(text || '');
+        while ((m = re.exec(s)) !== null) {
+            var c = parseCssColor(m[1]);
+            if (!c || c.a < 0.5) { continue; }
+            var r = parseInt(c.hex.slice(1, 3), 16), g = parseInt(c.hex.slice(3, 5), 16), b = parseInt(c.hex.slice(5, 7), 16);
+            if (!isColorfulRgb(r, g, b)) { continue; }
+            counts[c.hex] = (counts[c.hex] || 0) + 1;
+            if (!best || counts[c.hex] > counts[best]) { best = c.hex; }
+            if (!isPaleRgb(r, g, b) && (!bestStrong || counts[c.hex] > counts[bestStrong])) { bestStrong = c.hex; }
+        }
+        return bestStrong || best;
+    }
+
+    /**
+     * 画像（data URL）のいちばん多い色 '#rrggbb' | null（Promise — 失敗しても reject しない）。SVG は画素を読めなければ中の色を数える
+     */
+    function imageDominantColor(dataUrl) {
+        return new Promise(function (resolve) {
+            var url = String(dataUrl || '');
+            if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(url)) { resolve(null); return; }
+            var svgText = null, sm = /^data:image\/svg\+xml;base64,(.*)$/i.exec(url);
+            if (sm) { try { svgText = atob(sm[1]); } catch (e) { svgText = null; } }
+            var fallback = function () { resolve(svgText !== null ? svgDominantColor(svgText) : null); };
+            var img = new Image();
+            img.onload = function () {
+                try {
+                    var nw = img.naturalWidth || DOMINANT_SAMPLE_PX, nh = img.naturalHeight || DOMINANT_SAMPLE_PX;
+                    var k = Math.min(1, DOMINANT_SAMPLE_PX / Math.max(nw, nh));
+                    var w = Math.max(1, Math.round(nw * k)), h = Math.max(1, Math.round(nh * k));
+                    var cv = document.createElement('canvas');
+                    cv.width = w; cv.height = h;
+                    var g = cv.getContext('2d', { willReadFrequently: true });
+                    if (!g) { fallback(); return; }
+                    g.drawImage(img, 0, 0, w, h);
+                    resolve(dominantColorOfPixels(g.getImageData(0, 0, w, h).data));
+                } catch (e) { fallback(); }   // canvas が汚れた（読めない）など
+            };
+            img.onerror = fallback;
+            img.src = url;
+        });
     }
 
     // ── 書き出し（spec 20261208-1211-canvas-selection-image D5）──
@@ -1468,13 +1709,15 @@
 
     /**
      * 画像の要素（img）: host が読んだ data URL を埋め込む（object-fit の contain = meet・cover = slice — 箱で切る）。
-     * 読めなかった画像は箱の枠だけ（D3 のエッジケース — 書き出しは続ける。数は X.missing）
+     * 読めなかった画像は箱の枠だけ（D3 のエッジケース — 書き出しは続ける。数は X.missing）。埋め込む画像は item の src、img に
+     * data-canvas-src があればその src（フレームの角のアイコン — spec 20261211-1911-canvas-frame-style-icon-frame D5）
      */
     function exportImg(X, img, cs, it) {
         var r = toWorldRect(X, img.getBoundingClientRect());
         if (!(r.w > 0) || !(r.h > 0)) { return; }
         addBounds(X, r.x, r.y, r.w, r.h);
-        var href = it ? X.imageHref(it.src) : null;
+        var own = img.getAttribute('data-canvas-src');
+        var href = own !== null ? X.imageHref(own) : (it ? X.imageHref(it.src) : null);
         if (typeof href !== 'string' || !EXPORT_IMAGE_HREF.test(href)) {
             X.missing++;
             X.out.push('<rect x="' + fx(r.x + 0.5) + '" y="' + fx(r.y + 0.5) + '" width="' + fx(Math.max(0, r.w - 1)) + '" height="' + fx(Math.max(0, r.h - 1)) +
@@ -1849,6 +2092,11 @@
         rasterizeSvgBlob: rasterizeSvgBlob,
         blobToDataUrl: blobToDataUrl,
         edgeElementOf: edgeElementOf,
-        parseCssColor: parseCssColor
+        parseCssColor: parseCssColor,
+        // spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの線・中の描く色（パレットに無い色名は color へ）。D4: アイコンのいちばん多い色（「フレームにする」）
+        frameColorHex: frameColorHex,
+        imageDominantColor: imageDominantColor,
+        dominantColorOfPixels: dominantColorOfPixels,
+        svgDominantColor: svgDominantColor
     };
 })();

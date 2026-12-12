@@ -29,7 +29,8 @@ test('TC-SET-01 カテゴリの順・日本語の文・欄の種類', () => {
         'theme', 'language', 'fontSize', 'imageMaxWidth', 'toolbarMode', 'showTranslateButtons', 'showOpenInTextEditor',
         'resourceRoots', 'viewerHtmlAllowScripts', 'canvas.iconLibraries',
         'pdfBrowserPath', 'pdfStyles',
-        'awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology',
+        // spec 20261211-1506-s3-auto-sync D1: S3 の自動同期の設定 2 つも AWS のところに出る
+        'awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology', 's3AutoSync', 's3AutoSyncDelay',
         'enableDebugLogging',
     ]);
     // ★ 古い設定（移すために deprecated で残したもの）は出さない

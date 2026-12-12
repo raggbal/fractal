@@ -755,31 +755,32 @@ test.describe('GT-AC-2 drawing, moving and stretching bars', () => {
         await expect(page.locator('.outliner-gantt-drag-tip')).toHaveCount(0);
     });
 
-    test('GT-AC-2 the parent bar comes from its children and is not moved by hand; a parent without dated children uses its own dates', async ({ page }) => {
-        await boot(page, shown(plan({ dates: { p: ['2026-11-01', '2026-11-02'] } })));
+    // spec 20261211-1109 で改めた（D1 / D3）: 前は「親のバーは子から自動で手では動かさない・子に日付が無い親は自分の日付」。今は親は
+    // 自動（日付が無い・印 gantt.auto）か独立（印なしで自分の日付がそろう）で、どちらも手で動かせる（GPF-AC-2）。ここでは自動の親
+    // （plan() の p — 自分の日付なし）が子からとれることだけを見る
+    test('GT-AC-2 an auto parent bar comes from its children (folded ones too) and its table cells show those dates; with no dated children it has no bar (spec 20261211-1109 — a parent is now auto or independent and can be dragged; see its tests)', async ({ page }) => {
+        await boot(page, shown(plan()));
         const parent = barOf(page, 'p');
         await expect(parent).toHaveClass(/is-summary/);
+        await expect(parent).not.toHaveClass(/is-independent/);
         await expect(parent).toHaveAttribute('data-start', '2026-12-07');
         await expect(parent).toHaveAttribute('data-end', '2026-12-14');
-        // 表の日付のセルは今のまま（親自身の日付 — L-20261106-native-date-input）
-        await expect(tableCell(page, 'p', 'c_s')).toContainText('2026-11-01');
-        // 親のバーを掴んで動かしても何も変わらない（子から自動）
-        const before = await saved(page);
-        const pb = (await parent.boundingBox())!;
-        await drag(page, { x: pb.x + pb.width / 2, y: pb.y + pb.height / 2 }, { x: pb.x + pb.width / 2 + 120, y: pb.y + pb.height / 2 });
-        expect(await saved(page)).toEqual(before);
-        // 子を動かすと親のバーがついてくる
+        // 表の日付のセルにも子から計算した値（保存の前でも — 前は親自身の日付 = 空のまま）
+        await expect(tableCell(page, 'p', 'c_s')).toContainText('2026-12-07');
+        await expect(tableCell(page, 'p', 'c_e')).toContainText('2026-12-14');
+        // 子を動かすと親のバーと表のセルがついてくる
         await moveBar(page, 'b', 2);
         await expect(parent).toHaveAttribute('data-end', '2026-12-16');
-        expect(await datesOf(page, 'p')).toEqual(['2026-11-01', '2026-11-02']); // 親自身の日付（隠れている）は書き換えない
-        // 子の日付を消すと（右クリック「日付を消す」）、日付のある子が残る間は子から、無くなれば親自身の日付
+        await expect(tableCell(page, 'p', 'c_e')).toContainText('2026-12-16');
+        // 子の日付を消すと（右クリック「日付を消す」）、日付のある子が残る間は子から、無くなれば親のバーも無い（自動のまま — 日付も空）
         for (const id of ['a', 'b']) {
             const b = (await barOf(page, id).boundingBox())!;
             await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2, { button: 'right' });
-            await page.locator('.outliner-gantt-menu .outliner-context-menu-item').click();
+            await page.locator('.outliner-gantt-menu .outliner-context-menu-item').filter({ hasText: JA.outlinerGanttClearDates }).click();
         }
-        await expect(parent).not.toHaveClass(/is-summary/);
-        await expect(parent).toHaveAttribute('data-start', '2026-11-01');
+        await expect(parent).toHaveCount(0);
+        await expect(laneOf(page, 'p')).toHaveClass(/is-creatable/);
+        await expect(tableCell(page, 'p', 'c_s')).not.toContainText('2026');
         // 折りたたむと（表の bullet）子の行は出ず、親のバーは子から（隠れた子も数える）
         await undo(page);
         await expect(parent).toHaveClass(/is-summary/);
@@ -1184,15 +1185,20 @@ test.describe('GT-AC-3 dependencies that became unusable, and the other paths th
         await expect(arrow(page, to, from)).not.toHaveAttribute('data-invalid');
     });
 
-    test('GT-AC-3 linking to a parent bar moves its dated children; the parent\'s own (hidden) dates stay as they are', async ({ page }) => {
-        await boot(page, plan({ dates: { p: ['2026-11-01', '2026-11-02'] } }));
+    // spec 20261211-1109 D4 で改めた: 前は「親自身の日付（隠れている列の値）は書き換えない」。今は自動の親（日付なし）は子だけが動き、
+    // 親の日付は保存のときに子から書き直す。独立の親（自分の日付あり）は枠と子がまとめてずれる（GPF-AC-3）
+    test('GT-AC-3 linking to an auto parent bar moves its dated children; the parent\'s dates follow its children (written from them when saved — spec 20261211-1109; an independent parent moves with its frame: see its tests)', async ({ page }) => {
+        await boot(page, plan());
         await showGantt(page);
         await link(page, 'c', 'p');   // c 12/15–17 → p（a 12/07–09 + b 12/10–14）は 12/18 から
         expect(await depsOf(page, 'p')).toEqual(['c']);
         expect(await datesOf(page, 'a')).toEqual(['2026-12-18', '2026-12-20']);
         expect(await datesOf(page, 'b')).toEqual(['2026-12-21', '2026-12-25']);
-        expect(await datesOf(page, 'p')).toEqual(['2026-11-01', '2026-11-02']);
         await expect(barOf(page, 'p')).toHaveAttribute('data-start', '2026-12-18');
+        await expect(tableCell(page, 'p', 'c_s')).toContainText('2026-12-18');
+        const d = await saved(page);   // 保存（serialize）で自動の親の印と子の最初〜最後
+        expect(d.nodes.p.gantt).toEqual({ deps: ['c'], auto: true });
+        expect(d.nodes.p.columnValues).toEqual({ c_s: '2026-12-18', c_e: '2026-12-25' });
     });
 
     test('GT-AC-3 typing a later end date in Database Mode pushes the successors too (one undo restores all)', async ({ page }) => {
@@ -2196,7 +2202,7 @@ test.describe('GDB-AC-6 Delete on a selected bar clears its dates', () => {
         await expect(barOf(page, id)).toHaveClass(/is-selected/);
     }
 
-    test('GDB-AC-6 select a bar and press Delete: its start and end dates are cleared, the bar disappears and the node stays; one undo brings them back; its dependencies are kept — not drawn while it has no dates, drawn again when it gets dates; Backspace does the same; a parent bar is not cleared', async ({ page }) => {
+    test('GDB-AC-6 select a bar and press Delete: its start and end dates are cleared, the bar disappears and the node stays; one undo brings them back; its dependencies are kept — not drawn while it has no dates, drawn again when it gets dates; Backspace does the same; an auto parent bar (set from its children) is not cleared (an independent one goes back to auto — spec 20261211-1109)', async ({ page }) => {
         await boot(page, shown(plan({ deps: { c: ['b'], d: ['c'] } })));
         await expect(arrow(page, 'b', 'c')).toHaveCount(1);
         await expect(arrow(page, 'c', 'd')).toHaveCount(1);
@@ -2238,7 +2244,7 @@ test.describe('GDB-AC-6 Delete on a selected bar clears its dates', () => {
         d = await saved(page);
         expect(d.nodes.c.gantt).toEqual({ deps: ['b'] });
         expect(d.nodes.d.gantt).toEqual({ deps: ['c'] });
-        // 親のバー（子から自動）は Delete / Backspace で消さない
+        // 自動の親のバー（子から — spec 20261211-1109 D3）は Delete / Backspace で何もしない
         const before = await saved(page);
         await selectBar(page, 'p');
         await page.keyboard.press('Delete');
@@ -2289,4 +2295,694 @@ test.describe('GDB-AC-6 Delete on a selected bar clears its dates', () => {
         expect(await datesOf(page, 'c')).toEqual(['', '']);
         expect(await seen()).toEqual([]);
     });
+});
+
+// ─────────────────────────────── spec 20261211-1109-gantt-parent-frame ───────────────────────────────
+// GPF-AC-2 親のバーの真ん中のドラッグで子孫と一緒に動き（+N 日・M 件・状態は変えない）、端・Option + ドラッグで独立、「子に合わせる」・
+//          Delete で自動、親・子・⚠ の右クリックの各項目、吸い付き、Escape、undo 1 回。📌・線・赤・⚠・薄い帯が出て、切り替えで残らない
+// GPF-AC-3 依存関係: 独立の親が前なら子のはみ出しでは後ろを押さず枠の終わりで決まる。後ろなら枠と子孫がまとめてずれる。自動の親は
+//          今までどおり。まとめて動かすときはまとまりの外の前のタスクより前へ行かない
+// GPF-AC-4 表: 自動の親の日付が出て（少し薄い字・保存の前でも子から計算した値）、独立の親に 📌。表で打つと独立になり、もう片方は
+//          今の値のまま。後ろのタスクを押す
+
+/**
+ * plan() に独立の親 f（自分の日付 12/05–12/20）を足した計画: 子 f1（12/07–09）・f2（12/12–22 — 枠から後ろへ 2 日はみ出す）。
+ * p は自動の親（自分の日付なし — 子 a 12/07–09・b 12/10–14）
+ */
+function framePlan(extra: { deps?: Record<string, unknown[]>; dates?: Record<string, [string, string] | [string]>; more?: Record<string, any> } = {}) {
+    const data: any = shown(plan({ deps: extra.deps, dates: extra.dates }));
+    const cv = (id: string, s: string, e: string) => {
+        const o = extra.dates && extra.dates[id];
+        return { columnValues: o ? (o.length === 2 ? { c_s: o[0], c_e: o[1] } : { c_s: o[0] }) : { c_s: s, c_e: e } };
+    };
+    const dep = (id: string) => (extra.deps && extra.deps[id]) ? { gantt: { deps: extra.deps[id] } } : {};
+    data.rootIds.splice(1, 0, 'f');
+    data.nodes.f = N('f', null, ['f1', 'f2'], 'Phase 2', { ...cv('f', '2026-12-05', '2026-12-20'), ...dep('f') });
+    data.nodes.f1 = N('f1', 'f', [], 'Spec', { ...cv('f1', '2026-12-07', '2026-12-09'), ...dep('f1') });
+    data.nodes.f2 = N('f2', 'f', [], 'Review', { ...cv('f2', '2026-12-12', '2026-12-22'), ...dep('f2') });
+    Object.assign(data.nodes, extra.more || {});
+    return data;
+}
+const menuItem = (page: Page, text: string) => page.locator('.outliner-gantt-menu .outliner-context-menu-item').filter({ hasText: text });
+const menuTexts = (page: Page) => page.locator('.outliner-gantt-menu .outliner-context-menu-item').allTextContents();
+async function rightClickBar(page: Page, id: string): Promise<void> {
+    const b = (await barOf(page, id).boundingBox())!;
+    await page.mouse.click(b.x + Math.min(b.width / 2, 30), b.y + b.height / 2, { button: 'right' });
+    await expect(page.locator('.outliner-gantt-menu')).toHaveCount(1);
+}
+async function clickBar(page: Page, id: string): Promise<void> {
+    const b = (await barOf(page, id).boundingBox())!;
+    await page.mouse.click(b.x + Math.min(b.width / 2, 30), b.y + b.height / 2);
+    await expect(barOf(page, id)).toHaveClass(/is-selected/);
+}
+/** バーの端（'start' / 'end'）を掴んで、その日の真ん中まで動かす */
+async function dragEdge(page: Page, id: string, which: 'start' | 'end', toDay: string): Promise<void> {
+    const b = (await barOf(page, id).boundingBox())!;
+    const y = b.y + b.height / 2;
+    await drag(page, { x: which === 'end' ? b.x + b.width - 2 : b.x + 2, y }, { x: await dayX(page, toDay), y });
+}
+const markOf = async (page: Page, id: string) => ((await saved(page)).nodes[id].gantt || {}).auto === true;
+/** 欄を横にスクロールして、その日を左の端に（端の近くのドラッグで欄が自動でスクロールしないように） */
+async function chartLeftAt(page: Page, ymd: string): Promise<void> {
+    await page.evaluate((d) => {
+        const G = (window as any).OutlinerGantt;
+        const body = document.querySelector('.outliner-gantt-body') as HTMLElement;
+        const first = document.querySelector('.outliner-gantt-tick')!.getAttribute('data-day')!;
+        const scale = document.querySelector('.outliner-gantt')!.getAttribute('data-scale')!;
+        body.scrollLeft = Math.max(0, (G.parseDay(d) - G.parseDay(first)) * G.PX_PER_DAY[scale]);
+    }, ymd);
+    await page.waitForTimeout(50);
+}
+/** framePlan で開いて、欄の左の端を 11/29 に（12/01 からのバーの端も、自動のスクロール無しで掴める） */
+async function bootFrames(page: Page, data: unknown): Promise<void> {
+    await boot(page, data);
+    await chartLeftAt(page, '2026-11-29');
+}
+/** 独立の親の印（📌・子の範囲の線・⚠）・行の薄い帯・メニューの数（残っていないか） */
+const frameMarks = (page: Page) => page.evaluate(() => document.querySelectorAll('.outliner-gantt-bar-pin, .outliner-gantt-kids, .outliner-gantt-warn, .outliner-gantt-band, .outliner-gantt-menu').length);
+
+test.describe('GPF-AC-2 parent bars: auto or independent, dragged, fitted and marked', () => {
+    test.use({ viewport: { width: 1600, height: 800 } });   // 欄に 12/01〜12/31 が入る幅
+    test('GPF-AC-2 an independent parent bar has the summary shape with 📌, a thin line along its bottom for its children (red where they run outside the frame) and one ⚠ (hover: how many days and the span); slack is not shown; an auto parent has none of these; rows under an independent parent show its frame as a faint band; nothing is written by opening or drawing; none of it is left after hiding the chart, a mode switch or a file switch', async ({ page }) => {
+        await bootFrames(page, framePlan());
+        const f = barOf(page, 'f');
+        await expect(f).toHaveClass(/is-summary/);
+        await expect(f).toHaveClass(/is-independent/);
+        await expect(f.locator('.outliner-gantt-bar-pin')).toHaveText('📌');
+        await expect(f).toHaveAttribute('data-start', '2026-12-05');
+        await expect(f).toHaveAttribute('data-end', '2026-12-20');
+        await expect(f).toHaveAttribute('title', new RegExp(JA.outlinerGanttParentDragHint.replace(/[()（）+]/g, '.')));   // Option の近道はマウスを乗せたときの説明で
+        const kids = f.locator('.outliner-gantt-kids');
+        await expect(kids).toHaveAttribute('data-start', '2026-12-07');
+        await expect(kids).toHaveAttribute('data-end', '2026-12-22');
+        const px = 28;
+        const geo = await f.evaluate((bar) => {
+            const r = bar.getBoundingClientRect();
+            const k = bar.querySelector('.outliner-gantt-kids')!.getBoundingClientRect();
+            const before = bar.querySelector('.outliner-gantt-kids-over.is-before')!.getBoundingClientRect();
+            const after = bar.querySelector('.outliner-gantt-kids-over.is-after')!.getBoundingClientRect();
+            const w = bar.querySelector('.outliner-gantt-warn')!.getBoundingClientRect();
+            const red = getComputedStyle(bar.querySelector('.outliner-gantt-kids-over.is-after')!).backgroundColor;
+            const line = getComputedStyle(bar.querySelector('.outliner-gantt-kids')!).backgroundColor;
+            // 目印: 同じ所に background: var(--fr-color-danger) の要素を置いて、その色（テーマの「危険」の赤）と比べる
+            const probe = document.createElement('div');
+            probe.style.background = 'var(--fr-color-danger)';
+            bar.appendChild(probe);
+            const danger = getComputedStyle(probe).backgroundColor;
+            probe.remove();
+            return { left: r.left, right: r.right, bottom: r.bottom, kl: k.left, kr: k.right, kt: k.top, kb: k.bottom, bw: before.width, aw: after.width, ar: after.right, wl: w.left, wcy: (w.top + w.bottom) / 2, cy: (r.top + r.bottom) / 2, red, line, danger };
+        });
+        expect(Math.abs(geo.kl - (geo.left + 2 * px))).toBeLessThan(1);          // 子の最初（12/07）から
+        expect(Math.abs(geo.kr - (geo.right + 2 * px))).toBeLessThan(1);         // 子の最後（12/22）まで — 枠の外へ 2 日
+        expect(geo.kb - geo.kt).toBeLessThanOrEqual(4);                          // 細い線
+        expect(Math.abs(geo.kb - geo.bottom)).toBeLessThanOrEqual(1.5);          // バーの下の辺に沿って
+        expect(geo.bw).toBe(0);                                                  // 前のはみ出しは無い
+        expect(Math.abs(geo.aw - 2 * px)).toBeLessThan(1);                       // 後ろの 2 日が赤
+        // はみ出した所はテーマの赤（前は geo.red を自分と比べていて、赤を消しても落ちなかった — レビュー 2026-12-11）
+        expect(geo.danger).not.toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
+        expect(geo.red).toBe(geo.danger);
+        expect(geo.red).not.toBe(geo.line);                                     // 線（子の範囲）の色とは違う
+        expect(geo.wl).toBeGreaterThan(geo.right);                               // ⚠ はバーの右
+        expect(Math.abs(geo.wcy - geo.cy)).toBeLessThan(2);
+        await expect(page.locator('.outliner-gantt-warn')).toHaveCount(1);
+        await expect(f.locator('.outliner-gantt-warn')).toHaveAttribute('title', /子が枠から 2 日はみ出しています（子: 2026-12-07 – 2026-12-22）/);
+        // 自動の親 p には何も付かない
+        await expect(barOf(page, 'p')).not.toHaveClass(/is-independent/);
+        await expect(barOf(page, 'p').locator('.outliner-gantt-bar-pin, .outliner-gantt-kids, .outliner-gantt-warn')).toHaveCount(0);
+        // 独立の親の子孫の行（f1・f2）に、枠（12/05–12/20）の薄い帯
+        await expect(page.locator('.outliner-gantt-band')).toHaveCount(2);
+        for (const id of ['f1', 'f2']) {
+            const band = laneOf(page, id).locator('.outliner-gantt-band');
+            await expect(band).toHaveAttribute('data-start', '2026-12-05');
+            await expect(band).toHaveAttribute('data-end', '2026-12-20');
+            const bb = (await band.boundingBox())!;
+            expect(Math.abs(bb.x - geo.left)).toBeLessThan(1);
+            expect(Math.abs(bb.x + bb.width - geo.right)).toBeLessThan(1);
+        }
+        // 開いた・描いただけでは書かない（保存の書き直しは保存するときだけ）
+        const writes = () => page.evaluate(() => (window as any).__testApi.messages.filter((m: any) => m.type === 'syncData').length);
+        await page.evaluate(() => (window as any).Outliner.flushSync());
+        await page.setViewportSize({ width: 1500, height: 760 });
+        await page.waitForTimeout(100);
+        await page.setViewportSize({ width: 1600, height: 800 });
+        await page.waitForTimeout(100);
+        await chartLeftAt(page, '2026-11-29');
+        expect(await writes()).toBe(0);
+        // 余裕（枠が子より長い）は知らせない: f2 の終わりを 12/19 に縮めると ⚠ と赤が消える（線は残る）
+        await dragEdge(page, 'f2', 'end', '2026-12-19');
+        expect(await datesOf(page, 'f2')).toEqual(['2026-12-12', '2026-12-19']);
+        await expect(page.locator('.outliner-gantt-warn')).toHaveCount(0);
+        await expect(f.locator('.outliner-gantt-kids')).toHaveAttribute('data-end', '2026-12-19');
+        expect(await f.locator('.outliner-gantt-kids-over.is-after').evaluate((e) => e.getBoundingClientRect().width)).toBe(0);
+        await undo(page);
+        await expect(page.locator('.outliner-gantt-warn')).toHaveCount(1);
+        // 残らない: ⚠ のメニューを開いたまま Outliner へ・欄を隠す・別のファイルへ
+        await f.locator('.outliner-gantt-warn').click();
+        await expect(page.locator('.outliner-gantt-menu')).toHaveCount(1);
+        await page.evaluate(() => (window as any).Outliner.setViewMode('outliner'));
+        expect(await frameMarks(page)).toBe(0);
+        expect(await residue(page)).toEqual(CLEAN);
+        await expect(page.locator('.outliner-cell-date-pin, .outliner-cell-date-display.is-gantt-auto')).toHaveCount(0);   // 表が無い
+        await page.evaluate(() => (window as any).Outliner.setViewMode('database'));
+        await expect(page.locator('.outliner-gantt-band')).toHaveCount(2);
+        await rightClickBar(page, 'f');
+        await toggleBtn(page).click();
+        expect(await frameMarks(page)).toBe(0);
+        expect(await residue(page)).toEqual(CLEAN);
+        // 欄を隠しても、表の 📌・薄い字（親の状態 — データの意味）は残す（列の割り当てがある間は、保存の書き直しも続く — spec の
+        // エッジケース・D1。残らないのはガントチャートの欄の印・帯・メニュー）
+        await expect(tableCell(page, 'f', 'c_s').locator('.outliner-cell-date-pin')).toHaveCount(1);
+        await expect(tableCell(page, 'p', 'c_s').locator('.outliner-cell-date-display')).toHaveClass(/is-gantt-auto/);
+        await toggleBtn(page).click();
+        await expect(page.locator('.outliner-gantt-warn')).toHaveCount(1);
+        await f.locator('.outliner-gantt-warn').click();
+        await page.evaluate(() => (window as any).__hostMessageHandler({ type: 'updateData', data: { version: 1, title: 'Other', rootIds: ['o1'], nodes: { o1: { id: 'o1', parentId: null, children: [], text: 'other', tags: [], isPage: false, pageId: null, collapsed: false, checked: null, subtext: '', images: [], filePath: null } } }, fileChangeId: 'gpf-1', outFileKey: 'other.out' }));
+        await expect(page.locator('.outliner-tree')).toHaveAttribute('data-view-mode', 'outliner');
+        expect(await frameMarks(page)).toBe(0);
+        expect(await residue(page)).toEqual(CLEAN);
+        await expect(page.locator('.outliner-cell-date-pin, .outliner-cell-date-display.is-gantt-auto')).toHaveCount(0);
+    });
+
+    test('GPF-AC-2 dragging the middle of a parent bar moves every dated descendant with it by the same days ("+N 日・M 件" while dragging) and keeps its state — an auto parent stays auto (its bar follows), an independent one stays independent with its frame moved; Escape cancels; each drag is one undo', async ({ page }) => {
+        await bootFrames(page, framePlan());
+        const pb = (await barOf(page, 'p').boundingBox())!;
+        const y = pb.y + pb.height / 2;
+        await page.mouse.move(pb.x + pb.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(pb.x + pb.width / 2 + 2 * 28, y, { steps: 5 });
+        await expect(page.locator('.outliner-gantt-drag-tip')).toHaveText('2026-12-09 – 2026-12-16  +2 日・2 件');
+        await page.mouse.up();
+        expect(await datesOf(page, 'a')).toEqual(['2026-12-09', '2026-12-11']);
+        expect(await datesOf(page, 'b')).toEqual(['2026-12-12', '2026-12-16']);
+        await expect(barOf(page, 'p')).toHaveAttribute('data-start', '2026-12-09');
+        await expect(barOf(page, 'p')).toHaveAttribute('data-end', '2026-12-16');
+        await expect(barOf(page, 'p')).not.toHaveClass(/is-independent/);
+        expect(await markOf(page, 'p')).toBe(true);                                  // 自動のまま（保存で子の最初〜最後）
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-09', '2026-12-16']);
+        // 独立の親 f を -3 日: 枠・f1・f2 が一緒に。独立のまま
+        const fb = (await barOf(page, 'f').boundingBox())!;
+        const fy = fb.y + fb.height / 2;
+        await page.mouse.move(fb.x + 40, fy);
+        await page.mouse.down();
+        await page.mouse.move(fb.x + 40 - 3 * 28, fy, { steps: 5 });
+        await expect(page.locator('.outliner-gantt-drag-tip')).toHaveText('2026-12-02 – 2026-12-17  -3 日・2 件');
+        await page.mouse.up();
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-02', '2026-12-17']);
+        expect(await datesOf(page, 'f1')).toEqual(['2026-12-04', '2026-12-06']);
+        expect(await datesOf(page, 'f2')).toEqual(['2026-12-09', '2026-12-19']);
+        await expect(barOf(page, 'f')).toHaveClass(/is-independent/);
+        expect(await markOf(page, 'f')).toBe(false);
+        // Escape でやめると元のまま
+        const before = await saved(page);
+        const fb2 = (await barOf(page, 'f').boundingBox())!;
+        await page.mouse.move(fb2.x + 40, fy);
+        await page.mouse.down();
+        await page.mouse.move(fb2.x + 40 + 4 * 28, fy, { steps: 5 });
+        await expect(page.locator('.outliner-gantt-drag-tip')).toContainText('+4 日・2 件');
+        await page.keyboard.press('Escape');
+        await page.mouse.up();
+        expect(await saved(page)).toEqual(before);
+        expect(await page.evaluate(() => (window as any).OutlinerGantt._hasDocumentListeners())).toBe(false);
+        await expect(page.locator('.outliner-gantt-drag-tip')).toHaveCount(0);
+        // undo 1 回 = 1 回のドラッグ
+        await undo(page);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-05', '2026-12-20']);
+        expect(await datesOf(page, 'f2')).toEqual(['2026-12-12', '2026-12-22']);
+        expect(await datesOf(page, 'a')).toEqual(['2026-12-09', '2026-12-11']);
+        await undo(page);
+        expect(await datesOf(page, 'a')).toEqual(['2026-12-07', '2026-12-09']);
+        expect(await datesOf(page, 'b')).toEqual(['2026-12-10', '2026-12-14']);
+        await expect(barOf(page, 'p')).toHaveAttribute('data-start', '2026-12-07');
+    });
+
+    test('GPF-AC-2 dragging an end of a parent bar, or Option + dragging the bar, gives the parent its own dates — it becomes independent (📌) and its children do not move; an end stops at the other end; undo makes it auto again', async ({ page }) => {
+        await bootFrames(page, framePlan());
+        await dragEdge(page, 'p', 'end', '2026-12-20');
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-07', '2026-12-20']);
+        await expect(barOf(page, 'p')).toHaveClass(/is-independent/);
+        await expect(barOf(page, 'p').locator('.outliner-gantt-bar-pin')).toHaveCount(1);
+        expect(await markOf(page, 'p')).toBe(false);
+        expect((await saved(page)).nodes.p).not.toHaveProperty('gantt');
+        expect(await datesOf(page, 'a')).toEqual(['2026-12-07', '2026-12-09']);   // 子は動かない
+        expect(await datesOf(page, 'b')).toEqual(['2026-12-10', '2026-12-14']);
+        // 頭の端を終わりより右へ引いても、終わりの日で止まる
+        await dragEdge(page, 'p', 'start', '2026-12-25');
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-20', '2026-12-20']);
+        await undo(page);
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-07', '2026-12-20']);
+        await undo(page);
+        await expect(barOf(page, 'p')).not.toHaveClass(/is-independent/);       // 自動に戻る（子の最初〜最後）
+        await expect(barOf(page, 'p')).toHaveAttribute('data-end', '2026-12-14');
+        expect(await markOf(page, 'p')).toBe(true);
+        // Option + ドラッグ: 親だけ +3 日 → 独立。子は動かない
+        await page.keyboard.down('Alt');
+        await moveBar(page, 'p', 3);
+        await page.keyboard.up('Alt');
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-10', '2026-12-17']);
+        await expect(barOf(page, 'p')).toHaveClass(/is-independent/);
+        expect(await datesOf(page, 'a')).toEqual(['2026-12-07', '2026-12-09']);
+        expect(await datesOf(page, 'b')).toEqual(['2026-12-10', '2026-12-14']);
+        // 独立の親の端も同じ（独立のまま・子は動かない）
+        await dragEdge(page, 'f', 'start', '2026-12-01');
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-01', '2026-12-20']);
+        expect(await datesOf(page, 'f1')).toEqual(['2026-12-07', '2026-12-09']);
+        await undo(page);
+        await undo(page);
+        await expect(barOf(page, 'p')).not.toHaveClass(/is-independent/);
+        expect(await markOf(page, 'p')).toBe(true);
+    });
+
+    test('GPF-AC-2 Delete on a selected independent parent and its right-click 「子に合わせる」 make it auto again (its own dates give way to its children\'s first to last); an auto parent\'s right-click 「この日付で独立させる」 keeps the dates and makes it independent; each is one undo', async ({ page }) => {
+        await bootFrames(page, framePlan());
+        await clickBar(page, 'f');
+        await page.keyboard.press('Delete');
+        await expect(barOf(page, 'f')).not.toHaveClass(/is-independent/);
+        await expect(barOf(page, 'f')).toHaveAttribute('data-start', '2026-12-07');
+        await expect(barOf(page, 'f')).toHaveAttribute('data-end', '2026-12-22');
+        expect(await markOf(page, 'f')).toBe(true);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-07', '2026-12-22']);
+        await expect(page.locator('.outliner-gantt-warn, .outliner-gantt-band')).toHaveCount(0);
+        await undo(page);
+        await expect(barOf(page, 'f')).toHaveClass(/is-independent/);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-05', '2026-12-20']);
+        // 右クリック「子に合わせる」も同じ（根の親なので「合わせる」の子の項目は出ない）
+        await rightClickBar(page, 'f');
+        expect(await menuTexts(page)).toEqual([JA.outlinerGanttFitToChildren]);
+        await menuItem(page, JA.outlinerGanttFitToChildren).click();
+        await expect(barOf(page, 'f')).not.toHaveClass(/is-independent/);
+        expect(await markOf(page, 'f')).toBe(true);
+        await undo(page);
+        await expect(barOf(page, 'f')).toHaveClass(/is-independent/);
+        // 自動の親 p: 「この日付で独立させる」— 日付はそのまま（12/07–12/14）、📌 が付く
+        await rightClickBar(page, 'p');
+        expect(await menuTexts(page)).toEqual([JA.outlinerGanttMakeIndependent]);
+        await menuItem(page, JA.outlinerGanttMakeIndependent).click();
+        await expect(barOf(page, 'p')).toHaveClass(/is-independent/);
+        await expect(barOf(page, 'p')).toHaveAttribute('data-end', '2026-12-14');
+        expect(await markOf(page, 'p')).toBe(false);
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-07', '2026-12-14']);
+        // 独立にしたので、子を伸ばしても親は変わらない（はみ出しは ⚠）
+        await dragEdge(page, 'b', 'end', '2026-12-16');
+        await expect(barOf(page, 'p')).toHaveAttribute('data-end', '2026-12-14');
+        await expect(barOf(page, 'p').locator('.outliner-gantt-warn')).toHaveCount(1);
+        await undo(page);
+        await undo(page);
+        await expect(barOf(page, 'p')).not.toHaveClass(/is-independent/);
+        expect(await markOf(page, 'p')).toBe(true);
+    });
+
+    test('GPF-AC-2 a child\'s right-click aligns its start / end with its parent\'s (only that end moves; when it would turn inside out it keeps its length and moves; never before its predecessor — it moves as far as it can and says so; later tasks are pushed as usual) and 「親を子に合わせる」 makes the independent parent auto; ⚠ offers 「子に合わせる」 and 「枠を子に合わせて広げる」; each is one undo', async ({ page }) => {
+        await bootFrames(page, framePlan({
+            deps: { f2: ['a'], c: ['f1'] },
+            more: { f3: N('f3', 'f', [], 'Late', { columnValues: { c_s: '2026-12-21', c_e: '2026-12-23' } }) },
+        }));
+        await page.evaluate(() => {   // f3 を f の子の末尾に（framePlan は f1・f2 だけ）
+            const m = (window as any).Outliner.getModel();
+            m.nodes.f.children.push('f3');
+        });
+        await page.evaluate(() => (window as any).Outliner.setViewMode('outliner'));
+        await page.evaluate(() => (window as any).Outliner.setViewMode('database'));
+        await expect(barOf(page, 'f3')).toHaveCount(1);
+        // 子の右クリック: 開始日・終了日を親に合わせる・親を子に合わせる（親が独立）・日付を消す
+        await rightClickBar(page, 'f1');
+        expect(await menuTexts(page)).toEqual([JA.outlinerGanttAlignStart, JA.outlinerGanttAlignEnd, JA.outlinerGanttFitParent, JA.outlinerGanttClearDates]);
+        // 終了日を親の終了日（12/20）に: その端だけ。後ろの c（f1 の後ろ）は押す
+        await menuItem(page, JA.outlinerGanttAlignEnd).click();
+        expect(await datesOf(page, 'f1')).toEqual(['2026-12-07', '2026-12-20']);
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-21', '2026-12-23']);
+        await undo(page);
+        expect(await datesOf(page, 'f1')).toEqual(['2026-12-07', '2026-12-09']);
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-17']);
+        // 開始日を親の開始日（12/05）に: f2 は a（12/09 まで）の後ろなので 12/10 まで（知らせる）
+        await rightClickBar(page, 'f2');
+        await menuItem(page, JA.outlinerGanttAlignStart).click();
+        expect(await datesOf(page, 'f2')).toEqual(['2026-12-10', '2026-12-22']);
+        await expect(page.locator('.outliner-gantt-toast')).toHaveText(JA.outlinerGanttAlignClamped.replace('{date}', '2026-12-10'));
+        await undo(page);
+        expect(await datesOf(page, 'f2')).toEqual(['2026-12-12', '2026-12-22']);
+        // 枠の後ろにいる f3（12/21–23）の終了日を親の終了日（12/20）に: 逆になるので長さ（3 日）を保って 12/18–20 へ
+        await rightClickBar(page, 'f3');
+        await menuItem(page, JA.outlinerGanttAlignEnd).click();
+        expect(await datesOf(page, 'f3')).toEqual(['2026-12-18', '2026-12-20']);
+        await undo(page);
+        expect(await datesOf(page, 'f3')).toEqual(['2026-12-21', '2026-12-23']);
+        // 「親を子に合わせる」: f が自動に（子の最初〜最後 12/07–12/23）
+        await rightClickBar(page, 'f1');
+        await menuItem(page, JA.outlinerGanttFitParent).click();
+        await expect(barOf(page, 'f')).not.toHaveClass(/is-independent/);
+        await expect(barOf(page, 'f')).toHaveAttribute('data-end', '2026-12-23');
+        expect(await markOf(page, 'f')).toBe(true);
+        await undo(page);
+        await expect(barOf(page, 'f')).toHaveClass(/is-independent/);
+        // ⚠: 「子に合わせる」「枠を子に合わせて広げる（独立のまま）」
+        await barOf(page, 'f').locator('.outliner-gantt-warn').click();
+        expect(await menuTexts(page)).toEqual([JA.outlinerGanttFitToChildren, JA.outlinerGanttWidenFrame]);
+        await menuItem(page, JA.outlinerGanttWidenFrame).click();
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-05', '2026-12-23']);
+        await expect(barOf(page, 'f')).toHaveClass(/is-independent/);
+        await expect(page.locator('.outliner-gantt-warn')).toHaveCount(0);
+        await undo(page);
+        await expect(page.locator('.outliner-gantt-warn')).toHaveCount(1);
+        await barOf(page, 'f').locator('.outliner-gantt-warn').click();
+        await menuItem(page, JA.outlinerGanttFitToChildren).click();
+        await expect(barOf(page, 'f')).not.toHaveClass(/is-independent/);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-07', '2026-12-23']);
+        await undo(page);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-05', '2026-12-20']);
+        expect(await markOf(page, 'f')).toBe(false);
+    });
+
+    test('GPF-AC-2 a child bar snaps to the edges of the nearest independent parent\'s frame when its end or the bar comes within a few px of them (month scale — less than a day); with Option held it does not snap', async ({ page }) => {
+        await bootFrames(page, framePlan());
+        await page.locator('.outliner-gantt-scale-btn[data-scale="month"]').click();
+        await expect(page.locator('.outliner-gantt')).toHaveAttribute('data-scale', 'month');
+        const px = 4;
+        // f1（12/07–09）の終わりの端を、枠の終わり（12/20 の右の辺）の 4px 手前まで（丸めると 12/19）→ 吸い付いて 12/20
+        const edgeDrag = async (id: string, dx: number) => {
+            const b = (await barOf(page, id).boundingBox())!;
+            const y = b.y + b.height / 2;
+            await drag(page, { x: b.x + b.width - 3, y }, { x: b.x + b.width - 3 + dx, y });
+        };
+        await edgeDrag('f1', 11 * px - 4);
+        expect(await datesOf(page, 'f1')).toEqual(['2026-12-07', '2026-12-20']);
+        await undo(page);
+        expect(await datesOf(page, 'f1')).toEqual(['2026-12-07', '2026-12-09']);
+        // Option を押している間は吸い付かない（丸めたとおり 12/19）
+        await page.keyboard.down('Alt');
+        await edgeDrag('f1', 11 * px - 4);
+        await page.keyboard.up('Alt');
+        expect(await datesOf(page, 'f1')).toEqual(['2026-12-07', '2026-12-19']);
+        await undo(page);
+        // バーごと: f2（12/12–22）を 5px 左へ → 終わりが枠の終わり（12/20）に吸い付いて 12/10–20（丸めると 12/11–21）
+        const b2 = (await barOf(page, 'f2').boundingBox())!;
+        const y2 = b2.y + b2.height / 2;
+        await drag(page, { x: b2.x + b2.width / 2, y: y2 }, { x: b2.x + b2.width / 2 - 5, y: y2 });
+        expect(await datesOf(page, 'f2')).toEqual(['2026-12-10', '2026-12-20']);
+        await undo(page);
+        await page.keyboard.down('Alt');
+        await drag(page, { x: b2.x + b2.width / 2, y: y2 }, { x: b2.x + b2.width / 2 - 5, y: y2 });
+        await page.keyboard.up('Alt');
+        expect(await datesOf(page, 'f2')).toEqual(['2026-12-11', '2026-12-21']);
+        // 独立の祖先のいない行（c）は吸い付かない（丸めたとおり）
+        await undo(page);
+        const bc = (await barOf(page, 'c').boundingBox())!;
+        await drag(page, { x: bc.x + bc.width - 3, y: bc.y + bc.height / 2 }, { x: bc.x + bc.width - 3 + 3 * px - 1, y: bc.y + bc.height / 2 });
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-20']);
+    });
+});
+
+test.describe('GPF-AC-3 dependencies with independent parents (the frame)', () => {
+    test.use({ viewport: { width: 1600, height: 800 } });   // 欄に 12/01〜12/31 が入る幅
+    test('GPF-AC-3 an independent parent as a predecessor: its successor waits for the end of the frame — a child running past the frame does not push it (⚠ tells), stretching the frame\'s end does; an auto parent still pushes when a child grows', async ({ page }) => {
+        await bootFrames(page, framePlan({ deps: { d: ['f'], c: ['p'] }, dates: { d: ['2026-12-21', '2026-12-22'] } }));
+        await expect(arrow(page, 'f', 'd')).toHaveCount(1);
+        // 子 f2 を 12/25 まで伸ばす（枠の外）: d は動かない
+        await dragEdge(page, 'f2', 'end', '2026-12-25');
+        expect(await datesOf(page, 'f2')).toEqual(['2026-12-12', '2026-12-25']);
+        expect(await datesOf(page, 'd')).toEqual(['2026-12-21', '2026-12-22']);
+        await expect(barOf(page, 'f').locator('.outliner-gantt-warn')).toHaveAttribute('title', /5 日/);
+        // 枠の終わりを 12/22 へ（端のドラッグ）: d を押す（12/23 から）
+        await dragEdge(page, 'f', 'end', '2026-12-22');
+        expect(await datesOf(page, 'd')).toEqual(['2026-12-23', '2026-12-24']);
+        await undo(page);
+        expect(await datesOf(page, 'd')).toEqual(['2026-12-21', '2026-12-22']);
+        // 自動の親 p（後ろ c 12/15–）: 子 b を 12/16 まで伸ばすと c を押す（今までどおり）
+        await dragEdge(page, 'b', 'end', '2026-12-16');
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-17', '2026-12-19']);
+    });
+
+    test('GPF-AC-3 an independent parent as a successor is pushed with its frame and all its dated children; moving a group never goes before a predecessor outside the group (links inside it move along)', async ({ page }) => {
+        await bootFrames(page, framePlan({
+            deps: { b: ['w'] },
+            more: { w: N('w', null, [], 'Kickoff', { columnValues: { c_s: '2026-12-01', c_e: '2026-12-03' } }) },
+        }));
+        await page.evaluate(() => { const m = (window as any).Outliner.getModel(); m.rootIds.unshift('w'); });
+        await page.evaluate(() => (window as any).Outliner.setViewMode('outliner'));
+        await page.evaluate(() => (window as any).Outliner.setViewMode('database'));
+        await expect(barOf(page, 'w')).toHaveCount(1);
+        // c（12/15–17）→ f をつなぐ: f は 12/18 から — 枠と f1・f2 がまとめて +13 日
+        await link(page, 'c', 'f');
+        expect(await depsOf(page, 'f')).toEqual(['c']);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-18', '2027-01-02']);
+        expect(await datesOf(page, 'f1')).toEqual(['2026-12-20', '2026-12-22']);
+        expect(await datesOf(page, 'f2')).toEqual(['2026-12-25', '2027-01-04']);
+        await expect(barOf(page, 'f')).toHaveClass(/is-independent/);
+        await undo(page);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-05', '2026-12-20']);
+        // 自動の親 p を 8 日前へ: b は w（12/03 まで）の後ろなので 12/04 まで → まとまりは -6 日（a → 12/01–03・b → 12/04–08）
+        const pb = (await barOf(page, 'p').boundingBox())!;
+        const y = pb.y + pb.height / 2;
+        await page.mouse.move(pb.x + pb.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(pb.x + pb.width / 2 - 8 * 28, y, { steps: 6 });
+        await expect(page.locator('.outliner-gantt-drag-tip')).toContainText('-6 日・2 件');
+        await page.mouse.up();
+        expect(await datesOf(page, 'a')).toEqual(['2026-12-01', '2026-12-03']);
+        expect(await datesOf(page, 'b')).toEqual(['2026-12-04', '2026-12-08']);
+    });
+});
+
+test.describe('GPF-AC-4 parent dates in the table', () => {
+    test.use({ viewport: { width: 1600, height: 800 } });   // 欄に 12/01〜12/31 が入る幅
+    test('GPF-AC-4 the table shows an auto parent\'s dates from its children in lighter text (title 子から自動) before anything is saved, and follows a child typed in the table at once; an independent parent has 📌 at the head of its start cell; Delete on an auto parent\'s cell does nothing', async ({ page }) => {
+        // p は印のある自動の親で、古い版が残した古い日付（1 月）を持っている — 出すのは子から計算した値
+        const data = framePlan({ dates: { p: ['2026-01-01', '2026-01-02'] } });
+        data.nodes.p.gantt = { auto: true };
+        await bootFrames(page, data);
+        const ps = tableCell(page, 'p', 'c_s'), pe = tableCell(page, 'p', 'c_e');
+        await expect(ps).toHaveText('2026-12-07');
+        await expect(pe).toHaveText('2026-12-14');
+        await expect(ps.locator('.outliner-cell-date-display')).toHaveClass(/is-gantt-auto/);
+        await expect(ps.locator('.outliner-cell-date-display')).toHaveAttribute('title', JA.outlinerGanttAutoCellHint);
+        const colors = await page.evaluate(() => {
+            const a = document.querySelector('.outliner-tree > [data-node-id="p"][data-col-id="c_s"] .outliner-cell-date-display')!;
+            const b = document.querySelector('.outliner-tree > [data-node-id="a"][data-col-id="c_s"] .outliner-cell-date-display')!;
+            return [getComputedStyle(a).color, getComputedStyle(b).color];
+        });
+        expect(colors[0]).not.toBe(colors[1]);   // 少し薄い字（子・タスクの日付と違う色）
+        // 保存の前: まだ何も書いていない（host へ送っていない）。前に書いた古い値が親に残っていても、出すのは子から計算した値
+        expect(await page.evaluate(() => (window as any).__testApi.messages.filter((m: any) => m.type === 'syncData').length)).toBe(0);
+        // 独立の親 f: 開始日のセルの頭に 📌（終了日のセルには無い）・ふつうの字
+        await expect(tableCell(page, 'f', 'c_s').locator('.outliner-cell-date-pin')).toHaveText('📌');
+        await expect(tableCell(page, 'f', 'c_e').locator('.outliner-cell-date-pin')).toHaveCount(0);
+        await expect(tableCell(page, 'f', 'c_s')).toContainText('2026-12-05');
+        await expect(tableCell(page, 'f', 'c_s').locator('.outliner-cell-date-display')).not.toHaveClass(/is-gantt-auto/);
+        await expect(tableCell(page, 'a', 'c_s').locator('.outliner-cell-date-pin')).toHaveCount(0);
+        // 表で子 b の終了日を打つ: 親 p の終了日のセルがすぐ変わる
+        await tableCell(page, 'b', 'c_e').click();
+        await page.keyboard.type('20261218');
+        await page.keyboard.press('Enter');
+        await expect(pe).toHaveText('2026-12-18');
+        await expect(barOf(page, 'p')).toHaveAttribute('data-end', '2026-12-18');
+        // 自動の親のセルで Delete: 何もしない（子から）
+        const before = await saved(page);
+        await ps.click();
+        await page.keyboard.press('Delete');
+        await expect(ps).toHaveText('2026-12-07');
+        expect(await saved(page)).toEqual(before);
+    });
+
+    test('GPF-AC-4 typing a parent\'s date in the table makes it independent with the typed date while the other keeps the value shown; it pushes the tasks after it like a task\'s date; a date that would turn it inside out keeps its length; one undo makes it auto again', async ({ page }) => {
+        await bootFrames(page, framePlan({ deps: { c: ['p'] } }));
+        await tableCell(page, 'p', 'c_e').click();
+        await page.keyboard.type('20261216');
+        await page.keyboard.press('Enter');
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-07', '2026-12-16']);   // 開始日は出していた値（子から）のまま
+        expect(await markOf(page, 'p')).toBe(false);
+        await expect(barOf(page, 'p')).toHaveClass(/is-independent/);
+        await expect(tableCell(page, 'p', 'c_s').locator('.outliner-cell-date-pin')).toHaveCount(1);
+        await expect(tableCell(page, 'p', 'c_s').locator('.outliner-cell-date-display')).not.toHaveClass(/is-gantt-auto/);
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-17', '2026-12-19']);    // 後ろを押す
+        await expect(tableCell(page, 'c', 'c_s')).toContainText('2026-12-17');
+        expect(await datesOf(page, 'a')).toEqual(['2026-12-07', '2026-12-09']);    // 子は動かない
+        await undo(page);
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-15', '2026-12-17']);
+        await expect(barOf(page, 'p')).not.toHaveClass(/is-independent/);
+        expect(await markOf(page, 'p')).toBe(true);
+        await expect(tableCell(page, 'p', 'c_e')).toHaveText('2026-12-14');
+        // 開始日に終了日より後（12/20）を打つ: 今の長さ（7 日）を保って終了日も動く（12/20–12/27）。後ろの c も押す
+        await tableCell(page, 'p', 'c_s').click();
+        await page.keyboard.type('20261220');
+        await page.keyboard.press('Enter');
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-20', '2026-12-27']);
+        expect(await datesOf(page, 'c')).toEqual(['2026-12-28', '2026-12-30']);
+        await undo(page);
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-07', '2026-12-14']);
+        // 貼り付けも同じ道（独立になる）
+        await tableCell(page, 'p', 'c_s').click();
+        await page.evaluate(() => {
+            const ev = new ClipboardEvent('paste', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+            ev.clipboardData!.setData('text/plain', '2026-12-01');
+            (document.activeElement as HTMLElement).dispatchEvent(ev);
+        });
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-01', '2026-12-14']);
+        expect(await markOf(page, 'p')).toBe(false);
+    });
+});
+
+// ─── レビューの指摘への回帰（2026-12-11） ───────────────────────────────
+
+/** 表の日付のセルをダブルクリックして入力欄を開く */
+async function editDateCell(page: Page, id: string, colId: string): Promise<void> {
+    await tableCell(page, id, colId).locator('.outliner-cell-date-display').dblclick();
+    await expect(tableCell(page, id, colId).locator('input.outliner-cell-date-input')).toBeFocused();
+}
+const syncCount = (page: Page) => page.evaluate(() => (window as any).__testApi.messages.filter((m: any) => m.type === 'syncData').length);
+
+test.describe('GPF-AC-4 parent dates in the table: typing commits once, Escape writes nothing, Delete fits to children', () => {
+    test.use({ viewport: { width: 1600, height: 800 } });
+    test('GPF-AC-4 emptying an independent parent\'s start in the date field and typing a new one keeps its end (nothing is written while typing — the parent does not turn auto halfway); Enter commits once (one undo)', async ({ page }) => {
+        await bootFrames(page, framePlan());
+        await editDateCell(page, 'f', 'c_s');
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.press('Backspace');
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-05', '2026-12-20']);   // 空にした途中では書かない
+        await page.keyboard.type('20261206');
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-05', '2026-12-20']);   // 8 桁目でも書かない（確定まで）
+        await page.keyboard.press('Enter');
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-06', '2026-12-20']);   // 終了日（枠の終わり）は消えない
+        expect(await markOf(page, 'f')).toBe(false);
+        await expect(barOf(page, 'f')).toHaveClass(/is-independent/);
+        await expect(barOf(page, 'f')).toHaveAttribute('data-end', '2026-12-20');
+        await undo(page);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-05', '2026-12-20']);
+    });
+
+    test('GPF-AC-4 Escape after typing a parent\'s date (and after the calendar\'s arrow-key preview) writes nothing: the auto parent stays auto; the calendar\'s confirmed choice (change) makes it independent', async ({ page }) => {
+        await bootFrames(page, framePlan());
+        const before = await saved(page);
+        await editDateCell(page, 'p', 'c_e');
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.type('20261215');
+        await page.keyboard.press('Escape');
+        expect(await saved(page)).toEqual(before);
+        await expect(barOf(page, 'p')).not.toHaveClass(/is-independent/);
+        await expect(tableCell(page, 'p', 'c_e')).toHaveText('2026-12-14');
+        // カレンダーの矢印の下見（input）も書かない。Escape で元のまま
+        await editDateCell(page, 'p', 'c_e');
+        const pick = (type: string) => page.evaluate((t) => {
+            const nat = document.querySelector('.outliner-tree > [data-node-id="p"][data-col-id="c_e"] input.outliner-cell-date-native[type="date"]') as HTMLInputElement;
+            nat.value = '2026-12-16';
+            nat.dispatchEvent(new Event(t, { bubbles: true }));
+        }, type);
+        await pick('input');
+        expect(await saved(page)).toEqual(before);
+        await page.keyboard.press('Escape');
+        expect(await saved(page)).toEqual(before);
+        await expect(barOf(page, 'p')).not.toHaveClass(/is-independent/);
+        // 選んで確定（change — Enter・日を押す・外を押して閉じる）: 独立になる（開始日は出していた値のまま）
+        await editDateCell(page, 'p', 'c_e');
+        await pick('change');
+        expect(await datesOf(page, 'p')).toEqual(['2026-12-07', '2026-12-16']);
+        expect(await markOf(page, 'p')).toBe(false);
+        await page.keyboard.press('Escape');
+        await expect(barOf(page, 'p')).toHaveClass(/is-independent/);
+        await undo(page);
+        expect(await markOf(page, 'p')).toBe(true);
+        await expect(barOf(page, 'p')).not.toHaveClass(/is-independent/);
+    });
+
+    test('GPF-AC-4 Delete on an independent parent\'s date cell (or emptying it in the date field) makes it auto like 「子に合わせる」 — the mark and its children\'s first to last — and pushes the task after it; one undo restores both', async ({ page }) => {
+        await bootFrames(page, framePlan({ deps: { d: ['f'] }, dates: { d: ['2026-12-21', '2026-12-22'] } }));
+        await tableCell(page, 'f', 'c_s').click();
+        await page.keyboard.press('Delete');
+        expect(await markOf(page, 'f')).toBe(true);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-07', '2026-12-22']);   // 子の最初〜最後
+        await expect(barOf(page, 'f')).not.toHaveClass(/is-independent/);
+        expect(await datesOf(page, 'd')).toEqual(['2026-12-23', '2026-12-24']);   // 伸びたバーの後ろを押す
+        await expect(tableCell(page, 'd', 'c_s')).toContainText('2026-12-23');
+        await expect(tableCell(page, 'f', 'c_e')).toHaveText('2026-12-22');
+        await undo(page);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-05', '2026-12-20']);
+        expect(await datesOf(page, 'd')).toEqual(['2026-12-21', '2026-12-22']);
+        await expect(barOf(page, 'f')).toHaveClass(/is-independent/);
+        // 日付の欄を空にして確定しても同じ
+        await editDateCell(page, 'f', 'c_e');
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.press('Backspace');
+        await page.keyboard.press('Enter');
+        expect(await markOf(page, 'f')).toBe(true);
+        expect(await datesOf(page, 'f')).toEqual(['2026-12-07', '2026-12-22']);
+        expect(await datesOf(page, 'd')).toEqual(['2026-12-23', '2026-12-24']);
+        await undo(page);
+        expect(await datesOf(page, 'd')).toEqual(['2026-12-21', '2026-12-22']);
+    });
+});
+
+test.describe('GPF-AC-2 review regressions (the time axis, a change from outside)', () => {
+    test.use({ viewport: { width: 1600, height: 800 } });
+    test('GPF-AC-2 the time axis covers what a folded independent parent\'s children run past its frame, so the line and the red are not cut off', async ({ page }) => {
+        const data = framePlan({ dates: { f2: ['2026-12-12', '2027-02-10'] } });
+        data.nodes.f.collapsed = true;
+        await boot(page, data);
+        await expect(laneOf(page, 'f2')).toHaveCount(0);   // 畳んでいる
+        const g = await page.evaluate(() => {
+            const ticks = document.querySelectorAll('.outliner-gantt-tick');
+            const time = document.querySelector('.outliner-gantt-time')!.getBoundingClientRect();
+            const kids = document.querySelector('.outliner-gantt-bar[data-gantt-id="f"] .outliner-gantt-kids')!;
+            return { last: ticks[ticks.length - 1].getAttribute('data-day'), kidsRight: kids.getBoundingClientRect().right, timeRight: time.right, kidsEnd: kids.getAttribute('data-end') };
+        });
+        expect(g.kidsEnd).toBe('2027-02-10');
+        expect(g.last! >= '2027-02-10').toBe(true);
+        expect(g.kidsRight).toBeLessThanOrEqual(g.timeRight + 1);
+    });
+
+    test('GPF-AC-2 Notes: a change from outside (with its base — the watcher\'s check) that leaves an auto parent\'s saved dates stale is taken in without writing back (no syncData — nothing was edited here); the chart and the table show the parent from its children', async ({ page }) => {
+        const data = framePlan();
+        data.nodes.p.gantt = { auto: true };
+        data.nodes.p.columnValues = { c_s: '2026-12-07', c_e: '2026-12-14' };
+        await page.clock.setFixedTime(TODAY);
+        await page.goto('/standalone-notes.html');
+        await page.waitForFunction(() => (window as any).__testApi?.ready, undefined, { timeout: 8000 });
+        await page.evaluate(({ d, m }) => {
+            Object.assign((window as any).__outlinerMessages || {}, m);
+            (window as any).__testApi.initNotesPanel(
+                [{ filePath: '/n/plan.out', title: 'Plan', id: 'outPlan' }], '/n/plan.out',
+                { version: 1, rootIds: ['outPlan'], items: { outPlan: { type: 'file', id: 'outPlan', title: 'Plan', ext: 'out' } } });
+            (window as any).__testApi.initOutliner(JSON.parse(JSON.stringify(d)));
+        }, { d: data, m: JA });
+        await page.waitForTimeout(150);
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        await chartLeftAt(page, '2026-11-29');
+        // ここで保存した内容（host が disk に書いた = 外の変更の基準）
+        await moveBar(page, 'c', 1);
+        await expect.poll(() => syncCount(page)).toBeGreaterThan(0);
+        await page.waitForTimeout(1700);   // 入力中の印（1.5 秒）が消えるまで
+        const baseStr = await page.evaluate(() => { const ms = (window as any).__testApi.messages.filter((m: any) => m.type === 'syncData'); return ms[ms.length - 1].content; });
+        // 外（古い版・古い MCP・別の PC）が子 b を 12/20 まで延ばして保存した。p の保存した日付は古いまま（12/07–12/14）
+        const theirs = JSON.parse(baseStr);
+        theirs.nodes.b.columnValues = { c_s: '2026-12-10', c_e: '2026-12-20' };
+        expect(theirs.nodes.p.columnValues).toEqual({ c_s: '2026-12-07', c_e: '2026-12-14' });
+        const n0 = await syncCount(page);
+        await page.evaluate(({ d, b, c }) => (window as any).__hostMessageHandler({
+            type: 'updateData', kind: 'out', data: d, fileChangeId: 77, outFileKey: null, externalBase: b, externalContent: c,
+        }), { d: theirs, b: baseStr, c: JSON.stringify(theirs, null, 2) });
+        await expect(barOf(page, 'b')).toHaveAttribute('data-end', '2026-12-20');
+        await expect(barOf(page, 'p')).toHaveAttribute('data-end', '2026-12-20');   // 子から（保存の前でも）
+        await expect(tableCell(page, 'p', 'c_e')).toHaveText('2026-12-20');
+        await page.waitForTimeout(1500);
+        expect(await syncCount(page)).toBe(n0);   // 何も編集していないので書き戻さない（直すのは次の保存 — D6）
+    });
+});
+
+test('GPF-AC-3 ⚠ 「枠を子に合わせて広げる」 does not widen the frame before its predecessor\'s end: it widens as far as it can and says so (like dragging the frame\'s end or aligning a child); one undo', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 800 });
+    await bootFrames(page, framePlan({
+        deps: { f: ['w'] },
+        dates: { f1: ['2026-12-01', '2026-12-04'] },
+        more: { w: N('w', null, [], 'Kickoff', { columnValues: { c_s: '2026-12-01', c_e: '2026-12-03' } }) },
+    }));
+    await page.evaluate(() => { const m = (window as any).Outliner.getModel(); m.rootIds.unshift('w'); });
+    await page.evaluate(() => (window as any).Outliner.setViewMode('outliner'));
+    await page.evaluate(() => (window as any).Outliner.setViewMode('database'));
+    await chartLeftAt(page, '2026-11-29');
+    await expect(barOf(page, 'f').locator('.outliner-gantt-kids')).toHaveAttribute('data-start', '2026-12-01');
+    await barOf(page, 'f').locator('.outliner-gantt-warn').click();
+    await menuItem(page, JA.outlinerGanttWidenFrame).click();
+    expect(await datesOf(page, 'f')).toEqual(['2026-12-04', '2026-12-22']);   // 前の w（12/03 まで）の次の日まで・後ろは子の最後まで
+    await expect(page.locator('.outliner-gantt-toast')).toHaveText(JA.outlinerGanttWidenClamped.replace('{date}', '2026-12-04'));
+    await expect(barOf(page, 'f')).toHaveClass(/is-independent/);
+    await expect(barOf(page, 'f').locator('.outliner-gantt-warn')).toHaveCount(1);   // 子はまだ枠の前にはみ出している（知らせる）
+    await undo(page);
+    expect(await datesOf(page, 'f')).toEqual(['2026-12-05', '2026-12-20']);
 });

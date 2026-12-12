@@ -695,7 +695,8 @@ var Outliner = (function() {
 
     function saveSnapshot(focusOverride, typeOverride) {
         if (isUndoRedo) { return; }
-        var snapshot = JSON.stringify(model.serialize());
+        // spec 20261211-1033: DB リンクの付け外しの通し番号も持つ（snapshotString — 付け外しだけの操作も 1 回の undo になる）
+        var snapshot = snapshotString();
         // focusOverride が指定された場合 (= saveSnapshotDebounced 経由) はそれを使う。
         // それ以外 (= action ops の事前 saveSnapshot) は現在の focus を取得。
         var focusSnap = (focusOverride !== undefined && focusOverride !== null)
@@ -732,7 +733,8 @@ var Outliner = (function() {
 
     /** 初期状態を記録（undoStackには入れない） */
     function saveBaseline() {
-        baselineSnapshot = JSON.stringify(model.serialize());
+        baselineSnapshot = snapshotString();
+        dbRelJournal = Object.create(null);   // spec 20261211-1033: これより前の DB リンクの付け外しには戻らない（undo を空にする）
         baselineFocus = captureCurrentFocus();
         undoStack.length = 0;
         redoStack.length = 0;
@@ -956,7 +958,7 @@ var Outliner = (function() {
         // markActivelyEditing で 1.5s の編集中扱いにし、echo を queue させる (連続 cmd+z 中の割り込み防止)。
         markActivelyEditing();
         var savedSearchValue = searchInput ? searchInput.value : '';
-        var currentSnapshot = JSON.stringify(model.serialize());
+        var currentSnapshot = snapshotString();
         console.log('[Fractal:undo] start. stackLen=', undoStack.length, 'redoLen=', redoStack.length);
         try {
             var cur = JSON.parse(currentSnapshot);
@@ -995,9 +997,13 @@ var Outliner = (function() {
         redoStack.push(currentSnapshot);
         redoFocusStack.push(currentFocusSnap);
         redoTypeStack.push('current');
-        var snapshot = undoStack.pop();
-        var savedFocus = undoFocusStack.pop();
-        var savedType = undoTypeStack.pop();
+        // spec 20261211-1033: 戻しても undo の外の列（DB リンク列を作った・消した）しか違わない snapshot は飛ばす（dbRelRestoreTarget）
+        var dbrPrevCols = model.columns;
+        var dbrTarget = dbRelRestoreTarget({ snapshot: undoStack.pop(), focus: undoFocusStack.pop(), type: undoTypeStack.pop() },
+            undoStack, undoFocusStack, undoTypeStack, currentSnapshot, dbrPrevCols);
+        var snapshot = dbrTarget.snapshot;
+        var savedFocus = dbrTarget.focus;
+        var savedType = dbrTarget.type;
         // 焦点復帰の優先度:
         //   - popped snapshot が 'action' (= 操作の事前 saveSnapshot) → savedFocus を使う
         //     (ユーザー期待: 操作前にカーソルがあったノードに戻る)
@@ -1016,12 +1022,13 @@ var Outliner = (function() {
             var sids = Object.keys(snp.nodes || {});
             console.log('[Fractal:undo]   restore-to nodes:', sids.map(function(k){return k+'="'+(snp.nodes[k].text||'')+'"'+(snp.nodes[k].collapsed?'[c]':'');}).join(' | '));
         } catch (e) {}
-        model = modelFromSnapshotKeepingView(snapshot);
+        model = dbrTarget.model;   // spec 20261211-1033: DB リンクの列を作った・消したのは undo の外（当て直してある）
         searchEngine = new OutlinerSearch.SearchEngine(model);
         renderTree();
         updateGanttToggleButton();   // spec 20261210-1832: ガントチャートの欄を出すかは snapshot のとおり（ボタンも合わせる）
         focusAfterUndoRedo(diffNodeId, preferredFocus);
         syncToHostImmediate();
+        dbRelMoveTo(dbRelSeqOfSnapshot(snapshot));   // spec 20261211-1033: 戻した操作の DB リンクの付け外しを逆に送る
         isUndoRedo = false;
         updateUndoRedoButtons();
         // 検索ボックスの値を強制復元 (undo/redo の対象から外す)
@@ -1038,7 +1045,7 @@ var Outliner = (function() {
         markActivelyEditing();
         // 検索ボックスは undo/redo 対象から外す: 値を保存して終了時に強制復元
         var savedSearchValue = searchInput ? searchInput.value : '';
-        var currentSnapshot = JSON.stringify(model.serialize());
+        var currentSnapshot = snapshotString();
         // top が現在と同じ snapshot は冗長 → 全部捨てる (連続 dedup)
         while (redoStack.length > 0 && redoStack[redoStack.length - 1] === currentSnapshot) {
             redoStack.pop();
@@ -1057,20 +1064,24 @@ var Outliner = (function() {
         undoStack.push(currentSnapshot);
         undoFocusStack.push(currentFocusSnap);
         undoTypeStack.push('current'); // redo 操作の現在状態 (後で undo でも可逆)
-        var snapshot = redoStack.pop();
-        redoFocusStack.pop(); // stack 整合のため pop だけはする (redo では savedFocus 使わない)
-        redoTypeStack.pop();
+        // stack 整合のため focus・種類も pop だけはする (redo では savedFocus 使わない)。spec 20261211-1033: undo と同じく、
+        // 進めても undo の外の列しか違わない snapshot は飛ばす
+        var dbrPrevCols = model.columns;
+        var dbrTarget = dbRelRestoreTarget({ snapshot: redoStack.pop(), focus: redoFocusStack.pop(), type: redoTypeStack.pop() },
+            redoStack, redoFocusStack, redoTypeStack, currentSnapshot, dbrPrevCols);
+        var snapshot = dbrTarget.snapshot;
         // 差分検出: redo 進む先 (snapshot) と 進む前 (currentSnapshot) の diff
         // diff: target = snapshot (移動先), other = currentSnapshot (移動元)
         // redo では「アクション後の自然な focus」が欲しいので diff ベースに戻す
         // (snapshot 時点の focus = 操作前の focus なので redo には合わない)
         var diffNodeId = findDiffNodeIdInTarget(JSON.parse(snapshot), JSON.parse(currentSnapshot));
-        model = modelFromSnapshotKeepingView(snapshot);
+        model = dbrTarget.model;   // spec 20261211-1033: undo と同じ（undo の外の列を当て直してある）
         searchEngine = new OutlinerSearch.SearchEngine(model);
         renderTree();
         updateGanttToggleButton();   // spec 20261210-1832: undo と同じ
         focusAfterUndoRedo(diffNodeId, null);
         syncToHostImmediate();
+        dbRelMoveTo(dbRelSeqOfSnapshot(snapshot));   // spec 20261211-1033: やり直した操作の DB リンクの付け外しをもう一度送る
         isUndoRedo = false;
         updateUndoRedoButtons();
         // 検索ボックスの値を強制復元
@@ -1254,6 +1265,8 @@ var Outliner = (function() {
 
         // 初期ベースライン（undoStackには入れない → ボタンdisabled）
         saveBaseline();
+        // spec 20261211-1033-db-relations-two-way: この .out の DB リンクのつながりを頼む・古い形の列を移す（D7）
+        dbRelOnModelLoaded(true);
 
         // FR-B06b: cmd 長押しショートカット HUD（outliner 面）。init() が複数回呼ばれても
         // ShortcutHud.init 内の window.__shortcutHudInitialized ガードで 1 個だけ。
@@ -1508,6 +1521,8 @@ var Outliner = (function() {
                 var t = e.target;
                 if (!t || t.nodeType !== 1 || !t.closest) { return null; }
                 if (t.closest('.outliner-page-icon, .outliner-file-icon, a[href]')) { return null; }
+                // spec 20261211-1033 D8: 選んだ DB リンクのセルの chip の Cmd/Ctrl+クリック = 相手の行を新しいタブで（行の選択にしない）
+                if (t.closest('.outliner-dblink-chip') && dbLinkChipJumpTarget(e)) { return null; }
                 var nodeEl = t.closest('.outliner-node[data-id]');
                 if (nodeEl && nodeEl.dataset.id) { return nodeEl.dataset.id; }
                 var cellEl = t.closest('[data-node-id]');
@@ -2856,12 +2871,124 @@ var Outliner = (function() {
     function pushGanttSuccessorsAfterCellEdit(nodeId, colId) {
         if (!model || typeof OutlinerGantt === 'undefined' || !OutlinerGantt.pushAfterDateEdit) { return; }
         var r = OutlinerGantt.pushAfterDateEdit(model, nodeId, colId);
-        if (!r || !r.ids || !r.ids.length || VIEW_MODE !== 'database') { return; }
-        for (var i = 0; i < r.ids.length; i++) {
+        var ids = (r && r.ids) ? r.ids : [];
+        if (VIEW_MODE !== 'database') { invalidateGanttTableView(); return; }
+        for (var i = 0; i < ids.length; i++) {
             [r.start, r.end].forEach(function (cid) {
-                var cellEl = findTableCellEl({ nodeId: r.ids[i], colId: cid });
+                var cellEl = findTableCellEl({ nodeId: ids[i], colId: cid });
                 if (cellEl && cellEl._tableCellApi && cellEl._tableCellApi.refresh) { cellEl._tableCellApi.refresh(); }
             });
+        }
+        ganttDateCellWritten([nodeId].concat(ids), colId);
+    }
+
+    // ── spec 20261211-1109-gantt-parent-frame: 表の親の開始日・終了日（D1 / D2 / D3）。計算は OutlinerModel.GanttCore（保存の書き直し・
+    //    ガントチャートと同じ）。自動の親は子から計算した値を少し薄い字で（保存の前でも）、独立の親は開始日のセルの頭に 📌 ──
+    var ganttTableViewCache = null;   // { model, cols, modes, spans }（表を描くたび・日付のセルを書いたら作り直す）
+    function ganttCoreOrNull() {
+        return (typeof OutlinerModel !== 'undefined' && OutlinerModel.GanttCore) ? OutlinerModel.GanttCore : null;
+    }
+    function invalidateGanttTableView() { ganttTableViewCache = null; }
+    function ganttTableView() {
+        if (ganttTableViewCache && ganttTableViewCache.model === model) { return ganttTableViewCache; }
+        var C = ganttCoreOrNull();
+        var v = (C && model) ? C.viewOf(model) : { cols: null, modes: Object.create(null), spans: Object.create(null) };
+        v.model = model;
+        ganttTableViewCache = v;
+        return v;
+    }
+    /** その列が Gantt の開始日（'start'）・終了日（'end'）の列か（どちらでもなければ null） */
+    function ganttDateRole(v, col) {
+        if (!v.cols || !col) { return null; }
+        return (col.id === v.cols.start.id) ? 'start' : ((col.id === v.cols.end.id) ? 'end' : null);
+    }
+    /**
+     * 親の Gantt の日付のセルに出す値: 自動の親 = 子の最初〜最後（auto: true）・独立の親 = 自分の値（開始日は pin: true）。
+     * Gantt の列でない・親でない・印の無い自動の親で子に日付が無い（保存しても変えない）ときは null（自分の値をそのまま出す）
+     */
+    function ganttDateCellView(nodeId, col) {
+        var v = ganttTableView();
+        var which = ganttDateRole(v, col);
+        var pd = which ? ganttCoreOrNull().parentDates(model, v, nodeId) : null;   // 正典（MCP の fractal_get と同じ値）
+        if (!pd) { return null; }
+        return { value: pd[which], auto: pd.mode === 'auto', pin: pd.mode === 'independent' && which === 'start' };
+    }
+    /** 親の Gantt の開始日・終了日のセルか（打っている途中は書かない — 確定してから独立にする。spec 20261211-1109 D3） */
+    function isGanttParentDateCell(nodeId, col) {
+        var v = ganttTableView();
+        return !!(ganttDateRole(v, col) && v.modes && Object.prototype.hasOwnProperty.call(v.modes, nodeId));
+    }
+    /**
+     * 表で親の開始日・終了日を打った・選んだ・貼った（呼ぶ側の undo の中・後ろを押す前 — D3）: その親を独立にする。印を外し、打った
+     * 日付・もう片方は今の値（自動なら子から計算した値）のまま。逆さになるときは今の長さを保ってもう片方を動かす（独立は開始 ≤ 終了の
+     * 枠 — 逆さのままだと描けない）。空にした（Delete・欄を空にして確定）: 独立の親は自動に戻す — 「子に合わせる」と同じ（印を付け、
+     * 開始日・終了日に子の最初〜最後。子に日付が無ければ空。後ろは呼ぶ側の pushGanttSuccessorsAfterCellEdit が押す）。自動の親は
+     * 子から計算した値を出しているので何もしない（自分の値を出している — 印の無い自動の親で子に日付が無い — ならその値を消す）。
+     * Gantt の列でない・親でなければ false（呼ぶ側がふつうに書く）
+     */
+    function writeGanttParentDate(node, col, value) {
+        var v = ganttTableView();
+        var C = ganttCoreOrNull();
+        var which = ganttDateRole(v, col);
+        if (!C || !which || !node || !Object.prototype.hasOwnProperty.call(v.modes, node.id)) { return false; }
+        if (!value) {
+            if (v.modes[node.id] === 'independent') {
+                var modes = Object.create(null);
+                for (var mk in v.modes) { modes[mk] = v.modes[mk]; }
+                modes[node.id] = 'auto';
+                var dates = C.collectOwnDates(model, v.cols);
+                delete dates[node.id];
+                var sp = C.computeSpans(model, dates, modes)[node.id];
+                C.setAutoMark(node, true);
+                [['start', v.cols.start], ['end', v.cols.end]].forEach(function (rc) {
+                    var old = getCellValue(node.id, rc[1].id, rc[1].type) || '';
+                    var nv = sp ? C.valueForColumn(rc[1], sp[rc[0]], old) : '';
+                    if (nv !== old) { setCellValue(node.id, rc[1].id, nv); }
+                });
+            } else if (!ganttDateCellView(node.id, col)) {
+                setCellValue(node.id, col.id, '');
+            }
+            invalidateGanttTableView();
+            return true;
+        }
+        var otherCol = (which === 'start') ? v.cols.end : v.cols.start;
+        var curView = ganttDateCellView(node.id, col);
+        var cur = curView ? curView.value : (getCellValue(node.id, col.id, col.type) || '');
+        var otherView = ganttDateCellView(node.id, otherCol);
+        var otherVal = otherView ? otherView.value : (getCellValue(node.id, otherCol.id, otherCol.type) || '');
+        var mine = C.parseDay(value), other = C.parseDay(otherVal);
+        if (mine !== null && other !== null && (which === 'start' ? mine > other : mine < other)) {
+            var a = C.parseDay(cur);
+            var len = (a !== null) ? Math.abs(other - a) : 0;
+            otherVal = C.valueForColumn(otherCol, (which === 'start') ? mine + len : mine - len, otherVal);
+        }
+        C.setAutoMark(node, false);
+        setCellValue(node.id, col.id, value);
+        if (otherVal !== (getCellValue(node.id, otherCol.id, otherCol.type) || '')) { setCellValue(node.id, otherCol.id, otherVal); }
+        invalidateGanttTableView();
+        return true;
+    }
+    /**
+     * 日付のセルを書いたあと（呼ぶ側が書いて、そのセルを描き直す）: Gantt の開始日・終了日の列なら、書いたノード（・ずらしたノード）と
+     * その祖先の親の日付のセルを描き直す（自動の親は子から — 保存の前でも表とガントチャートが食い違わない。書いた親自身の 📌・薄い字も）
+     */
+    function ganttDateCellWritten(ids, colId) {
+        invalidateGanttTableView();
+        var v = ganttTableView();
+        if (!v.cols || (colId !== v.cols.start.id && colId !== v.cols.end.id) || VIEW_MODE !== 'database') { return; }
+        var seen = Object.create(null);
+        for (var i = 0; i < ids.length; i++) {
+            var cur = ids[i], guard = 0;
+            while (cur && !seen[cur] && model.getNode(cur) && guard++ < 10000) {
+                seen[cur] = true;
+                if (Object.prototype.hasOwnProperty.call(v.modes, cur)) {
+                    [v.cols.start.id, v.cols.end.id].forEach(function (cid) {
+                        var cellEl = findTableCellEl({ nodeId: cur, colId: cid });
+                        if (cellEl && cellEl._tableCellApi && cellEl._tableCellApi.refresh) { cellEl._tableCellApi.refresh(); }
+                    });
+                }
+                cur = model.getNode(cur).parentId;
+            }
         }
     }
 
@@ -2988,6 +3115,7 @@ var Outliner = (function() {
         ensureColumnsForTable();
         // spec 20261210-1832: ガントチャートの欄を出す .out は、開始日・終了日（・担当者）の列を表に足してから描く
         var ganttPrepared = ensureGanttColumns();
+        invalidateGanttTableView();   // spec 20261211-1109: 親の日付のセル（自動は子から）は今の model で計算し直す（描く間は 1 回だけ）
         // 欄を出している間は表（treeEl）そのものが縦横にスクロールする: 描き直しの前の位置を覚え、描いたあとに戻す
         // （中身を空にしたあとに位置を読む処理が入ると 0 に詰められるため）
         var ganttKeepScroll = (ganttPaneWanted() && OutlinerGantt.isActive())
@@ -3005,7 +3133,8 @@ var Outliner = (function() {
         treeEl.dataset.viewMode = 'database';
         updateBreadcrumb();
 
-        var cols = model.columns;
+        // spec 20261211-1033 D3: 隠した列（DB リンク列の「表示しない」）は描かない（列の並び・幅・セルの隣は描く列で数える）
+        var cols = visibleTableColumns();
         // grid-template-columns: 各列の width を px で並べる
         var widthSpec = cols.map(function (c) { return c.width + 'px'; }).join(' ');
         treeEl.style.display = 'grid';
@@ -3065,6 +3194,8 @@ var Outliner = (function() {
         if (reselectEl) { selectTableCell(reselectEl); } else { reapplyTableSel(); }
         // spec 20261210-1832: ガントチャートの欄（表を包んで右に出す。出さない .out なら外す）
         syncGanttPane(ganttPrepared);
+        // spec 20261211-1033: DB リンク列のヘッダーの印（読めない・つながりの切れた・古い形の列）
+        dbRelPaintHeaders();
     }
 
     /** table mode フォーカス検索: マッチ node を depth=0 として並べ、子孫は depth+1 以降 */
@@ -3272,7 +3403,7 @@ var Outliner = (function() {
                 c.classList.contains('outliner-cell-dblink')
             );
         });
-        var cols = model.columns || [];
+        var cols = visibleTableColumns();   // 描いた列（隠した列を除く — spec 20261211-1033 D3）
         var ncols = cols.length;
         if (ncols === 0) return null;
         var idx = cells.indexOf(el);
@@ -3758,7 +3889,10 @@ var Outliner = (function() {
         var col = tableColumnById(key.colId);
         if (!col) return '';
         if (kind === 'text') return getCellValue(node.id, col.id, 'text') || '';
-        if (kind === 'date') return String(getCellValue(node.id, col.id, col.type) || '').replace('T', ' ');
+        if (kind === 'date') {
+            var gdv = ganttDateCellView(node.id, col);   // 自動の親は出している値（子から — spec 20261211-1109）
+            return String((gdv ? gdv.value : getCellValue(node.id, col.id, col.type)) || '').replace('T', ' ');
+        }
         if (kind === 'multiselect') {
             var ids = getCellValue(node.id, col.id, 'multiselect') || [];
             var labels = [];
@@ -3808,11 +3942,27 @@ var Outliner = (function() {
         } else {
             var col = tableColumnById(key.colId);
             if (!col) return;
+            if (kind === 'dblink') {
+                // DB リンク（spec 20261211-1033）: セルの組を全部外す（見つからない組も — 空にしたセルに後から戻ってこない）。
+                // 書くのは outline.relations だけ（.out は変えない — D1）。読むだけの列（古い形・切れた・読めない）は何もしない
+                if (dbRelSetCellIds(node, col, [])) refreshTableCellDisplay(cellEl);
+                return;
+            }
+            // spec 20261211-1109: 自動の親の Gantt の日付は子から（消すものが無い — 何もしない）
+            var gcv = (kind === 'date') ? ganttDateCellView(node.id, col) : null;
+            if (gcv && gcv.auto) return;
             var cur = getCellValue(node.id, col.id, col.type);
-            var isArr = (kind === 'multiselect' || kind === 'dblink');   // DB リンクも id の配列（空にしても列は残る）
+            var isArr = (kind === 'multiselect');
             if (isArr ? !(cur && cur.length) : !cur) return;
             saveSnapshot();
-            setCellValue(node.id, col.id, isArr ? [] : '');
+            if (kind === 'date' && writeGanttParentDate(node, col, '')) {
+                // 独立の親の Gantt の日付を消した: 自動に戻す（子に合わせる — spec 20261211-1109 D3）。バーが変わるので後ろのタスクも
+                // 押す（同じ undo。祖先・自分の親の日付のセルも描き直す — ganttDateCellWritten）
+                pushGanttSuccessorsAfterCellEdit(node.id, col.id);
+            } else {
+                setCellValue(node.id, col.id, isArr ? [] : '');
+                if (kind === 'date') ganttDateCellWritten([node.id], col.id);   // 祖先の自動の親の日付も
+            }
         }
         refreshTableCellDisplay(cellEl);
         scheduleSyncToHost();
@@ -3844,9 +3994,10 @@ var Outliner = (function() {
             }
         } else if (kind === 'date') {
             var parsed = (cellEl._tableCellApi && cellEl._tableCellApi.parse) ? cellEl._tableCellApi.parse(text) : null;
-            if (parsed === null || parsed === (getCellValue(node.id, col.id, col.type) || '')) return;
+            var gpv = ganttDateCellView(node.id, col);   // 親の Gantt の日付は今出している値と比べる（自動の親は子から — spec 20261211-1109）
+            if (parsed === null || parsed === (gpv ? gpv.value : (getCellValue(node.id, col.id, col.type) || ''))) return;
             saveSnapshot();
-            setCellValue(node.id, col.id, parsed);
+            if (!writeGanttParentDate(node, col, parsed)) setCellValue(node.id, col.id, parsed);   // 親なら独立に（D3）
             pushGanttSuccessorsAfterCellEdit(node.id, col.id);   // Gantt の開始日・終了日なら後ろのタスクも（同じ undo）
         } else if (kind === 'multiselect') {
             var toks = String(text).split(/[\s,、，]+/);
@@ -3860,13 +4011,16 @@ var Outliner = (function() {
             saveSnapshot();
             setCellValue(node.id, col.id, ids);
         } else if (kind === 'dblink') {
-            // DB リンク: 同じ相手の列のセルを copy したもの → その id をそのまま（見つからない id も残す — D2）。ほかの文字は相手の
-            // ノードの文字に合わせる（dbLinkIdsFromText）。合うものが無ければ何もしない
+            // DB リンク: 同じ相手の列のセルを copy したもの → その id をそのまま。ほかの文字は相手のノードの文字に合わせる
+            // （dbLinkIdsFromText）。合うものが無ければ何もしない。セルの値 = 組（spec 20261211-1033 — outline.relations だけを書く。
+            // 読むだけの列は何もしない）
+            if (!dbRelEditable(col)) return;
             var linkIds = (dblMeta && dblMeta.target === dbLinkTargetOf(col)) ? dblMeta.ids.slice() : dbLinkIdsFromText(col, text);
             if (!linkIds || linkIds.length === 0) return;
             if (JSON.stringify(linkIds) === JSON.stringify(dbLinkIdsOf(node.id, col.id))) return;
-            saveSnapshot();
-            setCellValue(node.id, col.id, linkIds);
+            // 画面に出ていない組（相手のノードが見つからない — D5。ほかの画面の undo で戻るかもしれない）は外さない
+            if (dbRelSetCellIds(node, col, linkIds, { keepHidden: true })) refreshTableCellDisplay(cellEl);
+            return;
         } else {
             return;
         }
@@ -4095,6 +4249,27 @@ var Outliner = (function() {
     /** D2: 1 回のクリック = 選択（カーソルを置かない）。treeEl の capture 段の mousedown */
     function onTableCellMousedown(e) {
         if (VIEW_MODE !== 'database') return;
+        // spec 20261211-1033 D8: 選んだ DB リンクのセルの chip を押す = 相手の行へ（In-App のノードのリンク。Cmd/Ctrl+クリック = 新しいタブ）。
+        // 選んでいないセルの chip の 1 回目はセルを選ぶだけ（今どおり）。修飾なしのクリックは少し待ってから飛ぶ（DBLINK_JUMP_DELAY_MS —
+        // その間に 2 回目が来たら = ダブルクリックで編集を始める操作。飛ばずに onTableCellDblclick が編集を開く）
+        dbLinkCancelPendingJump();
+        var jump = dbLinkChipJumpTarget(e);
+        if (jump) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.detail > 1) return;
+            if (e.metaKey || e.ctrlKey) { dbLinkJump(jump.col, jump.id, true); return; }
+            var jkey = currentOutFileKey || null;
+            var jsel = { nodeId: tableSel.nodeId, colId: tableSel.colId };
+            dbLinkPendingJumpTimer = setTimeout(function () {
+                dbLinkPendingJumpTimer = null;
+                // 待つ間にファイル・表示が替わった・選んだセルが替わった（編集を始めた = 選択の枠は外れる）: 飛ばない
+                if ((currentOutFileKey || null) !== jkey || VIEW_MODE !== 'database' || !model) return;
+                if (!tableSel || tableSel.nodeId !== jsel.nodeId || tableSel.colId !== jsel.colId) return;
+                dbLinkJump(jump.col, jump.id, false);
+            }, DBLINK_JUMP_DELAY_MS);
+            return;
+        }
         // 右クリック・修飾クリック（Cmd/Ctrl+Click = 行の選択 / Shift+Click = 範囲）は今どおり
         if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         var cellEl = tableCellOf(e.target);
@@ -4459,8 +4634,15 @@ var Outliner = (function() {
         // 表示用 span (非 active 時)
         var display = document.createElement('span');
         display.className = 'outliner-cell-date-display';
+        var ganttPin = null;   // spec 20261211-1109 D2: 独立の親の開始日のセルの頭の 📌（display の外 — クリックの位置からカーソルを決めるのに数えない）
+        /** 今の値（親の Gantt の日付は ganttDateCellView — 自動の親は子から計算した値） */
+        function curValue() {
+            var gv = ganttDateCellView(node.id, col);
+            return gv ? gv.value : (getCellValue(node.id, col.id, col.type) || '');
+        }
         function refreshDisplay() {
-            var v = getCellValue(node.id, col.id, col.type) || '';
+            var gv = ganttDateCellView(node.id, col);
+            var v = gv ? gv.value : (getCellValue(node.id, col.id, col.type) || '');
             if (!v) {
                 display.textContent = '';
                 display.classList.add('is-empty');
@@ -4473,9 +4655,24 @@ var Outliner = (function() {
                     display.textContent = v;
                 }
             }
+            // 自動の親（子から）は少し薄い字・独立の親は開始日の頭に 📌（spec 20261211-1109 D2）
+            display.classList.toggle('is-gantt-auto', !!(gv && gv.auto));
+            display.title = gv ? (gv.auto ? (i18n.outlinerGanttAutoCellHint || 'Set from its children')
+                : (i18n.outlinerGanttIndependentCellHint || 'Its own dates (not set from its children)')) : '';
+            if (gv && gv.pin && !ganttPin) {
+                ganttPin = document.createElement('span');
+                ganttPin.className = 'outliner-cell-date-pin';
+                ganttPin.textContent = '📌';
+                ganttPin.setAttribute('aria-hidden', 'true');
+                el.insertBefore(ganttPin, display.parentNode === el ? display : el.firstChild);
+            } else if (!(gv && gv.pin) && ganttPin) {
+                if (ganttPin.parentNode) { ganttPin.parentNode.removeChild(ganttPin); }
+                ganttPin = null;
+            }
         }
         refreshDisplay();
         el.appendChild(display);
+        if (ganttPin) { el.insertBefore(ganttPin, display); }
 
         // ── 入力（2026-11-06 ユーザー依頼）──
         // 数字は文字の欄で打ち、YYYY-MM-DD（datetime は YYYY-MM-DD HH:MM）に自動で区切る。年は 4 桁で止めて月へ進む
@@ -4525,17 +4722,21 @@ var Outliner = (function() {
             return date + 'T' + dg.slice(8, 10) + ':' + dg.slice(10, 12);
         }
         function store(v) {
-            var cur = getCellValue(node.id, col.id, col.type) || '';
+            var cur = curValue();
             if (v === cur) return;
-            setCellValue(node.id, col.id, v);
+            // 親の Gantt の日付を打った: その親を独立に（もう片方は今の値 — spec 20261211-1109 D3）。それ以外はふつうに書く
+            if (!writeGanttParentDate(node, col, v)) setCellValue(node.id, col.id, v);
             refreshDisplay();
             pushGanttSuccessorsAfterCellEdit(node.id, col.id);   // Gantt の開始日・終了日なら後ろのタスクも（同じ undo）
             saveSnapshotDebounced();
             scheduleSyncToHost();
         }
-        /** 打っている途中: そろった・正しい値だけ保存する（途中は保存しない） */
+        /** 打っている途中: そろった・正しい値だけ保存する（途中は保存しない）。親の Gantt の日付のセルは確定（Enter・欄を離れる・
+         *  矢印で隣へ・カレンダーで選ぶ）まで書かない — 打つと独立になり（印を外す）、空にした途中で書くと自動に戻ってもう片方が子の
+         *  値になる。Escape でやめると元のまま（spec 20261211-1109 D3） */
         function commitIfComplete() {
             if (!textInput) return;
+            if (isGanttParentDateCell(node.id, col)) return;
             var dg = textInput.value.replace(/[^0-9]/g, '');
             if (dg.length === DIGITS || dg.length === 0) {
                 var v = textToValue(textInput.value);
@@ -4593,7 +4794,7 @@ var Outliner = (function() {
             if (kind === 'time') { nat.step = '60'; }
             /** picker を開く前に、今の値を native に入れておく（picker が今の日付・時刻から始まる） */
             function syncFromText() {
-                var cur = textToValue(textInput ? textInput.value : '') || (getCellValue(node.id, col.id, col.type) || '');
+                var cur = textToValue(textInput ? textInput.value : '') || curValue();
                 nat.value = kind === 'date' ? (cur ? cur.slice(0, 10) : '') : ((isDateTime && cur && cur.indexOf('T') > 0) ? cur.slice(11, 16) : '');
             }
             function backToText() {
@@ -4612,7 +4813,7 @@ var Outliner = (function() {
             function apply() {
                 if (!nat.value || (!textInput && !sel)) return;
                 var cur = textInput ? textToValue(textInput.value) : null;
-                var curStr = cur ? cur : (getCellValue(node.id, col.id, col.type) || '');
+                var curStr = cur ? cur : curValue();
                 var datePart = curStr ? curStr.slice(0, 10) : '';
                 var timePart = (isDateTime && curStr && curStr.indexOf('T') > 0) ? curStr.slice(11, 16) : '';
                 var v;
@@ -4625,8 +4826,9 @@ var Outliner = (function() {
             }
             nat.addEventListener('pointerdown', syncFromText);
             // 選択モードは確定（change = Enter・日を押す・外を押して閉じる）だけで保存する。picker の中の ←→↑↓ は下見の input が来て、
-            // Esc で元に戻る（Chromium で実測）— 下見は保存しない（文字の欄が無いので、閉じ方によって下見の値が残らないように）
-            if (!sel) nat.addEventListener('input', apply);
+            // Esc で元に戻る（Chromium で実測）— 下見は保存しない（文字の欄が無いので、閉じ方によって下見の値が残らないように）。
+            // 親の Gantt の日付のセルも下見は書かない（書くと独立になり、Esc で値が戻っても印は戻らない — spec 20261211-1109 D3）
+            if (!sel) nat.addEventListener('input', function () { if (!isGanttParentDateCell(node.id, col)) apply(); });
             nat.addEventListener('change', function () { apply(); backToText(); });
             wrap.appendChild(btn);
             wrap.appendChild(nat);
@@ -4676,7 +4878,7 @@ var Outliner = (function() {
             textInput.autocomplete = 'off';
             textInput.spellcheck = false;
             textInput.placeholder = isDateTime ? 'YYYY-MM-DD HH:MM' : 'YYYY-MM-DD';
-            textInput.value = valueToText(getCellValue(node.id, col.id, col.type));
+            textInput.value = valueToText(curValue());
             textInput.addEventListener('input', function () { reformat(); commitIfComplete(); });
             textInput.addEventListener('keydown', function (e) {
                 if (e.isComposing || e.keyCode === 229) return;   // IME の変換中の Enter / Esc は IME に任せる
@@ -4690,7 +4892,7 @@ var Outliner = (function() {
                 }
                 if (tableArrow === 'native') { e.stopPropagation(); return; }
                 if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); deactivate(true); return; }
-                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); deactivate(true, true); return; }
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); deactivate(true, true); return; }   // 確定していない値は書かない
             });
             el.appendChild(textInput);
             el.appendChild(makePicker('date'));
@@ -4913,6 +5115,8 @@ var Outliner = (function() {
             markMultiselectOptionsOpen(cellEl, false);
             // 編集を終えたら ▾ も外す（選択モードの同じセルへ戻るときは選択モードの ▾ として付け直る）。選択モードの一覧は ▾ を残す
             if (input && cellEl._tableCellApi && cellEl._tableCellApi.optsBtn) cellEl._tableCellApi.optsBtn(false);
+            // DB リンクのセル（spec 20261211-1033）: 編集を終えたら chip の × も外す（選択モードへ戻るときは selTools が付け直す）
+            if (input && cellEl._tableCellApi && cellEl._tableCellApi.setActive && !cellEl.classList.contains('is-cell-selected')) cellEl._tableCellApi.setActive(false);
         }
         // 抜けたら選択モードの同じセルへ（Esc / Enter — D7 / D10）。外側のクリック等（refocus: false）は戻さない
         if (cellEl && (!opts || opts.refocus !== false)) {
@@ -5240,9 +5444,14 @@ var Outliner = (function() {
         }, 0);
     }
 
-    // ----- DB リンク列（spec 20261207-1302-outliner-db-link — 実験）-----
-    // 列 = { id, type: 'dblink', name, width, target }。target は相手の .out の In-App リンク（fractal://note/{folder}/{outId} — D4）。
-    // セル = columnValues[列の id] = [相手の node の id, …]（D1: id だけ。表示する文字はそのつど相手から引く。いくつでも選べる）。
+    // ----- DB リンク列（spec 20261207-1302-outliner-db-link / 20261211-1033-db-relations-two-way — 双方向）-----
+    // 列 = { id, type: 'dblink', name, width, relation, side: 'a' | 'b', hidden? }（20261211-1033 D1）。つながり（どの .out のどの列どうしか・
+    // つながったノードの組）は note の直下の outline.relations に持ち（host の正典 outline-relations / outline-relations-host）、セルの値は
+    // .out に持たない。セルの値 = この列の側のノードの組の相手側のノード（正典 OutlineRelationsCore.valuesForSide — host・MCP と同じ関数）。
+    // セルの編集は組の付け外しだけを host へ送る（outlinerDbRelationEdit — 書くのは outline.relations だけ）。下の「つながり」の塊を参照。
+    // rc.14〜17 の一方向の列 { id, type: 'dblink', name, width, target } + セルの id（columnValues）は開いたときに移す（D7 — 移すまでは
+    // 読むだけ）。
+    // 相手のノードの文字（chip・候補）は今までどおり相手の .out の In-App リンク（= つながりの反対側の .out — host が送る url）で引く:
     // 相手のノードの一覧（id・文字・深さ）は host が読む（resolveDbLinkTargets → outlinerDbLinkResolved）。ここで相手ごとに
     // stamp（中身の hash）で覚え、頼み直すときに渡す（同じなら一覧は来ない — D5）。頼み直すのは: 相手の .out が変わった
     // （outlinerDbLinkChanged — note の *.out の watcher）・セルの候補を開くとき・ほかのファイルから頼んだ答えを使うとき。
@@ -5273,7 +5482,15 @@ var Outliner = (function() {
     var dbLinkLastCopy = null;             // この webview で最後に copy したもの（独自の形が clipboard を通らない環境の代わり）
 
     function isDbLinkColumn(col) { return !!col && col.type === 'dblink'; }
-    function dbLinkTargetOf(col) { return (col && typeof col.target === 'string') ? col.target : ''; }
+    /** 列の相手（相手の .out の In-App リンク — ノードの一覧を引く鍵）: つながりのある列 = つながりの反対側の .out（host が送る url）/
+     *  古い形の列 = target / ほか（つながりの切れた列・読めない・まだ読んでいない）= '' */
+    function dbLinkTargetOf(col) {
+        if (!isDbLinkColumn(col)) return '';
+        var info = dbRelColumnInfo(col);
+        if (info.state === 'connected') return info.other ? (info.other.url || '') : '';
+        if (info.state === 'legacy') return (typeof col.target === 'string') ? col.target : '';
+        return '';
+    }
     function dbLinkMissingText() { return i18n.outlinerDbLinkMissing || 'Not found'; }
 
     /** 絞り込みの比べ方（全角・半角と大文字小文字をそろえる） */
@@ -5283,8 +5500,16 @@ var Outliner = (function() {
         return s.toLowerCase();
     }
 
-    /** セルの id（文字の値だけ・重複なし）。保存されている配列はそのまま（知らない値も消さない） */
+    /** セルの相手の node の id（重複なし）。つながりのある列・相手の .out が無い列 = つながりの組から（見つからない組も入る — 描くときに
+     *  出さない。組は残す）/ 古い形の列 = 保存されている配列（知らない値も消さない）/ ほか = 無し */
     function dbLinkIdsOf(nodeId, colId) {
+        var col = tableColumnById(colId);
+        if (col && isDbLinkColumn(col) && !(RelCore && RelCore.isLegacyColumn(col))) {
+            var info = dbRelColumnInfo(col);
+            if (info.state !== 'connected' && info.state !== 'target-missing') return [];
+            var vals = dbRelIndexOf(col);
+            return vals[nodeId] ? vals[nodeId].slice() : [];
+        }
         var v = getCellValue(nodeId, colId, 'dblink');
         var out = [];
         if (!Array.isArray(v)) return out;
@@ -5296,6 +5521,706 @@ var Outliner = (function() {
             out.push(id);
         }
         return out;
+    }
+
+    // ===== つながり（spec 20261211-1033-db-relations-two-way）=====
+    // host の答え（outlinerDbRelationsResult ほか — 正典 outline-relations-host）= この .out が片側のつながり
+    //   { relId: { a, b, pairs: [{ a, b }] } }（a / b = { outId, columnId, url, path, name?, title?, exists }。組は [a, b] で届く）。
+    // 送ったがまだ答えの無い付け外し（pending）を答えの上に重ねたもの（view）からセルの値を引く（送ってすぐ chip が出る。答えが来たら
+    // 答えに替え、まだ答えの無いものだけ重ね直す。書けなかった付け外しは外す — host が知らせる）。
+    // undo: 付け外しは .out の model に無いので、snapshot に通し番号（__dbrSeq）を持たせ、undo / redo で番号が戻った・進んだ分の
+    // 付け外しを逆に・もう一度送る（dbRelMoveTo — ほかの画面の付け外しは戻さない）。つながりの列を作る・消す・足し直す・ほかの画面から
+    // 渡されたのは undo の外（作った列は undo で消えない・消した列は戻らない — dbRelKeepColumnsAcrossRestore）
+    var RelCore = (typeof window !== 'undefined' && window.OutlineRelationsCore) ? window.OutlineRelationsCore : null;
+    var DBREL_HEAL_DELAY_MS = 1500;            // つながりにあるのに列の無い .out に列を足し直すまで待つ長さ（作っている途中の列と重ねない）
+    var dbRel = dbRelEmptyState(null);
+    var dbRelReqSeq = 0;
+    var dbRelSeq = 0;                              // undo の通し番号（snapshot に __dbrSeq で持つ）
+    var dbRelJournal = Object.create(null);        // 通し番号 → その操作の付け外し
+    var dbRelAddedCols = Object.create(null);      // undo の外で足した列の id
+    var dbRelRemovedCols = Object.create(null);    // undo の外で消した列の id
+    var dbRelMigrateAsked = Object.create(null);   // ファイル → 古い形の列を移す頼みを出した（開くたびに 1 回 — D7）
+    var dbRelMigrateSkipped = Object.create(null); // 今のファイルの、移せなかった古い形の列の id → 理由（host の答えの skipped）
+    var dbRelHealTimer = null;
+    var dbRelCreateReq = null;                     // 列を作る頼み（答えで列を足す）
+    var dbRelDeleteReq = null;                     // 列を消す頼み
+    var dbLinkPendingJump = null;                  // { outFileKey, nodeId, at }（新しいタブで開いたら飛ぶ — D8）
+    // D8: 選んだセルの chip の修飾なしのクリックで飛ぶまで待つ長さ（その間に 2 回目のクリックが来たら飛ばない = ダブルクリックは編集）
+    var DBLINK_JUMP_DELAY_MS = 250;
+    var dbLinkPendingJumpTimer = null;
+    function dbLinkCancelPendingJump() {
+        if (dbLinkPendingJumpTimer) { clearTimeout(dbLinkPendingJumpTimer); dbLinkPendingJumpTimer = null; }
+    }
+
+    function dbRelEmptyState(forKey) {
+        return {
+            forKey: forKey, status: 'none', stamp: null, outId: null, relations: Object.create(null),
+            pending: [], view: null, index: Object.create(null), inflight: null, again: false, forceFull: false
+        };
+    }
+
+    function dbRelHostOk() { return !!(host && typeof host.dbRelations === 'function' && RelCore); }
+    function dbRelIsCurrent() { return dbRel.forKey !== null && dbRel.forKey === (currentOutFileKey || null); }
+
+    /** host の答えの組（[a, b] の配列）→ 正典が読む形 { relId: { a, b, pairs: [{ a, b }] } } */
+    function dbRelFromReply(rels) {
+        var out = Object.create(null);
+        if (!rels || typeof rels !== 'object') return out;
+        for (var id in rels) {
+            if (!Object.prototype.hasOwnProperty.call(rels, id)) continue;
+            var r = rels[id];
+            if (!r || !r.a || !r.b) continue;
+            var src = Array.isArray(r.pairs) ? r.pairs : [];
+            var pairs = new Array(src.length);
+            var n = 0;
+            for (var i = 0; i < src.length; i++) {
+                var p = src[i];
+                if (Array.isArray(p) && typeof p[0] === 'string' && typeof p[1] === 'string') pairs[n++] = { a: p[0], b: p[1] };
+            }
+            pairs.length = n;
+            out[id] = { a: r.a, b: r.b, pairs: pairs };
+        }
+        return out;
+    }
+
+    /** 答えの中身に、まだ答えの無い付け外しを重ねる（view）。列ごとの値（index）は使うときに作り直す */
+    function dbRelRebuildView() {
+        var view = Object.create(null);
+        for (var id in dbRel.relations) {
+            var r = dbRel.relations[id];
+            view[id] = { a: r.a, b: r.b, pairs: r.pairs };
+        }
+        if (RelCore && dbRel.pending.length) {
+            var data = { relations: view };
+            for (var i = 0; i < dbRel.pending.length; i++) RelCore.applyOps(data, dbRel.pending[i].ops);
+        }
+        dbRel.view = view;
+        dbRel.index = Object.create(null);
+    }
+
+    /**
+     * 列の状態と相手: { state, rel, relId, side, other }。state = 'connected'（つながりのある列）/ 'target-missing'（つながりはあるが相手の
+     * .out がこの note に無い — 別の note へ移した・ゴミ箱へ入れた・まだ同期されていない。読むだけ・消すとつながりごと）/ 'legacy'（古い形 —
+     * 移すまで読むだけ）/ 'pending'（まだ読んでいない）/ 'broken'（中間のファイルが壊れて読めない — 「読めません」）/ 'disconnected'
+     * （つながりの切れた列 — 写した・移した列・消したつながり・note の外の .out）/ 'none'（DB リンク列でない）
+     */
+    function dbRelColumnInfo(col) {
+        if (!isDbLinkColumn(col)) return { state: 'none' };
+        if (!RelCore) return { state: 'disconnected' };
+        if (RelCore.isLegacyColumn(col)) return { state: 'legacy' };
+        if (!dbRelIsCurrent() || dbRel.status === 'none' || dbRel.status === 'pending') return { state: 'pending' };
+        if (dbRel.status === 'broken') return { state: 'broken' };
+        if (dbRel.status !== 'ok' || !dbRel.view) return { state: 'disconnected' };
+        if (RelCore.columnState(col, dbRel.outId, { relations: dbRel.view }) !== 'connected') return { state: 'disconnected' };
+        var rel = dbRel.view[col.relation];
+        var other = rel[RelCore.otherSide(col.side)];
+        return { state: (other && other.exists === false) ? 'target-missing' : 'connected', rel: rel, relId: col.relation, side: col.side, other: other };
+    }
+
+    /** つながりごと消せる列か（D4 の確かめるダイアログ — つながりのある列・相手の .out が無い列） */
+    function dbRelCanDeleteRelation(info) { return !!info && (info.state === 'connected' || info.state === 'target-missing'); }
+    /** つながりを指す列か（古い形でなく relation を持つ DB リンク列 — 中間のファイルが読めない・まだ読んでいない間も） */
+    function isRelationColumn(col) { return isDbLinkColumn(col) && !(RelCore && RelCore.isLegacyColumn(col)) && typeof col.relation === 'string' && !!col.relation; }
+    /** 人に知らせる（Notes・VS Code 単体の host の知らせ。無ければ console） */
+    function dbRelNotify(text) {
+        if (host && typeof host.showInfoMessage === 'function') { host.showInfoMessage(text); }
+        else { console.warn('[Outliner] ' + text); }
+    }
+
+    /** つながりのある列のセルの値 { 行のノード id: [相手のノード id, …] }（view が変わるまで覚える） */
+    function dbRelIndexOf(col) {
+        var ix = dbRel.index[col.id];
+        if (ix) return ix;
+        var info = dbRelColumnInfo(col);
+        ix = (info.state === 'connected' || info.state === 'target-missing') ? RelCore.valuesForSide(info.rel, info.side) : Object.create(null);
+        dbRel.index[col.id] = ix;
+        return ix;
+    }
+
+    /** セルを編集できる列か（つながりのある列だけ。古い形・切れた・読めない・読み込み中の列は読むだけ） */
+    function dbRelEditable(col) { return dbRelColumnInfo(col).state === 'connected'; }
+
+    /** この .out のつながりを頼む（頼んでいる間なら答えのあとにもう 1 回）。覚えた stamp を渡す（同じなら組は来ない） */
+    function dbRelRequest() {
+        var key = currentOutFileKey || null;
+        if (!dbRelIsCurrent()) { dbRel = dbRelEmptyState(key); }
+        if (!dbRelHostOk() || !key) { dbRel.status = 'unavailable'; dbLinkPruneIfDue(); return; }
+        if (dbRel.inflight) { dbRel.again = true; return; }
+        if (dbRel.status === 'none') dbRel.status = 'pending';
+        var requestId = 'dbr-' + (++dbRelReqSeq);
+        dbRel.inflight = requestId;
+        // 覚えた stamp は「読めた」ときのものだけ渡す（host は同じなら parse せずに unchanged と答える — 読めなかった中身の印は渡さない）。
+        // forceFull = 相手の .out ができた・消えた（つながりの中身は同じでも、両側の exists・名前が変わる — 全部を頼む）
+        var known = (dbRel.status === 'ok' && dbRel.stamp && !dbRel.forceFull) ? dbRel.stamp : null;
+        dbRel.forceFull = false;
+        host.dbRelations('outlinerDbRelations', { requestId: requestId, selfPath: key, known: known });
+    }
+
+    /** host の答え（読む・付け外し・作る・消す・移す — どれも同じ形）を今の中身にする（描き直さない）。中身が変わったら true */
+    function dbRelTakeReply(msg) {
+        if (!msg || msg.selfPath !== (currentOutFileKey || null) || !dbRelIsCurrent()) return false;
+        var prevStatus = dbRel.status;
+        var prevStamp = dbRel.stamp;
+        if (msg.status === 'broken') {
+            dbRel.status = 'broken';
+            dbRel.stamp = msg.stamp || null;
+            dbRel.relations = Object.create(null);
+        } else if (msg.status === 'unavailable') {
+            dbRel.status = 'unavailable';
+            dbRel.relations = Object.create(null);
+        } else if (msg.status === 'ok') {
+            if (typeof msg.outId === 'string' && msg.outId) dbRel.outId = msg.outId;
+            if (!msg.unchanged && msg.relations) dbRel.relations = dbRelFromReply(msg.relations);
+            dbRel.status = 'ok';
+            dbRel.stamp = msg.stamp || null;
+        } else {
+            return false;
+        }
+        if (msg.unchanged && prevStatus === dbRel.status && prevStamp === dbRel.stamp) { dbLinkPruneIfDue(); return false; }
+        dbRelRebuildView();
+        dbLinkPruneIfDue();
+        return true;
+    }
+
+    /** 答えを受けて、DB リンクのセル（とヘッダーの印）だけ描き直す（表全体は描き直さない — DBR-AC-4）。待っていた「Remove column」も続ける */
+    function dbRelAcceptReply(msg) {
+        if (dbRelTakeReply(msg)) {
+            dbRelRefreshAll();
+            dbRelScheduleHeal();
+        }
+        dbRelResumeDelete();
+    }
+
+    function onDbRelationsResult(msg) {
+        if (!msg || !dbRelIsCurrent() || msg.requestId !== dbRel.inflight) return;
+        dbRel.inflight = null;
+        dbRelAcceptReply(msg);
+        if (dbRel.again) { dbRel.again = false; dbRelRequest(); }
+    }
+
+    /** つながりのある列（古い形でない DB リンク列）のセル・ヘッダーの印・開いている一覧を描き直す */
+    function dbRelRefreshAll() {
+        if (!model) return;
+        dbRelPaintHeaders();
+        var colIds = Object.create(null);
+        var any = false;
+        (model.columns || []).forEach(function (c) {
+            if (isDbLinkColumn(c) && !(RelCore && RelCore.isLegacyColumn(c))) { colIds[c.id] = true; any = true; }
+        });
+        if (any) refreshDbLinkColumns(colIds, null, true);
+    }
+
+    /** ヘッダーの印（読めない・つながりの切れた・古い形の列）: class と title だけ替える（表は描き直さない） */
+    function dbRelPaintHeaders() {
+        if (!treeEl || VIEW_MODE !== 'database' || !model) return;
+        var heads = treeEl.querySelectorAll(':scope > .outliner-col-header[data-col-type="dblink"]');
+        for (var i = 0; i < heads.length; i++) {
+            var h = heads[i];
+            var col = tableColumnById(h.dataset.colId);
+            if (!col) continue;
+            var st = dbRelColumnInfo(col).state;
+            h.classList.toggle('is-dblink-broken', st === 'broken');
+            h.classList.toggle('is-dblink-disconnected', st === 'disconnected');
+            h.classList.toggle('is-dblink-legacy', st === 'legacy');
+            h.classList.toggle('is-dblink-target-missing', st === 'target-missing');
+            var note = st === 'broken' ? (i18n.outlinerDbRelUnreadableTitle || 'The DB link file (outline.relations) cannot be read.')
+                : st === 'disconnected' ? (i18n.outlinerDbRelDisconnected || 'Not linked (a copied or moved column).')
+                : st === 'target-missing' ? (i18n.outlinerDbRelTargetMissing || 'The linked outline is not in this note.')
+                : st === 'legacy' ? dbRelLegacyNote(col.id)
+                : '';
+            var label = h.querySelector('.outliner-col-header-label');
+            if (label) { if (note) label.title = note; else label.removeAttribute('title'); }
+        }
+    }
+
+    /** 付け外しが触るつながりの id */
+    function dbRelOpsRelIds(ops) {
+        var out = Object.create(null);
+        for (var i = 0; i < ops.length; i++) { if (ops[i] && ops[i].rel) out[ops[i].rel] = true; }
+        return out;
+    }
+
+    /** relIds（{ relId: true }）のつながりの列のセルだけ描き直す */
+    function dbRelRefreshRelations(relIds) {
+        if (!model) return;
+        var colIds = Object.create(null);
+        var any = false;
+        (model.columns || []).forEach(function (c) {
+            if (isDbLinkColumn(c) && typeof c.relation === 'string' && relIds[c.relation]) { colIds[c.id] = true; any = true; }
+        });
+        if (any) refreshDbLinkColumns(colIds, null, true);
+    }
+
+    /**
+     * 組の付け外しを host へ（書くのは outline.relations だけ — D1）。ops = [{ op: 'add' | 'remove', rel, a, b }]。送ってすぐ画面に出す
+     * （pending）。opts.undo === false = undo / redo の中（積まない）。opts.joinUndo = 呼ぶ側の操作と同じ 1 回の undo（snapshot は呼ぶ側が
+     * 取った — 貼り付けのつながりの付け替え）。送れない（読めない・まだ読んでいない）ときは何もしないで false
+     */
+    function dbRelEdit(ops, opts) {
+        if (!ops || !ops.length || !dbRelHostOk() || !dbRelIsCurrent() || dbRel.status !== 'ok') return false;
+        if (!(opts && opts.undo === false)) {
+            if (!(opts && opts.joinUndo)) saveSnapshot();
+            dbRelSeq++;
+            dbRelJournal[dbRelSeq] = ops.slice();
+        }
+        var requestId = 'dbre-' + (++dbRelReqSeq);
+        dbRel.pending.push({ requestId: requestId, ops: ops.slice() });
+        dbRelRebuildView();
+        dbRelRefreshRelations(dbRelOpsRelIds(ops));
+        host.dbRelations('outlinerDbRelationEdit', { requestId: requestId, selfPath: currentOutFileKey || null, ops: ops });
+        return true;
+    }
+
+    /** host が理由を知らせる書けなかった理由（outline-relations-host の relationFailureNeedsNotice と同じ — 二重に知らせない） */
+    var DBREL_HOST_NOTICE = { broken: true, io: true, conflict: true, invalid: true, 'too-large': true };
+
+    function onDbRelationEditResult(msg) {
+        if (!msg || !dbRelIsCurrent()) return;
+        var at = -1;
+        for (var i = 0; i < dbRel.pending.length; i++) { if (dbRel.pending[i].requestId === msg.requestId) { at = i; break; } }
+        if (at < 0) return;   // 前のファイルの頼み（切り替えで捨てた）
+        var sent = dbRel.pending.splice(at, 1)[0];
+        if (msg.ok && msg.delta) {
+            // 差分だけの返事（host が書いた中身 = 読んだ中身 baseStamp + この付け外しだけ）: 覚えた答えが同じ中身なら、送った付け外しを同じ
+            // 正典で重ねて stamp を進める（組を全部送らせない — 1 回の付け外しの重さがつながりの大きさに比例しない）。違えば頼み直す
+            if (msg.selfPath === (currentOutFileKey || null) && dbRel.status === 'ok' && typeof msg.baseStamp === 'string'
+                && msg.baseStamp === dbRel.stamp && !msg.rejected && RelCore) {
+                RelCore.applyOps({ relations: dbRel.relations }, sent.ops);
+                if (typeof msg.stamp === 'string' && msg.stamp) dbRel.stamp = msg.stamp;
+                dbRelRebuildView();
+                dbRelRefreshRelations(dbRelOpsRelIds(sent.ops));
+            } else {
+                dbRelRebuildView();
+                dbRelRefreshAll();
+                dbRelRequest();
+            }
+        } else {
+            // 書けた → 答え（書いた後の中身）に替える。書けなかった → 送った付け外しを外す（host が理由を知らせる）
+            if (!dbRelTakeReply(msg)) dbRelRebuildView();
+            dbRelRefreshAll();
+            if (msg.ok === false && sent) dbRelRefreshRelations(dbRelOpsRelIds(sent.ops));
+        }
+        // 書けなかった・外された（ほかの画面がつながりを消した直後の付け外し等 — rejected）: 黙って chip を消さずに知らせる
+        // （中間のファイルが読めない・書けない等は host が知らせる）
+        if ((msg.ok === false && !DBREL_HOST_NOTICE[msg.error]) || (msg.ok !== false && msg.rejected)) {
+            dbRelNotify(i18n.outlinerDbRelSaveFailed || 'Could not save the DB link. The change was undone.');
+        }
+        dbRelScheduleHeal();
+    }
+
+    /** セルの相手を ids にする（その順に — 貼り付け・Delete）。足す・外す組を送る（並びだけが違うときは、残す組を外して ids の順に足し直す —
+     *  セルの chip の順 = 組の順）。外す組は後ろの chip から積む（undo は正典 invertOps が列を逆にたどる = 外した順の逆に足し直す —
+     *  元の chip の並びに戻る）。opts.keepHidden = 画面に出ていない組（相手のノードが見つからない — D5）は外さない・足さない（貼り付け —
+     *  見えないものを黙って外さない。Delete・切り取りは全部外す — 空にしたセルに後から戻ってこない）。変わらなければ false */
+    function dbRelSetCellIds(node, col, ids, opts) {
+        var info = dbRelColumnInfo(col);
+        if (info.state !== 'connected' || !node) return false;
+        var all = dbLinkIdsOf(node.id, col.id);
+        var hidden = Object.create(null);
+        var h;
+        if (opts && opts.keepHidden) {
+            for (h = 0; h < all.length; h++) { if (dbLinkLabelFor(col, all[h]).missing) hidden[all[h]] = true; }
+        }
+        var cur = all.filter(function (id) { return !hidden[id]; });
+        var want = [];
+        var wantSet = Object.create(null);
+        var i;
+        for (i = 0; i < ids.length; i++) {
+            if (typeof ids[i] === 'string' && ids[i] && !wantSet[ids[i]] && !hidden[ids[i]]) { wantSet[ids[i]] = true; want.push(ids[i]); }
+        }
+        var kept = cur.filter(function (id) { return wantSet[id]; });
+        var keptSet = Object.create(null);
+        kept.forEach(function (id) { keptSet[id] = true; });
+        // 残す組の並びが ids の並びのとおりか（足す組は後ろに付くので、ids の先頭から残す組が同じ順で並んでいればよい）
+        var inOrder = true;
+        var wantKept = want.filter(function (id) { return keptSet[id]; });
+        for (i = 0; i < wantKept.length; i++) { if (wantKept[i] !== kept[i]) { inOrder = false; break; } }
+        if (inOrder) {
+            var firstNew = -1;
+            for (i = 0; i < want.length; i++) { if (!keptSet[want[i]]) { firstNew = i; break; } }
+            if (firstNew >= 0) { for (i = firstNew; i < want.length; i++) { if (keptSet[want[i]]) { inOrder = false; break; } } }
+        }
+        var ops = [];
+        var pr;
+        for (i = cur.length - 1; i >= 0; i--) {
+            if (wantSet[cur[i]] && inOrder) continue;
+            pr = RelCore.pairFromCell(info.side, node.id, cur[i]);
+            ops.push({ op: 'remove', rel: info.relId, a: pr.a, b: pr.b });
+        }
+        for (i = 0; i < want.length; i++) {
+            if (inOrder && keptSet[want[i]]) continue;
+            pr = RelCore.pairFromCell(info.side, node.id, want[i]);
+            ops.push({ op: 'add', rel: info.relId, a: pr.a, b: pr.b });
+        }
+        return dbRelEdit(ops);
+    }
+
+    /** undo / redo の snapshot（model + つながりの通し番号）。通し番号は末尾に付く（dbRelSeqOfSnapshot が末尾だけを読む） */
+    function snapshotString() {
+        var d = model.serialize();
+        if (dbRelSeq) d.__dbrSeq = dbRelSeq;
+        return JSON.stringify(d);
+    }
+    function dbRelSeqOfSnapshot(s) {
+        var m = /"__dbrSeq":(\d+)\}$/.exec(String(s || ''));
+        return m ? parseInt(m[1], 10) : 0;
+    }
+
+    /** undo / redo で通し番号が seq に戻った・進んだ: その間の付け外しを逆に・もう一度送る（積まない）。送れなかった（中間のファイルが
+     *  読めない・まだ読んでいない）ときは通し番号を動かさない（組は変わっていない — 次の undo / redo・読めるようになってから、まとめて送る） */
+    function dbRelMoveTo(seq) {
+        if (!RelCore || seq === dbRelSeq) return;
+        var ops = [];
+        var s;
+        if (seq < dbRelSeq) {
+            for (s = dbRelSeq; s > seq; s--) { if (dbRelJournal[s]) ops = ops.concat(RelCore.invertOps(dbRelJournal[s])); }
+        } else {
+            for (s = dbRelSeq + 1; s <= seq; s++) { if (dbRelJournal[s]) ops = ops.concat(dbRelJournal[s]); }
+        }
+        if (ops.length && !dbRelEdit(ops, { undo: false })) return;
+        dbRelSeq = seq;
+    }
+
+    /** undo / redo で model を snapshot に戻したあと: undo の外で足した列は残し、外で消した列は戻さない（prevCols = 戻す前の列。
+     *  target = 戻した model — 省略 = 今の model） */
+    function dbRelKeepColumnsAcrossRestore(prevCols, target) {
+        var m = target || model;
+        if (!m) return;
+        var cols = Array.isArray(m.columns) ? m.columns.slice() : [];
+        var changed = false;
+        var kept = cols.filter(function (c) { return !(c && dbRelRemovedCols[c.id]); });
+        if (kept.length !== cols.length) { cols = kept; changed = true; }
+        var list = Array.isArray(prevCols) ? prevCols : [];
+        for (var i = 0; i < list.length; i++) {
+            var pc = list[i];
+            if (!pc || !dbRelAddedCols[pc.id]) continue;
+            var has = false;
+            for (var j = 0; j < cols.length; j++) { if (cols[j] && cols[j].id === pc.id) { has = true; break; } }
+            if (has) continue;
+            cols.splice(Math.min(i, cols.length), 0, JSON.parse(JSON.stringify(pc)));
+            changed = true;
+        }
+        if (changed) { m.columns = cols; dbRel.index = Object.create(null); }
+    }
+
+    /**
+     * undo / redo で戻す先の model（snapshot に戻し、undo の外の列を当て直したもの）。当て直すと今と同じになる snapshot（違いが undo の外の
+     * 列 — DB リンク列を作った・消した・足し直した・渡された — だけで、つながりの通し番号も同じ）は飛ばして次へ（1 回の Cmd+Z が何もしない
+     * ことにならない）。stack = undoStack / redoStack（focus・種類の stack も一緒に pop する）。{ snapshot, model, focus, type }
+     */
+    function dbRelRestoreTarget(first, stack, focusStack, typeStack, currentSnapshot, prevCols) {
+        var cur = { snapshot: first.snapshot, focus: first.focus, type: first.type, model: null };
+        for (;;) {
+            var m = modelFromSnapshotKeepingView(cur.snapshot);
+            dbRelKeepColumnsAcrossRestore(prevCols, m);
+            cur.model = m;
+            if (stack.length === 0 || dbRelSeqOfSnapshot(cur.snapshot) !== dbRelSeq) return cur;
+            var d = m.serialize();
+            if (dbRelSeq) d.__dbrSeq = dbRelSeq;
+            if (JSON.stringify(d) !== currentSnapshot) return cur;
+            cur = { snapshot: stack.pop(), focus: focusStack.pop(), type: typeStack.pop(), model: null };
+        }
+    }
+
+    function dbRelHasColumn(id) {
+        var cols = (model && model.columns) || [];
+        for (var i = 0; i < cols.length; i++) { if (cols[i] && cols[i].id === id) return true; }
+        return false;
+    }
+
+    /** undo の外で列を足す（作った列・足し直した列・ほかの画面から渡された列）。表を描き直して保存する */
+    function dbRelAddColumns(cols, atIndex) {
+        if (!model) return false;
+        var list = (cols || []).filter(function (c) { return c && typeof c.id === 'string' && c.id && !dbRelHasColumn(c.id); });
+        if (!list.length) return false;
+        ensureColumnsForTable();
+        model.columns = model.columns.slice();
+        var at = (typeof atIndex === 'number' && atIndex >= 0 && atIndex <= model.columns.length) ? atIndex : model.columns.length;
+        for (var i = 0; i < list.length; i++) {
+            model.columns.splice(at + i, 0, JSON.parse(JSON.stringify(list[i])));
+            dbRelAddedCols[list[i].id] = true;
+            delete dbRelRemovedCols[list[i].id];
+        }
+        ensureColumnsForTable();
+        dbRel.index = Object.create(null);
+        if (VIEW_MODE === 'database') renderTableMode();
+        scheduleSyncToHost();
+        return true;
+    }
+
+    /** undo の外で列を消す（つながりごと消した列・ほかの画面から消された列）。entries = [{ id, relation, side? }] — 消すのはその id の
+     *  DB リンク列で、つながり（と side）が合うものだけ（同じ id のほかの種類の列・別のつながりの列は残す — 前の版で種類を替えた列の値を消さない） */
+    function dbRelRemoveColumns(entries) {
+        if (!model || !entries || !entries.length) return false;
+        var want = Object.create(null);
+        entries.forEach(function (e) {
+            if (e && typeof e.id === 'string' && e.id && typeof e.relation === 'string' && e.relation) want[e.id] = e;
+        });
+        var rm = Object.create(null);
+        (model.columns || []).forEach(function (c) {
+            var w = c ? want[c.id] : null;
+            if (w && c.type === 'dblink' && c.relation === w.relation && (!w.side || c.side === w.side)) rm[c.id] = true;
+        });
+        var before = (model.columns || []).length;
+        model.columns = (model.columns || []).filter(function (c) { return !(c && rm[c.id]); });
+        for (var id in rm) { dbRelRemovedCols[id] = true; delete dbRelAddedCols[id]; }
+        if (model.columns.length === before) return false;
+        for (var nid in model.nodes) {
+            var cv = model.nodes[nid] && model.nodes[nid].columnValues;
+            if (cv) { for (var cid in rm) { if (Object.prototype.hasOwnProperty.call(cv, cid)) delete cv[cid]; } }
+        }
+        if (activeDropdownEl && activeDropdownReturnFocusEl && rm[activeDropdownReturnFocusEl.dataset.colId]) closeMultiselectDropdown({ refocus: false });
+        dbRel.index = Object.create(null);
+        if (VIEW_MODE === 'database') renderTableMode();
+        scheduleSyncToHost();
+        return true;
+    }
+
+    /** つながりにあるのに、この .out に列の無い側（足し直す列 — 外で消えた・保存しないで閉じた等）。名前は相手側の列の名前（D3） */
+    function dbRelMissingColumns() {
+        var out = [];
+        if (!model || !RelCore || !dbRelIsCurrent() || dbRel.status !== 'ok' || !dbRel.view || !dbRel.outId) return out;
+        var have = Object.create(null);
+        (model.columns || []).forEach(function (c) { if (c && c.id) have[c.id] = true; });
+        for (var id in dbRel.view) {
+            var r = dbRel.view[id];
+            for (var k = 0; k < 2; k++) {
+                var s = k === 0 ? 'a' : 'b';
+                var side = r[s];
+                if (!side || side.outId !== dbRel.outId || have[side.columnId]) continue;
+                var other = r[RelCore.otherSide(s)] || {};
+                out.push({ id: side.columnId, type: 'dblink', name: other.name || other.title || side.name || (i18n.outlinerDbLinkTarget || 'Linked outline'), width: DEFAULT_OTHER_COL_WIDTH, relation: id, side: s });
+                have[side.columnId] = true;
+            }
+        }
+        return out;
+    }
+
+    function dbRelScheduleHeal() {
+        if (dbRelHealTimer || !dbRelMissingColumns().length) return;
+        var key = currentOutFileKey || null;
+        dbRelHealTimer = setTimeout(function () {
+            dbRelHealTimer = null;
+            if ((currentOutFileKey || null) !== key) return;
+            dbRelAddColumns(dbRelMissingColumns());
+        }, DBREL_HEAL_DELAY_MS);
+    }
+
+    /** ほかの画面がこの .out の列を足した・消した（outlinerDbRelationColumns — 保存していない編集を残すため host は .out を書かずにここへ） */
+    function onDbRelationColumns(msg) {
+        if (!msg || !model || msg.outPath !== (currentOutFileKey || null)) return;
+        // 消す列は { id, relation, side }（そのつながりの DB リンク列だけ — dbRelRemoveColumns が確かめる）
+        var rm = (Array.isArray(msg.remove) ? msg.remove : []).filter(function (e) { return e && typeof e.id === 'string' && e.id; });
+        var add = (Array.isArray(msg.add) ? msg.add : []).filter(function (c) { return c && typeof c.id === 'string' && c.id && c.type === 'dblink'; });
+        if (rm.length) dbRelRemoveColumns(rm);
+        if (add.length) dbRelAddColumns(add);
+    }
+
+    /** 列を作る（「列を追加」の DB リンク — D3）: host がつながりと相手の逆向きの列を書き、答えでこの .out に列を足す（自分自身なら 2 本） */
+    function dbRelCreateColumn(target, name, insertAtIndex, onDone) {
+        if (!dbRelHostOk() || !currentOutFileKey) { if (onDone) onDone({ ok: false, error: 'unavailable' }); return; }
+        var rnd = function (p) { return p + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); };
+        var req = {
+            requestId: 'dbrc-' + (++dbRelReqSeq), relId: rnd('rel_'), columnId: rnd('col_'), reverseColumnId: rnd('col_'),
+            name: name, insertAtIndex: insertAtIndex, key: currentOutFileKey, onDone: onDone
+        };
+        dbRelCreateReq = req;
+        host.dbRelations('outlinerDbRelationCreate', {
+            requestId: req.requestId, selfPath: req.key, relId: req.relId, columnId: req.columnId,
+            reverseColumnId: req.reverseColumnId, targetUrl: target.url, name: name
+        });
+    }
+
+    function onDbRelationCreateResult(msg) {
+        var req = dbRelCreateReq;
+        if (!req || !msg || msg.requestId !== req.requestId) return;
+        dbRelCreateReq = null;
+        var same = msg.selfPath === (currentOutFileKey || null) && req.key === msg.selfPath;
+        if (msg.ok && same) {
+            dbRelTakeReply(msg);
+            var cols = [{ id: req.columnId, type: 'dblink', name: req.name, width: DEFAULT_OTHER_COL_WIDTH, relation: req.relId, side: 'a' }];
+            if (msg.self) cols.push({ id: req.reverseColumnId, type: 'dblink', name: req.name, width: DEFAULT_OTHER_COL_WIDTH, relation: req.relId, side: 'b' });
+            dbRelAddColumns(cols, req.insertAtIndex);
+        } else if (same && msg.status) {
+            dbRelAcceptReply(msg);
+        }
+        if (req.onDone) req.onDone(msg);
+    }
+
+    /**
+     * 列のメニューの「Remove column」（DB リンク列）: つながりのある列・相手の .out が無い列 = 確かめたうえでつながりごと（D4）/ つながりを
+     * 指す列で中間のファイルが読めない = 消さずに知らせる（この .out の列だけ消すと、つながりと相手の列が残り、読めるようになると足し直す）/
+     * まだ読んでいない = 答えを待ってからもう一度 / つながりの切れた列・古い形の列 = ほかの列と同じ（この .out だけ・Cmd+Z で戻る）
+     */
+    var dbRelDeleteWanted = null;   // { key, colId }（つながりの答えを待ってから消す列）
+    function dbRelRemoveColumnFromMenu(col) {
+        if (!isDbLinkColumn(col)) { removeTableColumn(col.id); return; }
+        var info = dbRelColumnInfo(col);
+        if (dbRelCanDeleteRelation(info) && dbRelHostOk()) { openDbRelDeleteDialog(col); return; }
+        if (isRelationColumn(col) && info.state === 'broken') {
+            dbRelNotify(i18n.outlinerDbRelCannotDelete || 'This DB link column cannot be deleted while the DB link file (outline.relations) cannot be read.');
+            return;
+        }
+        if (isRelationColumn(col) && info.state === 'pending' && dbRelHostOk()) {
+            dbRelDeleteWanted = { key: currentOutFileKey || null, colId: col.id };
+            dbRelRequest();
+            return;
+        }
+        removeTableColumn(col.id);
+    }
+    /** つながりの答えが来た: 待っていた「Remove column」を続ける */
+    function dbRelResumeDelete() {
+        var w = dbRelDeleteWanted;
+        if (!w) return;
+        if (w.key !== (currentOutFileKey || null) || VIEW_MODE !== 'database') { dbRelDeleteWanted = null; return; }
+        var col = tableColumnById(w.colId);
+        if (!col) { dbRelDeleteWanted = null; return; }
+        if (dbRelColumnInfo(col).state === 'pending') return;   // まだ（次の答えで）
+        dbRelDeleteWanted = null;
+        dbRelRemoveColumnFromMenu(col);
+    }
+
+    /** つながりのある列を消す（確かめたあと — D4）: host がつながりごと（組の全部・相手の列も）消し、答えでこの .out の列を消す */
+    function dbRelDeleteColumn(col) {
+        var info = dbRelColumnInfo(col);
+        if (!dbRelCanDeleteRelation(info) || !dbRelHostOk()) { dbRelRemoveColumnFromMenu(col); return; }
+        var req = { requestId: 'dbrd-' + (++dbRelReqSeq), relId: info.relId, key: currentOutFileKey || null };
+        dbRelDeleteReq = req;
+        host.dbRelations('outlinerDbRelationDelete', { requestId: req.requestId, selfPath: req.key, relId: req.relId });
+    }
+
+    function onDbRelationDeleteResult(msg) {
+        var req = dbRelDeleteReq;
+        if (!req || !msg || msg.requestId !== req.requestId) return;
+        dbRelDeleteReq = null;
+        if (msg.selfPath !== (currentOutFileKey || null)) return;
+        if (!msg.ok) { if (msg.status) dbRelAcceptReply(msg); return; }
+        dbRelTakeReply(msg);
+        // 消すのはそのつながりの列だけ（同じ id のほかの種類の列は残す）
+        var rm = (Array.isArray(msg.removedColumnIds) ? msg.removedColumnIds : []).map(function (id) { return { id: id, relation: req.relId }; });
+        if (!dbRelRemoveColumns(rm)) dbRelRefreshAll();
+    }
+
+    /** 古い形のまま移せなかった列のヘッダーの説明（移す頼みの答えの理由ごと。答えの前は出さない） */
+    function dbRelLegacyNote(colId) {
+        var reason = dbRelMigrateSkipped[colId];
+        if (!reason) return '';
+        if (reason === 'target-not-in-note') return i18n.outlinerDbRelLegacy || 'Older DB link column. It could not be converted because the linked outline is not in this note.';
+        if (reason === 'target-not-found' || reason === 'target-unreadable') return i18n.outlinerDbRelLegacyMissing || 'Older DB link column. It could not be converted because the linked outline was not found or cannot be read.';
+        return i18n.outlinerDbRelLegacyFailed || 'Older DB link column. It could not be converted this time; it is tried again when the outline is opened.';
+    }
+
+    /** D7: 古い形の列（rc.14〜17 — target とセルの id）があれば移す頼みを出す（ファイルを開くたびに 1 回） */
+    function dbRelMaybeMigrate() {
+        if (!model || !RelCore || !dbRelHostOk()) return;
+        var key = currentOutFileKey || null;
+        if (!key || dbRelMigrateAsked[key]) return;
+        var legacy = (model.columns || []).filter(function (c) { return RelCore.isLegacyColumn(c); });
+        if (!legacy.length) return;
+        dbRelMigrateAsked[key] = true;
+        var cols = legacy.map(function (c) {
+            var cells = {};
+            for (var nid in model.nodes) {
+                var n = model.nodes[nid];
+                var v = (n && n.columnValues) ? n.columnValues[c.id] : undefined;
+                if (Array.isArray(v) && v.length) cells[nid] = v.filter(function (x) { return typeof x === 'string'; });
+            }
+            return { id: c.id, target: c.target, name: c.name || '', width: c.width, cells: cells };
+        });
+        host.dbRelations('outlinerDbRelationMigrate', { requestId: 'dbrm-' + (++dbRelReqSeq), selfPath: key, columns: cols });
+    }
+
+    /** 移した列を新しい形にする（列は同じ id で side 'a'・セルの id を外す・自分自身が相手なら逆向きの列を隠して足す）。undo の外 */
+    function onDbRelationMigrateResult(msg) {
+        if (!msg || !model || msg.selfPath !== (currentOutFileKey || null)) return;
+        var changed = false;
+        (Array.isArray(msg.results) ? msg.results : []).forEach(function (r) {
+            // 移せなかった列: 理由を覚える（ヘッダーの説明 — 答えが来てから・理由に合った文で）
+            if (r && typeof r.id === 'string' && typeof r.skipped === 'string' && r.skipped) { dbRelMigrateSkipped[r.id] = r.skipped; return; }
+            if (!r || typeof r.id !== 'string' || typeof r.relId !== 'string' || !r.relId) return;
+            var cols = model.columns || [];
+            var idx = -1;
+            for (var i = 0; i < cols.length; i++) { if (cols[i] && cols[i].id === r.id) { idx = i; break; } }
+            if (idx < 0 || !RelCore.isLegacyColumn(cols[idx])) return;
+            var col = cols[idx];
+            delete col.target;
+            col.relation = r.relId;
+            col.side = 'a';
+            for (var nid in model.nodes) {
+                var cv = model.nodes[nid] && model.nodes[nid].columnValues;
+                if (cv && Object.prototype.hasOwnProperty.call(cv, r.id)) delete cv[r.id];
+            }
+            if (r.reverseColumn && typeof r.reverseColumn.id === 'string' && !dbRelHasColumn(r.reverseColumn.id)) {
+                cols.splice(idx + 1, 0, JSON.parse(JSON.stringify(r.reverseColumn)));
+                dbRelAddedCols[r.reverseColumn.id] = true;
+            }
+            changed = true;
+        });
+        dbRelTakeReply(msg);
+        if (!changed) { dbRelRefreshAll(); return; }
+        // 移す前の形の snapshot へ戻さない（移すのは開いたときの 1 回 — D7）
+        saveBaseline();
+        dbRel.index = Object.create(null);
+        if (VIEW_MODE === 'database') renderTableMode();
+        scheduleSyncToHost();
+    }
+
+    /** model を読み直したとき（開いた・ファイルを替えた・外からの変更）: つながりを頼み直し、古い形の列を移す */
+    function dbRelOnModelLoaded(newFile) {
+        if (newFile) {
+            // 開くたびに古い形の列を移す（前に開いたときに移した中身を保存せずに閉じた・ほかの画面が古い中身を書き戻した — D7）
+            if (currentOutFileKey) delete dbRelMigrateAsked[currentOutFileKey];
+            clearTimeout(dbRelHealTimer);
+            dbRelHealTimer = null;
+            dbLinkCancelPendingJump();
+            dbRelMigrateSkipped = Object.create(null);
+            dbRelDeleteWanted = null;
+            dbRel = dbRelEmptyState(null);
+            dbRelAddedCols = Object.create(null);
+            dbRelRemovedCols = Object.create(null);
+            dbRelJournal = Object.create(null);
+            dbRelCreateReq = null;
+            dbRelDeleteReq = null;
+        } else {
+            dbRel.index = Object.create(null);   // 列が変わったかもしれない
+        }
+        dbRelRequest();
+        dbRelMaybeMigrate();
+    }
+
+    /** D8: 選んだセルの chip（相手のノード）→ 相手の行へ。自分自身が相手ならこの画面で（Notes の Cmd+クリックは新しいタブ）。
+     *  ほかの .out は node の In-App リンク（host が開いて飛ぶ — newTab = Cmd/Ctrl+クリックは新しいタブ） */
+    function dbLinkJump(col, nodeId, newTab) {
+        var url = dbLinkTargetOf(col);
+        if (!url || !nodeId) return;
+        var selfTarget = dbLinkIsSelfTarget(url);
+        if (selfTarget && (!newTab || !isNotesMode())) {
+            if (model && model.getNode(nodeId)) jumpToAndHighlightNode(nodeId);
+            return;
+        }
+        var L = window.InAppLinkUtils;
+        var p = null;
+        try { p = (L && L.parseFractalLink) ? L.parseFractalLink(url) : null; } catch (er) { p = null; }
+        if (!p || !p.outFileId || typeof L.buildNodeLink !== 'function') return;
+        var href = L.buildNodeLink(p.noteFolderName, p.outFileId, nodeId);
+        if (host && typeof host.openDbLink === 'function') { host.openDbLink(href, !!newTab, currentOutFileKey || null); }
+        else if (host && typeof host.openLink === 'function') { host.openLink(href); }
+    }
+
+    /** mousedown が、選んだ DB リンクのセル（選択モードの枠のあるセル）の chip（相手の文字が出ているもの）の上か → { col, id } / null */
+    function dbLinkChipJumpTarget(e) {
+        if (!e || e.button !== 0 || e.shiftKey || e.altKey || VIEW_MODE !== 'database' || !tableSel) return null;
+        var t = e.target;
+        if (!t || t.nodeType !== 1 || !t.closest || t.closest('.outliner-dblink-chip-remove')) return null;
+        var chip = t.closest('.outliner-dblink-chip');
+        if (!chip || chip.classList.contains('is-loading') || chip.classList.contains('is-missing') || chip.classList.contains('is-error')) return null;
+        var cellEl = tableCellOf(chip);
+        if (!cellEl || tableCellKind(cellEl) !== 'dblink' || isTableCellEditing(cellEl)) return null;
+        var key = tableCellKey(cellEl);
+        if (!key || tableSel.nodeId !== key.nodeId || tableSel.colId !== key.colId) return null;
+        var col = tableColumnById(key.colId);
+        var id = chip.dataset.dblinkId;
+        return (col && id) ? { col: col, id: id } : null;
     }
 
     /** ノードの文字 → 表示の文字（マーカーを外し、改行・続く空白は 1 つの空白）。空なら「（空のノード）」 */
@@ -5406,6 +6331,8 @@ var Outliner = (function() {
             if (e.inflight === req.seq) e.inflight = 0;
             e.forKey = req.forKey;
             var reason = (r.missing && typeof r.reason === 'string') ? r.reason : null;
+            // つながりの相手の .out が無くなった（host の答えは「ある」— 別の note へ移した・ゴミ箱）: つながりを頼み直して「相手が無い」列に
+            if (reason === 'not-found' && dbRelSideExistsOf(r.url) === true) dbRelForceRefresh();
             if (r.self) {
                 dbLinkSetEntry(e, 'ok', null);
                 e.self = true;
@@ -5469,13 +6396,48 @@ var Outliner = (function() {
         setTimeout(function () { if (dbLinkInflight[requestId] === req) delete dbLinkInflight[requestId]; }, DBLINK_LATE_KEEP_MS);
     }
 
-    /** host の知らせ（outlinerDbLinkChanged）: 相手の .out が変わった — 覚えている相手だけ頼み直す（自分自身は画面の model） */
+    /** host の知らせ（outlinerDbLinkChanged）: 相手の .out が変わった・できた・消えた — 覚えている相手だけ頼み直す（自分自身は画面の model）。
+     *  無かった相手の .out（つながりの片側の exists が false — 別の note へ移した・ゴミ箱・同期の途中）の知らせなら、つながりを全部頼み直す
+     *  （戻ったかもしれない — 「相手が無い」列を戻す） */
     function onDbLinkChanged(msg) {
         var urls = (msg && Array.isArray(msg.urls)) ? msg.urls : [];
         for (var i = 0; i < urls.length; i++) {
             var e = dbLinkCache[urls[i]];
             if (e && !(e.self && e.forKey === (currentOutFileKey || null))) { e.retries = 0; dbLinkRequest(urls[i], true); }
+            if (dbRelSideExistsOf(urls[i]) === false) dbRelForceRefresh();
         }
+    }
+
+    /** つながりの片側（ほかの .out）の url が u の側の exists（host の答え）: true / false / 無い = undefined */
+    function dbRelSideExistsOf(u) {
+        if (!u || !dbRelIsCurrent() || dbRel.status !== 'ok') return undefined;
+        var found;
+        for (var id in dbRel.relations) {
+            var r = dbRel.relations[id];
+            for (var k = 0; k < 2; k++) {
+                var sd = r && (k === 0 ? r.a : r.b);
+                if (!sd || sd.outId === dbRel.outId || sd.url !== u) continue;
+                if (sd.exists === false) return false;
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    /** つながりを全部頼み直す（覚えた stamp を渡さない — 両側の exists・名前も新しく） */
+    function dbRelForceRefresh() {
+        if (!dbRelIsCurrent()) return;
+        dbRel.forceFull = true;
+        dbRelRequest();
+    }
+
+    /** ファイルを切り替えた（dbLinkPruneDue）: 捨てるかどうかは、新しいファイルのつながりの答えが来てから（列の相手 = つながりの反対側の
+     *  .out は答えで分かる — 前に決めると、つながりのある列の相手が全部 '' に見えて、指している相手の答えまで捨ててしまう） */
+    var dbLinkPruneDue = false;
+    function dbLinkPruneIfDue() {
+        if (!dbLinkPruneDue) return;
+        dbLinkPruneDue = false;
+        pruneDbLinkCache();
     }
 
     /** ファイルを切り替えたら、今の model の列が指していない相手の答えを捨てる（相手ごとにノードの一覧を丸ごと持つので溜めない）。
@@ -5691,6 +6653,13 @@ var Outliner = (function() {
             if (isDbLinkColumn(c) && changed[dbLinkTargetOf(c)]) { colIds[c.id] = true; any = true; }
         });
         if (!any) return;
+        refreshDbLinkColumns(colIds, onlyIds, listToo);
+    }
+
+    /** colIds（{ 列の id: true }）の DB リンクのセルだけ描き直す（中身の変わらないセルは触らない — renderChips の印）。
+     *  onlyIds・listToo は refreshDbLinkCells と同じ */
+    function refreshDbLinkColumns(colIds, onlyIds, listToo) {
+        if (!treeEl || VIEW_MODE !== 'database' || !model) return;
         var cells = treeEl.querySelectorAll(':scope > .outliner-cell-dblink');
         for (var i = 0; i < cells.length; i++) {
             var c = cells[i];
@@ -5754,14 +6723,23 @@ var Outliner = (function() {
         }, 0);
     }
 
-    /** セルの id を付け外し（undo 1 回）。保存されている配列のほかの値はそのまま */
+    /** セルの相手の付け外し（undo 1 回）: つながりのある列 = 組を足す・外す（host へ — outline.relations だけを書く — D1）。
+     *  ほかの列（古い形・切れた・読めない）は読むだけ（何もしない）。変えたら true */
     function toggleDbLinkId(node, col, id) {
-        saveSnapshot();
-        var raw = getCellValue(node.id, col.id, 'dblink');
-        var arr = Array.isArray(raw) ? raw.slice() : [];
-        if (arr.indexOf(id) >= 0) { arr = arr.filter(function (x) { return x !== id; }); } else { arr.push(id); }
-        setCellValue(node.id, col.id, arr);
-        scheduleSyncToHost();
+        if (!dbRelEditable(col)) return false;
+        var info = dbRelColumnInfo(col);
+        var has = dbLinkIdsOf(node.id, col.id).indexOf(id) >= 0;
+        var pr = RelCore.pairFromCell(info.side, node.id, id);
+        return dbRelEdit([{ op: has ? 'remove' : 'add', rel: info.relId, a: pr.a, b: pr.b }]);
+    }
+
+    /** 中間のファイルが読めないときのセルの文字（「読めません」— ほかの列はそのまま） */
+    function dbRelUnreadableEl() {
+        var u = document.createElement('span');
+        u.className = 'outliner-dblink-unreadable';
+        u.textContent = i18n.outlinerDbRelUnreadable || 'Cannot read';
+        u.title = i18n.outlinerDbRelUnreadableTitle || 'The DB link file (outline.relations) cannot be read.';
+        return u;
     }
 
     function createDbLinkCellElement(node, col, searchQuery) {
@@ -5772,30 +6750,65 @@ var Outliner = (function() {
         el.tabIndex = 0;   // focus 可能に（セルそのものの focus は選択モードに替わる — onTableCellFocusin）
         applyRowStateClasses(el, node, searchQuery);
         var pickBtn = null;   // 右端の ▾（ノードをすべて出す）。選択モードのアクティブなセル・編集中のセルにだけ付ける
+        var active = false;   // 選択モードの枠のあるセル・編集中のセル（chip に × と飛び先の説明を付ける）
+        var sig = null;       // 前に描いた中身の印（同じなら DOM を触らない — 届いた値でセルだけ書き換えるとき・DBR-AC-4）
 
-        /** chip を描き直す（編集中のセルの中の入力欄・右端の ▾ は残し、その前に並べる） */
+        /**
+         * chip を描き直す（編集中のセルの中の入力欄・右端の ▾ は残し、その前に並べる）。軽く描く（spec 20261211-1033 D8 / 20261207-1302 D3 の ①②）:
+         * ふつうのセルの chip は文字だけの span 1 つ・× はアクティブなセルだけ。つながりのある列の、相手のノードが見つからない組は出さない（D5）
+         */
         function renderChips() {
-            var olds = el.querySelectorAll(':scope > .outliner-dblink-chip');
-            for (var oi = 0; oi < olds.length; oi++) { el.removeChild(olds[oi]); }
-            var before = el.querySelector(':scope > .outliner-dblink-input') || ((pickBtn && pickBtn.parentNode === el) ? pickBtn : null);
-            var ids = dbLinkIdsOf(node.id, col.id);
-            var removeTitle = ids.length ? (i18n.outlinerDbLinkRemove || 'Remove from this cell') : '';
+            var info = dbRelColumnInfo(col);
+            var parts = [];
+            var loading = false;
+            var ids = (info.state === 'connected' || info.state === 'legacy') ? dbLinkIdsOf(node.id, col.id) : [];
             for (var i = 0; i < ids.length; i++) {
                 var lab = dbLinkLabelFor(col, ids[i]);
+                if (lab.missing && info.state === 'connected') continue;   // D5: 見つからない組は出さない（missingSince は host が付ける）
+                // 相手のノードの一覧を待っている chip は作らない（届いたら 1 回で描く — 1000 行 × 10 列で「…」を作ってすぐ捨てない。
+                // 待っている間はセルの印だけ）
+                if (lab.loading) { loading = true; continue; }
+                parts.push({ id: ids[i], lab: lab });
+            }
+            // つながりの答えを待っている間も「…」（セルの印だけ — CSS の ::after。空のセル = つながりが無い、と見せない）
+            if (info.state === 'pending' && isRelationColumn(col)) loading = true;
+            if (el.classList.contains('is-dblink-loading') !== loading) el.classList.toggle('is-dblink-loading', loading);
+            var next = info.state + '|' + (active ? 1 : 0) + '|' + parts.map(function (p) {
+                return p.id + '\u0001' + p.lab.text + '\u0001' + (p.lab.missing ? 'm' : '') + (p.lab.loading ? 'l' : '') + (p.lab.error ? 'e' + (p.lab.reason || '') : '');
+            }).join('\u0002');
+            if (next === sig) return;
+            sig = next;
+            var olds = el.querySelectorAll(':scope > .outliner-dblink-chip, :scope > .outliner-dblink-unreadable');
+            for (var oi = 0; oi < olds.length; oi++) { el.removeChild(olds[oi]); }
+            var before = el.querySelector(':scope > .outliner-dblink-input') || ((pickBtn && pickBtn.parentNode === el) ? pickBtn : null);
+            if (info.state === 'broken') { el.insertBefore(dbRelUnreadableEl(), before); return; }
+            var removeTitle = parts.length ? (i18n.outlinerDbLinkRemove || 'Remove from this cell') : '';
+            var canEdit = info.state === 'connected';
+            for (var j = 0; j < parts.length; j++) {
+                var lb = parts[j].lab;
                 var chip = document.createElement('span');
-                chip.className = 'outliner-dblink-chip' + (lab.missing ? ' is-missing' : '') + (lab.loading ? ' is-loading' : '') + (lab.error ? ' is-error' : '');
-                chip.dataset.dblinkId = ids[i];
-                if (lab.missing) chip.title = dbLinkMissingText() + ' (' + ids[i] + ')';
-                else if (lab.error) chip.title = (dbLinkReasonText(lab.reason) || dbLinkUnavailableText()) + ' (' + ids[i] + ')';
-                var label = document.createElement('span');
-                label.className = 'outliner-dblink-chip-label';
-                label.textContent = lab.text;
-                chip.appendChild(label);
-                var rm = document.createElement('span');
-                rm.className = 'outliner-dblink-chip-remove';
-                rm.textContent = '×';
-                rm.title = removeTitle;
-                chip.appendChild(rm);
+                chip.className = 'outliner-dblink-chip' + (lb.missing ? ' is-missing' : '') + (lb.loading ? ' is-loading' : '') + (lb.error ? ' is-error' : '');
+                chip.dataset.dblinkId = parts[j].id;
+                if (lb.missing) chip.title = dbLinkMissingText() + ' (' + parts[j].id + ')';
+                else if (lb.error) chip.title = (dbLinkReasonText(lb.reason) || dbLinkUnavailableText()) + ' (' + parts[j].id + ')';
+                if (!active) {
+                    chip.textContent = lb.text;
+                } else {
+                    // アクティブなセル: 文字（押すと相手の行へ — D8）と ×
+                    chip.classList.add('has-remove');
+                    if (!lb.missing && !lb.loading && !lb.error) chip.title = i18n.outlinerDbLinkJumpHint || 'Click: go to the row / Cmd or Ctrl+click: open in a new tab';
+                    var label = document.createElement('span');
+                    label.className = 'outliner-dblink-chip-label';
+                    label.textContent = lb.text;
+                    chip.appendChild(label);
+                    if (canEdit) {
+                        var rm = document.createElement('span');
+                        rm.className = 'outliner-dblink-chip-remove';
+                        rm.textContent = '×';
+                        rm.title = removeTitle;
+                        chip.appendChild(rm);
+                    }
+                }
                 el.insertBefore(chip, before);
             }
         }
@@ -5815,23 +6828,34 @@ var Outliner = (function() {
             if (tableSelProxy && document.activeElement === tableSelProxy && tableSelEl === el) syncTableSelProxy(el);
         });
 
-        /** ▾ を付ける（いつも右端 = 最後）/ 外す */
+        /** ▾ を付ける（いつも右端 = 最後）/ 外す。編集できない列（古い形・切れた・読めない）には付けない */
         function showPickBtn(on) {
-            if (!on) { if (pickBtn && pickBtn.parentNode) pickBtn.parentNode.removeChild(pickBtn); return; }
+            if (!on || !dbRelEditable(col)) { if (pickBtn && pickBtn.parentNode) pickBtn.parentNode.removeChild(pickBtn); return; }
             if (!pickBtn) pickBtn = createDbLinkPickButton(el, node, col);
             if (el.lastChild !== pickBtn) el.appendChild(pickBtn);
+        }
+        function setActive(on) {
+            if (active === !!on) return;
+            active = !!on;
+            renderChips();
         }
 
         // 1 回のクリック = 選択（セル選択モード）、ダブルクリック・Enter・文字 = 編集（セルの中のカーソル + 打つと一覧）— 選択肢の列と同じ
         el._tableCellApi = {
-            beginEdit: function (opts) { openDbLinkDropdown(el, node, col, opts); },
+            beginEdit: function (opts) {
+                if (!dbRelEditable(col)) return;   // 読むだけの列（古い形・切れた・読めない・読み込み中）
+                setActive(true);
+                openDbLinkDropdown(el, node, col, opts);
+            },
             refresh: renderChips,
             selTools: function (on) {
                 if (el.classList.contains('is-editing')) return;
                 if (!on && activeDropdownReturnFocusEl === el) closeMultiselectDropdown({ refocus: false });
+                setActive(on);
                 showPickBtn(on);
             },
-            optsBtn: showPickBtn
+            optsBtn: showPickBtn,
+            setActive: setActive
         };
         return el;
     }
@@ -6293,6 +7317,14 @@ var Outliner = (function() {
                 setStatus(i18n.outlinerDbLinkPickTarget || 'Choose the outline to link', true);
                 try { search.focus(); } catch (er) { /* noop */ }
             },
+            /** 「追加」を押して host の答えを待っている間（spec 20261211-1033 — 列を作る頼み） */
+            busy: function (on) {
+                search.disabled = !!on;
+                if (on) setStatus(i18n.outlinerDbLinkLoading || 'Loading…');
+                else if (!status.classList.contains('is-warning')) setStatus('');
+            },
+            /** 列を作れなかった理由（相手が同じ note に無い・読めない・中間のファイルが読めない） */
+            fail: function (text) { setStatus(text, true); },
             /** host の候補（outlinerDbLinkCandidatesResult）。この欄の頼みへの返事だけを受ける。fractal:// でないものは捨てる */
             onResult: function (msg) {
                 if (!msg || msg.requestId !== st.requestId) return;
@@ -6390,6 +7422,89 @@ var Outliner = (function() {
         return true;
     }
 
+    /** spec 20261211-1033 D3: 隠した列か（表に描かない）。隠せるのは DB リンク列だけ */
+    function isHiddenTableColumn(c) { return !!c && c.type === 'dblink' && !!c.hidden; }
+    /** 表に描く列（隠した列を除く — 列の並び・幅・セルの隣はこの並びで数える） */
+    function visibleTableColumns() {
+        var cols = (model && model.columns) || [];
+        var out = [];
+        for (var i = 0; i < cols.length; i++) { if (!isHiddenTableColumn(cols[i])) out.push(cols[i]); }
+        return out;
+    }
+    /** 列を隠す・出す（1 回の undo）。DB リンク列だけ（D3） */
+    function setTableColumnHidden(colId, hidden) {
+        var col = tableColumnById(colId);
+        if (!col || col.type !== 'dblink' || !!col.hidden === !!hidden) return false;
+        saveSnapshot();
+        if (hidden) { col.hidden = true; } else { delete col.hidden; }
+        if (hidden && tableSel && tableSel.colId === colId) { clearTableSel(); }
+        if (hidden && activeDropdownEl && activeDropdownReturnFocusEl && activeDropdownReturnFocusEl.dataset.colId === colId) { closeMultiselectDropdown({ refocus: false }); }
+        renderTableMode();
+        scheduleSyncToHost();
+        return true;
+    }
+
+    /**
+     * spec 20261211-1033 D4: つながりのある DB リンク列を消す前に確かめる（window.confirm は webview で止められることがあるので使わない —
+     * 列の名前を変えるダイアログと同じ形）。消す = つながりごと（相手側の列・組の全部）
+     */
+    function openDbRelDeleteDialog(col) {
+        var info = dbRelColumnInfo(col);
+        if (!dbRelCanDeleteRelation(info)) { dbRelRemoveColumnFromMenu(col); return; }
+        var existing = document.querySelector('.outliner-add-col-dialog');
+        if (existing) existing.remove();
+        var dialog = document.createElement('div');
+        dialog.className = 'outliner-add-col-dialog outliner-dbrel-delete-dialog';
+        dialog.dataset.outFileKey = String(currentOutFileKey || '');   // 開いたときのファイル（切り替え・隠れたら閉じる — closeStaleAddColumnDialog）
+        watchOutlinerHidden();
+        dialog.style.position = 'fixed';
+        dialog.style.left = '50%';
+        dialog.style.top = '40%';
+        dialog.style.transform = 'translate(-50%, -50%)';
+        dialog.setAttribute('role', 'alertdialog');
+        dialog.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+        var title = document.createElement('div');
+        title.className = 'outliner-add-col-label';
+        title.textContent = i18n.outlinerDbRelDeleteTitle || 'Delete this DB link column?';
+        dialog.appendChild(title);
+        var count = (info.rel && Array.isArray(info.rel.pairs)) ? info.rel.pairs.length : 0;
+        var selfRel = !!(info.rel && info.rel.a && info.rel.b && info.rel.a.outId === info.rel.b.outId);
+        var other = info.other || {};
+        var cached = other.url ? dbLinkCache[other.url] : null;
+        var targetName = other.title || (cached && cached.title) || other.outId || '';
+        var body = document.createElement('div');
+        body.className = 'outliner-dbrel-delete-body';
+        body.textContent = selfRel
+            ? (i18n.outlinerDbRelDeleteSelfBody || 'Both linked columns in this outline and all {count} links are deleted.').replace('{count}', String(count))
+            : (i18n.outlinerDbRelDeleteBody || 'The linked column in "{target}" and all {count} links are deleted too.').replace('{target}', targetName).replace('{count}', String(count));
+        dialog.appendChild(body);
+        var btnRow = document.createElement('div');
+        btnRow.className = 'outliner-add-col-buttons';
+        var cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'outliner-add-col-cancel';
+        cancelBtn.textContent = i18n.tableAddColumnCancel || 'Cancel';
+        cancelBtn.addEventListener('click', function () { dialog.remove(); });
+        var okBtn = document.createElement('button');
+        okBtn.type = 'button';
+        okBtn.className = 'outliner-dbrel-delete-confirm';
+        okBtn.textContent = i18n.outlinerDbRelDeleteConfirm || 'Delete';
+        okBtn.addEventListener('click', function () {
+            dialog.remove();
+            // 開いたときと違うファイル・表でない: 消さない（前のファイルの列で頼まない）
+            if (dialog.dataset.outFileKey !== String(currentOutFileKey || '') || VIEW_MODE !== 'database') return;
+            dbRelDeleteColumn(col);
+        });
+        btnRow.appendChild(cancelBtn);
+        btnRow.appendChild(okBtn);
+        dialog.appendChild(btnRow);
+        dialog.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); dialog.remove(); }
+        });
+        document.body.appendChild(dialog);
+        setTimeout(function () { try { cancelBtn.focus(); } catch (er) { /* noop */ } }, 0);
+    }
+
     /** e = 置く位置（clientX / clientY）。opts.anchorEl = 開いたボタン（その mousedown では閉じない — ボタンの click で開閉する） */
     function openColumnContextMenu(e, col, opts) {
         var anchorEl = (opts && opts.anchorEl) || null;
@@ -6450,13 +7565,34 @@ var Outliner = (function() {
             openAddColumnDialog({ insertAtIndex: idx + 1 });
         });
 
+        // spec 20261211-1033-db-relations-two-way D3: DB リンク列は「表示しない」で隠せる（相手側の逆向きの列も）。隠した列はどの列の
+        // メニューからでも「表示する」で戻す（隠した列のヘッダーは出ないので）。表示するか・しないかは undo の対象（列の欄）
+        if (isDbLinkColumn(col)) {
+            addSeparator();
+            addItem(i18n.outlinerColumnHide || 'Hide column', function () {
+                setTableColumnHidden(col.id, true);
+            }, { className: 'outliner-col-ctx-hide' });
+        }
+        var hiddenCols = (model.columns || []).filter(function (c) { return isHiddenTableColumn(c); });
+        if (hiddenCols.length) {
+            addSeparator();
+            hiddenCols.forEach(function (hc) {
+                addItem((i18n.outlinerColumnShow || 'Show "{name}"').replace('{name}', hc.name || ''), function () {
+                    setTableColumnHidden(hc.id, false);
+                }, { className: 'outliner-col-ctx-show' });
+            });
+        }
+
         // spec 20261210-1832 D2: ガントチャートの欄を出している間は、開始日・終了日の列は消せない（メニューに出さない。担当者は消せる）
         if (col.type !== 'outliner' && !isGanttProtectedColumn(col.id)) {
             addSeparator();
             // 確認ダイアログは webview で window.confirm がブロックされる場合があるので使わない。
             // 操作は saveSnapshot 済なので Cmd+Z で復元可能。
+            // spec 20261211-1033 D4: つながりのある DB リンク列は、確かめたうえでつながりごと（相手側の列・組の全部）消す（undo の外 —
+            // 相手の .out も変わる）。中間のファイルが読めない間は消さずに知らせ、まだ読んでいなければ答えを待つ。つながりの切れた列・
+            // 古い形の列はほかの列と同じ（Cmd+Z で戻る）— dbRelRemoveColumnFromMenu
             addItem('Remove column', function () {
-                removeTableColumn(col.id);
+                dbRelRemoveColumnFromMenu(col);
             }, { className: 'outliner-col-ctx-remove' });
         }
 
@@ -6538,7 +7674,7 @@ var Outliner = (function() {
                 var newW = Math.max(MIN_COLUMN_WIDTH, startWidth + dx);
                 col.width = newW;
                 // grid-template-columns を更新 (全 row が同時 reflow)
-                var spec = model.columns.map(function (c) { return c.width + 'px'; }).join(' ');
+                var spec = visibleTableColumns().map(function (c) { return c.width + 'px'; }).join(' ');
                 treeEl.style.gridTemplateColumns = spec;
                 // spec 20261210-1832: ガントチャートの欄を出していれば、表と欄の境目も列の幅の合計に合わせる（次の画面の更新で。
                 // 境目を手で動かしていなければ — あとの関係ない操作で境目が急に飛ばない）
@@ -6562,9 +7698,12 @@ var Outliner = (function() {
         var hidden = !!(oc && oc.style.display === 'none');
         // 一覧（選択肢・DB リンク — document.body 直下）も、outliner が隠れたら閉じる（同じ失敗）
         if (hidden && activeDropdownEl) { closeMultiselectDropdown({ refocus: false }); }
-        var dlg = document.querySelector('.outliner-add-col-dialog[data-add-column]');
-        if (!dlg) return;
-        if (VIEW_MODE !== 'database' || hidden || dlg.dataset.outFileKey !== String(currentOutFileKey || '')) { dlg.remove(); }
+        // spec 20261211-1033 D4: DB リンク列を消す前に確かめるダイアログも（同じく開いたときのファイルを持つ — 残すと切り替えた先で浮いたまま）
+        var dlgs = document.querySelectorAll('.outliner-add-col-dialog[data-add-column], .outliner-dbrel-delete-dialog');
+        for (var di = 0; di < dlgs.length; di++) {
+            var dlg = dlgs[di];
+            if (VIEW_MODE !== 'database' || hidden || dlg.dataset.outFileKey !== String(currentOutFileKey || '')) { dlg.remove(); }
+        }
     }
     var addColumnHideObserver = null;
     /** Notes の各面（md・canvas・viewer・フォルダの表示）は .outliner-container の style.display を none にして outliner を隠す */
@@ -6641,6 +7780,27 @@ var Outliner = (function() {
             if (type === 'dblink' && !dblTarget) { dblPicker.hint(); return; }   // 相手を選ぶまで作らない
             var name = (nameInput.value || '').trim();
             if (!name) { nameInput.focus(); return; }
+            if (type === 'dblink') {
+                // spec 20261211-1033-db-relations-two-way D3: host がつながりと相手の逆向きの列（名前 = この列の名前・最初から表示）を書き、
+                // 答えでこの .out に列を足す（自分自身なら行きと帰りの 2 列）。列を作るのは undo の外（相手の .out も変わる — 消すのは列の
+                // メニューの「Remove column」で、つながりごと）
+                if (addBtn.disabled) return;
+                addBtn.disabled = true;
+                dblPicker.busy(true);
+                dbRelCreateColumn(dblTarget, name, insertAtIndex, function (res) {
+                    addBtn.disabled = false;
+                    dblPicker.busy(false);
+                    if (res && res.ok) { if (dialog.isConnected) dialog.remove(); return; }
+                    if (!dialog.isConnected) return;
+                    var err = res && res.error;
+                    dblPicker.fail(err === 'target-not-in-note' ? (i18n.outlinerDbRelTargetNotInNote || 'You can only link outlines in the same note')
+                        : (err === 'target-not-found' || err === 'target-unreadable') ? (i18n.outlinerDbLinkTargetMissing || 'The linked outline was not found')
+                        : err === 'broken' ? (i18n.outlinerDbRelUnreadableTitle || 'The DB link file (outline.relations) cannot be read.')
+                        : err === 'unavailable' ? (i18n.outlinerDbLinkNotInNote || 'DB links work only for outlines in a note')
+                        : (i18n.outlinerDbRelCreateFailed || 'Could not create the DB link column'));
+                });
+                return;
+            }
             saveSnapshot();
             var newCol = {
                 id: 'col_' + Math.random().toString(36).slice(2, 10),
@@ -6649,7 +7809,6 @@ var Outliner = (function() {
                 width: DEFAULT_OTHER_COL_WIDTH
             };
             if (type === 'multiselect') newCol.options = [];
-            if (type === 'dblink') newCol.target = dblTarget.url;   // D4: 相手の .out の In-App リンク（セルには node の id だけ）
             model.columns = (model.columns || []).slice();
             if (insertAtIndex >= 0 && insertAtIndex <= model.columns.length) {
                 model.columns.splice(insertAtIndex, 0, newCol);
@@ -8358,7 +9517,6 @@ var Outliner = (function() {
         // spec 20261207-1301: 元の id → 貼ったノード（Gantt の依存関係を付け替える）
         var pastedIdMap = Object.create(null);
         var pastedGantt = [];
-        var pastedNodesForRemap = [];
 
         for (var n = 0; n < parsed.length; n++) {
             var level = parsed[n].level;
@@ -8408,7 +9566,6 @@ var Outliner = (function() {
                 }
                 if (typeof clipNode.id === 'string' && clipNode.id) { pastedIdMap[clipNode.id] = newNode.id; }
                 if (clipNode.gantt) { pastedGantt.push({ node: newNode, gantt: clipNode.gantt }); }
-                pastedNodesForRemap.push(newNode);   // spec 20261207-1302: 自分自身が相手の DB リンク列の id も付け替える
                 var clipImages = clipNode.images || [];
                 // 画像配列はまず placeholder として流用。host からの updateNodeImages postback で上書きされる。
                 if (clipImages.length > 0) {
@@ -8469,11 +9626,48 @@ var Outliner = (function() {
             }
         }
         remapPastedGanttDeps(pastedIdMap, pastedGantt, !!isCut, !!clipSourceKey && clipSourceKey !== currentOutFileKey);
-        remapPastedDbLinkIds(pastedIdMap, pastedNodesForRemap, !!isCut, !!clipSourceKey && clipSourceKey !== currentOutFileKey);
+        // spec 20261211-1033: 同じファイルへの貼り付けでは、貼ったノードの DB リンクのつながりも新しい id へ（貼り付けと同じ 1 回の undo）
+        dbRelRemapPasted(pastedIdMap, !!isCut, !!clipSourceKey && clipSourceKey !== currentOutFileKey);
 
         renderTree();
         if (lastId) { focusNode(lastId); }
         scheduleSyncToHost();
+    }
+
+    /**
+     * spec 20261211-1033: 同じファイルへの貼り付けで、貼ったノード（idMap = 元の id → 貼ったノードの id）の DB リンクのつながりを新しい id へ:
+     * 切り取り（移動）= 前の id の組を外して新しい id の組を足す / 写し（Cmd+C・Duplicate）= 新しい id の組を足す（rc.17 の「同じファイルの
+     * 貼り付けはセルの値が付いてくる」と同じ — 文字・日付・選択肢の列の値も付いてくる）。見るのはこの .out が片側のつながりの、この側の
+     * ノード（自分自身とのつながりは両側）。呼ぶ側の undo の中（snapshot は呼ぶ側が取った — dbRelEdit の joinUndo）。ほかのファイルへの
+     * 貼り付け・つながりをまだ読んでいない・読めないときは何もしない（そのつながりは見つからない組になる）
+     */
+    function dbRelRemapPasted(idMap, isCut, crossFile) {
+        if (crossFile || !RelCore || !dbRelIsCurrent() || dbRel.status !== 'ok' || !dbRel.view || !dbRel.outId) return;
+        var any = false;
+        for (var k in idMap) { if (Object.prototype.hasOwnProperty.call(idMap, k)) { any = true; break; } }
+        if (!any) return;
+        var changes = [];   // { rel, a, b, na, nb }（組の順）
+        for (var relId in dbRel.view) {
+            var r = dbRel.view[relId];
+            if (!r || !r.a || !r.b) continue;
+            var mapA = r.a.outId === dbRel.outId;
+            var mapB = r.b.outId === dbRel.outId;
+            if (!mapA && !mapB) continue;
+            var pairs = r.pairs || [];
+            for (var i = 0; i < pairs.length; i++) {
+                var p = pairs[i];
+                var na = (mapA && idMap[p.a] !== undefined) ? idMap[p.a] : p.a;
+                var nb = (mapB && idMap[p.b] !== undefined) ? idMap[p.b] : p.b;
+                if (na === p.a && nb === p.b) continue;
+                changes.push({ rel: relId, a: p.a, b: p.b, na: na, nb: nb });
+            }
+        }
+        // 外す組は後ろから（undo = 正典 invertOps が逆にたどって、外した組を元の順に足し直す — dbRelSetCellIds と同じ）、足す組は前から
+        var ops = [];
+        var j;
+        if (isCut) { for (j = changes.length - 1; j >= 0; j--) ops.push({ op: 'remove', rel: changes[j].rel, a: changes[j].a, b: changes[j].b }); }
+        for (j = 0; j < changes.length; j++) ops.push({ op: 'add', rel: changes[j].rel, a: changes[j].na, b: changes[j].nb });
+        if (ops.length) dbRelEdit(ops, { joinUndo: true });
     }
 
     /**
@@ -8493,41 +9687,6 @@ var Outliner = (function() {
         for (var id in model.nodes) {
             if (!Object.prototype.hasOwnProperty.call(model.nodes, id) || newIds[id]) { continue; }
             OutlinerGantt.renameDepsIn(model.nodes[id], idMap);
-        }
-    }
-
-    /**
-     * spec 20261207-1302: 貼ったノードの、自分自身が相手の DB リンク列のセルの id を新しい id に付け替える（remapPastedGanttDeps と
-     * 同じ規則・呼ぶ側の undo の中）。
-     *  - 貼ったノードどうし: 新しい id へ（貼った外を指す id はそのまま）
-     *  - 同じファイルの中の切り取り（移動）: 残ったノードのセルのうち、切り取ったノードを指す id も新しい id へ（古い id はもう無い）
-     *  - ほかのファイルへ貼ったとき: 列の値を写さないので何もしない（ほかのファイルの列から指されている id は直せない — spec の制限）
-     */
-    function remapPastedDbLinkIds(idMap, pastedNodes, isCut, crossFile) {
-        if (crossFile || !model) { return; }
-        var cols = (model.columns || []).filter(function (c) { return isDbLinkColumn(c) && dbLinkIsSelfTarget(dbLinkTargetOf(c)); });
-        if (cols.length === 0) { return; }
-        function remapNode(n) {
-            if (!n || !n.columnValues || typeof n.columnValues !== 'object') { return; }
-            for (var ci = 0; ci < cols.length; ci++) {
-                var v = n.columnValues[cols[ci].id];
-                if (!Array.isArray(v)) { continue; }
-                var changed = false;
-                var next = [];
-                for (var i = 0; i < v.length; i++) {
-                    var to = (typeof v[i] === 'string' && idMap[v[i]] !== undefined) ? idMap[v[i]] : v[i];
-                    if (to !== v[i]) { changed = true; }
-                    if (typeof to !== 'string' || next.indexOf(to) < 0) { next.push(to); }
-                }
-                if (changed) { n.columnValues[cols[ci].id] = next; }
-            }
-        }
-        var pastedIds = Object.create(null);
-        for (var p = 0; p < pastedNodes.length; p++) { pastedIds[pastedNodes[p].id] = true; remapNode(pastedNodes[p]); }
-        if (!isCut) { return; }
-        for (var id in model.nodes) {
-            if (!Object.prototype.hasOwnProperty.call(model.nodes, id) || pastedIds[id]) { continue; }
-            remapNode(model.nodes[id]);
         }
     }
 
@@ -13185,6 +14344,8 @@ var Outliner = (function() {
         saveBaseline();
         // v0.207.40: 外部変更で model = disk と一致したので flushSync baseline 更新
         lastSentJson = serializeForSave();
+        // spec 20261211-1033: 列が外で変わったかもしれない（逆向きの列を足した等）— つながりを確かめ直し、古い形の列を移す
+        dbRelOnModelLoaded(false);
     }
 
     function applyQueuedExternalUpdate() {
@@ -13249,9 +14410,12 @@ var Outliner = (function() {
             lastSyncPair = { sent: q.content, ours: oursJson };
             return;
         }
+        // 画面の未送信の編集が入ったかは取り込む前に決める（取り込むと model が merged のノードを共有し、保存の書き直し — 自動の親の
+        // 日付・印 — spec 20261211-1109 D1 — が merged も書き換える。それを「画面の編集」と取り違えて、何も編集していないのに書き戻さない）
+        var hasOurs = !em.sameOutData(merged, q.data);
         applyExternalUpdate(merged);
         var after = serializeForSave();
-        if (!em.sameOutData(merged, q.data)) {
+        if (hasOurs) {
             // 画面の未送信の編集が入った → 合成した内容を disk へ
             syncToHostImmediate();
         } else {
@@ -13822,6 +14986,39 @@ var Outliner = (function() {
                 case 'outlinerDbLinkCandidatesResult':
                     if (dbLinkCandidatePicker && dbLinkCandidatePicker.el.isConnected) { dbLinkCandidatePicker.onResult(msg); }
                     break;
+                // spec 20261211-1033-db-relations-two-way: DB リンク（双方向）のつながりの答え・知らせ
+                case 'outlinerDbRelationsResult':
+                    onDbRelationsResult(msg);
+                    break;
+                case 'outlinerDbRelationEditResult':
+                    onDbRelationEditResult(msg);
+                    break;
+                case 'outlinerDbRelationCreateResult':
+                    onDbRelationCreateResult(msg);
+                    break;
+                case 'outlinerDbRelationDeleteResult':
+                    onDbRelationDeleteResult(msg);
+                    break;
+                case 'outlinerDbRelationMigrateResult':
+                    onDbRelationMigrateResult(msg);
+                    break;
+                case 'outlinerDbRelationsChanged':
+                    // つながりが変わった（ほかの画面・外）: 覚えた stamp を付けて頼み直す（同じなら組は来ない）
+                    if (model && currentOutFileKey) { dbRelRequest(); }
+                    break;
+                case 'outlinerDbRelationColumns':
+                    onDbRelationColumns(msg);
+                    break;
+                case 'outlinerDbLinkPendingJump':
+                    // D8: Cmd/Ctrl+クリックで新しいタブに開く .out — 開いたら（updateData）その行へ
+                    if (msg && typeof msg.outFileKey === 'string' && typeof msg.nodeId === 'string') {
+                        dbLinkPendingJump = { outFileKey: msg.outFileKey, nodeId: msg.nodeId, at: Date.now() };
+                    }
+                    break;
+                case 'outlinerJumpToNode':
+                    // D8（VS Code 単体）: 新しいタブで開いた・開いていた .out の行へ
+                    if (model && msg && typeof msg.nodeId === 'string' && model.getNode(msg.nodeId)) { jumpToAndHighlightNode(msg.nodeId); }
+                    break;
 
                 case 'updateData':
                     // ADR-008: kind === 'md' の updateData は notes webview の markdown
@@ -13879,8 +15076,9 @@ var Outliner = (function() {
                         // 新ファイルで Delete が誤削除する(one-shot 対クリア — TC-MMI-03)
                         selectedImageInfo = null;
                         model = new OutlinerModel(msg.data);
-                        // spec 20261207-1302: ほかのファイルへ切り替えたら、今の列が指していない DB リンクの相手の答えを捨てる（溜めない）
-                        if (dbLinkPrevKey !== currentOutFileKey) { pruneDbLinkCache(); }
+                        // spec 20261207-1302: ほかのファイルへ切り替えたら、今の列が指していない DB リンクの相手の答えを捨てる（溜めない）。
+                        // 20261211-1033: 列の相手はつながりの答えで分かるので、捨てるのは答えが来てから（dbLinkPruneIfDue）
+                        if (dbLinkPrevKey !== currentOutFileKey) { dbLinkPruneDue = true; dbLinkSelfSnap = null; }
                         // sprint 20260724-063158 (FR-TP-03): VIEW_MODE residual 是正。ファイル切替で model が
                         //   変わったら VIEW_MODE を新 model の viewMode から再読込する（従来は再読込されず前タブの
                         //   view mode が残っていた）。renderTree より前に設定。init(:814) と同ロジック。
@@ -13966,8 +15164,18 @@ var Outliner = (function() {
                                 jumpToAndHighlightNode(msg.jumpToNodeId);
                             }, 300);
                         }
+                        // spec 20261211-1033 D8: DB リンクの chip の Cmd/Ctrl+クリックで新しいタブに開いた .out → その行へ
+                        if (dbLinkPendingJump && dbLinkPendingJump.outFileKey === currentOutFileKey) {
+                            var pendJump = dbLinkPendingJump;
+                            dbLinkPendingJump = null;
+                            if (Date.now() - pendJump.at < 30000) {
+                                setTimeout(function() { if (model && model.getNode(pendJump.nodeId)) { jumpToAndHighlightNode(pendJump.nodeId); } }, 300);
+                            }
+                        }
                         // 新データの初期ベースライン（undoStackクリア → ボタンdisabled）
                         saveBaseline();
+                        // spec 20261211-1033: このファイルの DB リンクのつながりを頼む・古い形の列を移す（ほかのファイルなら前の答えは捨てる）
+                        dbRelOnModelLoaded(dbLinkPrevKey !== currentOutFileKey);
                         updateScopeSearchIndicator();
                         // v0.207.40: ファイル切替後 model = disk と一致 → flushSync baseline 更新
                         lastSentJson = serializeForSave();
@@ -15126,6 +16334,12 @@ var Outliner = (function() {
     return {
         init: init,
         getModel: function() { return model; },
+        // spec 20261211-1033-db-relations-two-way: DB リンクのセルの相手のノード（つながりの組から — .out には持たない）・つながりの状態
+        // （画面に出ているもの = host の答え + 送ったがまだ答えの無い付け外し）。spec が値と状態を確かめるため公開
+        getDbLinkIds: function(nodeId, colId) { return dbLinkIdsOf(nodeId, colId); },
+        getDbRelationState: function() {
+            return JSON.parse(JSON.stringify({ forKey: dbRel.forKey, status: dbRel.status, outId: dbRel.outId, stamp: dbRel.stamp, pending: dbRel.pending.length, relations: dbRel.view || {}, seq: dbRelSeq }));
+        },
         // FR-EXF-01: Export folder の payload builder（spec が payload 形を直接検証するため公開）
         buildExportTree: function(rootNodeId) { return buildExportTree(rootNodeId); },
         // FR-SND-03 (TASK-25): 選択集合 → ExportNode[]（祖先包含の重複排除込み）

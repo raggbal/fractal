@@ -96,7 +96,9 @@ const linkParserScript = fs.readFileSync(linkParserPath, 'utf-8');
 const clipSelectScript = fs.readFileSync(clipSelectPath, 'utf-8');
 const outlinerCellScript = fs.readFileSync(outlinerCellJsPath, 'utf-8');
 // AC-6: 外部変更の 3-way マージ（window.ExternalMerge）。本番 notesWebviewContent.ts と同じく outliner-model の前に注入
+// spec 20261211-1033-db-relations-two-way: DB リンクのつながりの正典（window.OutlineRelationsCore）も本番と同じく outliner-model の前に
 const outlinerModelScript = fs.readFileSync(path.join(__dirname, '../src/shared/external-merge.js'), 'utf-8')
+    + '\n' + fs.readFileSync(path.join(__dirname, '../src/shared/outline-relations-core.js'), 'utf-8')
     + '\n' + fs.readFileSync(outlinerModelJsPath, 'utf-8');
 const outlinerSearchScript = fs.readFileSync(outlinerSearchJsPath, 'utf-8');
 const outlinerScript = fs.readFileSync(outlinerJsPath, 'utf-8');
@@ -259,6 +261,19 @@ const testNotesHostBridge = `
         },
         resolveDbLinkTargets: function(requestId, urls, known, selfPath) {
             window.__testApi.notesMessages.push({ type: 'outlinerDbLinkResolve', requestId: requestId, urls: (urls || []).slice(), known: JSON.parse(JSON.stringify(known || {})), selfPath: selfPath || null });
+        },
+        // spec 20261211-1033-db-relations-two-way: 本番 notes-host-bridge.js と同じ type。notesMessages に積む（spec が node 側の本物の
+        // handleNotesMessage に渡し、返事を __testApi.emitHostMessage で返す）
+        dbRelations: function(type, payload) {
+            if (!/^outlinerDbRelation(s|Edit|Create|Delete|Migrate)$/.test(String(type || ''))) { return; }
+            window.__testApi.notesMessages.push(Object.assign(JSON.parse(JSON.stringify(payload || {})), { type: type }));
+        },
+        openDbLink: function(href, newTab, selfPath) {
+            window.__testApi.notesMessages.push({ type: 'outlinerDbLinkOpen', href: String(href || ''), newTab: !!newTab, selfPath: selfPath || null });
+        },
+        // 本番 notes-host-bridge.js の showInfoMessage と同じ（spec が handleNotesMessage に渡す — platform.showInformationMessage）
+        showInfoMessage: function(text) {
+            window.__testApi.notesMessages.push({ type: 'showInfoMessage', text: text });
         },
         openPageInSidePanel: function(nodeId, pageId) {
             window.__testApi.messages.push({ type: 'openPageInSidePanel', nodeId: nodeId, pageId: pageId });
@@ -1132,10 +1147,19 @@ const html = `<!DOCTYPE html>
                 if (window.Outliner && window.Outliner.applyView) window.Outliner.applyView(v);
             },
             captureSidePanel: function() {
+                // opts.outlinerSidePanel: 本番（notesWebviewContent.ts）と同じく outliner のサイドパネルの実際の状態を capture する
+                //（既定は __testApi.sidePanelState — 既存 spec が手で与える）
+                if (opts && opts.outlinerSidePanel && window.Outliner && window.Outliner.captureSidePanelState) {
+                    return window.Outliner.captureSidePanelState();
+                }
                 return window.__testApi.sidePanelState || { open: false, filePath: null, scrollTop: 0 };
             },
             getSidePanelScrollEl: function() { return document.querySelector('.side-panel .editor-wrapper'); },
-            closeSidePanelInWebview: function() { window.__testApi.messages.push({ type: 'closeSidePanelInWebview' }); },
+            closeSidePanelInWebview: function() {
+                window.__testApi.messages.push({ type: 'closeSidePanelInWebview' });
+                // opts.outlinerSidePanel: 本番と同じく outliner のサイドパネルを実際に閉じる
+                if (opts && opts.outlinerSidePanel && window.Outliner && window.Outliner.closeSidePanelForTab) { window.Outliner.closeSidePanelForTab(); }
+            },
         });
         return window.__testApi.tabManager;
     };

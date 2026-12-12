@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- spec 20261211-1911-canvas-frame-style-icon-frame の見本（自作 — 黒・灰色・白だけのアイコン）。色が取れない = 既定の色 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+  <rect width="40" height="40" fill="#232F3E"/>
+  <rect x="8" y="8" width="24" height="24" fill="#7D8998"/>
+  <path stroke="#FFFFFF" stroke-width="2" fill="none" d="M12 20h16"/>
+</svg>

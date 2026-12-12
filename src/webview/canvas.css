@@ -269,6 +269,33 @@
     pointer-events: auto;
     cursor: default;
 }
+/* spec 20261211-1911-canvas-frame-style-icon-frame D3: フレームの角（直角）・線の種類（実線）・線の色（線なし = 透明の線 — 太さは同じ: 中の大きさ・
+   角のアイコンの位置が変わらない）・中の色（色の 12% の不透明度の rgba — canvas-render.js の applyFrameLook。白と混ぜない: 暗いテーマでも同じ
+   考えで見える）。欄の無いフレームは上のまま（1px も変えない） */
+.canvas-item--frame[data-frame-corner="square"] { border-radius: 0; }
+.canvas-item--frame[data-frame-line="solid"] { border-style: solid; }
+.canvas-item--frame[data-frame-stroke="color"] { border-color: var(--canvas-frame-stroke); }
+.canvas-item--frame[data-frame-stroke="none"] { border-color: transparent; }
+.canvas-item--frame[data-frame-fill="color"] { background: var(--canvas-frame-fill); }
+.canvas-item--frame[data-frame-fill="none"] { background: transparent; }
+/* 角のアイコン: 左上の角の中にぴったり（32 × 32 の world — 縁の内側。角丸なら左上の角を縁の内側の丸み（6px − 線の 1.5px）で切る — その丸みの
+   内側に収める）。フレームの一部 — 名前と同じくポインタを受けて、押すとフレームを選ぶ（canvas.js の itemElFrom がフレームの要素にする —
+   別に選べない・動かない）。小さなフレームでは中に収まる大きさ */
+.canvas-frame-badge {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 32px;
+    height: 32px;
+    max-width: 100%;
+    max-height: 100%;
+    overflow: hidden;
+    border-top-left-radius: calc(var(--fr-radius-md, 6px) - 1.5px);
+    pointer-events: auto;
+    cursor: default;
+}
+.canvas-item--frame[data-frame-corner="square"] .canvas-frame-badge { border-top-left-radius: 0; }
+.canvas-frame-badge-img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 
 .canvas-item--image { overflow: hidden; border-radius: var(--fr-radius-sm, 4px); background: var(--fr-color-fill-subtle, rgba(0, 0, 0, 0.03)); }
 /* spec 20261207-1143-canvas-icon-libraries D2 / D6: アイコン = 枠・地の無い画像 + 箱の下の名前（label — 書く欄は .canvas-item-text）。
@@ -377,7 +404,8 @@
    item は描くがポインタを受けない（押す・ダブルクリック・右クリック・線の端は下の item か何も無い所へ — 選べない・動かない・つながない） */
 .canvas-item.canvas-item--hidden { display: none; }
 .canvas-item--locked,
-.canvas-item--locked .canvas-frame-label { pointer-events: none; }
+.canvas-item--locked .canvas-frame-label,
+.canvas-item--locked .canvas-frame-badge { pointer-events: none; }
 
 /* --- selection handles --- */
 .canvas-selection-box { position: absolute; pointer-events: none; }
@@ -426,6 +454,47 @@
 }
 .canvas-edge-handle--attached { background: var(--canvas-accent); }
 
+/* spec 20261211-1925-canvas-line-bend-points D3: 手動の線を選んだときの曲がり点の白い丸（ドラッグで動かす・ダブルクリックで消す）と
+   区間の真ん中の小さな青い点（ドラッグで曲がり点を足す — 直角の線は区間を平行に動かす）。大きさは画面上で一定（--canvas-inv-scale）。
+   位置（left / top）は canvas-render.js（正典 CanvasModel.edgeBendHandles）。端の丸より奥（端の丸を先に掴める — DOM の順） */
+.canvas-edge-bend {
+    position: absolute;
+    width: calc(10px * var(--canvas-inv-scale));
+    height: calc(10px * var(--canvas-inv-scale));
+    box-sizing: border-box;
+    border: calc(2px * var(--canvas-inv-scale)) solid var(--canvas-accent);
+    border-radius: 50%;
+    background: #fff;
+    pointer-events: auto;
+    transform: translate(-50%, -50%);
+    cursor: move;
+}
+.canvas-edge-bend-mid {
+    position: absolute;
+    width: calc(8px * var(--canvas-inv-scale));
+    height: calc(8px * var(--canvas-inv-scale));
+    box-sizing: border-box;
+    border: calc(1.5px * var(--canvas-inv-scale)) solid #fff;
+    border-radius: 50%;
+    background: var(--canvas-accent);
+    pointer-events: auto;
+    transform: translate(-50%, -50%);
+    cursor: copy;
+}
+/* 直角の線の区間の青い点: 区間と直角の向きへ動かす（横の区間 = 上下・縦の区間 = 左右） */
+.canvas-edge-bend-mid--segment[data-axis="h"] { cursor: ns-resize; }
+.canvas-edge-bend-mid--segment[data-axis="v"] { cursor: ew-resize; }
+/* 当たりは見た目より画面で 4px 外まで（透明な輪 — 見た目の大きさは変えない。丸は線の上に重なるので、少し外して線を掴まない — 2026-12-11
+   レビュー）。::before は内側の縁（境界線の内側）から広げる: 白い丸は 10px（境界線 2px）→ 18px、青い点は 8px（1.5px）→ 16px */
+.canvas-edge-bend::before,
+.canvas-edge-bend-mid::before {
+    content: '';
+    position: absolute;
+    border-radius: 50%;
+}
+.canvas-edge-bend::before { inset: calc(-6px * var(--canvas-inv-scale)); }
+.canvas-edge-bend-mid::before { inset: calc(-5.5px * var(--canvas-inv-scale)); }
+
 /* spec 20261207-1142-canvas-shapes-uml D4: 選んだ生存線の下の端の長さのハンドル（上下へドラッグ — 点線の長さ 40〜20000px） */
 .canvas-lifeline-handle {
     position: absolute;
@@ -446,6 +515,7 @@
 .canvas-root--line-mode .canvas-viewport,
 .canvas-root--line-mode .canvas-item,
 .canvas-root--line-mode .canvas-frame-label,
+.canvas-root--line-mode .canvas-frame-badge,
 .canvas-root--line-mode .canvas-edge-hit { cursor: crosshair; }
 
 /* --- edges --- */
@@ -484,6 +554,14 @@
     pointer-events: none;
 }
 .canvas-edge-temp { fill: none; stroke: var(--canvas-accent); stroke-width: 2; stroke-dasharray: 6 4; }
+/* spec 20261211-1333-canvas-line-to-line D2 / D6: 線の端を別の線に近づけている間だけ、その線を強調し（つなぐ先の item の枠と同じ色）、
+   付く所に小さな丸（.canvas-guides の中 — 半径は canvas.js が画面で一定に）。つないだ所には印を残さない。
+   太さは選んだ線と同じく太さごと（細い 2・ふつう 3・太い 5 — 強調して細くならない）で、画面で 3px より細くしない（縮小しても見える —
+   item のつなぐ先の枠と同じく --canvas-inv-scale。2026-12-11 レビュー） */
+.canvas-edge--connect-target .canvas-edge-line { stroke: var(--fr-color-success, #22c55e) !important; stroke-width: max(3px, calc(3px * var(--canvas-inv-scale))) !important; }
+.canvas-edge--connect-target[data-width="thin"] .canvas-edge-line { stroke-width: max(2px, calc(3px * var(--canvas-inv-scale))) !important; }
+.canvas-edge--connect-target[data-width="thick"] .canvas-edge-line { stroke-width: max(5px, calc(3px * var(--canvas-inv-scale))) !important; }
+.canvas-line-snap-dot { fill: var(--fr-color-bg-canvas, #fff); stroke: var(--fr-color-success, #22c55e); stroke-width: calc(2px * var(--canvas-inv-scale)); pointer-events: none; }
 /* spec 20261208-1204-canvas-shift-straighten D1: Shift で動かして線が水平 / 垂直に吸い付いている間の補助線（見えている所の端から端まで・
    倍率によらず画面で 1px の破線 — 線・item より手前の .canvas-guides の中。位置は canvas.js の showSnapGuides） */
 .canvas-snap-guide {
@@ -775,6 +853,40 @@
     box-shadow: var(--fr-shadow-2, 0 4px 12px rgba(0, 0, 0, 0.12));
 }
 .canvas-float-pop--colors { grid-template-columns: repeat(10, 20px); }
+/* spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの色 — まとめて・線・中の見出しと、付箋の 9 色・透明（線と中）・ほかの色…・元に戻すの
+   12 列（まとめての透明の列は空き — .canvas-float-pop-spacer）。色の見本でない丸（.canvas-swatch--*）は右クリックの色のメニューと同じ。
+   押した状態・混ざった状態（今の色の印）でも見本のまま — 印は色の丸と同じく輪だけ（.canvas-float-swatch[aria-pressed] の outline）。
+   [aria-pressed] の版は .canvas-float-option[aria-pressed] の地の色（薄い青・灰色）より強い（そうしないと「透明」の白地に赤い斜線が消える） */
+.canvas-float-pop--frame-colors { grid-template-columns: repeat(12, 20px); }
+.canvas-float-pop-spacer { width: 20px; height: 20px; }
+.canvas-float-option.canvas-swatch--none, .canvas-float-option.canvas-swatch--none:hover, .canvas-float-option.canvas-swatch--none[aria-pressed],
+.canvas-context-menu-item.canvas-swatch--none, .canvas-context-menu-item.canvas-swatch--none:hover, .canvas-context-menu-item.canvas-swatch--none:focus {
+    background: linear-gradient(135deg, transparent calc(50% - 1px), #ef4444 calc(50% - 1px), #ef4444 calc(50% + 1px), transparent calc(50% + 1px)), #fff;
+}
+.canvas-float-option.canvas-swatch--other, .canvas-float-option.canvas-swatch--other:hover, .canvas-float-option.canvas-swatch--other[aria-pressed],
+.canvas-context-menu-item.canvas-swatch--other, .canvas-context-menu-item.canvas-swatch--other:hover, .canvas-context-menu-item.canvas-swatch--other:focus {
+    background: conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #3b82f6, #a855f7, #ef4444);
+}
+.canvas-float-option.canvas-swatch--reset, .canvas-float-option.canvas-swatch--reset:hover, .canvas-float-option.canvas-swatch--reset[aria-pressed],
+.canvas-context-menu-item.canvas-swatch--reset, .canvas-context-menu-item.canvas-swatch--reset:hover, .canvas-context-menu-item.canvas-swatch--reset:focus {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--fr-color-bg-elevated, #fff);
+    color: var(--fr-color-text-secondary, #52525b);
+}
+.canvas-swatch--reset .canvas-icon { width: 12px; height: 12px; }
+/* 「ほかの色…」の OS の色の選び方の入力（見えない・押せない — 選び方は入力の所に出る: canvas.js の openFrameColorPicker が開いたボタンの所に置く） */
+.canvas-frame-color-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    pointer-events: none;
+}
 .canvas-float-pop--strokes { grid-template-columns: repeat(3, auto); gap: 2px; }
 .canvas-float-option {
     display: flex;

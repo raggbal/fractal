@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- spec 20261211-1911-canvas-frame-style-icon-frame の見本（自作 — Azure の Intune の Devices のような、白に近い淡い色の面がいちばん広く、濃い青が
+     小さいアイコン）。画素ではいちばん多い色 = 淡い #c8e6fb（白の地とのコントラスト 1.3 : 1 — 線が見えない）、次が濃い #0078d4（全体の 12%）。
+     書かれた回数も淡い色のほうが多い。いちばん多い色 = 淡くない #0078d4（淡い色は、ほかの色が十分あれば後回し — 2026-12-11 レビュー） -->
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+  <rect width="40" height="40" fill="#C8E6FB"/>
+  <rect x="4" y="4" width="14" height="10" fill="#C8E6FB"/>
+  <rect x="22" y="22" width="14" height="14" fill="#0078D4"/>
+  <circle cx="11" cy="29" r="5" fill="#FFFFFF"/>
+</svg>

@@ -2116,10 +2116,10 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
     outline: none;
 }
 .outliner-cell-dblink:focus { outline: none; box-shadow: none; }
+/* spec 20261211-1033-db-relations-two-way: chip は軽く描く（ふつうのセルは文字だけの span 1 つ。× と飛び先の説明はアクティブなセルだけ —
+   .has-remove）。選んだセルの chip を押すと相手の行へ（Cmd / Ctrl+クリックで新しいタブ） */
 .outliner-dblink-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
+    display: inline-block;
     max-width: 100%;
     box-sizing: border-box;
     padding: 1px 8px;
@@ -2130,8 +2130,38 @@ body.outliner-sync-locked .outliner-s3-sync-overlay {
     user-select: none;
     background: var(--fr-chip-blue-bg);
     color: var(--fr-chip-blue-fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
+.outliner-dblink-chip.has-remove {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+}
+.outliner-dblink-chip.has-remove:hover { text-decoration: underline; }
 .outliner-dblink-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 中間のファイル（outline.relations）が読めない — ほかの列はそのまま */
+.outliner-dblink-unreadable {
+    font-size: var(--fr-text-xs);
+    font-style: italic;
+    color: var(--fr-color-warning-text);
+}
+/* 読み込み中（つながりの答え・相手のノードの一覧を待っている）: chip は作らずセルの印だけ（疑似要素 — 要素は増やさない。DBR-AC-4） */
+.outliner-cell-dblink.is-dblink-loading::after {
+    content: '…';
+    font-size: var(--fr-text-xs);
+    color: var(--fr-color-text-tertiary);
+}
+/* ヘッダーの印: つながりの切れた列・前の形の列・相手の .out が無い・読めない（説明は文字の title） */
+.outliner-col-header.is-dblink-disconnected .outliner-col-header-label,
+.outliner-col-header.is-dblink-legacy .outliner-col-header-label { color: var(--fr-color-text-tertiary); font-style: italic; }
+.outliner-col-header.is-dblink-broken .outliner-col-header-label,
+.outliner-col-header.is-dblink-target-missing .outliner-col-header-label { color: var(--fr-color-warning-text); }
+.outliner-col-header.is-dblink-target-missing .outliner-col-header-label { font-style: italic; }
+.outliner-dbrel-delete-body { font-size: var(--fr-text-sm); color: var(--fr-color-text-secondary); max-width: 420px; line-height: 1.5; }
+.outliner-dbrel-delete-confirm { color: var(--fr-color-danger); }
 .outliner-dblink-chip.is-missing {
     background: transparent;
     color: var(--fr-color-text-secondary);

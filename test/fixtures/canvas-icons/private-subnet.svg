@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- spec 20261211-1911-canvas-frame-style-icon-frame の見本（自作 — AWS の Private subnet のグループのアイコンに似せた形: 青緑の四角に白い鍵）。
+     いちばん多い色 = #00a4a6（白は数えない） -->
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+  <rect width="40" height="40" fill="#00A4A6"/>
+  <path fill="#FFFFFF" d="M14 18v-3a6 6 0 0 1 12 0v3h2v12H12V18h2Zm2 0h8v-3a4 4 0 0 0-8 0v3Z"/>
+  <circle cx="20" cy="24" r="2" fill="#FFF"/>
+</svg>

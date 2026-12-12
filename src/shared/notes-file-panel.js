@@ -4554,6 +4554,61 @@ var notesFilePanel = (function() {
 
     var s3Operating = false;
 
+    // spec 20261211-1506-s3-auto-sync D6: 自動同期の状態（host の notesS3AutoSyncStatus — あと N 秒・同期中・HH:MM に同期・失敗・消すかどうかの
+    // 確かめが要る・最初の同期はボタンで）を
+    // 同期ボタンのすぐ下に出す。文字を書き換えるだけで focus は取らない（L-20261202-key-routing-across-panes）。オフ・S3 の場所が無い
+    // （off）・まだ何も無い（idle）ときは何も出さない。あと N 秒は host が送った残りの時間から、この画面で 1 秒ごとに数える
+    var s3AutoSyncTimer = null;
+    function s3AutoSyncTime(at) {
+        var d = new Date(Number(at) || Date.now());
+        var two = function(n) { return (n < 10 ? '0' : '') + n; };
+        return two(d.getHours()) + ':' + two(d.getMinutes());
+    }
+    function renderS3AutoSyncStatus(st) {
+        if (s3AutoSyncTimer) { clearInterval(s3AutoSyncTimer); s3AutoSyncTimer = null; }
+        var el = document.getElementById('s3AutoSyncStatus');
+        if (!el) return;
+        var state = st && st.state;
+        el.classList.remove('failed');
+        el.classList.remove('attention');
+        el.removeAttribute('title');
+        el.dataset.state = state || 'off';
+        if (state === 'pending') {
+            var deadline = Date.now() + Math.max(0, Number(st.remainingMs) || 0);
+            var tick = function() {
+                var sec = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+                el.textContent = (i18n.notesS3AutoSyncPending || 'Auto sync in {seconds} s').replace('{seconds}', String(sec));
+                if (sec <= 0 && s3AutoSyncTimer) { clearInterval(s3AutoSyncTimer); s3AutoSyncTimer = null; }
+            };
+            tick();
+            s3AutoSyncTimer = setInterval(tick, 1000);
+        } else if (state === 'syncing') {
+            el.textContent = i18n.notesS3AutoSyncSyncing || 'Syncing…';
+        } else if (state === 'synced') {
+            el.textContent = (i18n.notesS3AutoSyncSynced || 'Synced at {time}').replace('{time}', s3AutoSyncTime(st.at));
+        } else if (state === 'failed') {
+            el.textContent = i18n.notesS3AutoSyncFailed || 'Sync failed';
+            el.title = String(st.reason || '');
+            el.classList.add('failed');
+        } else if (state === 'held') {
+            // 2026-12-11 のレビュー: D5 で消さずに止めたもの — 消すかどうかを「S3 同期」で決めるまで（中身は title）
+            el.textContent = i18n.notesS3AutoSyncHeld || 'Deletes held — press S3 Sync to decide';
+            el.title = String(st.reason || '');
+            el.classList.add('attention');
+        } else if (state === 'needs-manual') {
+            // 同期の基準がまだ無い — 自動同期は最初の同期（ボタン）のあとから（中身は title）
+            el.textContent = i18n.notesS3AutoSyncNeedsFirstSync || 'Press S3 Sync once to start auto sync';
+            el.title = String(st.reason || '');
+            el.classList.add('attention');
+        } else {
+            el.textContent = '';
+        }
+        el.hidden = !el.textContent;
+    }
+    window.addEventListener('message', function(e) {
+        if (e.data && e.data.type === 'notesS3AutoSyncStatus') { renderS3AutoSyncStatus(e.data); }
+    });
+
     function setupS3() {
         var bucketInput = document.getElementById('s3BucketPathInput');
         var savePathBtn = document.getElementById('s3SavePath');

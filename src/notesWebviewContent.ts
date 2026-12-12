@@ -187,8 +187,10 @@ export function getNotesWebviewContent(
         path.join(__dirname, 'webview', 'outliner-cell.js'), 'utf8');
     // AC-6（spec 20261027-1700-mcp-full-ops D3）: 外部変更の 3-way マージ（window.ExternalMerge）。
     // outliner.js / editor.js が使うので outliner-model.js と一緒に先に読む（ハーネス build-standalone-notes.js と対）
+    // spec 20261211-1033-db-relations-two-way: DB リンク（双方向）のつながりの正典（window.OutlineRelationsCore — host・MCP と同じ関数）も一緒に
     const outlinerModelScript = fs.readFileSync(
         path.join(__dirname, 'shared', 'external-merge.js'), 'utf8') + '\n' + fs.readFileSync(
+        path.join(__dirname, 'shared', 'outline-relations-core.js'), 'utf8') + '\n' + fs.readFileSync(
         path.join(__dirname, 'webview', 'outliner-model.js'), 'utf8');
     const outlinerSearchScript = fs.readFileSync(
         path.join(__dirname, 'webview', 'outliner-search.js'), 'utf8');

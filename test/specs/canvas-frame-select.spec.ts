@@ -122,9 +122,10 @@ test.describe('キャンバス: フレームの中の何も無い所をクリッ
         expect(await selection(page)).toEqual({ items: ['o'], edges: [] });
         await expect(itemEl(page, 'o')).toHaveClass(/canvas-item--selected/);
         await expect(page.locator('.canvas-rubber')).toBeHidden();
-        // 浮くパネル（フレーム = 名前・削除・ほかの操作 — round2 D14）・青丸 4 つ・四隅のハンドル
+        // 浮くパネル（フレーム = 角・色・線の種類（spec 20261211-1911-canvas-frame-style-icon-frame D2）・名前・削除・ほかの操作 — round2 D14）・
+        // 青丸 4 つ・四隅のハンドル
         await expect(panel(page)).toBeVisible();
-        expect(await panelOps(page)).toEqual(['rename', 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'delete', 'more']);
         await expect(page.locator('.canvas-overlay .canvas-connect-handle[data-id="o"]')).toHaveCount(4);
         await expect(page.locator('.canvas-overlay .canvas-resize-handle')).toHaveCount(4);
         // 中に置いたものをクリックすればそのもの（今までどおり）
@@ -316,7 +317,8 @@ test.describe('キャンバス: フレームの中の何も無い所をクリッ
         await expect(itemMenu(page)).toBeVisible();
         await expect(itemMenu(page)).not.toHaveClass(/canvas-context-menu--bar/);
         await expect(insertMenu(page)).toHaveCount(0);
-        expect(await menuIds(page)).toEqual(['place-link', 'copy-image', 'save-image']);
+        // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角・線の種類・色…（浮くパネルと同じ項目）が先頭に
+        expect(await menuIds(page)).toEqual(['frame-corner-round', 'frame-corner-square', 'frame-line-dashed', 'frame-line-solid', 'frame-color', 'place-link', 'copy-image', 'save-image']);
         expect(await selected(page)).toEqual(['f']);
         await page.keyboard.press('Escape');
         await expect(itemMenu(page)).toHaveCount(0);
@@ -332,7 +334,8 @@ test.describe('キャンバス: フレームの中の何も無い所をクリッ
         expect(await selected(page)).toEqual(['f']);
         await clickWorld(page, spot, { button: 'right' });
         await expect(itemMenu(page)).toBeVisible();
-        await expect(itemMenu(page).locator('.canvas-context-menu-header')).toHaveText(['レイヤーへ移す']);
+        // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角・線の種類の見出しが先に（その後に今までどおり「レイヤーへ移す」）
+        await expect(itemMenu(page).locator('.canvas-context-menu-header')).toHaveText(['角', '線の種類', 'レイヤーへ移す']);
         expect(await selected(page)).toEqual(['f']);
     });
 
@@ -428,7 +431,7 @@ test.describe('キャンバス: フレームの中の何も無い所をクリッ
         expect(await posOf(page, ALL)).toEqual([[220, 240], [600, 300], [540, 240], [160, 160], [940, 160]]);
         expect(await selected(page)).toEqual(['o']);
         await expect(panel(page)).toBeVisible();
-        expect(await panelOps(page)).toEqual(['rename', 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'delete', 'more']);   // spec 20261211-1911 D2
         await expect.poll(async () => (await page.evaluate(() => (window as any).__testApi.getSaved()))?.items?.find((i: any) => i.id === 'o')?.x).toBe(160);
         // 1 回の undo で全部が戻る（ほかの 1 歩は無い — undo のボタンが押せなくなる）
         await expect(undoBtn).toBeEnabled();

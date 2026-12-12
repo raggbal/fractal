@@ -859,6 +859,10 @@ function generateNotesFilePanelHtml(options) {
         }
         .s3-action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
         .s3-action-btn:disabled:hover { background-image: none; }
+        /* spec 20261211-1506-s3-auto-sync D6: 自動同期の状態（同期ボタンのすぐ下の文字だけ — focus は取らない。失敗は title に理由） */
+        .s3-auto-status { font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-tertiary); margin-top: -2px; text-align: center; }
+        .s3-auto-status.failed { color: var(--fr-color-danger, #e55); cursor: help; }
+        .s3-auto-status.attention { color: var(--fr-color-warning-text, #b26b00); cursor: help; }
         .s3-progress { padding: 7px 11px; }
         .s3-progress-message { font-size: var(--fr-text-xs, 11px); font-weight: 500; }
         .s3-progress-detail { font-size: 10px; color: var(--fr-color-text-tertiary); margin-top: 2px; word-break: break-all; }
@@ -969,6 +973,7 @@ function generateNotesFilePanelHtml(options) {
                     </div>
                     <div class="s3-panel-section s3-actions">
                         <button class="file-panel-btn s3-action-btn" id="s3BtnSync" disabled>${m('notesS3Sync', 'Sync (Backup)')}</button>
+                        <div class="s3-auto-status" id="s3AutoSyncStatus" hidden></div>
                         <button class="file-panel-btn s3-action-btn s3-danger" id="s3BtnRemoteDeleteUpload" disabled>${m('notesS3RemoteDeleteUpload', 'Remote Delete &amp; Upload')}</button>
                         <button class="file-panel-btn s3-action-btn s3-danger" id="s3BtnLocalDeleteDownload" disabled>${m('notesS3LocalDeleteDownload', 'Local Delete &amp; Download')}</button>
                     </div>

@@ -357,7 +357,8 @@
     pointer-events: none;
 }
 .outliner-gantt.is-dragging,
-.outliner-gantt.is-dragging .outliner-gantt-bar.is-task {
+.outliner-gantt.is-dragging .outliner-gantt-bar.is-task,
+.outliner-gantt.is-dragging .outliner-gantt-bar.is-summary {
     cursor: grabbing;
 }
 .outliner-gantt.is-resizing {
@@ -366,13 +367,13 @@
 .outliner-gantt-bar.is-done {
     opacity: 0.5;
 }
-/* 親のバー（子から自動・手では動かさない — D7）: 普通のバーと同じ高さ（文字は中に）。四角い端と、両端から下へ少し出る三角
-   （まとめのバーの印）。地は不透明（普通のバーと同じく、下を通る依存関係の線を隠す） */
+/* 親のバー（D7）: 普通のバーと同じ高さ（文字は中に）。四角い端と、両端から下へ少し出る三角（まとめのバーの印）。地は不透明
+   （普通のバーと同じく、下を通る依存関係の線を隠す）。手で動かせる（spec 20261211-1109 D3: 真ん中 = 子孫と一緒に・端 = 自分の日付） */
 .outliner-gantt-bar.is-summary {
     background: linear-gradient(var(--fr-color-fill-active), var(--fr-color-fill-active)), var(--fr-color-bg-app);
     border: 1px solid var(--fr-color-text-secondary);
     border-radius: 0;
-    cursor: default;
+    cursor: grab;
 }
 .outliner-gantt-bar.is-summary::before,
 .outliner-gantt-bar.is-summary::after {
@@ -392,6 +393,64 @@
 .outliner-gantt-bar.is-summary::after {
     right: -1px;
     border-width: var(--outliner-gantt-notch, 6px) 0 0 var(--outliner-gantt-notch, 6px);
+}
+/* 独立の親（spec 20261211-1109 D2）: 📌（文字の頭）・子の範囲（子の最初〜最後 — バーの下の辺に沿った細い線。枠からはみ出した所は
+   前・後ろとも赤）・はみ出しがあればバーの右に ⚠（押すとメニュー）。余裕（枠が子より長い）は知らせない */
+.outliner-gantt-bar-pin {
+    margin-right: 2px;
+    font-size: var(--fr-text-2xs);
+}
+.outliner-gantt-kids {
+    position: absolute;
+    bottom: -1px;
+    margin-left: -1px;   /* バーの縁（1px）の外から数える — 日の目盛りにそろえる */
+    height: 3px;
+    background: var(--fr-color-text-secondary);
+    pointer-events: none;
+}
+.outliner-gantt-kids-over {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--fr-color-danger);
+}
+.outliner-gantt-kids-over.is-before { left: 0; }
+.outliner-gantt-kids-over.is-after { right: 0; }
+.outliner-gantt-warn {
+    position: absolute;
+    left: 100%;
+    top: 50%;
+    margin-left: 14px;   /* つなぐ取っ手（右に 12px）の外 */
+    transform: translateY(-50%);
+    z-index: 4;
+    padding: 0 2px;
+    font-size: var(--fr-text-xs);
+    line-height: 16px;
+    color: var(--fr-color-danger);
+    background: var(--fr-color-bg-app);
+    border-radius: var(--fr-radius-xs);
+    cursor: pointer;
+}
+/* 独立の親の子孫の行: いちばん近い独立の親の枠を薄い帯で（バーを引く場所の目安 — D2） */
+.outliner-gantt-band {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--fr-color-primary-soft);
+    opacity: 0.4;
+    pointer-events: none;
+}
+/* 表の親の Gantt の日付（D2）: 自動の親は子から計算した値を少し薄い字で、独立の親は開始日のセルの頭に 📌（入力中は出さない） */
+.outliner-cell-date-display.is-gantt-auto {
+    color: var(--fr-color-text-tertiary);
+}
+.outliner-cell-date-pin {
+    flex: none;
+    margin-right: 2px;
+    font-size: var(--fr-text-2xs);
+}
+.outliner-cell-date.is-editing .outliner-cell-date-pin {
+    display: none;
 }
 .outliner-gantt-bar.is-selected {
     box-shadow: 0 0 0 2px var(--fr-color-focus-ring);

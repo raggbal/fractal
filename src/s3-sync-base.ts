@@ -39,6 +39,12 @@ export interface BaseEntry {
      * 次の同期は写し直さずに消すことだけを試す（同期のたびにゴミ箱の写しが増えない）
      */
     trashedTo?: string;
+    /**
+     * spec 20261211-1506-s3-auto-sync D5（2026-12-11 のレビュー）: 消す前の確かめ（片側で全部消えた・outline.note が消えた）で「そのまま」に
+     * した（自動同期はいつも「そのまま」）— 消すかどうかを決めるまで、次からの同期も消さずに確かめる（その回だけの判定にしない — 止めた同期が
+     * ほかの変更を送ると、次の同期では「全部消えた」に当たらなくなる）。消す・戻すと答えた・両方にそろった・両方から消えたら外す
+     */
+    held?: boolean;
 }
 
 export interface BaseManifest {
@@ -123,6 +129,7 @@ function validEntry(v: unknown): BaseEntry | null {
     const e: BaseEntry = { etag: v.etag, hash: v.hash, size, mtimeMs };
     if (v.copy === true) { e.copy = true; }
     if (typeof v.trashedTo === 'string' && v.trashedTo) { e.trashedTo = v.trashedTo; }
+    if (v.held === true) { e.held = true; }
     return e;
 }
 
@@ -160,6 +167,18 @@ function readManifest(dir: string): ReadManifest {
             files,
         },
     };
+}
+
+/**
+ * note・バケット・prefix の組の基準が、一度最後まで同期したもの（established）か。読むだけ（lock を取らない・書かない）。
+ * spec 20261211-1506-s3-auto-sync（2026-12-11 のレビュー）: 自動同期は基準ができるまで走らない — 基準が無い同期は newer-wins で写すので、
+ * 新しいコンピューターで作ったばかりの骨組み（outline.note・default.out — mtime が新しい）が S3 の中身を上書きする。最初の同期はボタンで
+ */
+export function isSyncBaseEstablished(root: string, notePath: string, bucket: string, prefix: string): boolean {
+    const note = path.resolve(notePath);
+    const read = readManifest(noteBaseDir(root, note, bucket, prefix));
+    return read.kind === 'ok' && read.manifest.established
+        && read.manifest.note === note && read.manifest.bucket === bucket && read.manifest.prefix === prefix;
 }
 
 /** このプロセスが取った lock の token（自分の pid の lock でも、ここに無い token は前のプロセスが残したもの） */
@@ -357,6 +376,19 @@ export class SyncBaseSession {
         const cur = this.get(relPath);
         if (!cur || cur.trashedTo === trashedTo) { return; }
         this.writeEntry(relPath, { ...cur, trashedTo });
+    }
+
+    /**
+     * 消す前の確かめで「そのまま」にした（held = true）・決めた（false）を覚える（spec 20261211-1506-s3-auto-sync D5 — ほかの欄はそのまま。
+     * 基準に無い名前・同じ値なら何もしない）
+     */
+    markHeld(relPath: string, held: boolean): void {
+        if (this.closed) { throw new Error('sync base is closed'); }
+        const cur = this.get(relPath);
+        if (!cur || !!cur.held === held) { return; }
+        const e: BaseEntry = { ...cur };
+        if (held) { e.held = true; } else { delete e.held; }
+        this.writeEntry(relPath, e);
     }
 
     private writeEntry(relPath: string, e: BaseEntry | null): void {

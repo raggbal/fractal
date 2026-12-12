@@ -94,6 +94,7 @@ Note の一覧の正は **Notes 一覧ファイル**（`<name>.fractal`。初回
 ```
 <notes-folder>/                     ← ユーザーが登録したフォルダ
 ├── outline.note                    ← フォルダ／ファイルのツリー構造 (JSON)
+├── outline.relations               ← DB リンク（双方向）のつながり（JSON・無くてもよい — spec 20261211-1033）
 ├── <basename>.out                  ← Outliner ファイル (JSON) — basename = ファイル名 (拡張子なし)
 ├── <pageId>.md                     ← Page MD（ノードに紐づく本文）— note 直下フラット
 ├── <mdId>.md                       ← Notes-md（.out を持たない独立 md item）— 同じく直下
@@ -218,8 +219,28 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 | `fileDir` | string \| undefined | ノードファイル添付の保存先 (top-level)。フラット移行済みは `"./files"`（共有）。未指定は共有 `<note>/files` |
 | `rootIds` | string[] | トップレベルノード ID 列（順序付き） |
 | `nodes` | Record<string, Node> | 全ノードの辞書 |
-| `viewMode` / `gantt` | string / object \| undefined | 表示モード（`"database"` / `"mindmap"`、無ければアウトライナー。1.4.3-rc.13・rc.14 の `"gantt"` は読むときに `"database"` + ガントチャートを表示として扱い、書くときは `"database"`）とガントチャートの設定 `{ start, end, assignee, scale, show }`（開始日・終了日・担当者に使う Database Mode の列 `columns` の id。値はノードの `columnValues`。`show: true` = データベースモードの表の右にガントチャートの欄を出す — spec 20261210-1832-gantt-in-database-view）。依存関係はノードの `gantt.deps`（前のタスクのノード id の並び — spec 20261207-1301-outliner-gantt）。ガントチャートが足す列の id は `col_gantt_start` / `col_gantt_end` / `col_gantt_assignee`（欄を出したとき・欄を出した `.out` を開いたときに足す。外から列を消しても、開いている画面は作り直さず、次に欄で日付を書くときに足す）。親と子のあいだ・輪になる依存関係は予定の計算に使われない（画面では赤い破線）。MCP はどれも変えず、ノードを足しても残す |
-| `columns`（DB リンク列） | object[] \| undefined | Database Mode の列。`type: "dblink"` の列（試験中 — spec 20261207-1302-outliner-db-link）は `{ id, type: "dblink", name, width, target }` で、`target` は相手の `.out` の In-App リンク（`fractal://note/<note>/<outId>`。自分自身の `.out` でもよい）。セルはノードの `columnValues[列の id]` = 相手のノード id の並び（文字は持たない）。**ノードの id はほかの `.out` の DB リンク列から指されることがある**ので、ノードを動かすときは id を保つ操作（move）を使い、消して足し直さない（指していたセルは「見つかりません」になる）。MCP は columns と columnValues をそのまま写す |
+| `viewMode` / `gantt` | string / object \| undefined | 表示モード（`"database"` / `"mindmap"`、無ければアウトライナー。1.4.3-rc.13・rc.14 の `"gantt"` は読むときに `"database"` + ガントチャートを表示として扱い、書くときは `"database"`）とガントチャートの設定 `{ start, end, assignee, scale, show }`（開始日・終了日・担当者に使う Database Mode の列 `columns` の id。値はノードの `columnValues`。`show: true` = データベースモードの表の右にガントチャートの欄を出す — spec 20261210-1832-gantt-in-database-view）。依存関係はノードの `gantt.deps`（前のタスクのノード id の並び — spec 20261207-1301-outliner-gantt）。ガントチャートが足す列の id は `col_gantt_start` / `col_gantt_end` / `col_gantt_assignee`（欄を出したとき・欄を出した `.out` を開いたときに足す。外から列を消しても、開いている画面は作り直さず、次に欄で日付を書くときに足す）。親と子のあいだ・輪になる依存関係は予定の計算に使われない（画面では赤い破線）。親（子を持つノード）は自動か独立（spec 20261211-1109-gantt-parent-frame）: ノードの `gantt.auto: true`（自動のときだけ書く）は自動で、開始日・終了日の列は保存のたびに子の最初〜最後に書き直される（画面の保存も MCP の保存も同じ。子に日付が無ければ空・子がいなくなると印を外して最後の日付を残す）。印が無く開始日・終了日のセルの両方に値がある親は独立 — 自分の日付（枠）で、子を足す・動かす・消しても変わらない。それ以外の親は自動。`fractal_get` は各ノードに `gantt: { start?, end?, parent? }` を返す（ガントの列を割り当てた `.out` だけ。`parent: "auto"` の日付は子から計算した値、`"independent"` は自分の日付）。MCP は `gantt` の設定・`gantt.deps`・`gantt.auto` を自分では変えず、ノードを足しても残す（保存の書き直しで印と自動の親の日付だけは変わる） |
+| `columns`（DB リンク列） | object[] \| undefined | Database Mode の列。`type: "dblink"` の列（試験中 — 双方向、spec 20261211-1033-db-relations-two-way）は `{ id, type: "dblink", name, width, relation, side: "a" \| "b", hidden? }` で、**セルの値を持たない**（つながったノードの組は note の直下の `outline.relations` — 下の表）。A に列を作ると相手の B に逆向きの列ができ（自分自身なら同じ `.out` に 2 本）、どちらで付けても両方に出る。**`outline.relations` は手で書かない・MCP からも書かない**（読むのは `fractal_get` — 各ノードの `dbLinks` と `dbLinkColumns`。見つからない組は `fractal_doctor`）。ノードの id はつながりの組から指されるので、ノードを動かすときは id を保つ操作（move）を使い、消して足し直さない（その組は「見つからない組」になり、画面に出ず 30 日で消える）。`.out` を Duplicate・別の note へ移すと、写した先の列はつながりの切れた列になる（組は写さない）。古い形 `{ …, target }` + `columnValues` のセルの id（1.4.3-rc.14〜17）は Fractal で開くと新しい形へ移る（別の note へ移したときは古い形のまま残り — 自分自身を指す列は移した先を指す — 移した先で開くと移る。相手がほかの note にある列は古い形のまま読むだけ。`fractal_get` は登録した note の全部で相手を解き、解けない列は `unresolved: true`） |
+
+### `outline.relations`（DB リンクのつながり — 手で書かない）
+
+```jsonc
+{
+  "version": 1,
+  "relations": {
+    "<relationId>": {
+      "a": { "outId": "<A の .out の id>", "columnId": "<A の列の id>" },
+      "b": { "outId": "<B の .out の id>", "columnId": "<B の逆向きの列の id>" },
+      "pairs": [{ "a": "<A のノード id>", "b": "<B のノード id>", "missingSince": "<ISO 8601 — 片方のノードが見つからない間だけ>" }]
+    }
+  }
+}
+```
+
+- つながり 1 つ = 列 2 本（a 側・b 側）。組は (a, b) が鍵で、並びはつないだ順（セルの chip の順）。同じ note の中の `.out` どうしだけ
+- 見つからない組（どちらかのノードが `.out` に無い）は画面に出ず、`missingSince` から 30 日で消える。Fractal の Clean Unused Files ですぐ消せる（一覧に出した組だけ。既定では選ばない）。`.out` の実体が無くても台帳（`outline.note`）にある間（同期の途中・iCloud が置き換えた等）は数えない
+- 書き込みは Fractal だけ（tmp + fsync + rename・字下げなしの JSON・書く直前に読み直して組の 3-way で重ねる。S3 の同期も組の集まりとして混ぜる。16MB を超える中身は書かない）。壊れて読めないファイル（中身の無いファイルも）は Fractal も書かない（DB リンクの列に「読めません」）。取り除くとその note の DB リンクが全部消えるので、直すかバックアップ・S3 の競合の写しから戻す
+- 相手の `.out` が note に無い（別の note へ移した・ゴミ箱へ入れた）つながりは、残った側の列が「相手が無い」列になる（読むだけ — 列の「Remove column」でつながりごと消せる）
 
 ### ノード ID 規約
 
@@ -297,10 +318,12 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 - 図形の `shape`（spec 20261207-1142-canvas-shapes-uml）: 基本 `rect` / `rounded` / `ellipse` / `diamond` / `triangle` / `parallelogram` / `hexagon` / `cylinder` / `cloud` / `callout`、フローチャート `flow-process` / `flow-decision` / `flow-terminator` / `flow-data` / `flow-document` / `flow-database`、UML `uml-class` / `uml-interface` / `uml-actor` / `uml-usecase` / `uml-component` / `uml-package` / `uml-note` / `uml-lifeline`（生存線）/ `uml-activation`（実行中の箱）/ `uml-start` / `uml-end` / `uml-fork`（同期バー）。
   - クラス（`uml-class`）は `"sections": ["<名前>", "<属性>", "<操作>"]`（区画ごとの文字。属性・操作は 1 行ずつ改行で）。名前は `text` が正典（`sections[0]` は `text` と同じ — 古い版でも名前は見える）。検索は名前・属性・操作に当たる（クラスから形を変えた図形の `sections` は描かないので、検索にも当たらない — クラスに戻すと戻る）
   - 生存線（`uml-lifeline`）は上の 40px が名前の箱、その下が点線（`h` = 40 + 点線の長さ 40〜20000。範囲の外の `h` は Fractal が読むときに範囲に収める — 付いた線の端は world の同じ高さのまま、はみ出した端は点線の端へ）。線（メッセージ）は付く位置（`fromAnchor` / `toAnchor`）で点線の上の高さに付く。実行中の箱は真ん中の x が点線にそろったもの（欄は無い — 形で決まる）
-- `edges`: 矢印（線）。端（始点 = `from` の側・終点 = `to` の側）は **item に付く**か**点**のどちらか（spec 20261207-1140-canvas-lines）:
+- `edges`: 矢印（線）。端（始点 = `from` の側・終点 = `to` の側）は **item に付く**・**点**・**線に付く**のどれか（spec 20261207-1140-canvas-lines）:
   - 付く端: `from` / `to` = item の id。任意の `fromAnchor` / `toAnchor` = 付く位置（item の箱の中の割合 `{ "x": 0〜1, "y": 0〜1, "item": "<その端の item の id>" }` — 大きさを変えても同じ割合の場所。`item` は持ち主の印で、`from` / `to` だけが入れ替わった線（1.4.3-rc.9 の「向きを反対にする」）を Fractal が読むときに直す。無い = 中心で、中心どうしを結ぶ向きで箱の縁で切る — 今までの描き方）
   - 点の端: `from` / `to` を持たず `fromPoint` / `toPoint` = world 座標の `{ "x", "y" }`（先の空いた線・どこにも付かない自由な線）
+  - 線に付く端（spec 20261211-1333-canvas-line-to-line）: `from` / `to` を持たず `fromOn` / `toOn` = `{ "edge": "<相手の線の id>", "t": 0〜1 }`（相手の線の形に沿った長さの割合）と、今の位置の点 `fromPoint` / `toPoint`（いつも一緒に書く — 古い版は点の端として読む）。位置は相手の線から決まる（相手の線が無い・自分・輪になるつながりは点として描く）。相手の線を消すとその場の点になる。ファイルのつながりには書いたときの点 `"x"` / `"y"`（`fromPoint` / `toPoint` と同じ値）も入る — 古い版が点だけを動かしたかを見分ける値（fractal_get の canvas には出ない）。version 3
   - item を消すと付いていた矢印も消える。ただし片方だけ付いていた線（もう片方が点）は、消した側の端をその場の点にして残す。同じ item を両端に持つ線は無い
+  - 曲がり点（spec 20261211-1925-canvas-line-bend-points）: `points`（任意）= `[{ "x", "y" }, …]`（始点の側からの world 座標 — 直角の線なら手で決めた角）と `manual: true`（任意 — 手動）。手動の線は点を通る（直線 = 折れ線・曲線 = なめらかに通る・直角の線 = 直角に折れる）、`manual` が無ければ自動の形（`points` は覚えておくだけ）。線の端（始点・終点）に付けた線の端は `fromOn` / `toOn` に `"end": true`（相手の線のその端が動くと一緒に動く）。ファイルの `pointsEnds`（書いたときの両端と点の指紋 `hash`）は古い版での変更を読むときに見分ける値（fractal_get の canvas には出ない）。`.canvas` を外で書き換えて `points` も直すときは、その線の `pointsEnds` を消す（点が書いたときと違えば読むときに直さない — `hash` — が、消すのが確か）。version 2（点の端があれば 3）
   - `route`（任意）= 線の形: `"elbow"`（自動で直角に折れる）/ `"curve"`（なめらかな曲線）。無い = 直線。`label` 任意。`fromEnd` / `toEnd`（任意・`"none"` / `"arrow"` / `"triangle"`（白抜きの三角 — 汎化）/ `"diamond"`（白抜きのひし形 — 集約）/ `"diamond-filled"`（塗りのひし形 — コンポジション））は始点・終点の矢じり — 無ければ始点なし・終点に矢じり
   - 知っている欄の知らない値（新しい版が足した値）は Fractal が消さずに残し、描くときは既定（直線・実線・中心など）で描く
   - version: 点の端・付く位置を持つ線・rc.9 が既定に直す値（図形の `shape`・線の `fromEnd` / `toEnd` / `style` / `width` で、rc.9 が知らない値 — 上の新しい形・矢じりの三角 / ひし形も）がある canvas は `"version": 3`（1.4.3-rc.9 以前は読み取り専用で開く）。`route`・クラスの区画 `sections` だけなら 2
@@ -309,7 +332,8 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 - `text` はプレーンテキスト（HTML として描かない）
 - **リンクカード**の `link` は In-App リンク（下の形）。カードに出すタイトル・冒頭はファイルに持たず、開くたびにリンク先から引く（先が無ければ「見つかりません」と出てカードは残る）
 - **画像**は note の共有 `images/` に置き、`src` は canvas からの相対パス（`images/<名前>`）
-- **アイコン**（spec 20261207-1143-canvas-icon-libraries）= アイコン集から置いた画像 `{ "type": "image", "src": "images/Arch_Amazon-EC2_64.svg", "label": "Amazon EC2", "icon": { "library": "<集のフォルダの名前 — 例 Asset-Package_07312025>", "path": "<集のフォルダからの相対パス>" } }`。`label` は絵の下に出す名前（検索に当たる）、`icon` はどの集のどのファイルから来たか（記録だけ — `library` は設定のフォルダの名前そのまま。画面の名前（AWS・Azure・同じ名前の 2 つ目の (2)）や集のフォルダの絶対パスは書かない）。実体は note の `images/` の写し。`label`・`icon` を持つ canvas は `"version": 2`（1.4.3-rc.9 は知らない欄として残し、画像として見える）
+- **フレームの見た目**（spec 20261211-1911-canvas-frame-style-icon-frame）: frame の `corner: "square"`（無い = 角丸）・`color`（線と中をまとめて — 色名か `#rrggbb`。中はその色を 12% の濃さで）・`stroke` / `fill`（線だけ / 中だけ — `"none"` = 線なし / 透明。`color` より先）・`lineStyle: "solid"`（無い = 破線）・`icon`（左上の角の小さなアイコン `{ "src": "images/…", "library", "path" }` — アイコンの `icon` と同じ形 + canvas からの相対パスの `src`。`images` にも出て、Clean Unused Files は使用中に数える）。無ければ今の見た目（既定と同じ値は書かない）。`corner`・`stroke`・`fill`・`lineStyle`・`icon` を持つ canvas は `"version": 2`（`color` だけなら 1。1.4.3-rc.9 は知らない欄として残す）。アイコンの右クリックの「フレームにする」は、その画像を角のアイコンにした直角・実線の 400 × 300 のフレーム（同じ id — 線は付いたまま）
+- **アイコン**（spec 20261207-1143-canvas-icon-libraries）= アイコン集から置いた画像 `{ "type": "image", "src": "images/Arch_Amazon-EC2_64.svg", "label": "Amazon EC2", "icon": { "library": "<集のフォルダの名前 — 例 Asset-Package_07312025>", "path": "<集のフォルダからの相対パス>" } }`。`label` は絵の下に出す名前（検索に当たる）、`icon` はどの集のどのファイルから来たか（記録だけ — `library` は設定のフォルダの名前そのまま。画面の名前（AWS・Azure・同じ名前の 2 つ目の (2)）や集のフォルダの絶対パスは書かない）。実体は note の `images/` の写し（同じアイコンをもう一度置くと、同じ名前（とその空いた名前 `-1`・`-2` …）で中身が同じ写しを使い回す — 複数の item が同じ `src` を指すことがある。Clean Unused Files・削除の後始末は、最後の item が消えるまで使用中に数える）。`label`・`icon` を持つ canvas は `"version": 2`（1.4.3-rc.9 は知らない欄として残し、画像として見える）
   - アイコン集は設定 `fractal.canvas.iconLibraries`（フォルダの絶対パス / `~/…` の並び。VS Code の設定・デスクトップ版の 設定 → ファイル）。Fractal はアイコンを同梱しない — 配布元から落として展開したフォルダを足す: AWS Architecture Icons（https://aws.amazon.com/architecture/icons/ の asset package）・Azure Architecture Icons（https://learn.microsoft.com/azure/architecture/icons/ の SVG の zip）・Google Cloud（https://cloud.google.com/icons の SVG と PNG の zip）・OCI（https://docs.oracle.com/en-us/iaas/Content/General/Reference/graphicsfordiagrams.htm — PowerPoint / draw.io / Visio だけなので、使うアイコンを SVG / PNG でフォルダに保存してから。draw.io のライブラリは読まない）
   - 拾うのは下までたどった `.svg` / `.png`（1 つ 2MB まで。隠しファイル・`__MACOSX`・symlink は飛ばす）。中のフォルダが分類（`16`・`64`・`SVG`・`PNG` だけのフォルダは除く）、名前はファイル名から（`_`・`-` を空白に、末尾の大きさ `_48`・よくある接頭辞 `Arch_`・`Res_`・Azure の番号と `icon-service-` を外す）、同じ名前の大きさ違いは 1 つにまとめていちばん大きい SVG。集の見出しと検索の語はフォルダの名前（AWS の asset package・Azure のフォルダは AWS・Azure — ほかはフォルダの名前を変えて付ける）。集のフォルダは読むだけ。MCP からアイコンを置く口は無い（キャンバスは読むだけ）
 - **ファイルのカード** `{ "type": "file", "src": "files/<名前>", "name": "<元の名前>", "size": <バイト数> }`（実体は note の共有 `files/`。ツリーの項目ではない）。線の `style`（`dashed` / `dotted`）・`width`（`thin` / `thick`）は任意（無ければ実線・ふつう）。これらを使った canvas は `"version": 2`（使っていなければ 1 — 点の端の線は 3。知らない種類の item・欄は Fractal が消さずに残す）。`fractal_get` の `files` にファイルのカードの `src` / `name` / `size` / `absPath` / `exists`（Fractal が開くのは note の `files/` の中の実体だけ — `files/` の外を指すものは `outside: true`、`..`・絶対パスは `unsafe: true`）

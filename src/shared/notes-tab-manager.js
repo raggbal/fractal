@@ -3,6 +3,8 @@
 // unload/load 方式（ADRL-TABS-UNLOAD-LOAD）: アクティブタブのみ実 DOM を持ち、非アクティブタブは
 // 軽量 Tab State（filePath/scrollTop/outlinerView/sidePanel）のみ保持する。切替時に flush（webview 二段）→
 // 既存 openFile 経路で load → 受信ハンドラ末尾で scroll を同期復元（ADRL-TABS-SCROLL）。
+// spec 20261211-0047-back-forward-browser-like D4 / D5: Tab State には Back / Forward の道（nav）も載る（中身は notes-history-panel.js が持つ。
+// タブを開く・切り替えるときは notifyHistoryNav で history panel に知らせる）。
 //
 // 純 DOM + bridge 呼び出しのみ（vscode 非依存 = Electron 前方互換 / testable）。
 // 本番 notesWebviewContent.ts と standalone build 両方から window.__initNotesTabManager(deps) で初期化。
@@ -24,8 +26,9 @@
      *   captureSidePanel,        // () => {open,filePath,scrollTop}（現アクティブのサイドパネル状態）
      *   getSidePanelScrollEl,    // () => サイドパネルの scroll owner|null
      * }
-     * @returns { openInNewTab, activateTab, closeTab, openInActiveTab, getTabs, getActiveId,
-     *            consumePendingMainRestore, consumePendingSidePanelRestore, updateActiveSidePanel }
+     * @returns { openInNewTab, activateTab, closeTab, openInActiveTab, getTabs, getActiveId, getActiveTab,
+     *            consumePendingMainRestore, consumePendingSidePanelRestore, updateActiveSidePanel,
+     *            syncActiveFile, syncActiveViewer }
      */
     window.__initNotesTabManager = function(deps) {
         // FR-MLG-03 (sprint 20260818-183407): タブ menu / aria の i18n。供給は notes-file-panel と
@@ -74,6 +77,10 @@
                 mainScrollTop: 0,
                 outlinerView: null,
                 sidePanel: { open: false, filePath: null, scrollTop: 0 },
+                // spec 20261211-0047-back-forward-browser-like D4 / D5: このタブの Back / Forward の道（notes-history-panel.js が持つ
+                // { trail, pos, ... }。webview のメモリだけ・保存しない）。タブを切り替えても残り、タブを閉じれば state ごと消える。
+                // null = まだ無い（パネルを開いた最初のタブ — history panel が Recent の一覧から作る）
+                nav: null,
             };
         }
         /**
@@ -126,11 +133,24 @@
             if (typeof bridge.flushActive === 'function') { try { bridge.flushActive(); } catch (e) {} }
         }
 
+        // ── spec 20261211-0047-back-forward-browser-like D4 / D5: Back / Forward の道はタブごと（notes-history-panel.js が tab.nav に持つ）。
+        //   タブを出すとき（host に頼む前）に history panel へ知らせる。how = 'new'（新しいタブ — 開いたものだけから道が始まる）/
+        //   'activate'（切り替え・閉じたタブの隣 — 道の 1 歩にしない）。loads = この load で host が Recent に記録するもの
+        //   { main: タブの中身（md / .out / canvas = notesOpenFile・folder = folderViewOpened。file タブは webview の中だけ）,
+        //     side: 開き直すサイドパネルの md の絶対パス | null（restoreSidePanel → host の sidePanel.openFile が記録する） } ──
+        function notifyHistoryNav(how, tab, loads) {
+            var hp = window.__notesHistoryPanel;
+            if (!how || !hp || typeof hp.onTabLoad !== 'function') { return; }
+            try { hp.onTabLoad(how, tab, loads); } catch (e) { /* 道が作れなくてもタブは開く */ }
+        }
+
         // ── load: host に openFile を依頼（既存経路）。scroll 復元は受信ハンドラ末尾で consume ──
-        function loadTab(tab) {
+        // how: notifyHistoryNav の how（'new' | 'activate'）
+        function loadTab(tab, how) {
             // FR-FV-13（再オープン③ / ADRL-0069 決定 3 の到達ガード）: file タブは bridge.openFile を
             // 呼ばず viewer 表示へ dispatch（.pdf/.html を md エディタ経路に流さない）。
             if (tab.kind === 'file') {
+                notifyHistoryNav(how, tab, { main: false, side: null });   // webview の中だけ（host は Recent に記録しない）
                 // viewer に scroll 復元は無い — pending を張らない（張ると updateData が来ない file タブでは
                 // 消費されず残留し、**次の md/out タブ切替が stale な復元値を誤消費**する = one-shot 事故）
                 pendingMainRestore = null;
@@ -153,6 +173,7 @@
             // 呼ばない（folderLinkId は fs パスではない — md エディタで開く事故の番人 TC-FLV-38）。
             // filePath 欄 = folderLinkId 規約（makeTabState コメント参照）
             if (tab.kind === 'folder') {
+                notifyHistoryNav(how, tab, { main: true, side: null });    // showFolderView → folderViewOpened（host が記録）
                 pendingMainRestore = null;      // updateData が来ない — 残留は次の md/out 切替が誤消費する
                 pendingSidePanelRestore = null;
                 if (typeof closeSidePanelInWebview === 'function') closeSidePanelInWebview();
@@ -165,9 +186,11 @@
                 }
                 return;
             }
+            var restoreSide = (tab.sidePanel && tab.sidePanel.open && tab.sidePanel.filePath) ? tab.sidePanel.filePath : null;
+            notifyHistoryNav(how, tab, { main: true, side: restoreSide });
             pendingMainRestore = { mainScrollTop: tab.mainScrollTop, outlinerView: tab.outlinerView, kind: tab.kind };
             // サイドパネル復元/クローズの予約
-            if (tab.sidePanel && tab.sidePanel.open && tab.sidePanel.filePath) {
+            if (restoreSide) {
                 pendingSidePanelRestore = { filePath: tab.sidePanel.filePath, scrollTop: tab.sidePanel.scrollTop || 0 };
                 if (typeof bridge.restoreSidePanel === 'function') bridge.restoreSidePanel(tab.sidePanel.filePath);
             } else {
@@ -393,7 +416,7 @@
             if (extra) { for (var k in extra) { if (Object.prototype.hasOwnProperty.call(extra, k)) tab[k] = extra[k]; } }
             tabs.push(tab);
             activeId = tab.id;
-            loadTab(tab);
+            loadTab(tab, 'new');   // 20261211-0047 D4: 新しいタブの道は開いたものだけから始まる
             renderTabBar();
             return tab.id;
         }
@@ -406,7 +429,7 @@
             captureActive();          // 1. 現アクティブを退避
             flushBeforeUnload();      // 2. flush 二段
             activeId = id;            // 3. load 予約 → openFile（updateData は非同期で返る）
-            loadTab(tabs[idx]);
+            loadTab(tabs[idx], 'activate');   // 20261211-0047 D4: 切り替えは道の 1 歩にしない
             renderTabBar();
             // ★ scroll 復元は activateTab では行わない（DOM 未到達）。受信ハンドラ末尾で consume（§3b）。
         }
@@ -426,7 +449,7 @@
                 // 隣（右優先・無ければ左）をアクティブ化
                 var nextIdx = idx < tabs.length ? idx : tabs.length - 1;
                 activeId = tabs[nextIdx].id;
-                loadTab(tabs[nextIdx]);
+                loadTab(tabs[nextIdx], 'activate');   // 20261211-0047 D4: 隣のタブの道のまま（閉じたタブの道は state ごと消える）
             }
             renderTabBar();
         }
@@ -552,6 +575,25 @@
             renderTabBar();
         }
 
+        // ── spec 20261211-0047-back-forward-browser-like D7: note 面の viewer（host の showNoteViewer — ツリーの添付・検索のヒット・
+        //   In-App の file リンク・Recent の file・Back / Forward）が出たら、アクティブタブを kind 'file' に差し替える
+        //   （folder view の FR-FLV-25 と同じ。kind は明示 — 拡張子の導出に通さない）。差し替えないと、タブを切り替えて戻ったときに
+        //   前の md / .out を開き直し、そのタブの Back / Forward の道の今の位置（このファイル）とずれて Back が何もしないように見える。
+        //   extra = { viewerKind, viewerFileUri, viewerEmbedAllow? }（openInNewTab の file タブと同じ形）。loadTab 経由（inTab）は呼ばない ──
+        function syncActiveViewer(filePath, title, extra) {
+            var cur = getActive();
+            if (!cur || !filePath || !extra || !extra.viewerKind || !extra.viewerFileUri) return;
+            cur.filePath = filePath;
+            cur.kind = 'file';
+            cur.title = title || String(filePath).replace(/^.*[\/\\]/, '');
+            cur.viewerKind = extra.viewerKind;
+            cur.viewerFileUri = extra.viewerFileUri;
+            cur.viewerEmbedAllow = extra.viewerEmbedAllow;
+            cur.mainScrollTop = 0;
+            cur.outlinerView = null;
+            renderTabBar();
+        }
+
         // sprint 20260724-063158 (FR-TP-04): title/H1 変更の即時反映用。アクティブタブの title を更新。
         function updateActiveTabTitle(title) {
             var cur = getActive();
@@ -582,10 +624,13 @@
             initFirstTab: initFirstTab,
             getTabs: function() { return tabs.slice(); },
             getActiveId: function() { return activeId; },
+            // spec 20261211-0047 D5: アクティブタブの state そのもの（history panel が tab.nav に道を持つ）
+            getActiveTab: function() { return getActive(); },
             consumePendingMainRestore: consumePendingMainRestore,
             consumePendingSidePanelRestore: consumePendingSidePanelRestore,
             updateActiveSidePanel: updateActiveSidePanel,
             syncActiveFile: syncActiveFile,
+            syncActiveViewer: syncActiveViewer,
             updateActiveTabTitle: updateActiveTabTitle,
         };
         window.__notesTabManager = api;

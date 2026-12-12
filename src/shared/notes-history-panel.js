@@ -4,7 +4,8 @@
 // spec 20261027-1142-recent-history-nav（D3-D5）: Back / Forward（Notes パネル最上段の右端のボタン）も担う。
 //   Back / Forward は entry の pane で開き直し、host には noHistory で頼む（移動は Recent に記録しない）。
 // spec 20261211-0047-back-forward-browser-like（D1 – D3）: Back / Forward の道は Recent の一覧と分けて、ブラウザと同じにする。
-//   道（trail）と今の位置（pos）はこの webview のメモリにだけ持つ（パネルごと）。Recent の一覧は今までどおり開いた順に全部。
+//   道（trail）と今の位置（pos）はこの webview のメモリにだけ持つ。Recent の一覧は今までどおり開いた順に全部（タブに関係なく）。
+//   D4 – D7: 道はタブごと（ブラウザのタブと同じ — Notes のタブの state の tab.nav に置く。タブの無い面はパネルに 1 本）。
 // notesWebviewContent.ts（本番）と build-standalone-notes.js（standalone）の両方に inline される。
 // 永続化は host（outline.note）が担い、本 JS は DOM 操作 + bridge 呼び出しのみ。
 (function() {
@@ -77,21 +78,50 @@
         var backEl = deps.backEl || null;
         var forwardEl = deps.forwardEl || null;
 
-        // ── Back / Forward の道（spec 20261211-0047-back-forward-browser-like D1 / D2。webview のメモリだけ — パネルごと） ──
-        // items = 最後に描画した Recent の一覧（最新が先頭・開いた順に全部 — 20261027-1142 D1）。
-        // trail = Back / Forward の道（古い → 新しい）。pos = 道の今の位置（trail の index）。道は Recent の一覧と分ける（ブラウザと同じ）:
+        // ── Back / Forward の道（spec 20261211-0047-back-forward-browser-like D1 / D2 / D4 / D5。webview のメモリだけ） ──
+        // items = 最後に描画した Recent の一覧（最新が先頭・開いた順に全部 — 20261027-1142 D1。パネルに 1 つ・タブに関係なく全部）。
+        // 道 nav = { trail: Back / Forward の道（古い → 新しい）, pos: 道の今の位置（trail の index）, seeded, expect }。道は Recent の一覧と分ける
+        // （ブラウザと同じ）:
         //   - 新しく開いた（host が Recent の先頭に積んだ）: 今の位置より先（Forward の側）を道から外し、今の位置の後に足す
         //   - 今の位置と同じもの（kind・id）を開き直した: 道は変えない（同じものを 2 つ積まない）
         //   - Back / Forward の移動: host は Recent に記録しない（noHistory）ので、道も伸びない
         //   - 20261211-0047 D3: 道に足すのは、この画面で開いた行（host が openedHere を付けた行）だけ。同期・ほかの画面が足した行と、外のアプリで
         //     開いたもの（externalApp — Fractal のビューアで見られない file）は足さない（Recent の一覧には残る）
-        // パネルを開いた直後（道がまだ無い）は Recent の一覧を古い順に並べたものを道にする（再起動の後も Back で前に開いたものへ戻れる）。
+        // D4 / D5: 道はタブごと（ブラウザのタブと同じ）。Notes のタブの state（tab.nav — notes-tab-manager.js）に置き、新しく開いた行は
+        //   アクティブタブの道に足す（サイドパネルで開いたものは、そのサイドパネルのあるタブの道 — D6）。新しいタブは開いたものだけから始まり
+        //   （onTabLoad 'new'）、タブの切り替えは道の 1 歩にしない（onTabLoad 'activate' — 切り替えで host が Recent に記録する行を expect に
+        //   覚えておき、届いたら足さない）。タブを閉じれば道は state ごと消える。タブの無い面（tab manager の無いハーネス）はパネルに 1 本。
+        // パネルを開いた直後の最初のタブ（道がまだ無い — tab.nav が null）は Recent の一覧を古い順に並べたものを道にする（再起動の後も
+        // Back で前に開いたものへ戻れる）。
         var items = [];
-        var trail = [];
-        var pos = -1;
-        var seeded = false;
         var lastTop = null;      // 最後に描画した Recent の先頭（次の描画で、その後に開いたものを見分ける）
         var TRAIL_MAX = 50;      // Recent（HISTORY_MAX）と同じ。ブラウザ（Chromium）の 1 タブの戻る履歴の上限も 50
+
+        // seeded = false: まだ道が無い（次の描画で Recent の一覧から作る）。expect = タブの切り替えで host が記録する行（D4）
+        function newNav(seeded) { return { trail: [], pos: -1, seeded: !!seeded, expect: null }; }
+        var panelNav = newNav(false);   // タブの無い面の道（パネルに 1 本）
+        function tabManager() {
+            var tm = window.__notesTabManager;
+            return (tm && typeof tm.getActiveTab === 'function') ? tm : null;
+        }
+        function navOfTab(tab) {
+            if (!tab.nav) { tab.nav = newNav(false); }
+            return tab.nav;
+        }
+        // いまの道（アクティブタブの道。タブが無ければパネルの道）
+        function curNav() {
+            var tm = tabManager();
+            var tab = tm ? tm.getActiveTab() : null;
+            return tab ? navOfTab(tab) : panelNav;
+        }
+        // 道を全部（タブの道とパネルの道 — 描画のたびに Recent の missing・title をそろえる。後ろのタブに切り替えたときに古い印で押せる / 押せないを出さない）
+        function allNavs() {
+            var out = [panelNav];
+            var tm = tabManager();
+            var tabs = (tm && typeof tm.getTabs === 'function') ? tm.getTabs() : [];
+            for (var i = 0; i < tabs.length; i++) { if (tabs[i] && tabs[i].nav) out.push(tabs[i].nav); }
+            return out;
+        }
 
         function sameItem(a, b) { return !!a && !!b && a.kind === b.kind && a.id === b.id; }
         // 20261211-0047 D3: 道に載せられる行か（外のアプリで開いたものは載せない — ブラウザのダウンロードと同じ）
@@ -100,6 +130,15 @@
             var o = {};
             for (var k in e) { if (Object.prototype.hasOwnProperty.call(e, k)) o[k] = e[k]; }
             return o;
+        }
+        // D4: タブの中身を道の entry に（Recent の行と同じ kind・id: md のタブは note-md、ほかはタブの kind。id はタブの filePath —
+        // md / .out / canvas / file は絶対パス、folder は folderLinkId）。中身の分からないタブ（filePath が無い・file タブの URL だけ）は null
+        function entryOfTab(tab) {
+            if (!tab || !tab.filePath) return null;
+            var kind = tab.kind === 'md' ? 'note-md' : tab.kind;
+            if (kind !== 'note-md' && kind !== 'out' && kind !== 'canvas' && kind !== 'folder' && kind !== 'file') return null;
+            if (kind === 'file' && /^[a-z][a-z0-9+.-]*:\/\//i.test(String(tab.filePath))) return null;
+            return { kind: kind, id: tab.filePath, title: tab.title || '', pane: 'main' };
         }
 
         // 前の描画の後に開いたもの（最新が先頭）。前の先頭（kind・id・ts）が一覧にあれば、その上が新しく開いたもの。
@@ -115,27 +154,37 @@
             return [];
         }
 
-        function pushOpened(entry) {
-            if (sameItem(trail[pos], entry)) {
+        function pushOpened(n, entry) {
+            if (sameItem(n.trail[n.pos], entry)) {
                 // 今の位置と同じものを開き直した → 道は変えない（ts・pane・title は Recent の新しい行にそろえる）
-                trail[pos] = copyEntry(entry);
+                n.trail[n.pos] = copyEntry(entry);
                 return;
             }
-            trail = trail.slice(0, pos + 1);   // 今の位置より先（Forward の側）を道から外す
-            trail.push(copyEntry(entry));
-            if (trail.length > TRAIL_MAX) trail = trail.slice(trail.length - TRAIL_MAX);
-            pos = trail.length - 1;
+            n.trail = n.trail.slice(0, n.pos + 1);   // 今の位置より先（Forward の側）を道から外す
+            n.trail.push(copyEntry(entry));
+            if (n.trail.length > TRAIL_MAX) n.trail = n.trail.slice(n.trail.length - TRAIL_MAX);
+            n.pos = n.trail.length - 1;
+        }
+
+        // D4: タブの切り替えで host が記録した行か（onTabLoad が expect に覚えた kind・id・pane）。当たったら expect から外して true
+        function takeExpected(n, row) {
+            if (!n.expect || !n.expect.length) return false;
+            var pane = row.pane === 'side' ? 'side' : 'main';
+            for (var i = 0; i < n.expect.length; i++) {
+                if (sameItem(n.expect[i], row) && n.expect[i].pane === pane) { n.expect.splice(i, 1); return true; }
+            }
+            return false;
         }
 
         // 道の entry の「開けない」（missing）・外のアプリ（externalApp）と title を、Recent の一覧の同じもの（kind・id）の一番新しい行に
         // そろえる。一覧に無い entry は前のまま
-        function refreshTrail(list) {
-            for (var t = 0; t < trail.length; t++) {
+        function refreshTrail(n, list) {
+            for (var t = 0; t < n.trail.length; t++) {
                 for (var i = 0; i < list.length; i++) {
-                    if (!sameItem(list[i], trail[t])) continue;
-                    if (list[i].missing) { trail[t].missing = true; } else { delete trail[t].missing; }
-                    if (list[i].externalApp) { trail[t].externalApp = true; } else { delete trail[t].externalApp; }
-                    if (list[i].title) trail[t].title = list[i].title;
+                    if (!sameItem(list[i], n.trail[t])) continue;
+                    if (list[i].missing) { n.trail[t].missing = true; } else { delete n.trail[t].missing; }
+                    if (list[i].externalApp) { n.trail[t].externalApp = true; } else { delete n.trail[t].externalApp; }
+                    if (list[i].title) n.trail[t].title = list[i].title;
                     break;
                 }
             }
@@ -143,16 +192,17 @@
 
         // D5: step 方向（-1 = Back = 古い方 / +1 = Forward = 新しい方）で開ける道の位置。無ければ -1。
         // 開けない entry（host が missing を付けた = 消えたファイル等）・外のアプリで開くようになったもの（20261211-0047 D3）は飛ばす。
-        function findTarget(step) {
-            for (var i = pos + step; i >= 0 && i < trail.length; i += step) {
-                if (trail[i] && !trail[i].missing && onTrail(trail[i])) return i;
+        function findTarget(n, step) {
+            for (var i = n.pos + step; i >= 0 && i < n.trail.length; i += step) {
+                if (n.trail[i] && !n.trail[i].missing && onTrail(n.trail[i])) return i;
             }
             return -1;
         }
 
         // 今の位置の Recent の行（同じ kind・id・ts。無ければ同じもの（kind・id）の一番新しい行。無ければ -1）
         function currentRow() {
-            var cur = trail[pos];
+            var n = curNav();
+            var cur = n.trail[n.pos];
             if (!cur) return -1;
             var fallback = -1;
             for (var i = 0; i < items.length; i++) {
@@ -163,10 +213,11 @@
             return fallback;
         }
 
-        // D5: 端（開ける entry が無い方向）は押せない。現在位置を Recent で強調表示
+        // D5: 端（開ける entry が無い方向）は押せない。現在位置を Recent で強調表示（20261211-0047 D4: いまのタブの道で）
         function updateNav() {
-            var canBack = findTarget(-1) >= 0;
-            var canForward = findTarget(1) >= 0;
+            var n = curNav();
+            var canBack = findTarget(n, -1) >= 0;
+            var canForward = findTarget(n, 1) >= 0;
             if (backEl) backEl.disabled = !canBack;
             if (forwardEl) forwardEl.disabled = !canForward;
             // パネルを閉じたときに note 面のヘッダーに出す < >（.notes-header-history-btn）は、作り直される DOM にあるので
@@ -206,16 +257,39 @@
             if (typeof bridge.openFile === 'function') bridge.openFile(entry.absPath || entry.id, noRec);
         }
 
+        // 20261211-0047 D4: いまのタブの道の中だけで動く（開き直すのもいまのタブ — md / .out / canvas は openInActiveTab）
         function navigate(step) {
-            var target = findTarget(step);
+            var n = curNav();
+            var target = findTarget(n, step);
             if (target < 0) return false;
-            pos = target;
+            n.pos = target;
             updateNav();
-            openForNav(trail[target]);
+            openForNav(n.trail[target]);
             return true;
         }
         function back() { return navigate(-1); }
         function forward() { return navigate(1); }
+
+        // D4 / D5: notes-tab-manager.js の loadTab が、タブを出すとき（host に頼む前）に呼ぶ。
+        //   how 'new'（Cmd/Ctrl+Shift+クリック・新しいタブで開く・file タブ・リンクカードの新しいタブ・タブの複製）: 道は開いたものだけから始まる
+        //     （このタブの中身 1 つ。host が記録して届く行は今の位置と同じなので道は変わらない — webview の中だけで開く file タブは届かない）
+        //   how 'activate'（タブの切り替え・閉じたタブの隣）: 道の 1 歩にしない。この load で host が Recent に記録する行（loads.main = タブの
+        //     中身・loads.side = 開き直すサイドパネルの md — Recent の一覧は今までどおり記録する）を expect に覚え、届いたら道に足さない
+        function onTabLoad(how, tab, loads) {
+            if (!tab) return;
+            if (how === 'new') {
+                tab.nav = newNav(true);
+                var start = entryOfTab(tab);
+                if (start) { tab.nav.trail.push(start); tab.nav.pos = 0; }
+            } else if (how === 'activate') {
+                var n = navOfTab(tab);
+                n.expect = [];
+                var main = (loads && loads.main) ? entryOfTab(tab) : null;
+                if (main) n.expect.push(main);
+                if (loads && loads.side) n.expect.push({ kind: 'note-md', id: loads.side, pane: 'side' });
+            }
+            updateNav();
+        }
         if (backEl) backEl.addEventListener('click', function(e) { e.preventDefault(); back(); });
         if (forwardEl) forwardEl.addEventListener('click', function(e) { e.preventDefault(); forward(); });
         // ヘッダーの < >（パネルを閉じたとき）は、md の DOM が updateData で作り直されても効くよう document で拾う
@@ -236,22 +310,32 @@
         function render(history) {
             listEl.innerHTML = '';
             items = Array.isArray(history) ? history : [];
-            if (!seeded) {
-                // パネルを開いた直後: Recent の一覧（最新が先頭）を古い順に並べて道にし、今の位置は一番新しいもの（外のアプリで開いたものは
-                // 載せない — 20261211-0047 D3）
-                seeded = true;
-                trail = items.filter(onTrail).slice(0, TRAIL_MAX).reverse().map(copyEntry);
-                pos = trail.length - 1;
+            var n = curNav();   // 20261211-0047 D4: 新しく開いたものはアクティブタブの道へ
+            if (!n.seeded) {
+                // パネルを開いた直後（最初のタブ）: Recent の一覧（最新が先頭）を古い順に並べて道にし、今の位置は一番新しいもの（外のアプリで
+                // 開いたものは載せない — 20261211-0047 D3）
+                n.seeded = true;
+                n.trail = items.filter(onTrail).slice(0, TRAIL_MAX).reverse().map(copyEntry);
+                n.pos = n.trail.length - 1;
             } else {
                 // D1: 前の描画の後に開いたものを古い順に道へ（今の位置より先は外れる）。Back / Forward の移動は Recent に無いので足さない。
                 // 20261211-0047 D3: この画面で開いた行（openedHere）だけ。外のアプリで開いたものは足さない
                 var opened = openedSinceLastRender(items);
                 for (var k = opened.length - 1; k >= 0; k--) {
-                    if (opened[k].openedHere && onTrail(opened[k])) pushOpened(opened[k]);
+                    var row = opened[k];
+                    if (!row.openedHere || !onTrail(row)) continue;
+                    if (takeExpected(n, row)) {
+                        // D4: タブの切り替えで host が記録した行（そのタブの中身・開き直したサイドパネル）は道の 1 歩にしない
+                        if (sameItem(n.trail[n.pos], row)) n.trail[n.pos] = copyEntry(row);
+                        continue;
+                    }
+                    n.expect = null;   // 切り替えの後にほかのものを開いた — 残った expect（届かなかった記録）は捨てる
+                    pushOpened(n, row);
                 }
             }
             lastTop = items.length ? copyEntry(items[0]) : null;
-            refreshTrail(items);
+            var navs = allNavs();
+            for (var r = 0; r < navs.length; r++) refreshTrail(navs[r], items);
             for (var i = 0; i < items.length; i++) {
                 (function(entry) {
                     var el = document.createElement('div');
@@ -339,6 +423,7 @@
 
         // structure 更新（notesFileListChanged）で history が来たら再描画するための外部 API。
         // getCursor = 今の位置の Recent の行（一覧の index。0 = 最新。無ければ -1 — 強調表示の行と同じ）
-        return { render: render, back: back, forward: forward, getCursor: currentRow };
+        // onTabLoad = notes-tab-manager.js がタブを出すときに呼ぶ（20261211-0047 D4 / D5）
+        return { render: render, back: back, forward: forward, getCursor: currentRow, onTabLoad: onTabLoad };
     };
 })();

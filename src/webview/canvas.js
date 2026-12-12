@@ -116,6 +116,22 @@
 //     すぐ外で離したら付いたまま・もう片方の端の item の上では変えない（edgeEndPreview）。点の端を持つ線は線ごとドラッグ・
 //     矢印キーで動かせ、範囲選択で全体が入ると選ぶ
 //   - 線の形（直線・折れ線・曲線）は浮くパネルと右クリックで選ぶ（D6）
+// 線を線につなぐ（spec 20261211-1333-canvas-line-to-line — 形・決め直しは正典 CanvasModel の「── 線に付く端 ──」）:
+//   - 線を引くモードの始点・終点・端の丸・青丸から引く線の終点は、item の上でも元の item のすぐ外でもなく、別の線（見えていて選べる
+//     レイヤーの線）に画面で LINE_SNAP_PX 近づくとその線に付く（いちばん近い所 — 相手の線を強調し、付く所に丸: markConnectTarget。
+//     動かしている端の丸は吸い付いている間は出さない。D2 / D6。青丸は離すとすぐ付く — 候補は出さない: connectLineTarget）。Shift なら角度を
+//     そろえた向きの直線が相手の線と交わる所（近くに無ければ付けない — 角度が先）、Option（Alt）なら線には付かない（押した・離したときも
+//     置き直す — refreshShiftDrag。キーは止めない）。端を動かしている線と、それに（間を挟んでも）付いている線には付けない（輪 — lineDependents）
+//   - 操作の前後で線に付いた端を決め直す（D3 — change・動かす / 大きさを変える / 端の丸のドラッグの途中・矢印キー: 正典 settleLineEnds）。
+//     付いた線を動かす（ドラッグ・矢印キー）と付いた端は相手の線に沿って滑る（D4 — settleLineEnds の slide。ドラッグを始めたときから）
+//   - 相手の線を消すと付いていた端はその場の点（D5 — 正典 removeEdges / removeItems）。コピー・切り取り・貼り付けはつながりも写す
+//     （相手の線も写すときだけ — 正典 extractFragment / pasteFragment）。つないだ所には印を出さない（D6）
+// 線の曲がり点（spec 20261211-1925-canvas-line-bend-points — 形・欄は正典 CanvasModel の「── 曲がり点 ──」）:
+//   - 浮くパネル・右クリックの「形（自動 / 手動）」（setEdgeBendMode — 1 回の undo）。手動の線を 1 本選ぶと、曲がり点の白い丸と区間の真ん中の
+//     青い点（CanvasRender.renderEdgeBendHandles）: 直線・曲線は青い点のドラッグで点を足す・白い丸で動かす・ダブルクリック / 右クリックの「点を
+//     消す」で消す・「形を元に戻す」で全部消す、直角の線は青い点のドラッグで区間を平行に動かす（startBendDrag — 離すまで写し・Esc でやめる・
+//     Shift で 0°・45°・90°・1 回の undo）。両端が同じだけ動く操作では点も一緒に動く（正典 settleLineEnds の bends — change・動かす・矢印キー）
+//   - 線の端（始点・終点）の近く（LINE_SNAP_PX）で線に付けた端は端に付けた印（end — lineTargetAt。相手の線のその端に付いていく: D6）
 // レイヤー（spec 20261207-1141-canvas-layers — 形は正典 CanvasModel の「── レイヤー ──」）:
 //   - 右の一覧（ツールバーの「レイヤー」で開け閉め — renderLayersPanel）: 足す・名前を変える（ダブルクリック / F2 — その場の入力欄）・
 //     ドラッグで並べ替え（Alt+↑↓ でも。上ほど手前）・消す（中身は 1 つ奥へ — 1 枚だけなら消せない）・非表示・ロック。どれも 1 回の undo
@@ -172,6 +188,14 @@
     var EDGE_END_DRAG_THRESHOLD = 8;
     /** D5: 端の丸を、元の端が付いていた item の箱のすぐ外（画面でこれだけ以内）で離したら、その item に付けたまま（縁に丸めた割合） */
     var EDGE_END_STICK = 8;
+    /**
+     * spec 20261211-1333-canvas-line-to-line D2: 線を引く・端の丸を動かす端が、別の線にこれだけ（画面の px — 倍率によらない。item のすぐ外で
+     * 付いたままにする EDGE_END_STICK と同じ近さ）近づいたら、その線に付く（いちばん近い所。Shift なら角度をそろえた向きの直線と交わる所が
+     * これだけ近ければ）
+     */
+    var LINE_SNAP_PX = 8;
+    /** D6: 線に付く所の小さな丸の半径（画面の px） */
+    var LINE_SNAP_DOT_PX = 4;
     /** D4 / D5: これより短い線（画面の px — 押して離したときの揺れの線・矢じりの粒）は引かない・付け替えない */
     var MIN_LINE_PX = 6;
     var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -238,15 +262,18 @@
         text: ['front', 'back', 'layer', 'delete', 'more'],
         image: ['front', 'back', 'layer', 'delete', 'more'],
         // spec 20261207-1143-canvas-icon-libraries D6: アイコン（名前つきの画像）は名前・最前面 / 最背面・削除（floatPanelOpIds の kind 'icon'）
-        icon: ['rename', 'front', 'back', 'layer', 'delete', 'more'],
-        frame: ['rename', 'layer', 'delete', 'more'],
+        // spec 20261211-1911-canvas-frame-style-icon-frame D4: アイコンを「フレームにする」
+        icon: ['rename', 'to-frame', 'front', 'back', 'layer', 'delete', 'more'],
+        // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角・色（まとめて・線・中）・線の種類、D5: アイコンを外す（角のアイコンが
+        // あるときだけ — floatPanelOpIds）
+        frame: ['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', 'layer', 'delete', 'more'],
         // spec 20261211-0047-canvas-sidepanel-open D1: サイドパネルで開く（md・page・ビューアで見られる添付のリンクカード / ビューアで見られる
         // ファイルのカード — sidePanelTarget）・ファイルのカードの新しいタブ（canOpenInNewTab）
         link: ['open', 'open-tab', 'open-side', 'layer', 'delete', 'more'],
         file: ['open', 'open-tab', 'open-side', 'layer', 'delete', 'more'],
         unknown: ['front', 'back', 'layer', 'delete', 'more'],
-        // spec 20261207-1140-canvas-lines D6: 線の形（直線・折れ線・曲線）も
-        edge: ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'layer', 'delete', 'more']
+        // spec 20261207-1140-canvas-lines D6: 線の形（直線・折れ線・曲線）も。spec 20261211-1925-canvas-line-bend-points D2: 形の決め方（自動 / 手動）も
+        edge: ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-bend', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'layer', 'delete', 'more']
     };
     /**
      * パネルの並び（群の間に区切り）。選んだものでできる操作だけをこの順に出す。'layer' = レイヤーへ移す（spec 20261207-1141-canvas-layers
@@ -255,10 +282,11 @@
     var FLOAT_GROUPS = [
         ['shape'],
         ['color'],
+        ['frame-corner', 'frame-color', 'frame-line'],   // spec 20261211-1911-canvas-frame-style-icon-frame D2
         ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse'],
-        ['edge-route', 'edge-style', 'edge-width', 'edge-color'],
+        ['edge-route', 'edge-bend', 'edge-style', 'edge-width', 'edge-color'],
         ['edge-label'],
-        ['rename'],
+        ['rename', 'to-frame', 'frame-unicon'],            // D4 フレームにする・D5 アイコンを外す
         ['open', 'open-tab', 'open-side'],
         ['front', 'back', 'layer'],
         ['delete'],
@@ -274,7 +302,22 @@
      * 押すと選択肢（色・線の形・線の種類・太さ・線の色・移す先のレイヤー）を出すボタン。spec 20261207-1142-canvas-shapes-uml: 図形の形
      * （D6 — 分類つきで全部）・始点 / 終点の矢じりの形（D5 — なし・矢印・白抜きの三角・白抜きのひし形・塗りのひし形）も
      */
-    var FLOAT_POPOVERS = { color: 1, 'edge-route': 1, 'edge-style': 1, 'edge-width': 1, 'edge-color': 1, layer: 1, shape: 1, 'edge-start-arrow': 1, 'edge-end-arrow': 1, more: 1 };
+    var FLOAT_POPOVERS = { color: 1, 'edge-route': 1, 'edge-style': 1, 'edge-width': 1, 'edge-color': 1, layer: 1, shape: 1, 'edge-start-arrow': 1, 'edge-end-arrow': 1, more: 1,
+        // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角（角丸 / 直角）・色（まとめて・線・中）・線の種類（破線 / 実線）
+        'frame-corner': 1, 'frame-color': 1, 'frame-line': 1 };
+    // spec 20261211-1925-canvas-line-bend-points D2: 線の形の決め方（自動 / 手動）も選択肢
+    FLOAT_POPOVERS['edge-bend'] = 1;
+    /**
+     * spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの色の選択肢の 3 つ（まとめて = color・線 = stroke・中 = fill）と、どれにも
+     * 出す付箋の 9 色（パレットの名前 — 色は今のパレットの hex: CanvasRender.palette。透明は線と中だけ）
+     */
+    var FRAME_COLOR_PARTS = ['color', 'stroke', 'fill'];
+    var FRAME_COLOR_NAMES = ['yellow', 'orange', 'red', 'pink', 'purple', 'blue', 'cyan', 'green', 'gray'];
+    /**
+     * D4: 「フレームにする」でアイコンの画像（host が読んで data URL で返す — canvasExportImages。webview は画像の画素を読めない: 別 origin）と
+     * いちばん多い色を待つ上限（過ぎたら・読めなければ既定の色で作る）
+     */
+    var ICON_FRAME_COLOR_TIMEOUT_MS = 3000;
     /** 選んだものを画像に（spec 20261208-1211-canvas-selection-image）: まわりの余白（world px）・倍率・長い辺の上限（px）・画像を待つ時間 */
     var EXPORT_PAD = 16;
     var EXPORT_SCALE = 2;
@@ -398,6 +441,9 @@
         routeStraight: [['path', { d: 'M4 20 20 4' }]],
         routeElbow: [['path', { d: 'M4 19h8V5h8' }]],
         routeCurve: [['path', { d: 'M4 19c9 0 7-14 16-14' }]],
+        // spec 20261211-1925-canvas-line-bend-points D2: 線の形の決め方 — 自動（ひとりでに引く線と小さな A）・手動（曲がり点の丸を持つ線）
+        bendAuto: [['path', { d: 'M3 19c7 0 6-12 14-12' }], ['path', { d: 'M15 21l3-7 3 7' }], ['path', { d: 'M16.2 18.5h3.6' }]],
+        bendManual: [['path', { d: 'M4 20 11 8l9-3' }], ['circle', { cx: '11', cy: '8', r: '2.5', 'class': 'canvas-icon-fill' }]],
         // spec 20261207-1141-canvas-layers: レイヤー（Lucide layers）・表示 / 非表示（eye / eye-off）・ロック（lock / lock-open）・足す（plus）・
         // 閉じる（x）
         layers: [['path', { d: 'M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z' }],
@@ -416,7 +462,19 @@
         // spec 20261208-1211-canvas-selection-image: 画像としてコピー（Lucide copy）・画像として保存（download）・浮くパネルの「…」（ellipsis）
         copyImage: [['rect', { x: '8', y: '8', width: '14', height: '14', rx: '2', ry: '2' }], ['path', { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' }]],
         saveImage: [['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }], ['path', { d: 'm7 10 5 5 5-5' }], ['path', { d: 'M12 15V3' }]],
-        more: [['circle', { cx: '12', cy: '12', r: '1' }], ['circle', { cx: '19', cy: '12', r: '1' }], ['circle', { cx: '5', cy: '12', r: '1' }]]
+        more: [['circle', { cx: '12', cy: '12', r: '1' }], ['circle', { cx: '19', cy: '12', r: '1' }], ['circle', { cx: '5', cy: '12', r: '1' }]],
+        // spec 20261211-1911-canvas-frame-style-icon-frame: フレームの角（角丸 / 直角の四角）・アイコンを外す（Lucide image-off）・フレームにする
+        // （四角の枠と、左上の角の小さな塗った四角 — 角のアイコンの形）・色の「元に戻す」（Lucide rotate-ccw）
+        cornerRound: [['rect', { x: '4', y: '4', width: '16', height: '16', rx: '5' }]],
+        cornerSquare: [['path', { d: 'M4 4h16v16H4z' }]],
+        unicon: [['path', { d: 'M2 2l20 20' }], ['path', { d: 'M10.41 10.41a2 2 0 1 1-2.83-2.83' }], ['path', { d: 'M13.5 13.5 6 21' }], ['path', { d: 'M18 12l3 3' }],
+            ['path', { d: 'M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.05-.22 1.41-.59' }], ['path', { d: 'M21 15V5a2 2 0 0 0-2-2H9' }]],
+        toFrame: [['path', { d: 'M3 3h18v18H3z' }], ['path', { d: 'M3 3h7v7H3z', 'class': 'canvas-icon-fill' }]],
+        colorReset: [['path', { d: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' }], ['path', { d: 'M3 3v5h5' }]],
+        // 右クリックの「色…」（Lucide palette）
+        palette: [['circle', { cx: '13.5', cy: '6.5', r: '.5' }], ['circle', { cx: '17.5', cy: '10.5', r: '.5' }], ['circle', { cx: '8.5', cy: '7.5', r: '.5' }],
+            ['circle', { cx: '6.5', cy: '12.5', r: '.5' }],
+            ['path', { d: 'M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z' }]]
     };
 
     function iconEl(name) {
@@ -547,6 +605,9 @@
         var snapGuideH = R.svgEl('line', { 'class': 'canvas-snap-guide canvas-snap-guide--h', display: 'none' });
         guides.appendChild(snapGuideV);
         guides.appendChild(snapGuideH);
+        // spec 20261211-1333-canvas-line-to-line D2 / D6: 線の端を別の線に近づけている間、付く所に出す小さな丸（markConnectTarget）
+        var lineSnapDot = R.svgEl('circle', { 'class': 'canvas-line-snap-dot', r: String(LINE_SNAP_DOT_PX), display: 'none' });
+        guides.appendChild(lineSnapDot);
         var overlay = el('div', 'canvas-overlay');
         world.appendChild(itemsLayer);
         world.appendChild(svg);
@@ -613,7 +674,7 @@
             root: container, toolbar: toolbar, colorBtn: colorBtn, palettePop: palettePop, fileInput: fileInput, anyFileInput: anyFileInput,
             edgeStylePop: edgeStylePop, zoomLabel: zoomLabel, banner: banner, notice: notice, viewport: viewport, world: world,
             itemsLayer: itemsLayer, svg: svg, edgesGroup: edgesGroup, tempLine: tempLine, guides: guides, overlay: overlay,
-            snapGuideV: snapGuideV, snapGuideH: snapGuideH,
+            snapGuideV: snapGuideV, snapGuideH: snapGuideH, lineSnapDot: lineSnapDot,
             rubber: rubber, minimap: minimap, miniCanvas: miniCanvas, floatPanel: floatPanel, floatPop: floatPop,
             // レイヤー（spec 20261207-1141-canvas-layers）: 一覧・行の入れ物・並べ替えの線・線のレイヤーごとの svg（0 = buildDom の svg）
             layersPanel: layersPanel, layersList: layersList, layersDrop: layersDrop, edgeLayers: [{ svg: svg, group: edgesGroup }],
@@ -724,7 +785,9 @@
             editingId: S.editing && S.editing.kind === 'item' ? S.editing.id : null,
             editingEdgeId: S.editing && S.editing.kind === 'edge' ? S.editing.id : null,
             // 線を引くモード（spec 20261207-1140-canvas-lines D4）の間は線の端の丸を出さない（前の線の端から続けて引ける）
-            lineMode: !!S.lineMode
+            lineMode: !!S.lineMode,
+            // spec 20261211-1925-canvas-line-bend-points D3: 曲がり点の丸の出し方（画面で短すぎる区間の青い点は出さない — 倍率）
+            viewScale: S.view ? S.view.scale : 1
         };
     }
 
@@ -820,9 +883,22 @@
         // item が動く — 位置と、倍率に合わせた字の大きさ。受け口は root の座標なので world と一緒には動かない）
         var tc = S.typeComposing && S.typeComposing.id ? M.findItem(S.doc, S.typeComposing.id) : null;
         if (tc) { showTypeComposition(tc); }
+        // spec 20261211-1925-canvas-line-bend-points D3: 手動の線の区間の青い点は、画面で短い区間には出さない（倍率で決まる — canvas-render.js の
+        // BEND_MID_MIN_PX）。倍率が変わったら（ホイール・ピンチ・ボタンのズーム）丸を出し直す（ドラッグの間は写しで描いているので出し直さない。
+        // 2026-12-11 レビュー: ズームしても前の倍率のまま — 縮小で短い区間の点が残り、拡大で出るはずの点が出なかった）
+        if (S.viewScaleSeen !== undefined && S.viewScaleSeen !== v.scale && !S.drag && manualEdgeSelected()) { R.renderSelectionOverlay(S.dom.overlay, S.doc, ctx()); }
+        S.viewScaleSeen = v.scale;
         scheduleMinimap();
         scheduleViewSave();
         updateFloatPanel();
+    }
+
+    /** 手動の線（曲がり点の丸を出す線 — 正典 CanvasModel.isManualEdge）を 1 本だけ選んでいるか（item は選んでいない） */
+    function manualEdgeSelected() {
+        var eids = Object.keys(S.selectedEdges || {});
+        if (eids.length !== 1 || Object.keys(S.selected || {}).length) { return false; }
+        var e = M.findEdge(S.doc, eids[0]);
+        return !!e && M.isManualEdge(e);
     }
 
     function updateToolbar() {
@@ -1020,14 +1096,18 @@
     /**
      * fn で doc を変える。変わったら undo に積み、描画し、保存を予約する。
      * spec 20261207-1141-canvas-layers D3: この 1 歩で増えた item・線（置く・貼る・つなぐ・線を引く — どの置き方でも）は今選んでいる
-     * レイヤーへ入れる（同じ 1 回の undo — adoptNewIntoActiveLayer）
+     * レイヤーへ入れる（同じ 1 回の undo — adoptNewIntoActiveLayer）。
+     * spec 20261211-1333-canvas-line-to-line D3: 線に付いた端は、この 1 歩の前と後の相手の線の両端で決め直す（正典 settleLineEnds — どの操作でも。
+     * この 1 歩が決めた端はそのまま）
      */
     function change(fn) {
         if (S.readOnly) { return false; }
         var before = snapshot();
         var known = docIdSet();
+        var lineBase = M.captureLineEnds(S.doc);
         var r = fn();
         adoptNewIntoActiveLayer(known);
+        M.settleLineEnds(S.doc, lineBase);
         var after = snapshot();
         if (before === after) { render(); return r; }
         pushUndo(before);
@@ -1242,8 +1322,8 @@
      * 描かれていれば、その item（無ければ null）。ロックの item はポインタを受けない（canvas.css）ので、押した点はその下の item・線・
      * 何も無い所に当たるが、見えているのはロックの item — 作る（ダブルクリックの付箋）・文字を書く・つなぐ（青丸・線を引く・端の丸）は
      * そこで止める（spec 20261207-1141-canvas-layers D5。押して選ぶ・動かすのは下のもののまま — Figma と同じ）。箱で当たりを見る
-     * （フレームは名前のラベルだけ — 枠の中は透けて見え、いつも当たらない。生存線は名前の箱と点線だけ — itemCoversPoint）。非表示の
-     * レイヤーのものは描かないので数えない
+     * （フレームは名前のラベルと左上の角のアイコンだけ — 枠の中は透けて見え、いつも当たらない。角のアイコンはフレームの一部: spec
+     * 20261211-1911-canvas-frame-style-icon-frame D3。生存線は名前の箱と点線だけ — itemCoversPoint）。非表示のレイヤーのものは描かないので数えない
      */
     function lockedCoverAt(cx, cy, layerIndex) {
         var info = M.layerInfo(S.doc);
@@ -1255,9 +1335,12 @@
             var li = M.layerIndexOf(info, it), l = info.list[li];
             if (!l.locked || l.hidden || li <= layerIndex) { continue; }
             if (it.type === 'frame') {
-                var entry = S.itemCache[it.id], lab = entry ? entry.el.querySelector('.canvas-frame-label') : null;
-                var r = lab ? lab.getBoundingClientRect() : null;
-                if (r && r.width && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) { return it; }
+                var entry = S.itemCache[it.id];
+                var parts = entry ? entry.el.querySelectorAll('.canvas-frame-label, .canvas-frame-badge') : [];
+                for (var j = 0; j < parts.length; j++) {
+                    var r = parts[j].getBoundingClientRect();
+                    if (r.width && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) { return it; }
+                }
                 continue;
             }
             // 生存線は名前の箱と点線の当たる所だけが見えている（spec 20261207-1142-canvas-shapes-uml D4 — itemCoversPoint）
@@ -1961,6 +2044,281 @@
         change(function () { ids.forEach(function (id) { M.updateItem(S.doc, id, { shape: shape }); }); });
     }
 
+    // ── フレームの見た目（spec 20261211-1911-canvas-frame-style-icon-frame D2 / D5）──
+    //   浮くパネル・右クリックのメニューの「角」（角丸 / 直角）「色」（まとめて・線・中）「線の種類」（破線 / 実線）「アイコンを外す」の共通。選んだ
+    //   フレームの全部に効き、どれも 1 回の undo（正典 CanvasModel.setFrameStyle）。色は付箋と同じ 9 色（FRAME_COLOR_NAMES — 今のパレットの hex）・
+    //   透明（線と中だけ）・ほかの色…（OS の色の選び方 — openFrameColorPicker。選んでいる途中も 1 回の undo）・元に戻す（その欄を消す）。今の値に印
+    //   （選んだフレームの一部だけ = mixed）
+
+    /** 選んだフレーム（doc の並び） */
+    function selectedFrames() { return selectedItems().filter(function (it) { return it.type === 'frame'; }); }
+
+    /** 選んだフレームの見た目の欄を patch で変える（1 回の undo — 正典 setFrameStyle。選んだものにフレームが無い・読み取り専用なら何もしない） */
+    function setSelectedFrameStyle(patch) {
+        var ids = selectedFrames().map(function (it) { return it.id; });
+        if (S.readOnly || !ids.length) { return; }
+        change(function () { M.setFrameStyle(S.doc, ids, patch); });
+    }
+
+    /** 角（key 'corner' — 角丸 / 直角）・線の種類（'lineStyle' — 破線 / 実線）の選択肢 { value, label, icon?, preview?, pressed }（今の値 — 正典 frameStyle — に印） */
+    function frameShapeChoices(key) {
+        var frames = selectedFrames();
+        var list = key === 'corner'
+            ? [{ value: 'round', label: msg('canvasFrameCornerRound', 'Rounded'), icon: 'cornerRound' }, { value: 'square', label: msg('canvasFrameCornerSquare', 'Square'), icon: 'cornerSquare' }]
+            : [{ value: 'dashed', label: msg('canvasEdgeStyleDashed', 'Dashed'), preview: ['style', 'dashed'] }, { value: 'solid', label: msg('canvasEdgeStyleSolid', 'Solid'), preview: ['style', 'solid'] }];
+        return list.map(function (o) {
+            o.pressed = pressedState(frames, function (it) { return M.frameStyle(it)[key] === o.value; });
+            return o;
+        });
+    }
+
+    /** 色の欄（color = まとめて・stroke = 線・fill = 中）の名前 */
+    function frameColorPartLabel(part) {
+        if (part === 'stroke') { return msg('canvasFrameColorStroke', 'Line'); }
+        if (part === 'fill') { return msg('canvasFrameColorFill', 'Fill'); }
+        return msg('canvasFrameColorAll', 'Line and fill');
+    }
+
+    /** 自分で選んだ色の欄の値か（#rrggbb — ほかの色… で選んだもの） */
+    function isCustomFrameColor(v) { return typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v); }
+
+    /**
+     * 色の選択肢（浮くパネル・右クリックの色のメニューの共通）: 欄ごとに { part, label, options: [{ value: 欄 + ':' + 値, kind: 'swatch' | 'none' |
+     * 'other' | 'reset', name?, label, hex?, pressed }] }。値 = 色の名前・'none'（透明 — 線と中だけ）・'#other'（ほかの色…）・''（元に戻す）。
+     * 印 = その欄の値（欄が無い = 元に戻す・#rrggbb = ほかの色… — 見本はその色）
+     */
+    function frameColorGroups() {
+        var frames = selectedFrames(), byName = {};
+        R.palette().forEach(function (p) { byName[p.name] = p.hex; });
+        return FRAME_COLOR_PARTS.map(function (part) {
+            var opts = FRAME_COLOR_NAMES.filter(function (n) { return !!byName[n]; }).map(function (n) {
+                return { value: part + ':' + n, kind: 'swatch', name: n, label: n, hex: byName[n], pressed: pressedState(frames, function (it) { return it[part] === n; }) };
+            });
+            if (part !== 'color') {
+                opts.push({ value: part + ':none', kind: 'none', label: msg('canvasFrameColorNone', 'Transparent'), pressed: pressedState(frames, function (it) { return it[part] === 'none'; }) });
+            }
+            var custom = frames.length && isCustomFrameColor(frames[0][part]) ? frames[0][part] : null;
+            opts.push({ value: part + ':#other', kind: 'other', label: msg('canvasFrameColorOther', 'Other color…'), hex: custom,
+                pressed: pressedState(frames, function (it) { return isCustomFrameColor(it[part]); }) });
+            opts.push({ value: part + ':', kind: 'reset', label: msg('canvasFrameColorReset', 'Reset'), pressed: pressedState(frames, function (it) { return it[part] === undefined; }) });
+            return { part: part, label: frameColorPartLabel(part), options: opts };
+        });
+    }
+
+    /** 浮くパネルの「色」の選択肢（見出し 3 つ + 12 列 — まとめてには透明の列の空き。名前は「欄: 色」） */
+    function frameColorChoices() {
+        var out = [];
+        frameColorGroups().forEach(function (g) {
+            out.push({ header: g.label });
+            g.options.forEach(function (o) {
+                if (o.kind === 'other' && g.part === 'color') { out.push({ spacer: true }); }
+                var c = { value: o.value, label: g.label + ': ' + o.label, pressed: o.pressed };
+                if (o.kind === 'swatch') { c.swatch = o.hex; } else { c.swatch = o.hex || null; c.swatchKind = o.kind; }
+                if (o.kind === 'reset') { c.icon = 'colorReset'; }
+                out.push(c);
+            });
+        });
+        return out;
+    }
+
+    /**
+     * 色の選択肢を選んだ（value = 欄 + ':' + 値 — frameColorGroups）: 色・透明・元に戻すは選んだフレームの全部に（1 回の undo）、ほかの色… は
+     * OS の色の選び方を anchor（開いたボタンの要素・右クリックした所 { x, y }）の所に開く
+     */
+    function chooseFrameColor(value, anchor) {
+        var m = /^(color|stroke|fill):(.*)$/.exec(String(value || ''));
+        if (!m) { return; }
+        if (m[2] === '#other') { openFrameColorPicker(m[1], anchor); return; }
+        var patch = {};
+        patch[m[1]] = m[2] === '' ? null : m[2];
+        setSelectedFrameStyle(patch);
+    }
+
+    /**
+     * D2「ほかの色…」: OS の色の選び方（input type=color — showPicker、無ければ click）を、今選んでいるフレームの part の欄に開く。選んでいる途中の
+     * 色も描き（input）、決めた色（change）で終わる — どれも 1 回の undo（applyPickedFrameColor）。始めの色はその欄の色（無ければ描いている線 /
+     * 中の色・既定なら青）
+     */
+    function openFrameColorPicker(part, anchor) {
+        var frames = selectedFrames();
+        if (!S || S.readOnly || !frames.length || FRAME_COLOR_PARTS.indexOf(part) < 0) { return; }
+        var input = S.dom.frameColorInput;
+        if (!input) {
+            input = S.dom.frameColorInput = el('input', 'canvas-frame-color-input', { type: 'color', tabindex: '-1', 'aria-hidden': 'true' });
+            S.dom.root.appendChild(input);
+            on(input, 'input', function () { applyPickedFrameColor(input.value, false); });
+            on(input, 'change', function () {
+                applyPickedFrameColor(input.value, true);
+                // 決めた後のキー（Delete・Cmd+Z・矢印）は canvas に（見えない入力に focus を残さない）
+                if (S && document.activeElement === input) { S.dom.root.focus({ preventScroll: true }); }
+            });
+        }
+        var st = M.frameStyle(frames[0]), cur = frames[0][part];
+        var drawn = R.frameColorHex(part === 'fill' ? st.fill : st.stroke, frames[0]);   // 描いている色（パレットに無い色名は color — D1）
+        var start = isCustomFrameColor(cur) ? cur : (R.colorHex(cur) || (drawn !== 'none' ? drawn : '') || '');
+        input.value = /^#[0-9a-f]{6}$/i.test(start) ? start.toLowerCase() : '#3b82f6';
+        // 色の選び方は入力の所に出る — 開いたボタンの下・右クリックした所
+        var rr = S.dom.root.getBoundingClientRect(), ab = anchor && typeof anchor.getBoundingClientRect === 'function' ? anchor.getBoundingClientRect() : null;
+        var x = ab ? ab.left : (anchor && typeof anchor.x === 'number' ? anchor.x : rr.left + rr.width / 2);
+        var y = ab ? ab.bottom : (anchor && typeof anchor.y === 'number' ? anchor.y : rr.top + rr.height / 2);
+        input.style.left = Math.round(x - rr.left) + 'px';
+        input.style.top = Math.round(y - rr.top) + 'px';
+        S.framePick = { part: part, ids: frames.map(function (it) { return it.id; }), top: null };
+        try { if (typeof input.showPicker === 'function') { input.showPicker(); return; } } catch (e) { /* 開けない — 下の click */ }
+        try { input.click(); } catch (e2) { /* 開けない */ }
+    }
+
+    /**
+     * 「ほかの色…」で選んでいる途中（p = S.framePick）が今も続いているか: 選んでいるフレームが開いたときと同じで（選び直したら終わり — OS の色の
+     * 選び方は閉じるまで開いたままなので、そのあとの色を開いたときのフレームに塗らない）、積んだ undo（p.top）が履歴の一番上のまま（undo / redo・
+     * ほかの操作で履歴が進んだら終わり — 戻した色を、決めたとき（change）にもう一度塗らない）
+     */
+    function framePickAlive(p) {
+        var now = selectedFrames().map(function (it) { return String(it.id); }).sort().join('\n');
+        if (now !== p.ids.map(String).sort().join('\n')) { return false; }
+        return !p.top || (S.undo.length > 0 && S.undo[S.undo.length - 1] === p.top);
+    }
+
+    /**
+     * OS の色の選び方で選んだ色を、開いたときに選んでいたフレームの欄に書く（正典 setFrameStyle — #rrggbb）。選んでいる途中（input）は続けて
+     * 同じ 1 回の undo（最初の 1 つだけ積む — 矢印キーの押し続けと同じ: S.undo の一番上が積んだ中身のうち）、決めた（change）で終わる。
+     * 開いた後に読み取り専用になった・フレームが無くなったら何もしない。選び直した・履歴が進んだ（framePickAlive）ら塗らずに終わる（closePopups —
+     * undo / redo・外の変更 — でも終わる）
+     */
+    function applyPickedFrameColor(value, done) {
+        var p = S && S.framePick;
+        if (!p) { return; }
+        if (done) { S.framePick = null; }
+        if (!framePickAlive(p)) { S.framePick = null; return; }
+        var hex = String(value || '').toLowerCase();
+        if (S.readOnly || !/^#[0-9a-f]{6}$/.test(hex)) { return; }
+        var ids = p.ids.filter(function (id) { var it = M.findItem(S.doc, id); return !!it && it.type === 'frame'; });
+        if (!ids.length) { return; }
+        var patch = {};
+        patch[p.part] = hex;
+        if (p.top && S.undo.length && S.undo[S.undo.length - 1] === p.top) {
+            if (M.setFrameStyle(S.doc, ids, patch)) { render(); scheduleSave(); }
+            return;
+        }
+        var before = snapshot();
+        M.setFrameStyle(S.doc, ids, patch);
+        if (snapshot() === before) { return; }
+        pushUndo(before);
+        p.top = before;
+        render();
+        scheduleSave();
+    }
+
+    /**
+     * 右クリックの縦のメニューの、選んだものの見た目の項目（浮くパネルと同じ判定・同じ関数 — floatPanelOpIds）: フレーム = 角（角丸 / 直角）・
+     * 線の種類（破線 / 実線）・色…（まとめて・線・中のメニュー — openFrameColorMenu）・アイコンを外す、アイコン = フレームにする（D4）
+     */
+    function styleMenuEntries(clientX, clientY) {
+        var items = selectedItems(), ops = floatPanelOpIds(items, selectedEdgeList()), out = [];
+        var has = function (id) { return ops.indexOf(id) >= 0; };
+        if (has('frame-corner')) {
+            out.push({ header: msg('canvasFrameCorner', 'Corners') });
+            frameShapeChoices('corner').forEach(function (o) {
+                out.push({ id: 'frame-corner-' + o.value, role: 'menuitemradio', checked: o.pressed, icon: o.icon, label: o.label, action: function () { setSelectedFrameStyle({ corner: o.value }); } });
+            });
+        }
+        if (has('frame-line')) {
+            out.push({ header: msg('canvasEdgeLineStyle', 'Line style') });
+            frameShapeChoices('lineStyle').forEach(function (o) {
+                out.push({ id: 'frame-line-' + o.value, role: 'menuitemradio', checked: o.pressed, preview: o.preview, label: o.label, action: function () { setSelectedFrameStyle({ lineStyle: o.value }); } });
+            });
+        }
+        if (has('frame-color')) {
+            if (out.length) { out.push({ sep: true }); }
+            out.push({ id: 'frame-color', icon: 'palette', label: msg('canvasFrameColorMenu', 'Color…'), action: function () { openFrameColorMenu(clientX, clientY); } });
+        }
+        if (has('frame-unicon')) { out.push({ id: 'frame-unicon', icon: 'unicon', label: msg('canvasFrameRemoveIcon', 'Remove icon'), action: function () { setSelectedFrameStyle({ icon: null }); } }); }
+        if (has('to-frame')) {
+            out.push({ id: 'to-frame', icon: 'toFrame', label: msg('canvasIconToFrame', 'Make into a frame'), action: function () { convertIconsToFrames(items.map(function (it) { return it.id; })); } });
+        }
+        return out;
+    }
+
+    /**
+     * 右クリックの「色…」: 同じ所に色のメニュー（まとめて・線・中の見出しと、色の丸の行 — 浮くパネルの色と同じ選択肢: frameColorGroups）。
+     * キー・外のクリックで閉じるのは右クリックのメニューと同じ（openContextMenu）
+     */
+    function openFrameColorMenu(clientX, clientY) {
+        if (S.readOnly || !selectedFrames().length) { return; }
+        var entries = [];
+        frameColorGroups().forEach(function (g) {
+            var row = g.options.map(function (o) {
+                var en = { id: 'frame-' + g.part + '-' + (o.kind === 'swatch' ? o.name : o.kind), role: 'menuitemradio', checked: o.pressed, label: g.label + ': ' + o.label };
+                if (o.kind === 'swatch') { en.swatch = o.hex; } else { en.swatch = o.hex || null; en.swatchKind = o.kind; }
+                if (o.kind === 'reset') { en.swatchIcon = 'colorReset'; }
+                en.action = o.kind === 'other'
+                    ? function () { openFrameColorPicker(g.part, { x: clientX, y: clientY }); }
+                    : function () { chooseFrameColor(o.value, null); };
+                return en;
+            });
+            entries.push({ header: g.label }, { row: row, label: g.label });
+        });
+        openContextMenu('frame-color', msg('canvasColor', 'Color'), entries, clientX, clientY);
+    }
+
+    // ── アイコンをフレームにする（spec 20261211-1911-canvas-frame-style-icon-frame D4）──
+    //   右クリック・浮くパネルの「フレームにする」: アイコンの画像を host に読んでもらい（canvasExportImages — webview は画像の画素を読めない）、いちばん
+    //   多い色（白・透明・灰色に近い色を除く — CanvasRender.imageDominantColor）を求めてから、選んだアイコンの全部を 1 回の undo でフレームにする（正典
+    //   CanvasModel.iconToFrame — 直角・実線・角のアイコン・400 × 300・同じ id / 並び / レイヤー）。色が取れなければ・読めなければ・待ちきれなければ
+    //   既定の色（color を書かない）。待っている間に消えた・アイコンでなくなったものはしない
+
+    /** ids のうちアイコン（名前つきの画像）を、いちばん多い色を求めてからフレームにする（1 回の undo） */
+    function convertIconsToFrames(ids) {
+        if (!S || S.readOnly) { return; }
+        var icons = (ids || []).map(function (id) { return M.findItem(S.doc, id); }).filter(function (it) { return M.isIconImage(it); });
+        if (!icons.length) { return; }
+        var job = { id: 'ifr' + (++S.reqSeq), ids: icons.map(function (it) { return it.id; }), timer: 0, done: false };
+        var srcs = [];
+        icons.forEach(function (it) { if (typeof it.src === 'string' && R.resolveImageSrc(it.src, '') && srcs.indexOf(it.src) < 0) { srcs.push(it.src); } });
+        if (!srcs.length || !S.host || typeof S.host.requestCanvasExportImages !== 'function') { finishIconFrames(job, {}); return; }
+        var st = S;
+        S.iconFrameJobs[job.id] = job;
+        job.timer = setTimeout(function () { if (S === st) { finishIconFrames(job, {}); } }, ICON_FRAME_COLOR_TIMEOUT_MS);
+        S.host.requestCanvasExportImages(job.id, srcs);
+    }
+
+    /**
+     * host が読んだアイコンの画像（canvasExportImages の返事 — 「フレームにする」の頼みのものだけ。true = この返事を受けた）: 画像ごとのいちばん多い色を
+     * 求めて（読めない画像は無し）からフレームにする
+     */
+    function onIconFrameImages(m) {
+        var job = m && S.iconFrameJobs[m.requestId];
+        if (!job) { return false; }
+        var st = S, colors = {}, pending = 0;
+        (Array.isArray(m.images) ? m.images : []).forEach(function (r) {
+            if (!r || typeof r.src !== 'string' || typeof r.dataUrl !== 'string' || !EXPORT_DATA_URL_RE.test(r.dataUrl)) { return; }
+            pending++;
+            R.imageDominantColor(r.dataUrl).then(function (hex) { colors[r.src] = hex || null; }, function () { colors[r.src] = null; }).then(function () {
+                if (--pending === 0 && S === st) { finishIconFrames(job, colors); }
+            });
+        });
+        if (!pending) { finishIconFrames(job, colors); }
+        return true;
+    }
+
+    /** 「フレームにする」を終える（colors = src → #rrggbb | null）。1 回だけ（返事と待ちきれないときの両方から来る） */
+    function finishIconFrames(job, colors) {
+        if (job.done) { return; }
+        job.done = true;
+        clearTimeout(job.timer);
+        delete S.iconFrameJobs[job.id];
+        if (S.readOnly) { return; }
+        var made = change(function () {
+            return job.ids.filter(function (id) {
+                var it = M.findItem(S.doc, id);
+                if (!M.isIconImage(it)) { return false; }
+                var hex = colors && typeof it.src === 'string' ? colors[it.src] : null;
+                return !!M.iconToFrame(S.doc, id, hex ? { color: hex } : null);
+            });
+        }) || [];
+        if (made.length) { setSelection(made, []); }
+    }
+
     // ── 矢印の端・向き ──
 
     /**
@@ -2043,6 +2401,73 @@
         var edges = selectedEdgeList();
         if (!edges.length || M.EDGE_ROUTES.indexOf(value) < 0) { return; }
         change(function () { edges.forEach(function (e) { M.updateEdge(S.doc, e.id, { route: value }); }); });
+    }
+
+    // ── 線の形の決め方・曲がり点（spec 20261211-1925-canvas-line-bend-points — 形・点の欄は正典 CanvasModel の「── 曲がり点 ──」）──
+
+    /** 形の決め方の選択肢（D2: 自動 / 手動 — 浮くパネル・右クリック） */
+    function edgeBendChoices() {
+        return [
+            { value: 'auto', label: msg('canvasEdgeBendAuto', 'Automatic'), icon: 'bendAuto' },
+            { value: 'manual', label: msg('canvasEdgeBendManual', 'Manual'), icon: 'bendManual' }
+        ];
+    }
+
+    /** 選んだ線が全部 手動（manual = true）/ 自動 = 'true'・一部 'mixed'・無い 'false'（正典 CanvasModel.isManualEdge で読む） */
+    function edgeBendState(edges, manual) {
+        return pressedState(edges, function (e) { return M.isManualEdge(e) === manual; });
+    }
+
+    /**
+     * D2: 選んだ線を手動 / 自動にする（1 回の undo）。手動にしたとき覚えた点が無ければ今の自動の形から点を作り、あれば戻す。自動に戻しても
+     * 点は覚えたまま（正典 setEdgesManual — 選んだ線をまとめて 1 回で。自動にするのは手動で描いている線だけ — 知らない値の manual は変えない）
+     */
+    function setEdgeBendMode(manual) {
+        var edges = selectedEdgeList().filter(function (e) { return manual || M.isManualEdge(e); });
+        if (!edges.length) { return; }
+        change(function () { M.setEdgesManual(S.doc, edges.map(function (e) { return e.id; }), !!manual); });
+    }
+
+    /** D3:「形を元に戻す」— 選んだ手動の線の曲がり点を全部消す（手動のまま — 点の無い形。1 回の undo） */
+    function resetEdgeBends() {
+        var edges = selectedEdgeList().filter(function (e) { return M.isManualEdge(e); });
+        if (!edges.length) { return; }
+        change(function () { edges.forEach(function (e) { M.setEdgePoints(S.doc, e.id, []); }); });
+    }
+
+    /** 線のメニュー（openEdgeMenu）の形の決め方の項目: 見出し・自動 / 手動の radio・「形を元に戻す」（選んだ線に曲がり点のある手動の線があるとき） */
+    function edgeBendMenuEntries(edges) {
+        var out = [{ header: msg('canvasEdgeBendMode', 'Shape (automatic / manual)') }];
+        edgeBendChoices().forEach(function (o) {
+            out.push({
+                id: 'edge-bend-' + o.value, role: 'menuitemradio', checked: edgeBendState(edges, o.value === 'manual'), icon: o.icon,
+                label: o.label, action: function () { setEdgeBendMode(o.value === 'manual'); }
+            });
+        });
+        if (edges.some(function (e) { return M.isManualEdge(e) && Array.isArray(e.points) && e.points.length; })) {
+            out.push({ id: 'edge-bend-reset', icon: 'bendAuto', label: msg('canvasEdgeBendReset', 'Reset shape'), action: resetEdgeBends });
+        }
+        return out;
+    }
+
+    /** D3: 線 id の曲がり点 index を消す（白い丸のダブルクリック・右クリックの「点を消す」— 1 回の undo） */
+    function deleteBendPoint(id, index) {
+        var e = M.findEdge(S.doc, id), pts = e && M.isManualEdge(e) && Array.isArray(e.points) ? e.points : null;
+        if (S.readOnly || !pts || !(index >= 0 && index < pts.length)) { return; }
+        var next = pts.filter(function (p, i) { return i !== index; });
+        change(function () { M.setEdgePoints(S.doc, id, next); });
+    }
+
+    /**
+     * D3: 曲がり点の白い丸の右クリック — その線を選び、「点を消す」「形を元に戻す」のメニュー（キー・閉じ方は線のメニューと同じ — openContextMenu）
+     */
+    function openBendPointMenu(edgeId, index, clientX, clientY) {
+        if (!M.findEdge(S.doc, edgeId)) { return; }
+        if (!S.selectedEdges[edgeId] || selectedEdgeList().length !== 1) { setSelection([], [edgeId]); }
+        openContextMenu('edge-bend', msg('canvasEdgeBendMenuLabel', 'Bend point'), [
+            { id: 'edge-bend-delete', icon: 'trash', label: msg('canvasEdgeBendDelete', 'Delete point'), action: function () { deleteBendPoint(edgeId, index); } },
+            { id: 'edge-bend-reset', icon: 'bendAuto', label: msg('canvasEdgeBendReset', 'Reset shape'), action: resetEdgeBends }
+        ], clientX, clientY);
     }
 
     /** 選んだ矢印の色（パレットの名前。null = 既定の色 — 欄を消す）。1 回の undo */
@@ -3161,7 +3586,10 @@
             if (isSwatch) {
                 b.setAttribute('aria-label', en.label);
                 b.setAttribute('title', en.label);
-                if (en.swatch) { b.style.background = en.swatch; } else { b.classList.add('canvas-context-menu-swatch--default'); }
+                // swatchKind = 色の見本でない丸（透明・ほかの色…・元に戻す — spec 20261211-1911-canvas-frame-style-icon-frame D2。canvas.css の .canvas-swatch--*）
+                if (en.swatch) { b.style.background = en.swatch; } else if (!en.swatchKind) { b.classList.add('canvas-context-menu-swatch--default'); }
+                if (en.swatchKind) { b.classList.add('canvas-swatch--' + en.swatchKind); }
+                if (en.swatchIcon) { b.appendChild(iconEl(en.swatchIcon)); }
             } else {
                 if (en.icon) { b.appendChild(iconEl(en.icon)); }
                 else if (en.headIcon) { b.appendChild(R.headIconSvg(en.headIcon[0], en.headIcon[1])); }   // 矢じりの形（spec 20261207-1142 D5）
@@ -3280,6 +3708,8 @@
                 label: o.label, action: function () { setEdgeRoute(o.value); }
             });
         });
+        // spec 20261211-1925-canvas-line-bend-points D2 / D3: 形の決め方（自動 / 手動）と「形を元に戻す」（手動の線の曲がり点を全部消す — 手動のまま）
+        edgeBendMenuEntries(edges).forEach(function (en) { entries.push(en); });
         entries.push({ header: msg('canvasEdgeLineStyle', 'Line style') });
         edgeStrokeChoices().forEach(function (o) {
             if (o.key === 'width' && o.value === M.EDGE_WIDTHS[0]) { entries.push({ header: msg('canvasEdgeWidth', 'Width') }); }
@@ -3345,9 +3775,17 @@
         var onSelected = !!(itemId && S.selected[itemId]);
         var hit = itemId ? M.findItem(S.doc, itemId) : null;
         var isCard = !!(hit && (hit.type === 'link' || hit.type === 'file'));
-        if (hit && (M.layerInfo(S.doc).list.length > 1 || onSelected || isCard)) {
+        // spec 20261211-1911-canvas-frame-style-icon-frame D2 / D4: フレーム（名前・角のアイコン — 枠の中の何も無い所は今までどおり）・アイコンの上も、
+        // 選んでいなくてもそれを選んで縦のメニュー（見た目の項目・フレームにする — カードと同じ）
+        var styled = !!(hit && (hit.type === 'frame' || M.isIconImage(hit)));
+        if (hit && (M.layerInfo(S.doc).list.length > 1 || onSelected || isCard || styled)) {
             if (!S.selected[itemId]) { setSelection([itemId], []); }
             var entries = openMenuEntries();
+            var looks = styleMenuEntries(clientX, clientY);
+            if (looks.length) {
+                if (entries.length) { entries.push({ sep: true }); }
+                entries = entries.concat(looks);
+            }
             if (entries.length) { entries.push({ sep: true }); }
             entries.push({ id: 'place-link', icon: 'link', label: msg('canvasPlaceLink', 'Place link…'), action: function () { openLinkPicker(target); } });
             var shots = exportImageChoices();
@@ -3484,6 +3922,13 @@
         closeLinkPicker(false);
         S.dom.palettePop.hidden = true;
         showEdgeStylePop(false);
+        // spec 20261211-1925-canvas-line-bend-points D3: 曲がり点の白い丸 = 「点を消す」「形を元に戻す」のメニュー・区間の青い点 = その線のメニュー
+        var bpm = t && t.closest ? t.closest('.canvas-edge-bend, .canvas-edge-bend-mid') : null;
+        if (bpm) {
+            if (bpm.classList.contains('canvas-edge-bend')) { openBendPointMenu(bpm.getAttribute('data-edge-id'), Number(bpm.getAttribute('data-index')), e.clientX, e.clientY); }
+            else { openEdgeMenu(bpm.getAttribute('data-edge-id'), e.clientX, e.clientY); }
+            return;
+        }
         var eg = t && t.closest ? t.closest('.canvas-edge') : null;
         // spec 20261207-1143-canvas-icon-libraries D6: アイコンの名前の上を通る線より名前（アイコンのメニュー）
         var labelItemEl = eg ? iconLabelElUnderEdge(e.clientX, e.clientY) : null;
@@ -3506,6 +3951,9 @@
         closeFloatPop(false);
         cancelShapePick(false);   // 図形の一覧の「選ぶ形」も（元の item が無くなっているかもしれない — spec 20261207-1142-canvas-shapes-uml）
         if (S.dom.edgeStylePop) { showEdgeStylePop(false); }
+        // フレームの「ほかの色…」で選んでいる途中も終わる（OS の色の選び方は閉じられない — そのあとの色・決めた色は塗らない。undo で戻した色を
+        // 決めたときにもう一度塗らない — spec 20261211-1911-canvas-frame-style-icon-frame D2）
+        S.framePick = null;
     }
 
     // ── 選んだものを画像に（spec 20261208-1211-canvas-selection-image）──
@@ -3556,6 +4004,9 @@
         var srcs = [];
         t.items.forEach(function (it) {
             if (it.type === 'image' && typeof it.src === 'string' && R.resolveImageSrc(it.src, '') && srcs.indexOf(it.src) < 0) { srcs.push(it.src); }
+            // spec 20261211-1911-canvas-frame-style-icon-frame D5: フレームの角のアイコンも埋め込む（書き出しの img の data-canvas-src — canvas-render の exportImg）
+            var fic = it.type === 'frame' ? M.frameStyle(it).icon : null;
+            if (fic && R.resolveImageSrc(fic.src, '') && srcs.indexOf(fic.src) < 0) { srcs.push(fic.src); }
         });
         if (!srcs.length || typeof S.host.requestCanvasExportImages !== 'function') {
             setTimeout(function () { if (S === st && S.exportJob === job) { buildExportImage(job, {}); } }, 0);   // 知らせを先に描く
@@ -3761,7 +4212,8 @@
         var d = S.drag;
         if (!d) { return false; }
         if (d.mode === 'move') { return !!d.started; }      // 押しただけ（クリック）では隠さない
-        if (d.mode === 'connect' || d.mode === 'line' || d.mode === 'edge-end') { return !!d.moved; }   // 青丸のクリック（D13）・線を引く・端の丸も同じ
+        // 青丸のクリック（D13）・線を引く・端の丸・曲がり点（spec 20261211-1925-canvas-line-bend-points D3）も同じ
+        if (d.mode === 'connect' || d.mode === 'line' || d.mode === 'edge-end' || d.mode === 'bend') { return !!d.moved; }
         return d.mode !== 'pan';                            // 大きさの変更・範囲選択
     }
 
@@ -3792,6 +4244,8 @@
                 // だけ — Notes の md・page・ビューアで見られる添付）。どちらも 1 つだけ選んでいるとき（FLOAT_SINGLE_OPS）
                 if (id === 'open-tab' && !canOpenInNewTab(items[0])) { return; }
                 if (id === 'open-side' && !sidePanelTarget(items[0])) { return; }
+                // spec 20261211-1911-canvas-frame-style-icon-frame D5: アイコンを外す = 角のアイコン（知っている形 — 描いているもの）のあるフレームを選んでいるとき
+                if (id === 'frame-unicon' && !items.some(function (it) { return !!M.frameStyle(it).icon; })) { return; }
                 if (kinds.every(function (k) { return FLOAT_OPS_BY_KIND[k].indexOf(id) >= 0; })) { out.push(id); }
             });
         });
@@ -3827,6 +4281,25 @@
                 break;
             case 'delete': v.icon = 'trash'; v.label = msg('canvasDelete', 'Delete'); v.danger = true; break;
             case 'rename': v.icon = 'label'; v.label = msg('canvasRenameFrame', 'Rename'); break;
+            // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角（今の角の見本 — 選んだフレームで混ざっていれば最初のフレーム）・色（今の
+            // 線の色の丸 — 線なしなら中の色・どちらも既定なら既定の色）・線の種類。D5: アイコンを外す。D4: アイコンの「フレームにする」
+            case 'frame-corner': {
+                var fc = items.filter(function (it) { return it.type === 'frame'; })[0];
+                v.icon = fc && M.frameStyle(fc).corner === 'square' ? 'cornerSquare' : 'cornerRound';
+                v.label = msg('canvasFrameCorner', 'Corners'); v.popover = true;
+                break;
+            }
+            case 'frame-color': {
+                var ff = items.filter(function (it) { return it.type === 'frame'; })[0], fs = M.frameStyle(ff);
+                // 描いている色（パレットに無い色名は color の色 — canvas-render の frameColorHex。'none' は色の丸にしない）
+                var fsh = R.frameColorHex(fs.stroke, ff), ffh = R.frameColorHex(fs.fill, ff);
+                v.label = msg('canvasColor', 'Color'); v.popover = true;
+                v.swatch = (fsh !== 'none' && fsh) || (ffh !== 'none' && ffh) || '';
+                break;
+            }
+            case 'frame-line': v.icon = 'lineStyle'; v.label = msg('canvasEdgeLineStyle', 'Line style'); v.popover = true; break;
+            case 'frame-unicon': v.icon = 'unicon'; v.label = msg('canvasFrameRemoveIcon', 'Remove icon'); break;
+            case 'to-frame': v.icon = 'toFrame'; v.label = msg('canvasIconToFrame', 'Make into a frame'); break;
             case 'open': v.icon = 'open'; v.label = msg('canvasOpen', 'Open'); break;
             case 'open-tab': v.icon = 'openTab'; v.label = msg('canvasOpenInNewTab', 'Open in new tab'); break;
             // spec 20261211-0047-canvas-sidepanel-open D1 / D2: サイドパネルで開く（Cmd/Ctrl+/ と同じ）
@@ -3846,6 +4319,11 @@
                 // 今の形の icon（選んだ線が混ざっていれば最初の線の形 — 選ぶと選択肢に押した状態が出る）
                 v.icon = ROUTE_ICONS[edges[0] ? M.edgeRoute(edges[0]) : 'straight'] || 'routeStraight';
                 v.label = msg('canvasEdgeRoute', 'Line shape'); v.popover = true;
+                break;
+            case 'edge-bend':
+                // spec 20261211-1925-canvas-line-bend-points D2: 形の決め方（自動 / 手動）— 今の決め方の icon（混ざっていれば最初の線）
+                v.icon = edges[0] && M.isManualEdge(edges[0]) ? 'bendManual' : 'bendAuto';
+                v.label = msg('canvasEdgeBendMode', 'Shape (automatic / manual)'); v.popover = true;
                 break;
             case 'edge-style': v.icon = 'lineStyle'; v.label = msg('canvasEdgeLineStyle', 'Line style'); v.popover = true; break;
             case 'edge-width': v.icon = 'lineWidth'; v.label = msg('canvasEdgeWidth', 'Width'); v.popover = true; break;
@@ -4094,6 +4572,8 @@
             case 'open-side': openInSidePanel(one); break;   // spec 20261211-0047-canvas-sidepanel-open D1
             case 'edge-reverse': reverseSelectedEdges(); break;
             case 'edge-label': startEdgeEdit(edges[0].id); break;
+            case 'frame-unicon': setSelectedFrameStyle({ icon: null }); break;   // spec 20261211-1911-canvas-frame-style-icon-frame D5
+            case 'to-frame': convertIconsToFrames(items.map(function (it) { return it.id; })); break;   // D4
         }
     }
 
@@ -4103,10 +4583,15 @@
         if (op === 'color') { setColor(value); }
         else if (op === 'edge-color') { setEdgeColor(value || null); }
         else if (op === 'edge-route') { setEdgeRoute(value); }
+        else if (op === 'edge-bend') { setEdgeBendMode(value === 'manual'); }   // spec 20261211-1925-canvas-line-bend-points D2
         else if (op === 'edge-style') { setEdgeStroke('style', value); }
         else if (op === 'edge-width') { setEdgeStroke('width', value); }
         else if (op === 'layer') { moveSelectionToLayer(value); }
         else if (op === 'shape') { setShapeKind(value); }                    // spec 20261207-1142-canvas-shapes-uml D6
+        // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角・線の種類・色（値は「欄:色」— frameColorChoices）
+        else if (op === 'frame-corner') { setSelectedFrameStyle({ corner: value }); }
+        else if (op === 'frame-line') { setSelectedFrameStyle({ lineStyle: value }); }
+        else if (op === 'frame-color') { chooseFrameColor(value, floatPanelButton('frame-color')); }
         else if (op === 'edge-start-arrow') { setEdgeEndKind('fromEnd', value); }   // D5
         else if (op === 'edge-end-arrow') { setEdgeEndKind('toEnd', value); }
         else if (op === 'more' && (value === 'copy-image' || value === 'save-image')) {
@@ -4134,12 +4619,23 @@
                 return { value: p.name, label: p.name, swatch: p.hex, pressed: pressedState(colorable, function (it) { return it.color === p.name; }) };
             });
         }
+        // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角（角丸 / 直角）・線の種類（破線 / 実線）・色（まとめて・線・中 — frameColorChoices）
+        if (op === 'frame-corner' || op === 'frame-line') {
+            return frameShapeChoices(op === 'frame-corner' ? 'corner' : 'lineStyle').map(function (o) {
+                return { value: o.value, label: o.label, icon: o.icon, preview: o.preview, pressed: o.pressed };
+            });
+        }
+        if (op === 'frame-color') { return frameColorChoices(); }
         if (op === 'edge-color') {
             return [{ value: '', label: msg('canvasEdgeColorDefault', 'Default color'), swatch: '', pressed: edgeColorState(edges, null) }]
                 .concat(R.palette().map(function (p) { return { value: p.name, label: p.name, swatch: p.hex, pressed: edgeColorState(edges, p.name) }; }));
         }
         if (op === 'edge-route') {
             return edgeRouteChoices().map(function (o) { return { value: o.value, label: o.label, icon: o.icon, pressed: edgeRouteState(edges, o.value) }; });
+        }
+        if (op === 'edge-bend') {
+            // spec 20261211-1925-canvas-line-bend-points D2: 自動 / 手動（押した状態は選んだ線の全部から）
+            return edgeBendChoices().map(function (o) { return { value: o.value, label: o.label, icon: o.icon, pressed: edgeBendState(edges, o.value === 'manual') }; });
         }
         if (op === 'layer') {
             // 移す先のレイヤー（上ほど手前 — 一覧と同じ並び）。名前は文字のまま（text — textContent）
@@ -4183,10 +4679,12 @@
             return;
         }
         var pop = S.dom.floatPop;
-        pop.className = 'canvas-float-pop ' + (op === 'layer' ? 'canvas-float-pop--layers' : op === 'more' ? 'canvas-float-pop--layers canvas-float-pop--more'
+        // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの色（3 つの見出し + 12 列）・角 / 線の種類（線の種類と同じ並び）
+        var frameKind = op === 'frame-color' ? 'canvas-float-pop--frame-colors' : (op === 'frame-corner' || op === 'frame-line' ? 'canvas-float-pop--strokes' : null);
+        pop.className = 'canvas-float-pop ' + (frameKind || (op === 'layer' ? 'canvas-float-pop--layers' : op === 'more' ? 'canvas-float-pop--layers canvas-float-pop--more'
             : (op === 'shape' ? 'canvas-float-pop--shapes'
                 : (op === 'edge-start-arrow' || op === 'edge-end-arrow' ? 'canvas-float-pop--heads'
-                    : (op === 'edge-style' || op === 'edge-width' || op === 'edge-route' ? 'canvas-float-pop--strokes' : 'canvas-float-pop--colors'))));
+                    : (op === 'edge-style' || op === 'edge-width' || op === 'edge-route' || op === 'edge-bend' ? 'canvas-float-pop--strokes' : 'canvas-float-pop--colors')))));
         pop.setAttribute('aria-label', trigger.getAttribute('aria-label') || '');
         pop.setAttribute('data-float-pop', op);
         floatPopChoices(op).forEach(function (c) {
@@ -4197,12 +4695,15 @@
                 pop.appendChild(hd);
                 return;
             }
+            // 列をそろえる空き（フレームの「まとめて」には透明が無い — 押せない・←→ で止まらない）
+            if (c.spacer) { pop.appendChild(el('span', 'canvas-float-pop-spacer', { 'aria-hidden': 'true' })); return; }
             var swatch = c.swatch !== undefined;
             var attrs = { type: 'button', tabindex: '-1', 'data-float-value': c.value, title: c.label, 'aria-label': c.label };
             // 押した状態は切り替えの選択肢だけ（実行する操作 — 「…」の画像に — は持たない。el は undefined も文字にするので入れない）
             if (c.pressed !== undefined) { attrs['aria-pressed'] = c.pressed; }
-            var b = el('button', 'canvas-float-option' + (swatch ? ' canvas-float-swatch' + (c.swatch ? '' : ' canvas-float-swatch--default') : '') +
-                (c.text !== undefined ? ' canvas-float-option--text' : ''), attrs);
+            // swatchKind = 色の見本でない丸（透明・ほかの色…・元に戻す — spec 20261211-1911-canvas-frame-style-icon-frame D2。canvas.css の .canvas-swatch--*）
+            var b = el('button', 'canvas-float-option' + (swatch ? ' canvas-float-swatch' + (c.swatch || c.swatchKind ? '' : ' canvas-float-swatch--default') : '') +
+                (c.swatchKind ? ' canvas-swatch--' + c.swatchKind : '') + (c.text !== undefined ? ' canvas-float-option--text' : ''), attrs);
             if (swatch && c.swatch) { b.style.background = c.swatch; }
             if (c.preview) { b.appendChild(strokePreview(c.preview[0], c.preview[1])); }
             if (c.icon) { b.appendChild(iconEl(c.icon)); }   // 線の形（spec 20261207-1140-canvas-lines D6）
@@ -5591,7 +6092,7 @@
     }
 
     /**
-     * 一覧の中のキー。検索欄: ↓ = 最初の見本へ、Enter = 最初の見本を置く、Esc = 選ぶ形をやめる / canvas へ。文字の入力・カーソル移動・
+     * 一覧の中のキー。検索欄: ↓ / Enter = 最初の見本へ（選ぶだけ — 置かない）、Esc = 選ぶ形をやめる / canvas へ。文字の入力・カーソル移動・
      * 文字の undo / コピーは検索欄のもの（canvas にも外にも流さない）、アプリのショートカット（Cmd+W・Ctrl+Tab・F1 など）は外へ通す。
      * 見本の上: ←→ = 前 / 次、↑↓ = 画面で上 / 下の行のいちばん近い見本（tileInNextRow — いちばん上の行の ↑ は検索欄）、Home / End、
      * Enter / Space = 置く（ボタンの押下）、Esc = 検索欄と同じ。選ぶ形の間の Tab は一覧の中を回る（shapesPanelFocusables）。
@@ -5623,10 +6124,12 @@
                 if (first) { consumeKey(e); setShapeRoving(first); first.focus({ preventScroll: true }); } else { e.stopPropagation(); }
                 return;
             }
+            // Enter は最初の見本を選ぶだけ（青い枠 — ↓ と同じ）。置くのは選んだ見本の上の Enter（選んでいない見本を黙って置かない —
+            // 2026-12-11 ユーザー指摘: 打って Enter で一番上のアイコンが置かれていた）
             if (k === 'Enter') {
                 consumeKey(e);
                 var top = shapeTiles(true)[0];
-                if (top) { choosePaletteTile(top, null); S.dom.root.focus({ preventScroll: true }); }
+                if (top) { setShapeRoving(top); top.focus({ preventScroll: true }); }
                 return;
             }
             var appMod = IS_MAC ? e.metaKey : e.ctrlKey, key = String(k || '').toLowerCase();
@@ -5769,6 +6272,10 @@
         // 返さず、選んでいる item を押したのに何も無い所の範囲選択になって選択が外れる）
         if (t && t.isConnected === false && document.elementFromPoint) { t = document.elementFromPoint(e.clientX, e.clientY) || t; }
 
+        // spec 20261211-1925-canvas-line-bend-points D3: 手動の線の曲がり点の白い丸・区間の真ん中の青い点（線を引くモードの間は出さない）
+        var bhd = !S.lineMode && t.closest && t.closest('.canvas-edge-bend, .canvas-edge-bend-mid');
+        if (bhd && !S.readOnly && startBendDrag(e, bhd)) { capture(e); return; }
+
         // spec 20261207-1140-canvas-lines D5: 選んだ線の端の丸 — 付け直し・引きはがし。線を引くモードの間は丸を出さない（押しても
         // 下の線を引く — 前の線の端から続けて引ける）。押した時の線の端（画面の位置）を覚える — そこへ戻して離したら変えない
         var ehd = !S.lineMode && t.closest && t.closest('.canvas-edge-handle');
@@ -5778,14 +6285,20 @@
             var hwhich = ehd.getAttribute('data-end') === 'from' ? 'from' : 'to';
             var hgeo = R.edgeGeometries(S.doc)[hid];
             var hend = hgeo ? toClient(hwhich === 'from' ? { x: hgeo.x1, y: hgeo.y1 } : { x: hgeo.x2, y: hgeo.y2 }) : { x: e.clientX, y: e.clientY };
-            S.drag = { mode: 'edge-end', id: hid, which: hwhich, sx: e.clientX, sy: e.clientY, ex: hend.x, ey: hend.y, moved: false };
+            // spec 20261211-1333-canvas-line-to-line: 吸い付く先の線（押した時の形 — 動かす間 doc は変わらない）。この線とこの線に付いている線
+            // （間を挟んでも）には付けない（輪 — D2）。線に付いた端は押した時から決め直す（D3 — 動かしている端に付いた線も付いていく）
+            S.drag = { mode: 'edge-end', id: hid, which: hwhich, sx: e.clientX, sy: e.clientY, ex: hend.x, ey: hend.y, moved: false,
+                snap: lineSnapCache(), exclude: M.lineDependents(S.doc, hid), lineBase: M.captureLineEnds(S.doc) };
             capture(e);
             return;
         }
-        // D4: 線を引くモード — どこから押しても線を引き始める（item の上なら付く）
+        // D4: 線を引くモード — どこから押しても線を引き始める（item の上なら付く。spec 20261211-1333-canvas-line-to-line D2: 線の近くなら
+        // 始点もその線に付く — Option を押していれば付かない）
         if (S.lineMode && !S.readOnly) {
             e.preventDefault();
-            S.drag = { mode: 'line', sx: e.clientX, sy: e.clientY, moved: false, start: lineEndAt(e.clientX, e.clientY, null) };
+            var lsnap = lineSnapCache();
+            S.drag = { mode: 'line', sx: e.clientX, sy: e.clientY, moved: false, snap: lsnap,
+                start: lineEndAt(e.clientX, e.clientY, null, undefined, null, { alt: e.altKey, cache: lsnap }) };
             capture(e);
             return;
         }
@@ -5797,7 +6310,8 @@
         if (llit && M.isLifeline(llit)) {
             e.preventDefault();
             S.drag = { mode: 'resize', dir: 's', id: llit.id, sx: e.clientX, sy: e.clientY,
-                orig: { x: llit.x, y: llit.y, w: llit.w, h: llit.h }, ends: M.lifelineEndOffsets(S.doc, llit.id), acts: lifelineActsToFollow(llit), before: snapshot() };
+                orig: { x: llit.x, y: llit.y, w: llit.w, h: llit.h }, ends: M.lifelineEndOffsets(S.doc, llit.id), acts: lifelineActsToFollow(llit), before: snapshot(),
+                lineBase: M.captureLineEnds(S.doc) };   // spec 20261211-1333-canvas-line-to-line D3（線に付いた端 — 大きさを変えるたびにここから）
             capture(e);
             updateFloatPanel();
             return;
@@ -5810,7 +6324,7 @@
                 e.preventDefault();
                 var onLine = M.activationLifeline(S.doc, rit);
                 S.drag = { mode: 'resize', dir: rh.getAttribute('data-dir'), id: rid, sx: e.clientX, sy: e.clientY,
-                    orig: { x: rit.x, y: rit.y, w: rit.w, h: rit.h }, before: snapshot(),
+                    orig: { x: rit.x, y: rit.y, w: rit.w, h: rit.h }, before: snapshot(), lineBase: M.captureLineEnds(S.doc),
                     // 生存線は大きさを変えても付いた線の端を world の同じ高さに・付いている実行中の箱を点線の上に（spec 20261207-1142-canvas-shapes-uml D4）
                     ends: M.isLifeline(rit) ? M.lifelineEndOffsets(S.doc, rid) : null, acts: M.isLifeline(rit) ? lifelineActsToFollow(rit) : null,
                     // 点線に付いた実行中の箱は、大きさを変える間も真ん中を点線の上に（幅は左右に同じだけ — 生存線から外れない）
@@ -5825,9 +6339,10 @@
             e.preventDefault();
             // round2 D12 / D13: どの辺の青丸か（クリックだけならその向きに足す候補を、この青丸の横に出す — onPointerUp）
             var hr = ch.getBoundingClientRect();
+            // spec 20261211-1333-canvas-line-to-line D2: 青丸から引く線も、別の線の近くで離すとその線に付く（吸い付く先の線は押した時の形）
             S.drag = { mode: 'connect', from: ch.getAttribute('data-id'), side: ch.getAttribute('data-side') || 'right',
                 handleRect: { left: hr.left, top: hr.top, right: hr.right, bottom: hr.bottom },
-                sx: e.clientX, sy: e.clientY, moved: false };
+                sx: e.clientX, sy: e.clientY, moved: false, snap: lineSnapCache() };
             capture(e);
             return;
         }
@@ -6014,6 +6529,17 @@
         S.drag.snapAct = M.isActivation(only) ? only.id : null;
     }
 
+    /**
+     * spec 20261211-1333-canvas-line-to-line D4: 動かす線（ids）の線に付いた端の滑り（正典 CanvasModel.settleLineEnds の slide — 付いた端を、
+     * 動かし始めた所 + (dx, dy) にいちばん近い相手の線の上へ。線に付いた端の無い線は settleLineEnds が数えない）
+     */
+    function slideOf(ids, dx, dy) {
+        if (!ids || !ids.length) { return null; }
+        var out = {};
+        ids.forEach(function (id) { out[id] = { dx: dx, dy: dy }; });
+        return out;
+    }
+
     /** 線（ids）の点の端の今の位置（{ 線の id: { from?, to? } } — CanvasModel.moveEdges の base: 置き直しても端数が積もらない） */
     function edgePointBase(ids) {
         var base = {};
@@ -6043,8 +6569,9 @@
     /**
      * D1: Shift で動かす item（押したもの — d.primary）に付いた線のうち、もう片方の端が動かないもの（一緒に動く item・線ごと動く線・
      * 自分へのループ・描かない線 — 非表示のレイヤー — は数えない）。端の基準の点（正典 CanvasModel.edgeEndRefs — 付く位置・中心・生存線の
-     * 点線の上・点）を、primary の側は item の左上からのずれ（動かしても変わらない）、相手の側は world の点で持つ。最初に Shift で動かした
-     * ときに 1 度だけ求める
+     * 点線の上・点）を、primary の側は item の左上からのずれ（動かしても変わらない）、相手の側は world の点で持つ。相手の側は見えている端の
+     * 区間の向こうの点（正典 edgeEndNeighbor — 手動の線は隣の曲がり点: spec 20261211-1925-canvas-line-bend-points D3。ほかはもう片方の端）。
+     * 最初に Shift で動かしたときに 1 度だけ求める
      */
     function straightenLinks(d) {
         if (d.links) { return d.links; }
@@ -6062,7 +6589,7 @@
                 var other = f === pid ? t : f;
                 if (other && moving[other]) { return; }       // 相手も一緒に動く（線の向きは変わらない）
                 var refs = M.edgeEndRefs(S.doc, e);
-                var mine = f === pid ? refs.from : refs.to, theirs = f === pid ? refs.to : refs.from;
+                var mine = f === pid ? refs.from : refs.to, theirs = M.edgeEndNeighbor(S.doc, e, f === pid ? 'from' : 'to');
                 if (mine && theirs) { links.push({ ox: mine.x - p.x, oy: mine.y - p.y, qx: theirs.x, qy: theirs.y }); }
             });
         }
@@ -6151,10 +6678,13 @@
      * Shift を押した・離した（D1〜D3）: 動かしている・線を引いている・端の丸を動かしている途中なら、最後のポインタの位置で置き直す（マウスを
      * 動かさなくても吸い付く・戻る）。キーは止めない（修飾キーだけ — 外へ通す。L-20261202-key-routing-across-panes）
      */
-    function refreshShiftDrag(shift) {
+    function refreshShiftDrag(shift, alt) {
         var d = S.drag;
-        if (!d || typeof d.lastX !== 'number' || (d.mode !== 'move' && d.mode !== 'line' && d.mode !== 'edge-end')) { return; }
-        onPointerMove({ clientX: d.lastX, clientY: d.lastY, shiftKey: !!shift });
+        // spec 20261211-1925-canvas-line-bend-points D3: 曲がり点のドラッグも（Shift で 0°・45°・90° にそろえる）
+        if (!d || typeof d.lastX !== 'number' || (d.mode !== 'move' && d.mode !== 'line' && d.mode !== 'edge-end' && d.mode !== 'connect' && d.mode !== 'bend')) { return; }
+        // alt = Option（spec 20261211-1333-canvas-line-to-line D2 — 押している間は線に吸い付かない。押した・離したときも置き直す。青丸の
+        // ドラッグも — Shift は青丸では効かない）
+        onPointerMove({ clientX: d.lastX, clientY: d.lastY, shiftKey: !!shift, altKey: !!alt });
     }
 
     /**
@@ -6163,9 +6693,12 @@
      * 点（自分へのループは作らない — 呼ぶ側が「線にならない」として引かない・変えない: degenerateLine）。stickId（端の丸の、元の端が
      * 付いていた item）の箱のすぐ外（画面で EDGE_END_STICK 以内）で、ほかの item の上でもなければ、その item に付く（割合は縁に丸める —
      * 縁に沿って動かした端が、縁の内か外かで付いたり外れたりしない）。el = 付く item の要素（印を付ける）。
-     * at = (cx, cy) の world の点（Shift で角度を吸い付けた点 — spec 20261208-1204-canvas-shift-straighten D3。点の端は 1px に丸めずにこの点）
+     * at = (cx, cy) の world の点（Shift で角度を吸い付けた点 — spec 20261208-1204-canvas-shift-straighten D3。点の端は 1px に丸めずにこの点）。
+     * spec 20261211-1333-canvas-line-to-line D2: item の上でも元の item のすぐ外でもなく、別の線の近くなら、その線に付く端（{ on: { edge, t },
+     * point: 付く所, line: lineTargetAt の返り値 — 強調と丸 }）。opts = { alt（Option — 線に吸い付かない）, exclude（付けない線 — 輪）,
+     * ray（Shift: { ref } — もう片方の端の基準の点から at の向きの直線と線の交わる所）, cache（lineSnapCache） }。opts が無ければ線には付けない
      */
-    function lineEndAt(cx, cy, exceptId, stickId, at) {
+    function lineEndAt(cx, cy, exceptId, stickId, at, opts) {
         var w = at || toWorld(cx, cy);
         var n = connectTargetAt(cx, cy, null);
         var it = n ? M.findItem(S.doc, n.getAttribute('data-id')) : null;
@@ -6179,7 +6712,64 @@
                 return { item: st.id, anchor: M.anchorAt(st, w.x, w.y), point: null, el: S.itemCache[st.id] ? S.itemCache[st.id].el : null };
             }
         }
+        // item の上（もう片方の端の item — 線にならない）では線に付けない（図形が先）
+        var hit = !it && opts && !opts.alt ? lineTargetAt(w, opts) : null;
+        // spec 20261211-1925-canvas-line-bend-points D6: 相手の線の端に付けた端は end（相手の線のその端が動けば一緒に動く — 正典 settleLineEnds）
+        if (hit) { return { item: null, anchor: null, point: { x: hit.x, y: hit.y }, on: hit.end ? { edge: hit.edge, t: hit.t, end: true } : { edge: hit.edge, t: hit.t }, el: null, line: hit }; }
         return { item: null, anchor: null, point: at ? { x: at.x, y: at.y } : { x: Math.round(w.x), y: Math.round(w.y) }, el: null };
+    }
+
+    /**
+     * spec 20261211-1333-canvas-line-to-line D2: 吸い付く先の候補の線（線を引く・端の丸のドラッグを始めたときに 1 度 — その間 doc は変わらない）:
+     * 見えていて選べるレイヤーの線（canPick — 非表示のレイヤーの線は形が無い・ロックのレイヤーの線は選べない）の形と範囲
+     */
+    function lineSnapCache() {
+        var geoms = R.edgeGeometries(S.doc), info = M.layerInfo(S.doc), list = [];
+        S.doc.edges.forEach(function (e) {
+            var g = e ? geoms[e.id] : null;
+            if (!g || !canPick(info, e)) { return; }
+            list.push({ id: String(e.id), geo: g, bounds: M.edgeBounds(g), layerIndex: M.layerIndexOf(info, e) });
+        });
+        return { list: list };
+    }
+
+    /**
+     * spec 20261211-1333-canvas-line-to-line D2: world の点 w の近くの線に付く所 { edge, t, x, y, dist }（無ければ null）。候補は opts.cache
+     * （lineSnapCache — 無ければ今の doc から）のうち opts.exclude（端を動かしている線と、それに — 間を挟んでも — 付いている線: 付けると輪に
+     * なる）でないもの。いちばん近い所が画面で LINE_SNAP_PX 以内の、いちばん近い線（形の上のいちばん近い所 — 正典 CanvasModel.edgeShapeNearest）。
+     * opts.ray（Shift — { ref }: もう片方の端の基準の点。w = 角度をそろえた点）: ref から w の向きの半直線と線の交わる所（edgeShapeRayHits）の
+     * うち、w から画面で LINE_SNAP_PX 以内のもの（無ければ付けない — 角度が先）。付く所の上にロックの item が描かれていれば付けない（lockedCoverAt）
+     */
+    function lineTargetAt(w, opts) {
+        var cache = opts.cache || lineSnapCache(), tol = LINE_SNAP_PX / S.view.scale, best = null;
+        var ref = opts.ray && opts.ray.ref ? opts.ray.ref : null, ux = ref ? w.x - ref.x : 0, uy = ref ? w.y - ref.y : 0;
+        if (ref && !(ux * ux + uy * uy > 1e-12)) { return null; }
+        cache.list.forEach(function (c) {
+            if (opts.exclude && opts.exclude[c.id]) { return; }
+            var b = c.bounds;
+            if (!b || w.x < b.minX - tol || w.x > b.maxX + tol || w.y < b.minY - tol || w.y > b.maxY + tol) { return; }
+            var h = null;
+            if (ref) {
+                // spec 20261211-1925-canvas-line-bend-points D6: Shift は角度が先（丸めない）— 交わる所がちょうど相手の線の端なら端に付けた端
+                M.edgeShapeRayHits(c.geo, ref.x, ref.y, ux, uy).forEach(function (r) {
+                    var dd = Math.sqrt((r.x - w.x) * (r.x - w.x) + (r.y - w.y) * (r.y - w.y));
+                    if (dd <= tol && (!h || dd < h.dist)) { h = { t: r.t, x: r.x, y: r.y, dist: dd, end: r.t === 0 || r.t === 1 }; }
+                });
+            } else {
+                var q = M.edgeShapeNearest(c.geo, w.x, w.y);
+                if (q && q.dist <= tol) { h = q; }
+                // spec 20261211-1925-canvas-line-bend-points D6（spec 20261211-1333-canvas-line-to-line の問い (a)）: 相手の線の端（始点・終点）の近く
+                // （画面で LINE_SNAP_PX 以内）なら、その端に付ける（t を 0 / 1 に丸め、端に付けた印 — 相手の線のその端が動けば一緒に動く）
+                [[0, c.geo.x1, c.geo.y1], [1, c.geo.x2, c.geo.y2]].forEach(function (k) {
+                    var de = Math.sqrt((k[1] - w.x) * (k[1] - w.x) + (k[2] - w.y) * (k[2] - w.y));
+                    if (de <= tol && (!h || !h.end || de < h.dist)) { h = { t: k[0], x: k[1], y: k[2], dist: de, end: true }; }
+                });
+            }
+            if (h && (!best || h.dist < best.dist)) { best = { edge: c.id, t: h.t, x: h.x, y: h.y, dist: h.dist, layerIndex: c.layerIndex, end: !!h.end }; }
+        });
+        if (!best) { return null; }
+        var sc = toClient(best);
+        return lockedCoverAt(sc.x, sc.y, best.layerIndex) ? null : best;
     }
 
     /** 形（正典 CanvasModel.edgePathPoints — 曲線は 16 に分ける）の長さ（world） */
@@ -6226,24 +6816,36 @@
      * 次のときは変えない（change: false — 元の端のまま）: viewport の外・ミニマップの上（inCanvasArea）・押した所か元の端から画面で
      * EDGE_END_DRAG_THRESHOLD 未満（押しただけの揺れ — 丸は item の縁の上にある）・線にならない（もう片方の端の item の上・その箱の中の
      * 点・短すぎる — degenerateLine）。元の端が付いていた item のすぐ外で離したら、その item に付いたまま（lineEndAt の stickId）。
-     * shift（spec 20261208-1204-canvas-shift-straighten D3）: もう片方の端の基準の点から見た角度を 0°・45°・90°… に吸い付けた点で離したのと
-     * 同じ（押しただけの揺れはポインタのままで見る）
+     * shift（spec 20261208-1204-canvas-shift-straighten D3）: もう片方の端の基準の点（手動の線は隣の曲がり点 — 見えている端の区間の向こう: 正典
+     * edgeEndNeighbor・spec 20261211-1925-canvas-line-bend-points D3）から見た角度を 0°・45°・90°… に吸い付けた点で離したのと同じ（押しただけの
+     * 揺れはポインタのままで見る）。
+     * spec 20261211-1333-canvas-line-to-line D2: 別の線の近く（Option を押していなければ）ならその線に付く（Shift なら角度をそろえた向きの
+     * 直線と交わる所 — lineEndAt の opts）。この線と、この線に付いている線（間を挟んでも — d.exclude）には付けない（輪）。動かしている端に
+     * 付いた線の端も付いていく（D3 — 押した時から決め直す: d.lineBase。写しの中で）
      * @returns {{ doc, end, change } | null} doc = 線だけ写して付け替えた中身（変えないときは S.doc）・end = lineEndAt の返り値
      */
-    function edgeEndPreview(d, cx, cy, shift) {
+    function edgeEndPreview(d, cx, cy, shift, alt) {
         var e = M.findEdge(S.doc, d.id);
         if (!e) { return null; }
         var keep = { doc: S.doc, end: null, change: false };
         var near = function (px, py, x, y) { return Math.sqrt((px - x) * (px - x) + (py - y) * (py - y)) < EDGE_END_DRAG_THRESHOLD; };
         if (near(cx, cy, d.sx, d.sy)) { return keep; }
-        var at = shift ? snapAngleWorld(M.edgeEndRefs(S.doc, e)[d.which === 'from' ? 'to' : 'from'], toWorld(cx, cy)) : null;
+        var ref = shift ? M.edgeEndNeighbor(S.doc, e, d.which) : null;
+        var at = shift ? snapAngleWorld(ref, toWorld(cx, cy)) : null;
         if (at) { var ac = toClient(at); cx = ac.x; cy = ac.y; }
         if (!inCanvasArea(cx, cy) || near(cx, cy, d.ex, d.ey)) { return keep; }
         var idOf = function (w) { var v = e[w]; return M.isPointEnd(e, w) || v === undefined || v === null || v === '' ? null : String(v); };
-        var end = lineEndAt(cx, cy, idOf(d.which === 'from' ? 'to' : 'from'), idOf(d.which), at);
-        var tmp = { version: S.doc.version, id: S.doc.id, items: S.doc.items, edges: S.doc.edges.map(function (x) { return x.id === d.id ? M.clone(x) : x; }), layers: S.doc.layers };
-        var ne = M.setEdgeEnd(tmp, d.id, d.which, end.item ? { item: end.item, anchor: end.anchor } : { point: end.point });
+        var end = lineEndAt(cx, cy, idOf(d.which === 'from' ? 'to' : 'from'), idOf(d.which), at,
+            { alt: !!alt, exclude: d.exclude, ray: at ? { ref: ref } : null, cache: d.snap });
+        // 写し: この線と、線に付く端を持つ線（決め直すと割合が変わる・外れる — この線に付いた線だけでなく、束のずらしが変わった線に間を挟んで
+        // 付いた線も）を写す（ほかは doc のまま — 描くだけ。離すまで S.doc を変えない — 2026-12-11 レビュー: 写さない線の割合を undo の外で
+        // 書き換えていた）
+        var tmp = { version: S.doc.version, id: S.doc.id, items: S.doc.items, layers: S.doc.layers,
+            // 曲がり点を持つ線も写す（spec 20261211-1925-canvas-line-bend-points D4 — 決め直しが点を書くかもしれない）
+            edges: S.doc.edges.map(function (x) { return x && (x.id === d.id || x.fromOn !== undefined || x.toOn !== undefined || Array.isArray(x.points)) ? M.clone(x) : x; }) };
+        var ne = M.setEdgeEnd(tmp, d.id, d.which, end.on ? { on: end.on } : end.item ? { item: end.item, anchor: end.anchor } : { point: end.point });
         if (!ne || degenerateLine(tmp, ne)) { return keep; }
+        if (d.lineBase) { var kp = {}; kp[d.id] = {}; kp[d.id][d.which] = true; M.settleLineEnds(tmp, d.lineBase, { restart: true, keep: kp }); }
         return { doc: tmp, end: end, change: true };
     }
 
@@ -6266,6 +6868,8 @@
                 if (Math.abs(mdx) < d.threshold && Math.abs(mdy) < d.threshold) { return; }
                 d.started = true;
                 d.before = snapshot();
+                // spec 20261211-1333-canvas-line-to-line D3 / D4: 動かし始めたときの線に付いた端（動かすたびにここから決め直す — 積もらない）
+                d.lineBase = M.captureLineEnds(S.doc);
                 updateFloatPanel();   // 動かしている間は浮くパネルを隠す（round2 D14 — 離した render で戻る）
             }
             var dx = Math.round(mdx / S.view.scale), dy = Math.round(mdy / S.view.scale), guides = null;
@@ -6295,6 +6899,9 @@
                 M.moveEdges(S.doc, d.edgeIds, dx, dy, d.edgeBase);
                 d.applied = { dx: dx, dy: dy };
             }
+            // spec 20261211-1333-canvas-line-to-line: 動かした線の線に付いた端は相手の線に沿って滑り（D4）、ほかの線に付いた端は相手の線の
+            // 両端の動きで決め直す（D3）— どちらも動かし始めたときから
+            if (d.lineBase) { M.settleLineEnds(S.doc, d.lineBase, { restart: true, slide: slideOf(d.edgeIds, dx, dy) }); }
             renderPositions(moved);
             showSnapGuides(guides);
         } else if (d.mode === 'resize') {
@@ -6323,6 +6930,8 @@
             } else {
                 M.updateItem(S.doc, d.id, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
             }
+            // spec 20261211-1333-canvas-line-to-line D3: 大きさを変えた item に付いた線の端が動いた — その線に付いた端を決め直す（変え始めたときから）
+            if (d.lineBase) { M.settleLineEnds(S.doc, d.lineBase, { restart: true }); }
             renderPositions(one);
         } else if (d.mode === 'connect') {
             var from = M.findItem(S.doc, d.from);
@@ -6331,9 +6940,15 @@
                 d.moved = true;
                 updateFloatPanel();   // 矢印を引いている間は浮くパネルを隠す（round2 D14）
             }
-            drawTempLine(from, toWorld(e.clientX, e.clientY));
+            d.lastX = e.clientX;   // Option を押した・離したときに置き直す所（refreshShiftDrag）
+            d.lastY = e.clientY;
             // ミニマップの下・viewport の外の item（見えない）には印を付けない・つながない（inCanvasArea — 線を引く・端の丸と同じ）
-            markConnectTarget(inCanvasArea(e.clientX, e.clientY) ? connectTargetAt(e.clientX, e.clientY, d.from) : null);
+            var cin = inCanvasArea(e.clientX, e.clientY), cit = cin ? connectTargetAt(e.clientX, e.clientY, d.from) : null;
+            // spec 20261211-1333-canvas-line-to-line D2: item の上でなければ、別の線の近く（Option を押していなければ）ならその線に付く（強調と丸。
+            // 仮の線もその所まで — connectLineTarget）
+            var clt = cin && !cit ? connectLineTarget(d, from, e.clientX, e.clientY, e.altKey) : null;
+            drawTempLine(from, clt ? { x: clt.x, y: clt.y } : toWorld(e.clientX, e.clientY));
+            markConnectTarget(cit, clt);
         } else if (d.mode === 'line' || d.mode === 'edge-end') {
             // spec 20261207-1140-canvas-lines D4 / D5: 線を引く・端の丸を動かす（離す所の item に印 — その item に付く）。端の丸は押した所から
             // 画面で EDGE_END_DRAG_THRESHOLD 離れるまでは何もしない（押しただけの揺れ・縁の上の丸を掴んだ手元で付き方を変えない）
@@ -6351,18 +6966,38 @@
                 var lp = lineDragPoint(d, e.clientX, e.clientY, e.shiftKey);
                 // viewport の外・ミニマップの上では引かない（離しても作らない — finishLineDrag）: 仮の線と印を消す
                 if (!inCanvasArea(lp.cx, lp.cy)) { S.dom.tempLine.setAttribute('d', ''); markConnectTarget(null); return; }
-                var en = lineEndAt(lp.cx, lp.cy, d.start.item, undefined, lp.at);
-                drawTempSegment(lineEndRef(d.start), lp.at || toWorld(e.clientX, e.clientY));
-                markConnectTarget(en.el);
+                // spec 20261211-1333-canvas-line-to-line D2: 別の線の近くならその線に付く（強調と丸。仮の線もその所まで）
+                var en = lineDragEnd(d, lp, e.altKey);
+                drawTempSegment(lineEndRef(d.start), en.on ? en.point : (lp.at || toWorld(e.clientX, e.clientY)));
+                markConnectTarget(en.el, en.line);
             } else {
                 // 離したときの形（変えないときは今の形 — edgeEndPreview。Shift なら角度を吸い付けた形 — D3）
-                var pv = edgeEndPreview(d, e.clientX, e.clientY, e.shiftKey);
+                var pv = edgeEndPreview(d, e.clientX, e.clientY, e.shiftKey, e.altKey);
                 if (!pv) { return; }
                 var pc = ctx();
                 drawEdges(pv.doc, pc);
+                // spec 20261211-1333-canvas-line-to-line D2 / D6: 線に付く所の丸を隠さない — 動かしている端の丸は、線に吸い付いている間は出さない
+                // （丸の上に重なる — 2026-12-11 レビュー）
+                if (pv.change && pv.end && pv.end.line) { pc.hideEdgeEnd = { id: d.id, which: d.which }; }
                 R.renderSelectionOverlay(S.dom.overlay, pv.doc, pc);
-                markConnectTarget(pv.change ? pv.end.el : null);
+                markConnectTarget(pv.change ? pv.end.el : null, pv.change ? pv.end.line : null);
             }
+        } else if (d.mode === 'bend') {
+            // spec 20261211-1925-canvas-line-bend-points D3: 曲がり点・区間のドラッグ — 押した所から DRAG_THRESHOLD 動くまでは何もしない。
+            // 離すまでは写しで描く（区間の青い点は出さない — 動かしている形に合わせて離した後に出し直す）
+            d.lastX = e.clientX;   // Shift を押した・離したときに置き直す所（refreshShiftDrag）
+            d.lastY = e.clientY;
+            if (!d.moved) {
+                if (Math.abs(e.clientX - d.sx) < DRAG_THRESHOLD && Math.abs(e.clientY - d.sy) < DRAG_THRESHOLD) { return; }
+                d.moved = true;
+                updateFloatPanel();   // 動かしている間は浮くパネルを隠す（round2 D14）
+            }
+            var bdoc = bendPreviewDoc(d, e.clientX, e.clientY, e.shiftKey);
+            if (!bdoc) { return; }
+            var bc = ctx();
+            bc.hideBendMids = true;
+            drawEdges(bdoc, bc);
+            R.renderSelectionOverlay(S.dom.overlay, bdoc, bc);
         } else if (d.mode === 'rubber') {
             var r = viewportRect();
             var x1 = Math.min(d.sx, e.clientX) - r.left, y1 = Math.min(d.sy, e.clientY) - r.top;
@@ -6407,10 +7042,26 @@
         return null;
     }
 
-    function markConnectTarget(n) {
+    /**
+     * つなぐ先の印: n = 付く item の要素（無ければ null）。line = 付く線の所（spec 20261211-1333-canvas-line-to-line D2 / D6 — lineTargetAt の
+     * { edge, x, y }）: その線を強調し、付く所に小さな丸（近づけている間だけ — つないだ所に印は残さない）。どちらも null で消す
+     */
+    function markConnectTarget(n, line) {
         var prev = S.dom.itemsLayer.querySelectorAll('.canvas-item--connect-target');
         for (var i = 0; i < prev.length; i++) { if (prev[i] !== n) { prev[i].classList.remove('canvas-item--connect-target'); } }
         if (n) { n.classList.add('canvas-item--connect-target'); }
+        var g0 = S.dom.edgeLayers[0] && S.dom.edgeLayers[0].group;
+        var gEl = line ? R.edgeElementOf(g0, line.edge) : null;
+        var prevE = S.dom.world.querySelectorAll('.canvas-edge--connect-target');
+        for (var j = 0; j < prevE.length; j++) { if (prevE[j] !== gEl) { prevE[j].classList.remove('canvas-edge--connect-target'); } }
+        if (gEl) { gEl.classList.add('canvas-edge--connect-target'); }
+        var dot = S.dom.lineSnapDot;
+        if (!dot) { return; }
+        if (!line) { if (dot.getAttribute('display') !== 'none') { dot.setAttribute('display', 'none'); } return; }
+        dot.setAttribute('cx', String(line.x));
+        dot.setAttribute('cy', String(line.y));
+        dot.setAttribute('r', String(LINE_SNAP_DOT_PX / S.view.scale));
+        dot.removeAttribute('display');
     }
 
     function onPointerUp(e) {
@@ -6432,6 +7083,8 @@
             finishLineDrag(d, e);
         } else if (d.mode === 'edge-end') {
             finishEdgeEndDrag(d, e);
+        } else if (d.mode === 'bend') {
+            finishBendDrag(d, e);   // spec 20261211-1925-canvas-line-bend-points D3（1 回の undo）
         } else if (d.mode === 'resize') {
             finishDirectChange(d.before);
         } else if (d.mode === 'connect') {
@@ -6446,11 +7099,26 @@
                 }
             } else {
                 var target = inCanvasArea(e.clientX, e.clientY) ? connectTargetAt(e.clientX, e.clientY, d.from) : null;
+                var fromIt = M.findItem(S.doc, d.from);
+                // spec 20261211-1333-canvas-line-to-line D2: item の上でなく線の近くで離した — その線に付けて引く（item の上で離したときと同じく
+                // 候補は出さない。1 回の undo。Option を押していれば線には付けない — 今までどおり候補）
+                var lineHit = !target && fromIt && e.type === 'pointerup' && inCanvasArea(e.clientX, e.clientY) ? connectLineTarget(d, fromIt, e.clientX, e.clientY, e.altKey) : null;
                 if (target) {
                     var to = target.getAttribute('data-id'), at = toWorld(e.clientX, e.clientY);
                     // 生存線へは離した高さに付く（spec 20261207-1142-canvas-shapes-uml D4 — ほかは今までどおり中心どうし）
                     var edge = change(function () { return M.addEdge(S.doc, d.from, to, lifelineAnchors(M.findItem(S.doc, d.from), M.findItem(S.doc, to), at)); });
                     if (edge) { setSelection([], [edge.id]); }
+                } else if (lineHit) {
+                    var lineEdge = change(function () {
+                        var lf = M.findItem(S.doc, d.from);
+                        if (!lf) { return null; }
+                        // 元が生存線なら付く所の高さの点線から（候補の「線だけ」と同じ — lifelineAnchors）
+                        var lprops = lifelineAnchors(lf, null, { x: lineHit.x, y: lineHit.y });
+                        lprops.toOn = lineHit.end ? { edge: lineHit.edge, t: lineHit.t, end: true } : { edge: lineHit.edge, t: lineHit.t };   // D6 の端の印も
+                        lprops.toPoint = { x: lineHit.x, y: lineHit.y };
+                        return M.addEdge(S.doc, d.from, null, lprops);
+                    });
+                    if (lineEdge) { setSelection([], [lineEdge.id]); }
                 } else if (e.type === 'pointerup' && connectMenuAllowedAt(d, e.clientX, e.clientY)) {
                     // 何もない所で離した: そこに作るものの候補を出す（選ぶまで何も作らない。仮の線は出したまま）
                     openConnectMenu(d.from, e.clientX, e.clientY);
@@ -6476,11 +7144,31 @@
         // spec 20261208-1204-canvas-shift-straighten D3: Shift で離したら、始点から見た角度を 0°・45°・90°… に吸い付けた点で離したのと同じ
         var lp = lineDragPoint(d, e.clientX, e.clientY, e.shiftKey);
         if (!inCanvasArea(lp.cx, lp.cy)) { return; }
-        var st = d.start, en = lineEndAt(lp.cx, lp.cy, st.item, undefined, lp.at);
-        var props = { fromAnchor: st.anchor, fromPoint: st.point, toAnchor: en.anchor, toPoint: en.point };
+        // spec 20261211-1333-canvas-line-to-line D2: 始点・終点が線の近くならその線に付く（fromOn / toOn — 正典 CanvasModel.addEdge が点も書く）
+        var st = d.start, en = lineDragEnd(d, lp, e.altKey);
+        var props = { fromAnchor: st.anchor, fromPoint: st.point, fromOn: st.on || null, toAnchor: en.anchor, toPoint: en.point, toOn: en.on || null };
         if (degenerateLine(S.doc, M.createEdge(st.item, en.item, props))) { return; }
         var edge = change(function () { return M.addEdge(S.doc, st.item, en.item, props); });
         if (edge) { setSelection([], [edge.id]); }
+    }
+
+    /**
+     * 線を引くモードの今の終点（lineEndAt — 始点の item には付けない。spec 20261211-1333-canvas-line-to-line D2: 線の近くならその線に — Shift
+     * なら始点から角度をそろえた向きの直線が線と交わる所・Option なら線には付けない）。lp = lineDragPoint
+     */
+    function lineDragEnd(d, lp, alt) {
+        return lineEndAt(lp.cx, lp.cy, d.start.item, undefined, lp.at, { alt: !!alt, ray: lp.at ? { ref: lineEndRef(d.start) } : null, cache: d.snap });
+    }
+
+    /**
+     * 青丸のドラッグ（'connect'）の線に付く所（spec 20261211-1333-canvas-line-to-line D2 — 線を引くモード・端の丸と同じ lineTargetAt）: 画面の点
+     * (cx, cy) の近くの線に付く所 { edge, t, x, y } か null。Option を押している・付く所が元の item の見えている所の上（item から自分の中への
+     * 線になる — degenerateLine と同じ）なら付けない。item の上かは呼ぶ側が先に見る（図形が先）
+     */
+    function connectLineTarget(d, from, cx, cy, alt) {
+        if (alt || !from) { return null; }
+        var hit = lineTargetAt(toWorld(cx, cy), { cache: d.snap });
+        return hit && !itemCoversPoint(from, hit.x, hit.y, 0) ? hit : null;
     }
 
     /**
@@ -6491,11 +7179,84 @@
     function finishEdgeEndDrag(d, e) {
         markConnectTarget(null);
         if (!d.moved || e.type !== 'pointerup') { render(); return; }
-        var pv = edgeEndPreview(d, e.clientX, e.clientY, e.shiftKey);   // Shift = 角度を吸い付けた点（spec 20261208-1204-canvas-shift-straighten D3）
+        // Shift = 角度を吸い付けた点（spec 20261208-1204-canvas-shift-straighten D3）・線の近く = その線に（spec 20261211-1333-canvas-line-to-line D2）
+        var pv = edgeEndPreview(d, e.clientX, e.clientY, e.shiftKey, e.altKey);
         if (!pv || !pv.change) { render(); return; }
         change(function () {
-            return M.setEdgeEnd(S.doc, d.id, d.which, pv.end.item ? { item: pv.end.item, anchor: pv.end.anchor } : { point: pv.end.point });
+            var en = pv.end;
+            return M.setEdgeEnd(S.doc, d.id, d.which, en.on ? { on: en.on } : en.item ? { item: en.item, anchor: en.anchor } : { point: en.point });
         });
+    }
+
+    // ── 曲がり点のドラッグ（spec 20261211-1925-canvas-line-bend-points D3 — 形は正典 CanvasModel.setEdgePoints / elbowSegmentPoints）──
+    //   白い丸 = その点を動かす（'move'）・直線 / 曲線の青い点 = そこに点を足して動かす（'insert'）・直角の線の青い点 = その区間を平行に動かす
+    //   （'segment' — 隣の区間が伸び縮みする。端に付いた区間は端の近くに段を足す）。離すまでは写しで描くだけ（S.doc を変えない — Esc で
+    //   元のまま）、離すと 1 回の操作・1 回の undo（change — 線に付いた線は割合のまま形に付いていく）。Shift = 動かす点を隣の点（端は端の
+    //   基準の点 — 正典 edgeEndRefs）から 0°・45°・90° にそろえる（近いほうの隣 — snapAngleWorld）。押しただけ（DRAG_THRESHOLD 未満）は何も
+    //   変えず描き直さない（ダブルクリックの 2 回目が同じ丸に当たる — onDblClick で点を消す）
+
+    /** 白い丸・青い点（el）を押した: 曲がり点のドラッグを始める（手動の線でなければ false — いつもどおり） */
+    function startBendDrag(e, el) {
+        var id = el.getAttribute('data-edge-id'), ed = id !== null ? M.findEdge(S.doc, id) : null;
+        if (!ed || !M.isManualEdge(ed)) { return false; }
+        var geo = R.edgeGeometries(S.doc)[ed.id];
+        if (!geo) { return false; }
+        e.preventDefault();
+        var mid = el.classList.contains('canvas-edge-bend-mid');
+        var kind = !mid ? 'move' : (M.edgeRoute(ed) === 'elbow' ? 'segment' : 'insert');
+        var refs = M.edgeEndRefs(S.doc, ed);
+        S.drag = {
+            mode: 'bend', id: String(ed.id), kind: kind, index: Number(el.getAttribute('data-index')), sx: e.clientX, sy: e.clientY, moved: false,
+            start: toWorld(e.clientX, e.clientY),
+            // 点の写し（この版が知らない欄も — 正典 setEdgePoints が残す。動かす点は x・y だけ変える: bendDragPoints）
+            points: (Array.isArray(ed.points) ? ed.points : []).map(function (p) { var o = M.clone(p); o.x = Number(p.x); o.y = Number(p.y); return o; }),
+            path: geo.kind === 'poly' && Array.isArray(geo.pts) ? geo.pts.map(function (p) { return { x: p.x, y: p.y }; }) : [{ x: geo.x1, y: geo.y1 }, { x: geo.x2, y: geo.y2 }],
+            ends: { from: refs.from || { x: geo.x1, y: geo.y1 }, to: refs.to || { x: geo.x2, y: geo.y2 } }
+        };
+        return true;
+    }
+
+    /** 曲がり点のドラッグの今の点の並び（画面の点 (cx, cy) で離したときの points — 区間が無ければ null） */
+    function bendDragPoints(d, cx, cy, shift) {
+        var w = toWorld(cx, cy);
+        if (d.kind === 'segment') { return M.elbowSegmentPoints(d.path, d.index, Math.round(w.x - d.start.x), Math.round(w.y - d.start.y)); }
+        var pts = d.points.slice(), n = pts.length;
+        if (!(d.index >= 0 && (d.kind === 'insert' ? d.index <= n : d.index < n))) { return null; }
+        // 「端・点…・端」の並び（0 = 始点の側の端・n + 1 = 終点の側の端）。足す点は区間 index（index と index + 1 の間）、動かす点は index + 1 番目
+        var node = function (k) { return k <= 0 ? d.ends.from : (k > n ? d.ends.to : pts[k - 1]); };
+        var prev = node(d.index), next = node(d.index + (d.kind === 'insert' ? 1 : 2));
+        var p = { x: Math.round(w.x), y: Math.round(w.y) };
+        if (shift) {
+            var a = snapAngleWorld(prev, w), b = snapAngleWorld(next, w);
+            var da = a ? Math.hypot(a.x - w.x, a.y - w.y) : Infinity, db = b ? Math.hypot(b.x - w.x, b.y - w.y) : Infinity;
+            if (a || b) { p = da <= db ? a : b; }
+        }
+        if (d.kind === 'insert') { pts.splice(d.index, 0, p); } else { pts[d.index] = Object.assign({}, pts[d.index], p); }
+        return pts;
+    }
+
+    /**
+     * 離すまでの見た目: 線だけ写して点を変えた中身（S.doc は変えない）。区間が無ければ null。直角の線の区間を区間に沿ってだけ動かしている間
+     * （形は変わらない — 正典 elbowSegmentPoints が null）は今の中身のまま
+     */
+    function bendPreviewDoc(d, cx, cy, shift) {
+        var pts = bendDragPoints(d, cx, cy, shift);
+        if (!pts) { return d.kind === 'segment' ? S.doc : null; }
+        var tmp = { version: S.doc.version, id: S.doc.id, items: S.doc.items, layers: S.doc.layers,
+            edges: S.doc.edges.map(function (x) { return x && String(x.id) === d.id ? M.clone(x) : x; }) };
+        return M.setEdgePoints(tmp, d.id, pts) ? tmp : null;
+    }
+
+    /**
+     * 曲がり点を離した: 動かしていれば 1 回の操作で点を変える（1 回の undo）。押しただけ・pointercancel・直角の線の区間を区間に沿ってだけ動かした
+     * （形が変わらない — 2026-12-11 レビュー: 角を焼き込む・同じ点を足す 1 歩を積んでいた）ときは何も変えない
+     */
+    function finishBendDrag(d, e) {
+        if (!d.moved) { return; }   // 押しただけ — 描き直さない（ダブルクリックの 2 回目が同じ丸に当たる）
+        if (e.type !== 'pointerup') { render(); return; }
+        var pts = bendDragPoints(d, e.clientX, e.clientY, e.shiftKey);
+        if (!pts) { render(); return; }
+        change(function () { return M.setEdgePoints(S.doc, d.id, pts); });
     }
 
     /**
@@ -6530,6 +7291,15 @@
 
     function onDblClick(e) {
         if (S.editing && S.editing.el.contains(e.target)) { return; }
+        // spec 20261211-1925-canvas-line-bend-points D3: 曲がり点の白い丸のダブルクリック = その点を消す（1 回の undo）。区間の青い点は何もしない
+        var bpEl = e.target && e.target.closest ? e.target.closest('.canvas-edge-bend, .canvas-edge-bend-mid') : null;
+        if (bpEl) {
+            if (bpEl.classList.contains('canvas-edge-bend')) { deleteBendPoint(bpEl.getAttribute('data-edge-id'), Number(bpEl.getAttribute('data-index'))); }
+            return;
+        }
+        // spec 20261211-1911-canvas-frame-style-icon-frame D3: フレームの角のアイコンは押してもフレームを選ぶだけ（ダブルクリックでも名前を書かない・
+        // 付箋を作らない — 名前を書くのは名前のダブルクリック）
+        if (e.target.closest && e.target.closest('.canvas-frame-badge')) { return; }
         var eg = e.target.closest && e.target.closest('.canvas-edge');
         // spec 20261207-1143-canvas-icon-libraries D6: アイコンの名前の上を通る線より名前（ダブルクリックで名前を書く）
         var labelItemEl = eg ? iconLabelElUnderEdge(e.clientX, e.clientY) : null;
@@ -6590,7 +7360,7 @@
         // 受け口に入る文字が修飾キーと一緒に押したキーのものか（Option+文字 — onTypeBeforeInput は書き始めない。spec 20261208-1200 D1）
         S.typeKeyMod = hasShortcutMod(e);
         // 動かしている・線を引いている途中に Shift を押した: その場で吸い付ける（spec 20261208-1204-canvas-shift-straighten — キーは外へ通す）
-        if (e.key === 'Shift') { refreshShiftDrag(e.shiftKey); }
+        if (e.key === 'Shift' || e.key === 'Alt') { refreshShiftDrag(e.shiftKey, e.altKey); }
         // 押している矢印（Cmd を押したまま 2 つの矢印 = 斜め — round2 D7）。押し続けの repeat の時刻は macOS の「押したまま」の根拠（arrowHeld）
         if (ARROW_DIRS[e.key]) {
             S.arrowsDown[e.key] = true;
@@ -6733,8 +7503,9 @@
             deleteSelection();
             return;
         }
-        // 線を引いている途中・端の丸を動かしている途中（spec 20261207-1140-canvas-lines D4 / D5）の Esc: その線をやめる（何も変えない）
-        if (k === 'Escape' && S.drag && (S.drag.mode === 'line' || S.drag.mode === 'edge-end')) {
+        // 線を引いている途中・端の丸を動かしている途中（spec 20261207-1140-canvas-lines D4 / D5）・曲がり点を動かしている途中（spec
+        // 20261211-1925-canvas-line-bend-points D3 — 離すまで S.doc は変えない）の Esc: その線をやめる（何も変えない — 元のまま）
+        if (k === 'Escape' && S.drag && (S.drag.mode === 'line' || S.drag.mode === 'edge-end' || S.drag.mode === 'bend')) {
             consumeKey(e);
             S.drag = null;
             S.dom.tempLine.setAttribute('d', '');
@@ -6814,18 +7585,28 @@
         if (repeat && km && km.key === key && km.sig === sig && S.undo.length && S.undo[S.undo.length - 1] === km.top) {
             M.moveItems(S.doc, km.ids, dx, dy);
             if (km.edgeIds.length) { M.moveEdges(S.doc, km.edgeIds, dx, dy); }
+            km.total = { dx: km.total.dx + dx, dy: km.total.dy + dy };
+            // spec 20261211-1333-canvas-line-to-line D3 / D4: 押し続けも最初の keydown から決め直す（1 回の undo と同じ — 積もらない）。
+            // 線に付いた端の点も今の位置に書き直す（離したときの snapshot が無い — 中身の点を保存まで古いままにしない: 2026-12-11 レビュー）
+            if (km.lineBase) { M.settleLineEnds(S.doc, km.lineBase, { restart: true, points: true, slide: slideOf(km.edgeIds, km.total.dx, km.total.dy) }); }
             render();
             scheduleSave();
             return;
         }
         var ids = movingIds(), edgeIds = movingEdgeIds();
         var before = snapshot();
+        var lineBase = M.captureLineEnds(S.doc);
         M.moveItems(S.doc, ids, dx, dy);
         if (edgeIds.length) { M.moveEdges(S.doc, edgeIds, dx, dy); }   // 線の点の端（付いた端は item と一緒に）
+        // spec 20261211-1333-canvas-line-to-line: 動かした線の線に付いた端は相手の線に沿って滑り（D4）、ほかは相手の線の両端の動きで（D3）
+        if (lineBase) { M.settleLineEnds(S.doc, lineBase, { restart: true, points: true, slide: slideOf(edgeIds, dx, dy) }); }
+        // 何も変わらなかった（両端とも線に付いた線を、相手の線の向きと直角に — 縦の線どうしの間のメッセージを → など）: undo を積まない
+        // （何も起きない undo を作らない — finishDirectChange と同じ。2026-12-11 レビュー）
+        if (snapshot() === before) { S.keyMove = null; render(); return; }
         pushUndo(before);
         render();
         scheduleSave();
-        S.keyMove = { key: key, sig: sig, top: before, ids: ids, edgeIds: edgeIds };
+        S.keyMove = { key: key, sig: sig, top: before, ids: ids, edgeIds: edgeIds, lineBase: lineBase, total: { dx: dx, dy: dy } };
     }
 
     /**
@@ -6892,7 +7673,7 @@
         // macOS は Cmd を押している間に離したキーの keyup が来ない — Cmd / Ctrl を離したら押している矢印を忘れる
         if (e.key === 'Meta' || e.key === 'Control') { S.arrowsDown = {}; }
         // 動かしている・線を引いている途中に Shift を離した: ポインタのままに戻す（spec 20261208-1204-canvas-shift-straighten）
-        if (e.key === 'Shift') { refreshShiftDrag(e.shiftKey); }
+        if (e.key === 'Shift' || e.key === 'Alt') { refreshShiftDrag(e.shiftKey, e.altKey); }
     }
 
     /** 「リンクを置く」の検索欄・チェックの中の clipboard（文字のコピー・切り取り・貼り付け）は検索欄のもの — canvas の操作にしない */
@@ -7170,7 +7951,8 @@
                 break;
             // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像・コピー / 保存の結果
             case 'canvasExportImages':
-                onExportImages(m);
+                // spec 20261211-1911-canvas-frame-style-icon-frame D4: 「フレームにする」の頼み（アイコンの画像のいちばん多い色）の返事もこの形
+                if (!onIconFrameImages(m)) { onExportImages(m); }
                 break;
             case 'canvasImageExported':
                 onImageExported(m);
@@ -7238,6 +8020,10 @@
         clearTimeout(S.cutFallbackTimer);
         clearTimeout(S.pasteFallbackTimer);
         if (S.exportJob) { clearTimeout(S.exportJob.timer); S.exportJob = null; }   // 作っている途中の画像は送らない
+        // 「フレームにする」で画像を待っているものはやめる（閉じた canvas を変えない — spec 20261211-1911-canvas-frame-style-icon-frame D4）
+        Object.keys(S.iconFrameJobs || {}).forEach(function (k) { clearTimeout(S.iconFrameJobs[k].timer); S.iconFrameJobs[k].done = true; });
+        S.iconFrameJobs = {};
+        S.framePick = null;
         endPaletteDrag();   // 図形の一覧からのドラッグの見本を残さない（spec 20261207-1142-canvas-shapes-uml）
         flushSave();
         S.listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); });
@@ -7320,6 +8106,9 @@
             // spec 20261208-1211-canvas-selection-image（ファイルには入れない）
             exportJob: null,     // 作っている画像 { id, mode, ids, eids, timer, building }（exportSelectionImage — 1 つずつ）
             exportSent: {},      // host へ送った画像の requestId → { mode, scaled, missing }（onImageExported で知らせる）
+            // spec 20261211-1911-canvas-frame-style-icon-frame（ファイルには入れない）
+            framePick: null,     // 「ほかの色…」で選んでいる { part, ids, top }（openFrameColorPicker — 選んでいる途中も 1 回の undo）
+            iconFrameJobs: {},   // 「フレームにする」で画像を待っている requestId → { ids, timer }（convertIconsToFrames → onIconFrameImages）
             resizeObserver: null // viewport の大きさが変わったら浮くパネルを置き直す（Notes の側のパネルの開け閉め）
         };
         S.dom = buildDom(container);

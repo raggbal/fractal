@@ -1616,3 +1616,996 @@ test.describe('canvas-model shapes', () => {
         expect(CM.listSearchEntries(r)).toEqual([{ id: 'a', kind: 'item', text: 'Box' }]);
     });
 });
+
+/**
+ * spec 20261211-1333-canvas-line-to-line — 線の端を別の線につなぐ（D1 の形・D3 の決め直し・D5 の点にする）。
+ * 決まりは線の向き（縦・横・斜め）や形（直線・折れ線・曲線）によらない — 斜めの線・曲線でも確かめる（L-20261211-reference-image-current-vs-target）。
+ * 長さの割合はテストの側で形を細かく（4000 に）分けて測る（正典の長さの表 — 64 に分けて曲線の上で求め直す — とは別の測り方）
+ */
+test.describe('canvas-model line-to-line', () => {
+    type P = { x: number; y: number };
+    const box = (id: string, x: number, y: number, w = 100, h = 60) => ({ id, type: 'shape', x, y, w, h, text: '', color: 'blue', shape: 'rect' });
+    const geo = (c: any, id: string) => CM.edgeGeometries(c, { visibleOnly: true })[id];
+    const dist = (a: P, b: P) => Math.hypot(a.x - b.x, a.y - b.y);
+    /** 形をなぞる細かい点の並びと、始まりからの長さ */
+    const fine = (g: any) => {
+        const pts: P[] = CM.edgePathPoints(g, 4000);
+        const cum = [0];
+        for (let i = 1; i < pts.length; i++) { cum.push(cum[i - 1] + dist(pts[i - 1], pts[i])); }
+        return { pts, cum, len: cum[cum.length - 1] };
+    };
+    /** 形に沿った長さの割合 t の点（テストの側の測り方） */
+    const atFraction = (g: any, t: number): P => {
+        const f = fine(g), s = t * f.len;
+        for (let i = 1; i < f.pts.length; i++) {
+            if (f.cum[i] >= s) {
+                const seg = f.cum[i] - f.cum[i - 1], k = seg > 0 ? (s - f.cum[i - 1]) / seg : 0;
+                return { x: f.pts[i - 1].x + (f.pts[i].x - f.pts[i - 1].x) * k, y: f.pts[i - 1].y + (f.pts[i].y - f.pts[i - 1].y) * k };
+            }
+        }
+        return f.pts[f.pts.length - 1];
+    };
+    /** 点 p のいちばん近い形の上の所の、始まりからの長さと形からの離れ（テストの側の測り方） */
+    const alongOf = (g: any, p: P) => {
+        const f = fine(g);
+        let best = { s: 0, d: Infinity };
+        for (let i = 1; i < f.pts.length; i++) {
+            const a = f.pts[i - 1], b = f.pts[i], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+            const k = l2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0;
+            const q = { x: a.x + dx * k, y: a.y + dy * k }, d = dist(p, q);
+            if (d < best.d) { best = { s: f.cum[i - 1] + Math.sqrt(l2) * k, d }; }
+        }
+        return { s: best.s, d: best.d, len: f.len };
+    };
+    /** webview の change() と同じ 1 回の操作: 前の様子をとり、fn で変え、線に付いた端を決め直す（正典 captureLineEnds / settleLineEnds） */
+    const op = (c: any, fn: () => void) => { const base = CM.captureLineEnds(c); fn(); CM.settleLineEnds(c, base); };
+    const edgeOf = (c: any, id: string) => c.edges.find((e: any) => e.id === id);
+    const endPt = (c: any, id: string, which: 'from' | 'to'): P => { const g = geo(c, id); return which === 'from' ? { x: g.x1, y: g.y1 } : { x: g.x2, y: g.y2 }; };
+
+    /** 縦・横・斜めの直線・折れ線（item の間）・曲線（点の間）の 5 本 */
+    function targets() {
+        const c = CM.parseCanvas(JSON.stringify({ version: 3, id: 'c', title: '', items: [box('a', 0, 700), box('b', 400, 1000)], edges: [
+            { id: 'v', fromPoint: { x: 0, y: 100 }, toPoint: { x: 0, y: 500 }, toEnd: 'none' },
+            { id: 'h', fromPoint: { x: 100, y: 600 }, toPoint: { x: 500, y: 600 }, toEnd: 'none' },
+            { id: 'd', fromPoint: { x: 600, y: 0 }, toPoint: { x: 900, y: 400 }, toEnd: 'none' },
+            { id: 'el', from: 'a', to: 'b', route: 'elbow', toEnd: 'none' },
+            { id: 'cu', fromPoint: { x: 1000, y: 0 }, toPoint: { x: 1300, y: 300 }, route: 'curve', toEnd: 'none' },
+        ] })).canvas;
+        return c;
+    }
+
+    test('CLL-AC-1: 線に付く端は fromOn / toOn（edge = 相手の線の id・t = 相手の線の形に沿った長さの割合）と今の位置の点の両方を持ち、縦・横・斜めの直線・折れ線・曲線のどれにも付く（version 3 — 点の端と同じ）', () => {
+        const c = targets();
+        expect(geo(c, 'el').kind).toBe('poly');
+        expect(geo(c, 'cu').kind).toBe('cubic');
+        const made: Array<{ id: string; target: string; t: number }> = [];
+        for (const target of ['v', 'h', 'd', 'el', 'cu']) {
+            for (const t of [0, 0.25, 0.5, 0.9, 1]) {
+                const m = CM.addEdge(c, null, null, { fromOn: { edge: target, t }, toPoint: { x: -500, y: -500 - made.length } });
+                expect(m).not.toBeNull();
+                made.push({ id: m.id, target, t });
+            }
+        }
+        // 相手の線が無い・形の違うつながりは足さない（点も無ければ端が無い）
+        expect(CM.addEdge(c, null, null, { fromOn: { edge: 'nope', t: 0.5 }, toPoint: { x: 0, y: 0 } })).toBeNull();
+        const out = JSON.parse(CM.serializeCanvas(c));
+        expect(out.version).toBe(3);
+        for (const m of made) {
+            const e = out.edges.find((x: any) => x.id === m.id);
+            // 書く形: つながり（{ edge, t }）と今の位置の点を一緒に（古い版は点の端として読む）。ファイルのつながりには書いたときの点（x・y —
+            // fromPoint と同じ値。古い版での変更を読むときに見分ける — D1 の 2026-12-11 改め）も入れ、中身のモデルには持たない
+            expect(e.fromOn).toEqual({ edge: m.target, t: m.t, x: e.fromPoint.x, y: e.fromPoint.y });
+            expect(Object.keys(e.fromOn)).toEqual(['edge', 't', 'x', 'y']);
+            expect(edgeOf(c, m.id).fromOn).toEqual({ edge: m.target, t: m.t });
+            expect(Object.keys(e)).toEqual(['id', 'fromPoint', 'toPoint', 'fromOn']);
+            // 点 = 相手の線の形に沿った長さの割合 t の所（直線・折れ線は正確、曲線は細かく分けた長さで 0.5px 以内）・描く線の端もそこ
+            const want = atFraction(geo(c, m.target), m.t), tol = m.target === 'cu' ? 0.5 : 1e-6;
+            expect(dist(e.fromPoint, want), `${m.target} t=${m.t}`).toBeLessThan(tol);
+            expect(dist(endPt(c, m.id, 'from'), want)).toBeLessThan(tol);
+        }
+        // 折れ線の割合は曲がり角をまたいで長さで数える（真ん中 = 長さの半分の所）
+        const elMid = made.find((m) => m.target === 'el' && m.t === 0.5)!;
+        const ag = alongOf(geo(c, 'el'), endPt(c, elMid.id, 'from'));
+        expect(ag.d).toBeLessThan(1e-6);
+        expect(Math.abs(ag.s - ag.len / 2)).toBeLessThan(1e-6);
+        // 読み直しても同じ文字列（点は今の位置のまま）
+        const text = CM.serializeCanvas(c);
+        expect(CM.serializeCanvas(CM.parseCanvas(text).canvas)).toBe(text);
+    });
+
+    test('CLL-AC-1: 相手の線が無い・自分を指す・輪（間を挟んでも — 並びによらない）・形の違うつながりは、その端を読んだ点で描き、欄は読み書きで残る。item に付いた端は item が先（古いつながりは外す）', () => {
+        const raw = {
+            version: 3, id: 'c', title: '', items: [box('a', 0, 0)],
+            edges: [
+                { id: 'miss', fromPoint: { x: 10, y: 400 }, toPoint: { x: 50, y: 400 }, fromOn: { edge: 'nope', t: 0.5 } },
+                { id: 'self', fromPoint: { x: 0, y: 450 }, toPoint: { x: 60, y: 450 }, toOn: { edge: 'self', t: 0.5 } },
+                { id: 'p', fromPoint: { x: 100, y: 500 }, toPoint: { x: 150, y: 500 }, fromOn: { edge: 'q', t: 0.5 } },
+                { id: 'q', fromPoint: { x: 200, y: 500 }, toPoint: { x: 250, y: 500 }, fromOn: { edge: 'r', t: 0.5 } },
+                { id: 'r', fromPoint: { x: 300, y: 500 }, toPoint: { x: 350, y: 500 }, fromOn: { edge: 'p', t: 0.5 } },
+                { id: 'ok', fromPoint: { x: 1, y: 1 }, toPoint: { x: 100, y: 700 }, fromOn: { edge: 'p', t: 0 } },
+                { id: 'odd', fromPoint: { x: 400, y: 400 }, toPoint: { x: 450, y: 400 }, fromOn: { edge: 7, t: 'x', more: [1] } },
+                { id: 'stale', from: 'a', toPoint: { x: 300, y: 300 }, fromOn: { edge: 'ok', t: 0.5 } },
+            ],
+        };
+        const c = CM.fromObject(JSON.parse(JSON.stringify(raw))).canvas;
+        // 欄は残る（無い線・自分・輪・形の違う値）。item に付いた端の古いつながりだけ外す
+        expect(edgeOf(c, 'miss').fromOn).toEqual({ edge: 'nope', t: 0.5 });
+        expect(edgeOf(c, 'self').toOn).toEqual({ edge: 'self', t: 0.5 });
+        expect(['p', 'q', 'r'].map((id) => edgeOf(c, id).fromOn.edge)).toEqual(['q', 'r', 'p']);
+        expect(edgeOf(c, 'odd').fromOn).toEqual({ edge: 7, t: 'x', more: [1] });
+        expect(edgeOf(c, 'stale')).toEqual({ id: 'stale', from: 'a', toPoint: { x: 300, y: 300 } });
+        // 点として描く（読んだ点）。輪の 3 本はどれも点 — 輪でない線（ok）は輪の線 p の形の上（p の始まり = p の読んだ点）
+        expect(endPt(c, 'miss', 'from')).toEqual({ x: 10, y: 400 });
+        expect(endPt(c, 'self', 'to')).toEqual({ x: 60, y: 450 });
+        expect(['p', 'q', 'r'].map((id) => endPt(c, id, 'from'))).toEqual([{ x: 100, y: 500 }, { x: 200, y: 500 }, { x: 300, y: 500 }]);
+        expect(endPt(c, 'ok', 'from')).toEqual({ x: 100, y: 500 });
+        expect(edgeOf(c, 'ok').fromPoint).toEqual({ x: 100, y: 500 });   // 付いた端の点は今の位置に書き直す（つながりが勝つ）
+        expect(endPt(c, 'odd', 'from')).toEqual({ x: 400, y: 400 });
+        expect(CM.lineEndTargets(c, edgeOf(c, 'ok'))).toEqual({ from: 'p', to: null });
+        expect(['miss', 'self', 'p', 'q', 'r', 'odd'].map((id) => CM.lineEndTargets(c, edgeOf(c, id)))).toEqual(Array(6).fill({ from: null, to: null }));
+        // 並びを逆にしても同じ（輪は強連結成分で決める — どれが先でも 3 本とも点）
+        const rev = JSON.parse(JSON.stringify(raw));
+        rev.edges.reverse();
+        const c2 = CM.fromObject(rev).canvas;
+        for (const id of ['p', 'q', 'r', 'ok', 'miss', 'self', 'odd']) { expect(geo(c2, id)).toEqual(geo(c, id)); }
+        // 書き出し → 読み直しでも同じ文字列（欄は消えない）
+        const text = CM.serializeCanvas(c);
+        expect(JSON.parse(text).version).toBe(3);
+        expect(CM.serializeCanvas(CM.parseCanvas(text).canvas)).toBe(text);
+        // 輪の線の端を動かすと点の端として動き、つながりの欄を書き直す（D5 — 次に端を動かしたとき）
+        CM.moveEdges(c, ['p'], 5, 0);
+        expect(edgeOf(c, 'p')).toEqual({ id: 'p', fromPoint: { x: 105, y: 500 }, toPoint: { x: 155, y: 500 } });
+        // 輪がほどけた q → r → p（p はもう点）は付く
+        expect(CM.lineEndTargets(c, edgeOf(c, 'r'))).toEqual({ from: 'p', to: null });
+        // 輪になるつなぎ方はしない（setEdgeEnd — 自分・この線に間を挟んで付いている線）
+        expect(CM.setEdgeEnd(c, 'p', 'to', { on: { edge: 'p', t: 0.5 } })).toBeNull();
+        expect(CM.setEdgeEnd(c, 'p', 'to', { on: { edge: 'q', t: 0.5 } })).toBeNull();   // q は r に、r は p に付いている
+        expect(Object.keys(CM.lineDependents(c, 'p')).sort()).toEqual(['ok', 'p', 'q', 'r']);
+    });
+
+    test('CLL-AC-1: 輪のつながり（点として描く端 — S3 の 3-way・手で書いた中身から入る）は、操作で輪がほどけても触っていない線の端を動かさない（描いていた所が相手の線の上ならその所に付き、離れていれば点の端）— 輪の線を動かす・輪の 1 本を消す・輪の端を付け替える（2026-12-11 レビュー）', () => {
+        const ring2 = () => CM.fromObject({ version: 3, id: 'c', title: '', items: [], edges: [
+            { id: 'A', fromPoint: { x: 0, y: 0 }, toPoint: { x: 100, y: 100 }, toOn: { edge: 'B', t: 0.5 } },
+            { id: 'B', fromPoint: { x: 200, y: 0 }, toPoint: { x: 300, y: 300 }, toOn: { edge: 'A', t: 0.5 } },
+        ] }).canvas;
+        // 輪の端しか無い中身でも操作の前の様子をとる（点として描いている端を覚える）
+        let c = ring2();
+        expect(CM.captureLineEnds(c)).not.toBeNull();
+        expect([endPt(c, 'A', 'to'), endPt(c, 'B', 'to')]).toEqual([{ x: 100, y: 100 }, { x: 300, y: 300 }]);
+        // A を動かす: A の輪の端は点として動き（つながりを書き直す — D5）、輪がほどけた B の端は描いていた (300, 300) のまま（A の上に無い — 点の端）
+        op(c, () => { CM.moveEdges(c, ['A'], 10, 0); });
+        expect(endPt(c, 'A', 'to')).toEqual({ x: 110, y: 100 });
+        expect(endPt(c, 'B', 'to')).toEqual({ x: 300, y: 300 });
+        expect(edgeOf(c, 'B')).toEqual({ id: 'B', fromPoint: { x: 200, y: 0 }, toPoint: { x: 300, y: 300 } });
+        // 輪の端を付け替える（A の終点を点に）: B の端は動かない
+        c = ring2();
+        op(c, () => { CM.setEdgeEnd(c, 'A', 'to', { point: { x: 50, y: 400 } }); });
+        expect(endPt(c, 'B', 'to')).toEqual({ x: 300, y: 300 });
+        // 3 本の輪 A → B → C → A の C を消す: A の端は描いていた所のまま。描いていた所が相手の線の上なら、その所に付いたまま（t を決め直す）
+        const ring3 = CM.fromObject({ version: 3, id: 'c', title: '', items: [], edges: [
+            { id: 'A', fromPoint: { x: 0, y: 0 }, toPoint: { x: 250, y: 50 }, toOn: { edge: 'B', t: 0.5 } },   // (250, 50) は B の上
+            { id: 'B', fromPoint: { x: 200, y: 0 }, toPoint: { x: 300, y: 100 }, toOn: { edge: 'C', t: 0.5 } },
+            { id: 'C', fromPoint: { x: 400, y: 0 }, toPoint: { x: 500, y: 500 }, toOn: { edge: 'A', t: 0.5 } },
+        ] }).canvas;
+        expect(endPt(ring3, 'A', 'to')).toEqual({ x: 250, y: 50 });
+        const bTo = endPt(ring3, 'B', 'to');
+        op(ring3, () => { CM.removeEdges(ring3, ['C']); });
+        expect(dist(endPt(ring3, 'A', 'to'), { x: 250, y: 50 })).toBeLessThan(1e-6);
+        expect(CM.lineEndTargets(ring3, edgeOf(ring3, 'A'))).toEqual({ from: null, to: 'B' });   // B の上 — 付いたまま
+        expect(edgeOf(ring3, 'A').toOn.t).toBeCloseTo(0.5, 9);
+        expect(endPt(ring3, 'B', 'to')).toEqual(bTo);   // 消した C に付いていた B の端はその場の点（D5）
+        // 付いたままの A は、その後 B を動かすと一緒に動く（ほどけた後は普通のつながり）
+        op(ring3, () => { CM.moveEdges(ring3, ['B'], 0, 40); });
+        expect(dist(endPt(ring3, 'A', 'to'), { x: 250, y: 90 })).toBeLessThan(1e-6);
+    });
+
+    test('CLL-AC-1: 割合 t は丸めずに持つ — Shift で角度をそろえた直線が斜めの線と交わる所（edgeShapeRayHits）に付けた線は、直線も折れ線もちょうどまっすぐ（spec 20261208-1204 の不変条件 — 折れ線は 2 点）。書き出して読み直しても同じ（2026-12-11 レビュー）', () => {
+        const c = CM.parseCanvas(JSON.stringify({ version: 3, id: 'c', title: '', items: [box('b', 60, 260, 120, 80)], edges: [
+            { id: 'D', fromPoint: { x: 400, y: 100 }, toPoint: { x: 700, y: 520 }, toEnd: 'none' },
+        ] })).canvas;
+        // 図形 b の真ん中 (120, 300) から横（0°）の直線と D の交わる所: (542.857…, 300) — 割合は 10/21（短い小数にならない）
+        const hit = CM.edgeShapeRayHits(geo(c, 'D'), 120, 300, 1, 0)[0];
+        expect(hit.y).toBe(300);
+        const st = CM.addEdge(c, 'b', null, { toOn: { edge: 'D', t: hit.t } });
+        const el = CM.addEdge(c, 'b', null, { toOn: { edge: 'D', t: hit.t }, route: 'elbow' });
+        const check = (doc: any) => {
+            const gs = geo(doc, st.id), ge = geo(doc, el.id);
+            expect(Math.abs(gs.y2 - gs.y1)).toBeLessThan(1e-9);
+            expect(gs.y2).toBeCloseTo(300, 9);
+            expect(ge.pts).toHaveLength(2);
+            expect(Math.abs(ge.pts[1].y - ge.pts[0].y)).toBeLessThan(1e-9);
+        };
+        check(c);
+        expect(edgeOf(c, st.id).toOn.t).toBe(hit.t);
+        check(CM.parseCanvas(CM.serializeCanvas(c)).canvas);
+    });
+
+    test('CLL-AC-1: 長い鎖（5000 本 — 並びが逆でも）も呼び出しを深くせずに読み・描き・決め直せ（落ちない）、並びによらず同じ形', () => {
+        const edges: any[] = [{ id: 'base', fromPoint: { x: 0, y: 0 }, toPoint: { x: 1000, y: 0 } }];
+        for (let i = 0; i < 5000; i++) { edges.push({ id: 'c' + i, fromPoint: { x: 0, y: 0 }, toPoint: { x: i, y: 100 + i }, fromOn: { edge: i ? 'c' + (i - 1) : 'base', t: 0.5 } }); }
+        const fwd = CM.fromObject({ version: 3, id: 'f', title: '', items: [], edges: JSON.parse(JSON.stringify(edges)) }).canvas;
+        const rev = CM.fromObject({ version: 3, id: 'r', title: '', items: [], edges: JSON.parse(JSON.stringify(edges)).reverse() }).canvas;
+        const gf = geo(fwd, 'c4999'), gr = geo(rev, 'c4999');
+        expect([gr.x1, gr.y1]).toEqual([gf.x1, gf.y1]);
+        expect(edgeOf(rev, 'c4999').fromPoint).toEqual(edgeOf(fwd, 'c4999').fromPoint);
+        op(rev, () => { CM.setEdgeEnd(rev, 'base', 'to', { point: { x: 2000, y: 0 } }); });
+        expect(endPt(rev, 'c0', 'from')).toEqual({ x: 500, y: 0 });   // 始点が動かない — 同じ所（その先の鎖も変わらない）
+        expect([geo(rev, 'c4999').x1, geo(rev, 'c4999').y1]).toEqual([gf.x1, gf.y1]);
+    });
+
+    test('CLL-AC-3: 相手の線の片方の端だけを動かす（伸ばす・縮める・向きを変える）と、付いた端は動かなかった端からの線に沿った距離のまま — 縦・横・斜めの直線・折れ線・曲線、始点の側・終点の側のどちらでも。新しい長さより遠ければ動いた端へ', () => {
+        type Case = { target: string; which: 'from' | 'to'; to: P | { item: string; dx: number; dy: number } };
+        const cases: Case[] = [
+            { target: 'v', which: 'to', to: { x: 0, y: 900 } },          // 縦を下へ伸ばす
+            { target: 'v', which: 'from', to: { x: 0, y: -300 } },       // 縦を上へ伸ばす（始点の側）
+            { target: 'h', which: 'to', to: { x: 300, y: 900 } },        // 横の向きを変える
+            { target: 'd', which: 'to', to: { x: 1200, y: 800 } },       // 斜めを同じ向きに伸ばす
+            { target: 'd', which: 'from', to: { x: 300, y: 100 } },      // 斜めの始点の側で向きを変える
+            { target: 'el', which: 'to', to: { item: 'b', dx: 300, dy: 250 } },   // 折れ線の終点の item を動かす
+            { target: 'cu', which: 'to', to: { x: 1500, y: 700 } },      // 曲線の終点を動かす
+            { target: 'cu', which: 'from', to: { x: 900, y: -200 } },    // 曲線の始点を動かす
+        ];
+        for (const k of cases) {
+            for (const t of [0.3, 0.8]) {
+                const c = targets();
+                const m = CM.addEdge(c, null, null, { fromOn: { edge: k.target, t }, toPoint: { x: -800, y: -800 } });
+                const g0 = geo(c, k.target), p0 = endPt(c, m.id, 'from'), a0 = alongOf(g0, p0);
+                const fixedS0 = k.which === 'to' ? a0.s : a0.len - a0.s;   // 動かさない端からの長さ
+                op(c, () => {
+                    if ('item' in k.to) { CM.moveItems(c, [k.to.item], k.to.dx, k.to.dy); } else { CM.setEdgeEnd(c, k.target, k.which, { point: k.to }); }
+                });
+                const g1 = geo(c, k.target), p1 = endPt(c, m.id, 'from'), a1 = alongOf(g1, p1);
+                const label = `${k.target} ${k.which} t=${t}`;
+                expect(a1.d, label + ' — 相手の線の上').toBeLessThan(0.5);
+                const fixedS1 = k.which === 'to' ? a1.s : a1.len - a1.s;
+                expect(Math.abs(fixedS1 - Math.min(fixedS0, a1.len)), label + ' — 動かなかった端からの長さ').toBeLessThan(k.target === 'cu' ? 1 : 1e-6);
+                // 付いた線の点もその所（書き出しの前に書き直す）
+                expect(dist(JSON.parse(CM.serializeCanvas(c)).edges.find((e: any) => e.id === m.id).fromPoint, p1)).toBeLessThan(1e-5);
+            }
+        }
+        // 新しい長さより遠い: 縦の線 v（長さ 400）の上から 300 の所に付けて、下の端を上へ縮めて長さ 100 にすると、動いた下の端へ寄る
+        const c = targets();
+        const m = CM.addEdge(c, null, null, { fromOn: { edge: 'v', t: 0.75 }, toPoint: { x: 300, y: 100 } });
+        expect(endPt(c, m.id, 'from')).toEqual({ x: 0, y: 400 });
+        op(c, () => { CM.setEdgeEnd(c, 'v', 'to', { point: { x: 0, y: 200 } }); });
+        expect(endPt(c, m.id, 'from')).toEqual({ x: 0, y: 200 });
+        expect(edgeOf(c, m.id).fromOn).toEqual({ edge: 'v', t: 1 });
+    });
+
+    test('CLL-AC-3: 直線を同じ向きに伸ばす・縮めると、付いた端は world の位置のまま（シーケンス図 — 生存線の線の下の端を伸ばしてもメッセージは傾かない: 画像 #19。#20 にしない）。斜めの直線でも同じ', () => {
+        // 部品の図形（p1・p2）の下の真ん中から下へ引いた生存線の線（l1・l2）と、その間のメッセージ（m1・m2 — 両端とも生存線の線に付く）
+        const c = CM.parseCanvas(JSON.stringify({ version: 3, id: 'seq', title: '', items: [box('p1', 50, 0), box('p2', 450, 0)], edges: [
+            { id: 'l1', from: 'p1', fromAnchor: { x: 0.5, y: 1, item: 'p1' }, toPoint: { x: 100, y: 500 }, toEnd: 'none', style: 'dashed' },
+            { id: 'l2', from: 'p2', fromAnchor: { x: 0.5, y: 1, item: 'p2' }, toPoint: { x: 500, y: 500 }, toEnd: 'none', style: 'dashed' },
+        ] })).canvas;
+        const m1 = CM.addEdge(c, null, null, { fromOn: { edge: 'l1', t: 0.25 }, toOn: { edge: 'l2', t: 0.25 } });
+        const m2 = CM.addEdge(c, null, null, { fromOn: { edge: 'l2', t: 0.5 }, toOn: { edge: 'l1', t: 0.5 } });
+        const ys = () => [m1, m2].map((m) => [endPt(c, m.id, 'from').y, endPt(c, m.id, 'to').y]);
+        expect(ys()).toEqual([[170, 170], [280, 280]]);
+        // l1 の下の端を伸ばす（2 倍）・l2 の下の端を縮める（メッセージより下まで）— メッセージは同じ高さのまま（傾かない）
+        op(c, () => { CM.setEdgeEnd(c, 'l1', 'to', { point: { x: 100, y: 940 } }); });
+        op(c, () => { CM.setEdgeEnd(c, 'l2', 'to', { point: { x: 500, y: 320 } }); });
+        expect(ys().map((p) => p.map((y) => Math.round(y * 1e6) / 1e6))).toEqual([[170, 170], [280, 280]]);
+        // 斜めの直線: 始点から 100 の所に付けて、終点を同じ向きに伸ばす → world の位置のまま
+        const d = CM.addEdge(c, null, null, { fromPoint: { x: 700, y: 0 }, toPoint: { x: 1000, y: 400 } });
+        const md = CM.addEdge(c, null, null, { fromOn: { edge: d.id, t: 0.2 }, toPoint: { x: 1200, y: 0 } });
+        const before = endPt(c, md.id, 'from');
+        expect(before).toEqual({ x: 760, y: 80 });
+        op(c, () => { CM.setEdgeEnd(c, d.id, 'to', { point: { x: 1300, y: 800 } }); });
+        expect(dist(endPt(c, md.id, 'from'), before)).toBeLessThan(1e-6);
+    });
+
+    test('CLL-AC-3: 相手の線ごと動かす（両端が同じだけ動く — 線を動かす・両端の図形を一緒に動かす）と付いた端も一緒に動く（割合のまま）。両端が違うように動くと割合のまま。相手の線の端が付いた図形だけを動かすと、動かなかった端からの距離のまま', () => {
+        const c = CM.parseCanvas(JSON.stringify({ version: 3, id: 'c', title: '', items: [box('a', 0, 0), box('b', 400, 300)], edges: [
+            { id: 'free', fromPoint: { x: 0, y: 600 }, toPoint: { x: 300, y: 1000 }, toEnd: 'none' },
+            { id: 'ab', from: 'a', to: 'b', route: 'curve' },
+            { id: 'ap', from: 'a', toPoint: { x: 50, y: 900 } },
+        ] })).canvas;
+        const m1 = CM.addEdge(c, null, null, { fromOn: { edge: 'free', t: 0.4 }, toPoint: { x: 700, y: 700 } });
+        const m2 = CM.addEdge(c, null, null, { fromOn: { edge: 'ab', t: 0.3 }, toPoint: { x: 900, y: 0 } });
+        const m3 = CM.addEdge(c, null, null, { fromOn: { edge: 'ap', t: 0.5 }, toPoint: { x: 400, y: 800 } });
+        const p = (id: string) => endPt(c, id, 'from');
+        // 線ごと動かす（点の端の線 — 両端が同じだけ）: 付いた端も同じだけ
+        const p1 = p(m1.id);
+        op(c, () => { CM.moveEdges(c, ['free'], 40, -30); });
+        expect(dist(p(m1.id), { x: p1.x + 40, y: p1.y - 30 })).toBeLessThan(1e-6);
+        expect(edgeOf(c, m1.id).fromOn.t).toBe(0.4);
+        // 両端の図形を一緒に動かす（曲線）: 割合のまま・同じだけ動く
+        const p2 = p(m2.id);
+        op(c, () => { CM.moveItems(c, ['a', 'b'], -25, 60); });
+        expect(dist(p(m2.id), { x: p2.x - 25, y: p2.y + 60 })).toBeLessThan(1e-6);
+        expect(edgeOf(c, m2.id).fromOn.t).toBe(0.3);
+        // 両端が違うように動く（1 回の操作で両端を付け替える）: 割合のまま
+        op(c, () => {
+            CM.setEdgeEnd(c, 'free', 'from', { point: { x: -200, y: 500 } });
+            CM.setEdgeEnd(c, 'free', 'to', { point: { x: 500, y: 1200 } });
+        });
+        expect(edgeOf(c, m1.id).fromOn.t).toBe(0.4);
+        expect(dist(p(m1.id), atFraction(geo(c, 'free'), 0.4))).toBeLessThan(1e-6);
+        // 相手の線（ap — a から点へ）の端が付いた図形 a だけを動かす: 動かなかった端（点）からの距離のまま
+        const g0 = geo(c, 'ap'), a0 = alongOf(g0, p(m3.id)), fromEnd0 = a0.len - a0.s;
+        op(c, () => { CM.moveItems(c, ['a'], 200, 50); });
+        const a1 = alongOf(geo(c, 'ap'), p(m3.id));
+        expect(a1.d).toBeLessThan(1e-6);
+        expect(Math.abs((a1.len - a1.s) - fromEnd0)).toBeLessThan(1e-6);
+    });
+
+    test('CLL-AC-4: 相手の線を消す（線を消す・両端の item を消して線が消える）と付いていた端はその場の点（線は残る — つながりの欄は消す）。写す: 相手の線も写せばつながりも写り（新しい id — 並びの後ろの相手・鎖も）、写さなければその場の点。向きを反対にした相手の線に付いた端は同じ所のまま', () => {
+        const c = CM.parseCanvas(JSON.stringify({ version: 3, id: 'c', title: '', items: [box('a', 0, 0, 100, 100), box('b', 400, 0, 100, 100)], edges: [
+            { id: 'k', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 500 }, fromOn: { edge: 'm', t: 0.5 } },   // 相手の m は並びの後ろ
+            { id: 'ab', from: 'a', to: 'b' },
+            { id: 'm', fromPoint: { x: 0, y: 0 }, toPoint: { x: 250, y: 400 }, fromOn: { edge: 'ab', t: 0.5 } },
+            { id: 'free', fromPoint: { x: 600, y: 100 }, toPoint: { x: 600, y: 500 }, toEnd: 'none' },
+            { id: 'n', fromPoint: { x: 0, y: 0 }, toPoint: { x: 800, y: 300 }, fromOn: { edge: 'free', t: 0.25 } },
+        ] })).canvas;
+        const at = (id: string, w: 'from' | 'to' = 'from') => endPt(c, id, w);
+        expect(at('m')).toEqual({ x: 250, y: 50 });
+        // 写す（ab・m・k — 鎖。k の相手 m は並びの後ろ）→ 貼る: 写しどうしでつながる（新しい id）
+        const frag = CM.extractFragment(c, ['a', 'b'], ['m', 'k']);
+        expect(frag.edges.map((e: any) => e.id)).toEqual(['k', 'ab', 'm']);
+        const out: any = {};
+        CM.pasteFragment(c, frag, 1000, 0, out);
+        expect(out.edges).toHaveLength(3);
+        const [k2, ab2, m2] = out.edges.map((id: string) => edgeOf(c, id));
+        expect(k2.fromOn).toEqual({ edge: m2.id, t: 0.5 });
+        expect(m2.fromOn).toEqual({ edge: ab2.id, t: 0.5 });
+        expect(endPt(c, m2.id, 'from')).toEqual({ x: 1250, y: 50 });
+        expect(k2.fromPoint).toEqual(endPt(c, k2.id, 'from'));
+        // 付いた線だけを写す → 貼る: 端はその場の点（ずらした所 — つながりの欄は写さない）
+        const solo = CM.extractFragment(c, [], ['n']);
+        expect(solo.edges[0].fromOn).toBeUndefined();
+        expect(solo.edges[0].fromPoint).toEqual({ x: 600, y: 200 });
+        const out2: any = {};
+        CM.pasteFragment(c, solo, 20, 20, out2);
+        expect(edgeOf(c, out2.edges[0])).toEqual({ id: out2.edges[0], fromPoint: { x: 620, y: 220 }, toPoint: { x: 820, y: 320 } });
+        // 相手の線（free）を反対にする: n の端は同じ所のまま（割合は 1 − t）
+        CM.reverseEdges(c, ['free']);
+        expect(at('n')).toEqual({ x: 600, y: 200 });
+        expect(edgeOf(c, 'n').fromOn).toEqual({ edge: 'free', t: 0.75 });
+        // 相手の線を消す: その場の点（線は残る・つながりの欄は消す）
+        CM.removeEdges(c, ['free']);
+        expect(edgeOf(c, 'n')).toEqual({ id: 'n', fromPoint: { x: 600, y: 200 }, toPoint: { x: 800, y: 300 } });
+        // 両端の item を消す → ab が消える → ab に付いていた m の端はその場の点（m に付いた k はそのまま m に付く）
+        const removed = CM.removeItems(c, ['a', 'b']);
+        expect(removed).toEqual(['ab']);
+        expect(edgeOf(c, 'm')).toEqual({ id: 'm', fromPoint: { x: 250, y: 50 }, toPoint: { x: 250, y: 400 } });
+        expect(edgeOf(c, 'k').fromOn).toEqual({ edge: 'm', t: 0.5 });
+        expect(endPt(c, 'k', 'from')).toEqual({ x: 250, y: 225 });
+        expect(JSON.parse(CM.serializeCanvas(c)).version).toBe(3);
+    });
+
+    test('CLL-AC-3: 鎖（A が B に、B が C に）— C の端を変えると B の端が決まりどおりに動き、B の形が変わった分で A の端も決まる（どちらも向き・形によらない）。相手の線の形だけが変わる（直線 → 曲線）ときは割合のまま', () => {
+        const c = CM.parseCanvas(JSON.stringify({ version: 3, id: 'c', title: '', items: [], edges: [
+            { id: 'C', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 400 }, toEnd: 'none' },
+            { id: 'B', fromPoint: { x: 0, y: 0 }, toPoint: { x: 700, y: 200 }, fromOn: { edge: 'C', t: 0.5 }, toEnd: 'none' },
+            { id: 'A', fromPoint: { x: 0, y: 0 }, toPoint: { x: 400, y: 600 }, fromOn: { edge: 'B', t: 0.5 } },
+        ] })).canvas;
+        expect(endPt(c, 'B', 'from')).toEqual({ x: 150, y: 200 });
+        const bMid = endPt(c, 'A', 'from');
+        expect(dist(bMid, { x: 425, y: 200 })).toBeLessThan(1e-9);
+        // C の終点を同じ向きに伸ばす（始点が動かない）: B の端は world の位置のまま → B の形も変わらない → A もそのまま
+        op(c, () => { CM.setEdgeEnd(c, 'C', 'to', { point: { x: 600, y: 800 } }); });
+        expect(dist(endPt(c, 'B', 'from'), { x: 150, y: 200 })).toBeLessThan(1e-6);
+        expect(dist(endPt(c, 'A', 'from'), bMid)).toBeLessThan(1e-6);
+        // C の始点の側で向きを変える: B の端は C の終点（動かない端）からの距離のまま → B は始点だけが動いた → A の端は B の終点からの距離のまま
+        const cg0 = geo(c, 'C'), bOnC = alongOf(cg0, endPt(c, 'B', 'from')), cFromEnd = bOnC.len - bOnC.s;
+        const bg0 = geo(c, 'B'), aOnB = alongOf(bg0, endPt(c, 'A', 'from')), bFromEnd = aOnB.len - aOnB.s;
+        op(c, () => { CM.setEdgeEnd(c, 'C', 'from', { point: { x: -400, y: 500 } }); });
+        const b1 = alongOf(geo(c, 'C'), endPt(c, 'B', 'from')), a1 = alongOf(geo(c, 'B'), endPt(c, 'A', 'from'));
+        expect(b1.d).toBeLessThan(1e-6);
+        expect(Math.abs((b1.len - b1.s) - cFromEnd)).toBeLessThan(1e-6);
+        expect(a1.d).toBeLessThan(1e-6);
+        expect(a1.len).toBeGreaterThan(bFromEnd);   // 縮めすぎない（寄せない場合を見る）
+        expect(Math.abs((a1.len - a1.s) - bFromEnd)).toBeLessThan(1e-6);
+        expect(dist(endPt(c, 'A', 'from'), bMid)).toBeGreaterThan(1);   // A の端は B の始点の側の動きで動いた
+        // B の形だけを変える（直線 → 曲線 — 両端は動かない）: A は割合のまま（曲線の上の同じ割合の所）
+        const tA = edgeOf(c, 'A').fromOn.t;
+        op(c, () => { CM.updateEdge(c, 'B', { route: 'curve' }); });
+        expect(edgeOf(c, 'A').fromOn.t).toBe(tA);
+        expect(dist(endPt(c, 'A', 'from'), atFraction(geo(c, 'B'), tA))).toBeLessThan(0.5);
+    });
+});
+
+// ── 曲がり点（spec 20261211-1925-canvas-line-bend-points — 正典 canvas-model の「── 曲がり点 ──」）──
+test.describe('canvas-model bend points', () => {
+    type P = { x: number; y: number };
+    const box = (id: string, x: number, y: number, w = 160, h = 100) => ({ id, type: 'shape', x, y, w, h, text: '', color: 'blue', shape: 'rect' });
+    const read = (raw: any) => {
+        const r = CM.fromObject(JSON.parse(JSON.stringify(raw)));
+        expect(r).toMatchObject({ ok: true, readOnly: false });
+        return r.canvas;
+    };
+    const geo = (c: any, id: string) => CM.edgeGeometries(c, { visibleOnly: true })[id];
+    const edgeOf = (c: any, id: string) => c.edges.find((e: any) => e.id === id);
+    const trace = (g: any, n = 600): P[] => CM.edgePathPoints(g, n);
+    const distTo = (pts: P[], p: P) => {
+        let best = Infinity;
+        for (let i = 1; i < pts.length; i++) {
+            const a = pts[i - 1], b = pts[i], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+            const k = l2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0;
+            best = Math.min(best, Math.hypot(p.x - (a.x + dx * k), p.y - (a.y + dy * k)));
+        }
+        return best;
+    };
+    const maxDev = (a: P[], b: P[]) => Math.max(...a.map((p) => Math.min(...b.map((q) => Math.hypot(p.x - q.x, p.y - q.y)))));
+    const orthogonal = (pts: P[]) => pts.every((p, i) => i === 0 || Math.abs(p.x - pts[i - 1].x) < 1e-6 || Math.abs(p.y - pts[i - 1].y) < 1e-6);
+    /** 1 回の操作（webview の change と同じ: 前に captureLineEnds・後に settleLineEnds） */
+    const op = (c: any, fn: () => void, opts?: any) => { const base = CM.captureLineEnds(c); fn(); CM.settleLineEnds(c, base, opts); };
+
+    test('CBP-AC-1: points（曲がり点）・manual（手動）の読み書き — 既定（点なし・自動）は書かない、知っている形は数にそろえて点の知らない欄も残し、知らない値・形の違う値は残して自動で描く。曲がり点・手動を持つ線（端が item）の canvas は version 2', () => {
+        const items = [box('a', 0, 0), box('b', 400, 200)];
+        const c = read({
+            version: 1, id: 'c', items, edges: [
+                { id: 'm', from: 'a', to: 'b', points: [{ x: '300', y: 50, z: 1 }, { x: 300, y: 250 }], manual: true },
+                { id: 'auto', from: 'a', to: 'b', route: 'curve', points: [{ x: 10, y: 400 }] },
+                { id: 'none', from: 'b', to: 'a', points: [], manual: false },
+                { id: 'bad1', from: 'a', to: 'b', points: 'zz', manual: 'yes' },
+                { id: 'bad2', from: 'a', to: 'b', points: [{ x: 1 }], manual: true },
+            ],
+        });
+        expect(edgeOf(c, 'm')).toEqual({ id: 'm', from: 'a', to: 'b', points: [{ x: 300, y: 50, z: 1 }, { x: 300, y: 250 }], manual: true });
+        expect(edgeOf(c, 'auto')).toEqual({ id: 'auto', from: 'a', to: 'b', route: 'curve', points: [{ x: 10, y: 400 }] });
+        expect(edgeOf(c, 'none')).toEqual({ id: 'none', from: 'b', to: 'a' });   // 既定と同じ値は書かない
+        expect(edgeOf(c, 'bad1')).toEqual({ id: 'bad1', from: 'a', to: 'b', points: 'zz', manual: 'yes' });   // 知らない値は残す
+        expect(edgeOf(c, 'bad2')).toEqual({ id: 'bad2', from: 'a', to: 'b', points: [{ x: 1 }], manual: true });
+        expect(c.version).toBe(2);
+        expect(CM.isManualEdge(edgeOf(c, 'm'))).toBe(true);
+        for (const id of ['auto', 'none', 'bad1', 'bad2']) { expect(CM.isManualEdge(edgeOf(c, id))).toBe(false); }
+        // 自動の線・知らない値・形の違う値の線は今の自動の形（同じ線の並びで points / manual を持たない中身と 1px も違わない）
+        const stripped = read({ version: 1, id: 'c', items, edges: c.edges.map((e: any) => { const o = { ...e }; delete o.points; delete o.manual; return o; }) });
+        for (const id of ['auto', 'none', 'bad1', 'bad2']) { expect(geo(c, id)).toEqual(geo(stripped, id)); }
+        const plain = read({ version: 1, id: 'p', items, edges: [{ id: 'x', from: 'a', to: 'b' }] });
+        // 書き出し: 欄の並びは toOn の後ろ（points・manual）、曲がり点の線には書いたときの両端（pointsEnds — ファイルの中だけ）
+        const text = CM.serializeCanvas(c);
+        const wm = JSON.parse(text).edges[0];
+        expect(Object.keys(wm)).toEqual(['id', 'from', 'to', 'points', 'manual', 'pointsEnds']);
+        // （hash = 書いたときの点の指紋 — 外で点も直したときに 2 回直さない: 2026-12-11 レビューで足した）
+        expect(wm.pointsEnds).toEqual({ from: { x: 80, y: 50, item: 'a' }, to: { x: 480, y: 250, item: 'b' }, hash: expect.any(String) });
+        // 読み直すと pointsEnds は中身のモデルに持たない（MCP の fractal_get にも出ない）・同じ文字列で書ける
+        const back = CM.parseCanvas(text).canvas;
+        expect(edgeOf(back, 'm')).toEqual(edgeOf(c, 'm'));
+        expect(CM.serializeCanvas(back)).toBe(text);
+        // 作る（createEdge / addEdge）: 知らない値は書かない
+        expect(CM.createEdge('a', 'b', { points: [{ x: 1, y: 2 }], manual: true })).toMatchObject({ points: [{ x: 1, y: 2 }], manual: true });
+        expect(CM.createEdge('a', 'b', { points: 'zz', manual: 'yes' })).toEqual({ id: expect.any(String), from: 'a', to: 'b' });
+        // 曲がり点・手動を使っていない canvas は version 1 のまま
+        expect(JSON.parse(CM.serializeCanvas(plain)).version).toBe(1);
+        // 手動にしただけ（点の無い直線）も 2（rc.8 までは知らない欄を捨てる）
+        const c2 = read({ version: 1, id: 'c2', items, edges: [{ id: 's', from: 'a', to: 'b' }] });
+        CM.setEdgeManual(c2, 's', true);
+        expect(edgeOf(c2, 's')).toEqual({ id: 's', from: 'a', to: 'b', manual: true });
+        expect(JSON.parse(CM.serializeCanvas(c2)).version).toBe(2);
+    });
+
+    test('CBP-AC-1: 自動の線は points があっても今の形（1px も変わらない — 直線・折れ線・曲線・束も）。手動の線は points を通る: 直線 = 端と点を結ぶ折れ線・曲線 = 点をなめらかに通る（点で向きがつながる）・直角の線 = 直角に折れて角を通る。点の無い手動の線は自動の形と同じ', () => {
+        const items = [box('a', 0, 0), box('b', 400, 200)];
+        for (const route of [undefined, 'elbow', 'curve']) {
+            const base = { id: 'e', from: 'a', to: 'b', ...(route ? { route } : {}) };
+            const twin = { id: 'f', from: 'b', to: 'a', ...(route ? { route } : {}) };
+            const plain = read({ version: 1, id: 'c', items, edges: [base, twin] });
+            const withPts = read({ version: 1, id: 'c', items, edges: [{ ...base, points: [{ x: 10, y: 600 }, { x: -300, y: 20 }] }, twin] });
+            expect(geo(withPts, 'e')).toEqual(geo(plain, 'e'));   // 束（A→B と B→A）の自動の形も同じ
+            expect(geo(withPts, 'f')).toEqual(geo(plain, 'f'));
+            const noPts = read({ version: 1, id: 'c', items, edges: [{ ...base, manual: true }, twin] });
+            expect(geo(noPts, 'e')).toEqual(geo(plain, 'e'));     // 点の無い手動の線 = 自動の形
+        }
+        // 直線: 端（付く位置の無い端は隣の点へ向かう線を箱の縁で切る）と点を結ぶ折れ線
+        const st = read({ version: 1, id: 'c', items, edges: [{ id: 'e', from: 'a', to: 'b', manual: true, points: [{ x: 80, y: 400 }, { x: 480, y: 400 }] }] });
+        expect(geo(st, 'e').kind).toBe('poly');
+        expect(geo(st, 'e').pts).toEqual([{ x: 80, y: 100 }, { x: 80, y: 400 }, { x: 480, y: 400 }, { x: 480, y: 300 }]);
+        // 曲線: 点を通り、点の前後で向きがつながる（C1）
+        const pts = [{ x: 300, y: 20 }, { x: 250, y: 400 }];
+        const cv = read({ version: 1, id: 'c', items, edges: [{ id: 'e', from: 'a', to: 'b', route: 'curve', manual: true, points: pts }] });
+        const g = geo(cv, 'e');
+        expect(g.kind).toBe('spline');
+        expect(g.segs.length).toBe(3);
+        for (const p of pts) { expect(distTo(trace(g), p)).toBeLessThan(1e-9); }
+        for (let i = 0; i + 1 < g.segs.length; i++) {
+            const s = g.segs[i], n = g.segs[i + 1];
+            expect([s.x2, s.y2]).toEqual([n.x1, n.y1]);
+            const t1 = { x: s.x2 - s.c2x, y: s.y2 - s.c2y }, t2 = { x: n.c1x - n.x1, y: n.c1y - n.y1 };
+            expect(Math.abs(t1.x * t2.y - t1.y * t2.x)).toBeLessThan(1e-6 * Math.hypot(t1.x, t1.y) * Math.hypot(t2.x, t2.y) + 1e-9);   // 同じ向き
+            expect(t1.x * t2.x + t1.y * t2.y).toBeGreaterThan(0);
+        }
+        // 両端は自動の曲線と同じ出口（もう片方の端へ向けた辺の真ん中から、その辺の外向きへ — a は右の辺・b は左の辺。2026-12-11 レビュー: 前は
+        // 隣の点の向きの辺 — b は下の辺 — で、手動にすると形が跳んだ）
+        expect([g.x1, g.y1]).toEqual([160, 50]);
+        expect(g.segs[0].c1y).toBe(50);
+        expect(g.segs[0].c1x).toBeGreaterThan(160);
+        const last = g.segs[g.segs.length - 1];
+        expect([last.x2, last.y2]).toEqual([400, 250]);
+        expect(last.c2y).toBe(250);
+        expect(last.c2x).toBeLessThan(400);
+        // 隣の点が出口の後ろ（b の左の辺より右）なら、隣の点へ向けた辺（下の辺）から
+        const behind = geo(read({ version: 1, id: 'c', items, edges: [{ id: 'e', from: 'a', to: 'b', route: 'curve', manual: true, points: [{ x: 300, y: 20 }, { x: 500, y: 420 }] }] }), 'e');
+        const bl = behind.segs[behind.segs.length - 1];
+        expect([bl.x2, bl.y2]).toEqual([480, 300]);
+        expect(bl.c2x).toBe(480);
+        expect(bl.c2y).toBeGreaterThan(300);
+        // 直角の線: どの区間も横か縦で、手で決めた角を通る
+        const corners = [{ x: 300, y: 50 }, { x: 300, y: 500 }, { x: 600, y: 500 }];
+        const el = read({ version: 1, id: 'c', items, edges: [{ id: 'e', from: 'a', to: 'b', route: 'elbow', manual: true, points: corners }] });
+        const ge = geo(el, 'e');
+        expect(ge.kind).toBe('poly');
+        expect(orthogonal(ge.pts)).toBe(true);
+        for (const p of corners) { expect(distTo(ge.pts, p)).toBeLessThan(1e-9); }
+        expect(ge.pts[0]).toEqual({ x: 160, y: 50 });
+        expect(ge.pts[ge.pts.length - 1]).toEqual({ x: 480, y: 300 });   // b の下の辺の真ん中へ（最後の角の向きの辺 — 角とずれているので直角につなぎ直す）
+        // 最後の角（右へ来た）から b へは、来た向きと逆へ戻らずに直角につなぐ（引き返さない）
+        const tail = ge.pts.slice(ge.pts.findIndex((p: P) => p.x === 600 && p.y === 500));
+        expect(tail[1].x - tail[0].x).toBeGreaterThanOrEqual(0);
+    });
+
+    test('CBP-AC-3: 両端が同じだけ動く（両端の item を一緒に動かす・点の端の線を動かす・貼り付けのずらし）と曲がり点も一緒に動き、片方の端だけ・違うように動けば点はその場（直角の線は端と最初 / 最後の点の間を直角でつなぎ直す）。動かした線（slide）の点はその分だけ。自動の線の覚えた点も同じ', () => {
+        const items = [box('a', 0, 0), box('b', 400, 200)];
+        const c = read({
+            version: 3, id: 'c', items, edges: [
+                { id: 'el', from: 'a', to: 'b', route: 'elbow', manual: true, points: [{ x: 280, y: 50 }, { x: 280, y: 250 }] },
+                { id: 'au', from: 'a', to: 'b', points: [{ x: 0, y: 500 }] },
+                { id: 'fr', fromPoint: { x: 0, y: 700 }, toPoint: { x: 400, y: 700 }, manual: true, points: [{ x: 200, y: 800 }] },
+            ],
+        });
+        op(c, () => CM.moveItems(c, ['a', 'b'], 30, -20));
+        expect(edgeOf(c, 'el').points).toEqual([{ x: 310, y: 30 }, { x: 310, y: 230 }]);
+        expect(edgeOf(c, 'au').points).toEqual([{ x: 30, y: 480 }]);
+        expect(edgeOf(c, 'fr').points).toEqual([{ x: 200, y: 800 }]);   // この線の端は動いていない
+        // 片方の端だけ: 点はその場・直角につなぎ直す
+        op(c, () => CM.moveItems(c, ['b'], 0, 200));
+        expect(edgeOf(c, 'el').points).toEqual([{ x: 310, y: 30 }, { x: 310, y: 230 }]);
+        const g = geo(c, 'el');
+        expect(orthogonal(g.pts)).toBe(true);
+        expect(distTo(g.pts, { x: 310, y: 230 })).toBeLessThan(1e-9);
+        // 両端が違うように動く: 点はその場
+        op(c, () => { CM.moveItems(c, ['a'], 10, 0); CM.moveItems(c, ['b'], 0, 10); });
+        expect(edgeOf(c, 'el').points).toEqual([{ x: 310, y: 30 }, { x: 310, y: 230 }]);
+        // 点の端の線を線ごと動かす（moveEdges + slide — webview の線のドラッグ・矢印キー）: 点もポインタと一緒
+        op(c, () => CM.moveEdges(c, ['fr'], -50, 25), { slide: { fr: { dx: -50, dy: 25 } } });
+        expect(edgeOf(c, 'fr')).toMatchObject({ fromPoint: { x: -50, y: 725 }, toPoint: { x: 350, y: 725 }, points: [{ x: 150, y: 825 }] });
+        // ドラッグの途中（restart — 動かし始めたときから）: 何度置き直しても積もらない・戻せば元
+        const base = CM.captureLineEnds(c);
+        for (const d of [10, 40, 0]) {
+            CM.moveItems(c, ['a', 'b'], d, 0);
+            CM.settleLineEnds(c, base, { restart: true });
+            CM.moveItems(c, ['a', 'b'], -d, 0);
+        }
+        CM.settleLineEnds(c, base, { restart: true });
+        expect(edgeOf(c, 'el').points).toEqual([{ x: 310, y: 30 }, { x: 310, y: 230 }]);
+        // この操作が点を変えた（足す・動かす）ときは、その点のまま（両端が動いていても決め直さない）
+        op(c, () => { CM.moveItems(c, ['a', 'b'], 100, 0); CM.setEdgePoints(c, 'el', [{ x: 1, y: 2 }]); });
+        expect(edgeOf(c, 'el').points).toEqual([{ x: 1, y: 2 }]);
+        // 貼り付け: 点もずらし分だけ（manual も写る）・向きを反対にすると点の並びも反対（形は同じ）
+        const frag = CM.extractFragment(c, [], ['fr']);
+        const out: any = {};
+        CM.pasteFragment(c, frag, 20, 20, out);
+        expect(edgeOf(c, out.edges[0])).toMatchObject({ manual: true, points: [{ x: 170, y: 845 }], fromPoint: { x: -30, y: 745 } });
+        const before = trace(geo(c, 'fr'));
+        CM.reverseEdges(c, ['fr']);
+        expect(edgeOf(c, 'fr').points).toEqual([{ x: 150, y: 825 }]);
+        const c3 = read({ version: 3, id: 'c3', items: [], edges: [{ id: 'z', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 0 }, manual: true, points: [{ x: 100, y: 100 }, { x: 200, y: -100 }] }] });
+        const zBefore = trace(geo(c3, 'z'));
+        CM.reverseEdges(c3, ['z']);
+        expect(edgeOf(c3, 'z').points).toEqual([{ x: 200, y: -100 }, { x: 100, y: 100 }]);
+        expect(maxDev(zBefore, trace(geo(c3, 'z')))).toBeLessThan(1e-9);
+        expect(before.length).toBeGreaterThan(1);
+    });
+
+    test('CBP-AC-3: 手動の線に付いた線（fromOn / toOn の t）は曲がり点を含めた形に沿った長さの割合 — 曲がり点を動かしても割合のまま（付いた端は形の上を付いていく）。直角の線の区間を動かしても同じ', () => {
+        const c = read({
+            version: 3, id: 'c', items: [], edges: [
+                { id: 'p', fromPoint: { x: 0, y: 0 }, toPoint: { x: 200, y: 0 }, manual: true, points: [{ x: 100, y: 100 }] },
+                { id: 'q', fromPoint: { x: 0, y: 0 }, fromOn: { edge: 'p', t: 0.25 }, toPoint: { x: 0, y: 300 } },
+            ],
+        });
+        // 形に沿った長さの 4 分の 1 = 最初の区間の真ん中（50, 50）
+        expect(edgeOf(c, 'q').fromPoint).toEqual({ x: 50, y: 50 });
+        op(c, () => CM.setEdgePoints(c, 'p', [{ x: 100, y: 300 }]));
+        expect(edgeOf(c, 'q').fromOn).toEqual({ edge: 'p', t: 0.25 });
+        expect(edgeOf(c, 'q').fromPoint).toEqual({ x: 50, y: 150 });
+        // 点を足しても割合のまま（形の上の所は形の長さで決まる）
+        op(c, () => CM.setEdgePoints(c, 'p', [{ x: 100, y: 300 }, { x: 150, y: 300 }]));
+        expect(edgeOf(c, 'q').fromOn.t).toBe(0.25);
+        const len = CM.edgeShapeLength(geo(c, 'p'));
+        const at = CM.edgeShapePointAt(geo(c, 'p'), 0.25);
+        expect(edgeOf(c, 'q').fromPoint).toEqual({ x: Math.round(at.x * 1e6) / 1e6, y: Math.round(at.y * 1e6) / 1e6 });
+        expect(len).toBeCloseTo(Math.hypot(100, 300) + 50 + Math.hypot(50, 300), 6);
+        // 手動の曲線に付いた線: 形の上（曲がり点を通る曲線の上）
+        const cv = read({
+            version: 3, id: 'c', items: [], edges: [
+                { id: 'p', fromPoint: { x: 0, y: 0 }, toPoint: { x: 400, y: 0 }, route: 'curve', manual: true, points: [{ x: 200, y: 200 }] },
+                { id: 'q', fromPoint: { x: 0, y: 0 }, fromOn: { edge: 'p', t: 0.5 }, toPoint: { x: 200, y: 500 } },
+            ],
+        });
+        expect(distTo(trace(geo(cv, 'p'), 2000), edgeOf(cv, 'q').fromPoint)).toBeLessThan(0.01);
+    });
+
+    test('CBP-AC-2: 手動 / 自動の切り替え（正典 setEdgeManual）— 手動にしたとき覚えた点が無ければ今の自動の形から（直角 = 今の角・曲線 = 真ん中の点 1 つで形はほぼ同じ・直線 = 点なし — どれも見た目が変わらない）、あれば戻す。自動に戻すと点は覚えたまま。形の違う points の線は手動にしない', () => {
+        const items = [box('a', 0, 0), box('b', 400, 200), box('c', 0, 500), box('d', 400, 700)];
+        const c = read({ version: 1, id: 'c', items, edges: [{ id: 'el', from: 'a', to: 'b', route: 'elbow' }, { id: 'cv', from: 'd', to: 'c', route: 'curve' }] });
+        const elA = geo(c, 'el'), cvA = trace(geo(c, 'cv'));
+        CM.setEdgeManual(c, 'el', true);
+        CM.setEdgeManual(c, 'cv', true);
+        expect(edgeOf(c, 'el').points).toEqual(elA.pts.slice(1, -1));
+        expect(geo(c, 'el').pts).toEqual(elA.pts);
+        expect(edgeOf(c, 'cv').points.length).toBe(1);
+        expect(maxDev(cvA, trace(geo(c, 'cv')))).toBeLessThan(0.5);
+        // 束（同じ 2 つの間の線 — 自動の束のずらし）の線も、端は束と同じだけずらして手動の形を作る（直角の線は同じ・曲線はほぼ同じ）
+        const bc = read({ version: 1, id: 'b', items, edges: [{ id: 'x', from: 'a', to: 'b', route: 'elbow' }, { id: 'y', from: 'b', to: 'a', route: 'elbow' }, { id: 'u', from: 'c', to: 'd', route: 'curve' }, { id: 'v', from: 'c', to: 'd', route: 'curve' }] });
+        const xA = geo(bc, 'x').pts, uA = trace(geo(bc, 'u'));
+        CM.setEdgeManual(bc, 'x', true);
+        CM.setEdgeManual(bc, 'u', true);
+        expect(geo(bc, 'x').pts).toEqual(xA);
+        expect(maxDev(uA, trace(geo(bc, 'u')))).toBeLessThan(3);
+        const kept = edgeOf(c, 'el').points;
+        CM.setEdgeManual(c, 'el', false);
+        expect(edgeOf(c, 'el')).toEqual({ id: 'el', from: 'a', to: 'b', route: 'elbow', points: kept });
+        expect(geo(c, 'el').pts).toEqual(elA.pts);
+        CM.moveItems(c, ['b'], 0, 100);   // 自動の形が変わっても、覚えた点に戻す
+        CM.setEdgeManual(c, 'el', true);
+        expect(edgeOf(c, 'el').points).toEqual(kept);
+        const bad = read({ version: 1, id: 'c', items, edges: [{ id: 'x', from: 'a', to: 'b', points: 'zz' }] });
+        expect(CM.setEdgeManual(bad, 'x', true)).toBeNull();
+        expect(edgeOf(bad, 'x')).toEqual({ id: 'x', from: 'a', to: 'b', points: 'zz' });
+        // 丸（正典 edgeBendHandles）: 手動の直線・曲線 = 点ごとの白い丸と区間ごとの青い点・直角の線 = 区間ごとの青い点だけ・自動の線 = なし
+        const h = CM.edgeBendHandles(geo(c, 'el'), edgeOf(c, 'el'));
+        expect(h.elbow).toBe(true);
+        expect(h.bends).toEqual([]);
+        expect(h.mids.length).toBe(geo(c, 'el').pts.length - 1);
+        expect(CM.edgeBendHandles(geo(bad, 'x'), edgeOf(bad, 'x'))).toEqual({ elbow: false, bends: [], mids: [] });
+        // 直角の線の区間の平行な移動（正典 elbowSegmentPoints）: 角を動かし、端に付いた区間は端の近くに段を足す。直角のまま
+        const path = [{ x: 160, y: 50 }, { x: 280, y: 50 }, { x: 280, y: 250 }, { x: 400, y: 250 }];
+        expect(CM.elbowSegmentPoints(path, 1, 30, 999)).toEqual([{ x: 310, y: 50 }, { x: 310, y: 250 }]);
+        expect(CM.elbowSegmentPoints(path, 0, 999, 40)).toEqual([{ x: 180, y: 50 }, { x: 180, y: 90 }, { x: 280, y: 90 }, { x: 280, y: 250 }]);
+        expect(CM.elbowSegmentPoints(path, 2, 0, -30)).toEqual([{ x: 280, y: 50 }, { x: 280, y: 220 }, { x: 380, y: 220 }, { x: 380, y: 250 }]);
+        expect(CM.elbowSegmentPoints(path, 3, 0, 0)).toBeNull();
+    });
+
+    test('CBP-AC-4: 相手の線の端（始点・終点）に付けた端（fromOn / toOn の end: true — t が 0 / 1）は、相手の線のその端が動けば一緒に動く（伸ばす・縮める・向きを変える）。途中に付けた端は動かなかった端からの距離のまま、途中に付いていて縮められて端へ寄った端は印を持たず、伸ばしてもついていかない', () => {
+        const c = read({
+            version: 3, id: 'c', items: [], edges: [
+                { id: 'L', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 0 } },
+                { id: 'E', fromPoint: { x: 300, y: 0 }, fromOn: { edge: 'L', t: 1, end: true }, toPoint: { x: 300, y: 200 } },
+                { id: 'S', fromPoint: { x: 0, y: 0 }, fromOn: { edge: 'L', t: 0, end: true }, toPoint: { x: 0, y: 200 } },
+                { id: 'M', fromPoint: { x: 150, y: 0 }, fromOn: { edge: 'L', t: 0.5 }, toPoint: { x: 150, y: 200 } },
+            ],
+        });
+        const moveEnd = (which: 'from' | 'to', p: P) => op(c, () => CM.setEdgeEnd(c, 'L', which, { point: p }));
+        // 終点を伸ばす: 終点に付けた E は一緒に・途中の M は始点からの距離（150）のまま
+        moveEnd('to', { x: 500, y: 0 });
+        expect(edgeOf(c, 'E')).toMatchObject({ fromOn: { edge: 'L', t: 1, end: true }, fromPoint: { x: 500, y: 0 } });
+        expect(edgeOf(c, 'M').fromPoint).toEqual({ x: 150, y: 0 });
+        // 終点の向きを変える（斜めへ）: E は付いていく
+        moveEnd('to', { x: 300, y: 400 });
+        expect(edgeOf(c, 'E').fromPoint).toEqual({ x: 300, y: 400 });
+        // 始点を動かす: 始点に付けた S は付いていく・E は終点のまま
+        moveEnd('from', { x: -100, y: 0 });
+        expect(edgeOf(c, 'S').fromPoint).toEqual({ x: -100, y: 0 });
+        expect(edgeOf(c, 'E').fromPoint).toEqual({ x: 300, y: 400 });
+        // 縮める: 途中の M は動いた端（終点）へ寄る — 印は付かない
+        moveEnd('to', { x: -50, y: 0 });
+        expect(edgeOf(c, 'M').fromOn).toEqual({ edge: 'L', t: 1 });
+        expect(edgeOf(c, 'E').fromPoint).toEqual({ x: -50, y: 0 });
+        // また伸ばす: E は付いていき、縮められて端へ寄った M はついていかない（始点からの距離のまま）
+        moveEnd('to', { x: 600, y: 0 });
+        expect(edgeOf(c, 'E').fromPoint).toEqual({ x: 600, y: 0 });
+        expect(edgeOf(c, 'M').fromPoint).toEqual({ x: -50, y: 0 });
+        expect(edgeOf(c, 'M').fromOn.end).toBeUndefined();
+        // 書き出し・読み直しでも印は残る（古い版は知らない欄として残す — rc.17 の写しは test/unit/canvas-compat-rc9.spec.ts）
+        const text = CM.serializeCanvas(c);
+        expect(JSON.parse(text).edges.find((e: any) => e.id === 'E').fromOn).toEqual({ edge: 'L', t: 1, x: 600, y: 0, end: true });
+        expect(edgeOf(CM.parseCanvas(text).canvas, 'E').fromOn).toEqual({ edge: 'L', t: 1, end: true });
+        // 付いた線を動かして（slide）端から離れたら途中に付いた端（印を外す）
+        op(c, () => CM.moveEdges(c, ['E'], -100, 0), { slide: { E: { dx: -100, dy: 0 } } });
+        expect(edgeOf(c, 'E').fromOn).toEqual({ edge: 'L', t: expect.any(Number) });
+        expect(edgeOf(c, 'E').fromOn.t).toBeLessThan(1);
+        // 端に付け直す（setEdgeEnd の on — end: true）。t が 0 / 1 でなければ印は書かない
+        CM.setEdgeEnd(c, 'E', 'from', { on: { edge: 'L', t: 1, end: true } });
+        expect(edgeOf(c, 'E').fromOn).toEqual({ edge: 'L', t: 1, end: true });
+        CM.setEdgeEnd(c, 'E', 'from', { on: { edge: 'L', t: 0.5, end: true } });
+        expect(edgeOf(c, 'E').fromOn).toEqual({ edge: 'L', t: 0.5 });
+        // 手動の線の端に付けた端も、曲がり点を動かしても・その端を動かしても付いていく
+        const m = read({
+            version: 3, id: 'm', items: [], edges: [
+                { id: 'P', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 0 }, manual: true, points: [{ x: 150, y: 100 }] },
+                { id: 'F', fromPoint: { x: 300, y: 0 }, fromOn: { edge: 'P', t: 1, end: true }, toPoint: { x: 300, y: 300 } },
+            ],
+        });
+        op(m, () => CM.setEdgeEnd(m, 'P', 'to', { point: { x: 450, y: 50 } }));
+        expect(edgeOf(m, 'F').fromPoint).toEqual({ x: 450, y: 50 });
+        op(m, () => CM.setEdgePoints(m, 'P', [{ x: 150, y: 300 }]));
+        expect(edgeOf(m, 'F').fromPoint).toEqual({ x: 450, y: 50 });
+    });
+});
+
+// ── 曲がり点 — 2026-12-11 レビューで直したこと（spec 20261211-1925-canvas-line-bend-points）──
+test.describe('canvas-model bend points（2026-12-11 レビュー）', () => {
+    type P = { x: number; y: number };
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const RC17 = require('../fixtures/canvas-compat/canvas-model-rc17.js');
+    const box = (id: string, x: number, y: number, w = 160, h = 100) => ({ id, type: 'shape', x, y, w, h, text: '', color: 'blue', shape: 'rect' });
+    const read = (raw: any) => {
+        const r = CM.fromObject(JSON.parse(JSON.stringify(raw)));
+        expect(r).toMatchObject({ ok: true, readOnly: false });
+        return r.canvas;
+    };
+    const geo = (c: any, id: string) => CM.edgeGeometries(c, { visibleOnly: true })[id];
+    const edgeOf = (c: any, id: string) => c.edges.find((e: any) => e.id === id);
+    const op = (c: any, fn: () => void, opts?: any) => { const base = CM.captureLineEnds(c); fn(); CM.settleLineEnds(c, base, opts); };
+    const segDist = (pts: P[], p: P) => {
+        let best = Infinity;
+        for (let i = 1; i < pts.length; i++) {
+            const a = pts[i - 1], b = pts[i], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+            const k = l2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0;
+            best = Math.min(best, Math.hypot(p.x - (a.x + dx * k), p.y - (a.y + dy * k)));
+        }
+        return best;
+    };
+    /** 2 つの形の離れ（両方向 — なぞった点から相手の折れ線への近さの最大） */
+    const gap = (g0: any, g1: any) => {
+        const a: P[] = CM.edgePathPoints(g0, 128), b: P[] = CM.edgePathPoints(g1, 128);
+        return Math.max(Math.max(...a.map((p) => segDist(b, p))), Math.max(...b.map((p) => segDist(a, p))));
+    };
+
+    test('CBP-AC-2: 自動の線を手動にしても見た目が変わらない — 乱数の配置（中心・点の端・付く位置・大きさの違う図形・2〜3 本の束）で、曲線は手動の曲線とのずれが小さく（中心はぴったり・点の端と付く位置と大きさの違う図形は 95% が 1px 以内で最大でも 3px・束は 2 本で 4px・3 本で 8px まで）、直角の線は変わらない（図形が近く、自動の折れ線が辺に沿って出る所も）。2026-12-11 レビュー: 出口を隣の点へ向けて選び直していたので、手動にすると 100px を超えて跳んだ', () => {
+        let seed = 20261211;
+        const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+        const farPos = () => { let p; do { p = { x: Math.round(-900 + rnd() * 1800), y: Math.round(-900 + rnd() * 1800) }; } while (p.x < 220 && p.x > -220 && p.y < 160 && p.y > -160); return p; };
+        const anchor = () => { let x, y; do { x = Math.round(rnd() * 10000) / 10000; y = Math.round(rnd() * 10000) / 10000; } while (Math.abs(x - 0.5) <= 0.2 && Math.abs(y - 0.5) <= 0.2); return { x, y }; };
+        /** 自動の形と、手動にした形（ids の線を手動に）のずれの並び（小さい順） */
+        const sweep = (n: number, gen: () => { items: any[]; edges: any[]; manual?: string[] }) => {
+            const out: number[] = [];
+            for (let k = 0; k < n; k++) {
+                const c = gen();
+                const doc = read({ version: 3, id: 'c', items: c.items, edges: c.edges });
+                const g0 = CM.edgeGeometries(doc, { visibleOnly: true });
+                CM.setEdgesManual(doc, c.manual || [c.edges[0].id], true);
+                const g1 = CM.edgeGeometries(doc, { visibleOnly: true });
+                out.push(Math.max(...c.edges.map((e: any) => gap(g0[e.id], g1[e.id]))));
+            }
+            return out.sort((a, b) => a - b);
+        };
+        const p95 = (s: number[]) => s[Math.floor(s.length * 0.95)];
+        for (const route of ['curve', 'elbow']) {
+            const center = sweep(120, () => { const p = farPos(); return { items: [box('A', 0, 0), box('B', p.x, p.y)], edges: [{ id: 'e', from: 'A', to: 'B', route }] }; });
+            const point = sweep(120, () => { const p = farPos(); return { items: [box('A', 0, 0)], edges: [{ id: 'e', from: 'A', toPoint: p, route }] }; });
+            const anchored = sweep(160, () => {
+                const p = farPos(), a = anchor(), b = anchor();
+                return { items: [box('A', 0, 0), box('B', p.x, p.y)], edges: [{ id: 'e', from: 'A', to: 'B', route, fromAnchor: { ...a, item: 'A' }, ...(rnd() < 0.5 ? { toAnchor: { ...b, item: 'B' } } : {}) }] };
+            });
+            const sizes = sweep(120, () => {
+                const A = box('A', 0, 0, 40 + Math.round(rnd() * 300), 30 + Math.round(rnd() * 200));
+                let B;
+                do { B = box('B', Math.round(-700 + rnd() * 1400), Math.round(-600 + rnd() * 1200), 40 + Math.round(rnd() * 300), 30 + Math.round(rnd() * 200)); }
+                while (B.x < A.x + A.w + 20 && B.x + B.w > A.x - 20 && B.y < A.y + A.h + 20 && B.y + B.h > A.y - 20);
+                return { items: [A, B], edges: [{ id: 'e', from: 'A', to: 'B', route }] };
+            });
+            const bundle2 = sweep(120, () => { const p = farPos(); return { items: [box('A', 0, 0), box('B', p.x, p.y)], edges: [{ id: 'e', from: 'A', to: 'B', route }, { id: 'f', from: 'B', to: 'A', route }], manual: ['e', 'f'] }; });
+            const bundle3 = sweep(120, () => {
+                const p = farPos();
+                return { items: [box('A', 0, 0), box('B', p.x, p.y)], edges: [{ id: 'e', from: 'A', to: 'B', route }, { id: 'f', from: 'B', to: 'A', route }, { id: 'g', from: 'A', to: 'B', route }], manual: ['e', 'f', 'g'] };
+            });
+            if (route === 'elbow') {
+                // 直角の線は今の角が点になり、形は変わらない（どの配置でも — 束も）
+                for (const s of [center, point, anchored, sizes, bundle2, bundle3]) { expect(s[s.length - 1]).toBeLessThan(1e-3); }
+            } else {
+                expect(center[center.length - 1]).toBeLessThan(0.01);   // 左右が同じ形 — ぴったり
+                for (const s of [point, anchored, sizes]) {
+                    expect(p95(s)).toBeLessThan(1);
+                    expect(s[s.length - 1]).toBeLessThan(3);
+                }
+                expect(bundle2[bundle2.length - 1]).toBeLessThan(4);
+                expect(bundle3[bundle3.length - 1]).toBeLessThan(8);
+            }
+        }
+        // 図形が近く、自動の折れ線が出口の辺に沿って出る所（レビューの例 A(0,0,301×182)・B(275,202,161×121) と、その横・付く位置）: 直角の線は変わらない
+        for (const x of [-200, -100, 0, 100, 200, 275, 350, 450]) {
+            for (const y of [200, 202, 204]) {
+                for (const fromAnchor of [undefined, { x: 0.8, y: 1, item: 'A' }]) {
+                    const doc = read({ version: 3, id: 'c', items: [box('A', 0, 0, 301, 182), box('B', x, y, 161, 121)], edges: [{ id: 'e', from: 'A', to: 'B', route: 'elbow', ...(fromAnchor ? { fromAnchor } : {}) }] });
+                    const before = geo(doc, 'e');
+                    CM.setEdgeManual(doc, 'e', true);
+                    expect(gap(before, geo(doc, 'e'))).toBeLessThan(1e-3);
+                }
+            }
+        }
+    });
+
+    test('CBP-AC-2: 手動の曲線の両端は自動の曲線と同じ出口（もう片方の端へ向けた辺）から出て、隣の点が出口の後ろ（箱の中・反対の側）にあるときだけ隣の点の側の辺から出る。点の端も同じ（もう片方の端の向き — 後ろなら隣の点の向き）', () => {
+        const items = [box('a', 0, 0), box('b', 600, 0)];
+        const shape = (pts: P[], extra: any = {}) => geo(read({ version: 1, id: 'c', items, edges: [{ id: 'e', from: 'a', to: 'b', route: 'curve', manual: true, points: pts, ...extra }] }), 'e');
+        // 点が上にあっても前（a の右の辺の向き）なら右の辺から
+        let g = shape([{ x: 300, y: -300 }]);
+        expect([g.x1, g.y1]).toEqual([160, 50]);
+        expect([g.segs[0].c1x > 160, g.segs[0].c1y]).toEqual([true, 50]);
+        // 点が a の後ろ（左）なら、その側の辺（左）から
+        g = shape([{ x: -200, y: 40 }, { x: 300, y: 300 }]);
+        expect([g.x1, g.y1]).toEqual([0, 50]);
+        expect(g.segs[0].c1x).toBeLessThan(0);
+        // 点の端: もう片方の端の向き（横）— 隣の点が上でも前なら横から
+        const pe = geo(read({ version: 3, id: 'c', items: [], edges: [{ id: 'e', fromPoint: { x: 0, y: 0 }, toPoint: { x: 600, y: 100 }, route: 'curve', manual: true, points: [{ x: 100, y: -300 }] }] }), 'e');
+        expect(pe.segs[0].c1y).toBe(0);
+        expect(pe.segs[0].c1x).toBeGreaterThan(0);
+    });
+
+    test('CBP-AC-3: 線ごと動かした（slide）線のうち、両端とも線・図形に付いた手動の線の曲がり点は両端の動きで決める — 平行な 2 本の線の間の直角の線は、付いた端が滑った分（縦だけ）だけ点も動いて形が崩れない。ポインタと一緒に動く点の端を持つ線は点もポインタと一緒（片方が図形に付いていても — 動かしたのは線）。2026-12-11 レビュー: 点だけがポインタと一緒に動いて縦の段が横へずれた', () => {
+        const mk = () => read({
+            version: 3, id: 'c', items: [box('a', -500, 100)], edges: [
+                { id: 'L1', fromPoint: { x: 0, y: 0 }, toPoint: { x: 0, y: 1000 }, toEnd: 'none' },
+                { id: 'L2', fromPoint: { x: 400, y: 0 }, toPoint: { x: 400, y: 1000 }, toEnd: 'none' },
+                { id: 'M', fromPoint: { x: 0, y: 200 }, toPoint: { x: 400, y: 300 }, fromOn: { edge: 'L1', t: 0.2 }, toOn: { edge: 'L2', t: 0.3 }, route: 'elbow', manual: true, points: [{ x: 200, y: 200 }, { x: 200, y: 300 }] },
+                { id: 'H', from: 'a', toPoint: { x: -100, y: 600 }, manual: true, points: [{ x: -200, y: 700 }] },
+            ],
+        });
+        // ドラッグ（webview と同じ — moveEdges + 動かし始めから決め直す settleLineEnds(restart, slide)）を 2 回置き直す
+        const c = mk(), before = geo(c, 'M').pts, base = CM.captureLineEnds(c), eb = { H: { to: { x: -100, y: 600 } } };
+        for (const [dx, dy] of [[20, 10], [50, 40]]) {
+            CM.moveEdges(c, ['M', 'H'], dx, dy, eb);
+            CM.settleLineEnds(c, base, { restart: true, slide: { M: { dx, dy }, H: { dx, dy } } });
+        }
+        expect(edgeOf(c, 'M').points).toEqual([{ x: 200, y: 240 }, { x: 200, y: 340 }]);
+        expect(geo(c, 'M').pts).toEqual(before.map((p: P) => ({ x: p.x, y: p.y + 40 })));
+        expect(edgeOf(c, 'H').points).toEqual([{ x: -150, y: 740 }]);
+        // 矢印キー（restart + points — 1 回の操作）でも同じ
+        const k = mk();
+        op(k, () => CM.moveEdges(k, ['M', 'H'], 50, 40), { restart: true, points: true, slide: { M: { dx: 50, dy: 40 }, H: { dx: 50, dy: 40 } } });
+        expect(edgeOf(k, 'M').points).toEqual([{ x: 200, y: 240 }, { x: 200, y: 340 }]);
+        expect(edgeOf(k, 'H').points).toEqual([{ x: -150, y: 740 }]);
+    });
+
+    test('CBP-AC-3: 曲がり点の決め直しは線ごとに、その線の端が決まってから（相手の線が先の順 — 線の並びによらない）— 手動の線 L に付いた手動の線 M が並びで L より前でも、両端の図形を一緒に動かすと M の点も同じだけ動く（1 回の操作・ドラッグの途中とも）。手動の L に付いた M に付いた N の割合は、L の点を動かした後の M の長さで決まり（D3 — 動かなかった端からの距離）、M の付いた端の点もすぐ今の位置（2026-12-11 レビュー）', () => {
+        const L = { id: 'L', from: 'a', to: 'b', manual: true, points: [{ x: 300, y: 400 }] };
+        const Me = { id: 'M', fromPoint: { x: 0, y: 0 }, fromOn: { edge: 'L', t: 0.5 }, to: 'c', manual: true, points: [{ x: 700, y: 700 }] };
+        const items = [box('a', 0, 0), box('b', 400, 0), box('c', 800, 600)];
+        for (const edges of [[Me, L], [L, Me]]) {
+            const c = read({ version: 3, id: 'x', items, edges });
+            op(c, () => CM.moveItems(c, ['a', 'b', 'c'], 100, 0));
+            expect(edgeOf(c, 'L').points).toEqual([{ x: 400, y: 400 }]);
+            expect(edgeOf(c, 'M').points).toEqual([{ x: 800, y: 700 }]);
+            const d = read({ version: 3, id: 'x', items, edges });
+            const base = CM.captureLineEnds(d);
+            CM.moveItems(d, ['a', 'b', 'c'], 100, 0);
+            CM.settleLineEnds(d, base, { restart: true });
+            expect(edgeOf(d, 'M').points).toEqual([{ x: 800, y: 700 }]);
+        }
+        // 鎖: L（a→b、手動・点 (280, 300)）← M（L の真ん中から c へ）← N（M の 4 分の 3 の所から点へ）。a・b を上へ 100 動かす
+        const ch = read({
+            version: 3, id: 'x', items: [box('a', 0, 0), box('b', 400, 0), box('c', 200, 800)], edges: [
+                { id: 'L', from: 'a', to: 'b', manual: true, points: [{ x: 280, y: 300 }] },
+                { id: 'M', fromPoint: { x: 0, y: 0 }, fromOn: { edge: 'L', t: 0.5 }, to: 'c' },
+                { id: 'N', fromPoint: { x: 0, y: 0 }, fromOn: { edge: 'M', t: 0.75 }, toPoint: { x: 600, y: 600 } },
+            ],
+        });
+        const lenM = () => CM.edgeShapeLength(geo(ch, 'M'));
+        const fromC = () => (1 - edgeOf(ch, 'N').fromOn.t) * lenM();
+        expect(fromC()).toBeCloseTo(125, 6);
+        op(ch, () => CM.moveItems(ch, ['a', 'b'], 0, -100));
+        expect(edgeOf(ch, 'L').points).toEqual([{ x: 280, y: 200 }]);
+        expect(edgeOf(ch, 'M').fromPoint).toEqual({ x: 280, y: 200 });   // 中身の点もすぐ今の位置
+        expect(fromC()).toBeCloseTo(125, 6);                              // c からの距離のまま（M の始点の側だけ動いた）
+        expect(edgeOf(ch, 'N').fromPoint).toEqual({ x: 280, y: 675 });
+    });
+
+    test('CBP-AC-4: 相手の線の端に付けた端の印（end）は、付いた線をドラッグで滑らせて端から離し、同じドラッグのうちに端へ戻して離すと付いたまま（離した位置で決まる — 道すじによらない）。その後、相手の線のその端を伸ばすと付いていく（2026-12-11 レビュー）', () => {
+        const c = read({
+            version: 3, id: 'c', items: [], edges: [
+                { id: 'L', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 0 } },
+                { id: 'E', fromPoint: { x: 300, y: 0 }, fromOn: { edge: 'L', t: 1, end: true }, toPoint: { x: 300, y: 200 } },
+            ],
+        });
+        const base = CM.captureLineEnds(c), eb = { E: { to: { x: 300, y: 200 } } };
+        const frame = (dx: number) => { CM.moveEdges(c, ['E'], dx, 0, eb); CM.settleLineEnds(c, base, { restart: true, slide: { E: { dx, dy: 0 } } }); };
+        frame(-100);
+        expect(edgeOf(c, 'E').fromOn.end).toBeUndefined();   // 途中: 端から離れた
+        frame(0);
+        expect(edgeOf(c, 'E').fromOn).toEqual({ edge: 'L', t: 1, end: true });
+        op(c, () => CM.setEdgeEnd(c, 'L', 'to', { point: { x: 600, y: 0 } }));
+        expect(edgeOf(c, 'E').fromPoint).toEqual({ x: 600, y: 0 });
+        // 離れたまま離したら印は外れる（途中に付いた端 — 伸ばしてもついていかない）
+        const b2 = CM.captureLineEnds(c), eb2 = { E: { to: { x: 600, y: 200 } } };
+        CM.moveEdges(c, ['E'], -100, 0, eb2);
+        CM.settleLineEnds(c, b2, { restart: true, slide: { E: { dx: -100, dy: 0 } } });
+        expect(edgeOf(c, 'E').fromOn.end).toBeUndefined();
+    });
+
+    test('CBP-AC-2: 選んだ線をまとめて手動にする（正典 setEdgesManual — 変える前の形から 1 つの道具で。1 本ずつと同じ点・2000 本で 500ms 以内）。自動にするのは手動で描いている線だけ（知らない値の manual・形の違う points の線は変えない — 新しい版の値を消さない）', () => {
+        const items: any[] = [], edges: any[] = [];
+        for (let i = 0; i < 1000; i++) { items.push(box('i' + i, (i % 40) * 300, Math.floor(i / 40) * 300)); }
+        for (let j = 0; j < 2000; j++) {
+            const a = j % 1000, b = (j * 7 + 1) % 1000;
+            if (a !== b) { edges.push({ id: 'e' + j, from: 'i' + a, to: 'i' + b, route: j % 2 ? 'elbow' : 'curve' }); }
+        }
+        const big = read({ version: 2, id: 'b', items, edges });
+        const t0 = Date.now();
+        CM.setEdgesManual(big, big.edges.map((e: any) => e.id), true);
+        expect(Date.now() - t0).toBeLessThan(500);
+        expect(big.edges.every((e: any) => CM.isManualEdge(e))).toBe(true);
+        // 1 本ずつ（setEdgeManual）と同じ点
+        const small = { version: 2, id: 's', items: items.slice(0, 40), edges: edges.filter((e: any) => Number(e.from.slice(1)) < 40 && Number(e.to.slice(1)) < 40) };
+        const one = read(small), all = read(small);
+        one.edges.forEach((e: any) => CM.setEdgeManual(one, e.id, true));
+        CM.setEdgesManual(all, all.edges.map((e: any) => e.id), true);
+        expect(all.edges).toEqual(one.edges);
+        // 自動にする: 手動で描いている線だけ manual を消す
+        const u = read({ version: 1, id: 'u', items: [box('a', 0, 0), box('b', 400, 0)], edges: [
+            { id: 'm', from: 'a', to: 'b', manual: true, points: [{ x: 200, y: 200 }] },
+            { id: 'y', from: 'a', to: 'b', manual: 'yes' },
+            { id: 'z', from: 'a', to: 'b', manual: true, points: 'zz' },
+        ] });
+        CM.setEdgesManual(u, ['m', 'y', 'z'], false);
+        expect(edgeOf(u, 'm')).toEqual({ id: 'm', from: 'a', to: 'b', points: [{ x: 200, y: 200 }] });
+        expect(edgeOf(u, 'y')).toEqual({ id: 'y', from: 'a', to: 'b', manual: 'yes' });
+        expect(edgeOf(u, 'z')).toEqual({ id: 'z', from: 'a', to: 'b', manual: true, points: 'zz' });
+        expect(CM.setEdgeManual(u, 'y', false)).toBe(edgeOf(u, 'y'));
+        expect(edgeOf(u, 'y').manual).toBe('yes');
+    });
+
+    test('CBP-AC-1: 曲がり点を動かす・足す・消す（正典 setEdgePoints）と、点ごとのこの版が知らない欄（新しい版の欄）は残る（渡した点の欄 — webview は元の点を写して x・y だけ変える）。直角の線の区間を区間に沿ってだけ動かしても点は作らない（elbowSegmentPoints が null — 形は変わらない）', () => {
+        const c = read({ version: 3, id: 'c', items: [], edges: [{ id: 'p', fromPoint: { x: 0, y: 0 }, toPoint: { x: 400, y: 0 }, manual: true, points: [{ x: 100, y: 100, z: 1 }, { x: 300, y: 100, w: 'k' }] }] });
+        const pts = edgeOf(c, 'p').points.map((q: any) => ({ ...q }));
+        pts[1] = { ...pts[1], x: 320, y: 140 };                         // 動かす
+        CM.setEdgePoints(c, 'p', [pts[0], { x: 200, y: 50 }, pts[1]]);   // 足す
+        expect(edgeOf(c, 'p').points).toEqual([{ x: 100, y: 100, z: 1 }, { x: 200, y: 50 }, { x: 320, y: 140, w: 'k' }]);
+        CM.setEdgePoints(c, 'p', edgeOf(c, 'p').points.filter((q: any, i: number) => i !== 1));   // 消す
+        expect(edgeOf(c, 'p').points).toEqual([{ x: 100, y: 100, z: 1 }, { x: 320, y: 140, w: 'k' }]);
+        const path = [{ x: 160, y: 50 }, { x: 280, y: 50 }, { x: 280, y: 250 }, { x: 400, y: 250 }];
+        expect(CM.elbowSegmentPoints(path, 1, 0, 80)).toBeNull();    // 縦の区間を縦に
+        expect(CM.elbowSegmentPoints(path, 0, 60, 0)).toBeNull();    // 横の区間（端に付いた）を横に — 同じ点を足さない
+        expect(CM.elbowSegmentPoints(path, 1, 30, 80)).toEqual([{ x: 310, y: 50 }, { x: 310, y: 250 }]);
+    });
+
+    test('CBP-AC-1: 外の道具が図と曲がり点を一緒にずらした・向きを反対にして点の並びも反対にした中身（pointsEnds はそのまま）は、読むときに 2 回直さない（pointsEnds.hash — 書いたときの点の指紋と今の点が違えば直さない）。古い版（点に触らない）が図をずらした・反対にした中身は今までどおり直す', () => {
+        const text = CM.serializeCanvas(read({ version: 2, id: 'c', items: [box('a', 0, 0, 100, 100), box('b', 600, 0, 100, 100)], edges: [{ id: 'E', from: 'a', to: 'b', manual: true, points: [{ x: 200, y: 300 }, { x: 400, y: 300 }] }] }));
+        // 外の道具: items と points を (+100, +50) ずらす → 書いたまま
+        const raw = JSON.parse(text);
+        raw.items.forEach((it: any) => { it.x += 100; it.y += 50; });
+        raw.edges[0].points.forEach((p: any) => { p.x += 100; p.y += 50; });
+        expect(edgeOf(CM.parseCanvas(JSON.stringify(raw)).canvas, 'E').points).toEqual([{ x: 300, y: 350 }, { x: 500, y: 350 }]);
+        // 手で向きを反対にし、点の並びも反対にした → 書いたまま（もう一度反対にしない）
+        const raw2 = JSON.parse(text);
+        [raw2.edges[0].from, raw2.edges[0].to] = [raw2.edges[0].to, raw2.edges[0].from];
+        raw2.edges[0].points.reverse();
+        expect(edgeOf(CM.parseCanvas(JSON.stringify(raw2)).canvas, 'E').points).toEqual([{ x: 400, y: 300 }, { x: 200, y: 300 }]);
+        // 古い版（点に触らない）: items だけずらした → 点も同じだけ・from / to だけ入れ替えた → 点の並びを反対に
+        const raw3 = JSON.parse(text);
+        raw3.items.forEach((it: any) => { it.x += 100; it.y += 50; });
+        expect(edgeOf(CM.parseCanvas(JSON.stringify(raw3)).canvas, 'E').points).toEqual([{ x: 300, y: 350 }, { x: 500, y: 350 }]);
+        const raw4 = JSON.parse(text);
+        [raw4.edges[0].from, raw4.edges[0].to] = [raw4.edges[0].to, raw4.edges[0].from];
+        expect(edgeOf(CM.parseCanvas(JSON.stringify(raw4)).canvas, 'E').points).toEqual([{ x: 400, y: 300 }, { x: 200, y: 300 }]);
+    });
+
+    test('CBP-AC-3: 中のクリップボードの断片にも曲がり点の線の写したときの両端（pointsEnds）が入る — この版で写して古い版（rc.17）で貼った線は、この版で開くと点も貼り付けのずれの分だけ動き、古い版で両端の図形を動かしてから写した断片をこの版で貼ると、点を直してから貼る（2026-12-11 レビュー）', () => {
+        const mk = () => read({ version: 2, id: 'c', items: [box('a', 0, 0, 100, 100), box('b', 600, 0, 100, 100)], edges: [{ id: 'E', from: 'a', to: 'b', manual: true, points: [{ x: 300, y: 300 }] }] });
+        const frag = JSON.parse(JSON.stringify(CM.extractFragment(mk(), ['a', 'b'], [])));
+        expect(frag.edges[0].pointsEnds).toMatchObject({ from: { x: 50, y: 50, item: 'a' }, to: { x: 650, y: 50, item: 'b' } });
+        // この版の断片を rc.17 が貼る（rc.17 は点を知らない — ずらさない）→ この版で開く
+        const dst = RC17.parseCanvas(JSON.stringify({ version: 1, id: 'd', items: [], edges: [] }));
+        RC17.pasteFragment(dst.canvas, frag, 20, 20);
+        const back = CM.parseCanvas(RC17.serializeCanvas(dst.canvas)).canvas;
+        expect(back.items.map((i: any) => [i.x, i.y])).toEqual([[20, 20], [620, 20]]);
+        expect(back.edges[0].points).toEqual([{ x: 320, y: 320 }]);
+        // rc.17 で両端の図形を (0, 100) 動かしてから写した断片（点は古いまま・pointsEnds も古いまま）をこの版で貼る: 点も 100 下・貼り付けの 20
+        const r17 = RC17.parseCanvas(CM.serializeCanvas(mk()));
+        RC17.moveItems(r17.canvas, ['a', 'b'], 0, 100);
+        const f17 = JSON.parse(JSON.stringify(RC17.extractFragment(r17.canvas, ['a', 'b'])));
+        const here = mk(), out: any = {};
+        CM.pasteFragment(here, f17, 20, 20, out);
+        expect(edgeOf(here, out.edges[0]).points).toEqual([{ x: 320, y: 420 }]);
+        // この版で写してこの版で貼る: ずらし分だけ（今までどおり）
+        const own = mk(), o2: any = {};
+        CM.pasteFragment(own, CM.extractFragment(own, ['a', 'b'], []), 20, 20, o2);
+        expect(edgeOf(own, o2.edges[0]).points).toEqual([{ x: 320, y: 320 }]);
+        expect(edgeOf(own, o2.edges[0]).pointsEnds).toBeUndefined();   // 中身のモデルには持たない
+    });
+
+    test('CBP-AC-2: 端の隣の点（正典 edgeEndNeighbor — Shift でそろえる基準）は、曲がり点のある手動の線なら隣の曲がり点、ほか（自動の線・点の無い手動の線）はもう片方の端の基準の点', () => {
+        const c = read({ version: 1, id: 'c', items: [box('a', 0, 0), box('b', 400, 300)], edges: [
+            { id: 'm', from: 'a', to: 'b', manual: true, points: [{ x: 200, y: 0 }, { x: 300, y: 100 }] },
+            { id: 'au', from: 'a', to: 'b', points: [{ x: 200, y: 0 }] },
+            { id: 'np', from: 'a', to: 'b', manual: true },
+        ] });
+        expect(CM.edgeEndNeighbor(c, edgeOf(c, 'm'), 'from')).toEqual({ x: 200, y: 0 });
+        expect(CM.edgeEndNeighbor(c, edgeOf(c, 'm'), 'to')).toEqual({ x: 300, y: 100 });
+        expect(CM.edgeEndNeighbor(c, edgeOf(c, 'au'), 'from')).toEqual({ x: 480, y: 350 });
+        expect(CM.edgeEndNeighbor(c, edgeOf(c, 'np'), 'to')).toEqual({ x: 80, y: 50 });
+    });
+});

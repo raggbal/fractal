@@ -15,6 +15,7 @@ import { DocExtractCache } from './doc-extract-cache';
 import { DocBacklinksResolver, BacklinkRef } from './doc-backlinks';
 // spec 20261201-1713-canvas AC-5（前方互換）: この版が知っている項目の種類の正典（知らない種類は消さない・出さない・開かない）
 import { isKnownTreeFileExt, UNREADABLE_LEDGER_PREFIX, REBUILT_LEDGER_PREFIX } from './tree-item-kinds';
+import { writeFileAtomicSync } from './atomic-write';
 const mdLinkParser = require('./markdown-link-parser');
 // AC-6（spec 20261027-1700-mcp-full-ops D3）: 外部変更の 3-way マージの正典（webview と共有の UMD）
 const externalMerge = require('./external-merge');
@@ -109,24 +110,9 @@ function sleepSync(ms: number): void {
 /**
  * spec 20261207-1323 CU-01: 台帳を tmp + rename で書く（読む側が truncate → write の途中 = 空・途中で切れた中身を読まない。MCP の書き込みと
  * 同じ — agent-capability guard.withAtomicWrites）。tmp は同じフォルダの隠しファイル（候補・watcher の対象にならない）。台帳が symlink の
- * とき・rename できないとき（Windows で開かれている等）は、今までどおりそのまま書く
+ * とき・rename できないとき（Windows で開かれている等）は、今までどおりそのまま書く。正典は atomic-write の writeFileAtomicSync
+ * （outline.relations も同じ関数 — spec 20261211-1033。上の import）
  */
-function writeFileAtomicSync(target: string, data: string): void {
-    let st: fs.Stats | null = null;
-    try { st = fs.lstatSync(target); } catch { st = null; }
-    if (!st || !st.isSymbolicLink()) {
-        const tmp = path.join(path.dirname(target), `.${path.basename(target)}.tmp-${process.pid}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`);
-        try {
-            fs.writeFileSync(tmp, data, { encoding: 'utf8', flag: 'wx' });
-            if (st) { try { fs.chmodSync(tmp, st.mode & 0o7777); } catch { /* 権限はそのまま */ } }
-            fs.renameSync(tmp, target);
-            return;
-        } catch {
-            try { fs.unlinkSync(tmp); } catch { /* 作れなかった */ }
-        }
-    }
-    fs.writeFileSync(target, data, 'utf8');
-}
 
 /** p がフォルダか（ゴミ箱へ移すときの recursive。symlink はたどらない） */
 function isDirectoryPath(p: string): boolean {
@@ -2541,9 +2527,13 @@ export class NotesFileManager {
                 } else {
                     data.pageDir = `./${newId}`;
                 }
-                // spec 20261207-1302-outliner-db-link: 自分自身を相手にした DB リンク列は移した先の .out を指す（遅延 require — 読み込みの輪を作らない）
+                // spec 20261211-1033-db-relations-two-way D6: 別の note へ移した .out の DB リンク列はつながりの切れた列（つながりは note ごと —
+                // D2。組は写さない）。古い形の列（rc.14〜17 — セルがそのつながりの唯一の写し）は残し、自分自身を指す列だけ移した先へ付け替える
+                // （移動 — 元はゴミ箱へ行く）。正典 disconnectCopiedDbLinkColumns（遅延 require — 読み込みの輪を作らない）
                 // eslint-disable-next-line @typescript-eslint/no-var-requires
-                require('./outliner-dblink-host').retargetSelfDbLinkColumns(data, { noteFolder: this.mainFolderPath, outId: itemId }, { noteFolder: dstFolderPath, outId: newId });
+                require('./outline-relations').disconnectCopiedDbLinkColumns(data, {
+                    move: { from: { noteFolder: this.mainFolderPath, outId: itemId }, to: { noteFolder: dstFolderPath, outId: newId } },
+                });
                 fs.writeFileSync(dstOut, JSON.stringify(data, null, 2), 'utf8');
             } catch { /* pageDir 書換失敗は致命的でない */ }
         }

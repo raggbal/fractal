@@ -139,6 +139,16 @@
         resolveDbLinkTargets: function(requestId, urls, known, selfPath) {
             api.postMessage({ type: 'outlinerDbLinkResolve', requestId: requestId, urls: urls || [], known: known || {}, selfPath: selfPath || null });
         },
+        // spec 20261211-1033-db-relations-two-way: DB リンク（双方向）のつながりの頼み（type は outlinerDbRelations / outlinerDbRelationEdit /
+        // outlinerDbRelationCreate / outlinerDbRelationDelete / outlinerDbRelationMigrate — 返事は type + 'Result'）。outliner-host-bridge.js と同じ口
+        dbRelations: function(type, payload) {
+            if (!/^outlinerDbRelation(s|Edit|Create|Delete|Migrate)$/.test(String(type || ''))) { return; }
+            api.postMessage(Object.assign({}, payload || {}, { type: type }));
+        },
+        // 〃 D8: 選んだセルの chip のリンク（node の In-App リンク）。newTab = Cmd/Ctrl+クリック
+        openDbLink: function(href, newTab, selfPath) {
+            api.postMessage({ type: 'outlinerDbLinkOpen', href: String(href || ''), newTab: !!newTab, selfPath: selfPath || null });
+        },
 
         requestInsertLink: function(text) {
             api.postMessage({ type: 'insertLink', text: text });

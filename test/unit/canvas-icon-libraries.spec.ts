@@ -8,6 +8,9 @@
  *   本物の handleNotesMessage・VS Code 単体の本物の CanvasProvider — mock は vscode だけ）。webview から来た値で集の外・一覧に無いものを
  *   読まない。写した画像は Clean Unused Files で使用中に数える（正典 note-references — label・icon つきの image の item）。
  *   モデルの形（label・icon の欄・version 2・検索）もここで確かめる
+ * - IC-AC-4（D8）: 同じアイコンを 2 回置くと images/ の写しは 1 つで、2 つの item が同じ src を指す（続けて・同時に置いても）。同じ名前
+ *   （とその空いた名前）で中身が違う写し・symlink・フォルダは使い回さず空いた名前で写す。片方の item・canvas を消しても、ほかが使って
+ *   いれば画像は残る（Clean Unused Files・canvas の削除の後始末 — 正典 census）
  * webview の側（パレットの「アイコン」・置く・つなぐ・名前）は test/specs/canvas-icons.spec.ts、rc.9 との互換は
  * test/unit/canvas-compat-rc9.spec.ts の IC-AC-2。
  */
@@ -20,6 +23,7 @@ import {
     _iconLibraryScanCount, _clearIconLibraryCache, _setIconFsForTest, _iconFsStats, ICON_MAX_BYTES, ICON_SCAN_MAX_DEPTH, ICON_THUMB_MAX_BYTES,
     ICON_THUMBS_MAX_ITEMS, ICON_THUMBS_MAX_TOTAL, ICON_MAX_TOTAL, ICON_MAX_PER_LIBRARY, ICON_MAX_LIBRARIES, ICON_FS_CONCURRENCY,
 } from '../../src/shared/canvas-icon-libraries';
+import { writeCanvasImageData } from '../../src/shared/notes-canvas-host';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const CM = require('../../src/shared/canvas-model.js');
@@ -434,6 +438,72 @@ function setupNote(prefix: string, libraries: unknown) {
     return { note, fm, cv, posted, errors, state, send, reply, settingsOpened: () => settingsOpened };
 }
 
+/**
+ * VS Code 単体の canvas を本物の CanvasProvider で 1 枚開く（mock は vscode だけ — 設定 fractal.canvas.iconLibraries = libraries）。
+ * receive = webview → host の message・posted = host → webview の message・configChanged = 設定が変わった知らせ
+ */
+async function openStandaloneCanvas(prefix: string, libraries: string[]) {
+    const dir = tmp(prefix);
+    const canvasPath = path.join(dir, 'board.canvas');
+    const v0 = CM.serializeCanvas(CM.createCanvas({ id: 'board', title: 'board' }));
+    fs.writeFileSync(canvasPath, v0);
+    const posted: any[] = [];
+    const commands: any[][] = [];
+    const shownErrors: string[] = [];
+    let receive: ((m: any) => Promise<void> | void) | null = null;
+    let configChanged: ((e: { affectsConfiguration(s: string): boolean }) => void) | null = null;
+    const uriOf = (p: string) => ({ fsPath: p, scheme: 'file', toString: () => 'file://' + p });
+    const vscodeNs: any = {
+        Uri: { file: (p: string) => uriOf(p), joinPath: (b: any, ...parts: string[]) => uriOf(path.join(b.fsPath, ...parts)), parse: (s: string) => ({ toString: () => s }) },
+        Range: class { constructor(..._a: unknown[]) { /* noop */ } },
+        WorkspaceEdit: class { replace() { /* noop */ } },
+        RelativePattern: class { constructor(..._a: unknown[]) { /* noop */ } },
+        workspace: {
+            getConfiguration: () => ({ get: (k: string, d: unknown) => (k === 'canvas.iconLibraries' ? libraries : d) }),
+            applyEdit: async () => true,
+            onDidChangeTextDocument: () => ({ dispose: () => { /* noop */ } }),
+            onDidChangeConfiguration: (h: any) => { configChanged = h; return { dispose: () => { /* noop */ } }; },
+            createFileSystemWatcher: () => ({ onDidChange: () => ({ dispose: () => { /* noop */ } }), dispose: () => { /* noop */ } }),
+            fs: { readFile: async () => new TextEncoder().encode(v0) },
+        },
+        window: { showErrorMessage: (m: string) => { shownErrors.push(m); return undefined; }, showWarningMessage: () => undefined, showInformationMessage: () => undefined },
+        commands: { executeCommand: async (...a: any[]) => { commands.push(a); } },
+        env: { language: 'en', openExternal: async () => true },
+        ViewColumn: {},
+        EventEmitter: class { event = () => ({ dispose: () => { /* noop */ } }); fire() { /* noop */ } },
+    };
+    const webview: any = {
+        html: '', options: {}, cspSource: 'vscode-resource:',
+        asWebviewUri: (u: any) => ({ toString: () => 'vscode-resource:' + u.fsPath }),
+        postMessage: (m: any) => { posted.push(JSON.parse(JSON.stringify(m))); return Promise.resolve(true); },
+        onDidReceiveMessage: (h: any) => { receive = h; return { dispose: () => { /* noop */ } }; },
+    };
+    const panel: any = { webview, active: true, visible: true, onDidChangeViewState: () => ({ dispose: () => { /* noop */ } }), onDidDispose: () => ({ dispose: () => { /* noop */ } }) };
+    const document: any = { uri: uriOf(canvasPath), getText: () => v0, lineCount: 1, positionAt: (n: number) => ({ offset: n }), isDirty: false, save: async () => true };
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const Module = require('module'); const orig = Module._load;
+    Module._load = function (request: string) {
+        if (request === 'vscode') { return vscodeNs; }
+        // eslint-disable-next-line prefer-rest-params
+        return orig.apply(this, arguments as any);
+    };
+    let mod: any;
+    try {
+        Object.keys(require.cache).filter((k) => k.includes(`${path.sep}src${path.sep}`)).forEach((k) => { delete require.cache[k]; });
+        mod = require('../../src/canvasProvider');
+    } finally {
+        Module._load = orig;
+        Object.keys(require.cache).filter((k) => k.includes(`${path.sep}src${path.sep}`)).forEach((k) => { delete require.cache[k]; });
+    }
+    const provider = new mod.CanvasProvider({ extensionUri: { fsPath: '/ext' }, globalState: { get: () => true } } as any, { getNoteFolders: () => [] });
+    await provider.resolveCustomTextEditor(document, panel, {} as any);
+    return {
+        dir, canvasPath, posted, commands, shownErrors, webview,
+        receive: (m: any) => receive!(m),
+        configChanged: (e: { affectsConfiguration(s: string): boolean }) => configChanged!(e),
+    };
+}
+
 /** 集のフォルダの中身（相対パス → 中身の 16 進の先頭と大きさ・symlink の先 — 写しても変わらないことを見る） */
 function snapshot(root: string): Record<string, string> {
     const out: Record<string, string> = {};
@@ -454,7 +524,7 @@ const EC2 = 'Architecture-Service-Icons_07312025/Arch_Compute/64/Arch_Amazon-EC2
 const S3 = 'Architecture-Service-Icons_07312025/Arch_Storage/64/Arch_Amazon-Simple-Storage-Service_64.svg';
 
 test.describe('IC-AC-2 host: 選んだアイコンを images/ に写す', () => {
-    test('IC-AC-2: Notes の host — アイコンの一覧と見本の画像（host が読んだ data URL — 一覧にあるものだけ）を返し、選んだアイコンを note の images/ に写して label・icon を返す（同じ名前・壊れた symlink の名前は避けて空いた名前 — 上書きしない）。集のフォルダは変えない', async () => {
+    test('IC-AC-2: Notes の host — アイコンの一覧と見本の画像（host が読んだ data URL — 一覧にあるものだけ）を返し、選んだアイコンを note の images/ に写して label・icon を返す（同じ名前で中身が違う写し・壊れた symlink の名前は避けて空いた名前 — 上書きしない。中身が同じ写しの使い回しは D8）。集のフォルダは変えない', async () => {
         const aws = awsLibrary();
         const e = setupNote('icon-note-', [aws]);
         await e.send({ type: 'notesCanvasIcons', filePath: e.cv, requestId: 'r1' });
@@ -491,10 +561,15 @@ test.describe('IC-AC-2 host: 選んだアイコンを images/ に写す', () => 
         });
         const copied = path.join(e.note, 'images', 'Arch_Amazon-EC2_64.svg');
         expect(fs.readFileSync(copied, 'utf8')).toBe(fs.readFileSync(path.join(aws, ...EC2.split('/')), 'utf8'));
-        // もう 1 つ: 空いた名前（前のものはそのまま）
+        // 同じ名前で中身が違う写し（書き換えた写し — 色を変えたなど）があれば、もう 1 つは空いた名前（前のものはそのまま — 上書きしない。
+        // 中身が同じなら使い回す — D8 / IC-AC-4）
+        const edited = Buffer.from(svg('#000000'));
+        fs.writeFileSync(copied, edited);
         await e.send({ type: 'notesPlaceCanvasIcon', filePath: e.cv, requestId: 'p2', library: aws, path: EC2 });
         expect(e.reply('canvasIconPlaced', 'p2')).toMatchObject({ src: 'images/Arch_Amazon-EC2_64-1.svg', label: 'Amazon EC2' });
-        // 壊れた symlink の名前も使われている（先をたどって書かない — lstat + 'wx'）
+        expect(fs.readFileSync(copied)).toEqual(edited);
+        // 壊れた symlink の名前も使われている（先をたどって書かない — lstat + 'wx'）。-1 も書き換えておく（使い回さずに次の空いた名前を探す）
+        fs.writeFileSync(path.join(e.note, 'images', 'Arch_Amazon-EC2_64-1.svg'), edited);
         fs.symlinkSync(path.join(e.note, 'no-such-target.svg'), path.join(e.note, 'images', 'Arch_Amazon-EC2_64-2.svg'));
         await e.send({ type: 'notesPlaceCanvasIcon', filePath: e.cv, requestId: 'p3', library: aws, path: EC2 });
         expect(e.reply('canvasIconPlaced', 'p3')).toMatchObject({ src: 'images/Arch_Amazon-EC2_64-3.svg' });
@@ -620,95 +695,42 @@ test.describe('IC-AC-2 host: 選んだアイコンを images/ に写す', () => 
 
     test('IC-AC-2: VS Code 単体の canvas（本物の CanvasProvider）も同じ正典 — 一覧・見本の画像（data URL — webview の localResourceRoots は変えない）・.out 単体と同じ規則の images/ への写し・設定を開く。写せなかった理由（write-failed の detail）を画像の保存と同じ文で知らせ、設定 fractal.canvas.iconLibraries が変わったら webview に canvasIconsChanged', async () => {
         const aws = awsLibrary();
-        const dir = tmp('icon-standalone-');
-        const canvasPath = path.join(dir, 'board.canvas');
-        const v0 = CM.serializeCanvas(CM.createCanvas({ id: 'board', title: 'board' }));
-        fs.writeFileSync(canvasPath, v0);
-        const posted: any[] = [];
-        const commands: any[][] = [];
-        const shownErrors: string[] = [];
-        let receive: ((m: any) => Promise<void> | void) | null = null;
-        let configChanged: ((e: { affectsConfiguration(s: string): boolean }) => void) | null = null;
-        const uriOf = (p: string) => ({ fsPath: p, scheme: 'file', toString: () => 'file://' + p });
-        const vscodeNs: any = {
-            Uri: { file: (p: string) => uriOf(p), joinPath: (b: any, ...parts: string[]) => uriOf(path.join(b.fsPath, ...parts)), parse: (s: string) => ({ toString: () => s }) },
-            Range: class { constructor(..._a: unknown[]) { /* noop */ } },
-            WorkspaceEdit: class { replace() { /* noop */ } },
-            RelativePattern: class { constructor(..._a: unknown[]) { /* noop */ } },
-            workspace: {
-                getConfiguration: () => ({ get: (k: string, d: unknown) => (k === 'canvas.iconLibraries' ? [aws] : d) }),
-                applyEdit: async () => true,
-                onDidChangeTextDocument: () => ({ dispose: () => { /* noop */ } }),
-                onDidChangeConfiguration: (h: any) => { configChanged = h; return { dispose: () => { /* noop */ } }; },
-                createFileSystemWatcher: () => ({ onDidChange: () => ({ dispose: () => { /* noop */ } }), dispose: () => { /* noop */ } }),
-                fs: { readFile: async () => new TextEncoder().encode(v0) },
-            },
-            window: { showErrorMessage: (m: string) => { shownErrors.push(m); return undefined; }, showWarningMessage: () => undefined, showInformationMessage: () => undefined },
-            commands: { executeCommand: async (...a: any[]) => { commands.push(a); } },
-            env: { language: 'en', openExternal: async () => true },
-            ViewColumn: {},
-            EventEmitter: class { event = () => ({ dispose: () => { /* noop */ } }); fire() { /* noop */ } },
-        };
-        const webview: any = {
-            html: '', options: {}, cspSource: 'vscode-resource:',
-            asWebviewUri: (u: any) => ({ toString: () => 'vscode-resource:' + u.fsPath }),
-            postMessage: (m: any) => { posted.push(JSON.parse(JSON.stringify(m))); return Promise.resolve(true); },
-            onDidReceiveMessage: (h: any) => { receive = h; return { dispose: () => { /* noop */ } }; },
-        };
-        const panel: any = { webview, active: true, visible: true, onDidChangeViewState: () => ({ dispose: () => { /* noop */ } }), onDidDispose: () => ({ dispose: () => { /* noop */ } }) };
-        const document: any = { uri: uriOf(canvasPath), getText: () => v0, lineCount: 1, positionAt: (n: number) => ({ offset: n }), isDirty: false, save: async () => true };
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const Module = require('module'); const orig = Module._load;
-        Module._load = function (request: string) {
-            if (request === 'vscode') { return vscodeNs; }
-            // eslint-disable-next-line prefer-rest-params
-            return orig.apply(this, arguments as any);
-        };
-        let mod: any;
-        try {
-            Object.keys(require.cache).filter((k) => k.includes(`${path.sep}src${path.sep}`)).forEach((k) => { delete require.cache[k]; });
-            mod = require('../../src/canvasProvider');
-        } finally {
-            Module._load = orig;
-            Object.keys(require.cache).filter((k) => k.includes(`${path.sep}src${path.sep}`)).forEach((k) => { delete require.cache[k]; });
-        }
-        const provider = new mod.CanvasProvider({ extensionUri: { fsPath: '/ext' }, globalState: { get: () => true } } as any, { getNoteFolders: () => [] });
-        await provider.resolveCustomTextEditor(document, panel, {} as any);
+        const { dir, posted, commands, shownErrors, webview, receive, configChanged } = await openStandaloneCanvas('icon-standalone-', [aws]);
         const rootsBefore = webview.options.localResourceRoots.map((u: any) => u.fsPath);
-        await receive!({ type: 'requestCanvasIcons', requestId: 'r1' });
+        await receive({ type: 'requestCanvasIcons', requestId: 'r1' });
         const list = posted.filter((m) => m.type === 'canvasIcons').pop();
         expect(list).toMatchObject({ requestId: 'r1', libraries: [{ key: aws, name: 'AWS', status: 'ok', count: 8 }] });
         expect(list.icons.find((i: any) => i.name === 'Amazon EC2')).toEqual({ lib: 0, path: EC2, name: 'Amazon EC2', category: 'Architecture Service Icons / Compute', ext: 'svg' });
-        await receive!({ type: 'requestCanvasIconThumbs', requestId: 't1', items: [{ library: aws, path: EC2 }] });
+        await receive({ type: 'requestCanvasIconThumbs', requestId: 't1', items: [{ library: aws, path: EC2 }] });
         expect(posted.filter((m) => m.type === 'canvasIconThumbs').pop()).toEqual({ type: 'canvasIconThumbs', requestId: 't1', thumbs: [
             { library: aws, path: EC2, url: 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(aws, ...EC2.split('/'))).toString('base64') },
         ] });
         // 集のフォルダを webview の読める所に足さない（options を変えると VS Code は webview を読み込み直す — 埋め込んだ古い中身で開き直す）
         expect(webview.options.localResourceRoots.map((u: any) => u.fsPath)).toEqual(rootsBefore);
         expect(rootsBefore).not.toContain(aws);
-        await receive!({ type: 'placeCanvasIcon', requestId: 'p1', library: aws, path: EC2 });
+        await receive({ type: 'placeCanvasIcon', requestId: 'p1', library: aws, path: EC2 });
         const placed = posted.filter((m) => m.type === 'canvasIconPlaced').pop();
         expect(placed).toMatchObject({ requestId: 'p1', label: 'Amazon EC2', icon: { library: 'Asset-Package_07312025', path: EC2 } });
         expect(fs.readFileSync(path.join(dir, ...String(placed.src).split('/')), 'utf8')).toBe(fs.readFileSync(path.join(aws, ...EC2.split('/')), 'utf8'));
-        await receive!({ type: 'placeCanvasIcon', requestId: 'p2', library: aws, path: '../outside.svg' });
+        await receive({ type: 'placeCanvasIcon', requestId: 'p2', library: aws, path: '../outside.svg' });
         expect(posted.filter((m) => m.type === 'canvasIconPlaced').pop()).toEqual({ type: 'canvasIconPlaced', requestId: 'p2', error: 'not-found' });
-        await receive!({ type: 'openCanvasIconSettings' });
+        await receive({ type: 'openCanvasIconSettings' });
         expect(commands).toContainEqual(['workbench.action.openSettings', 'fractal.canvas.iconLibraries']);
         expect(shownErrors).toEqual([]);
         // 書けない（images/ がファイル — 権限・空き容量と同じ write-failed）: 置かずに、理由（detail）を画像の保存と同じ文で知らせる
         const imagesDir = path.join(dir, ...String(placed.src).split('/').slice(0, -1));
         fs.rmSync(imagesDir, { recursive: true, force: true });
         fs.writeFileSync(imagesDir, 'not a folder');
-        await receive!({ type: 'placeCanvasIcon', requestId: 'p3', library: aws, path: EC2 });
+        await receive({ type: 'placeCanvasIcon', requestId: 'p3', library: aws, path: EC2 });
         const failed = posted.filter((m) => m.type === 'canvasIconPlaced').pop();
         expect(failed).toMatchObject({ requestId: 'p3', error: 'write-failed', detail: expect.stringContaining('EEXIST') });
         expect(shownErrors).toHaveLength(1);
         expect(shownErrors[0]).toContain(failed.detail);
         // 設定が変わった: アイコン集だけ canvasIconsChanged（webview はアイコンの一覧を出していれば頼み直す）。ほかの設定では送らない
         const n0 = posted.length;
-        configChanged!({ affectsConfiguration: (s: string) => s === 'fractal.canvas.iconLibraries' });
+        configChanged({ affectsConfiguration: (s: string) => s === 'fractal.canvas.iconLibraries' });
         expect(posted.slice(n0)).toEqual([{ type: 'canvasIconsChanged' }]);
-        configChanged!({ affectsConfiguration: (s: string) => s === 'fractal.fontSize' });
+        configChanged({ affectsConfiguration: (s: string) => s === 'fractal.fontSize' });
         expect(posted.slice(n0)).toEqual([{ type: 'canvasIconsChanged' }]);
     });
 
@@ -827,5 +849,164 @@ test.describe('IC-AC-2 host: 選んだアイコンを images/ に写す', () => 
         expect(provider).toMatch(/affectsConfiguration\('fractal\.canvas\.iconLibraries'\)\) \{ panel\.webview\.postMessage\(\{ type: 'canvasIconsChanged' \}\)/);
         expect(fs.readFileSync(path.join(root, 'src/shared/notes-canvas-dispatcher.js'), 'utf8')).toContain("msg.type === 'canvasIconsChanged'");
         expect(fs.readFileSync(path.join(root, 'src/webview/canvas.js'), 'utf8')).toContain("case 'canvasIconsChanged':");
+    });
+});
+
+// ── IC-AC-4: 同じアイコンの写しは使い回す（D8 — 本物の handleNotesMessage・CanvasProvider・NotesFileManager の削除・Clean Unused Files）──
+
+/** images/ の中身（名前 → 中身の全部・symlink の先・フォルダ）— 前からあるものが 1 バイトも変わらないことを見る */
+function imagesState(dir: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const abs = path.join(dir, ent.name);
+        if (ent.isSymbolicLink()) { out[ent.name] = 'link:' + fs.readlinkSync(abs); }
+        else if (ent.isDirectory()) { out[ent.name] = 'dir:' + fs.readdirSync(abs).join(','); }
+        else { out[ent.name] = 'file:' + fs.readFileSync(abs).toString('base64'); }
+    }
+    return out;
+}
+
+/** webview が置くのと同じ形（正典 canvas-model）で canvas を書き換え、本物の保存の口（notesSaveCanvas）で書く */
+async function saveCanvasVia(e: ReturnType<typeof setupNote>, cv: string, edit: (c: any) => void): Promise<void> {
+    const cur = fs.readFileSync(cv, 'utf8');
+    const c = CM.parseCanvas(cur).canvas;
+    edit(c);
+    await e.send({ type: 'notesSaveCanvas', filePath: cv, content: CM.serializeCanvas(c), baseHash: CM.hashText(cur) });
+}
+
+test.describe('IC-AC-4 host: 同じアイコンの写しは使い回す（D8）', () => {
+    test('IC-AC-4: Notes の host — 同じアイコンを 2 回置くと images/ の写しは 1 つで、2 つの返事が同じ src（label・icon も同じ）。返事を待たずに続けて頼んでも（同時に 3 つ）写しは 1 つ。ほかのアイコンは別の写し', async () => {
+        const aws = awsLibrary();
+        const e = setupNote('icon-reuse-note-', [aws]);
+        const images = path.join(e.note, 'images');
+        await e.send({ type: 'notesPlaceCanvasIcon', filePath: e.cv, requestId: 'p1', library: aws, path: EC2 });
+        await e.send({ type: 'notesPlaceCanvasIcon', filePath: e.cv, requestId: 'p2', library: aws, path: EC2 });
+        const want = { type: 'canvasIconPlaced', filePath: e.cv, src: 'images/Arch_Amazon-EC2_64.svg', label: 'Amazon EC2', icon: { library: 'Asset-Package_07312025', path: EC2 } };
+        expect(e.reply('canvasIconPlaced', 'p1')).toEqual({ ...want, requestId: 'p1' });
+        expect(e.reply('canvasIconPlaced', 'p2')).toEqual({ ...want, requestId: 'p2' });
+        expect(fs.readdirSync(images)).toEqual(['Arch_Amazon-EC2_64.svg']);
+        expect(fs.readFileSync(path.join(images, 'Arch_Amazon-EC2_64.svg'))).toEqual(fs.readFileSync(path.join(aws, ...EC2.split('/'))));
+        // 返事を待たずに続けて頼む（host は前の message を待たずに次を受ける — 押し続け・ダブルクリック）: 写しは 1 つ
+        await Promise.all(['p3', 'p4', 'p5'].map((id) => e.send({ type: 'notesPlaceCanvasIcon', filePath: e.cv, requestId: id, library: aws, path: S3 })));
+        expect(['p3', 'p4', 'p5'].map((id) => e.reply('canvasIconPlaced', id).src)).toEqual(Array(3).fill('images/Arch_Amazon-Simple-Storage-Service_64.svg'));
+        expect(fs.readdirSync(images).sort()).toEqual(['Arch_Amazon-EC2_64.svg', 'Arch_Amazon-Simple-Storage-Service_64.svg']);
+        expect(e.errors).toEqual([]);
+    });
+
+    test('IC-AC-4: 同じ名前で中身が違う写し（大きさが同じで 1 バイト違うものも）・中身が同じでも symlink・フォルダは使い回さず、空いた名前で新しく写す（前からあるもの・symlink の先は 1 バイトも変えない）。空いた名前の写し（間が空いていても）で中身が同じものは使い回す（番号の小さい方）。空いた名前の形でない名前（-copy・-01）は数えない。探すのが間に合わなければ今までどおり新しく写す', async () => {
+        const aws = awsLibrary();
+        const note = tmp('icon-reuse-differ-');
+        const images = path.join(note, 'images');
+        const target = { canvasPath: path.join(note, 'c.canvas'), imageDir: images };
+        const ec2 = fs.readFileSync(path.join(aws, ...EC2.split('/')));
+        // 大きさが同じで 1 バイトだけ違う SVG（別の版の集・色を変えた写し — 大きさだけでは見分けられない）
+        const ec2Other = Buffer.from(ec2.toString('utf8').replace('#ED7100', '#ED7101'));
+        expect(ec2Other.length).toBe(ec2.length);
+        expect(ec2Other.equals(ec2)).toBe(false);
+        put(images, 'Arch_Amazon-EC2_64.svg', ec2Other);
+        put(images, 'Arch_Amazon-EC2_64-copy.svg', ec2);   // 空いた名前の形でない
+        put(images, 'Arch_Amazon-EC2_64-01.svg', ec2);     // 頭に 0（host が付ける名前でない）
+        const outside = put(tmp('icon-reuse-outside-'), 'same.svg', ec2);
+        fs.symlinkSync(outside, path.join(images, 'Arch_Amazon-EC2_64-1.svg'));   // 先の中身は同じ — でも symlink は使い回さない・先に書かない
+        fs.mkdirSync(path.join(images, 'Arch_Amazon-EC2_64-2.svg'));             // フォルダ
+        const before = imagesState(images);
+        expect(await placeCanvasIcon([aws], { library: aws, path: EC2 }, target)).toEqual({
+            src: 'images/Arch_Amazon-EC2_64-3.svg', label: 'Amazon EC2', icon: { library: 'Asset-Package_07312025', path: EC2 },
+        });
+        expect(fs.readFileSync(path.join(images, 'Arch_Amazon-EC2_64-3.svg'))).toEqual(ec2);
+        const after = imagesState(images);
+        delete after['Arch_Amazon-EC2_64-3.svg'];
+        expect(after).toEqual(before);
+        expect(fs.readFileSync(outside)).toEqual(ec2);
+        // もう 1 回: いま写した -3（普通のファイル・同じ中身）を使い回す — 書かない
+        expect(await placeCanvasIcon([aws], { library: aws, path: EC2 }, target)).toMatchObject({ src: 'images/Arch_Amazon-EC2_64-3.svg' });
+        expect(fs.readdirSync(images).sort()).toEqual([...Object.keys(before), 'Arch_Amazon-EC2_64-3.svg'].sort());
+        // PNG: 元の名前は別の中身（大きさも違う）・-1 は無い・-9 と -10 が同じ中身（この変更の前に置いた写し）→ 番号の小さい -9（名前の文字の順なら -10）
+        const LAMBDA = 'Architecture-Service-Icons_07312025/Arch_Compute/48/Arch_AWS-Lambda_48.png';
+        const lambda = fs.readFileSync(path.join(aws, ...LAMBDA.split('/')));
+        put(images, 'Arch_AWS-Lambda_48.png', PNG);
+        put(images, 'Arch_AWS-Lambda_48-10.png', lambda);
+        put(images, 'Arch_AWS-Lambda_48-9.png', lambda);
+        expect(await placeCanvasIcon([aws], { library: aws, path: LAMBDA }, target)).toMatchObject({ src: 'images/Arch_AWS-Lambda_48-9.png', label: 'AWS Lambda' });
+        expect(fs.readdirSync(images).filter((n) => n.startsWith('Arch_AWS-Lambda')).sort()).toEqual(['Arch_AWS-Lambda_48-10.png', 'Arch_AWS-Lambda_48-9.png', 'Arch_AWS-Lambda_48.png']);
+        // 探すのが間に合わない（応答しないドライブ・iCloud の取り寄せ — ここでは待ち時間 0）: 今までどおり空いた名前で新しく写す
+        expect(await writeCanvasImageData(target.canvasPath, images, ec2, { kinds: ['svg'], fileName: 'Arch_Amazon-EC2_64.svg', reuseSame: true, reuseDeadlineMs: 0 }))
+            .toEqual({ src: 'images/Arch_Amazon-EC2_64-4.svg' });
+    });
+
+    test('IC-AC-4: 同じ写しを指す 2 つの item は、片方を消しても Clean Unused Files で使用中のまま（正典 census）。最後の 1 つを消すと未使用になる', async () => {
+        const aws = awsLibrary();
+        const e = setupNote('icon-reuse-census-', [aws]);
+        await e.send({ type: 'notesPlaceCanvasIcon', filePath: e.cv, requestId: 'p1', library: aws, path: EC2 });
+        await e.send({ type: 'notesPlaceCanvasIcon', filePath: e.cv, requestId: 'p2', library: aws, path: EC2 });
+        const a = e.reply('canvasIconPlaced', 'p1');
+        const b = e.reply('canvasIconPlaced', 'p2');
+        expect(b.src).toBe(a.src);
+        let ids: string[] = [];
+        await saveCanvasVia(e, e.cv, (c) => {
+            ids = [a, b].map((p, i) => CM.addItem(c, 'image', { src: p.src, label: p.label, icon: p.icon, x: i * 120, w: 64, h: 64 }).id);
+        });
+        expect(JSON.parse(fs.readFileSync(e.cv, 'utf8')).items.map((it: any) => it.src)).toEqual([a.src, a.src]);
+        fs.writeFileSync(path.join(e.note, 'images', 'zz-orphan.png'), PNG);
+        const candidates = async () => new Set(((await core.scanSingleNoteCore(e.note)) as Array<{ relPath: string }>).map((x) => x.relPath.split(path.sep).join('/')));
+        let cand = await candidates();
+        expect(cand.has(a.src), '2 つの item が使っている').toBe(false);
+        expect(cand.has('images/zz-orphan.png'), '対照（どこからも使っていない画像）は候補 — 数えている').toBe(true);
+        await saveCanvasVia(e, e.cv, (c) => { CM.removeItems(c, [ids[0]]); });
+        cand = await candidates();
+        expect(cand.has(a.src), '片方を消しても、もう 1 つの item が使っている').toBe(false);
+        await saveCanvasVia(e, e.cv, (c) => { CM.removeItems(c, [ids[1]]); });
+        cand = await candidates();
+        expect(cand.has(a.src), '最後の 1 つを消すと未使用').toBe(true);
+    });
+
+    test('IC-AC-4: 2 つの canvas が同じ写しを使っているとき、片方の canvas を消しても（ゴミ箱へ — 正典 census の後始末）その画像は残り、ゴミ箱へ行くのはその canvas だけが使っていた画像だけ。残った canvas を消すと画像もゴミ箱へ', async () => {
+        const aws = awsLibrary();
+        const e = setupNote('icon-reuse-delete-', [aws]);
+        const cvB: string = e.fm.createCanvasFile('配置図', null, null);
+        const place = async (cv: string, id: string, p: string) => {
+            await e.send({ type: 'notesPlaceCanvasIcon', filePath: cv, requestId: id, library: aws, path: p });
+            return e.reply('canvasIconPlaced', id);
+        };
+        const a1 = await place(e.cv, 'a1', EC2);
+        const a2 = await place(e.cv, 'a2', S3);
+        const b1 = await place(cvB, 'b1', EC2);
+        expect(b1.src, 'B の EC2 は A の写しを使い回す').toBe(a1.src);
+        const addAll = (placed: any[]) => (c: any) => { for (const p of placed) { CM.addItem(c, 'image', { src: p.src, label: p.label, icon: p.icon, w: 64, h: 64 }); } };
+        await saveCanvasVia(e, e.cv, addAll([a1, a2]));
+        await saveCanvasVia(e, cvB, addAll([b1]));
+        const abs = (src: string) => path.join(e.note, ...src.split('/'));
+        const trashed: string[] = [];
+        const prev = NH.NotesFileManager.trashImpl;
+        NH.NotesFileManager.trashImpl = async (p: string, opts: { recursive: boolean }) => { trashed.push(p); fs.rmSync(p, { recursive: opts.recursive, force: true }); };
+        try {
+            const rA = await e.fm.deleteFile(e.cv);
+            expect(rA.problems).toEqual([]);
+            expect(trashed.slice().sort()).toEqual([e.cv, abs(a2.src)].sort());
+            expect(rA.kept).toEqual([{ absPath: abs(a1.src), reason: 'referenced' }]);
+            expect(fs.existsSync(abs(a1.src)), 'B が使っている').toBe(true);
+            trashed.length = 0;
+            const rB = await e.fm.deleteFile(cvB);
+            expect(rB.problems).toEqual([]);
+            expect(trashed.slice().sort()).toEqual([cvB, abs(a1.src)].sort());
+            expect(fs.existsSync(abs(a1.src))).toBe(false);
+        } finally {
+            NH.NotesFileManager.trashImpl = prev;
+        }
+    });
+
+    test('IC-AC-4: VS Code 単体の canvas（本物の CanvasProvider）も同じ正典 — 同じアイコンを 2 回置くと、.out 単体と同じ規則の images/ の写しは 1 つで同じ src', async () => {
+        const aws = awsLibrary();
+        const sa = await openStandaloneCanvas('icon-reuse-standalone-', [aws]);
+        await sa.receive({ type: 'placeCanvasIcon', requestId: 'p1', library: aws, path: EC2 });
+        await sa.receive({ type: 'placeCanvasIcon', requestId: 'p2', library: aws, path: EC2 });
+        const replies = sa.posted.filter((m) => m.type === 'canvasIconPlaced');
+        expect(replies.map((m) => m.requestId)).toEqual(['p1', 'p2']);
+        expect(replies[0]).toMatchObject({ label: 'Amazon EC2', icon: { library: 'Asset-Package_07312025', path: EC2 } });
+        expect(replies[0].src).toMatch(/(^|\/)images\/Arch_Amazon-EC2_64\.svg$/);
+        expect(replies[1].src).toBe(replies[0].src);
+        const imagesDir = path.dirname(path.join(sa.dir, ...String(replies[0].src).split('/')));
+        expect(fs.readdirSync(imagesDir)).toEqual(['Arch_Amazon-EC2_64.svg']);
+        expect(sa.shownErrors).toEqual([]);
     });
 });

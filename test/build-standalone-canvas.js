@@ -29,7 +29,8 @@
  *                               data URL（requestCanvasIconThumbs の返事 canvasIconThumbs — setHoldThumbs(true) / releaseThumbs() で止める・返す）
  *   setThumbBudget(n)           見本の画像の 1 回の返事で返す数（超えた分は deferred — host の返事の大きさの上限の代わり。null = 上限なし）
  *   setIconPlaceStubs(map, opts?) 置く頼み（placeCanvasIcon）の返事: path → { src, label, icon } | { error }。無い path は一覧から
- *                               images/<ファイル名>（同じ名前は -1, -2 … — host の空いた名前の代わり）。opts.hold = releaseIconPlace() まで返さない
+ *                               images/<ファイル名>（host の代わり: 同じアイコン — 同じ集・同じ path — は前に返した名前を使い回し（D8）、
+ *                               ほかのアイコンが使った名前なら -1, -2 … の空いた名前）。opts.hold = releaseIconPlace() まで返さない
  *   setExportImageStubs(map, opts?) 書き出しに埋め込む画像（spec 20261208-1211-canvas-selection-image — requestCanvasExportImages の返事）:
  *                               src → data URL | { error }（無い src は missing）。opts.hold = releaseExportImages() まで返さない
  *   setExportReply(r)           コピー / 保存（exportCanvasImage）の返事 canvasImageExported に重ねる値（関数なら payload から。既定 { ok: true }）
@@ -135,7 +136,8 @@ const testCanvasHostBridge = `
         },
         setCanvasViewState: function(view) { post({ type: 'setCanvasViewState', view: view }); },
         // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」（host の listCanvasIconLibraries / placeCanvasIcon の代わり —
-        // setIconStubs の一覧を返し、置く頼みは host と同じく images/ の空いた名前（同じ名前は -1, -2 …）か setIconPlaceStubs の返事）
+        // setIconStubs の一覧を返し、置く頼みは host と同じく images/ の名前（同じアイコンは前の名前を使い回す — D8。ほかのアイコンと
+        // 同じ名前は -1, -2 …）か setIconPlaceStubs の返事）
         requestCanvasIcons: function(requestId) {
             post({ type: 'requestCanvasIcons', requestId: requestId });
             api.pendingIconRequests = (api.pendingIconRequests || []).concat([requestId]);
@@ -175,10 +177,12 @@ const testCanvasHostBridge = `
                 else {
                     var base = iconPath.split('/').pop(), dot = base.lastIndexOf('.');
                     var stem = dot > 0 ? base.slice(0, dot) : base, ext = dot > 0 ? base.slice(dot) : '';
+                    // 名前 → その名前で写したアイコン（集の key と path — stub のアイコンは path ごとに中身が決まっている）
                     var used = api.iconSrcsUsed = api.iconSrcsUsed || {};
+                    var who = JSON.stringify([library, iconPath]);
                     var name = base, i = 0;
-                    while (used[name]) { i++; name = stem + '-' + i + ext; }
-                    used[name] = true;
+                    while (used[name] && used[name] !== who) { i++; name = stem + '-' + i + ext; }
+                    used[name] = who;
                     r = { src: 'images/' + name, label: icon.name, icon: { library: lib.name, path: iconPath } };
                 }
             }

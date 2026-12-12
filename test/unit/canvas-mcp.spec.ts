@@ -392,3 +392,43 @@ test.describe('R2-AC-7 MCP: ファイルのカード', () => {
         expect((await c.ok('fractal_doctor', { noteDir: dst })).cleanup.orphans).toEqual([]);
     });
 });
+
+test.describe('CLL MCP: 線に付いた端を読む（spec 20261211-1333-canvas-line-to-line — 読むのは正典 canvas-model。MCP は canvas を書かない）', () => {
+    test('CLL-AC-1: fractal_get で線に付いた端のつながり（fromOn / toOn）と今の位置の点が返る（正典 parseCanvas と同じ — 古い点はつながりの位置に読み直す）。ファイルは書き換えない', async () => {
+        const dir = mkEmptyNote('cll');
+        const p = path.join(dir, 'seq.canvas');
+        put(p, JSON.stringify({ version: 3, id: 'seq', title: 'シーケンス', items: [], edges: [
+            { id: 'l1', fromPoint: { x: 100, y: 100 }, toPoint: { x: 100, y: 500 }, toEnd: 'none' },
+            { id: 'l2', fromPoint: { x: 400, y: 100 }, toPoint: { x: 400, y: 500 }, toEnd: 'none' },
+            { id: 'm', fromPoint: { x: 1, y: 1 }, toPoint: { x: 2, y: 2 }, fromOn: { edge: 'l1', t: 0.25 }, toOn: { edge: 'l2', t: 0.25 }, label: '呼ぶ' },
+        ] }, null, 2) + '\n');
+        const before = fs.readFileSync(p, 'utf8');
+        const r = await c.ok('fractal_get', { path: p });
+        expect(r).toMatchObject({ ok: true, kind: 'canvas', readOnly: false, edgeCount: 3 });
+        expect(r.canvas).toEqual(CM.parseCanvas(before).canvas);
+        expect(r.canvas.edges[2]).toEqual({ id: 'm', fromPoint: { x: 100, y: 200 }, toPoint: { x: 400, y: 200 }, label: '呼ぶ', fromOn: { edge: 'l1', t: 0.25 }, toOn: { edge: 'l2', t: 0.25 } });
+        expect(fs.readFileSync(p, 'utf8')).toBe(before);
+    });
+});
+
+test.describe('CBP MCP: 線の曲がり点を読む（spec 20261211-1925-canvas-line-bend-points D5 — 読むのは正典 canvas-model。MCP は canvas を書かない）', () => {
+    test('CBP-AC-1: fractal_get で線の曲がり点（points）・手動（manual）・線の端に付けた端の印（end）がそのまま返り、ファイルの中だけの値（pointsEnds・つながりの x / y）は出ない。ファイルは書き換えない', async () => {
+        const dir = mkEmptyNote('cbp');
+        const p = path.join(dir, 'bend.canvas');
+        const doc = CM.fromObject({ version: 3, id: 'bend', title: '曲がり点', items: [], edges: [
+            { id: 'L', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 0 }, route: 'curve', manual: true, points: [{ x: 150, y: 120 }] },
+            { id: 'F', fromPoint: { x: 300, y: 0 }, fromOn: { edge: 'L', t: 1, end: true }, toPoint: { x: 300, y: 200 } },
+            { id: 'A', fromPoint: { x: 0, y: 400 }, toPoint: { x: 300, y: 400 }, points: [{ x: 150, y: 500 }] },
+        ] }).canvas;
+        put(p, CM.serializeCanvas(doc));
+        const before = fs.readFileSync(p, 'utf8');
+        expect(JSON.parse(before).edges[0].pointsEnds).toBeDefined();   // ファイルには書いたときの両端
+        const r = await c.ok('fractal_get', { path: p });
+        expect(r).toMatchObject({ ok: true, kind: 'canvas', readOnly: false, edgeCount: 3 });
+        expect(r.canvas).toEqual(CM.parseCanvas(before).canvas);
+        expect(r.canvas.edges[0]).toEqual({ id: 'L', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 0 }, route: 'curve', points: [{ x: 150, y: 120 }], manual: true });
+        expect(r.canvas.edges[1]).toEqual({ id: 'F', fromPoint: { x: 300, y: 0 }, fromOn: { edge: 'L', t: 1, end: true }, toPoint: { x: 300, y: 200 } });
+        expect(r.canvas.edges[2]).toEqual({ id: 'A', fromPoint: { x: 0, y: 400 }, toPoint: { x: 300, y: 400 }, points: [{ x: 150, y: 500 }] });
+        expect(fs.readFileSync(p, 'utf8')).toBe(before);
+    });
+});

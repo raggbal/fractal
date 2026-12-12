@@ -11,8 +11,9 @@
  *   - 台帳（outline.note）: md 項目（<id>.md・_notes_md/<id>.md）・添付（ext 'file' → files/<filename>）・canvas・.out
  *   - .out（note 直下 + files/ の中）: node.images・node.filePath・node.pageId（page の場所は正典 resolvePagesDir）、
  *     node の文字の md リンク・In-App リンク。ほかの欄も、どの深さでも文字の値を全部パスとして試す（新しい版が足した欄 — D4）
- *   - canvas（note 直下 + files/ の中）: 画像・ファイルのカード・リンクカード（正典 canvas-model の listImageSrcs / listFileSrcs /
- *     listLinks）。知らない種類・欄・version・形も、どの欄名・深さでも文字の値を全部（"src" の名前に頼らない — CV-10 / CU-13）
+ *   - canvas（note 直下 + files/ の中）: 画像（フレームの角のアイコンの icon.src も — spec 20261211-1911-canvas-frame-style-icon-frame D5）・
+ *     ファイルのカード・リンクカード（正典 canvas-model の listImageSrcs / listFileSrcs / listLinks）。知らない種類・欄・version・形も、
+ *     どの欄名・深さでも文字の値を全部（"src" の名前に頼らない — CV-10 / CU-13。壊れた・知らない version の canvas の角のアイコンもここで拾う）
  *   - md（上の起点からたどれる md。.markdown も — CU-09）: 正典 parseMarkdownLinks（画像・リンク・[[ ]]。📎 の有無を問わない — RN-2）、
  *     `](` ごとの読み直し（リンクの中の画像・閉じていない [ の後・対にならない括弧 — RN-1 / CU-06）、参照スタイルの定義、
  *     生の HTML（src・srcset・href・poster・style の url() — 正典 html-asset-refs）、frontmatter、In-App リンク、file:// の URL
@@ -1053,7 +1054,7 @@ class Census implements NoteReferenceCensus {
             return;
         }
         if (parsed.ok && !parsed.readOnly && parsed.canvas) {
-            // 書ける canvas: 正典の一覧（画像・ファイルのカード・リンクカード）
+            // 書ける canvas: 正典の一覧（画像 — フレームの角のアイコンも: spec 20261211-1911-canvas-frame-style-icon-frame D5・ファイルのカード・リンクカード）
             try {
                 for (const src of canvasModel.listImageSrcs(parsed.canvas) as unknown[]) { if (typeof src === 'string') { this.addUrl(src, dir, from, 'canvas-image'); } }
                 for (const src of canvasModel.listFileSrcs(parsed.canvas) as unknown[]) { if (typeof src === 'string') { this.addUrl(src, dir, from, 'canvas-file'); } }

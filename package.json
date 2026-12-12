@@ -691,6 +691,24 @@
             "description": "%config.translateTerminology.description%",
             "order": 4
           },
+          "fractal.s3AutoSync": {
+            "title": "%config.s3AutoSync.title%",
+            "type": "boolean",
+            "default": false,
+            "scope": "application",
+            "description": "%config.s3AutoSync.description%",
+            "order": 5
+          },
+          "fractal.s3AutoSyncDelay": {
+            "title": "%config.s3AutoSyncDelay.title%",
+            "type": "integer",
+            "default": 30,
+            "minimum": 5,
+            "maximum": 3600,
+            "scope": "application",
+            "description": "%config.s3AutoSyncDelay.description%",
+            "order": 6
+          },
           "fractal.s3AccessKeyId": {
             "type": "string",
             "default": "",

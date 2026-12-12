@@ -246,11 +246,53 @@ export interface NodeView {
     subtext?: string;
     tags?: string[];
     collapsed?: true;
+    /** DB リンクの値（列の id → 相手のノード — spec 20261211-1033。tools-read の fractal_get が付ける） */
+    dbLinks?: Record<string, Array<{ id: string; text: string }>>;
+    /** ガントチャートの開始日・終了日（spec 20261211-1109。ガントの列を割り当てた .out だけ。親は状態も） */
+    gantt?: NodeGanttView;
+}
+
+/**
+ * ノードのガントチャートの日付（fractal_get）。値は画面の表と同じ正典（OutlinerModel.GanttCore.parentDates）: 自動の親
+ * （parent: 'auto'）は子の最初〜最後（保存のときに子から書き直す値 — 古い版が残した古い値でなく、今の子から計算した値）、
+ * 独立の親（parent: 'independent'）は自分の日付（子を足す・動かす・消すでは変わらない）、葉は自分の値
+ */
+export interface NodeGanttView {
+    start?: string;
+    end?: string;
+    parent?: 'auto' | 'independent';
+}
+interface GanttCoreApi {
+    viewOf(model: OutlinerModel): { cols: { start: { id: string }; end: { id: string } } | null };
+    parentDates(model: OutlinerModel, view: unknown, id: string): { start: string; end: string; mode: 'auto' | 'independent' } | null;
+}
+const GanttCore = (OutlinerModelCjs as unknown as { GanttCore: GanttCoreApi }).GanttCore;
+/** doc ごとに 1 回だけ計算する（nodeView はノードごとに呼ばれる） */
+const ganttViews = new WeakMap<LoadedOut, ReturnType<GanttCoreApi['viewOf']>>();
+function ganttOfNode(doc: LoadedOut, id: string): NodeGanttView | null {
+    let view = ganttViews.get(doc);
+    if (!view) { view = GanttCore.viewOf(doc.model); ganttViews.set(doc, view); }
+    if (!view.cols) { return null; }
+    const pd = GanttCore.parentDates(doc.model, view, id);
+    const out: NodeGanttView = {};
+    if (pd) {
+        if (pd.start) { out.start = pd.start; }
+        if (pd.end) { out.end = pd.end; }
+        out.parent = pd.mode;
+        return out;
+    }
+    const cv = (doc.model.nodes[id] as { columnValues?: Record<string, unknown> }).columnValues || {};
+    const s = cv[view.cols.start.id], e = cv[view.cols.end.id];
+    if (typeof s === 'string' && s) { out.start = s; }
+    if (typeof e === 'string' && e) { out.end = e; }
+    return Object.keys(out).length ? out : null;
 }
 
 export function nodeView(doc: LoadedOut, id: string, depth: number, maxDepth: number | null): NodeView {
     const n = doc.model.nodes[id];
     const v: NodeView = { id, text: n.text || '' };
+    const g = ganttOfNode(doc, id);
+    if (g) { v.gantt = g; }
     if (n.checked === true || n.checked === false) { v.checked = n.checked; }
     if (n.isPage && n.pageId) { v.isPage = true; v.pageId = n.pageId; v.pageMdPath = pagePathOf(doc, n.pageId); }
     if (n.images && n.images.length) { v.images = n.images.slice(); }

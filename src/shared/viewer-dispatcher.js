@@ -108,6 +108,17 @@
                 if (typeof window.__mountNotesHeaderHistoryNav === 'function') { window.__mountNotesHeaderHistoryNav(toggle, 'viewer'); }
             }
         }
+        // spec 20261211-0047-back-forward-browser-like D7: note 面の viewer はアクティブタブの中身 — タブを kind 'file' に差し替える
+        //（folder-view-dispatcher の FR-FLV-25 と同じ。タブを切り替えて戻るとこのファイルが出て、そのタブの道の今の位置と合う）。
+        // loadTab 経由（opts.inTab）はタブ状態を tab manager が持っているので差し替えない（re-entrancy 回避）
+        if (!(opts && opts.inTab) && filePath && window.__notesTabManager
+            && typeof window.__notesTabManager.syncActiveViewer === 'function') {
+            window.__notesTabManager.syncActiveViewer(filePath, fileName, {
+                viewerKind: kind,
+                viewerFileUri: fileUri,
+                viewerEmbedAllow: (opts && Array.isArray(opts.embedAllow)) ? opts.embedAllow : undefined,
+            });
+        }
     }
 
     /** viewer を隠し DOM を破棄（既存タブ切替の hook からも呼ばれる — 復帰は呼び出し側の責務） */

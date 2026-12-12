@@ -46,6 +46,8 @@ import { handleCanvasImageExport, defaultNotesExportDir } from './canvas-image-e
 import { listCanvasIconLibraries, readCanvasIconThumbs, placeCanvasIcon } from './canvas-icon-libraries';
 // spec 20261207-1302-outliner-db-link: DB リンク列の相手の候補・ノードの一覧の正典（VS Code 単体の .out と同じ関数）
 import { listDbLinkCandidates, resolveDbLinkTargets } from './outliner-dblink-host';
+// spec 20261211-1033-db-relations-two-way: DB リンク（双方向）のつながり（中間のファイル outline.relations）の正典（VS Code 単体の .out と同じ関数）
+import { handleRelationsMessage, relationFailureNeedsNotice, deliverColumnChange, resolveNodeLinkInNote, RelationsHostCtx } from './outline-relations-host';
 // spec 20261201-1713-canvas: canvas の正典（画像の src の一覧 — 中身だけ届いた D&D の件数）
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const canvasModelCjs = require('./canvas-model');
@@ -642,6 +644,29 @@ function canvasInThisNote(fileManager: NotesFileManager, fp: string): boolean {
     return !!p && p === path.resolve(fp);
 }
 
+/**
+ * spec 20261211-1033-db-relations-two-way: Notes の DB リンクの頼みの文脈。頼んだ .out = webview の言う selfPath（note の直下の .out か
+ * を正典 selfOutIdOf が確かめる — 違えば「使えない」と答える）、無ければ開いている .out
+ */
+function notesRelationsCtx(fileManager: NotesFileManager, platform: NotesPlatformActions, message: any): RelationsHostCtx {
+    const sp = typeof message.selfPath === 'string' && message.selfPath ? message.selfPath : (fileManager.getCurrentFilePath() || '');
+    return { noteFolder: fileManager.getMainFolderPath(), selfPath: sp, folders: canvasNoteFolders(fileManager, platform) };
+}
+
+/** DB リンクを書けなかった（中間のファイルが壊れた・書けない）ことを知らせる（画面は元に戻す — 黙って消えない）。同じ理由は 15 秒に 1 回 */
+const relationNoticeAt = new Map<string, number>();
+function notifyRelationFailure(platform: NotesPlatformActions, reply: Record<string, unknown>): void {
+    if (reply.ok !== false || !relationFailureNeedsNotice(reply.error)) { return; }
+    const key = String(reply.error);
+    const now = Date.now();
+    const last = relationNoticeAt.get(key);
+    if (last !== undefined && now - last < 15000) { return; }
+    relationNoticeAt.set(key, now);
+    platform.showErrorMessage?.(reply.error === 'broken'
+        ? tOr('dbRelationsUnreadable', 'The DB link file (outline.relations) cannot be read, so the DB link was not saved. Fix the file, or restore it from a backup or an S3 conflict copy. Removing it deletes every DB link in this note (with S3 sync, on your other machines too).')
+        : tOr('dbRelationsWriteFailed', 'Could not save the DB link (outline.relations).'));
+}
+
 /** D10: canvas のリンクを引く Notes フォルダ（全一覧の和集合。この note は必ず含める） */
 function canvasNoteFolders(fileManager: NotesFileManager, platform: NotesPlatformActions): string[] {
     const all = (platform.getAllNoteFolders?.() || []).slice();
@@ -1105,6 +1130,39 @@ export async function handleNotesMessage(
                 results = urls.map((u) => ({ url: String(u || ''), missing: true, reason: 'unreadable' }));
             }
             sender.postMessage({ type: 'outlinerDbLinkResolved', requestId: message.requestId ?? null, results });
+            break;
+        }
+
+        // spec 20261211-1033-db-relations-two-way: DB リンク（双方向）のつながりを読む・組を付け外す・列を作る / 消す・古い形の列を移す
+        // （正典 handleRelationsMessage — VS Code 単体の .out と同じ関数）。頼んだ .out は webview の言う path を確かめてから
+        // （note の直下の .out だけ — selfOutIdOf）。相手の .out を VS Code 単体のエディタで開いていれば、列はそのエディタへ渡す
+        case 'outlinerDbRelations':
+        case 'outlinerDbRelationEdit':
+        case 'outlinerDbRelationCreate':
+        case 'outlinerDbRelationDelete':
+        case 'outlinerDbRelationMigrate': {
+            const reply = handleRelationsMessage(message, notesRelationsCtx(fileManager, platform, message), deliverColumnChange);
+            sender.postMessage(reply);
+            notifyRelationFailure(platform, reply);
+            break;
+        }
+
+        // spec 20261211-1033 D8: 選んだ DB リンクのセルの chip — 相手の行へ（In-App リンクの解決と同じ道）。newTab = Cmd/Ctrl+クリック:
+        // webview 内の新しいタブで相手の .out を開き、開いたらその行へ（outlinerDbLinkPendingJump を先に送る — タブの updateData で飛ぶ）。
+        // fractal:// 以外は開かない（chip のリンクは host が作った node のリンクだけ）
+        case 'outlinerDbLinkOpen': {
+            const href = String(message.href || '');
+            if (!href.startsWith('fractal://')) { break; }
+            if (message.newTab) {
+                const t = resolveNodeLinkInNote(canvasNoteFolders(fileManager, platform), fileManager.getMainFolderPath(), href);
+                if (t) {
+                    fileManager.flushSave();
+                    sender.postMessage({ type: 'outlinerDbLinkPendingJump', outFileKey: t.outPath, nodeId: t.nodeId });
+                    sender.postMessage({ type: 'openInWebviewTab', filePath: t.outPath, kind: 'out' });
+                    break;
+                }
+            }
+            platform.navigateInAppLink?.(href);
             break;
         }
 
@@ -2135,7 +2193,8 @@ export async function handleNotesMessage(
         }
 
         // D2 / D5: 選んだアイコンを note の images/ へ写して item.src・label・icon を返す（集の検査・写し方は正典 placeCanvasIcon —
-        // 画像の貼り付けと同じ書き方）。台帳に無くても note の直下に実体があれば戻して続ける（notesSaveCanvasImage と同じ）
+        // 画像の貼り付けと同じ書き方。D8: 同じ名前で中身が同じ写しがあれば使い回す）。台帳に無くても note の直下に実体があれば戻して
+        // 続ける（notesSaveCanvasImage と同じ）
         case 'notesPlaceCanvasIcon': {
             const fp = String(message.filePath || '');
             const requestId = typeof message.requestId === 'string' ? message.requestId : null;

@@ -14,6 +14,8 @@
  *  - 片方が消し、もう片方が変えたもの（ノード・項目）は残す（消さない側に倒す）。
  *  - 子の並び（rootIds / children / childIds）は、UI の並びを土台に、外部が消したものを消し、
  *    外部が足したものを外部での直前の要素の後ろに入れる。
+ *  - .out の columns は列の id ごと（mergeColumns）。outline.relations（DB リンクのつながり — spec 20261211-1033）は
+ *    つながりの id ごと・組は (a, b) の集まり（mergeRelationsData — 片方が消したつながりは消す）。
  *
  * 単一真実の共有方式（whole-word.js / inapp-link-utils.js と同じ UMD）:
  *  - host ts: require('./external-merge')
@@ -236,6 +238,13 @@
         for (var i = 0; i < keys.length; i++) {
             var k = keys[i];
             if (k === 'nodes' || k === 'rootIds') { continue; }
+            if (k === 'columns') {
+                // spec 20261211-1033-db-relations-two-way: 列は id ごと（DB リンクの逆向きの列を外で足した・消した間に、画面で列の幅・名前を
+                // 変えても、片方が黙って消えない。両方が同じ列の同じ欄を別の値にしたら ours）
+                var cv = mergeColumns(base[k], ours[k], theirs[k]);
+                if (cv !== undefined) { out[k] = clone(cv); }
+                continue;
+            }
             if (k === 'gantt') {
                 // ガントチャートの設定（列の割り当て start / end / assignee・目盛り scale・欄を出すか show — spec 20261210-1832）は
                 // キーごと: 片方が欄を出した・隠しただけ、もう片方が「使う列」で終了日を替えた、が衝突して片方が黙って消えない
@@ -304,7 +313,194 @@
 
         out.rootIds = rootIds;
         out.nodes = nodes;
+        // spec 20261211-1109-gantt-parent-frame: 保存の書き直しで入った値（自動の親の日付・子がいなくなって外した印）をユーザーの
+        // 編集と同じに扱わない（正典 OutlinerModel.GanttCore.reconcileMerged — 画面・host・S3 の同期がここを通る）
+        var gc = ganttCore();
+        if (gc && gc.reconcileMerged) { gc.reconcileMerged(out, oNodes, tNodes); }
         return { data: out, conflicts: conflicts };
+    }
+
+    /**
+     * ガントチャートの計算の正典（src/webview/outliner-model.js の OutlinerModel.GanttCore）。webview ではこのファイルのあとに読む
+     * outliner-model.js の global（呼ぶときにはある）、host（esbuild が束ねる）・unit テストでは require。無ければ null（照合しない）
+     */
+    var ganttCoreCached = null;
+    function ganttCore() {
+        if (ganttCoreCached) { return ganttCoreCached; }
+        /* global OutlinerModel */
+        if (typeof OutlinerModel !== 'undefined' && OutlinerModel && OutlinerModel.GanttCore) {
+            ganttCoreCached = OutlinerModel.GanttCore;
+        } else if (typeof require === 'function') {
+            try { ganttCoreCached = require('../webview/outliner-model.js').GanttCore || null; } catch (e) { ganttCoreCached = null; }
+        }
+        return ganttCoreCached;
+    }
+
+    /** 列の並び（id のある object の配列）か。違えば null（id の無い列・同じ id が 2 つ — 丸ごとの 3-way に任せる） */
+    function columnMap(list) {
+        if (list === undefined || list === null) { return { ids: [], map: {} }; }
+        if (!Array.isArray(list)) { return null; }
+        var ids = [];
+        var map = {};
+        for (var i = 0; i < list.length; i++) {
+            var c = list[i];
+            if (!isPlainObject(c) || typeof c.id !== 'string' || !c.id || Object.prototype.hasOwnProperty.call(map, c.id)) { return null; }
+            ids.push(c.id);
+            map[c.id] = c;
+        }
+        return { ids: ids, map: map };
+    }
+
+    /**
+     * .out の columns（Database Mode の列）の 3-way（spec 20261211-1033-db-relations-two-way）。片方だけが変えた・同じに変えた → それ
+     * （今までどおり）。両方が別に変えた → 列の id ごと: 並びは mergeIdList（UI の並びを土台に外が足した・消したもの）、同じ列の欄は
+     * merge3Value（同じ欄を両方が別の値に → ours）。片方が消し、もう片方が変えた列は残す（ほかの欄と同じ — 消さない側）
+     */
+    function mergeColumns(b, o, t) {
+        var r = merge3Value(b, o, t);
+        if (!r.conflict) { return r.v; }
+        var bm = columnMap(b), om = columnMap(o), tm = columnMap(t);
+        if (!bm || !om || !tm) { return r.v; }
+        var entries = mergeEntries(bm.map, om.map, tm.map, function (bc, oc, tc) {
+            var col = {};
+            var fields = unionKeys([bc, oc, tc]);
+            for (var f = 0; f < fields.length; f++) {
+                var v = merge3Value(bc[fields[f]], oc[fields[f]], tc[fields[f]]).v;
+                if (v !== undefined) { col[fields[f]] = clone(v); }
+            }
+            return col;
+        });
+        var order = mergeIdList(bm.ids, om.ids, tm.ids);
+        var out = [];
+        var placed = {};
+        for (var i = 0; i < order.length; i++) {
+            if (Object.prototype.hasOwnProperty.call(entries, order[i]) && !placed[order[i]]) { placed[order[i]] = true; out.push(entries[order[i]]); }
+        }
+        // 並びから外れたが残す列（片方が消し、もう片方が変えた）は末尾へ
+        var rest = unionKeys([entries]);
+        for (var j = 0; j < rest.length; j++) {
+            if (!placed[rest[j]]) { placed[rest[j]] = true; out.push(entries[rest[j]]); }
+        }
+        return out;
+    }
+
+    // ── outline.relations（DB リンクのつながり — spec 20261211-1033-db-relations-two-way D1 / D8） ──
+
+    function relPairKey(p) { return String(p.a) + '\u0000' + String(p.b); }
+
+    /** 組の missingSince の 3-way: 片方だけが変えた → それ。両方が別に変えた → どちらかが外した（ノードが戻った）なら外す、
+     *  両方が付けたなら遅いほう（消すまでの 30 日を短くしない） */
+    function mergeMissingSince(b, o, t) {
+        var r = merge3Value(b, o, t);
+        if (!r.conflict) { return r.v; }
+        if (!o || !t) { return undefined; }
+        return String(o) > String(t) ? o : t;
+    }
+
+    /**
+     * 組の並びの 3-way（組 = (a, b) が鍵の集まり）。両方にある組は残し、片方が足した組は足し、片方が外した組は外す。
+     * 並びは ours の順に theirs が足したものを後ろへ。同じ組の欄（missingSince ほか）は 1 つずつ混ぜる
+     */
+    function mergePairs(bp, op, tp) {
+        var toMap = function (list) {
+            var m = {};
+            (Array.isArray(list) ? list : []).forEach(function (p) {
+                if (isPlainObject(p) && typeof p.a === 'string' && typeof p.b === 'string') {
+                    var k = relPairKey(p);
+                    if (!Object.prototype.hasOwnProperty.call(m, k)) { m[k] = p; }
+                }
+            });
+            return m;
+        };
+        var B = toMap(bp), O = toMap(op), T = toMap(tp);
+        var has = function (m, k) { return Object.prototype.hasOwnProperty.call(m, k); };
+        var out = [];
+        var done = {};
+        var mergedPair = function (k) {
+            var bb = has(B, k) ? B[k] : {}, oo = O[k], tt = T[k];
+            var p = {};
+            var fields = unionKeys([bb, oo, tt]);
+            for (var f = 0; f < fields.length; f++) {
+                var name = fields[f];
+                var v = name === 'missingSince' ? mergeMissingSince(bb[name], oo[name], tt[name]) : merge3Value(bb[name], oo[name], tt[name]).v;
+                if (v !== undefined) { p[name] = clone(v); }
+            }
+            p.a = oo.a; p.b = oo.b;
+            return p;
+        };
+        (Array.isArray(op) ? op : []).forEach(function (p) {
+            if (!isPlainObject(p) || typeof p.a !== 'string' || typeof p.b !== 'string') { return; }
+            var k = relPairKey(p);
+            if (done[k]) { return; }
+            done[k] = true;
+            if (has(T, k)) { out.push(mergedPair(k)); return; }
+            if (!has(B, k)) { out.push(clone(O[k])); }   // ours が足した（theirs が外したものは外す）
+        });
+        (Array.isArray(tp) ? tp : []).forEach(function (p) {
+            if (!isPlainObject(p) || typeof p.a !== 'string' || typeof p.b !== 'string') { return; }
+            var k = relPairKey(p);
+            if (done[k]) { return; }
+            done[k] = true;
+            if (!has(B, k)) { out.push(clone(T[k])); }   // theirs が足した（ours が外したものは外す）
+        });
+        return out;
+    }
+
+    /** 1 つのつながりの 3-way（両側の定義は欄ごと・組は mergePairs）。base に無い（両方で作った）ときは base を空として混ぜる */
+    function mergeRelationEntry(b, o, t) {
+        b = isPlainObject(b) ? b : {};
+        var rel = {};
+        var fields = unionKeys([b, o, t]);
+        for (var f = 0; f < fields.length; f++) {
+            var name = fields[f];
+            var v = name === 'pairs' ? mergePairs(b.pairs, o.pairs, t.pairs) : merge3Value(b[name], o[name], t[name]).v;
+            if (v !== undefined) { rel[name] = clone(v); }
+        }
+        if (!Array.isArray(rel.pairs)) { rel.pairs = []; }
+        return rel;
+    }
+
+    /**
+     * outline.relations の 3-way（S3 の同期・外からの変更・画面からの書き込みが同時になったとき）。つながりは id ごと、組は (a, b) の
+     * 集まりとして混ぜる（2 つの画面で同時につないでも両方の組が残る — DBR-AC-3）。
+     * 片方がつながりを消し（列を消した — 確かめたうえでの操作 — D4）、もう片方がその組を変えた → 消す（消したつながりの組だけを残すと、
+     * 列の無いつながりが残り、開いたときに列を足し直してしまう）。base に無いつながり（両方で作った）は組を合わせる。
+     * @returns {object} 合成した中身
+     */
+    function mergeRelationsData(base, ours, theirs) {
+        base = isPlainObject(base) ? base : {};
+        ours = isPlainObject(ours) ? ours : {};
+        theirs = isPlainObject(theirs) ? theirs : {};
+        var out = {};
+        var keys = unionKeys([base, ours, theirs]);
+        for (var i = 0; i < keys.length; i++) {
+            var k = keys[i];
+            if (k === 'relations') { continue; }
+            var r = merge3Value(base[k], ours[k], theirs[k]);
+            if (r.v !== undefined) { out[k] = clone(r.v); }
+        }
+        var bR = isPlainObject(base.relations) ? base.relations : {};
+        var oR = isPlainObject(ours.relations) ? ours.relations : {};
+        var tR = isPlainObject(theirs.relations) ? theirs.relations : {};
+        var relations = {};
+        var ids = unionKeys([oR, tR, bR]);
+        for (var j = 0; j < ids.length; j++) {
+            var id = ids[j];
+            var inB = Object.prototype.hasOwnProperty.call(bR, id);
+            var inO = Object.prototype.hasOwnProperty.call(oR, id) && isPlainObject(oR[id]);
+            var inT = Object.prototype.hasOwnProperty.call(tR, id) && isPlainObject(tR[id]);
+            if (inO && inT) {
+                relations[id] = mergeRelationEntry(inB ? bR[id] : null, oR[id], tR[id]);
+            } else if (inO && !inB) {
+                relations[id] = clone(oR[id]);   // ours が作った
+            } else if (inT && !inB) {
+                relations[id] = clone(tR[id]);   // theirs が作った
+            }
+            // base にあり片方が消した → 消す（D4）
+        }
+        out.relations = relations;
+        if (out.version === undefined) { out.version = 1; }
+        return out;
     }
 
     function toNodeMap(nodes) {
@@ -600,6 +796,8 @@
         mergeOutJson: mergeOutJson,
         sameOutData: sameOutData,
         mergeNoteStructure: mergeNoteStructure,
+        mergeRelationsData: mergeRelationsData,
+        mergeColumns: mergeColumns,
         mergeText: mergeText,
         mergeIdList: mergeIdList,
         deepEqual: deepEqual,

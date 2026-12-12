@@ -11,7 +11,8 @@
  *   webview が頼み直す）。集のフォルダを webview の localResourceRoots に足さない（VS Code は options を変えると webview を読み込み直す —
  *   書きかけの canvas・Notes の画面を失う。Electron の shim の webview.ts の注）
  * - placeCanvasIcon: 一覧にあるアイコンを読み、note の images/ へ書く（正典 notes-canvas-host.writeCanvasImageData — 画像の貼り付けと同じ
- *   書き方: 同じ名前は空いた名前・lstat + 'wx'）。label（名前）と icon（どの集のどのファイルから来たか — 集はフォルダの名前）を返す（D2）
+ *   書き方: 同じ名前は空いた名前・lstat + 'wx'）。label（名前）と icon（どの集のどのファイルから来たか — 集はフォルダの名前）を返す（D2）。
+ *   同じ名前（とその空いた名前）で中身が同じ写しが images/ にあれば、書かずにそれを使い回す（D8 — 中身が違えば今までどおり空いた名前）
  *
  * 集のフォルダは読むだけで書かない（D5）。symlink はたどらない・写さない・見本にしない（拾うときも読むときも — L-20261207-symlink-dest-write）。
  * 隠しファイル・__MACOSX（zip を Finder で開いた残り）は拾わない。読むのは今の設定の集の、拾った一覧にあるファイルだけ（webview から来た
@@ -746,6 +747,8 @@ export async function readCanvasIconThumbs(raw: unknown, items: unknown, opts?: 
  * 読むのは今の設定にある集の、覚えた（変わっていれば拾い直した）一覧にあるファイルだけ（findListedIcon）。集の中の普通のファイル（symlink で
  * ない・実体が集の中）で ICON_MAX_BYTES 以下のものを非同期に読み（readListedIconFile — O_NOFOLLOW・待ち時間の上限つき）、中身が拡張子と
  * 同じ形（SVG / PNG）のものだけ書く（正典 writeCanvasImageData — 画像の貼り付けと同じ書き方: 元の名前・同じ名前は空いた名前・lstat + 'wx'）。
+ * D8: 書く前に、同じ名前（とその空いた名前 -1・-2 …）で中身がバイト単位で同じ写し（普通のファイルだけ — symlink・フォルダは数えない）を
+ * target.imageDir から探し、あればその src を返す（書かない。同じアイコンを何度置いても写しは 1 つ — 複数の item が同じ src を指す）。
  * 返す label = 名前（D3）・icon = { library: 集のフォルダの名前（libraryFolderName）, path }。読めない・書けないときは理由（detail）も返す
  */
 export async function placeCanvasIcon(
@@ -759,7 +762,8 @@ export async function placeCanvasIcon(
     if (!icon) { return { error: 'not-found' }; }
     const r = await readListedIconFile(icon, ICON_MAX_BYTES);
     if ('error' in r) { return r; }
-    const w = writeCanvasImageData(target.canvasPath, target.imageDir, r.buffer, { kinds: [icon.entry.ext], fileName: path.basename(icon.abs) });
+    const w = await writeCanvasImageData(target.canvasPath, target.imageDir, r.buffer,
+        { kinds: [icon.entry.ext], fileName: path.basename(icon.abs), reuseSame: true });
     if ('error' in w) { return w; }
     return { src: w.src, label: icon.entry.name, icon: { library: libraryFolderName(icon.key), path: icon.entry.path } };
 }

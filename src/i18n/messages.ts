@@ -148,6 +148,13 @@ export interface Messages {
   s3SyncConfirmDeletesDetail: string;
   s3SyncConfirmDelete: string;
   s3SyncConfirmRestore: string;
+  // spec 20261211-1506-s3-auto-sync D6: 自動同期の知らせ（host t()。note・details・local・remote・reason のプレースあり）
+  s3AutoSyncNotice: string;           // 両方残した・消せなかった・消さずに止めた（note・details）
+  s3AutoSyncDeletesHeld: string;      // D5 で消さずに止めた（local・remote）
+  s3AutoSyncFailed: string;           // 同期できなかった（note・reason — 続いている間 1 回だけ）
+  s3AutoSyncNeedsFirstSync: string;   // 同期の基準がまだ無い — 最初の同期はボタンで（note）
+  s3AutoSyncWatchFailed: string;      // note のフォルダを見張れない（note・reason）
+  s3SyncWaitingForAutoSync: string;   // 手動の同期が、走っている自動同期の終わりを待っている（進捗の文）
   // spec 20261207-1238-s3-sync-merge AC-4: コマンド「同期の基準を掃除」
   syncBaseCleanTitle: string;
   syncBaseCleanPlaceholder: string;
@@ -264,6 +271,14 @@ export interface Messages {
   cleanupReasonLedgerRebuilt: string;
   /** ほかの登録した note からの参照を集められなかった（登録簿を読めない） */
   cleanupReasonOtherNotesUnreadable: string;
+  // spec 20261211-1033-db-relations-two-way: DB リンク（双方向）のつながり（outline.relations）を書けなかった知らせと、Clean Unused Files の
+  // 見つからない組（{a} {b} = つながりの両側の「アウトライン.列」・{count} = 組の数）
+  dbRelationsUnreadable: string;
+  dbRelationsWriteFailed: string;
+  cleanupDanglingPairsItem: string;
+  cleanupDanglingPairsDetail: string;
+  cleanupDanglingPairsDone: string;
+  cleanupReasonRelationsUnreadable: string;
   moveKeptUnchecked: string;
   deleteKeptUnchecked: string;
   folderViewMoveKeptUnchecked: string;
@@ -516,6 +531,17 @@ export interface WebviewMessages {
   canvasEdgeRouteElbow: string;
   canvasEdgeRouteCurve: string;
   canvasEdgeEndHint: string;
+  // spec 20261211-1925-canvas-line-bend-points: 線の形の決め方（自動 / 手動）・形を元に戻す・曲がり点のメニュー（点を消す）・曲がり点の白い丸 /
+  // 区間の青い点（直線・曲線 = 点を足す・直角の線 = 区間を平行に動かす）の tooltip
+  canvasEdgeBendMode: string;
+  canvasEdgeBendAuto: string;
+  canvasEdgeBendManual: string;
+  canvasEdgeBendReset: string;
+  canvasEdgeBendDelete: string;
+  canvasEdgeBendMenuLabel: string;
+  canvasEdgeBendPointHint: string;
+  canvasEdgeBendAddHint: string;
+  canvasEdgeSegmentHint: string;
   // spec 20261207-1141-canvas-layers: 右のレイヤーの一覧（足す・閉じる・非表示・ロック・消す・名前）・レイヤーへ移す・知らせ
   // （canvasLayerDefaultName は n のプレースあり、canvasLayerShownForNew / ShownOnlyForNew / UnlockedForNew は name のプレースあり —
   // 置くときに表示・ロック解除の両方 / 表示だけ / ロック解除だけをしたとき。canvasLayerEdgesKept は count のプレースあり — item を
@@ -617,6 +643,19 @@ export interface WebviewMessages {
   canvasImageScaledDown: string;
   canvasImageSomeMissing: string;
   canvasImageSaveExists: string;
+  // spec 20261211-1911-canvas-frame-style-icon-frame: フレームの角・色（まとめて・線・中）・アイコンを外す・アイコンをフレームにする（浮くパネル・右クリック）
+  canvasFrameCorner: string;
+  canvasFrameCornerRound: string;
+  canvasFrameCornerSquare: string;
+  canvasFrameColorAll: string;        // 色の選択肢の見出し: 線と中をまとめて
+  canvasFrameColorStroke: string;     // 〃 線だけ
+  canvasFrameColorFill: string;       // 〃 中だけ
+  canvasFrameColorNone: string;       // 透明（線と中だけ）
+  canvasFrameColorOther: string;      // ほかの色…（OS の色の選び方）
+  canvasFrameColorReset: string;      // 元に戻す（今の色 — その欄を消す）
+  canvasFrameColorMenu: string;       // 右クリックのメニューの「色…」
+  canvasFrameRemoveIcon: string;
+  canvasIconToFrame: string;
   notesFavorite: string;
   notesUnfavorite: string;
   notesFavorites: string;
@@ -648,6 +687,20 @@ export interface WebviewMessages {
   outlinerGanttToggle: string;        // spec 20261210-1832-gantt-in-database-view: データベースビューのヘッダーの「ガントチャートを表示」のボタンの文字（出している間は押した形）
   outlinerGanttShow: string;          // 〃 欄を出すときのボタンの説明（ガントチャートを表示）
   outlinerGanttHide: string;          // 〃 欄を隠すときのボタンの説明
+  outlinerGanttIndependentHint: string;       // spec 20261211-1109-gantt-parent-frame: 独立の親のバーの説明（自分の日付）
+  outlinerGanttParentDragHint: string;        // 〃 親のバーの動かし方の説明（真ん中・端・Option + ドラッグ）
+  outlinerGanttOverflow: string;              // 〃 子が枠からはみ出したときの印の説明（日数 days と子の範囲 start・end のプレースあり）
+  outlinerGanttGroupMoveTip: string;          // 〃 親を子孫と一緒に動かしている間の日数と件数（days・count のプレースあり）
+  outlinerGanttFitToChildren: string;         // 〃 親の右クリック・印のメニューの「子に合わせる」
+  outlinerGanttMakeIndependent: string;       // 〃 自動の親の右クリックの「この日付で独立させる」
+  outlinerGanttWidenFrame: string;            // 〃 印のメニューの「枠を子に合わせて広げる（独立のまま）」
+  outlinerGanttAlignStart: string;            // 〃 子の右クリックの「開始日を親の開始日に合わせる」
+  outlinerGanttAlignEnd: string;              // 〃 子の右クリックの「終了日を親の終了日に合わせる」
+  outlinerGanttFitParent: string;             // 〃 子の右クリックの「親を子に合わせる」
+  outlinerGanttAlignClamped: string;          // 〃 前のタスクより前へ行けないので途中まで動かした知らせ（date のプレースあり）
+  outlinerGanttWidenClamped: string;          // 〃 前のタスクより前へは枠を広げられないので途中まで広げた知らせ（date のプレースあり）
+  outlinerGanttAutoCellHint: string;          // 〃 表の自動の親の日付のセルの説明（子から自動）
+  outlinerGanttIndependentCellHint: string;   // 〃 表の独立の親の日付のセルの説明
   outlinerSwitchMode: string;
   outlinerPickDate: string;      // spec 20261207-1300: データベースモードの Date のセルのカレンダーのボタン
   outlinerPickTime: string;      // 〃 Date & Time の時刻のボタン
@@ -673,6 +726,24 @@ export interface WebviewMessages {
   outlinerDbLinkTooLarge: string;      // 〃 読み込めない理由: 相手が大きすぎる
   outlinerDbLinkTimeout: string;       // 〃 読み込めない理由: 拡張機能が答えない
   outlinerDbLinkTruncated: string;     // 〃 読み込めない理由: 相手のノードが多すぎて送っていない所
+  outlinerColumnHide: string;          // spec 20261211-1033-db-relations-two-way: 列のメニューの「表示しない」（DB リンク列）
+  outlinerColumnShow: string;          // 〃 列のメニューの「表示する」（隠した列の名前のプレースあり）
+  outlinerDbRelDeleteTitle: string;    // 〃 DB リンク列を消す前に確かめるダイアログの見出し
+  outlinerDbRelDeleteBody: string;     // 〃 その本文（相手のアウトラインの名前・組の数のプレースあり）
+  outlinerDbRelDeleteSelfBody: string; // 〃 自分自身とつないだ列のときの本文（組の数のプレースあり）
+  outlinerDbRelDeleteConfirm: string;  // 〃 消すボタン
+  outlinerDbRelUnreadable: string;     // 〃 中間のファイルが壊れて読めないときのセルの文字
+  outlinerDbRelUnreadableTitle: string; // 〃 その説明（セル・ヘッダーの title）
+  outlinerDbRelDisconnected: string;   // 〃 つながりの切れた列（写した・移した列）のヘッダーの説明
+  outlinerDbRelLegacy: string;         // 〃 前の形のまま移せない列のヘッダーの説明
+  outlinerDbRelTargetNotInNote: string; // 〃 つなげる相手が同じ note の中に無い
+  outlinerDbRelCreateFailed: string;   // 〃 列を作れなかった
+  outlinerDbRelSaveFailed: string;     // 〃 セルの付け外しを保存できなかった（画面は元に戻る）
+  outlinerDbLinkJumpHint: string;      // 〃 選んだセルの chip の説明（クリックで相手の行へ・Cmd か Ctrl のクリックで新しいタブ）
+  outlinerDbRelTargetMissing: string;  // 〃 相手のアウトラインがこの note に無い列（別の note へ移した・ゴミ箱へ入れた）のヘッダーの説明
+  outlinerDbRelCannotDelete: string;   // 〃 中間のファイルが読めない間は DB リンク列を消せないことの知らせ
+  outlinerDbRelLegacyMissing: string;  // 〃 前の形の列のヘッダーの説明（リンク先が見つからない・読めないため移せなかった）
+  outlinerDbRelLegacyFailed: string;   // 〃 前の形の列のヘッダーの説明（ほかの理由で移せなかった — 開き直すともう一度試す）
   tableColumnTypeDate: string;         // 〃 「列を追加」の種類 Date（ダイアログの文字を画面の言葉に揃える）
   tableColumnTypeDateTime: string;     // 〃 種類 Date and Time
   tableAddColumnCancel: string;        // 〃 「列を追加」のキャンセル
@@ -723,6 +794,12 @@ export interface WebviewMessages {
   notesS3CredInvalid: string;
   notesS3RemoteDeleteUploadConfirm: string;  // spec 20261207-1238-s3-sync-merge: 全消しの確かめ（path のプレースあり）
   notesS3LocalDeleteDownloadConfirm: string; // 〃
+  notesS3AutoSyncPending: string;   // spec 20261211-1506-s3-auto-sync D6: 同期ボタンのそばの状態「あと N 秒」（seconds のプレースあり）
+  notesS3AutoSyncSyncing: string;   // 〃 同期中
+  notesS3AutoSyncSynced: string;    // 〃 HH:MM に同期（time のプレースあり）
+  notesS3AutoSyncFailed: string;    // 〃 失敗（理由は title に出す）
+  notesS3AutoSyncHeld: string;      // 〃 消すかどうかを決めていない（D5 — 中身は title に出す）
+  notesS3AutoSyncNeedsFirstSync: string;   // 〃 同期の基準がまだ無い — 最初の同期はボタンで（中身は title に出す）
   // MD-47: Insert Drawio Diagram (Cmd+/ palette)
   insertDrawioDiagram?: string;
   // TBE-14: Outliner Table editor (TASK-B7 + TASK-B5/B6 + TASK-C2)

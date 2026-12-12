@@ -11,7 +11,11 @@
  *   出し、セルの id は残す — D2）
  * - dbLinkUrlOf: note の中の .out の In-App リンク（watcher が変わった .out を webview に知らせるとき）
  *
- * セルには node の id だけを持つ（D1）— ここは読み取りだけで、outline.note も .out も書かない。
+ * spec 20261211-1033-db-relations-two-way（双方向）から: セルの値（つながったノードの組）は中間のファイル outline.relations に持つ
+ * （正典 outline-relations / outline-relations-host）。ここは「相手の .out のノードの一覧」（chip の文字・候補）と「列を作るときの相手の
+ * 候補」を引くだけ（相手 = つながりの反対側の .out の In-App リンク）。前の「セルに id を持つ一方向の列」（20261207-1302 D1 / D4）と
+ * 複製の付け替え（retargetSelfDbLinkColumns）は D1・D6 に替わった。
+ * ここは読み取りだけで、outline.note も .out も書かない。
  * リンクの解き方は開くときと同じ（登録した全一覧の和集合の note の名前 → <note>/<outId>.out — 20261026-1555#D10。
  * 正典 resolveCanvasLinkTargetPath）。
  */
@@ -276,33 +280,6 @@ export function dbLinkNoteFolderOf(folders: string[], url: string): string | nul
     try { p = InAppLink.parseFractalLink(String(url)); } catch { p = null; }
     if (!p) { return null; }
     return folders.find((f) => path.basename(f) === p.noteFolderName) || null;
-}
-
-/**
- * .out を写したとき（Duplicate・別の note への移動 — 写した .out の node の id は元と同じ）、自分自身を相手にした DB リンク列
- * （target が元の .out 自身の In-App リンク）を行き先の .out のリンクに付け替える（D4 の補い）。付け替えないと写した .out の列は
- * 元の .out を指したまま（元の文字を何の知らせもなく出し、選ぶと元のノードを指す。移動では元がゴミ箱へ行き全部「見つかりません」）。
- * ほかの相手の列・知らない種類の列はそのまま。セル（node の id）は変えない。data を書き換えたら true
- */
-export function retargetSelfDbLinkColumns(
-    data: unknown,
-    from: { noteFolder: string; outId: string },
-    to: { noteFolder: string; outId: string },
-): boolean {
-    const d: any = data;
-    if (!d || typeof d !== 'object' || !Array.isArray(d.columns)) { return false; }
-    const fromNote = path.basename(path.resolve(from.noteFolder));
-    const toUrl = InAppLink.buildOutLink(path.basename(path.resolve(to.noteFolder)), to.outId);
-    let changed = false;
-    for (const col of d.columns) {
-        if (!col || typeof col !== 'object' || col.type !== 'dblink' || typeof col.target !== 'string') { continue; }
-        if (outIdOfLink(col.target) !== from.outId) { continue; }
-        let p: any = null;
-        try { p = InAppLink.parseFractalLink(col.target); } catch { p = null; }
-        if (!p || p.noteFolderName !== fromNote) { continue; }
-        if (col.target !== toUrl) { col.target = toUrl; changed = true; }
-    }
-    return changed;
 }
 
 /** note（noteFolder）の中の .out（outPath）の In-App リンク。note の直下の .out でなければ null */

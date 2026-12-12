@@ -2151,10 +2151,11 @@ export function duplicateOutEntity(outPathAbs: string, noteDirAbs: string, opts?
     if (typeof dup.title === 'string' && dup.title && newOutId.startsWith(oldStem)) {
         dup.title = dup.title + newOutId.slice(oldStem.length);
     }
-    // spec 20261207-1302-outliner-db-link: 自分自身を相手にした DB リンク列は複製を指す（node の id は元と同じ — セルはそのまま）。
-    // 遅延 require（outliner-dblink-host → notes-canvas-host → このファイル の輪を読み込みの時に作らない）
+    // spec 20261211-1033-db-relations-two-way D6: 写した先の DB リンク列はつながりの切れた列（組は写さない — 正典
+    // disconnectCopiedDbLinkColumns。20261207-1302 の「自分自身を相手にした列は複製を指す」はこれに替わった）。
+    // 遅延 require（読み込みの時に輪を作らない — 前の outliner-dblink-host と同じ）
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    require('./outliner-dblink-host').retargetSelfDbLinkColumns(dup, { noteFolder: noteDirAbs, outId: oldStem }, { noteFolder: noteDirAbs, outId: newOutId });
+    require('./outline-relations').disconnectCopiedDbLinkColumns(dup);
     const newOutPath = path.join(outDir, newOutName);
     fs.writeFileSync(newOutPath, JSON.stringify(dup, null, 2));
     return { newOutPath, newOutId };

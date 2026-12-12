@@ -2,14 +2,15 @@
  * canvas-icons.spec.ts — キャンバスのアイコン集（spec 20261207-1143-canvas-icon-libraries D2 / D4 / D6 / IC-AC-2）の webview
  *
  * - IC-AC-2: 図形の一覧の「アイコン」のタブ（集ごと・分類ごと・検索欄）で探して、押す・ドラッグ・つなぐ候補の「図形…」から置くと、host が
- *   images/ へ写した画像（同じ名前は host が返す空いた名前）を label・icon つきの画像の item として置き（1 回の undo）、下に名前が出る。
+ *   images/ へ写した画像（host が返した src — 同じアイコンは同じ写しを使い回す: D8）を label・icon つきの画像の item として置き（1 回の undo）、下に名前が出る。
  *   青丸で線をつなげ、名前はダブルクリック・Enter・浮くパネルの「名前を変える」で書ける。見つからない集は「フォルダが見つかりません」、
  *   集が無ければ設定の案内と「設定を開く」。数千件でも 100ms 以内に絞れる（D4）
  * host の側（集を拾う・名前・まとめ・覚えた一覧・images/ への写し・Clean Unused Files）は test/unit/canvas-icon-libraries.spec.ts、
  * rc.9 との互換は test/unit/canvas-compat-rc9.spec.ts の IC-AC-2。
  *
  * ハーネス: test/build-standalone-canvas.js → test/html/standalone-canvas.html（本物の canvas.js / canvas-render.js / canvas-model.js・
- * 本物の ja の i18n の表）。host は setIconStubs / setIconPlaceStubs（本物の host と同じ形の返事 — 写す先は images/ の空いた名前）。
+ * 本物の ja の i18n の表）。host は setIconStubs / setIconPlaceStubs（本物の host と同じ形の返事 — 写す先は images/。同じアイコンは前の
+ * 名前を使い回し、ほかのアイコンと同じ名前なら空いた名前）。
  */
 import { test, expect, Page } from '@playwright/test';
 
@@ -99,7 +100,7 @@ const icon = (id: string, x: number, y: number, extra: Record<string, unknown> =
 const canvasOf = (items: any[], edges: any[] = [], version = 2) => ({ version, id: 'c', title: '', items, edges });
 
 test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-icon-libraries）', () => {
-    test('IC-AC-2: 図形の一覧の「アイコン」のタブで集ごと・分類ごとの見本を出し、検索欄・集を選ぶ欄で絞れる。見本を押すと host が images/ に写した画像を label・icon つきで画面の真ん中に置き（1 回の undo）、下に名前が出る。同じアイコンをもう 1 つ置くと host が返した空いた名前の画像になる', async ({ page }) => {
+    test('IC-AC-2: 図形の一覧の「アイコン」のタブで集ごと・分類ごとの見本を出し、検索欄・集を選ぶ欄で絞れる。見本を押すと host が images/ に写した画像を label・icon つきで画面の真ん中に置き（1 回の undo）、下に名前が出る。同じアイコンをもう 1 つ置くと host が返した同じ写し（使い回し — D8）の画像がもう 1 つ増える', async ({ page }) => {
         await setup(page, canvasOf([], [], 1));
         await openIcons(page);
         expect(await hostMessages(page, 'requestCanvasIcons')).toHaveLength(1);
@@ -158,11 +159,16 @@ test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-ico
         const s = await saved(page);
         expect(s.version).toBe(2);
         expect(s.items[0]).toMatchObject({ type: 'image', src: 'images/Arch_Amazon-EC2_64.svg', label: 'Amazon EC2', icon: { library: 'AWS', path: EC2 } });
-        // 同じアイコンをもう 1 つ: host が空いた名前で写す（images/…-1.svg）。少しずらして置く
+        // 同じアイコンをもう 1 つ: host は同じ写しを使い回す（D8 — 同じ src。webview は返ってきた src のまま置く）。別の item として少しずらして置き、
+        // どちらも描く
         await iconTile(page, 'Amazon EC2').click();
         await expect.poll(async () => (await doc(page)).items.length).toBe(2);
         const b = await lastItem(page);
-        expect(b).toMatchObject({ src: 'images/Arch_Amazon-EC2_64-1.svg', label: 'Amazon EC2', x: a.x + 16, y: a.y + 16 });
+        expect(b).toMatchObject({ src: 'images/Arch_Amazon-EC2_64.svg', label: 'Amazon EC2', x: a.x + 16, y: a.y + 16 });
+        expect(b.id).not.toBe(a.id);
+        expect((await hostMessages(page, 'placeCanvasIcon')).length).toBe(2);
+        await expect(page.locator(`.canvas-item[data-id="${b.id}"] img.canvas-image`)).toHaveAttribute('src', 'https://canvas.test/base/images/Arch_Amazon-EC2_64.svg');
+        await expect(page.locator(`.canvas-item[data-id="${a.id}"] img.canvas-image`)).toHaveAttribute('src', 'https://canvas.test/base/images/Arch_Amazon-EC2_64.svg');
         // 1 回の undo で 1 つずつ消える
         await page.locator('.canvas-root').focus();
         await page.keyboard.press(`${MOD}+z`);
@@ -226,7 +232,8 @@ test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-ico
         // 浮くパネル: アイコン = 名前を変える・最前面・最背面・削除（今までの画像は名前なし）
         await page.locator('.canvas-item[data-id="ec2"]').click();
         await expect(panel(page)).toBeVisible();
-        expect(await floatOps(page)).toEqual(['rename', 'front', 'back', 'delete', 'more']);   // more = 「…」（spec 20261208-1211-canvas-selection-image D1）
+        // more = 「…」（spec 20261208-1211-canvas-selection-image D1）・to-frame = フレームにする（spec 20261211-1911-canvas-frame-style-icon-frame D4）
+        expect(await floatOps(page)).toEqual(['rename', 'to-frame', 'front', 'back', 'delete', 'more']);
         await page.locator('.canvas-item[data-id="pic"]').click();
         expect(await floatOps(page)).toEqual(['front', 'back', 'delete', 'more']);
         await expect(page.locator('.canvas-item[data-id="pic"] .canvas-icon-label')).toHaveCount(0);
@@ -383,7 +390,7 @@ test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-ico
         expect((await doc(page)).items).toEqual([]);
     });
 
-    test('IC-AC-2: キーボードでも探して置ける — 見出しの ← → で「アイコン」のタブへ（Enter で切り替え）、検索欄で文字を打って Enter で最初の見本を置く。見本の間は矢印', async ({ page }) => {
+    test('IC-AC-2: キーボードでも探して置ける — 見出しの ← → で「アイコン」のタブへ（Enter で切り替え）、検索欄で文字を打って Enter で最初の見本を選び（置かない）、もう一度 Enter で置く。見本の間は矢印', async ({ page }) => {
         await setup(page, canvasOf([]));
         await page.locator('[data-canvas-action="shapes"]').click();
         const close = palette(page).locator('[data-shapes-action="close"]');
@@ -395,6 +402,10 @@ test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-ico
         await expect(iconTiles(page)).toHaveCount(4);
         await search(page).focus();
         await page.keyboard.type('virtual machine');
+        // 打って Enter は最初の見本を選ぶだけ（2026-12-11 ユーザー指摘 — 選んでいない一番上のアイコンが置かれていた）
+        await page.keyboard.press('Enter');
+        await expect(iconTile(page, 'Virtual Machine')).toBeFocused();
+        expect((await doc(page)).items.length).toBe(0);
         await page.keyboard.press('Enter');
         await expect.poll(async () => (await doc(page)).items.length).toBe(1);
         expect((await lastItem(page)).label).toBe('Virtual Machine');

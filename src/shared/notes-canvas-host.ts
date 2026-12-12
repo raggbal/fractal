@@ -13,13 +13,15 @@
  * - round2 D5: listCanvasLinkCandidates（「リンクを置く」のポップアップの候補 = その note のツリーの md・.out・canvas・添付 +
  *   .out の page + md のサブページ。絞るのは webview）。Notes の message handler と VS Code 単体の custom editor が同じ関数を呼ぶ
  * - spec 20261207-1143-canvas-icon-libraries D2: writeCanvasImageData（アイコン集の SVG / PNG の中身を images/ へ書く — 書き方は画像と同じ
- *   writeCanvasImageBuffer。集の検査・読む・名前は canvas-icon-libraries.ts）
+ *   writeCanvasImageBuffer。集の検査・読む・名前は canvas-icon-libraries.ts）。D8: 同じ名前（とその空いた名前）で中身が同じ写しが
+ *   images/ にあれば、それを使い回す（findSameCanvasImage — 書かない）
  * - spec 20261208-1211-canvas-selection-image D6: readCanvasExportImages（選んだものの書き出しに埋め込む画像を、canvas のフォルダの中の
  *   実体・中身が画像の形のものだけ data URL で返す）
  *
  * リンクは登録した全一覧の和集合で解決する（20261026-1555-fractal-notes-json#D10）。リンクの解決は読み取りだけで、outline.note は書かない
  * （NotesFileManager は構造を読むと outline.note を書き戻すことがあるので使わない。台帳から外れた canvas を戻すのは呼ぶ側 — prepare）。
  */
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -702,8 +704,31 @@ function writeNewAssetFile(canvasAbs: string, dir: string, buffer: Buffer, nameA
  */
 function writeCanvasImageBuffer(canvasAbs: string, imageDir: string, buffer: Buffer, ext: string, fileName: unknown): { src: string } | { error: 'write-failed'; detail?: string } {
     const stem = safeImageStem(fileName);
-    return writeNewAssetFile(canvasAbs, imageDir, buffer,
-        (i) => (i === 0 ? (stem ? `${stem}.${ext}` : generateUniqueImageName(imageDir, ext)) : `${stem || 'image'}-${i}.${ext}`));
+    return writeNewAssetFile(canvasAbs, imageDir, buffer, (i) => canvasImageNameAt(imageDir, stem, ext, i));
+}
+
+/**
+ * writeCanvasImageBuffer が i 回目に試す名前（0 = 元の名前 stem.ext・1 から stem-1.ext・stem-2.ext …。stem が空なら 0 は imageDir で
+ * 空いた名前・1 から image-1.ext …）。逆向き（名前 → i）は canvasImageNameIndex
+ */
+function canvasImageNameAt(imageDir: string, stem: string, ext: string, i: number): string {
+    return i === 0 ? (stem ? `${stem}.${ext}` : generateUniqueImageName(imageDir, ext)) : `${stem || 'image'}-${i}.${ext}`;
+}
+
+/**
+ * spec 20261207-1143-canvas-icon-libraries D8: name が、stem（空でない — 元の名前のある画像）の画像に writeCanvasImageBuffer が付ける名前
+ * （canvasImageNameAt — stem.ext = 0・stem-1.ext = 1 …。番号は MAX_IMAGE_NAME_TRIES 未満・頭に 0 を付けない）なら、その番号。違えば -1
+ */
+function canvasImageNameIndex(name: string, stem: string, ext: string): number {
+    const tail = `.${ext}`;
+    if (!stem || !name.endsWith(tail)) { return -1; }
+    const body = name.slice(0, name.length - tail.length);
+    if (body === stem) { return 0; }
+    if (!body.startsWith(`${stem}-`)) { return -1; }
+    const n = body.slice(stem.length + 1);
+    if (!/^[1-9][0-9]*$/.test(n)) { return -1; }
+    const i = Number(n);
+    return i < MAX_IMAGE_NAME_TRIES ? i : -1;
 }
 
 /** ファイルのカードの実体の名前の stem の上限（UTF-8 のバイト数。`-1234` と拡張子を足しても 255 バイトに収める） */
@@ -842,18 +867,125 @@ export function imageKindOf(b: Buffer): string | null {
 }
 
 /**
+ * spec 20261207-1143-canvas-icon-libraries D8: 同じアイコンの写しを探す（images/ の一覧と、同じ名前の写しのうち大きさが同じものの中身を読む）
+ * 時間の上限。手元のディスクなら数 ms（アイコンは 1 つ 2MB まで）。応答しないネットワークのドライブ・iCloud の取り寄せ（中身が手元に無い写し）で
+ * 置くのを待たせない — 超えたら探すのをやめ、今までどおり空いた名前で新しく写す（写しが 1 つ増えるだけ）
+ */
+export const CANVAS_IMAGE_REUSE_DEADLINE_MS = 2000;
+
+/** D8: 同じ images/ への「探す + 書く」を 1 本ずつにする（続けて・同時に置いた同じアイコンも 1 つの写しを使う）。images/ のパス → 最後の番 */
+const imageDirTurns = new Map<string, Promise<void>>();
+
+function inImageDirTurn<T>(imageDir: string, job: () => Promise<T>): Promise<T> {
+    const key = path.resolve(imageDir);
+    const run = (imageDirTurns.get(key) || Promise.resolve()).then(job, job);
+    const tail = run.then(() => undefined, () => undefined);
+    imageDirTurns.set(key, tail);
+    tail.then(() => { if (imageDirTurns.get(key) === tail) { imageDirTurns.delete(key); } });
+    return run;
+}
+
+function sha256Hex(b: Buffer): string {
+    return crypto.createHash('sha256').update(b).digest('hex');
+}
+
+/**
+ * D8: 写しの候補（abs — images/ の中の名前）の中身を読む。普通のファイルだけ（symlink は開かない — O_NOFOLLOW。FIFO で止まらないように
+ * O_NONBLOCK で開き、開いたものを fstat で確かめ直す）で size バイトちょうどのもの（読んでいる間に大きくなったものは読み切らない）。違えば・
+ * 読めなければ null。deadline を過ぎたら ETIMEDOUT（間に合わなかった後に開いたものは閉じる）
+ */
+async function readCanvasImageCopy(abs: string, size: number, deadline: number): Promise<Buffer | null> {
+    let fh: fs.promises.FileHandle;
+    try {
+        fh = await untilDeadline(fs.promises.open(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)), deadline,
+            (late) => { late.close().catch(() => undefined); });
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ETIMEDOUT') { throw e; }
+        return null;
+    }
+    try {
+        const st = await untilDeadline(fh.stat(), deadline);
+        if (!st.isFile() || st.size !== size) { return null; }
+        const buf = Buffer.alloc(size + 1);
+        let total = 0;
+        while (total < buf.length) {
+            const { bytesRead } = await untilDeadline(fh.read(buf, total, buf.length - total, total), deadline);
+            if (bytesRead <= 0) { break; }
+            total += bytesRead;
+        }
+        return total === size ? buf.subarray(0, size) : null;
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ETIMEDOUT') { throw e; }
+        return null;
+    } finally {
+        fh.close().catch(() => undefined);   // 読んでいる途中（間に合わなかった）なら、その読みが終わってから閉じる
+    }
+}
+
+/**
+ * spec 20261207-1143-canvas-icon-libraries D8: imageDir（images/）の中で、元の名前（stem.ext）かその空いた名前（stem-1.ext・stem-2.ext … —
+ * 前に置いたときに writeCanvasImageBuffer が付けたもの。canvasImageNameIndex）の写しのうち、中身が buffer とバイト単位で同じものを探す
+ * （番号の小さい順の最初の 1 つ）。数えるのは普通のファイルだけ（symlink・フォルダは使い回さない — lstat）で、大きさが同じものだけ中身を
+ * 読んで sha256 を比べる。見つかれば canvas からの相対パス（item.src）。無い・images/ が無い / 読めない・stem が空・deadline を過ぎた（応答
+ * しないドライブ・iCloud の取り寄せ）は null（呼ぶ側は今までどおり新しく写す）。読むだけで書かない
+ */
+async function findSameCanvasImage(canvasAbs: string, imageDir: string, buffer: Buffer, stem: string, ext: string, deadline: number): Promise<{ src: string } | null> {
+    if (!stem || Date.now() >= deadline) { return null; }
+    let names: string[];
+    try {
+        names = await untilDeadline(fs.promises.readdir(imageDir), deadline);
+    } catch {
+        return null;
+    }
+    // 名前は NFC で比べる（HFS+ などは NFD で返す）。src にはディスクの名前をそのまま使う
+    const want = stem.normalize('NFC');
+    const found = names
+        .map((name) => ({ name, i: canvasImageNameIndex(name.normalize('NFC'), want, ext) }))
+        .filter((c) => c.i >= 0)
+        .sort((a, b) => a.i - b.i || (a.name < b.name ? -1 : (a.name > b.name ? 1 : 0)));
+    if (!found.length) { return null; }
+    const hash = sha256Hex(buffer);
+    for (const c of found) {
+        if (Date.now() >= deadline) { return null; }
+        const abs = path.join(imageDir, c.name);
+        try {
+            const st = await untilDeadline(fs.promises.lstat(abs), deadline);
+            if (!st.isFile() || st.size !== buffer.length) { continue; }
+            const copy = await readCanvasImageCopy(abs, buffer.length, deadline);
+            if (copy && sha256Hex(copy) === hash) {
+                return { src: path.relative(path.dirname(canvasAbs), abs).replace(/\\/g, '/') };
+            }
+        } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'ETIMEDOUT') { return null; }
+            // 消えた・読めない写しは飛ばして次へ
+        }
+    }
+    return null;
+}
+
+/**
  * spec 20261207-1143-canvas-icon-libraries D2 / D5: 画像の中身（buffer — 呼ぶ側がアイコン集の中の普通のファイルから読んだもの。読むのは
  * canvas-icon-libraries — 非同期・待ち時間の上限つき）を imageDir（note の images/）へ新しいファイルとして書き、canvas からの相対パス
  * （item.src）を返す。中身の形が kinds（'svg' / 'png' など — imageKindOf）のどれかのものだけ。名前は fileName（元のファイル名）の stem +
  * 拡張子。書き方は画像の貼り付けと同じ writeCanvasImageBuffer（同じ名前は空いた名前・lstat + 'wx' — L-20261207-symlink-dest-write /
- * L-20261124-same-name-copy-overwrites-dest）。書けなければ write-failed と理由（detail — 権限・空き容量・空いた名前が無い）
+ * L-20261124-same-name-copy-overwrites-dest）。書けなければ write-failed と理由（detail — 権限・空き容量・空いた名前が無い）。
+ * D8: opts.reuseSame なら、書く前に同じ名前（とその空いた名前）で中身が同じ写しを images/ から探し（findSameCanvasImage — 普通のファイル
+ * だけ・大きさ → sha256。探すのは reuseDeadlineMs（既定 CANVAS_IMAGE_REUSE_DEADLINE_MS）まで）、あればその src を返す（書かない —
+ * 複数の item が同じ写しを指す。Clean Unused Files・削除の後始末は正典 census で最後の item まで使用中に数える）。同じ images/ への
+ * 探す + 書くは 1 本ずつ（inImageDirTurn）
  */
-export function writeCanvasImageData(canvasAbs: string, imageDir: string, buffer: Buffer, opts: { kinds: string[]; fileName: string }):
-    { src: string } | { error: 'not-image' | 'write-failed'; detail?: string } {
+export async function writeCanvasImageData(canvasAbs: string, imageDir: string, buffer: Buffer,
+    opts: { kinds: string[]; fileName: string; reuseSame?: boolean; reuseDeadlineMs?: number }):
+    Promise<{ src: string } | { error: 'not-image' | 'write-failed'; detail?: string }> {
     const kind = imageKindOf(buffer);
     if (!kind || opts.kinds.indexOf(kind) < 0) { return { error: 'not-image' }; }
     const ext = path.extname(opts.fileName).slice(1).toLowerCase() || kind;
-    return writeCanvasImageBuffer(canvasAbs, imageDir, buffer, ext, opts.fileName);
+    if (!opts.reuseSame) { return writeCanvasImageBuffer(canvasAbs, imageDir, buffer, ext, opts.fileName); }
+    const deadlineMs = typeof opts.reuseDeadlineMs === 'number' ? opts.reuseDeadlineMs : CANVAS_IMAGE_REUSE_DEADLINE_MS;
+    return inImageDirTurn(imageDir, async () => {
+        const same = await findSameCanvasImage(canvasAbs, imageDir, buffer, safeImageStem(opts.fileName), ext, Date.now() + deadlineMs);
+        return same || writeCanvasImageBuffer(canvasAbs, imageDir, buffer, ext, opts.fileName);
+    });
 }
 
 /**

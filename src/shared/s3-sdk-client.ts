@@ -33,15 +33,25 @@ import { awsClientOptions, type AwsSettings } from './aws-settings';
 export type S3SdkConfig = AwsSettings;
 
 /**
+ * S3 の通信の時間の上限（spec 20261211-1506-s3-auto-sync — 2026-12-11 のレビュー）: つながるまで・何も届かない間（socket の idle）。
+ * SDK の既定は 0（上限なし）で、スリープから戻ったあとの半分切れた接続などで同期が止まったままになる（自動同期は二度と走らず、「S3 同期」も
+ * 待ち続ける）。全体の時間の上限は付けない（大きなファイルの転送は長くかかってよい — 流れている間は idle にならない）。超えたら SDK の
+ * retry（maxAttempts 3）のあと失敗として知らせる
+ */
+export const S3_CONNECTION_TIMEOUT_MS = 10_000;
+export const S3_SOCKET_TIMEOUT_MS = 60_000;
+
+/**
  * S3Client を生成 (maxAttempts 3 = SDK 既定 retry)。キーが無ければ AWS CLI と同じ認証、リージョンは
  * resolveAwsRegion（ADRL-0141）。バケットが別のリージョンでも followRegionRedirects で追いかける
- * （S3 と翻訳でリージョンの設定が 1 つなので）。
+ * （S3 と翻訳でリージョンの設定が 1 つなので）。つながるまで・何も届かない間の時間に上限を付ける（S3_*_TIMEOUT_MS）。
  */
 export function createS3(config: S3SdkConfig): S3Client {
     return new S3Client({
         ...awsClientOptions(config),
         followRegionRedirects: true,
         maxAttempts: 3,
+        requestHandler: { connectionTimeout: S3_CONNECTION_TIMEOUT_MS, socketTimeout: S3_SOCKET_TIMEOUT_MS },
     });
 }
 

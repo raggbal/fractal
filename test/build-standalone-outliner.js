@@ -100,7 +100,9 @@ const inAppLinkUtilsScript = fs.readFileSync(path.join(__dirname, '../src/shared
 const linkParserScript = fs.readFileSync(linkParserPath, 'utf-8');
 const clipSelectScript = fs.readFileSync(clipSelectPath, 'utf-8');
 const outlinerCellScript = fs.readFileSync(outlinerCellJsPath, 'utf-8');
-const outlinerModelScript = fs.readFileSync(outlinerModelJsPath, 'utf-8');
+// spec 20261211-1033-db-relations-two-way: DB リンクのつながりの正典（window.OutlineRelationsCore）を本番 outlinerWebviewContent.ts と同じく前に
+const outlinerModelScript = fs.readFileSync(path.join(__dirname, '../src/shared/outline-relations-core.js'), 'utf-8')
+    + '\n' + fs.readFileSync(outlinerModelJsPath, 'utf-8');
 const outlinerSearchScript = fs.readFileSync(outlinerSearchJsPath, 'utf-8');
 const outlinerScript = fs.readFileSync(outlinerJsPath, 'utf-8');
 // FR-SPM-01 (sprint 20260808-000219): sidepanel overflow menu
@@ -177,6 +179,19 @@ const testOutlinerHostBridge = `
         },
         resolveDbLinkTargets: function(requestId, urls, known, selfPath) {
             window.__testApi.messages.push({ type: 'outlinerDbLinkResolve', requestId: requestId, urls: (urls || []).slice(), known: JSON.parse(JSON.stringify(known || {})), selfPath: selfPath || null });
+        },
+        // spec 20261211-1033-db-relations-two-way: 本番 outliner-host-bridge.js と同じ type で記録する（spec が node 側の正典
+        // handleRelationsMessage に渡し、返事を __hostMessageHandler で返す）
+        dbRelations: function(type, payload) {
+            if (!/^outlinerDbRelation(s|Edit|Create|Delete|Migrate)$/.test(String(type || ''))) { return; }
+            window.__testApi.messages.push(Object.assign(JSON.parse(JSON.stringify(payload || {})), { type: type }));
+        },
+        openDbLink: function(href, newTab, selfPath) {
+            window.__testApi.messages.push({ type: 'outlinerDbLinkOpen', href: String(href || ''), newTab: !!newTab, selfPath: selfPath || null });
+        },
+        // 本番 outliner-host-bridge.js の showInfoMessage と同じ type で記録する
+        showInfoMessage: function(text) {
+            window.__testApi.messages.push({ type: 'showInfoMessage', text: text });
         },
         openPageInSidePanel: function(nodeId, pageId) {
             window.__testApi.messages.push({ type: 'openPageInSidePanel', nodeId: nodeId, pageId: pageId });

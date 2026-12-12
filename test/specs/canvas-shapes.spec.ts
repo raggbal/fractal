@@ -262,9 +262,13 @@ test.describe('canvas の図形の一覧と UML（spec 20261207-1142-canvas-shap
         await expect(search(page)).toBeFocused();
         await page.keyboard.press('Escape');
         expect(await rootFocused(page)).toBe(true);
-        // 検索欄の Enter は当たった最初の形を置く
+        // 検索欄の Enter は当たった最初の形を選ぶだけ（置かない — 2026-12-11 ユーザー指摘）。選んだ見本の上の Enter で置く
+        const before = (await doc(page)).items.length;
         await search(page).fill('六角');
         await search(page).press('Enter');
+        await expect(tile(page, 'hexagon')).toBeFocused();
+        expect((await doc(page)).items.length).toBe(before);
+        await page.keyboard.press('Enter');
         await expect.poll(async () => (await lastItem(page)).shape).toBe('hexagon');
         // 一覧の × で閉じる（ツールバーの「図形」も戻る）
         await palette(page).locator('[data-shapes-action="close"]').click();
@@ -288,8 +292,12 @@ test.describe('canvas の図形の一覧と UML（spec 20261207-1142-canvas-shap
         await expect(search(page)).toBeFocused();
         expect(await temp.getAttribute('d')).toMatch(/^M/);
         await expect(panel(page)).toBeHidden();   // 選んでいる間は浮くパネルを隠す
-        // 文字で絞って Enter: 離した所が真ん中・a から線。選ぶ形のために開いた一覧は閉じる
+        // 文字で絞って Enter（最初の見本を選ぶだけ — 2026-12-11 ユーザー指摘）→ もう一度 Enter: 離した所が真ん中・a から線。
+        // 選ぶ形のために開いた一覧は閉じる
         await page.keyboard.type('ユースケース');
+        await page.keyboard.press('Enter');
+        await expect(tile(page, 'uml-usecase')).toBeFocused();
+        expect((await doc(page)).items.length).toBe(1);
         await page.keyboard.press('Enter');
         await expect.poll(async () => (await doc(page)).items.length).toBe(2);
         let d = await doc(page);

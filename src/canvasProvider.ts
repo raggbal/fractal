@@ -334,7 +334,8 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                     }
 
                     case 'placeCanvasIcon': {
-                        // D2 / D5: 選んだアイコンを .out 単体と同じ規則の images/ へ写す（正典 placeCanvasIcon — 画像の貼り付けと同じ書き方）
+                        // D2 / D5: 選んだアイコンを .out 単体と同じ規則の images/ へ写す（正典 placeCanvasIcon — 画像の貼り付けと同じ書き方。
+                        // D8: 同じ名前で中身が同じ写しがその images/ にあれば使い回す — Notes と同じ）
                         const requestId = typeof message.requestId === 'string' ? message.requestId : null;
                         let r: Awaited<ReturnType<typeof placeCanvasIcon>>;
                         try {

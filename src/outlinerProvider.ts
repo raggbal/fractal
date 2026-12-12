@@ -36,6 +36,10 @@ import { isViewerTarget, VIEWER_SIZE_LIMIT, viewerViewType } from './shared/view
 import { buildInAppFileLinkForFolder } from './shared/viewer-inapp-link';
 import { exportViewerFile } from './fileViewerProvider';
 import { listDbLinkCandidates, resolveDbLinkTargets, noteFolderOfOut, dbLinkNoteFolderOf, dbLinkUrlOf } from './shared/outliner-dblink-host';
+import {
+    handleRelationsMessage, relationFailureNeedsNotice, deliverColumnChange, registerOutPeer, onRelationsChanged, scheduleMissingRefresh,
+    resolveNodeLinkInNote,
+} from './shared/outline-relations-host';
 import { runExportMdToPdf, PdfExportDeps, ExecResult, PdfPanelLike } from './shared/pdf-export-host';
 import { execFile as cpExecFile } from 'child_process';
 
@@ -121,6 +125,11 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
 
     // outlinerから開いたページファイルの追跡 (key: ファイルパス, value: ページディレクトリパス)
     static outlinerPagePaths: Map<string, string> = new Map();
+
+    /** spec 20261211-1033-db-relations-two-way D8: 開いている .out の panel（DB リンクの chip の Cmd+クリック — 開いていればその panel で飛ぶ） */
+    private static openOutPanels: Map<string, Set<vscode.WebviewPanel>> = new Map();
+    /** 〃 新しいタブで開いた .out の、開いたら飛ぶノード（その .out の webview が最初につながりを頼んだとき = 読み終えたときに送る） */
+    private static pendingDbLinkJumps: Map<string, { nodeId: string; at: number }> = new Map();
 
 
     /** spec 20261207-1302-outliner-db-link: DB リンク列の相手を解く note（登録した全一覧の和集合 — 開くときと同じ）。無ければ [] */
@@ -299,12 +308,44 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
             const notify = (uri: vscode.Uri) => {
                 const url = dbLinkUrlOf(key, uri.fsPath);
                 if (!url) { return; }
+                // spec 20261211-1033 D5: この .out の note の .out が変わった → 見つからない組の印を確かめる（少し待ってまとめて）
+                if (relationsNote && path.resolve(relationsNote) === key) { scheduleMissingRefresh(key); }
                 setTimeout(() => {
                     try { webviewPanel.webview.postMessage({ type: 'outlinerDbLinkChanged', urls: [url] }); } catch { /* 閉じた panel */ }
                 }, 200);
             };
             disposables.push(w.onDidChange(notify), w.onDidCreate(notify), w.onDidDelete(notify), w);
         };
+        // spec 20261211-1033-db-relations-two-way: DB リンクのつながり（この .out が直下にある note の outline.relations）。初めて頼まれたときに
+        // その note の outline.relations と *.out を見張る（変わった → webview が頼み直す。このプロセスで書いたものは onRelationsChanged）。
+        // ほかの画面がこの .out の列を足す・消すときは、この webview に渡す（保存していない編集があるかもしれない — 外で書かない）
+        let relationsNote: string | null = null;
+        let relationsNotifyTimer: ReturnType<typeof setTimeout> | null = null;
+        const postRelationsChanged = () => {
+            if (relationsNotifyTimer) { clearTimeout(relationsNotifyTimer); }
+            relationsNotifyTimer = setTimeout(() => {
+                relationsNotifyTimer = null;
+                try { webviewPanel.webview.postMessage({ type: 'outlinerDbRelationsChanged' }); } catch { /* 閉じた panel */ }
+            }, 150);
+        };
+        const watchRelationsNote = (noteFolder: string | null) => {
+            if (!noteFolder || relationsNote) { return; }
+            relationsNote = path.resolve(noteFolder);
+            const rw = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(relationsNote), 'outline.relations'));
+            disposables.push(rw.onDidChange(postRelationsChanged), rw.onDidCreate(postRelationsChanged), rw.onDidDelete(postRelationsChanged), rw);
+            watchDbLinkNote(relationsNote);
+        };
+        const relationsSub = onRelationsChanged((nf) => { if (relationsNote && path.resolve(nf) === relationsNote) { postRelationsChanged(); } });
+        const outPeer = registerOutPeer({ getOutPath: () => document.uri.fsPath, post: (m: unknown) => { void webviewPanel.webview.postMessage(m); } });
+        disposables.push({ dispose: () => { relationsSub.dispose(); outPeer.dispose(); if (relationsNotifyTimer) { clearTimeout(relationsNotifyTimer); } } });
+        const panelKey = path.resolve(document.uri.fsPath);
+        const panelSet = OutlinerProvider.openOutPanels.get(panelKey) || new Set<vscode.WebviewPanel>();
+        panelSet.add(webviewPanel);
+        OutlinerProvider.openOutPanels.set(panelKey, panelSet);
+        disposables.push({ dispose: () => {
+            const set = OutlinerProvider.openOutPanels.get(panelKey);
+            if (set) { set.delete(webviewPanel); if (set.size === 0) { OutlinerProvider.openOutPanels.delete(panelKey); } }
+        } });
 
         // Shared factory setup for Finder + Explorer drop import (DRY: removes 4 duplicated case bodies)
         const dropHandlerDeps = {
@@ -861,6 +902,64 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         }
                         webviewPanel.webview.postMessage({ type: 'outlinerDbLinkResolved', requestId: message.requestId ?? null, results });
                         for (const u of urls) { watchDbLinkNote(dbLinkNoteFolderOf(folders, String(u || ''))); }
+                        break;
+                    }
+
+                    // spec 20261211-1033-db-relations-two-way: DB リンク（双方向）のつながり — Notes と同じ正典 handleRelationsMessage（頼んだ .out は
+                    // document。note の外の .out は「使えない」）。相手の .out をほかの VS Code 単体のエディタで開いていれば、列はそのエディタへ
+                    case 'outlinerDbRelations':
+                    case 'outlinerDbRelationEdit':
+                    case 'outlinerDbRelationCreate':
+                    case 'outlinerDbRelationDelete':
+                    case 'outlinerDbRelationMigrate': {
+                        const folders = this.getNoteFolders();
+                        const noteFolder = noteFolderOfOut(folders, document.uri.fsPath);
+                        watchRelationsNote(noteFolder);
+                        const reply = handleRelationsMessage(message, { noteFolder, selfPath: document.uri.fsPath, folders }, deliverColumnChange);
+                        webviewPanel.webview.postMessage(reply);
+                        if (reply.ok === false && relationFailureNeedsNotice(reply.error)) {
+                            vscode.window.showErrorMessage(reply.error === 'broken' ? t('dbRelationsUnreadable') : t('dbRelationsWriteFailed'));
+                        }
+                        // D8: Cmd+クリックの新しいタブで開いた .out — 読み終えた（最初につながりを頼んだ）ら、その行へ
+                        if (message.type === 'outlinerDbRelations') {
+                            const pend = OutlinerProvider.pendingDbLinkJumps.get(panelKey);
+                            if (pend) {
+                                OutlinerProvider.pendingDbLinkJumps.delete(panelKey);
+                                if (Date.now() - pend.at < 30000) { webviewPanel.webview.postMessage({ type: 'outlinerJumpToNode', nodeId: pend.nodeId }); }
+                            }
+                        }
+                        break;
+                    }
+
+                    // webview の知らせ（spec 20261211-1033: DB リンク列を消せない・付け外しを保存できなかった等 — Notes の handleNotesMessage の
+                    // showInfoMessage と同じ口。前はここに無く、VS Code 単体では黙って捨てていた）
+                    case 'showInfoMessage': {
+                        const text = typeof message.text === 'string' ? message.text.slice(0, 1000) : '';
+                        if (text) { vscode.window.showInformationMessage(text); }
+                        break;
+                    }
+
+                    // spec 20261211-1033 D8: 選んだ DB リンクのセルの chip — 相手の行へ。ふつうのクリック = In-App リンク（Notes の画面で開いて飛ぶ）/
+                    // Cmd/Ctrl+クリック = 相手の .out を VS Code の新しいタブで開いて（開いていればそのタブ）その行へ。fractal:// 以外は開かない
+                    case 'outlinerDbLinkOpen': {
+                        const href = String(message.href || '');
+                        if (!href.startsWith('fractal://')) { break; }
+                        if (message.newTab) {
+                            const folders = this.getNoteFolders();
+                            const target = resolveNodeLinkInNote(folders, noteFolderOfOut(folders, document.uri.fsPath), href);
+                            if (target) {
+                                const key = path.resolve(target.outPath);
+                                const open = OutlinerProvider.openOutPanels.get(key);
+                                if (open && open.size > 0) {
+                                    for (const p of open) { void p.webview.postMessage({ type: 'outlinerJumpToNode', nodeId: target.nodeId }); }
+                                } else {
+                                    OutlinerProvider.pendingDbLinkJumps.set(key, { nodeId: target.nodeId, at: Date.now() });
+                                }
+                                await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(target.outPath), 'fractal.outliner', { preview: false });
+                                break;
+                            }
+                        }
+                        await vscode.commands.executeCommand('fractal.navigateInAppLink', href);
                         break;
                     }
 

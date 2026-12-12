@@ -99,6 +99,9 @@ test.describe('v7 Cleanup Logic - Static Verification', () => {
             { file: /\/s3-per-file-sync\.ts$/, line: /fs\.unlinkSync\(tmpPath\)/, why: 'S3 同期が書きかけた一時ファイル（.fractal-sync-*.tmp — removeTemp が名前を確かめる）' },
             // spec 20261208-1211-canvas-selection-image D4
             { file: /\/shared\/canvas-image-export-host\.ts$/, line: /fs\.unlinkSync\(tmp\)/, why: 'キャンバスの「画像としてコピー」で OS の clipboard の道具に渡した一時ファイル（os.tmpdir() の fractal-canvas-*.png — 自分で作った PNG）' },
+            // spec 20261211-1033-db-relations-two-way D1: tmp + rename で書く正典 atomic-write（outline.note の台帳・outline.relations・相手の .out の列 —
+            // 前は notes-file-manager.ts の中・outline-relations(-host).ts に写しがあった）が、書けなかった一時ファイル（同じフォルダの .<名前>.tmp-* — 自分で作ったもの）
+            { file: /\/shared\/atomic-write\.ts$/, line: /fs\.unlinkSync\(tmp\)/, why: 'tmp + rename で書くときの一時ファイル（書けなかったときだけ消す — 自分で作ったもの）' },
         ];
         const offending = output.split('\n').filter((l) => l.trim()).filter((l) => {
             const file = l.slice(0, l.indexOf(':'));

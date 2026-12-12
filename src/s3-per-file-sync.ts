@@ -9,7 +9,10 @@
  *   - 両方が変えた → 同じ中身なら何もしない。違えば基準・手元・S3 で混ぜる（md・.out・outline.note・.canvas）。混ぜられないもの
  *     （画像など）は S3 の版を元の名前に、手元の版を「<名前> (<競合> <日時>)<拡張子>」に残して両方に置く
  *   - 基準にあって片方に無い = 消した → もう片方でも消す（手元は OS のゴミ箱・S3 はバージョンか .fractal-trash/<日付>/ へ — removeSyncedObject）。
- *     片方が消し、もう片方が変えたものは残す（写し戻す）。両方で消したものは基準から外す
+ *     片方が消し、もう片方が変えたものは残す（写し戻す）。両方で消したものは基準から外す。消す前に確かめるのは、基準の中身のファイル
+ *     （outline.note のほか）が片側で全部消えた・outline.note が消えた・前に「そのまま」にした（基準の held — 決めるまで続く）ときだけ
+ *     （confirmDeletes — 件数での確かめはやめた: spec 20261211-1506-s3-auto-sync D5 / ADR-0019）。「そのまま」の回は outline.note も
+ *     送らない・受け取らない。outline.note はその回のほかのファイルのあとに同期する（途中で失敗したら置かない）
  *   - 条件付き書き込み・消すことが断られたら（別の場所が同時に変えた）、取り直して判定し直す（MAX_CONDITIONAL_RETRIES 回まで。
  *     それでも断られたら SyncRetryExhaustedError で止める）
  *   - 基準が無い（初めての同期・基準を消した・初めての場所）ときは newer-wins（decideSyncDirection）で写し、消さない
@@ -17,6 +20,11 @@
  *     （unsafeSkipped）、手元では同じファイルになる大文字小文字だけが違う名前（caseSkipped）、読めないフォルダ・ファイルの中
  *     （unreadableSkipped — 「手元で消した」にしない。note のフォルダ自体が読めなければ止める）、同期の間に手元で書き換わり続けた
  *     ファイル（busySkipped — 基準は進めない）
+ *   - 自動同期（opts.background — spec 20261211-1506-s3-auto-sync D4）: 同期の間に手元が変わったファイルは取り直さずに今回は飛ばす
+ *     （busySkipped — 書かない・消さない。次の同期へ）。mtime が BACKGROUND_FRESH_MS より新しいファイル・読んでいる間に変わったファイルも
+ *     読まない・送らない（書いている途中の中身を送らない）。混ぜた版を S3 へ送ったあとに手元が変わったら、手元には書かず、基準を混ぜたときの
+ *     手元の中身にする（次の同期で衝突の所が二重にならない）。呼ぶ側が飛ばすと決めたもの（opts.skip — VS Code のエディタで保存していない
+ *     文書）は触らない（deferredSkipped）。同期が手元に書いた・消したファイルは opts.onLocalWrite で知らせる（そのはね返りを変更として数えない — D2）
  * 1 ファイル終わるたびに基準を進める（途中で落ちても終わった分だけ — 次の同期で残りを続ける）。
  *
  * 転送は runWithConcurrency で並列に駆動する (最初の失敗で fail-fast)。左サイドパネル sync (note 全体) で利用。
@@ -26,6 +34,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { S3Client } from '@aws-sdk/client-s3';
 import { AwsCredentials, FileInfo, decideSyncDirection } from './outliner-s3-sync-utils';
+import { TMP_NAME_RE as ATOMIC_TMP_NAME_RE } from './shared/atomic-write';
 import {
     createS3,
     listObjectsWithEtag,
@@ -54,29 +63,33 @@ const TRANSFER_CONCURRENCY = 8;
 /** 条件付き書き込みが断られたときに、取り直して判定し直す回数（spec: 3 回まで。それでも断られたら知らせて止める） */
 export const MAX_CONDITIONAL_RETRIES = 3;
 
-/**
- * 消す前に確かめる: 前回の同期のあとに消えたものが MASS_DELETE_MIN 件以上かつ基準のファイル数の MASS_DELETE_RATIO 以上・
- * HALF_DELETE_MIN 件以上かつ半分以上・基準のファイルが片側で全部消えた・outline.note が消えた（件数が少なくても — 中身の無い
- * マウントポイント・外したディスクのフォルダ・小さい note の全消し）
- */
-export const MASS_DELETE_MIN = 10;
-export const MASS_DELETE_RATIO = 0.3;
-export const HALF_DELETE_MIN = 3;
-
 /** S3 の側の同期のゴミ箱（note の prefix の下 — `<prefix>.fractal-trash/<YYYY-MM-DD>/<relPath>`）。同期しない */
 export const SYNC_TRASH_DIR = '.fractal-trash';
+
+/** note の台帳（ツリー）。その回のほかのファイルのあとに同期する・消す前の確かめの「中身のファイル」に数えない */
+const LEDGER_REL = 'outline.note';
+
+/**
+ * 自動同期（opts.background）: mtime がこれより新しいファイルは、書いている途中かもしれないので今回は読まない（busySkipped — その書き込みの
+ * 知らせで次の同期が始まる）。切り詰めてから書く保存（fs.promises.writeFile・書き出しの stream）の途中を読むと、空・途中までの中身を送る
+ */
+const BACKGROUND_FRESH_MS = 2000;
 
 /** 同期しない名前: OS がフォルダごとに作るもの（マシンごとの情報 — 両方で変わって競合の写しを作り続けないように） */
 const MACHINE_LOCAL_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 /** 同期が書きかけた一時ファイル（同じフォルダに作って rename する） */
 const SYNC_TMP_RE = /^\.fractal-sync-[0-9a-f]+\.tmp$/;
 
-/** 同期しない relPath（S3 の同期のゴミ箱・フォルダの印・OS の情報ファイル・同期の一時ファイル） */
+/**
+ * 同期しない relPath（S3 の同期のゴミ箱・フォルダの印・OS の情報ファイル・同期の一時ファイル・Fractal が書きかけた一時ファイル —
+ * 正典 atomic-write の writeFileAtomicSync の tmp（outline.note・outline.relations・.out の列）。rename の前に落ちて残ったものを
+ * S3 とほかの機械へ広げない — spec 20261211-1033）
+ */
 export function isSyncExcluded(relPath: string): boolean {
     if (!relPath || relPath.endsWith('/')) { return true; }
     if (relPath === SYNC_TRASH_DIR || relPath.startsWith(SYNC_TRASH_DIR + '/')) { return true; }
     const name = relPath.slice(relPath.lastIndexOf('/') + 1);
-    return MACHINE_LOCAL_NAMES.has(name) || SYNC_TMP_RE.test(name);
+    return MACHINE_LOCAL_NAMES.has(name) || SYNC_TMP_RE.test(name) || ATOMIC_TMP_NAME_RE.test(name);
 }
 
 export interface SyncDirectoryProgress {
@@ -116,6 +129,8 @@ export interface SyncDirectoryResult {
     deletedFiles: string[];
     /** 消すかを確かめて「そのまま」を選んだ件数（今回は何もしない — 次の同期でもう一度確かめる） */
     deletesDeclined: number;
+    /** 呼ぶ側が飛ばすと決めたもの（opts.skip — 保存していない文書）。触っていない（基準は進めない — 次の同期へ） */
+    deferredSkipped: string[];
 }
 
 export interface SyncEngineOptions {
@@ -130,10 +145,23 @@ export interface SyncEngineOptions {
     /** 時計（ゴミ箱の日付・競合の写しの日時） */
     now?: () => Date;
     /**
-     * 前回の同期のあとに消えたものが多い（MASS_DELETE_MIN 件以上かつ基準の MASS_DELETE_RATIO 以上）ときに確かめる。
-     * 'delete' = 消す / 'restore' = 消えた側へ写し戻す / 'skip' = 今回は何もしない（基準は進めない）。無ければ消す
+     * 消す前に確かめる（spec 20261211-1506-s3-auto-sync D5 / ADR-0019 — 件数での確かめはやめた）: 前回の同期の基準の中身のファイル
+     * （outline.note のほか）が片側で全部消えた・outline.note が消えた・前に 'skip' と答えたもの（基準の held）を消すときだけ呼ぶ（中身の無い
+     * マウントポイント・外したディスクのフォルダ・S3 の prefix を空にした・場所の設定の間違い — 全部の端末へ広げない）。ほかの削除は確かめずに
+     * 消す（手元は OS のゴミ箱・S3 はバージョンか .fractal-trash/ — 戻せる）。'delete' = 消す / 'restore' = 消えた側へ写し戻す（outline.note も
+     * 残っている側の版に）/ 'skip' = 今回は消さない（基準は進めず held に — 次からの同期も確かめる。outline.note も送らない・受け取らない。
+     * ほかの変更は同期する）。無ければ消す
      */
     confirmDeletes?: (info: { goneLocally: number; goneOnS3: number }) => Promise<'delete' | 'restore' | 'skip'>;
+    /**
+     * 自動同期（spec 20261211-1506-s3-auto-sync D4）: 同期の間に手元が変わったファイルは取り直さずに今回は飛ばす（busySkipped — 書かない・
+     * 消さない。基準は進めない — その変更で次の同期が始まる）。手動の同期は今までどおり取り直して混ぜる
+     */
+    background?: boolean;
+    /** 触らない relPath（自動同期: VS Code のエディタで保存していない md・.out — 送らない・受け取らない・消さない。deferredSkipped に入れる） */
+    skip?: (relPath: string) => boolean;
+    /** 同期が手元に書いた・消した・名前を変えたファイル（書いた直後に呼ぶ — 自動同期がそのはね返りを変更として数えない: D2） */
+    onLocalWrite?: (relPath: string) => void;
 }
 
 /** 条件付き書き込みが断られ続けた（別の場所が同じファイルを書き換え続けている）— 同期を止める */
@@ -557,6 +585,7 @@ function resolveLocalAliases(
     localFiles: Map<string, FileInfo>,
     s3Map: Map<string, S3ObjectEntry>,
     base: SyncBaseSession | null,
+    onLocalWrite?: (relPath: string) => void,
 ): LocalAliases {
     const out: LocalAliases = { skip: new Set(), remoteOnly: new Set(), keepLocal: new Set() };
     const byFold = new Map<string, string[]>();
@@ -587,6 +616,8 @@ function resolveLocalAliases(
             localFiles.set(v, info);
             candidates.splice(candidates.indexOf(w), 1, v);
             renamedFrom.add(w);
+            notifyLocalWrite(onLocalWrite, w);
+            notifyLocalWrite(onLocalWrite, v);
             continue;
         }
         if (established && base!.get(v) && !base!.get(w) && !s3Map.has(w)) {
@@ -627,7 +658,7 @@ export async function syncDirectoryBidirectional(
     const result: SyncDirectoryResult = {
         uploaded: 0, downloaded: 0, skipped: 0, merged: 0, keptBoth: 0, deleted: 0, deleteFailed: 0,
         keptBothFiles: [], deleteFailedFiles: [], trashedKeys: [], usedBase: !!(base && base.established), unsafeSkipped: [],
-        caseSkipped: [], unreadableSkipped: [], busySkipped: [], deletedFiles: [], deletesDeclined: 0,
+        caseSkipped: [], unreadableSkipped: [], busySkipped: [], deletedFiles: [], deletesDeclined: 0, deferredSkipped: [],
     };
 
     // 手元を先に読む。note のフォルダ自体が読めなければ（権限・中身の無いマウントポイント）全部「手元で消した」に見える — 止める
@@ -652,7 +683,7 @@ export async function syncDirectoryBidirectional(
 
     const allRelPaths = new Set<string>([...s3Map.keys(), ...localFiles.keys(), ...(base && base.hadBase ? base.relPaths() : [])]);
     for (const rel of Array.from(allRelPaths)) { if (isUnreadable(rel)) { allRelPaths.delete(rel); } }
-    const aliases = resolveLocalAliases(root, allRelPaths, localFiles, s3Map, base);
+    const aliases = resolveLocalAliases(root, allRelPaths, localFiles, s3Map, base, opts.onLocalWrite);
     for (const rel of localFiles.keys()) { allRelPaths.add(rel); }   // 大文字小文字をそろえた名前
     // 手元にまだ無い S3 の名前のうち、手元では同じファイルになる 2 つ以上（Readme.md と readme.md）— どれも受け取ると片方で片方を上書きする
     const caseInsensitive = detectCaseInsensitive(root, localFiles);
@@ -696,6 +727,12 @@ export async function syncDirectoryBidirectional(
         }
         item.op = await decide(item, base);
         if (item.op === 'delete-local' && aliases.keepLocal.has(relPath)) { item.op = 'noop'; }
+        if (item.op !== 'noop' && opts.skip && opts.skip(relPath)) {
+            // 呼ぶ側が飛ばすと決めた（自動同期: VS Code のエディタで保存していない文書 — 保存されたら次の同期）。送らない・受け取らない・
+            // 消さない（基準は進めない）。items には残す（手元にあるので、下の「片側で全部消えた」に数える）
+            item.op = 'noop';
+            result.deferredSkipped.push(relPath);
+        }
         if (noLocal && touchesLocal(item.op)) {
             result.caseSkipped.push(relPath);
             continue;
@@ -708,31 +745,54 @@ export async function syncDirectoryBidirectional(
         items.push(item);
     }
 
-    // 消えたものが多い・全部消えた・outline.note が消えたなら確かめる（どこかで消えすぎた — 消してよいか）
+    // 消すかどうかを決めていなかったもの（held）が両方にそろった（ほかで戻した — もう決めることが無い）・両方から消えた（forget が基準から外す）
+    if (base) {
+        for (const i of items) {
+            if (i.entry && i.entry.held && i.local && i.remote) { base.markHeld(i.relPath, false); }
+        }
+    }
+
+    // 消す前に確かめるのは、基準の中身のファイル（outline.note のほか — Fractal は開いている note の台帳をメモリから書き戻すので、フォルダを
+    // 空にしても outline.note だけは残ることがある）が片側で全部消えた・outline.note が消えた・前の同期で「そのまま」にしたもの（held — 決める
+    // まで続く: 止めた同期がほかの変更を送ると、次の同期では「全部消えた」に当たらなくなる）を消すときだけ（どこかで消えすぎた — 中身の無い
+    // マウントポイント・外したディスク・S3 の prefix を空にした・場所の設定の間違い）。件数では確かめない（spec 20261211-1506-s3-auto-sync D5 /
+    // ADR-0019 — まとめて消した画像などの正しい削除のたびに止めない。消したものは手元はゴミ箱・S3 はバージョンか .fractal-trash/ に残る）
     const delRemote = items.filter((i) => i.op === 'delete-remote');
     const delLocal = items.filter((i) => i.op === 'delete-local');
-    const deletions = delRemote.length + delLocal.length;
-    if (opts.confirmDeletes && base && deletions > 0) {
-        const baseItems = items.filter((i) => i.entry);
-        const baseSize = base.size;
-        const many = deletions >= MASS_DELETE_MIN && deletions >= baseSize * MASS_DELETE_RATIO;
-        const half = deletions >= HALF_DELETE_MIN && deletions >= baseSize * 0.5;
-        const allGone = baseItems.length > 0
-            && (baseItems.every((i) => !i.local) || baseItems.every((i) => !i.remote));
-        const outline = delRemote.concat(delLocal).some((i) => i.relPath === 'outline.note');
-        if (many || half || allGone || outline) {
+    const deletions = delRemote.concat(delLocal);
+    if (opts.confirmDeletes && base && deletions.length > 0) {
+        const content = items.filter((i) => i.entry && i.relPath !== LEDGER_REL);
+        const goneLocally = content.length > 0 && content.every((i) => !i.local);
+        const goneOnS3 = content.length > 0 && content.every((i) => !i.remote);
+        const outline = deletions.some((i) => i.relPath === LEDGER_REL);
+        const held = deletions.some((i) => !!(i.entry && i.entry.held));
+        if (goneLocally || goneOnS3 || outline || held) {
             const answer = await opts.confirmDeletes({ goneLocally: delRemote.length, goneOnS3: delLocal.length });
-            if (answer !== 'delete') {
+            if (answer === 'delete') {
+                for (const i of deletions) { base.markHeld(i.relPath, false); }   // 決めた（消せなかったものも、次は聞かずに試す）
+            } else {
                 for (const i of delRemote) { i.op = answer === 'restore' ? 'download' : 'noop'; }
                 for (const i of delLocal) { i.op = answer === 'restore' ? 'upload' : 'noop'; }
-                if (answer === 'skip') { result.deletesDeclined = deletions; }
+                // 台帳（outline.note — 消えたものでないとき）: 中身が全部消えた側の outline.note は、Fractal が書き直したもの（無くなったファイルの
+                // 項目を外した）かもしれない。「そのまま」なら送らない・受け取らない（項目の欠けた台帳をほかの端末へ広げない）。「戻す」なら残って
+                // いる側の版にする（ファイルを戻しても、項目の欠けた台帳を送ると md の項目が戻らない）
+                const ledger = items.find((i) => i.relPath === LEDGER_REL);
+                if (ledger && (ledger.op === 'upload' || ledger.op === 'download' || ledger.op === 'merge' || ledger.op === 'newer-wins')) {
+                    if (answer === 'skip') { ledger.op = 'noop'; }
+                    else if (goneLocally && ledger.remote) { ledger.op = 'download'; }
+                    else if (goneOnS3 && ledger.local) { ledger.op = 'upload'; }
+                }
+                if (answer === 'skip') {
+                    result.deletesDeclined = deletions.length;
+                    for (const i of deletions) { base.markHeld(i.relPath, true); }   // 決めるまで、次からの同期も消さずに確かめる
+                }
             }
         }
     }
 
     const ctx: EngineContext = {
         s3, bucket, prefix: s3Prefix, root, base, now, label, result, s3Map, versioning: null, trash: opts.trash, reserved: new Set(),
-        deleteDenied: false,
+        deleteDenied: false, background: !!opts.background, onLocalWrite: opts.onLocalWrite,
     };
 
     // 何もしない・基準から外すだけのもの（順に — 転送しない）
@@ -744,11 +804,16 @@ export async function syncDirectoryBidirectional(
     const work = items.filter((i) => i.op !== 'noop' && i.op !== 'forget');
     const total = work.length;
     let processed = 0;
-    await runWithConcurrency(work, TRANSFER_CONCURRENCY, async (item) => {
+    const runOne = async (item: Item): Promise<void> => {
         const action = await runItem(ctx, item);
         processed++;
         if (action) { onProgress?.({ processed, total, action, relPath: item.relPath }); }
-    });
+    };
+    // 台帳（outline.note）は、その回のほかのファイルがすべて済んでから（spec 20261211-1506-s3-auto-sync D4 — 2026-12-11 のレビュー）: 先に
+    // 置くと、まだ届いていない md・.out の項目を、開いている画面の読み直し（syncStructureWithDisk）が台帳から外して書き戻し、次の同期が
+    // それを S3 とほかの端末へ送る。途中で失敗したら置かない（runWithConcurrency は最初の失敗で止まる — 前の台帳のまま）
+    await runWithConcurrency(work.filter((i) => i.relPath !== LEDGER_REL), TRANSFER_CONCURRENCY, runOne);
+    for (const item of work) { if (item.relPath === LEDGER_REL) { await runOne(item); } }
 
     if (base) { base.markEstablished(); }
     return result;
@@ -771,11 +836,21 @@ interface EngineContext {
     reserved: Set<string>;
     /** S3 で消す（写す）ことが権限で断られた — この同期のほかの削除は試さない（写しを増やさない） */
     deleteDenied: boolean;
+    /** 自動同期（opts.background）: 同期の間に手元が変わったファイルは取り直さずに飛ばす */
+    background: boolean;
+    /** 同期が手元に書いた・消したファイル（opts.onLocalWrite） */
+    onLocalWrite?: (relPath: string) => void;
+}
+
+/** 同期が手元に書いた・消したことを知らせる（知らせる側の失敗で同期を止めない） */
+function notifyLocalWrite(onLocalWrite: ((relPath: string) => void) | undefined, relPath: string): void {
+    if (!onLocalWrite) { return; }
+    try { onLocalWrite(relPath); } catch { /* 数え方の都合 — 同期は続ける */ }
 }
 
 /**
  * 1 ファイルを同期する。断られた（条件付き書き込み 412 / 409・判定のあとに手元か S3 が変わった）ら取り直して判定し直す
- * （MAX_CONDITIONAL_RETRIES 回まで）。返り値 = 進捗に出す動き（何もしなかったら null）
+ * （MAX_CONDITIONAL_RETRIES 回まで。自動同期で手元が変わったときは取り直さずに今回は飛ばす）。返り値 = 進捗に出す動き（何もしなかったら null）
  */
 async function runItem(ctx: EngineContext, item: Item): Promise<SyncDirectoryProgress['action'] | null> {
     for (let attempt = 0; ; attempt++) {
@@ -790,6 +865,12 @@ async function runItem(ctx: EngineContext, item: Item): Promise<SyncDirectoryPro
             const retryable = err instanceof LocalChangedError || err instanceof RemoteChangedError
                 || isPreconditionFailedError(err) || isNotFoundError(err);
             if (!retryable) { throw err; }
+            if (ctx.background && err instanceof LocalChangedError) {
+                // 自動同期（spec 20261211-1506 D4）: 手元が同期の間に変わった（使っている人が書いている）— 書かない・消さない。
+                // その変更の知らせで、この同期のあとにもう一度数え始める（基準は進めない）
+                ctx.result.busySkipped.push(item.relPath);
+                return null;
+            }
             if (attempt >= MAX_CONDITIONAL_RETRIES) {
                 // 手元で書き換わり続けた（別のアプリが書いている）— このファイルだけ今回は飛ばす（基準は進めない）。S3 の側なら止めて知らせる
                 if (err instanceof LocalChangedError) {
@@ -813,7 +894,17 @@ async function runItem(ctx: EngineContext, item: Item): Promise<SyncDirectoryPro
     }
 }
 
+/** 自動同期で今回は読まない新しいファイルか（mtime が BACKGROUND_FRESH_MS より新しい — 書いている途中・直後） */
+function isFreshLocal(abs: string): boolean {
+    const st = statLocal(abs);
+    return !!st && Math.abs(Date.now() - st.mtimeMs) < BACKGROUND_FRESH_MS;
+}
+
 async function execute(ctx: EngineContext, item: Item): Promise<SyncDirectoryProgress['action'] | null> {
+    if (ctx.background && (item.op === 'upload' || item.op === 'merge' || item.op === 'newer-wins') && isFreshLocal(item.abs)) {
+        // 自動同期（D4・2026-12-11 のレビュー）: 手元を読む動きで、書いている途中かもしれないファイル — 今回は読まない（busySkipped）
+        throw new LocalChangedError(item.relPath);
+    }
     switch (item.op) {
         case 'noop':
             ctx.result.skipped++;
@@ -867,6 +958,10 @@ async function doUpload(ctx: EngineContext, item: Item): Promise<void> {
     const cond = writeCondition(item);
     if (item.kind !== 'binary' && before.size <= MAX_MERGE_BYTES) {
         const content = fs.readFileSync(item.abs);
+        if (ctx.background && (content.length !== before.size || !sameStat(statLocal(item.abs), before))) {
+            // 自動同期（D4）: 読んでいる間に書き換わった（空・途中までの中身かもしれない）— 送らずに次の同期へ（busySkipped）
+            throw new LocalChangedError(item.relPath);
+        }
         const out = await putObjectConditional(ctx.s3, ctx.bucket, item.key, content, cond);
         const etag = out.etag || (await headObject(ctx.s3, ctx.bucket, item.key))?.etag || '';
         recordEntry(ctx, item, { etag, hash: sha256Hex(content), size: content.length, mtimeMs: before.mtimeMs }, content);
@@ -897,6 +992,7 @@ async function doDownload(ctx: EngineContext, item: Item): Promise<void> {
         fs.utimesSync(tmp, meta.lastModified, meta.lastModified);
     } catch { /* mtime を揃えられなくても致命的でない */ }
     commitTemp(item, tmp, expected);
+    notifyLocalWrite(ctx.onLocalWrite, item.relPath);
     const st = statLocal(item.abs);
     recordEntry(ctx, item, { etag: meta.etag, hash: meta.sha256, size: meta.size, mtimeMs: st ? st.mtimeMs : 0 }, content);
 }
@@ -978,6 +1074,10 @@ async function doMerge(ctx: EngineContext, item: Item): Promise<SyncDirectoryPro
     }
 
     const ours = fs.readFileSync(item.abs);
+    if (ctx.background && (ours.length !== before.size || !sameStat(statLocal(item.abs), before))) {
+        // 自動同期（D4）: 読んでいる間に書き換わった（途中までの中身かもしれない）— 混ぜずに次の同期へ（busySkipped）
+        throw new LocalChangedError(item.relPath);
+    }
     const remote = await getObjectBuffer(ctx.s3, ctx.bucket, item.key, MAX_MERGE_BYTES);
     if (!remote) { throw new RemoteChangedError(item.relPath); }
     const oursHash = sha256Hex(ours);
@@ -994,6 +1094,9 @@ async function doMerge(ctx: EngineContext, item: Item): Promise<SyncDirectoryPro
     const merged = mergeFileContents(item.kind, baseContent, ours, remote.body, item.relPath);
     if (!merged) { return keepBoth(ctx, item, before); }
 
+    // 自動同期（D4・2026-12-11 のレビュー）: 送る直前にも手元を確かめる — 読んだあとに使う人が書いた（打っている）なら、S3 にも手元にも
+    // 書かずに次の同期へ（busySkipped — その変更の知らせで次の同期が始まる）
+    if (ctx.background && !sameStat(statLocal(item.abs), before)) { throw new LocalChangedError(item.relPath); }
     // S3 へ（読んだ版と同じときだけ — 断られたら取り直して混ぜ直す）
     const out = await putObjectConditional(ctx.s3, ctx.bucket, item.key, merged.content, { ifMatch: remote.etag });
     const etag = out.etag || (await headObject(ctx.s3, ctx.bucket, item.key))?.etag || '';
@@ -1003,15 +1106,30 @@ async function doMerge(ctx: EngineContext, item: Item): Promise<SyncDirectoryPro
     try {
         writeLocalGuarded(item, merged.content, before);
         wrote = true;
+        notifyLocalWrite(ctx.onLocalWrite, item.relPath);
     } catch (e) {
         if (!(e instanceof LocalChangedError)) { throw e; }
         const now = statLocal(item.abs);
-        if (now) {
+        if (now && !ctx.background) {
             const latest = fs.readFileSync(item.abs);
             const again = mergeFileContents(item.kind, ours, latest, merged.content, item.relPath);
             if (again) {
-                try { writeLocalGuarded(item, again.content, now); wrote = true; } catch { /* 書き続けられている — 基準は進めない */ }
+                try {
+                    writeLocalGuarded(item, again.content, now);
+                    wrote = true;
+                    notifyLocalWrite(ctx.onLocalWrite, item.relPath);
+                } catch { /* 書き続けられている — 基準は進めない */ }
             }
+        }
+        if (ctx.background && !wrote) {
+            // 自動同期（D4）: 混ぜた版は S3 へ送ったが、そのあと手元が書き換わった（使う人が打った）— 手元には書かずに次の同期へ。基準は
+            // 「混ぜたときの手元の中身（ours）」にする（etag は混ぜる前の S3 の版 — S3 の混ぜた版を「S3 が変えた」と数える）。次の同期は ours
+            // から、手元のその後の変更と S3 の混ぜた版（ours + 相手の変更）を混ぜる。基準を進めないと、古い基準から混ぜ直して、両方残した衝突の
+            // 所の手元の行が二重になり、両方残したことを 2 回知らせる（2026-12-11 のレビュー）
+            ctx.result.busySkipped.push(item.relPath);
+            recordEntry(ctx, item, { etag: remote.etag, hash: oursHash, size: ours.length, mtimeMs: -1 }, ours);
+            countMerged(ctx, item, merged.conflicts);
+            return 'merge';
         }
         if (wrote) {
             // 手元 = 混ぜた中身 + その後の変更。基準は S3 の版（次の同期で手元の変更として送る）
@@ -1109,6 +1227,7 @@ async function keepBoth(ctx: EngineContext, item: Item, before: LocalState): Pro
         throw new UnsafeLocalPathError(item.relPath);
     }
     placeTempAs(tmp, copyAbs);
+    notifyLocalWrite(ctx.onLocalWrite, copyRel);
     const copied = statLocal(copyAbs);
     // 4) 写しを S3 へ（まだ無いときだけ）
     const copyItem: Item = { ...item, relPath: copyRel, key: ctx.prefix + copyRel, abs: copyAbs, local: copied, remote: null, entry: undefined, op: 'upload' };
@@ -1184,6 +1303,7 @@ async function doDeleteLocal(ctx: EngineContext, item: Item): Promise<SyncDirect
         ctx.result.deleteFailedFiles.push(item.relPath);
         return null;
     }
+    notifyLocalWrite(ctx.onLocalWrite, item.relPath);
     ctx.base?.record(item.relPath, null);
     ctx.result.deleted++;
     ctx.result.deletedFiles.push(item.relPath);

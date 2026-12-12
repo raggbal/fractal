@@ -8,6 +8,9 @@
  *   - listDbLinkCandidates: 列を作るときの候補 = その note のツリーの順の .out のうち、リンクが解けて読めるもの（参照が切れていないもの）
  *   - 配線: Notes（handleNotesMessage）と VS Code 単体の .out（OutlinerProvider — vscode の stub の上で起動）が同じ関数で答え、
  *     *.out の watcher が outlinerDbLinkChanged を webview に送る（notesEditorProvider も同じ）
+ * spec 20261211-1033-db-relations-two-way で替わったところ: セルの値（組）は outline.relations に持つ（D1）— DBL-AC-3 の表はつながりの列と
+ * outline.relations で組む。写した .out の列はつながりの切れた列（D6 — retargetSelfDbLinkColumns はやめて disconnectCopiedDbLinkColumns）。
+ * 相手のノードの一覧・候補・watcher の口（resolveDbLinkTargets・listDbLinkCandidates・dbLinkUrlOf）は今までどおり。
  * DBL-AC-3: D3 の計測。10 個の相手の .out と 1000 行の表を組み、host の解決（resolveDbLinkTargets）と webview の描画（本物の outliner.js —
  *   test/html/standalone-outliner.html）の時間を測って記録する（annotation・添付の dbl-ac-3.json・console）。相手を読む回数・頼みの数・
  *   描いた chip の数は毎回確かめる。200ms の判定（D3）は DBL_D3_ENFORCE=1 のときだけ落とす — 今は超えていて（spec の「計測」）、続けるか
@@ -244,35 +247,38 @@ test.describe('DBL-AC-2 正典: 相手のノードの一覧・stamp・見つか�
     });
 });
 
-test.describe('DBL-AC-2 複製・別の note への移動: 自分自身を相手にした列は写した先を指す', () => {
-    test('DBL-AC-2 retargetSelfDbLinkColumns: target が元の .out 自身の In-App リンクの DB リンク列だけを付け替える（ほかの相手・別の note の同じ id・知らない列・セルはそのまま）', () => {
-        const D = dbl();
+// spec 20261211-1033-db-relations-two-way D6 で替わった: 写した .out（Duplicate・別の note への移動）の DB リンク列は、自分自身を相手にした
+// 列も含めて「つながりの切れた列」になる（組は写さない）。前の retargetSelfDbLinkColumns（写した先を指すように付け替える）はやめた —
+// 正典は outline-relations の disconnectCopiedDbLinkColumns（新しい形の詳しい確かめは test/unit/outliner-db-relations.spec.ts の DBR-AC-1 D6）
+test.describe('DBL-AC-2 複製・別の note への移動: 写した先の DB リンク列はつながりの切れた列（20261211-1033 D6）', () => {
+    test('DBL-AC-2 disconnectCopiedDbLinkColumns: DB リンク列のつながり（relation・side）と古い形の target・セルの id を外す（列そのもの・ほかの列・ほかのセルはそのまま）', () => {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const Rl = require('../../src/shared/outline-relations');
         const data: any = {
             columns: [
                 { id: 'col_outliner', type: 'outliner', name: 'Outline', width: 200 },
                 { id: 'c_self', type: 'dblink', name: '関連', width: 200, target: L.buildOutLink('shop', 'orders') },
-                { id: 'c_prod', type: 'dblink', name: '品目', width: 200, target: L.buildOutLink('shop', 'products') },
-                { id: 'c_other', type: 'dblink', name: '別の note', width: 200, target: L.buildOutLink('other', 'orders') },
-                { id: 'c_node', type: 'dblink', name: 'node のリンク', width: 200, target: L.buildNodeLink('shop', 'orders', 'r1') },
+                { id: 'c_rel', type: 'dblink', name: '品目', width: 200, relation: 'rel1', side: 'b', hidden: true },
                 { id: 'c_text', type: 'text', name: 'メモ', width: 100, target: L.buildOutLink('shop', 'orders') },
             ],
-            nodes: { r1: { id: 'r1', columnValues: { c_self: ['r1'] } } },
+            nodes: { r1: { id: 'r1', columnValues: { c_self: ['r1'], c_text: 'x' } } },
         };
-        const before = JSON.parse(JSON.stringify(data));
-        expect(D.retargetSelfDbLinkColumns(data, { noteFolder: '/x/shop', outId: 'orders' }, { noteFolder: '/y/shop2', outId: 'orders-1' })).toBe(true);
-        expect(data.columns.map((c: any) => c.target)).toEqual([
-            undefined, L.buildOutLink('shop2', 'orders-1'), before.columns[2].target, before.columns[3].target, before.columns[4].target, before.columns[5].target,
+        expect(Rl.disconnectCopiedDbLinkColumns(data)).toBe(true);
+        expect(data.columns).toEqual([
+            { id: 'col_outliner', type: 'outliner', name: 'Outline', width: 200 },
+            { id: 'c_self', type: 'dblink', name: '関連', width: 200 },
+            { id: 'c_rel', type: 'dblink', name: '品目', width: 200, hidden: true },
+            { id: 'c_text', type: 'text', name: 'メモ', width: 100, target: L.buildOutLink('shop', 'orders') },
         ]);
-        expect(data.nodes).toEqual(before.nodes);
-        // もう付け替えた / 列が無い → false
-        expect(D.retargetSelfDbLinkColumns(data, { noteFolder: '/x/shop', outId: 'orders' }, { noteFolder: '/y/shop2', outId: 'orders-1' })).toBe(false);
-        expect(D.retargetSelfDbLinkColumns({ nodes: {} }, { noteFolder: '/x/shop', outId: 'orders' }, { noteFolder: '/x/shop', outId: 'o2' })).toBe(false);
+        expect(data.nodes.r1.columnValues).toEqual({ c_text: 'x' });
+        // もう外した / 列が無い → false
+        expect(Rl.disconnectCopiedDbLinkColumns(data)).toBe(false);
+        expect(Rl.disconnectCopiedDbLinkColumns({ nodes: {} })).toBe(false);
     });
 
-    test('DBL-AC-2 Duplicate（ツリー・MCP の fractal_tree duplicate の正典 duplicateTreeItemEntity）と別の note への移動（moveFileItemToOtherNote）: 写した先から引くと self、ほかの相手の列は元のまま', async () => {
+    test('DBL-AC-2 Duplicate（ツリー・MCP の fractal_tree duplicate の正典 duplicateTreeItemEntity）と別の note への移動（moveFileItemToOtherNote）: 写した先の DB リンク列はつながりの切れた列（target・セルの id を写さない）。元はそのまま', async () => {
         const h = makeHost();
         try {
-            const D = h.load('../../src/shared/outliner-dblink-host');
             const ops = h.load('../../src/shared/notes-ops-core');
             const { NotesFileManager } = h.load('../../src/shared/notes-file-manager');
             const n = makeNote();
@@ -288,26 +294,54 @@ test.describe('DBL-AC-2 複製・別の note への移動: 自分自身を相手
             fm.loadStructure();
             const dupId: string = ops.duplicateTreeItemEntity(fm, 'orders');
             expect(dupId).toBeTruthy();
-            const dupPath = path.join(n.note, `${dupId}.out`);
-            const dup = JSON.parse(fs.readFileSync(dupPath, 'utf8'));
-            expect(dup.columns.map((c: any) => [c.id, c.target])).toEqual([['col_outliner', undefined], ['c_self', n.url(dupId)], ['c_prod', n.url('products')]]);
-            expect(dup.nodes.r1.columnValues).toEqual({ c_self: ['r1'], c_prod: ['p2'] });
-            expect(JSON.parse(fs.readFileSync(n.orders, 'utf8')).columns[1].target).toBe(n.url('orders'));   // 元はそのまま
-            // 複製から引くと自分自身（元の .out の文字を出さない — 複製で変えた文字が出る）
-            expect(D.resolveDbLinkTargets([n.note], [dup.columns[1].target], { selfPath: dupPath })).toEqual([{ url: n.url(dupId), missing: false, self: true }]);
-            // 複製を別の note へ移動
+            const dup = JSON.parse(fs.readFileSync(path.join(n.note, `${dupId}.out`), 'utf8'));
+            expect(dup.columns.map((c: any) => [c.id, c.target])).toEqual([['col_outliner', undefined], ['c_self', undefined], ['c_prod', undefined]]);
+            expect(dup.nodes.r1.columnValues).toEqual({});
+            const orig = JSON.parse(fs.readFileSync(n.orders, 'utf8'));
+            expect(orig.columns[1].target).toBe(n.url('orders'));   // 元はそのまま
+            expect(orig.nodes.r1.columnValues).toEqual({ c_self: ['r1'], c_prod: ['p2'] });
+            // 複製を別の note へ移動 → 移した先も切れた列のまま
             const dst = path.join(n.root, 'shop2');
             ledger(dst, [], []);
             const movedId: string = await fm.moveFileItemToOtherNote(dupId, dst);
             expect(movedId).toBeTruthy();
-            const movedPath = path.join(dst, `${movedId}.out`);
-            const moved = JSON.parse(fs.readFileSync(movedPath, 'utf8'));
-            expect(moved.columns.map((c: any) => [c.id, c.target])).toEqual([['col_outliner', undefined], ['c_self', L.buildOutLink('shop2', movedId)], ['c_prod', n.url('products')]]);
-            expect(moved.nodes.r1.columnValues).toEqual({ c_self: ['r1'], c_prod: ['p2'] });
-            expect(D.resolveDbLinkTargets([n.note, dst], [moved.columns[1].target], { selfPath: movedPath })[0].self).toBe(true);
-            // 商品の列は元の note の商品を引ける（リンクは note の名前で解ける）
-            expect(D.resolveDbLinkTargets([n.note, dst], [moved.columns[2].target], { selfPath: movedPath })[0]).toMatchObject({ missing: false, title: '商品' });
+            const moved = JSON.parse(fs.readFileSync(path.join(dst, `${movedId}.out`), 'utf8'));
+            expect(moved.columns.map((c: any) => [c.id, c.target])).toEqual([['col_outliner', undefined], ['c_self', undefined], ['c_prod', undefined]]);
+            expect(moved.nodes.r1.columnValues).toEqual({});
+            // 開いていない元（古い形 — セルがそのつながりの唯一の写し）を別の note へ移動: 古い形の列とセルは残し、自分自身を指す列だけ移した先の
+            // .out を指す（前の版の retargetSelfDbLinkColumns と同じ — 移した先で開けば D7 で移る。ほかの相手の列は古い形のまま読むだけ）。
+            // レビューで替えた: 前は移動でも target とセルを外していた（元はゴミ箱へ行くので DB リンクが黙って消えた）
+            const movedOrig: string = await fm.moveFileItemToOtherNote('orders', dst);
+            const mo = JSON.parse(fs.readFileSync(path.join(dst, `${movedOrig}.out`), 'utf8'));
+            expect(mo.columns.map((c: any) => [c.id, c.target])).toEqual([['col_outliner', undefined], ['c_self', L.buildOutLink('shop2', movedOrig)], ['c_prod', n.url('products')]]);
+            expect(mo.nodes.r1.columnValues).toEqual({ c_self: ['r1'], c_prod: ['p2'] });
         } finally { h.dispose(); }
+    });
+
+    test('DBR-AC-1 D6 disconnectCopiedDbLinkColumns の move（DBL-AC-2）: 古い形の列は target とセルを残し、自分自身（元の note の元の .out）を指す列だけ移した先へ。新しい形の列はつながりを外す', () => {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const Rl = require('../../src/shared/outline-relations');
+        const data: any = {
+            columns: [
+                { id: 'c_self', type: 'dblink', name: '関連', width: 200, target: L.buildOutLink('shop', 'orders') },
+                { id: 'c_other_note', type: 'dblink', name: '別の note の同じ id', width: 200, target: L.buildOutLink('other', 'orders') },
+                { id: 'c_node', type: 'dblink', name: 'node のリンク', width: 200, target: L.buildNodeLink('shop', 'orders', 'r1') },
+                { id: 'c_prod', type: 'dblink', name: '品目', width: 200, target: L.buildOutLink('shop', 'products') },
+                { id: 'c_rel', type: 'dblink', name: '新しい形', width: 200, relation: 'rel1', side: 'a' },
+            ],
+            nodes: { r1: { id: 'r1', columnValues: { c_self: ['r1'], c_prod: ['p2'] } } },
+        };
+        const move = { from: { noteFolder: '/x/shop', outId: 'orders' }, to: { noteFolder: '/y/shop2', outId: 'orders-1' } };
+        expect(Rl.disconnectCopiedDbLinkColumns(data, { move })).toBe(true);
+        expect(data.columns.map((c: any) => [c.id, c.target, c.relation, c.side])).toEqual([
+            ['c_self', L.buildOutLink('shop2', 'orders-1'), undefined, undefined],
+            ['c_other_note', L.buildOutLink('other', 'orders'), undefined, undefined],
+            ['c_node', L.buildNodeLink('shop', 'orders', 'r1'), undefined, undefined],
+            ['c_prod', L.buildOutLink('shop', 'products'), undefined, undefined],
+            ['c_rel', undefined, undefined, undefined],
+        ]);
+        expect(data.nodes.r1.columnValues).toEqual({ c_self: ['r1'], c_prod: ['p2'] });
+        expect(Rl.disconnectCopiedDbLinkColumns(data, { move })).toBe(false);
     });
 });
 
@@ -660,26 +694,34 @@ function buildTargets(note: string, folderName: string) {
     return { urls, idsOf };
 }
 
-/** 1000 行の注文の .out。linkCols 本の DB リンク列（列 k の相手は target k）。各セルに 1 つ（10 行に 1 行は 2 つ）の id */
+/**
+ * 1000 行の注文の .out。linkCols 本の DB リンク列（列 k の相手は target k）。各セルに 1 つ（10 行に 1 行は 2 つ）の相手のノード。
+ * spec 20261211-1033-db-relations-two-way（D1）で替えた: 列はつながりの列（relation・side）で、組は outline.relations（relations を返す —
+ * 呼ぶ側が note に書く）。.out のセルには持たない
+ */
 function buildOrders(urls: string[], idsOf: string[][], linkCols: number) {
+    void urls;
     const columns: any[] = [{ id: 'col_outliner', type: 'outliner', name: 'Outline', width: 200 }];
-    for (let k = 0; k < linkCols; k++) { columns.push({ id: `d${k}`, type: 'dblink', name: `リンク ${k}`, width: 160, target: urls[k] }); }
+    const relations: Record<string, any> = {};
+    for (let k = 0; k < linkCols; k++) {
+        columns.push({ id: `d${k}`, type: 'dblink', name: `リンク ${k}`, width: 160, relation: `rel${k}`, side: 'a' });
+        relations[`rel${k}`] = { a: { outId: 'orders', columnId: `d${k}` }, b: { outId: `target${k}`, columnId: `d${k}_back` }, pairs: [] as any[] };
+    }
     const rows: Row[] = [];
     for (let i = 0; i < ROWS; i++) { rows.push({ id: `r${i}`, text: `注文 ${i}` }); }
     const orders = outData('注文', rows, { columns });
     let chips = 0;
     for (let i = 0; i < ROWS; i++) {
-        const cv: Record<string, string[]> = {};
         for (let k = 0; k < linkCols; k++) {
             const ai = (i * 7 + k) % idsOf[k].length;
             let bi = (i * 13 + 1) % idsOf[k].length;
             if (bi === ai) { bi = (bi + 1) % idsOf[k].length; }
-            cv[`d${k}`] = (i % 10 === 0) ? [idsOf[k][ai], idsOf[k][bi]] : [idsOf[k][ai]];
-            chips += cv[`d${k}`].length;
+            const ids = (i % 10 === 0) ? [idsOf[k][ai], idsOf[k][bi]] : [idsOf[k][ai]];
+            for (const id of ids) { relations[`rel${k}`].pairs.push({ a: `r${i}`, b: id }); }
+            chips += ids.length;
         }
-        orders.nodes[`r${i}`].columnValues = cv;
     }
-    return { orders, chips };
+    return { orders, chips, relations };
 }
 
 const median = (xs: number[]) => { const s = xs.slice().sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
@@ -698,10 +740,15 @@ async function measureWebview(page: any, D: any, note: string, ordersPath: strin
         await page.evaluate(({ d, key }: any) => {
             const data = JSON.parse(JSON.stringify(d));
             data.viewMode = 'outliner';
-            (window as any).__testApi.initOutliner(data, key);
             (window as any).__testApi.messages.length = 0;
+            (window as any).__testApi.initOutliner(data, key);
         }, { d: orders, key: ordersPath });
         await page.waitForTimeout(150);
+        // spec 20261211-1033: セルの値（組）は outline.relations から — 開いたときの頼みに本物の host の正典で答える（相手のノードの一覧はまだ）
+        const relReq = await page.evaluate(() => (window as any).__testApi.messages.find((m: any) => m.type === 'outlinerDbRelations'));
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const relReply = require('../../src/shared/outline-relations-host').handleRelationsMessage(relReq, { noteFolder: note, selfPath: ordersPath, folders: [note] });
+        await page.evaluate((r: any) => { (window as any).__hostMessageHandler(r); (window as any).__testApi.messages.length = 0; }, relReply);
         const renderCold: number = await page.evaluate(() => {
             const tree = document.querySelector('.outliner-tree') as HTMLElement;
             const t0 = performance.now();
@@ -724,7 +771,8 @@ async function measureWebview(page: any, D: any, note: string, ordersPath: strin
         const shown = await page.evaluate(() => ({
             chips: document.querySelectorAll('.outliner-tree > .outliner-cell-dblink .outliner-dblink-chip').length,
             pending: document.querySelectorAll('.outliner-dblink-chip.is-loading, .outliner-dblink-chip.is-missing').length,
-            first: (document.querySelector('.outliner-tree > .outliner-cell-dblink[data-node-id="r1"][data-col-id="d0"] .outliner-dblink-chip-label') as HTMLElement)?.textContent,
+            // 20261211-1033: ふつうのセルの chip は文字だけの span（× と文字の span はアクティブなセルだけ）
+            first: (document.querySelector('.outliner-tree > .outliner-cell-dblink[data-node-id="r1"][data-col-id="d0"] .outliner-dblink-chip') as HTMLElement)?.textContent,
         }));
         expect(shown.chips).toBe(chips);
         expect(shown.pending).toBe(0);
@@ -750,8 +798,9 @@ async function measureWebview(page: any, D: any, note: string, ordersPath: strin
             data.viewMode = 'outliner';
             data.columns = data.columns.map((c: any) => (c.type === 'dblink' ? { id: c.id, type: 'text', name: c.name, width: c.width } : c));
             for (const id of Object.keys(data.nodes)) {
-                const cv = data.nodes[id].columnValues || {};
-                for (const k of Object.keys(cv)) { cv[k] = cv[k].map((x: string) => `品目 ${x}`).join(', '); }
+                const cv: Record<string, string> = {};
+                for (const c of data.columns) { if (c.type === 'text') { cv[c.id] = `品目 ${c.id} の名前`; } }
+                data.nodes[id].columnValues = cv;
             }
             (window as any).__testApi.initOutliner(data, 'base.out');
             const tree = document.querySelector('.outliner-tree') as HTMLElement;
@@ -800,12 +849,14 @@ test('DBL-AC-3 1000 行・相手 10 個: host の解決と表示（webview の�
     expect(cold.every((r: any) => !r.missing && r.nodes.length === NODES_PER_TARGET)).toBe(true);
     const replyKB = Math.round(JSON.stringify({ type: 'outlinerDbLinkResolved', requestId: 'x', results: cold }).length / 1024);
 
-    // D3 の条件: 1000 行 × DB リンク 10 列（相手 10 個）
+    // D3 の条件: 1000 行 × DB リンク 10 列（相手 10 個）。組は outline.relations（20261211-1033 D1）
     const main = buildOrders(urls, idsOf, TARGETS);
     put(ordersPath, JSON.stringify(main.orders));
+    put(path.join(note, 'outline.relations'), JSON.stringify({ version: 1, relations: main.relations }));
     const w = await measureWebview(page, D, note, ordersPath, main.orders, main.chips, urls);
     // 参考: 1000 行 × DB リンク 1 列（相手 1 個）— 列 1 本あたりの重さ
     const one = buildOrders(urls, idsOf, 1);
+    put(path.join(note, 'outline.relations'), JSON.stringify({ version: 1, relations: one.relations }));
     const w1 = await measureWebview(page, D, note, ordersPath, one.orders, one.chips, [urls[0]]);
 
     const hostColdMs = round1(median(hostCold));

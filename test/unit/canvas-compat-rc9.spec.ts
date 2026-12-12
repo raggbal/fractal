@@ -9,6 +9,10 @@
  *
  * rc.9 の canvas-model は test/fixtures/canvas-compat/canvas-model-rc9.js（git show 77767e5:src/shared/canvas-model.js の写し —
  * git の履歴があれば同じものか確かめる。浅い clone でもこの写しで確かめられる）。
+ *
+ * spec 20261211-1333-canvas-line-to-line（CLL-AC-1）: 線に付く端（fromOn / toOn）を持つ canvas を 1.4.3-rc.17 の canvas-model
+ * （test/fixtures/canvas-compat/canvas-model-rc17.js — git show 3015d06:src/shared/canvas-model.js の写し）で開く・編集する。version は 3 の
+ * まま（rc.10〜rc.17 は version 3 を書ける — 知らない欄を残し、付いた端は点の端として描く）
  */
 import { test, expect } from '@playwright/test';
 import * as fs from 'fs';
@@ -21,6 +25,9 @@ const RC9_PATH = path.join(ROOT, 'test/fixtures/canvas-compat/canvas-model-rc9.j
 const CM = require('../../src/shared/canvas-model.js');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const RC9 = require('../fixtures/canvas-compat/canvas-model-rc9.js');
+const RC17_PATH = path.join(ROOT, 'test/fixtures/canvas-compat/canvas-model-rc17.js');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const RC17 = require('../fixtures/canvas-compat/canvas-model-rc17.js');
 
 const box = (id: string, x: number, y: number) => ({ id, type: 'shape', x, y, w: 100, h: 100, text: '', color: 'blue', shape: 'rect' });
 
@@ -556,5 +563,250 @@ test.describe('IC-AC-2 rc.9 との互換（アイコン — spec 20261207-1143-c
         expect(CM.listSearchEntries(mine).map((x: any) => x.text)).toEqual(expect.arrayContaining(['Amazon EC2', 'S3']));
         CM.removeEdges(mine, ['free']);
         expect(JSON.parse(CM.serializeCanvas(mine)).version).toBe(3);
+    });
+});
+
+test.describe('CLL-AC-1 rc.17 との互換（線に付く端 — spec 20261211-1333-canvas-line-to-line D1）', () => {
+    const line = (id: string, from: { x: number; y: number }, to: { x: number; y: number }, extra: Record<string, unknown> = {}) =>
+        ({ id, fromPoint: from, toPoint: to, toEnd: 'none', ...extra });
+    /** 生存線の線 2 本（l1・l2）と、その間のメッセージ m（両端とも線に付く — 点は古い値）・図形 p から l2 へ付いた線 n */
+    const board = () => ({
+        version: 3, id: 'c', title: 'seq', items: [box('p', 600, 0)],
+        edges: [
+            line('l1', { x: 50, y: 100 }, { x: 50, y: 500 }, { style: 'dashed' }),
+            line('l2', { x: 450, y: 100 }, { x: 450, y: 500 }),
+            { id: 'm', fromPoint: { x: 0, y: 0 }, toPoint: { x: 1, y: 1 }, label: 'call', fromOn: { edge: 'l1', t: 0.25 }, toOn: { edge: 'l2', t: 0.25 } },
+            { id: 'n', from: 'p', toPoint: { x: 9, y: 9 }, toOn: { edge: 'l2', t: 0.75 } },
+        ],
+    });
+    const edgeOf = (c: any, id: string) => c.edges.find((e: any) => e.id === id);
+
+    test('CLL-AC-1: 写しは rc.17 の canvas-model そのもの（git show 3015d06:src/shared/canvas-model.js — 履歴があるときだけ照らし合わせる）', () => {
+        let fromGit: string | null = null;
+        try {
+            fromGit = execFileSync('git', ['show', '3015d06:src/shared/canvas-model.js'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+        } catch {
+            fromGit = null;
+        }
+        test.skip(fromGit === null, 'git の履歴に 3015d06 が無い（浅い clone）— 写しのまま確かめる');
+        expect(fs.readFileSync(RC17_PATH, 'utf8')).toBe(fromGit);
+        expect(RC17.CURRENT_VERSION).toBe(3);
+        expect(RC17.isOnEnd).toBeUndefined();   // rc.17 は線に付く端を知らない
+    });
+
+    test('CLL-AC-1: 線に付く端を持つ canvas は version 3 のまま — rc.17 は書ける canvas として開き（付いた端は今の位置の点の端として描く — 線は消えない）、読んで書いても同じ文字列（fromOn / toOn は知らない欄として残る）', () => {
+        const text = savedByThisVersion(board());
+        const out = JSON.parse(text);
+        expect(out.version).toBe(3);
+        // この版が書く形: 点は今の位置（古い値は書き直す）・つながりは route の後ろ（rc.17 が知らない欄を書く所と同じ並び）。つながりには書いた
+        // ときの点 x・y（= 点 — 古い版が点だけを動かしたかを読むときに見分ける。D1 の 2026-12-11 改め）
+        expect(edgeOf(out, 'm')).toEqual({ id: 'm', fromPoint: { x: 50, y: 200 }, toPoint: { x: 450, y: 200 }, label: 'call', fromOn: { edge: 'l1', t: 0.25, x: 50, y: 200 }, toOn: { edge: 'l2', t: 0.25, x: 450, y: 200 } });
+        expect(Object.keys(edgeOf(out, 'm'))).toEqual(['id', 'fromPoint', 'toPoint', 'label', 'fromOn', 'toOn']);
+        expect(edgeOf(out, 'n')).toEqual({ id: 'n', from: 'p', toPoint: { x: 450, y: 400 }, toOn: { edge: 'l2', t: 0.75, x: 450, y: 400 } });
+        const r17 = RC17.parseCanvas(text);
+        expect(r17).toMatchObject({ ok: true, readOnly: false });
+        expect(RC17.serializeCanvas(r17.canvas)).toBe(text);
+        // rc.17 は付いた端を点の端として描く（今の位置 — この版と同じ所に見える）
+        const g = RC17.edgeGeometries(r17.canvas, { visibleOnly: true });
+        expect([g.m.x1, g.m.y1, g.m.x2, g.m.y2]).toEqual([50, 200, 450, 200]);
+        expect([g.n.x2, g.n.y2]).toEqual([450, 400]);
+        expect(RC17.isPointEnd(edgeOf(r17.canvas, 'm'), 'from')).toBe(true);
+    });
+
+    test('CLL-AC-1: rc.17 で動かす・ラベルを変える・相手の線の端を動かす・コピー貼り付け・相手の線を消す・item を消すをしても fromOn / toOn と線は残る。この版で開くと、rc.17 が動かした端は点が勝ち（相手の線から外れていれば点の端）、動かしていない端はつながりの位置（相手の線が無ければ読んだ点で描いて欄は残す）', () => {
+        const r17 = RC17.parseCanvas(savedByThisVersion(board())).canvas;
+        RC17.moveEdges(r17, ['m'], 30, 40);                                   // 付いた線を動かす（rc.17 は点の端だけを動かす）
+        RC17.updateEdge(r17, 'm', { label: 'changed' });
+        RC17.setEdgeEnd(r17, 'l1', 'from', { point: { x: 50, y: 0 } });      // 相手の線 l1 の上の端を上へ（rc.17 は付いた端を知らない）
+        const frag = RC17.extractFragment(r17, [], ['l1', 'l2', 'm']);
+        RC17.pasteFragment(r17, frag, 1000, 0);                               // コピー貼り付け
+        RC17.removeItems(r17, ['p']);                                          // n は p に片方だけ付いていた線 — rc.17 は点にして残す
+        const t17 = RC17.serializeCanvas(r17);
+        const back = JSON.parse(t17);
+        expect(back.version).toBe(3);
+        expect(back.edges).toHaveLength(7);
+        expect(edgeOf(back, 'm')).toMatchObject({ label: 'changed', fromPoint: { x: 80, y: 240 }, fromOn: { edge: 'l1', t: 0.25 }, toOn: { edge: 'l2', t: 0.25 } });
+        expect(edgeOf(back, 'n')).toMatchObject({ toOn: { edge: 'l2', t: 0.75 } });
+        expect(edgeOf(back, 'n').from).toBeUndefined();
+        expect(back.edges.slice(4).every((e: any) => e.fromOn && e.toOn)).toBe(false);   // 貼った線 2 本 + メッセージ（つながりの欄も写る）
+        expect(back.edges.slice(4).filter((e: any) => e.fromOn && e.toOn)).toHaveLength(1);
+        // この版で開く: rc.17 で動かした m（(30, 40) — どちらの端も相手の線から外れた）は点が勝つ — rc.17 で見えていた所の点の端（つながりの欄は
+        // 書き直す）。動かしていない n はつながりのまま（l2 の割合 0.75 の所）。（2026-12-11 改め — 前はつながりが勝ち、rc.17 の移動が戻っていた）
+        const mine = CM.parseCanvas(t17).canvas;
+        expect(edgeOf(mine, 'm')).toEqual({ id: 'm', fromPoint: { x: 80, y: 240 }, toPoint: { x: 480, y: 240 }, label: 'changed' });
+        expect(edgeOf(mine, 'n').toPoint).toEqual({ x: 450, y: 400 });
+        expect(edgeOf(mine, 'n').toOn).toEqual({ edge: 'l2', t: 0.75 });
+        // rc.17 で相手の線を消す: この版では読んだ点で描き、欄は残す（次に端を動かしたら書き直す）
+        RC17.removeEdges(r17, ['l2']);
+        const mine2 = CM.parseCanvas(RC17.serializeCanvas(r17)).canvas;
+        expect(edgeOf(mine2, 'm').toOn).toEqual({ edge: 'l2', t: 0.25 });
+        const g2 = CM.edgeGeometries(mine2, { visibleOnly: true });
+        expect([g2.m.x2, g2.m.y2]).toEqual([edgeOf(back, 'm').toPoint.x, edgeOf(back, 'm').toPoint.y]);
+        expect(JSON.parse(CM.serializeCanvas(mine2)).version).toBe(3);
+    });
+
+    test('CLL-AC-1: rc.17 で付いた線の向きを反対にする（from / to・付く位置・点だけが入れ替わり、知らない欄の fromOn / toOn は元の端に残る）と、この版で開いたときにつながりを点のある端へ戻す — この版で反対にしたのと同じ形（長さ 0 の線にしない）', () => {
+        const text = savedByThisVersion(board());
+        const r17 = RC17.parseCanvas(text).canvas;
+        RC17.reverseEdges(r17, ['m', 'n']);
+        const fromOld = CM.parseCanvas(RC17.serializeCanvas(r17)).canvas;
+        const own = CM.parseCanvas(text).canvas;
+        CM.reverseEdges(own, ['m', 'n']);
+        expect(edgeOf(fromOld, 'm')).toEqual(edgeOf(own, 'm'));
+        expect(edgeOf(fromOld, 'n')).toEqual(edgeOf(own, 'n'));
+        expect(edgeOf(fromOld, 'm')).toMatchObject({ fromPoint: { x: 450, y: 200 }, toPoint: { x: 50, y: 200 }, fromOn: { edge: 'l2', t: 0.25 }, toOn: { edge: 'l1', t: 0.25 } });
+        expect(edgeOf(fromOld, 'n')).toEqual({ id: 'n', fromPoint: { x: 450, y: 400 }, to: 'p', fromOn: { edge: 'l2', t: 0.75 } });
+        const g = CM.edgeGeometries(fromOld, { visibleOnly: true });
+        expect(Math.hypot(g.m.x2 - g.m.x1, g.m.y2 - g.m.y1)).toBe(400);
+    });
+
+    test('CLL-AC-1: rc.17 での変更を、この版で開いても戻さない（2026-12-11 レビュー — つながりの x・y で見分ける）: 生存線の線の下の端を伸ばしてもメッセージは傾かない（画像 #19 — #20 にしない）・相手の線の向きを反対にしても同じ所・付いた線を相手の線に沿って動かすと付いたままその所・外へ動かす / 端を何も無い所へ外す / 写して貼ると rc.17 で見えていた所の点の端・相手の線ごと動かすとつながりの位置', () => {
+        const text = savedByThisVersion(board());
+        const open = (edit: (c: any) => void) => {
+            const r17 = RC17.parseCanvas(text).canvas;
+            edit(r17);
+            return CM.parseCanvas(RC17.serializeCanvas(r17)).canvas;
+        };
+        const ends = (c: any, id: string) => {
+            const g = CM.edgeGeometries(c, { visibleOnly: true })[id];
+            return [g.x1, g.y1, g.x2, g.y2].map((v: number) => Math.round(v * 1e6) / 1e6);
+        };
+        // l1 の下の端を伸ばす（500 → 900）: m は同じ高さ（y 200）のまま l1 に付いている（割合は伸びた l1 の上の所）
+        let c = open((r) => { RC17.setEdgeEnd(r, 'l1', 'to', { point: { x: 50, y: 900 } }); });
+        expect(ends(c, 'm')).toEqual([50, 200, 450, 200]);
+        expect(edgeOf(c, 'm').fromOn).toEqual({ edge: 'l1', t: 0.125 });
+        // その後この版で l1 を右へ動かすと m の端も付いてくる（付いたまま）
+        const base = CM.captureLineEnds(c);
+        CM.moveEdges(c, ['l1'], 20, 0);
+        CM.settleLineEnds(c, base);
+        expect(ends(c, 'm')).toEqual([70, 200, 450, 200]);
+        // 相手の線 l1 の向きを反対にする: m の端は同じ所（割合は 1 − 0.25）
+        c = open((r) => { RC17.reverseEdges(r, ['l1']); });
+        expect(ends(c, 'm')).toEqual([50, 200, 450, 200]);
+        expect(edgeOf(c, 'm').fromOn).toEqual({ edge: 'l1', t: 0.75 });
+        // 付いた線を相手の線に沿って動かす（(0, 60) — 両端とも縦の線の上のまま）: 付いたまま rc.17 で動かした所
+        c = open((r) => { RC17.moveEdges(r, ['m'], 0, 60); });
+        expect(ends(c, 'm')).toEqual([50, 260, 450, 260]);
+        expect([edgeOf(c, 'm').fromOn, edgeOf(c, 'm').toOn]).toEqual([{ edge: 'l1', t: 0.4 }, { edge: 'l2', t: 0.4 }]);
+        // 線の太さほど（2px 以内）ずれたら付いたまま相手の線の上へ。それより離したら外して点の端（rc.17 で見えていた所）
+        c = open((r) => { RC17.moveEdges(r, ['m'], 1, 60); });
+        expect(ends(c, 'm')).toEqual([50, 260, 450, 260]);
+        c = open((r) => { RC17.moveEdges(r, ['m'], 30, 40); });
+        expect(edgeOf(c, 'm')).toEqual({ id: 'm', fromPoint: { x: 80, y: 240 }, toPoint: { x: 480, y: 240 }, label: 'call' });
+        // 端の丸で何も無い所へ外す: 外したまま（もう片方の端は付いたまま）
+        c = open((r) => { RC17.setEdgeEnd(r, 'm', 'from', { point: { x: 300, y: 600 } }); });
+        expect(edgeOf(c, 'm')).toEqual({ id: 'm', fromPoint: { x: 300, y: 600 }, toPoint: { x: 450, y: 200 }, label: 'call', toOn: { edge: 'l2', t: 0.25 } });
+        // 写して貼る（(40, 40) ずらす — rc.17 はつながりの欄を元の線のまま写す）: 写しは貼った所（元のメッセージの上へ飛ばない）
+        c = open((r) => { RC17.pasteFragment(r, RC17.extractFragment(r, [], ['m']), 40, 40); });
+        const copy = c.edges.find((e: any) => !['l1', 'l2', 'm', 'n'].includes(e.id));
+        expect(ends(c, copy.id)).toEqual([90, 240, 490, 240]);
+        expect([copy.fromOn, copy.toOn]).toEqual([undefined, undefined]);
+        expect(ends(c, 'm')).toEqual([50, 200, 450, 200]);
+        // 相手の線 l2 ごと動かす（右へ 100 — rc.17 では m の端が取り残される）: m の端はつながりの位置（動いた l2 の上の同じ高さ）
+        c = open((r) => { RC17.moveEdges(r, ['l2'], 100, 0); });
+        expect(ends(c, 'm')).toEqual([50, 200, 550, 200]);
+        expect(edgeOf(c, 'm').toOn).toEqual({ edge: 'l2', t: 0.25 });
+        // どれも読んで書けば version 3 のまま・読み直しても同じ文字列
+        const t2 = CM.serializeCanvas(c);
+        expect(JSON.parse(t2).version).toBe(3);
+        expect(CM.serializeCanvas(CM.parseCanvas(t2).canvas)).toBe(t2);
+    });
+});
+
+test.describe('CBP-AC-1 rc.9 / rc.17 との互換（曲がり点 — spec 20261211-1925-canvas-line-bend-points D1 / D6）', () => {
+    const items = [box('a', 0, 0), box('b', 400, 200)];
+    const manualLine = { id: 'm', from: 'a', to: 'b', route: 'elbow', manual: true, points: [{ x: 280, y: 50 }, { x: 280, y: 250 }] };
+    const pathOf = (c: any, id: string) => CM.edgeGeometries(c, { visibleOnly: true })[id];
+
+    test('CBP-AC-1: 曲がり点・手動の線（端が item）を持つ canvas は version 2 — rc.9 は書ける canvas として開き（曲がり点は知らない欄 — 自動の形で描く）、読んで書いても同じ文字列。rc.9 で動かす・ラベルを変える・ほかのものを消す・コピー貼り付けをしても points / manual は消えない', () => {
+        const text = savedByThisVersion({ version: 1, id: 'c', title: 'T', items: items.concat([box('x', 0, 600)]), edges: [manualLine, { id: 'auto', from: 'a', to: 'b', points: [{ x: 0, y: 400 }] }] });
+        expect(JSON.parse(text).version).toBe(2);
+        const r9 = RC9.parseCanvas(text);
+        expect(r9).toMatchObject({ ok: true, readOnly: false });
+        expect(RC9.serializeCanvas(r9.canvas)).toBe(text);
+        RC9.updateEdge(r9.canvas, 'm', { label: 'rc9' });
+        RC9.removeItems(r9.canvas, ['x']);
+        const frag = RC9.extractFragment(r9.canvas, ['a', 'b']);
+        RC9.pasteFragment(r9.canvas, frag, 20, 20);
+        const back = CM.parseCanvas(RC9.serializeCanvas(r9.canvas));
+        expect(back).toMatchObject({ ok: true, readOnly: false });
+        const es = back.canvas.edges;
+        expect(es.find((e: any) => e.id === 'm')).toMatchObject({ manual: true, points: manualLine.points, label: 'rc9' });
+        expect(es.find((e: any) => e.id === 'auto').points).toEqual([{ x: 0, y: 400 }]);
+        // rc.9 の貼った写し（両端の図形が 20 ずれた — rc.9 は点を動かさない）: この版で開くと点も同じだけ動いている（D4 — pointsEnds で見分ける）
+        const copies = es.filter((e: any) => e.id !== 'm' && e.id !== 'auto');
+        expect(copies.length).toBe(2);
+        expect(copies.find((e: any) => e.manual === true).points).toEqual([{ x: 300, y: 70 }, { x: 300, y: 270 }]);
+        expect(copies.find((e: any) => e.manual === undefined).points).toEqual([{ x: 20, y: 420 }]);
+        // rc.9 で片方の端の図形だけを動かした: 点はその場（D4）
+        const r9b = RC9.parseCanvas(text);
+        RC9.moveItems(r9b.canvas, ['a'], 10, 0);
+        expect(CM.parseCanvas(RC9.serializeCanvas(r9b.canvas)).canvas.edges.find((e: any) => e.id === 'm').points).toEqual(manualLine.points);
+        // rc.9 で両端の図形を一緒に動かした: 点も同じだけ
+        const r9c = RC9.parseCanvas(text);
+        RC9.moveItems(r9c.canvas, ['a', 'b'], 10, 5);
+        expect(CM.parseCanvas(RC9.serializeCanvas(r9c.canvas)).canvas.edges.find((e: any) => e.id === 'm').points).toEqual([{ x: 290, y: 55 }, { x: 290, y: 255 }]);
+    });
+
+    test('CBP-AC-1: rc.17 でも、手動の線（点の端の線・線の端に付けた端の end の印も）は知らない欄として残り、読んで書いても同じ文字列（version 3）。rc.17 で動かす・ラベルを変える・コピー貼り付け・相手の線を消すをしても points / manual / end は消えない', () => {
+        const text = savedByThisVersion({
+            version: 3, id: 'c', title: 'T', items, edges: [
+                manualLine,
+                { id: 'L', fromPoint: { x: 0, y: 500 }, toPoint: { x: 300, y: 500 }, route: 'curve', manual: true, points: [{ x: 150, y: 600 }] },
+                { id: 'F', fromPoint: { x: 300, y: 500 }, fromOn: { edge: 'L', t: 1, end: true }, toPoint: { x: 300, y: 700 } },
+            ],
+        });
+        expect(JSON.parse(text).version).toBe(3);
+        // この版の書き出し: 曲がり点の線には書いたときの両端（pointsEnds）・線の端に付けた端の印（end）
+        // （hash = 書いたときの点の指紋 — 2026-12-11 レビューで足した）
+        expect(JSON.parse(text).edges[1].pointsEnds).toEqual({ from: { x: 0, y: 500 }, to: { x: 300, y: 500 }, hash: expect.any(String) });
+        expect(JSON.parse(text).edges[2].fromOn).toMatchObject({ edge: 'L', t: 1, end: true });
+        const r17 = RC17.parseCanvas(text);
+        expect(r17).toMatchObject({ ok: true, readOnly: false });
+        expect(RC17.serializeCanvas(r17.canvas)).toBe(text);
+        RC17.updateEdge(r17.canvas, 'L', { label: 'x' });
+        RC17.moveItems(r17.canvas, ['b'], 0, 30);
+        const back = CM.parseCanvas(RC17.serializeCanvas(r17.canvas)).canvas;
+        expect(back.edges.find((e: any) => e.id === 'm')).toMatchObject({ manual: true, points: manualLine.points });
+        expect(back.edges.find((e: any) => e.id === 'L')).toMatchObject({ manual: true, route: 'curve', points: [{ x: 150, y: 600 }], label: 'x' });
+        expect(back.edges.find((e: any) => e.id === 'F').fromOn).toEqual({ edge: 'L', t: 1, end: true });
+        expect(pathOf(back, 'L').kind).toBe('spline');   // この版で開くと手動の曲線（曲がり点を通る）で描く
+        // 相手の線を rc.17 で消す: 付いていた線は点の端として残る（rc.17 は fromOn を知らない欄として残す — この版で読むと相手の線が無いので点）
+        RC17.removeEdges(r17.canvas, ['L']);
+        const back2 = CM.parseCanvas(RC17.serializeCanvas(r17.canvas)).canvas;
+        expect(back2.edges.find((e: any) => e.id === 'F')).toMatchObject({ fromPoint: { x: 300, y: 500 }, toPoint: { x: 300, y: 700 } });
+    });
+
+    test('CBP-AC-1: 古い版で向きを反対にした線（rc.9 = from / to だけ・rc.17 = 端の欄も — 曲がり点の並びは元のまま）は、この版で開くと点の並びを反対に直す（この版で反対にしたのと同じ形）。古い版で両端を同じだけ動かした線（両端の図形・点の端の線ごと）は点も同じだけ・片方の端だけなら点はその場', () => {
+        const text = savedByThisVersion({ version: 1, id: 'c', title: 'T', items, edges: [manualLine] });
+        const mine = CM.parseCanvas(text).canvas;
+        CM.reverseEdges(mine, ['m']);
+        const want = pathOf(mine, 'm');
+        // rc.9 で反対にする
+        const r9 = RC9.parseCanvas(text);
+        RC9.reverseEdges(r9.canvas, ['m']);
+        const b9 = CM.parseCanvas(RC9.serializeCanvas(r9.canvas)).canvas;
+        expect(b9.edges[0]).toMatchObject({ from: 'b', to: 'a', points: [{ x: 280, y: 250 }, { x: 280, y: 50 }] });
+        expect(pathOf(b9, 'm')).toEqual(want);
+        // rc.17 で両端の図形を動かしてから反対にする
+        const r17 = RC17.parseCanvas(text);
+        RC17.moveItems(r17.canvas, ['a', 'b'], 40, 30);
+        RC17.reverseEdges(r17.canvas, ['m']);
+        const b17 = CM.parseCanvas(RC17.serializeCanvas(r17.canvas)).canvas;
+        expect(b17.edges[0]).toMatchObject({ from: 'b', to: 'a', points: [{ x: 320, y: 280 }, { x: 320, y: 80 }] });
+        // rc.17 で点の端の手動の線を線ごと動かす（moveEdges — 点は動かさない）→ この版で開くと点も一緒に動いている
+        const free = savedByThisVersion({ version: 3, id: 'f', title: '', items: [], edges: [{ id: 'p', fromPoint: { x: 0, y: 0 }, toPoint: { x: 300, y: 0 }, manual: true, points: [{ x: 150, y: 100 }] }] });
+        const f17 = RC17.parseCanvas(free);
+        RC17.moveEdges(f17.canvas, ['p'], 25, -10);
+        expect(CM.parseCanvas(RC17.serializeCanvas(f17.canvas)).canvas.edges[0]).toMatchObject({ fromPoint: { x: 25, y: -10 }, points: [{ x: 175, y: 90 }] });
+        // rc.17 で片方の端だけ（端の丸 — setEdgeEnd）を動かす → 点はその場
+        const f17b = RC17.parseCanvas(free);
+        RC17.setEdgeEnd(f17b.canvas, 'p', 'to', { point: { x: 500, y: 200 } });
+        expect(CM.parseCanvas(RC17.serializeCanvas(f17b.canvas)).canvas.edges[0].points).toEqual([{ x: 150, y: 100 }]);
+        // rc.17 で反対にした点の端の線（端の点が入れ替わる — 位置で見分ける）
+        const f17c = RC17.parseCanvas(free);
+        RC17.reverseEdges(f17c.canvas, ['p']);
+        const fr = CM.parseCanvas(RC17.serializeCanvas(f17c.canvas)).canvas.edges[0];
+        expect(fr).toMatchObject({ fromPoint: { x: 300, y: 0 }, toPoint: { x: 0, y: 0 }, points: [{ x: 150, y: 100 }] });
     });
 });

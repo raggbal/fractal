@@ -162,9 +162,11 @@ note); a sidebar update during an edge drag; the drag in a window too narrow for
 The E2E specs open real windows (they take focus), so they are not part of the normal `npm test`: the root
 `playwright.config.ts` selects them only when the command line names `test/e2e-electron-app`.
 
-Out of scope for now (not wired or not verified): S3 sync and translation (no AWS settings here — the Tools
-tab shows the extension's "AWS credentials not set"), drawio in an external editor, auto update, signing,
-Windows. PDF export is the extension's own (headless Chrome / Edge `--print-to-pdf`, found on the machine);
+Out of scope for now (not wired or not verified): translation, drawio in an external editor, auto update, signing,
+Windows. S3 sync and its auto sync (spec 20261211-1506-s3-auto-sync) run the extension's own code with the AWS
+settings of the settings screen (ADRL-0141 — AWS section, also `fractal.s3AutoSync` / `fractal.s3AutoSyncDelay`);
+they are not covered by these E2E specs (the unit tests drive the same provider code; two-machine use is checked
+by hand). Auto sync messages wait until the note is shown in the window you work in (no message box). PDF export is the extension's own (headless Chrome / Edge `--print-to-pdf`, found on the machine);
 it worked once by hand but is not covered by the tests.
 VS Code's standalone .md / .out editors do not exist here: "open in a VS Code tab" opens the item inside its
 note when it can, else with the OS app (spec D6).

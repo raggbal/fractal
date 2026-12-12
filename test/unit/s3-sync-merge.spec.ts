@@ -494,6 +494,117 @@ test.describe('S3M-AC-2 両方が変えたものを混ぜる・両方残す・�
         expect(r.merged).toBe(1);
     });
 
+    test('CLL-AC-1 canvas: 線に付く端（fromOn / toOn — spec 20261211-1333-canvas-line-to-line）も線の欄として id ごとに混ざり、混ぜた後もつながりの位置（点は相手の線から）', async () => {
+        const withLines = (mutate?: (c: any) => void) => canvasDoc((c) => {
+            CM.addEdge(c, null, null, { id: 'L', fromPoint: { x: 600, y: 0 }, toPoint: { x: 600, y: 400 }, toEnd: 'none' });
+            CM.addEdge(c, null, null, { id: 'M', fromOn: { edge: 'L', t: 0.25 }, toPoint: { x: 900, y: 100 } });
+            if (mutate) { mutate(c); }
+        });
+        const { a, b } = await bothSynced({ 'board.canvas': withLines() });
+        // B: M の付いた端を L の別の所へ付け直す。A: M にラベル
+        b.write('board.canvas', withLines((c) => { CM.setEdgeEnd(c, 'M', 'from', { on: { edge: 'L', t: 0.75 } }); }));
+        await b.sync();
+        a.write('board.canvas', withLines((c) => { CM.updateEdge(c, 'M', { label: 'A' }); }));
+        const r = (await a.sync()).result;
+        expect(r.merged).toBe(1);
+        const m = CM.parseCanvas(a.read('board.canvas')).canvas.edges.find((e: any) => e.id === 'M');
+        expect(m).toEqual({ id: 'M', fromPoint: { x: 600, y: 300 }, toPoint: { x: 900, y: 100 }, label: 'A', fromOn: { edge: 'L', t: 0.75 } });
+        expect(JSON.parse(a.read('board.canvas')!).version).toBe(3);
+        await b.sync();
+        expect(b.read('board.canvas')).toBe(a.read('board.canvas'));
+    });
+
+    test('CLL-AC-1 canvas: 線の両端（8 欄）は 1 つのまとまりとして混ざり、線に付いた端の点（相手の線から求め直すだけの値）は変えたことに数えない — 手元で相手の線を動かし、S3 で付いた線の向きを反対にした・端を外した・線を消したとき、線が壊れず・外した所も消えず・消した線が戻らない（2026-12-11 レビュー）', async () => {
+        const withLines = (mutate?: (c: any) => void) => canvasDoc((c) => {
+            CM.addEdge(c, null, null, { id: 'L', fromPoint: { x: 100, y: 500 }, toPoint: { x: 100, y: 900 }, toEnd: 'none' });
+            CM.addEdge(c, null, null, { id: 'M', fromOn: { edge: 'L', t: 0.25 }, toPoint: { x: 500, y: 600 } });
+            if (mutate) { mutate(c); }
+        });
+        /** 1 回の操作（webview の change() と同じ — 線に付いた端を決め直す） */
+        const op = (c: any, fn: () => void) => { const base = CM.captureLineEnds(c); fn(); CM.settleLineEnds(c, base); };
+        const moveL = (c: any) => op(c, () => { CM.moveEdges(c, ['L'], 300, 0); });
+        const edgeIn = (text: string | null, id: string) => CM.parseCanvas(text).canvas.edges.find((e: any) => e.id === id) || null;
+        const run = async (theirs: (c: any) => void) => {
+            const { a, b } = await bothSynced({ 'board.canvas': withLines() });
+            b.write('board.canvas', withLines((c) => { op(c, () => theirs(c)); }));   // S3 の側
+            await b.sync();
+            a.write('board.canvas', withLines(moveL));                               // 手元: 相手の線 L を右へ 300
+            const r = (await a.sync()).result;
+            expect(r.merged).toBe(1);
+            expect(r.keptBoth).toBe(0);
+            await b.sync();
+            expect(b.read('board.canvas')).toBe(a.read('board.canvas'));
+            return a.read('board.canvas');
+        };
+        // S3 で M の向きを反対にした: 反対にした M（始点 = 点の端 (500, 600)、終点 = 動いた L の上）— L の元の位置へ向かう線にならない
+        let text = await run((c) => { CM.reverseEdges(c, ['M']); });
+        expect(edgeIn(text, 'M')).toEqual({ id: 'M', fromPoint: { x: 500, y: 600 }, toPoint: { x: 400, y: 600 }, toOn: { edge: 'L', t: 0.25 } });
+        expect(edgeIn(text, 'L')).toMatchObject({ fromPoint: { x: 400, y: 500 }, toPoint: { x: 400, y: 900 } });
+        // S3 で M の付いた端を何も無い所 (50, 1200) へ外した: 外した所のまま（手元の求め直した点で上書きしない）
+        text = await run((c) => { CM.setEdgeEnd(c, 'M', 'from', { point: { x: 50, y: 1200 } }); });
+        expect(edgeIn(text, 'M')).toEqual({ id: 'M', fromPoint: { x: 50, y: 1200 }, toPoint: { x: 500, y: 600 } });
+        // S3 で M を消した: 手元は M の点を求め直しただけ（変えていない）— 消したまま
+        text = await run((c) => { CM.removeEdges(c, ['M']); });
+        expect(edgeIn(text, 'M')).toBeNull();
+        expect(edgeIn(text, 'L')).toMatchObject({ fromPoint: { x: 400, y: 500 } });
+    });
+
+    test('CBP-AC-3 canvas: 線の曲がり点（points — spec 20261211-1925-canvas-line-bend-points D5）は変えた側の点を、その側の両端と一緒に混ぜる — 片方が向きを反対にし、もう片方が曲がり点・両端の図形を動かしても、反対にした線に動かした点が付く（ジグザグにならない — どちら向きの組み合わせでも）。両端の動きに付いていっただけの点・決め直しただけの割合 t は変えたことに数えない — 片方が消した線を、もう片方が両端の図形を動かした・相手の線を伸ばしただけで戻さない（2026-12-11 レビュー）', async () => {
+        const items = [
+            { id: 'a', type: 'shape', x: 0, y: 0, w: 160, h: 100, text: 'a', color: 'blue', shape: 'rect' },
+            { id: 'b', type: 'shape', x: 600, y: 0, w: 160, h: 100, text: 'b', color: 'blue', shape: 'rect' },
+        ];
+        const doc = (edges: any[], mutate?: (c: any) => void) => {
+            const c = CM.fromObject({ version: 3, id: 'cvb', title: 'B', items, edges }).canvas;
+            if (mutate) { const base = CM.captureLineEnds(c); mutate(c); CM.settleLineEnds(c, base); }   // 1 回の操作（webview の change と同じ）
+            return CM.serializeCanvas(c);
+        };
+        const L = { id: 'L', from: 'a', to: 'b', route: 'elbow', manual: true, points: [{ x: 300, y: 50 }, { x: 300, y: 250 }, { x: 500, y: 250 }, { x: 500, y: 50 }] };
+        const reverse = (c: any) => { CM.reverseEdges(c, ['L']); };
+        const moveSeg = (c: any) => { CM.setEdgePoints(c, 'L', [{ x: 300, y: 50 }, { x: 300, y: 320 }, { x: 500, y: 320 }, { x: 500, y: 50 }]); };
+        const moveBoth = (c: any) => { CM.moveItems(c, ['a', 'b'], 0, 200); };
+        const run = async (edges: any[], ours: (c: any) => void, theirs: (c: any) => void) => {
+            const { a, b } = await bothSynced({ 'bend.canvas': doc(edges) });
+            b.write('bend.canvas', doc(edges, theirs));
+            await b.sync();
+            a.write('bend.canvas', doc(edges, ours));
+            const r = (await a.sync()).result;
+            await b.sync();
+            expect(b.read('bend.canvas')).toBe(a.read('bend.canvas'));
+            return { r, c: CM.parseCanvas(a.read('bend.canvas')).canvas };
+        };
+        const lineOf = (c: any) => c.edges.find((e: any) => e.id === 'L') || null;
+        const pathOf = (c: any) => CM.edgeGeometries(c, { visibleOnly: true }).L.pts;
+        // 反対にする × 曲がり点を動かす（どちら向きでも）: b → a の線に、動かした段（y = 320）
+        for (const [ours, theirs] of [[moveSeg, reverse], [reverse, moveSeg]]) {
+            const { r, c } = await run([L], ours, theirs);
+            expect(r.merged).toBe(1);
+            expect(lineOf(c)).toMatchObject({ from: 'b', to: 'a', points: [{ x: 500, y: 50 }, { x: 500, y: 320 }, { x: 300, y: 320 }, { x: 300, y: 50 }] });
+            // b の左の辺から動かした段を通って a の右の辺へ（自分と交わらない直角の線）
+            expect(pathOf(c)).toEqual([{ x: 600, y: 50 }, { x: 500, y: 50 }, { x: 500, y: 320 }, { x: 300, y: 320 }, { x: 300, y: 50 }, { x: 160, y: 50 }]);
+        }
+        // 反対にする × 両端の図形を動かす（どちら向きでも）: 図形は下へ 200、点もその分（反対の並び）
+        for (const [ours, theirs] of [[moveBoth, reverse], [reverse, moveBoth]]) {
+            const { c } = await run([L], ours, theirs);
+            expect(lineOf(c)).toMatchObject({ from: 'b', to: 'a', points: [{ x: 500, y: 250 }, { x: 500, y: 450 }, { x: 300, y: 450 }, { x: 300, y: 250 }] });
+            expect(c.items.map((i: any) => i.y)).toEqual([200, 200]);
+        }
+        // 片方が消し、もう片方が両端の図形を動かしただけ（点は付いていっただけ）: 消したまま。自動の線の覚えた点も同じ
+        for (const edge of [L, { id: 'L', from: 'a', to: 'b', route: 'elbow', points: [{ x: 380, y: 50 }] }]) {
+            const { c } = await run([edge], moveBoth, (x: any) => { CM.removeEdges(x, ['L']); });
+            expect(lineOf(c)).toBeNull();
+        }
+        // 片方が線 M を消し、もう片方が M の付いた相手の線 N の終点を伸ばしただけ（M の割合 t を決め直しただけ）: 消したまま
+        const chain = [
+            { id: 'N', fromPoint: { x: 1000, y: 0 }, toPoint: { x: 1000, y: 400 }, toEnd: 'none' },
+            { id: 'M', fromPoint: { x: 1000, y: 200 }, fromOn: { edge: 'N', t: 0.5 }, toPoint: { x: 1300, y: 200 } },
+        ];
+        const extend = (x: any) => { CM.setEdgeEnd(x, 'N', 'to', { point: { x: 1000, y: 800 } }); };
+        const { c: cc } = await run(chain, extend, (x: any) => { CM.removeEdges(x, ['M']); });
+        expect(cc.edges.map((e: any) => e.id)).toEqual(['N']);
+        expect(cc.edges[0].toPoint).toEqual({ x: 1000, y: 800 });
+    });
+
     test('S3M-AC-2 画像: 両方が変えたら S3 の版を元の名前に、手元の版を「(conflict 日時)」の写しにして両方に置く', async () => {
         const { fake, a, b } = await bothSynced({ 'images/pic.png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 1]) });
         b.write('images/pic.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 2, 2]));
@@ -683,7 +794,9 @@ test.describe('S3M-AC-3 条件付き書き込み・取り直して混ぜ直す�
         expect(fake.objects.has(PREFIX + 'locked.md')).toBe(false);
     });
 
-    test('S3M-AC-3 前回の同期のあとに多くのファイルが消えていたら、消す前に確かめる（戻す・そのまま・消す）', async () => {
+    // spec 20261211-1506-s3-auto-sync D5 / ADR-0019: 件数（10 件以上かつ 30% 以上・3 件以上かつ半分以上）では確かめない — 基準のファイルが片側で
+    // 全部消えた・outline.note が消えたときだけ（件数で確かめないことは test/unit/s3-auto-sync.spec.ts の S3A-AC-2）
+    test('S3M-AC-3 S3A-AC-2 基準のファイルが片側で全部消えていたら、消す前に確かめる（戻す・そのまま・消す）', async () => {
         const files: Record<string, string> = {};
         for (let i = 0; i < 12; i++) files[`n${i}.md`] = `note ${i}\n`;
         const { fake, a, b } = await bothSynced(files);
@@ -707,7 +820,7 @@ test.describe('S3M-AC-3 条件付き書き込み・取り直して混ぜ直す�
         const r3 = (await b.sync({ confirmDeletes: async () => 'delete' })).result;
         expect(r3.deleted).toBe(12);
         expect(b.trashed.length).toBe(12);
-        // 少しだけなら確かめない
+        // 全部でなければ確かめない
         const s = await bothSynced({ 'x.md': 'x\n', 'y.md': 'y\n' });
         s.b.remove('x.md');
         let askedSmall = false;
@@ -1348,7 +1461,7 @@ test.describe('S3M-AC-3 削除の権限・ゴミ箱・読めないフォルダ�
         expect(fake.keys()).toEqual(all.map((k) => PREFIX + k));
     });
 
-    test('S3M-AC-3 基準のファイルが片側で全部消えた・outline.note が消えたときは、件数が少なくても消す前に確かめる', async () => {
+    test('S3M-AC-3 S3A-AC-2 基準のファイルが片側で全部消えた・outline.note が消えたときは、件数が少なくても消す前に確かめる', async () => {
         const { fake, a } = await bothSynced({ 'x.md': 'x\n', 'y.md': 'y\n' });
         a.remove('x.md');
         a.remove('y.md');

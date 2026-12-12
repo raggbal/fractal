@@ -128,7 +128,10 @@ export function getOutlinerWebviewContent(
     // Load outliner scripts
     const outlinerCellScript = fs.readFileSync(
         path.join(__dirname, 'webview', 'outliner-cell.js'), 'utf8');
+    // spec 20261211-1033-db-relations-two-way: DB リンク（双方向）のつながりの正典（window.OutlineRelationsCore）を outliner-model.js の前に
+    //（Notes の notesWebviewContent.ts と同じ。ハーネス build-standalone-outliner.js にも登録）
     const outlinerModelScript = fs.readFileSync(
+        path.join(__dirname, 'shared', 'outline-relations-core.js'), 'utf8') + '\n' + fs.readFileSync(
         path.join(__dirname, 'webview', 'outliner-model.js'), 'utf8');
     const outlinerSearchScript = fs.readFileSync(
         path.join(__dirname, 'webview', 'outliner-search.js'), 'utf8');

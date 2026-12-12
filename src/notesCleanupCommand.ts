@@ -12,6 +12,10 @@
  *   - 候補を出さなかった note と理由は一覧の先頭に出す（黙って省かない）。md（ページ）は既定で選ばない（CEN-11 — ユーザーの md かもしれない）
  *   - 消す直前に note ごとに数え直し（ほかの note からの参照も集め直す）、その時点でも候補のものだけを OS のゴミ箱へ移す（GEN-3）。
  *     選ばなかった候補は残るので、それが使う画像・添付も使用中として数え直す
+ *
+ * spec 20261211-1033-db-relations-two-way D5: DB リンクの「見つからない組」（どちらかのノードが無いつながり — 見つからなくなってからの
+ * 長さに関わらず）も一覧に出し、その場で消せる（つながりごとに 1 行。消す直前に数え直し、そのときも見つからない組だけ —
+ * 正典 outline-relations の findDanglingPairs / removeDanglingPairs）。中間のファイルが読めない note は組を出さない（理由を出す）
  */
 
 import * as vscode from 'vscode';
@@ -24,6 +28,8 @@ import {
 import type { CensusOptions, CrossNoteReferences } from './shared/cleanup-core';
 import { OutlinerClipboardStore } from './shared/outliner-clipboard-store';
 import { describeSkipReason } from './shared/cleanup-reasons';
+import { findDanglingPairs, removeDanglingPairs, DanglingRelation, DanglingPick } from './shared/outline-relations';
+import { emitRelationsChanged } from './shared/outline-relations-host';
 import { t } from './i18n/messages';
 
 // Re-export for backward compatibility
@@ -53,7 +59,15 @@ export interface CleanupCandidate {
 /** 1 note の結果（VS Code の側の判定 — 保存していないエディタ — を足したもの） */
 interface NoteScanForUi extends NoteCleanupScan {
     unsaved: string[];
+    /** DB リンクの見つからない組（つながりごと — spec 20261211-1033 D5） */
+    dangling: DanglingRelation[];
+    /** 中間のファイル（outline.relations）が読めない（組は出さない） */
+    relationsBroken?: boolean;
 }
+
+/** 一覧の 1 行の選んだもの（ファイル / DB リンクのつながりの見つからない組） */
+/** 選んだもの。DB リンクの見つからない組は、一覧に出した組（dangling — 消すのはその中で、消す直前にも見つからない組だけ — GEN-3） */
+interface CleanupPick { noteDir: string; candidate?: CleanupCandidate; dangling?: DanglingPick }
 
 function fill(template: string, vars: Record<string, string | number>): string {
     let s = template;
@@ -66,6 +80,7 @@ export { describeSkipReason };
 
 function skipReasonsOf(s: NoteScanForUi): string[] {
     const out: string[] = [];
+    if (s.relationsBroken) { out.push(t('cleanupReasonRelationsUnreadable')); }
     if (s.unsaved.length > 0) {
         out.push(fill(t('cleanupReasonUnsavedEditor'), { name: s.unsaved.map((p) => path.relative(s.noteDir, p) || path.basename(p)).join(', ') }));
     }
@@ -115,9 +130,26 @@ async function scanForUi(noteDir: string, opts: CensusOptions): Promise<NoteScan
         console.warn(`[Fractal] Failed to scan ${noteDir}:`, e);
         scan = { noteDir, candidates: [], skipped: [{ kind: 'folder-unreadable', path: noteDir, detail: String((e as Error)?.message || e) }], excluded: [] };
     }
+    // spec 20261211-1033 D5: DB リンクの見つからない組（.out を disk で数える — 保存待ちは flush 済み）
+    let dangling: DanglingRelation[] = [];
+    let relationsBroken = false;
+    try {
+        const d = findDanglingPairs(noteDir);
+        relationsBroken = d.status === 'broken';
+        dangling = d.relations;
+    } catch (e) {
+        console.warn(`[Fractal] Failed to check DB links in ${noteDir}:`, e);
+    }
     const unsaved = unsavedDocsUnder(noteDir);
-    // 保存していない変更がある note は数えない（D6 — 消す前に書き出せない変更）
-    return unsaved.length > 0 ? { ...scan, candidates: [], unsaved } : { ...scan, unsaved };
+    // 保存していない変更がある note は数えない（D6 — 消す前に書き出せない変更。保存していない .out のノードは disk に無い）
+    return unsaved.length > 0
+        ? { ...scan, candidates: [], unsaved, dangling: [], relationsBroken }
+        : { ...scan, unsaved, dangling, relationsBroken };
+}
+
+/** つながりの 1 行の名前（「アウトライン.列」⇄「アウトライン.列」） */
+function danglingSideLabel(s: DanglingRelation['a']): string {
+    return s.columnName ? `${s.title}.${s.columnName}` : s.title;
 }
 
 async function flush(ctx: NotesCleanupContext): Promise<void> {
@@ -148,7 +180,7 @@ async function censusOptionsFor(ctx: NotesCleanupContext, targets: string[]): Pr
 
 /** ほかの note からの参照を集められなかったときの 1 note の結果（候補を出さない — D4） */
 function crossNoteFailedScan(noteDir: string): NoteScanForUi {
-    return { noteDir, candidates: [], skipped: [{ kind: 'other-notes-unreadable', path: noteDir }], excluded: [], unsaved: [] };
+    return { noteDir, candidates: [], skipped: [{ kind: 'other-notes-unreadable', path: noteDir }], excluded: [], unsaved: [], dangling: [] };
 }
 
 export async function runNotesCleanup(ctx: NotesCleanupContext): Promise<void> {
@@ -183,8 +215,8 @@ export async function runNotesCleanup(ctx: NotesCleanupContext): Promise<void> {
     );
     if (result.cancelled) { return; }
 
-    const skippedNotes = result.scans.filter((s) => s.skipped.length > 0 || s.unsaved.length > 0);
-    const withCandidates = result.scans.filter((s) => s.candidates.length > 0);
+    const skippedNotes = result.scans.filter((s) => s.skipped.length > 0 || s.unsaved.length > 0 || s.relationsBroken);
+    const withCandidates = result.scans.filter((s) => s.candidates.length > 0 || s.dangling.length > 0);
 
     if (skippedNotes.length > 0) {
         // 候補を出さなかった note は黙って省かない（一覧の先頭にも出す）
@@ -209,9 +241,12 @@ export async function runNotesCleanup(ctx: NotesCleanupContext): Promise<void> {
 async function showCleanupQuickPickGrouped(
     scans: NoteScanForUi[],
     skippedNotes: NoteScanForUi[]
-): Promise<Array<{ noteDir: string; candidate: CleanupCandidate }> | null> {
+): Promise<CleanupPick[] | null> {
     interface CleanupQuickPickItem extends vscode.QuickPickItem {
         candidate?: CleanupCandidate;
+        /** DB リンクのつながり（一覧に出したその見つからない組を消す — spec 20261211-1033 D5） */
+        danglingRelId?: string;
+        danglingPairs?: Array<{ a: string; b: string }>;
         noteDir?: string;
         info?: boolean;
     }
@@ -248,9 +283,21 @@ async function showCleanupQuickPickGrouped(
             });
             totalBytes += c.sizeBytes;
         }
+        // spec 20261211-1033 D5: DB リンクの見つからない組（つながりごとに 1 行）。画像・添付と同じく選んだ状態で出す（ユーザー確認 2026-12-11。
+        // さっき消したばかりの行・ゴミ箱へ移しただけの .out の組も入るので、残したいものはここで外す — 消すのは一覧に出した組だけ）
+        for (const d of scan.dangling) {
+            items.push({
+                label: `$(link) ${fill(t('cleanupDanglingPairsItem'), { a: danglingSideLabel(d.a), b: danglingSideLabel(d.b), count: d.pairs.length })}`,
+                detail: t('cleanupDanglingPairsDetail'),
+                picked: true,
+                danglingRelId: d.relId,
+                danglingPairs: d.pairs.map((p) => ({ a: p.a, b: p.b })),
+                noteDir: scan.noteDir,
+            });
+        }
     }
 
-    const candidateItems = items.filter((i) => i.candidate);
+    const candidateItems = items.filter((i) => i.candidate || i.danglingRelId);
     const quickPick = vscode.window.createQuickPick<CleanupQuickPickItem>();
     quickPick.title = fill(t('cleanupQuickPickTitle'), { count: candidateItems.length, notes: scans.length, size: formatBytes(totalBytes) });
     quickPick.placeholder = t('cleanupQuickPickPlaceholder');
@@ -270,7 +317,7 @@ async function showCleanupQuickPickGrouped(
 
     return new Promise((resolve) => {
         let done = false;
-        const finish = (v: Array<{ noteDir: string; candidate: CleanupCandidate }> | null) => {
+        const finish = (v: CleanupPick[] | null) => {
             if (done) { return; }
             done = true;
             resolve(v);
@@ -288,9 +335,11 @@ async function showCleanupQuickPickGrouped(
         });
 
         quickPick.onDidAccept(() => {
-            const selected = quickPick.selectedItems
-                .filter((i) => i.candidate && i.noteDir)
-                .map((i) => ({ noteDir: i.noteDir as string, candidate: i.candidate as CleanupCandidate }));
+            const selected: CleanupPick[] = quickPick.selectedItems
+                .filter((i) => (i.candidate || i.danglingRelId) && i.noteDir)
+                .map((i) => (i.candidate
+                    ? { noteDir: i.noteDir as string, candidate: i.candidate as CleanupCandidate }
+                    : { noteDir: i.noteDir as string, dangling: { relId: i.danglingRelId as string, pairs: i.danglingPairs || [] } }));
             quickPick.hide();
             finish(selected.length > 0 ? selected : null);
         });
@@ -311,7 +360,7 @@ async function showCleanupQuickPickGrouped(
  * 選ばなかった候補は残るので、それが使う画像・添付も使用中として数え直す（残る md が指す画像を消さない）
  */
 async function applyCleanup(
-    selected: Array<{ noteDir: string; candidate: CleanupCandidate }>,
+    selected: CleanupPick[],
     firstScans: NoteScanForUi[],
     ctx: NotesCleanupContext,
 ): Promise<void> {
@@ -319,16 +368,38 @@ async function applyCleanup(
     let failCount = 0;
     let keptCount = 0;
     let totalBytes = 0;
+    let pairsRemoved = 0;
 
     const byNote = new Map<string, CleanupCandidate[]>();
+    const danglingByNote = new Map<string, DanglingPick[]>();
     for (const s of selected) {
-        const arr = byNote.get(s.noteDir) ?? [];
-        arr.push(s.candidate);
-        byNote.set(s.noteDir, arr);
+        if (s.candidate) {
+            const arr = byNote.get(s.noteDir) ?? [];
+            arr.push(s.candidate);
+            byNote.set(s.noteDir, arr);
+        } else if (s.dangling) {
+            const arr = danglingByNote.get(s.noteDir) ?? [];
+            arr.push(s.dangling);
+            danglingByNote.set(s.noteDir, arr);
+        }
     }
 
     await flush(ctx);
-    const freshOpts = await censusOptionsFor(ctx, Array.from(byNote.keys()));
+    // spec 20261211-1033 D5: DB リンクの見つからない組（一覧に出した組のうち、消す直前に数え直しても見つからない組だけ — removeDanglingPairs）。
+    // 保存していない変更がある note は消さない（そのノードは disk に無い）
+    for (const [noteDir, picks] of danglingByNote) {
+        if (unsavedDocsUnder(noteDir).length > 0) { keptCount += picks.length; continue; }
+        try {
+            const r = removeDanglingPairs(noteDir, picks);
+            if (!r.ok) { failCount += picks.length; continue; }
+            pairsRemoved += r.removed;
+            if (r.removed > 0) { emitRelationsChanged(noteDir); }
+        } catch (e) {
+            failCount += picks.length;
+            console.error('[Fractal] Failed to remove DB links to missing rows:', noteDir, e);
+        }
+    }
+    const freshOpts = byNote.size > 0 ? await censusOptionsFor(ctx, Array.from(byNote.keys())) : null;
 
     for (const [noteDir, picked] of byNote) {
         if (!freshOpts) {
@@ -365,7 +436,8 @@ async function applyCleanup(
         }
     }
 
-    const parts = [fill(t('cleanupDone'), { count: successCount, size: formatBytes(totalBytes) })];
+    const parts = (byNote.size > 0 || danglingByNote.size === 0) ? [fill(t('cleanupDone'), { count: successCount, size: formatBytes(totalBytes) })] : [];
+    if (danglingByNote.size > 0) { parts.push(fill(t('cleanupDanglingPairsDone'), { count: pairsRemoved })); }
     if (keptCount > 0) { parts.push(fill(t('cleanupKept'), { count: keptCount })); }
     if (failCount > 0) { parts.push(fill(t('cleanupFailed'), { count: failCount })); }
     const message = parts.join(' ');

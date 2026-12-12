@@ -495,3 +495,57 @@ test.describe('Shift でまっすぐにする（spec 20261208-1204-canvas-shift-
         expect(await sorted()).toEqual({ items: ['a'], edges: [] });
     });
 });
+
+/**
+ * spec 20261211-1333-canvas-line-to-line D2: Shift の角度の吸い付き（この spec の D3）と、線を線につなぐの組み合わせ — もう片方の端から角度を
+ * そろえた向きの直線が相手の線と交わる所に付く（相手が斜め・曲線でも）。交わる所が近くに無ければ角度が先（線には付けない）
+ */
+test.describe('Shift で角度をそろえて線につなぐ（spec 20261211-1333-canvas-line-to-line D2）', () => {
+    const free = (id: string, from: P, to: P, extra: Record<string, unknown> = {}) => ({ id, fromPoint: from, toPoint: to, toEnd: 'none', ...extra });
+    const target = (page: Page) => page.locator('.canvas-edge--connect-target');
+
+    test('CLL-AC-2: Shift で線を引く・端の丸を動かすと、もう片方の端から 0°・45°・90° にそろえた直線が相手の線（斜め・曲線）と交わる所に付く（ポインタにいちばん近い所ではない）。交わる所が近くに無ければ線には付かない（角度が先）。端の丸は 1 回の undo', async ({ page }) => {
+        await setup(page, canvasOf([], [
+            free('d', { x: 300, y: 100 }, { x: 600, y: 500 }),
+            free('c', { x: 700, y: 100 }, { x: 900, y: 500 }, { route: 'curve' }),
+            { id: 'm', fromPoint: { x: 100, y: 200 }, toPoint: { x: 200, y: 200 } },
+        ], 3));
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 20, y: 20, scale: 1 }));
+        await page.locator('.canvas-root').focus();
+        await page.keyboard.press('l');
+        // (100, 300) から Shift で d の近く (452, 306) へ: 横（0°）にそろえた直線 y = 300 と d の交わる所 (450, 300) に付く
+        await dragWorld(page, { x: 100, y: 300 }, [{ x: 452, y: 306 }], { shift: true, holdAt: async (p) => { await expect(target(p)).toHaveCount(1); } });
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(4);
+        const e1 = (await doc(page)).edges[3];
+        expect(e1).toMatchObject({ fromPoint: { x: 100, y: 300 }, toPoint: { x: 450, y: 300 }, toOn: { edge: 'd', t: 0.5 } });
+        // 曲線: (800, 650) から Shift で上へ — 縦（90°）にそろえた直線 x = 800 と曲線の交わる所に付く（交わる所の 4px 下・3px 横を押す）
+        const hit = await page.evaluate(() => {
+            const w = window as any;
+            const g = w.CanvasRender.edgeGeometries(w.FractalCanvas.getDoc()).c;
+            return w.CanvasModel.edgeShapeRayHits(g, 800, 650, 0, -1)[0];
+        });
+        expect(hit).toBeTruthy();
+        await dragWorld(page, { x: 800, y: 650 }, [{ x: 803, y: hit.y + 4 }], { shift: true });
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(5);
+        const e2 = (await doc(page)).edges[4];
+        expect(e2.toOn.edge).toBe('c');
+        expect(e2.toPoint.x).toBeCloseTo(800, 6);   // 縦のまま
+        expect(e2.toPoint.y).toBeCloseTo(hit.y, 4);
+        const g2 = await geoOf(page, e2.id);
+        expect(g2.x1).toBe(g2.x2);
+        // 交わる所が近くに無い: (100, 560) から Shift で d のすぐそば (590, 486) へ — 横にそろえた直線 y = 560 は d と交わらない → 点（角度が先）
+        await dragWorld(page, { x: 100, y: 560 }, [{ x: 590, y: 486 }], { shift: true, holdAt: async (p) => { await expect(target(p)).toHaveCount(0); } });
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(6);
+        expect((await doc(page)).edges[5]).toEqual({ id: expect.any(String), fromPoint: { x: 100, y: 560 }, toPoint: { x: 590, y: 560 } });
+        // 端の丸: m の終点の丸を Shift で d の近く (378, 204) へ → 横にそろえた y = 200 と d の交わる所 (375, 200) に付く（1 回の undo）
+        await page.keyboard.press('Escape');
+        const mm = await edgeMid(page, 'm');
+        const ms = await screenOf(page, mm);
+        await page.mouse.click(ms.x, ms.y);
+        await dragElementTo(page, '.canvas-edge-handle[data-end="to"]', { x: 378, y: 204 }, { shift: true });
+        await expect.poll(async () => (await edgeOf(page, 'm')).toOn).toEqual({ edge: 'd', t: 0.25 });
+        expect((await edgeOf(page, 'm')).toPoint).toEqual({ x: 375, y: 200 });
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(() => edgeOf(page, 'm')).toEqual({ id: 'm', fromPoint: { x: 100, y: 200 }, toPoint: { x: 200, y: 200 } });
+    });
+});

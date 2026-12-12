@@ -32,8 +32,9 @@ import { resolveResourceRoots, findOutOfRangeImages } from './shared/resource-ro
 import { NotesMdMainManager } from './shared/notesMdMainManager';
 import { isViewerTarget, VIEWER_SIZE_LIMIT, viewerViewType } from './shared/viewer-target';
 import { buildInAppFileLinkForFolder } from './shared/viewer-inapp-link';
-import { s3Sync, s3RemoteDeleteAndUpload, s3LocalDeleteAndDownload, S3SyncConfig, S3SyncDeps, S3SyncProgress, s3SyncProgressText, s3SyncSummaryText, s3SyncErrorText, s3SkippedText } from './notes-s3-sync';
-import { pruneSyncBases, defaultSyncBaseRoot } from './s3-sync-base';
+import { s3Sync, s3RemoteDeleteAndUpload, s3LocalDeleteAndDownload, S3SyncConfig, S3SyncDeps, S3SyncProgress, s3SyncProgressText, s3SyncSummaryText, s3SyncErrorText, s3SkippedText, s3SyncBaseEstablished } from './notes-s3-sync';
+import { pruneSyncBases, defaultSyncBaseRoot, readNoteS3BucketPath, SyncBaseBusyError } from './s3-sync-base';
+import { S3AutoSyncScheduler, readAutoSyncSettings, createFsWatch, dirtyDocumentRelPaths, autoSyncPathKey, type AutoSyncNotice, type AutoSyncOutcome, type AutoSyncRunContext, type AutoSyncStatus, type AutoSyncWatchHandle, type HeldDeletes } from './s3-auto-sync';
 import { awsCredentialSource, awsErrorMessage, readAwsSettings, resolveAwsRegion } from './shared/aws-settings';
 import { awsErrorTexts } from './shared/translate-host';
 import { getTranslateLangs, onDidChangeTranslateLangs } from './shared/translate-langs';
@@ -50,6 +51,7 @@ import { safeResolveUnderDir, safeResolveUnderFolderRoot } from './shared/path-s
 import { removeMdAnchorAndEcho } from './shared/md-anchor-remove';
 import { linkedfdRootsOf, crossesLinkedfdBoundary } from './shared/linkedfd-boundary';
 import { dbLinkUrlOf } from './shared/outliner-dblink-host';
+import { onRelationsChanged, scheduleMissingRefresh } from './shared/outline-relations-host';
 import { transferMdWithAssets, noteCoords, mdCoords, makeTransferCoords, copyMdPasteAssets, generateUniqueFileNamePreserving, copyFileEntity, HtmlAssetOutcome } from './shared/paste-asset-handler';
 import { isHtmlFileName, htmlDestForNote } from './shared/html-asset-transfer';
 import { notifyHtmlAssetResults, notifyDropWithoutPath, queueHtmlAssetResults, queueDropWithoutPath } from './shared/html-asset-notify';
@@ -165,6 +167,11 @@ export async function runFolderViewTransfer<T>(
     }
 }
 
+/** spec 20261211-1506-s3-auto-sync D6: 自動同期の知らせを出す（ボタンの無い通知 — 聞かない） */
+function showS3AutoSyncNotice(n: AutoSyncNotice): void {
+    if (n.level === 'error') { void vscode.window.showErrorMessage(n.text); } else { void vscode.window.showWarningMessage(n.text); }
+}
+
 export class NotesEditorProvider {
     // 開いているパネルを追跡（folderPath → { panel, postMessage, fileManager, openPage }）
     private openPanels = new Map<string, {
@@ -174,6 +181,19 @@ export class NotesEditorProvider {
         openPage?: (filePath: string) => Promise<void>;
         /** spec 20261207-1323-cleanup-reference-safety D6: この panel の保存待ちの編集（webview の debounce・host の debounce）を disk へ書き出す */
         flushPendingSaves?: () => Promise<void>;
+        /**
+         * spec 20261211-1506-s3-auto-sync D4: 自動同期が手元に書いた・消したファイル（note からの relPath）を、外からの変更（MCP が書いたとき）と
+         * 同じ watcher の受け口で画面・ツリーへ出す（alsoTree = ツリーも読み直す — 同期の間に止めていた読み直し）
+         */
+        applySyncedFiles?: (relPaths: string[], alsoTree?: boolean) => void;
+        /**
+         * 同期（自動・手動）の間に止めた、watcher からのツリーの読み直し・自動同期が書いたファイル（2026-12-11 のレビュー — 同期の途中で台帳を
+         * 読み直すと、まだ届いていない md・.out の項目を syncStructureWithDisk が外して書き戻す）。同期が終わったら flushAfterSync で 1 回出す
+         */
+        syncDeferred?: { tree: boolean; note: boolean; files: Set<string> };
+        flushAfterSync?: () => void;
+        /** デスクトップ版: その note が出ていない間の自動同期の知らせ（出たときに出す — メッセージボックスにしない。D4） */
+        heldNotices?: Array<{ level: 'warning' | 'error'; text: string }>;
     }>();
 
     /**
@@ -249,6 +269,163 @@ export class NotesEditorProvider {
     private readonly s3SkipNotice = new Map<string, string>();
     public setFolderProvider(fp: { refresh(): void; getFolders(): string[]; getAllFolders(): string[]; getRegistryStates?(): Array<{ error?: string }> }): void {
         this.folderProvider = fp;
+    }
+
+    /**
+     * spec 20261211-1506-s3-auto-sync: S3 の自動同期の数え方（host の 1 か所 — VS Code の Notes とデスクトップ版は同じこのコードを動かす。
+     * L-20261027-mcp-mirror-drift）。初めて note を開いたときに作り、設定の変更を聞く
+     */
+    private s3AutoSync: S3AutoSyncScheduler | null = null;
+
+    private getS3AutoSync(): S3AutoSyncScheduler {
+        if (this.s3AutoSync) { return this.s3AutoSync; }
+        const scheduler = new S3AutoSyncScheduler({
+            settings: () => readAutoSyncSettings((k) => vscode.workspace.getConfiguration('fractal').get(k)),
+            bucketPath: (note) => readNoteS3BucketPath(note),
+            watch: (note, onChange, onError) => this.watchNoteFolderForAutoSync(note, onChange, onError),
+            runAuto: (note, ctx) => this.runS3AutoSync(note, ctx),
+            status: (note, st) => this.postS3AutoSyncStatus(note, st),
+            // D6: 聞かない（ボタンの無い通知 — デスクトップ版は toast。その note が出ていない間は持っておく — notifyS3AutoSync）
+            notify: (note, n) => this.notifyS3AutoSync(note, n),
+            t,
+            noteLabel: (note) => {
+                try { return this.openPanels.get(note)?.fileManager.getNoteTitle() || path.basename(note); } catch { return path.basename(note); }
+            },
+            // 2026-12-11 のレビュー: 同期の基準ができるまで自動同期はしない（最初の同期はボタン — 基準の無い同期は newer-wins）
+            established: (note, bucketPath) => s3SyncBaseEstablished(note, bucketPath),
+            // 同期の間に止めていた watcher からのツリーの読み直し・自動同期が書いたファイルを、同期が終わってから 1 回出す
+            runEnded: (note) => {
+                const entry = this.openPanels.get(note);
+                if (entry && entry.flushAfterSync) { entry.flushAfterSync(); }
+            },
+        });
+        this.s3AutoSync = scheduler;
+        // D1: 設定を変えたら（オン・オフ・秒数）見張りを張る・やめ、状態を出し直す（秒数は次の数え始めから使う）
+        try {
+            const sub = vscode.workspace.onDidChangeConfiguration((e) => {
+                if (e.affectsConfiguration('fractal.s3AutoSync') || e.affectsConfiguration('fractal.s3AutoSyncDelay')) { scheduler.refresh(); }
+            });
+            this.context.subscriptions.push(sub, { dispose: () => scheduler.dispose() });
+        } catch (e) {
+            console.warn('[Notes] S3 auto sync: could not listen to the settings:', e);
+        }
+        return scheduler;
+    }
+
+    /** fs.watch が見張れなくなった note（inotify の上限など — 張り直すときは VS Code の watcher にする） */
+    private readonly autoSyncNativeWatchFailed = new Set<string>();
+
+    /**
+     * 自動同期の見張り（D2）: Node の fs.watch（recursive — OS の仕組みで workspace の外でも上がる。ADRL-0084 と同じ）。張れない OS
+     * （recursive の無い古い Node の Linux）・張ったあとに見張れなくなった note では VS Code の watcher。見張れなくなったら onError
+     * （数え方が状態に出して張り直す — 2026-12-11 のレビュー）
+     */
+    private watchNoteFolderForAutoSync(
+        notePath: string,
+        onChange: (relPath: string | null) => void,
+        onError?: (err: unknown) => void,
+    ): AutoSyncWatchHandle | null {
+        if (!this.autoSyncNativeWatchFailed.has(notePath)) {
+            const native = createFsWatch(fs)(notePath, onChange, (e) => {
+                this.autoSyncNativeWatchFailed.add(notePath);
+                if (onError) { onError(e); }
+            });
+            if (native) { return native; }
+        }
+        try {
+            const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(notePath), '**/*'));
+            const relOf = (u: vscode.Uri) => onChange(path.relative(notePath, u.fsPath).split(path.sep).join('/'));
+            const subs = [w.onDidCreate(relOf), w.onDidChange(relOf), w.onDidDelete(relOf)];
+            return { dispose: () => { for (const d of subs) { d.dispose(); } w.dispose(); } };
+        } catch (e) {
+            console.warn('[Notes] S3 auto sync: could not watch the note folder:', e);
+            return null;
+        }
+    }
+
+    /** D6: 自動同期の状態を Notes のパネルへ（同期ボタンのそばに出す — focus は取らない） */
+    private postS3AutoSyncStatus(notePath: string, status: AutoSyncStatus): void {
+        const entry = this.openPanels.get(notePath);
+        if (!entry) { return; }
+        try { void entry.panel.webview.postMessage({ type: 'notesS3AutoSyncStatus', ...status }); } catch { /* 閉じた panel */ }
+    }
+
+    /**
+     * D6 の知らせ（聞かない — ボタンの無い通知）。デスクトップ版は、ボタンの無い通知も、作業中のウィンドウにその note が出ていない
+     * （最小化・隠した・ほかの note を見ている）とメッセージボックスになる（electron/src/main/ui.ts）— 人が操作していないときに走る自動同期が
+     * フォーカスを奪わないように、その note のパネルが作業中のウィンドウに出るまで持っておき、出たときに出す（D4 — 2026-12-11 のレビュー。
+     * そのときは toast）。閉じたら捨てる（状態は次に開いたときに出る）。VS Code は今のまま（右下の通知）
+     */
+    private notifyS3AutoSync(notePath: string, n: AutoSyncNotice): void {
+        if (!/fractal/i.test(String(vscode.env.appName || ''))) {
+            showS3AutoSyncNotice(n);
+            return;
+        }
+        const entry = this.openPanels.get(notePath);
+        if (!entry) { return; }
+        let active = false;
+        try { active = !!entry.panel.active; } catch { active = false; }
+        if (active) {
+            showS3AutoSyncNotice(n);
+            return;
+        }
+        if (!entry.heldNotices) { entry.heldNotices = []; }
+        entry.heldNotices.push(n);
+        if (entry.heldNotices.length > 5) { entry.heldNotices.splice(0, entry.heldNotices.length - 5); }   // 新しいものだけ残す
+    }
+
+    /**
+     * spec 20261211-1506-s3-auto-sync D4: 背景の同期（手動と同じ s3Sync — 写さない）。画面を止めない（sync-lock を出さない）・開き直さない
+     * （revertAndReinitNotePanel を呼ばない）・聞かない（VS Code のエディタで保存していない文書は飛ばす・D5 の確かめは「そのまま」にして
+     * 知らせる — ほかの変更は同期する）。同期の間に手元が変わったファイルは書かずに次へ（background — busySkipped）。取り込んだ変更は
+     * 外からの変更（MCP が書いたとき）と同じ watcher の受け口で、同期が終わってから画面・ツリーへ（runEnded → flushAfterSync → applySyncedFiles）。
+     * 同期の基準がまだ無ければ同期しない（数え方も確かめるが、念のため — 最初の同期はボタンで）
+     */
+    private async runS3AutoSync(folderPath: string, ctx: AutoSyncRunContext): Promise<AutoSyncOutcome> {
+        if (!s3SyncBaseEstablished(folderPath, ctx.bucketPath)) { return { status: 'needs-manual' }; }
+        const aws = readAwsSettings((k) => vscode.workspace.getConfiguration('fractal').get(k));
+        if (awsCredentialSource(aws) === 'invalid') { return { status: 'failed', reason: t('awsKeysIncomplete') }; }
+        const config: S3SyncConfig = { ...aws, bucketPath: ctx.bucketPath, localPath: folderPath };
+        const dirty = dirtyDocumentRelPaths(folderPath, vscode.workspace.textDocuments);
+        const written: string[] = [];
+        let held: HeldDeletes | null = null;
+        const deps: S3SyncDeps = {
+            trash: (absPath) => NotesFileManager.moveToTrash(absPath, false),
+            conflictLabel: t('s3SyncConflictLabel'),
+            background: true,
+            skip: dirty.size > 0 ? (rel) => dirty.has(autoSyncPathKey(rel)) : undefined,
+            onLocalWrite: (rel) => { ctx.recordLocalWrite(rel); written.push(rel); },
+            confirmDeletes: async (info) => {
+                held = { goneLocally: info.goneLocally, goneOnS3: info.goneOnS3 };
+                return 'skip';
+            },
+        };
+        try {
+            const result = await s3Sync(config, () => { /* 背景の同期は進捗を画面に出さない（状態だけ — D6） */ }, deps);
+            if (ctx.kind === 'open') { this.pruneS3SyncBases(folderPath); }
+            return { status: 'ok', result, heldDeletes: held };
+        } catch (e: unknown) {
+            if (e instanceof SyncBaseBusyError) { return { status: 'busy' }; }
+            return { status: 'failed', reason: s3SyncErrorText(e, t) ?? awsErrorMessage(e, awsErrorTexts()) };
+        } finally {
+            // 途中で止まっても、書いた分は画面へ — 同期が終わってから（runEnded → flushAfterSync。同期の途中で台帳を読み直さない）
+            const deferred = this.openPanels.get(folderPath)?.syncDeferred;
+            if (deferred) { for (const rel of written) { deferred.files.add(rel); } }
+        }
+    }
+
+    /** 使われなくなったとはっきり分かる同期の基準を消す（spec 20261207-1238-s3-sync-merge D1 — 失敗しても同期は終わっている） */
+    private pruneS3SyncBases(folderPath: string): void {
+        try {
+            const states = this.folderProvider?.getRegistryStates?.();
+            pruneSyncBases(defaultSyncBaseRoot(), {
+                registeredNotes: this.folderProvider?.getAllFolders() || [],
+                registryComplete: !!states && states.every((s) => !s.error),
+                keepNotes: [folderPath],
+            });
+        } catch (pruneErr) {
+            console.warn('[Notes] could not prune the S3 sync bases:', pruneErr);
+        }
     }
 
     /**
@@ -2454,15 +2631,10 @@ export class NotesEditorProvider {
                     `notesLastFile:${folderPath}`, filePath
                 );
             },
-            s3Sync: (bucketPath: string) => {
-                this.runS3Operation('s3Sync', bucketPath, sender, fileManager, folderPath);
-            },
-            s3RemoteDeleteAndUpload: (bucketPath: string) => {
-                this.runS3Operation('s3RemoteDeleteAndUpload', bucketPath, sender, fileManager, folderPath);
-            },
-            s3LocalDeleteAndDownload: (bucketPath: string) => {
-                this.runS3Operation('s3LocalDeleteAndDownload', bucketPath, sender, fileManager, folderPath);
-            },
+            // spec 20261211-1506-s3-auto-sync D2: 手動の操作も自動同期と同時に 1 つ（待っている自動同期は取り消し、走っている同期のあとに）
+            s3Sync: (bucketPath: string) => { this.runManualS3Operation('s3Sync', bucketPath, sender, fileManager, folderPath); },
+            s3RemoteDeleteAndUpload: (bucketPath: string) => { this.runManualS3Operation('s3RemoteDeleteAndUpload', bucketPath, sender, fileManager, folderPath); },
+            s3LocalDeleteAndDownload: (bucketPath: string) => { this.runManualS3Operation('s3LocalDeleteAndDownload', bucketPath, sender, fileManager, folderPath); },
             s3GetStatus: () => {
                 // 認証: 設定のキー / AWS CLI と同じ探し方（キーが空）/ 設定のまちがい（キーが片方だけ）。ADRL-0141
                 const aws = readAwsSettings((k) => vscode.workspace.getConfiguration('fractal').get(k));
@@ -2474,6 +2646,8 @@ export class NotesEditorProvider {
                     hasCredentials: credentialSource !== 'invalid',
                     region: resolveAwsRegion(aws.region),
                 });
+                // spec 20261211-1506-s3-auto-sync D6: Tools タブを開いたときにも自動同期の状態を出す
+                this.postS3AutoSyncStatus(folderPath, this.getS3AutoSync().statusOf(folderPath));
             },
             cleanupUnusedFilesAllNotes: async () => {
                 // FR-7: 手動クリーンアップコマンド (全 note 一気モード)
@@ -2771,8 +2945,11 @@ export class NotesEditorProvider {
                     return;
                 }
                 fileManager.recordViewerFileHistory(p, 'main'); // 既存 openTreeFileExternal と同じ Recent 記録（file タブ = main）
-                postHistoryRefresh();   // spec 20261211-0047 D1（openTreeFileExternal と同じ）
-                if (openFileInWebviewTabImpl(p, 'file')) { return; }
+                // spec 20261211-0047-back-forward-browser-like D4: 記録した Recent を画面へ送るのはタブを開いた後（webview は届いた Recent の
+                // 新しい行をアクティブタブの道に足す — 先に送ると前のタブの道に入る）。外のアプリで開くもの（タブを作らない）は道に載らない（D3）
+                const inTab = openFileInWebviewTabImpl(p, 'file');
+                postHistoryRefresh();
+                if (inTab) { return; }
                 await openLocalFileSmart(p);
             },
             // FR-ONT-02: outliner node の 📎 file 添付を kind='file' タブで開く。
@@ -2794,8 +2971,10 @@ export class NotesEditorProvider {
                     return;
                 }
                 fileManager.recordViewerFileHistory(safeFilePath, 'main'); // openTreeFileInTab と同じ Recent 記録（file タブ = main）
-                postHistoryRefresh();   // spec 20261211-0047 D1（openTreeFileInTab と同じ。外のアプリで開くものは webview の道に載らない — D3）
-                if (openFileInWebviewTabImpl(safeFilePath, 'file')) { return; }
+                // spec 20261211-0047 D4（openTreeFileInTab と同じ: タブを開いてから画面へ送る。外のアプリで開くものは webview の道に載らない — D3）
+                const inTab = openFileInWebviewTabImpl(safeFilePath, 'file');
+                postHistoryRefresh();
+                if (inTab) { return; }
                 await openLocalFileSmart(safeFilePath);
             },
             // spec 20261211-0047-canvas-sidepanel-open D1 / D2: キャンバスのファイルのカード・ツリーの添付のリンクカードをサイドパネルの
@@ -3707,7 +3886,18 @@ export class NotesEditorProvider {
         const watcherPattern = new vscode.RelativePattern(vscode.Uri.file(folderPath), '*.out');
         const folderWatcher = vscode.workspace.createFileSystemWatcher(watcherPattern);
 
+        // spec 20261211-1506-s3-auto-sync D4（2026-12-11 のレビュー）: この note の同期（自動・手動）の途中は、watcher からの台帳（outline.note）の
+        // 読み直しをしない — 読み直し（loadStructure → syncStructureWithDisk）は、まだ届いていない md・.out の項目を台帳から外して書き戻し、
+        // 次の同期がそれを S3 とほかの端末へ送る。印だけ付けて、同期が終わってから 1 回出す（flushAfterSync — 数え方の runEnded から）
+        const syncDeferred = { tree: false, note: false, files: new Set<string>() };
+        const deferWhileSyncing = (kind: 'tree' | 'note'): boolean => {
+            let running = false;
+            try { running = !!this.s3AutoSync && this.s3AutoSync.isRunning(folderPath); } catch { running = false; }
+            if (running) { syncDeferred[kind] = true; }
+            return running;
+        };
         const refreshFileListFromWatcher = () => {
+            if (deferWhileSyncing('tree')) { return; }
             try {
                 fileManager.invalidateStructureCache();
                 const structure = fileManager.getStructureForWebview();
@@ -3757,6 +3947,25 @@ export class NotesEditorProvider {
         disposables.push(folderWatcher.onDidCreate(onDbLinkTargetChanged));
         disposables.push(folderWatcher.onDidDelete(onDbLinkTargetChanged));
 
+        // spec 20261211-1033-db-relations-two-way: DB リンクのつながり（outline.relations）が変わった → webview へ知らせる（webview は覚えた
+        // stamp を付けて頼み直す — 同じなら組は来ない）。このプロセスで書いたもの（ほかの panel・VS Code 単体のエディタ・この panel）は
+        // onRelationsChanged、ほかのプロセス（デスクトップ版・MCP・S3 の同期）が書いたものは watcher で拾う。
+        // .out が変わった・できた・消えた → 見つからない組の印を確かめる（D5 — 少し待ってまとめて。変われば上の知らせが出る）
+        let relationsNotifyTimer: ReturnType<typeof setTimeout> | null = null;
+        const postRelationsChanged = () => {
+            if (relationsNotifyTimer) { clearTimeout(relationsNotifyTimer); }
+            relationsNotifyTimer = setTimeout(() => {
+                relationsNotifyTimer = null;
+                try { panel.webview.postMessage({ type: 'outlinerDbRelationsChanged' }); } catch { /* 閉じた panel */ }
+            }, 150);
+        };
+        const relationsSub = onRelationsChanged((nf) => { if (path.resolve(nf) === path.resolve(folderPath)) { postRelationsChanged(); } });
+        disposables.push({ dispose: () => { relationsSub.dispose(); if (relationsNotifyTimer) { clearTimeout(relationsNotifyTimer); } } });
+        const relationsWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(folderPath), 'outline.relations'));
+        disposables.push(relationsWatcher.onDidChange(postRelationsChanged), relationsWatcher.onDidCreate(postRelationsChanged), relationsWatcher.onDidDelete(postRelationsChanged), relationsWatcher);
+        const onOutChangedForRelations = () => { scheduleMissingRefresh(folderPath); };
+        disposables.push(folderWatcher.onDidChange(onOutChangedForRelations), folderWatcher.onDidCreate(onOutChangedForRelations), folderWatcher.onDidDelete(onOutChangedForRelations));
+
         disposables.push(folderWatcher);
 
         // --- spec 20261201-1713-canvas D6: *.canvas の外部変更検知（*.out と同じ）---
@@ -3794,6 +4003,8 @@ export class NotesEditorProvider {
         // （最後に読んだ / 書いた内容 = getLastKnownStructureContent）で判定する。
         const onNoteFileChanged = () => {
             setTimeout(() => {
+                // この note の同期の途中 — 台帳を読み直さない（同期が終わってから 1 回 — 上の deferWhileSyncing）
+                if (deferWhileSyncing('note')) { return; }
                 try {
                     // 内容比較: 同じなら何もしない（自分の書き込みのはね返り）
                     const noteFilePath = path.join(folderPath, 'outline.note');
@@ -3820,6 +4031,46 @@ export class NotesEditorProvider {
         disposables.push(noteFileWatcher.onDidCreate(onNoteFileChanged)); // tmp + rename
 
         disposables.push(noteFileWatcher);
+
+        // spec 20261211-1506-s3-auto-sync D4: 自動同期が手元に書いた・消したファイルを、外からの変更（MCP が書いたとき）と同じ watcher の
+        // 受け口で画面・ツリーへ出す（VS Code の watcher が workspace の外で上がらないときも出る。どの受け口も中身が前と同じなら何もしない —
+        // watcher からもう一度来ても同じ）。md はメインペイン・サイドパネルの hybrid watcher（polling）がそのまま拾う
+        const syncedEntry = this.openPanels.get(folderPath);
+        if (syncedEntry) {
+            syncedEntry.applySyncedFiles = (relPaths: string[], alsoTree = false) => {
+                let tree = alsoTree;
+                for (const rel of relPaths) {
+                    const top = !rel.includes('/');
+                    const uri = vscode.Uri.file(path.join(folderPath, ...rel.split('/')));
+                    if (top && rel.endsWith('.out')) {
+                        onCurrentOutChanged(uri);
+                        onDbLinkTargetChanged(uri);
+                        onOutChangedForRelations();
+                        tree = true;
+                    } else if (top && rel.endsWith('.canvas')) {
+                        onCanvasChanged(uri);
+                        tree = true;
+                    } else if (rel === 'outline.note') {
+                        onNoteFileChanged();
+                    } else if (rel === 'outline.relations') {
+                        postRelationsChanged();
+                    }
+                }
+                if (tree) { refreshFileListFromWatcher(); }
+            };
+            // 同期が終わった（数え方の runEnded — 走っている印を外したあと）: 止めていた読み直しと自動同期が書いたファイルを 1 回出す
+            syncedEntry.syncDeferred = syncDeferred;
+            syncedEntry.flushAfterSync = () => {
+                const files = Array.from(syncDeferred.files);
+                const tree = syncDeferred.tree;
+                const note = syncDeferred.note && !syncDeferred.files.has('outline.note');
+                syncDeferred.files.clear();
+                syncDeferred.tree = false;
+                syncDeferred.note = false;
+                if (files.length > 0 || tree) { syncedEntry.applySyncedFiles?.(files, tree); }
+                if (note) { onNoteFileChanged(); }
+            };
+        }
         } // end if (!needsMigration) — gate 経路では folderWatcher / noteFileWatcher を張らない
 
         // パネル破棄時のクリーンアップ
@@ -3836,6 +4087,29 @@ export class NotesEditorProvider {
             // disposables.forEach で一括dispose（二重disposeを避ける）
             disposables.forEach(d => d.dispose());
         });
+
+        // spec 20261211-1506-s3-auto-sync: 自動同期 — 開いたら見張り、オンで S3 の場所があれば 1 回同期する（D3）。閉じるときは待たせない
+        // （待っていた同期は取り消し、次に開いたときの同期で送る — D7）。移行の画面（gate）では数えない（移行の前の note を書かない）
+        if (!needsMigration) {
+            try {
+                const autoSync = this.getS3AutoSync();
+                autoSync.open(folderPath);
+                panel.onDidDispose(() => autoSync.close(folderPath));
+                // デスクトップ版: その note が作業中のウィンドウに出ていない間に持っておいた知らせを、出たときに出す（notifyS3AutoSync）
+                const viewSub = panel.onDidChangeViewState(() => {
+                    const entry = this.openPanels.get(folderPath);
+                    if (!entry || entry.panel !== panel || !entry.heldNotices || entry.heldNotices.length === 0) { return; }
+                    let active = false;
+                    try { active = !!panel.active; } catch { active = false; }
+                    if (!active) { return; }
+                    const notices = entry.heldNotices.splice(0);
+                    for (const n of notices) { showS3AutoSyncNotice(n); }
+                });
+                panel.onDidDispose(() => { try { viewSub.dispose(); } catch { /* もう無い */ } });
+            } catch (e) {
+                console.warn('[Notes] S3 auto sync is not available for this note:', e);   // 自動同期が張れなくても note は開く
+            }
+        }
     }
 
     /** 設定 fractal.aws*（キーが空なら AWS CLI と同じ認証。ADRL-0141）。キーが片方だけなら null */
@@ -3848,13 +4122,42 @@ export class NotesEditorProvider {
         return { ...aws, bucketPath, localPath: folderPath };
     }
 
+    /**
+     * 手動の S3 の操作を、自動同期の数え方の中で走らせる（spec 20261211-1506-s3-auto-sync D2: 同時に 1 つ — 待っている自動同期は取り消し、
+     * 走っている同期のあとに。待つ間は画面に「自動同期が終わるのを待っています」）。押した panel が待っている間に閉じた・開き直された（別の
+     * panel になった）なら走らせない（閉じた webview へ送ると 'disposed' で止まり、続いている失敗になる — 2026-12-11 のレビュー）
+     */
+    private runManualS3Operation(
+        op: 's3Sync' | 's3RemoteDeleteAndUpload' | 's3LocalDeleteAndDownload',
+        bucketPath: string,
+        sender: NotesSender,
+        fileManager: NotesFileManager,
+        folderPath: string,
+    ): void {
+        const requester = this.openPanels.get(folderPath);
+        void this.getS3AutoSync().runManual(folderPath, (ctx) => {
+            if (this.openPanels.get(folderPath) !== requester) { return Promise.resolve<AutoSyncOutcome>({ status: 'cancelled' }); }
+            return this.runS3Operation(op, bucketPath, sender, fileManager, folderPath, ctx);
+        }, {
+            onWait: () => {
+                try { sender.postMessage({ type: 'notesS3Progress', phase: 'syncing', message: t('s3SyncWaitingForAutoSync') }); } catch { /* 閉じた panel */ }
+            },
+        });
+    }
+
+    /**
+     * 手動の S3 の操作（Tools タブのボタン）。画面を止め（sync-lock）・保存していない文書を聞き・D5 の確かめはダイアログ・終わったら開き直す。
+     * spec 20261211-1506-s3-auto-sync: 自動同期の数え方（runManual）の中で走る — ctx.recordLocalWrite で、この同期が書いたファイルを
+     * 自動同期の変更として数えない。返り値は自動同期の状態（HH:MM に同期・失敗・消さずに止めた）に使う
+     */
     private async runS3Operation(
         op: 's3Sync' | 's3RemoteDeleteAndUpload' | 's3LocalDeleteAndDownload',
         bucketPath: string,
         sender: NotesSender,
         fileManager: NotesFileManager,
         folderPath: string,
-    ): Promise<void> {
+        ctx?: AutoSyncRunContext,
+    ): Promise<AutoSyncOutcome> {
         fileManager.flushSave();
 
         // notes folder 配下の dirty な TextDocument (.md / .out 等) を flush。
@@ -3864,13 +4167,13 @@ export class NotesEditorProvider {
         const dirtyDecision = await this.flushDirtyDocsUnderFolder(folderPath);
         if (dirtyDecision === 'cancel') {
             sender.postMessage({ type: 'notesS3Progress', phase: 'cancelled', message: 'Sync cancelled' });
-            return;
+            return { status: 'cancelled' };
         }
 
         const config = this.getS3Config(bucketPath, folderPath);
         if (!config) {
             sender.postMessage({ type: 'notesS3Progress', phase: 'error', message: t('awsKeysIncomplete') });
-            return;
+            return { status: 'failed', reason: t('awsKeysIncomplete') };
         }
 
         const entry = this.openPanels.get(folderPath);
@@ -3888,10 +4191,14 @@ export class NotesEditorProvider {
             if (op === 's3Sync' && p.phase === 'complete') return;
             postProgress(op === 's3Sync' ? { ...p, message: s3SyncProgressText(p, t) } : p);
         };
-        // spec 20261207-1238-s3-sync-merge D4: 手元で消すのは OS のゴミ箱へ・消えたものが多ければ確かめる・競合の写しの名前
+        // spec 20261207-1238-s3-sync-merge D4: 手元で消すのは OS のゴミ箱へ・競合の写しの名前。消す前に確かめるのは、基準の中身のファイルが
+        // 片側で全部消えた・outline.note が消えた・前に「そのまま」にしたもの（決めるまで）を消すときだけ（spec 20261211-1506-s3-auto-sync D5 /
+        // ADR-0019 — 件数での確かめはやめた）
+        let manualHeld: HeldDeletes | null = null;
         const deps: S3SyncDeps = {
             trash: (absPath) => NotesFileManager.moveToTrash(absPath, false),
             conflictLabel: t('s3SyncConflictLabel'),
+            onLocalWrite: ctx ? (rel) => ctx.recordLocalWrite(rel) : undefined,
             confirmDeletes: async ({ goneLocally, goneOnS3 }) => {
                 const del = t('s3SyncConfirmDelete');
                 const restore = t('s3SyncConfirmRestore');
@@ -3901,7 +4208,10 @@ export class NotesEditorProvider {
                     del,
                     restore,
                 );
-                return pick === del ? 'delete' : pick === restore ? 'restore' : 'skip';
+                const answer = pick === del ? 'delete' : pick === restore ? 'restore' : 'skip';
+                // 「そのまま」— 決めるまで消さずに止める（自動同期の状態「消すかどうかの確かめが要ります」）
+                if (answer === 'skip') { manualHeld = { goneLocally, goneOnS3 }; }
+                return answer;
             },
         };
 
@@ -3910,11 +4220,13 @@ export class NotesEditorProvider {
 
         let needsDisposeAndReopen = false;
         let needsReinit = false;
+        let outcome: AutoSyncOutcome = { status: 'ok' };
 
         try {
             if (op === 's3Sync') {
                 needsReinit = true;   // 双方向 sync で local が変わった可能性（途中で止まっても）→ revert + reinit
                 const result = await s3Sync(config, onProgress, deps);
+                outcome = { status: 'ok', result, heldDeletes: manualHeld };
                 const summary = s3SyncSummaryText(result, t);
                 postProgress({ phase: 'complete', message: summary });
                 // 飛ばしたもの（名前・読めない・書き換わり続けた）は、前の通知と同じなら通知しない（パネルの文には毎回出る）
@@ -3927,16 +4239,7 @@ export class NotesEditorProvider {
                 }
                 // 使われなくなったとはっきり分かる同期の基準（登録から外した note — すべての一覧を読めたとき・S3 の設定をはっきり空にした
                 // note）を消す（spec D1 — 失敗しても同期は終わっている）
-                try {
-                    const states = this.folderProvider?.getRegistryStates?.();
-                    pruneSyncBases(defaultSyncBaseRoot(), {
-                        registeredNotes: this.folderProvider?.getAllFolders() || [],
-                        registryComplete: !!states && states.every((s) => !s.error),
-                        keepNotes: [folderPath],
-                    });
-                } catch (pruneErr) {
-                    console.warn('[Notes] could not prune the S3 sync bases:', pruneErr);
-                }
+                this.pruneS3SyncBases(folderPath);
             } else if (op === 's3RemoteDeleteAndUpload') {
                 await s3RemoteDeleteAndUpload(config, onProgress, deps);
                 // local 不変 → reinit 不要、lock 解除のみ
@@ -3952,12 +4255,13 @@ export class NotesEditorProvider {
             const message = s3SyncErrorText(e, t) ?? awsErrorMessage(e, awsErrorTexts());
             sender.postMessage({ type: 'notesS3Progress', phase: 'error', message });
             if (op === 's3Sync') void vscode.window.showErrorMessage(message);
+            outcome = { status: 'failed', reason: message };
         }
 
         // 後処理 (cache invalidation)
         if (needsDisposeAndReopen) {
             await this.disposeAndReopenNotePanel(folderPath);
-            return;
+            return outcome;
         }
         if (needsReinit && panel) {
             await this.revertAndReinitNotePanel(folderPath, fileManager, panel);
@@ -3966,6 +4270,7 @@ export class NotesEditorProvider {
         if (panel && !needsDisposeAndReopen) {
             panel.webview.postMessage({ type: 'sync-applied', data: null, fileChangeId: -1 });
         }
+        return outcome;
     }
 
     /**

@@ -5,6 +5,8 @@
  * コールバックで返す。認証情報は client 生成時に渡す。
  *
  * 同期（s3Sync）は前回の同期の中身（同期の基準 — s3-sync-base）で混ぜる（spec 20261207-1238-s3-sync-merge / ADR-0017）。
+ * 自動同期（s3-auto-sync.ts — spec 20261211-1506 / ADR-0019）も同じ s3Sync を呼ぶ（写さない。違うのは deps の background・skip・onLocalWrite と
+ * 確かめ方だけ）。
  * Remote Delete & Upload / Local Delete & Download は、消す前に基準を空にし（途中で落ちても、次の同期は基準なし — 写すだけで何も
  * 消さない）、その結果で基準を作り直す（次の同期で無駄な転送・消し違いをしない）。
  * どの操作も、同じ note の同期がほかで動いていれば何もせずに止まる（基準の lock — SyncBaseBusyError）。
@@ -37,7 +39,7 @@ import {
     runWithConcurrency,
 } from './shared/s3-sdk-client';
 import { safeResolveUnderFolderRoot } from './shared/path-safety';
-import { SyncBaseSession, SyncBaseBusyError, defaultSyncBaseRoot, sha256Hex } from './s3-sync-base';
+import { SyncBaseSession, SyncBaseBusyError, defaultSyncBaseRoot, sha256Hex, isSyncBaseEstablished } from './s3-sync-base';
 import { mergeKindOf, MAX_MERGE_BYTES } from './s3-sync-merge';
 import type { AwsSettings } from './shared/aws-settings';
 import type { Messages } from './i18n/messages';
@@ -80,11 +82,26 @@ export interface S3SyncDeps {
     conflictLabel?: string;
     now?: () => Date;
     confirmDeletes?: SyncEngineOptions['confirmDeletes'];
+    /** 自動同期（spec 20261211-1506-s3-auto-sync D4 — s3Sync だけ）: 同期の間に手元が変わったファイルは取り直さずに飛ばす */
+    background?: SyncEngineOptions['background'];
+    /** 自動同期: 触らない relPath（保存していない文書 — s3Sync だけ） */
+    skip?: SyncEngineOptions['skip'];
+    /** 同期が手元に書いた・消したファイル（自動同期がそのはね返りを変更として数えない — s3Sync だけ） */
+    onLocalWrite?: SyncEngineOptions['onLocalWrite'];
 }
 
 function openBase(deps: S3SyncDeps, config: S3SyncConfig, bucket: string, prefix: string): SyncBaseSession | null {
     const root = deps.baseRoot === undefined ? defaultSyncBaseRoot() : deps.baseRoot;
     return root ? SyncBaseSession.open(root, config.localPath, bucket, prefix, { now: deps.now }) : null;
+}
+
+/**
+ * その note・S3 の場所の同期の基準が、一度最後まで同期したもの（established）か。読むだけ（lock を取らない）。spec 20261211-1506-s3-auto-sync
+ * （2026-12-11 のレビュー）: 自動同期はこれが無いと走らない（最初の同期はボタン — 基準が無い同期は newer-wins で写す）
+ */
+export function s3SyncBaseEstablished(notePath: string, bucketPath: string, root: string = defaultSyncBaseRoot()): boolean {
+    const { bucket, prefix } = parseBucketPath(bucketPath);
+    return !!bucket && isSyncBaseEstablished(root, notePath, bucket, prefix);
 }
 
 // ────────────────────────────────────────────────
@@ -141,6 +158,53 @@ export function s3SyncSummaryText(r: SyncDirectoryResult, t: Translate): string 
     if (r.busySkipped.length > 0) { parts.push(fill(t('s3SyncBusySkipped'), { count: r.busySkipped.length, files: listFiles(r.busySkipped) })); }
     if (!r.usedBase) { parts.push(t('s3SyncNoBase')); }
     return parts.join(' ');
+}
+
+/** 自動同期の知らせ（spec 20261211-1506-s3-auto-sync D6）の中身 — 呼ぶ側（s3-auto-sync）が前の知らせと同じものを外してから渡す */
+export interface S3AutoSyncNoticeParts {
+    /** note の名前 */
+    note: string;
+    /** 両方の内容を残したファイル */
+    keptBothFiles: string[];
+    /** 消せなかったファイル */
+    deleteFailedFiles: string[];
+    /** 基準のファイルが片側で全部・outline.note が消えていたので、消さずに止めた（D5）— 消えていた数 */
+    heldDeletes: { goneLocally: number; goneOnS3: number } | null;
+}
+
+/** 自動同期の知らせの文（両方残した・消せなかった・消さずに止めた）。知らせることが無ければ null */
+export function s3AutoSyncNoticeText(p: S3AutoSyncNoticeParts, t: Translate): string | null {
+    const parts: string[] = [];
+    if (p.keptBothFiles.length > 0) { parts.push(fill(t('s3SyncKeptBothFiles'), { files: listFiles(p.keptBothFiles) })); }
+    if (p.deleteFailedFiles.length > 0) {
+        parts.push(fill(t('s3SyncDeleteFailed'), { count: p.deleteFailedFiles.length, files: listFiles(p.deleteFailedFiles) }));
+    }
+    if (p.heldDeletes) { parts.push(fill(t('s3AutoSyncDeletesHeld'), { local: p.heldDeletes.goneLocally, remote: p.heldDeletes.goneOnS3 })); }
+    if (parts.length === 0) { return null; }
+    return fill(t('s3AutoSyncNotice'), { note: p.note, details: parts.join(' ') });
+}
+
+/** 自動同期ができなかった知らせ（続いている間 1 回だけ — D6。次の変更・次に開いたときにまた試す） */
+export function s3AutoSyncFailedText(note: string, reason: string, t: Translate): string {
+    return fill(t('s3AutoSyncFailed'), { note, reason });
+}
+
+/** 消さずに止めているもの（D5 — 消すかどうかを決めるまで。自動同期の状態の title） */
+export function s3AutoSyncHeldText(held: { goneLocally: number; goneOnS3: number }, t: Translate): string {
+    return fill(t('s3AutoSyncDeletesHeld'), { local: held.goneLocally, remote: held.goneOnS3 });
+}
+
+/**
+ * 自動同期は、その note・場所の同期の基準ができるまで走らない（2026-12-11 のレビュー — 基準が無い同期は newer-wins で、作ったばかりの
+ * 骨組みが S3 の中身を上書きする）。最初の同期はボタンで（1 回の知らせと状態の title）
+ */
+export function s3AutoSyncNeedsFirstSyncText(note: string, t: Translate): string {
+    return fill(t('s3AutoSyncNeedsFirstSync'), { note });
+}
+
+/** 自動同期が note のフォルダを見張れない（1 回の知らせと状態の title。reason は OS の文 — 無ければ空） */
+export function s3AutoSyncWatchFailedText(note: string, reason: string, t: Translate): string {
+    return fill(t('s3AutoSyncWatchFailed'), { note, reason }).trim();
 }
 
 /**
@@ -204,6 +268,9 @@ export async function s3Sync(
                 conflictLabel: deps.conflictLabel,
                 now: deps.now,
                 confirmDeletes: deps.confirmDeletes,
+                background: deps.background,
+                skip: deps.skip,
+                onLocalWrite: deps.onLocalWrite,
             },
         );
     } finally {

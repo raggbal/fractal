@@ -7,6 +7,11 @@
  *           Recent の一覧・md の中の In-App リンク・ツリーの +md / +out（D3 (c)）・リンクカードの新しいタブとタブの切り替え。
  *           D3 (a) (b): 同期・ほかの画面が足した行（host が openedHere を付けない行）と、外のアプリで開いたもの（externalApp —
  *           Fractal のビューアで見られない file）は道に足さない（Recent の一覧には残る）。
+ * BFB-AC-2: 道はタブごと（D4 – D7）。タブ A で x → y、タブ B で p → q と開いたあと、A に切り替えて Back すると x、B に切り替えて Back すると p。
+ *           タブの切り替えは Back の 1 歩にならない（切り替えで host が Recent に記録する行 — タブの中身・開き直すサイドパネル — を道に足さない）。
+ *           新しいタブ（ツリーの Cmd/Ctrl+Shift+クリック・リンクカードの新しいタブ・file タブ・タブの複製）は開いたものだけから始まり、Back で
+ *           前のタブの中身に戻らない。file タブ（添付）も同じ（note 面の viewer はタブの中身 — D7）。サイドパネルで開いたものはそのタブの道（D6）。
+ *           Recent の一覧は今までどおりタブに関係なく開いた順に全部。
  *
  * ハーネス: test/html/standalone-notes.html（本番と同じ notes-history-panel.js / notes-file-panel.js / notes-tab-manager.js /
  * notes-canvas-dispatcher.js / canvas.js / viewer-dispatcher.js / outliner.js / editor.js）。Recent の < > と一覧は本番の
@@ -14,7 +19,9 @@
  * host の notesFileListChanged で一覧を描き直す）。host は本物: Node 側の handleNotesMessage + NotesFileManager を一時フォルダの
  * note に対して呼び、In-App リンクは本物の NotesEditorProvider.navigateToLink / tryShowNoteViewer（mock は vscode だけ）。
  * ツリーの添付・検索の添付のヒットの platform は、本番 notesEditorProvider の closure と同じ「Recent に記録（note 面の viewer = main）
- * → 本物の tryShowNoteViewer」（その記録の呼び出しは下の source 契約で守る）。
+ * → 本物の tryShowNoteViewer」（その記録の呼び出しは下の source 契約で守る）。タブの manager は本番と同じく outliner のサイドパネルの
+ * 実際の状態を capture し（initTabManager の outlinerSidePanel）、ツリーの添付の新しいタブ（openTreeFileInTab）・webview 内のタブで開く
+ *（openFileInWebviewTab）・タブを切り替えたときのサイドパネルの開き直し（restoreSidePanelForTab）も provider の closure の写し（同じく source 契約）。
  */
 import { test, expect, Page } from '@playwright/test';
 import * as fs from 'fs';
@@ -51,6 +58,8 @@ function loadHost(): any {
             NotesFileManager: require('../../src/shared/notes-file-manager').NotesFileManager,
             mh: require('../../src/shared/notes-message-handler'),
             Provider: require('../../src/notesEditorProvider').NotesEditorProvider,
+            // webview 内のタブで開くときの kind の唯一の判定点（本番 openFileInWebviewTabImpl が使う純関数）
+            resolveWebviewTabKind: require('../../src/notesEditorProvider').resolveWebviewTabKind,
         };
     } finally { Module._load = o; }
 }
@@ -157,7 +166,50 @@ async function boot(page: Page) {
         },
         // Recent の file の entry（一覧のクリック・Back / Forward）= note 面の viewer（記録は handler — notes-message-handler）
         historyOpenFile: async (absPath: string, senderRef: any) => { provider.tryShowNoteViewer(panel, senderRef, absPath); },
+        // 本番 notesEditorProvider の openFileInWebviewTabImpl と同じ: kind は resolveWebviewTabKind（唯一の判定点）。file タブは viewer の
+        // 素材（viewerKind・viewerFileUri）を extra に載せる。見られないもの（対象外・50MB 超）はタブを作らない（false）
+        openFileInWebviewTab: (filePath: string, kindHint?: 'file') => {
+            if (!filePath || !fs.existsSync(filePath)) { return false; }
+            const res = H.resolveWebviewTabKind(filePath, kindHint, kindHint === 'file' ? fs.statSync(filePath).size : null);
+            if ('degrade' in res) { return false; }
+            const msg: any = { type: 'openInWebviewTab', filePath, kind: res.kind };
+            if (res.kind === 'file') {
+                msg.title = path.basename(filePath);
+                msg.extra = { viewerKind: res.viewerKind, viewerFileUri: panel.webview.asWebviewUri({ fsPath: filePath }).toString() };
+            }
+            sender.postMessage(msg);
+            return true;
+        },
+        // 本番 notesEditorProvider の openTreeFileInTab と同じ: Recent に記録（file タブ = main）→ タブを開く → 画面へ送る
+        //（spec 20261211-0047 D4 — 先に送ると前のタブの道に入る。この並びは下の source 契約で守る）
+        openTreeFileInTab: async (id: string) => {
+            const p = fm.getTreeFilePath(id);
+            if (!p || !fs.existsSync(p)) { return; }
+            fm.recordViewerFileHistory(p, 'main');
+            const inTab = platform.openFileInWebviewTab(p, 'file');
+            postHistoryRefresh();
+            if (inTab) { return; }
+            externalOpened.push(p);   // 本番: openLocalFileSmart（OS の既定のアプリ）
+        },
+        // 本番 notesEditorProvider の restoreSidePanelForTab と同じ: タブを切り替えたらサイドパネルを開き直す（SidePanelManager.openFile の
+        // restoreForTab — noHistory ではないので onFileOpened が Recent に side で記録して画面へ送る）
+        restoreSidePanelForTab: (fp: string) => { sidePanelOpen(fp, { restoreForTab: true }); },
+        // 本番の historyOpenInSidePanel と同じ: Back / Forward で side の entry をサイドパネルに開き直す（noHistory — 記録しない）
+        historyOpenInSidePanel: async (absPath: string) => { sidePanelOpen(absPath, { noHistory: true }); },
     };
+    /**
+     * 本番の SidePanelManager.openFile（サイドパネルに md を開く — openSidePanel を webview へ）と、provider の onFileOpened（Recent に side で
+     * 記録して画面へ送る — noHistory のときは呼ばない）の写し。リンクのクリックなど、サイドパネルで開く口はみなここを通る
+     */
+    function sidePanelOpen(fp: string, opts: { restoreForTab?: boolean; noHistory?: boolean } = {}): void {
+        sender.postMessage({
+            type: 'openSidePanel', markdown: fs.readFileSync(fp, 'utf8'), filePath: fp, fileName: path.basename(fp), toc: [],
+            documentBaseUri: '', restoreForTab: opts.restoreForTab || undefined,
+        });
+        if (opts.noHistory) { return; }
+        fm.recordFileHistory(fp, 'side');
+        postHistoryRefresh();
+    }
 
     await page.goto('/standalone-notes.html');
     await page.waitForFunction(() => (window as any).__testApi?.ready && (window as any).__viewerDispatcher && (window as any).__notesCanvasDispatcher);
@@ -165,7 +217,8 @@ async function boot(page: Page) {
         const w = window as any;
         const api = w.__testApi;
         api.initNotesPanel(fileList, cur, structure, null, folderName);
-        api.initTabManager({ syncFromHost: true });
+        // 本番（notesWebviewContent.ts）と同じく、タブのサイドパネルの状態は outliner の実際のサイドパネルから capture する
+        api.initTabManager({ syncFromHost: true, outlinerSidePanel: true });
         api.tabManager.initFirstTab(cur, 'out', 'Start');
         // 本番（notesWebviewContent.ts の FR-HP）と同じ Recent の < > と一覧の配線
         w.__notesHistoryPanel = w.__initNotesHistoryPanel({
@@ -210,6 +263,9 @@ async function boot(page: Page) {
         w.notesHostBridge.createMarkdownFile = function (title: string, parentId: string, afterId: string) {
             api.notesMessages.push({ type: 'notesCreateMarkdownFile', title, parentId: parentId || null, afterId: afterId || null });
         };
+        // ツリーの Cmd/Ctrl+Shift+クリック = 新しいタブ（本番 notes-host-bridge.js の openFileInTab / openTreeFileInTab と同じ message）
+        w.notesHostBridge.openFileInTab = function (filePath: string) { api.notesMessages.push({ type: 'notesOpenFileInTab', filePath }); };
+        w.notesHostBridge.openTreeFileInTab = function (id: string) { api.notesMessages.push({ type: 'notesOpenTreeFileInTab', id }); };
     }, { fileList: fm.listFiles(), cur: startPath, structure: fm.getStructureForWebview(), folderName, history: fm.getHistoryWithFreshTitles() });
     await page.evaluate(({ p, data, id }) => {
         (window as any).__testApi.emitHostMessage({ type: 'updateData', kind: 'out', fileChangeId: id, outFileKey: p, data });
@@ -239,8 +295,9 @@ async function boot(page: Page) {
         for (let round = 0; round < 12; round++) {
             const msgs: any[] = await page.evaluate(() => {
                 const api = (window as any).__testApi;
-                // タブの open（tab manager の bridge.openFile）と md の本文のリンク（openLink）は __testApi.messages に積まれる
-                const take = (m: any) => !!m && (m.type === 'notesOpenFile' || m.type === 'openLink');
+                // タブの open（tab manager の bridge.openFile）と md の本文のリンク（openLink）・タブを切り替えたときのサイドパネルの開き直し
+                //（tab manager の bridge.restoreSidePanel）は __testApi.messages に積まれる
+                const take = (m: any) => !!m && (m.type === 'notesOpenFile' || m.type === 'openLink' || m.type === 'notesRestoreSidePanel');
                 const fromMain = api.messages.filter(take);
                 api.messages = api.messages.filter((m: any) => !take(m));
                 return api.notesMessages.splice(0).concat(fromMain);
@@ -270,7 +327,13 @@ async function boot(page: Page) {
         await deliver();
         await page.waitForTimeout(30);
     }
-    return { note, fm, folderName, ids, startPath, aPath, bPath, cPath, canvasPath, zipPath, pump, host, syncFromOutside, errors };
+    /** host がサイドパネルに md を開いた（リンクのクリックなど — SidePanelManager.openFile + onFileOpened の写し）→ 返事を webview へ */
+    async function openInSidePanel(fp: string): Promise<void> {
+        sidePanelOpen(fp);
+        await deliver();
+        await page.waitForTimeout(30);
+    }
+    return { note, fm, folderName, ids, startPath, aPath, bPath, cPath, canvasPath, zipPath, pump, host, syncFromOutside, openInSidePanel, errors };
 }
 type Env = Awaited<ReturnType<typeof boot>>;
 
@@ -613,7 +676,9 @@ test.describe('BFB-AC-1 Back / Forward はブラウザと同じ', () => {
         expect(await nav(page)).toEqual({ back: false, fwd: true });
     });
 
-    test('BFB-AC-1 タブを切り替えても道はパネルに 1 本: 切り替えた先は開いたものとして道に足され、Back は切り替える前に見ていたもの', async ({ page }) => {
+    // 「道はパネルに 1 本（切り替えた先も道に足す）」は superseded by D4（道はタブごと）。ここはリンクカードの新しいタブ・タブの切り替えの口でも
+    // AC-1 の手順（キャンバス → a → Back → キャンバス、Forward は a）が元のタブの中で崩れないこと（タブごとの細かい振る舞いは BFB-AC-2）
+    test('BFB-AC-1 リンクカードの新しいタブで開いても元のタブの道（キャンバス → a）は変わらない: 新しいタブの道は開いたものだけ、タブの切り替えは道の 1 歩にならない', async ({ page }) => {
         const env = await boot(page);
         await openCanvasFromTree(page, env);              // タブ 1 = キャンバス
         await cardDblclick(page, env, 'la');
@@ -626,21 +691,22 @@ test.describe('BFB-AC-1 Back / Forward はブラウザと同じ', () => {
         await env.pump();
         await expectShown(page, C);
         await expect(page.locator('#notesTabBar .notes-tab')).toHaveCount(2);
-        expect(await nav(page), '新しいタブで開いたのも新しく開いたもの（a は道から外れる）').toEqual({ back: true, fwd: false });
+        expect(await nav(page), '新しいタブの道は開いたもの（c）だけ — Back でキャンバスに戻らない').toEqual({ back: false, fwd: false });
 
-        // タブ 1（キャンバス）に切り替える = メインペインにキャンバスを開いた（Recent に記録 — 道もパネルに 1 本のまま伸びる）
+        // タブ 1（キャンバス）に切り替える: Recent には記録するが、道の 1 歩にならない（Forward の a は外れない）
         await page.locator('#notesTabBar .notes-tab .notes-tab-title').first().click();
         await env.pump();
         await expectShown(page, CANVAS);
-        expect(await nav(page)).toEqual({ back: true, fwd: false });
+        expect(await nav(page)).toEqual({ back: false, fwd: true });
 
-        // Back は切り替える前に見ていたもの（c — 今のタブで開く）、もう一度 Back でキャンバス（外れた a は道に無い）
-        await back(page, env);
-        await expectShown(page, C);
+        // Forward は直前にこのタブで開いたもの（a）、Back はいつもキャンバス
+        await forward(page, env);
+        await expectShown(page, A);
         await back(page, env);
         await expectShown(page, CANVAS);
         expect(await nav(page)).toEqual({ back: false, fwd: true });
-        expect(hostRecent(env)).toEqual([env.canvasPath, env.cPath, env.aPath, env.canvasPath]);
+        await expect(page.locator('#notesTabBar .notes-tab')).toHaveCount(2);
+        expect(hostRecent(env), 'Recent はタブに関係なく開いた順に全部（タブの切り替えも記録）').toEqual([env.canvasPath, env.cPath, env.aPath, env.canvasPath]);
     });
 
     test('BFB-AC-1 Fractal で見られないファイル（.zip）へのリンクカードは外のアプリで開き、Recent には載るが道には載らない（Back 1 回でキャンバス・Forward の側も消えない）', async ({ page }) => {
@@ -792,11 +858,16 @@ test.describe('BFB-AC-1 host', () => {
         const recordThenRefresh = "recordViewerFileHistory\\(p, 'main'\\);[^\\n]*\\n\\s*postHistoryRefresh\\(\\);";
         expect(provider).toMatch(new RegExp("openTreeFileExternal: async \\(id: string, senderRef: NotesSender\\) => \\{[\\s\\S]{0,300}" + recordThenRefresh + "[^\\n]*\\n\\s*if \\(this\\.tryShowNoteViewer\\(panel, senderRef, p\\)\\)"));
         expect(provider).toMatch(new RegExp("openNoteFilesExternal: async \\([^)]*\\) => \\{[\\s\\S]{0,400}" + recordThenRefresh + "[^\\n]*\\n\\s*if \\(this\\.tryShowNoteViewer\\(panel, senderRef, p, "));
-        expect(provider).toMatch(new RegExp("openTreeFileInTab: async \\(id: string, _senderRef: NotesSender\\) => \\{[\\s\\S]{0,300}" + recordThenRefresh));
+        // file タブ（ツリーの添付の新しいタブ）は 記録 → タブを開く → 画面へ送る（spec 20261211-0047 D4 で並びを改めた: 送るのはタブを開いた後 —
+        // webview は届いた Recent の新しい行をアクティブタブの道に足すので、先に送ると前のタブの道に入る。上の E2E の platform.openTreeFileInTab は
+        // この並びの写し）。見られないもの（タブを作らない）は送ってから外のアプリ
+        const recordTabRefresh = (v: string) => "recordViewerFileHistory\\(" + v + ", 'main'\\);[^\\n]*\\n(?:\\s*//[^\\n]*\\n)*"
+            + "\\s*const inTab = openFileInWebviewTabImpl\\(" + v + ", 'file'\\);\\s*postHistoryRefresh\\(\\);\\s*if \\(inTab\\) \\{ return; \\}";
+        expect(provider).toMatch(new RegExp("openTreeFileInTab: async \\(id: string, _senderRef: NotesSender\\) => \\{[\\s\\S]{0,300}" + recordTabRefresh('p')));
         // outliner の 📎 を新しいタブで開く（Cmd/Ctrl+Shift+クリック・右クリックの Open file in new tab）も openTreeFileInTab と同じ:
-        // 確かめた後に記録して送り直してから、タブ（見られないものは外のアプリ）で開く
+        // 確かめた後に記録して、タブ（見られないものは外のアプリ）で開いてから送り直す
         const nodeTab = bodyOf(provider, 'openNodeFileInTab: async (nodeId: string, outFilePath: string, _senderRef: NotesSender) => {');
-        expect(nodeTab).toMatch(/if \(!fs\.existsSync\(safeFilePath\)\) \{[\s\S]*?return;\s*\}\s*fileManager\.recordViewerFileHistory\(safeFilePath, 'main'\);[^\n]*\n\s*postHistoryRefresh\(\);[^\n]*\n\s*if \(openFileInWebviewTabImpl\(safeFilePath, 'file'\)\) \{ return; \}/);
+        expect(nodeTab).toMatch(new RegExp("if \\(!fs\\.existsSync\\(safeFilePath\\)\\) \\{[\\s\\S]*?return;\\s*\\}\\s*fileManager\\." + recordTabRefresh('safeFilePath')));
         // md の 📎・linkedfd の file を外のアプリで開いたとき（viewer で開けば onViewerOpened が送る）
         expect(provider).toContain('openExternal: (abs) => { void openLocalFileSmart(abs); postHistoryRefresh(); },');
         expect(provider).toMatch(/openExternal: async \(absPath\) => \{\s*await openLocalFileSmart\(absPath\);\s*postHistoryRefresh\(\);/);
@@ -811,5 +882,235 @@ test.describe('BFB-AC-1 host', () => {
         expect(content).toContain('window.__notesTabManager.openInActiveTab(id, kind, opts)');
         expect(content).toContain('openFile: function(fp, opts) { window.notesHostBridge.openFile(fp, null, null, opts); }');
         expect(content).toContain('window.__notesHistoryPanel.render(m.structure.history || [])');
+    });
+});
+
+// ── BFB-AC-2: Back / Forward の道はタブごと（spec 20261211-0047 D4 – D7） ──
+/** i 番目のタブ（タブバーの並び）に切り替える。host に渡した message を返す */
+async function switchTab(page: Page, env: Env, index: number): Promise<any[]> {
+    await page.locator('#notesTabBar .notes-tab .notes-tab-title').nth(index).click();
+    return env.pump();
+}
+/** ツリーの行の Cmd/Ctrl+Shift+クリック = 新しいタブで開く（md / .out / canvas = notesOpenFileInTab・添付 = notesOpenTreeFileInTab） */
+async function treeNewTab(page: Page, env: Env, itemId: string) {
+    await page.locator(`#notesFileList .file-panel-item[data-item-id="${itemId}"] .file-panel-item-title`).click({ modifiers: ['Meta', 'Shift'] });
+    await env.pump();
+}
+/** タブの数（tab manager の state — タブが 1 つのときはタブバーが隠れて古い DOM が残る） */
+const tabs = (page: Page): Promise<number> => page.evaluate(() => (window as any).__testApi.tabManager.getTabs().length);
+/** アクティブタブの state の kind と filePath */
+const activeTab = (page: Page): Promise<{ kind: string; filePath: string }> => page.evaluate(() => {
+    const tm = (window as any).__testApi.tabManager;
+    const t = tm.getTabs().find((x: any) => x.id === tm.getActiveId());
+    return { kind: t.kind, filePath: t.filePath };
+});
+
+test.describe('BFB-AC-2 Back / Forward の道はタブごと', () => {
+    test('BFB-AC-2 タブ A で x → y、タブ B で p → q と開いたあと、A に切り替えて Back すると x、B に切り替えて Back すると p（タブの切り替えは Back の 1 歩にならない・Recent は全部）', async ({ page }) => {
+        const env = await boot(page);
+        // タブ A（最初のタブ）: x = a → y = c
+        await treeClick(page, env, env.ids.a);
+        await expectShown(page, A);
+        await treeClick(page, env, env.ids.c);
+        await expectShown(page, C);
+        expect(await nav(page)).toEqual({ back: true, fwd: false });
+
+        // タブ B: ツリーの Cmd/Ctrl+Shift+クリックでキャンバスを新しいタブに（p）。新しいタブの道は開いたものだけ
+        await treeNewTab(page, env, env.ids.canvas);
+        await expectShown(page, CANVAS);
+        expect(await tabs(page)).toBe(2);
+        expect(await nav(page), '新しいタブで開いたものは Back で前のタブの中身（c）に戻らない').toEqual({ back: false, fwd: false });
+        // q = キャンバスの添付のリンクカード（In-App の file リンク → note 面の viewer）
+        await cardDblclick(page, env, 'lb');
+        await expectShown(page, B);
+        expect(await nav(page)).toEqual({ back: true, fwd: false });
+
+        // A に切り替えて Back → x（切り替えは道の 1 歩にならない — Back 1 回で a、Forward の側も残る）
+        await switchTab(page, env, 0);
+        await expectShown(page, C);
+        expect(await nav(page)).toEqual({ back: true, fwd: false });
+        await back(page, env);
+        await expectShown(page, A);
+        expect(await nav(page)).toEqual({ back: false, fwd: true });
+        await forward(page, env);
+        await expectShown(page, C);
+
+        // B に切り替える: B は q（note 面の viewer はタブの中身 — D7）を出し、Back → p、Forward → q
+        await switchTab(page, env, 1);
+        await expectShown(page, B);
+        expect(await nav(page)).toEqual({ back: true, fwd: false });
+        await back(page, env);
+        await expectShown(page, CANVAS);
+        expect(await nav(page)).toEqual({ back: false, fwd: true });
+        await forward(page, env);
+        await expectShown(page, B);
+
+        // Recent の一覧はタブに関係なく開いた順に全部（A への切り替え — c — も記録する。Back / Forward の移動と、webview の中だけで出す
+        // file タブ（B）への切り替えは記録しない — 今までと同じ）
+        const want = [env.cPath, env.bPath, env.canvasPath, env.cPath, env.aPath];
+        expect(hostRecent(env)).toEqual(want);
+        expect((await recent(page)).ids).toEqual(want);
+        expect(env.errors).toEqual([]);
+    });
+
+    test('BFB-AC-2 添付ファイルのタブ（file タブ）でも同じ: 新しい file タブは開いたものだけから始まり、その中で開いたものから Back でそのファイルへ戻る。前のタブの道は変わらず、閉じて開き直したタブは新しく始まる', async ({ page }) => {
+        const env = await boot(page);
+        await treeClick(page, env, env.ids.a);
+        await expectShown(page, A);
+        await treeClick(page, env, env.ids.c);
+        await expectShown(page, C);
+
+        // ツリーの添付 b の Cmd/Ctrl+Shift+クリック = file タブ（host: Recent に記録 → タブを開く → 画面へ送る）
+        await treeNewTab(page, env, env.ids.b);
+        await expectShown(page, B);
+        expect(await tabs(page)).toBe(2);
+        expect(await activeTab(page)).toEqual({ kind: 'file', filePath: env.bPath });
+        expect(await nav(page), 'file タブの道は b だけ（Back で A の c に戻らない）').toEqual({ back: false, fwd: false });
+
+        // file タブの中でキャンバスを開く → Back で b（note 面の viewer — タブの state も b の file タブ）、Forward でキャンバス
+        await openCanvasFromTree(page, env);
+        expect(await nav(page)).toEqual({ back: true, fwd: false });
+        await back(page, env);
+        await expectShown(page, B);
+        expect(await activeTab(page)).toEqual({ kind: 'file', filePath: env.bPath });
+        expect(await nav(page)).toEqual({ back: false, fwd: true });
+
+        // A に切り替えて Back → a（file タブを開いたこと・その中の移動は A の道に入らない）
+        await switchTab(page, env, 0);
+        await expectShown(page, C);
+        expect(await nav(page)).toEqual({ back: true, fwd: false });
+        await back(page, env);
+        await expectShown(page, A);
+        await forward(page, env);
+        await expectShown(page, C);
+
+        // file タブに戻ると道の今の位置（b）が出て、Forward でキャンバス・Back で b
+        await switchTab(page, env, 1);
+        await expectShown(page, B);
+        expect(await nav(page)).toEqual({ back: false, fwd: true });
+        await forward(page, env);
+        await expectShown(page, CANVAS);
+        await back(page, env);
+        await expectShown(page, B);
+
+        // file タブを閉じる → A に戻る（A の道のまま）。閉じたタブの道は消え、b を新しいタブで開き直すと b だけから始まる
+        await page.locator('#notesTabBar .notes-tab').nth(1).locator('.notes-tab-close').click();
+        await env.pump();
+        await expectShown(page, C);
+        expect(await tabs(page)).toBe(1);
+        expect(await nav(page)).toEqual({ back: true, fwd: false });
+        await treeNewTab(page, env, env.ids.b);
+        await expectShown(page, B);
+        expect(await nav(page)).toEqual({ back: false, fwd: false });
+        await switchTab(page, env, 0);
+        await expectShown(page, C);
+        await back(page, env);
+        await expectShown(page, A);
+
+        // Recent: a・c・b（file タブ）・キャンバス（file タブの中）・c（A への切り替え。閉じて A に戻った c は直前と同じで 1 件）・b（開き直し）・c
+        expect(hostRecent(env)).toEqual([env.cPath, env.bPath, env.cPath, env.canvasPath, env.bPath, env.cPath, env.aPath]);
+        expect(env.errors).toEqual([]);
+    });
+
+    test('BFB-AC-2 サイドパネルで開いたものはそのタブの道に入り、そのタブへ切り替えたときに host がサイドパネルを開き直して記録しても道の 1 歩にならない', async ({ page }) => {
+        const env = await boot(page);
+        await treeClick(page, env, env.ids.c);
+        await expectShown(page, C);
+        // c を出したまま a をサイドパネルで開く（リンクのクリックなど — host が Recent に side で記録する）→ このタブの道（D6）
+        await env.openInSidePanel(env.aPath);
+        await expect(page.locator('.side-panel.open')).toHaveCount(1);
+        expect(await nav(page)).toEqual({ back: true, fwd: false });
+
+        // 新しいタブでキャンバス（サイドパネルは A のタブのもの — B では閉じる）
+        await treeNewTab(page, env, env.ids.canvas);
+        await expectShown(page, CANVAS);
+        await expect(page.locator('.side-panel.open')).toHaveCount(0);
+        expect(await nav(page)).toEqual({ back: false, fwd: false });
+
+        // A に切り替える: host は c を開き直し、サイドパネルの a も開き直して（restoreForTab）、どちらも Recent に記録する — 道は変わらない
+        const handled = await switchTab(page, env, 0);
+        expect(handled.filter((m) => m.type === 'notesRestoreSidePanel').map((m) => m.filePath), 'A のサイドパネル（a）を開き直した').toEqual([env.aPath]);
+        await expectShown(page, C);
+        await expect(page.locator('.side-panel.open')).toHaveCount(1);
+        expect(await nav(page), 'タブの切り替え（c とサイドパネルの a の記録）は道の 1 歩にならない').toEqual({ back: true, fwd: false });
+
+        // Back → c、Forward → a（サイドパネルに開き直す — 記録しない）
+        await back(page, env);
+        await expectShown(page, C);
+        expect(await nav(page)).toEqual({ back: false, fwd: true });
+        await expect(page.locator('#notesHistoryForward')).toBeEnabled();
+        await page.locator('#notesHistoryForward').click();
+        const fwd = await env.pump();
+        expect(fwd.filter((m) => m.type === 'historyOpenInSidePanel').map((m) => m.filePath)).toEqual([env.aPath]);
+        expect(await nav(page)).toEqual({ back: true, fwd: false });
+
+        // Recent: c・a（side）・キャンバス（B）・a（side — 開き直し）・c（A への切り替え）
+        expect((env.fm.getHistory() as any[]).map((e) => [e.id, e.pane])).toEqual([
+            [env.cPath, 'main'], [env.aPath, 'side'], [env.canvasPath, 'main'], [env.aPath, 'side'], [env.cPath, 'main'],
+        ]);
+        expect(env.errors).toEqual([]);
+    });
+
+    test('BFB-AC-2 viewer の「新しいタブで開く」・タブの複製（＋）の新しいタブも開いたものだけから始まる（host が Recent に記録しない file タブでも、そのタブで次に開いたものから Back で戻れる）', async ({ page }) => {
+        const env = await boot(page);
+        await treeClick(page, env, env.ids.a);
+        await expectShown(page, A);
+        await treeClick(page, env, env.ids.b);              // note 面の viewer（タブの中身 = b の file タブ — D7）
+        await expectShown(page, B);
+        expect(await activeTab(page)).toEqual({ kind: 'file', filePath: env.bPath });
+
+        // viewer のツールバーの「新しいタブで開く」= webview の中だけで file タブを作る（host は Recent に記録しない）
+        await page.locator('#viewerContainer .viewer-open-in-new-tab').click();
+        await env.pump();
+        await expectShown(page, B);
+        expect(await tabs(page)).toBe(2);
+        expect(await nav(page)).toEqual({ back: false, fwd: false });
+        await treeClick(page, env, env.ids.c);
+        await expectShown(page, C);
+        await back(page, env);
+        await expectShown(page, B);                          // 道は b から始まっている
+        expect(await nav(page)).toEqual({ back: false, fwd: true });
+
+        // ＋（今のタブを複製）: 同じ b の新しいタブ。道は b だけ
+        await page.locator('#notesTabBar .notes-tab-add').click();
+        await env.pump();
+        await expectShown(page, B);
+        expect(await tabs(page)).toBe(3);
+        expect(await nav(page)).toEqual({ back: false, fwd: false });
+
+        // 最初のタブは a → b のまま（Back で a）
+        await switchTab(page, env, 0);
+        await expectShown(page, B);
+        expect(await nav(page)).toEqual({ back: true, fwd: false });
+        await back(page, env);
+        await expectShown(page, A);
+        expect(hostRecent(env)).toEqual([env.cPath, env.bPath, env.aPath]);
+        expect(env.errors).toEqual([]);
+    });
+});
+
+test.describe('BFB-AC-2 host', () => {
+    test('BFB-AC-2 本番の配線: タブを切り替えたときのサイドパネルの開き直しは Recent に side で記録し、webview 内のタブ・ツリーの新しいタブ・タブのサイドパネルの capture はこの spec の写しと同じ（source 契約）', () => {
+        const provider = fs.readFileSync(path.join(__dirname, '../../src/notesEditorProvider.ts'), 'utf8');
+        // restoreSidePanelForTab = SidePanelManager.openFile の restoreForTab（noHistory ではない — onFileOpened が side で記録して送る。
+        // 上の E2E の platform.restoreSidePanelForTab / sidePanelOpen はこの写し。webview はこの記録を expect に覚えて道に足さない — D4）
+        expect(bodyOf(provider, 'restoreSidePanelForTab: (filePath: string) => {')).toContain('void sidePanel.openFile(filePath, false, true);');
+        expect(provider).toMatch(/onFileOpened: \(fp: string\) => \{[\s\S]{0,900}?fileManager\.recordFileHistory\(fp, 'side'\);\s*postHistoryRefresh\(\);/);
+        const spm = fs.readFileSync(path.join(__dirname, '../../src/shared/sidePanelManager.ts'), 'utf8');
+        expect(spm).toContain('if (!(opts && opts.noHistory)) { this.config.onFileOpened?.(filePath); }');
+        // webview 内のタブで開く（openFileInWebviewTabImpl）: kind は resolveWebviewTabKind、file タブは viewer の素材を extra に（E2E の写し）
+        expect(provider).toMatch(/const res = resolveWebviewTabKind\(filePath, kindHint, statSize\);\s*if \('degrade' in res\) \{ return false; \}/);
+        expect(provider).toContain("const msg: Record<string, unknown> = { type: 'openInWebviewTab', filePath, kind: res.kind };");
+        // bridge: ツリーの Cmd/Ctrl+Shift+クリック（この spec の boot と同じ message）
+        const bridge = fs.readFileSync(path.join(__dirname, '../../src/shared/notes-host-bridge.js'), 'utf8');
+        expect(bridge).toContain("api.postMessage({ type: 'notesOpenFileInTab', filePath: filePath });");
+        expect(bridge).toContain("api.postMessage({ type: 'notesOpenTreeFileInTab', id: id });");
+        // 本番の webview: タブのサイドパネルは outliner の実際のサイドパネルから capture して閉じる（initTabManager の outlinerSidePanel と同じ）。
+        // history panel は最初のタブを登録した後に作る（最初の描画で最初のタブの道を Recent の一覧から作る）
+        const content = fs.readFileSync(path.join(__dirname, '../../src/notesWebviewContent.ts'), 'utf8');
+        expect(content).toContain('? window.Outliner.captureSidePanelState() : { open: false, filePath: null, scrollTop: 0 };');
+        expect(content).toContain('if (window.Outliner && window.Outliner.closeSidePanelForTab) window.Outliner.closeSidePanelForTab();');
+        expect(content.indexOf('window.__notesTabManager.initFirstTab(')).toBeGreaterThan(0);
+        expect(content.indexOf('window.__notesTabManager.initFirstTab(')).toBeLessThan(content.indexOf('window.__notesHistoryPanel = window.__initNotesHistoryPanel('));
     });
 });
