@@ -73324,6 +73324,9 @@ if (typeof module !== 'undefined' && module.exports) {
     var EDGE_LANE_STEP = 40;
     /** 折れ線が item の縁から出る短い足（world px） */
     var ELBOW_STUB = 20;
+    /** 線に付いた端を「相手の線を延ばした形」とみなす角度（toward と相手の線の向きのなす角がこれ以内なら直角に出入りしない — portOf） */
+    var ON_PARALLEL_DEG = 15;
+    var ON_PARALLEL_COS = Math.cos(ON_PARALLEL_DEG * Math.PI / 180);
     /** 曲線の制御点の長さ（端の向きへ。2 つの端の間の長さの 4 割を、この範囲に収める） */
     var CURVE_HANDLE_MIN = 30;
     var CURVE_HANDLE_MAX = 160;
@@ -73366,7 +73369,8 @@ if (typeof module !== 'undefined' && module.exports) {
         var tg = id === '' ? R.target(e, which) : null;
         if (tg) {
             var at = R.pointOn(tg, onValue(e[which + 'On']).t);
-            if (at) { return { item: null, anchor: null, point: { x: at.x, y: at.y }, on: true }; }
+            // tan = 付いた所の相手の線の向き（portOf: 折れ線・曲線の端は相手の線と直角に出入りする — 2026-12-12 ユーザー指摘）
+            if (at) { return { item: null, anchor: null, point: { x: at.x, y: at.y }, on: true, tan: (at.ux || at.uy) ? { x: at.ux, y: at.uy } : null }; }
         }
         var p = pointValue(e[which + 'Point']);
         return p ? { item: null, anchor: null, point: p } : null;
@@ -73526,6 +73530,22 @@ if (typeof module !== 'undefined' && module.exports) {
      */
     function portOf(end, toward) {
         var vx, vy;
+        // spec 20261211-1333-canvas-line-to-line（2026-12-12 ユーザー指摘）: 線に付いた端は、相手の線と直角に近い向きで出入りする（縦の線に付けた
+        // 横からの線が、相手の線に沿って縦に入って矢じりが相手と同じ向きになっていた）。折れ線は相手の線の法線にいちばん近い軸（同じくらいなら
+        // toward の大きい方）・曲線は法線そのもの（cdx / cdy）、どちらも toward の側へ。生存線の点線の上の端（横へ — 下）と同じ考え。toward が
+        // 相手の線とほぼ同じ向き（なす角 ON_PARALLEL_DEG 以内 — 線をつないで延ばした形）なら今までどおり点の端
+        if (end.point && end.on && end.tan) {
+            var ax = end.point.x, ay = end.point.y, ux = end.tan.x, uy = end.tan.y;
+            vx = toward.x - ax; vy = toward.y - ay;
+            var vl = Math.sqrt(vx * vx + vy * vy);
+            if (vl > 1e-9 && Math.abs(vx * ux + vy * uy) / vl < ON_PARALLEL_COS) {
+                var nx = -uy, ny = ux;
+                if (nx * vx + ny * vy < 0) { nx = -nx; ny = -ny; }
+                var horiz = Math.abs(nx) > Math.abs(ny) + 1e-6 ? true : (Math.abs(ny) > Math.abs(nx) + 1e-6 ? false : Math.abs(vx) >= Math.abs(vy));
+                var odx = horiz ? (nx < 0 ? -1 : 1) : 0, ody = horiz ? 0 : (ny < 0 ? -1 : 1);
+                return { x: ax, y: ay, dx: odx, dy: ody, cdx: nx, cdy: ny, ox: ax + odx * ELBOW_STUB, oy: ay + ody * ELBOW_STUB, box: null };
+            }
+        }
         if (end.point) {
             vx = toward.x - end.point.x; vy = toward.y - end.point.y;
             var h = Math.abs(vx) >= Math.abs(vy);
@@ -73679,13 +73699,17 @@ if (typeof module !== 'undefined' && module.exports) {
      * 付く位置の無い端は辺に沿って端を off（制御点も一緒に）、ずらさない端（付く位置・辺から外れる）はそのまま。そのうえで 2 つの制御点を
      * 同じだけ動かし、曲線の真ん中を、真ん中の接線（ずらす前）の右手へ off ずらす（端の向きと真ん中の向きが違う S 字でも真ん中が分かれる）
      */
+    /** 曲線の端の制御点の向き: 線に付いた端は相手の線の法線（portOf の cdx / cdy — 斜めの相手の線にも直角）、ほかは出口の向き */
+    function curveDx(p) { return p.cdx !== undefined ? p.cdx : p.dx; }
+    function curveDy(p) { return p.cdy !== undefined ? p.cdy : p.dy; }
+
     function curveShape(A, B, lane, loIsA) {
         if (lane && !loIsA) { return reverseShape(curveShape(B, A, lane, true)); }
         var sp = portOf(A, endRef(B)), ep = portOf(B, endRef(A));
         var dist = Math.sqrt((ep.x - sp.x) * (ep.x - sp.x) + (ep.y - sp.y) * (ep.y - sp.y));
         var k = Math.min(CURVE_HANDLE_MAX, Math.max(CURVE_HANDLE_MIN, dist * 0.4));
         var s = { x: sp.x, y: sp.y }, t = { x: ep.x, y: ep.y };
-        var c1x = sp.x + sp.dx * k, c1y = sp.y + sp.dy * k, c2x = ep.x + ep.dx * k, c2y = ep.y + ep.dy * k;
+        var c1x = sp.x + curveDx(sp) * k, c1y = sp.y + curveDy(sp) * k, c2x = ep.x + curveDx(ep) * k, c2y = ep.y + curveDy(ep) * k;
         if (lane) {
             var off = lane * EDGE_LANE_STEP;
             var ns = { nx: -sp.dy, ny: sp.dx }, ne = { nx: ep.dy, ny: -ep.dx };
@@ -74801,7 +74825,7 @@ if (typeof module !== 'undefined' && module.exports) {
             var l = Math.sqrt(vx * vx + vy * vy), want = Math.min(0.5 * len, Math.max(Math.min(BEND_HANDLE_MIN, 0.5 * len), l * len / total));
             return l > 1e-9 ? { x: vx * want / l, y: vy * want / l } : { x: 0, y: 0 };
         };
-        var vs = handle(sp0.dx * k + w.x, sp0.dy * k + w.y, h[0]), ve = handle(ep0.dx * k + w.x, ep0.dy * k + w.y, h[n - 1]);
+        var vs = handle(curveDx(sp0) * k + w.x, curveDy(sp0) * k + w.y, h[0]), ve = handle(curveDx(ep0) * k + w.x, curveDy(ep0) * k + w.y, h[n - 1]);
         // 端の微分（媒介変数 = 区間の長さ — 制御点 = 端 + 微分 × 長さ / 3）
         var m = [];
         m[0] = { x: vs.x * 3 / h[0], y: vs.y * 3 / h[0] };

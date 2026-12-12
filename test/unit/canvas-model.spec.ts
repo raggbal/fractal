@@ -1820,6 +1820,42 @@ test.describe('canvas-model line-to-line', () => {
         check(CM.parseCanvas(CM.serializeCanvas(c)).canvas);
     });
 
+    test('CLL-AC-1: 線に付いた端は、折れ線・曲線（自動・手動）とも相手の線と直角に近い向きで出入りする（縦の線に付けた横からの線が縦に入って矢じりが相手と同じ向きにならない — 2026-12-12 ユーザー指摘）。相手の線を延ばした向き（15° 以内）なら今までどおり', () => {
+        const c = targets();   // v = 縦（x = 0・y 100〜500）、d = 斜め（(600, 0) → (900, 400)）
+        const last2 = (g: any) => [g.pts[g.pts.length - 2], g.pts[g.pts.length - 1]];
+        // 自動の折れ線: 縦の線の真ん中（(0, 300)）へ、左下の縦に長く離れた点から（前は縦に入って相手の線に重なった）
+        const a = CM.addEdge(c, null, null, { fromPoint: { x: -100, y: 480 }, toOn: { edge: 'v', t: 0.5 }, route: 'elbow' });
+        let [p, q] = last2(geo(c, a.id));
+        expect(q).toEqual({ x: 0, y: 300 });
+        expect(p.y).toBe(300);                   // 最後の区間は横（相手の線と直角）
+        expect(p.x).toBeLessThan(0);             // 左（もう片方の端の側）から入る
+        // 線の端（t = 0 — 縦の線の上の端）に付けても同じ（前は上から縦に入った — ユーザーの画像の形）
+        const b = CM.addEdge(c, null, null, { fromPoint: { x: -150, y: -200 }, toOn: { edge: 'v', t: 0 }, route: 'elbow' });
+        [p, q] = last2(geo(c, b.id));
+        expect(q).toEqual({ x: 0, y: 100 });
+        expect(p.y).toBe(100);
+        expect(p.x).toBeLessThan(0);
+        // 相手の線を延ばした向き（真上 — なす角 0°）は今までどおり縦につながる（まっすぐな 1 本）
+        const s = CM.addEdge(c, null, null, { fromPoint: { x: 0, y: -200 }, toOn: { edge: 'v', t: 0 }, route: 'elbow' });
+        expect(geo(c, s.id).pts).toEqual([{ x: 0, y: -200 }, { x: 0, y: 100 }]);
+        // 自動の曲線: 端の制御点が相手の線の法線の上（縦の線なら横）
+        const k = CM.addEdge(c, null, null, { fromPoint: { x: -100, y: 480 }, toOn: { edge: 'v', t: 0.5 }, route: 'curve' });
+        const kg = geo(c, k.id);
+        expect(kg.c2y).toBeCloseTo(300, 6);
+        expect(kg.c2x).toBeLessThan(0);
+        // 斜めの相手の線: 曲線の端の向きは相手の線と直角（向きの内積が 0）
+        const kd = CM.addEdge(c, null, null, { fromPoint: { x: 400, y: 400 }, toOn: { edge: 'd', t: 0.5 }, route: 'curve' });
+        const dg = geo(c, kd.id), tx = dg.x2 - dg.c2x, ty = dg.y2 - dg.c2y;
+        expect(Math.abs((tx * 0.6 + ty * 0.8) / Math.hypot(tx, ty))).toBeLessThan(1e-6);
+        // 手動の折れ線: 最後の曲がり点から相手の線へ入る区間も横
+        expect(CM.setEdgeManual(c, a.id, true)).not.toBeNull();
+        expect(CM.setEdgePoints(c, a.id, [{ x: -100, y: 200 }])).not.toBeNull();
+        [p, q] = last2(geo(c, a.id));
+        expect(q).toEqual({ x: 0, y: 300 });
+        expect(p.y).toBe(300);
+        expect(p.x).toBeLessThan(0);
+    });
+
     test('CLL-AC-1: 長い鎖（5000 本 — 並びが逆でも）も呼び出しを深くせずに読み・描き・決め直せ（落ちない）、並びによらず同じ形', () => {
         const edges: any[] = [{ id: 'base', fromPoint: { x: 0, y: 0 }, toPoint: { x: 1000, y: 0 } }];
         for (let i = 0; i < 5000; i++) { edges.push({ id: 'c' + i, fromPoint: { x: 0, y: 0 }, toPoint: { x: i, y: 100 + i }, fromOn: { edge: i ? 'c' + (i - 1) : 'base', t: 0.5 } }); }
