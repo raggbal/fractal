@@ -20696,9 +20696,21 @@ class EditorInstance {
             if (sidePanel) sidePanel.classList.add('open');
         });
 
-        // アニメーション完了後にエディタに自動フォーカス
+        // アニメーション完了後にエディタに自動フォーカス。ただし開いてから使う人がサイドパネルの外を押した・打った（キャンバスのカードを
+        // 選んだ など）なら奪わない（2026-12-14: 重い機械では 400ms 後の focus が、そのあとに選んだキャンバスの focus を奪い、打ったキーが
+        // サイドパネルの md に入った — canvas-sidepanel-open CSP-AC-1 が混んだときだけ落ちた）
+        var spUserActed = false;
+        var spOnUserAct = function(e) {
+            if (e.type === 'keydown' && /^(Meta|Control|Alt|Shift)$/.test(e.key)) { return; }
+            if (!sidePanel || !e.target || !sidePanel.contains(e.target)) { spUserActed = true; }
+        };
+        document.addEventListener('pointerdown', spOnUserAct, true);
+        document.addEventListener('keydown', spOnUserAct, true);
         setTimeout(function() {
             requestAnimationFrame(function() {
+                document.removeEventListener('pointerdown', spOnUserAct, true);
+                document.removeEventListener('keydown', spOnUserAct, true);
+                if (spUserActed) { return; }
                 if (sidePanelInstance && sidePanelInstance.container) {
                     var spEditor = sidePanelInstance.container.querySelector('.editor');
                     if (spEditor) {

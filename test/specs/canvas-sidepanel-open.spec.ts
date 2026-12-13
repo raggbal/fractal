@@ -366,6 +366,28 @@ test.describe('CSP-AC-1 キャンバスのカードをサイドパネル・新�
         expect(await tabKinds(page)).toEqual(['canvas']);
     });
 
+    // 2026-12-14: サイドパネルの md は開いて 400ms 後に自分の editor へ focus を移す（ビューアは読み終わったとき）。その前に使う人が外を押したら
+    // 奪わない（前は重い機械で、あとから選んだキャンバスの focus を奪い、打った Cmd+/ がサイドパネルの md のパレットを開いた — outliner.js・
+    // editor.js の openSidePanel・file-viewer.js の mayAutoFocus）
+    test('CSP-AC-1: Notes — サイドパネルの md を開いてすぐ（自動の focus の前に）キャンバスのカードを押したら、focus はキャンバスのまま（あとから奪わない）。押さなければ今までどおりサイドパネルの md へ', async ({ page }) => {
+        const env = await bootNotes(page);
+        const focusInSidePanel = () => page.evaluate(() => !!(document.activeElement && document.activeElement.closest('.side-panel')));
+        const focusOnCanvas = () => page.evaluate(() => document.activeElement === document.querySelector('.canvas-container .canvas-root'));
+        await selectCard(page, 'lmd');
+        await page.keyboard.press(`${MOD}+/`);
+        await env.pump();
+        await expect(page.locator('.side-panel.open')).toBeVisible();
+        await card(page, 'lpage').click({ position: { x: 12, y: 12 } });   // 400ms の自動の focus より前に押す
+        await page.waitForTimeout(900);   // 自動の focus が来ないことを見る（来るなら 400ms + 1 フレーム）
+        expect(await focusOnCanvas(), '開いたあとにキャンバスを押したら、サイドパネルの md は focus を奪わない').toBe(true);
+        expect(await focusInSidePanel()).toBe(false);
+        // 押さなければ今までどおり（開いて 400ms でサイドパネルの md の editor へ）
+        await selectCard(page, 'lmd');
+        await page.keyboard.press(`${MOD}+/`);
+        await env.pump();
+        await expect.poll(focusInSidePanel, { timeout: 5000 }).toBe(true);
+    });
+
     test('CSP-AC-1: Notes — サイドパネルの md を開いたまま、キャンバスに focus があるときの修飾キー（Cmd/Ctrl+N・+B・+1 など）は md の editor に効かない。サイドパネルの枠（ヘッダー）に focus があるときの Cmd/Ctrl+/ はそのサイドパネルの md のパレット', async ({ page }) => {
         const env = await bootNotes(page);
         await selectCard(page, 'lmd');
