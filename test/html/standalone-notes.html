@@ -88313,6 +88313,10 @@ if (typeof module !== 'undefined' && module.exports) {
         if (S.dom.shapesPanel.contains(e.target)) {
             if (e.isComposing || e.keyCode === 229 || !(mod && !e.altKey && /^[zZyY]$/.test(e.key))) { return; }
         }
+        // ヘッダーの toolbar のボタンの上の Enter / Space はボタンを押すキー（ブラウザの既定の click）— canvas の操作にしない（2026-12-14:
+        // 前は選んだ item を書き始め・パンになった。「書き出し」は onExportButtonKey が先に受ける）。ほかのキーは今までどおり canvas へ
+        if ((e.key === 'Enter' || e.key === ' ') && !mod && !e.altKey && e.target && e.target.closest
+            && S.dom.toolbar.contains(e.target) && e.target.closest('button')) { return; }
         if (S.editing) {
             // IME の変換中（変換を確定する Enter・取り消す Escape）は編集を終えない（notes-file-panel.js の NFR-TKN-03 と同じ判定）
             if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }

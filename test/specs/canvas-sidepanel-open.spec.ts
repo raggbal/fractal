@@ -308,8 +308,8 @@ test.describe('CSP-AC-1 キャンバスのカードをサイドパネル・新�
         expect(await page.evaluate(() => (window as any).FractalCanvas.getSelection())).toEqual({ items: ['latt'], edges: [] });
         await ctxMenu(page).locator('[data-canvas-menu="open-side"]').click();
         await expect(ctxMenu(page)).toHaveCount(0);
-        await env.pump();
-        expect(env.rec.sidePanelFile).toEqual([env.att]);   // ツリーの添付 = note の files/ の中の実体（host が台帳から引く）
+        // ツリーの添付 = note の files/ の中の実体（host が台帳から引く）。host の返事が来るまで pump する（1 回だけだと重い機械で間に合わない）
+        await expect.poll(async () => { await env.pump(); return env.rec.sidePanelFile; }).toEqual([env.att]);
 
         // Cmd/Ctrl+/: ファイルのカード（PDF）→ サイドパネルのビューア。canvas が処理したキーは外へ流さない
         await selectCard(page, 'fpdf');
@@ -320,8 +320,7 @@ test.describe('CSP-AC-1 キャンバスのカードをサイドパネル・新�
         // md のリンクカードも Cmd+/（浮くパネルと同じ）
         await selectCard(page, 'lmd');
         await page.keyboard.press(`${MOD}+/`);
-        await env.pump();
-        expect(env.rec.sidePanelMd).toEqual([env.mdPath, env.mdPath]);
+        await expect.poll(async () => { await env.pump(); return env.rec.sidePanelMd; }).toEqual([env.mdPath, env.mdPath]);
         expect(await windowKeys(page), 'canvas が処理した Cmd+/ は外へ流さない').toEqual([]);
 
         // 開けないカード（.out のリンク・ビューアの対象外のファイル）・2 つ選んでいる: 何もしない（キーは外へ通す）
@@ -355,9 +354,9 @@ test.describe('CSP-AC-1 キャンバスのカードをサイドパネル・新�
         expect(env.rec.errors).toEqual([]);
         await selectCard(page, 'lgone');
         await page.keyboard.press(`${MOD}+/`);
-        await env.pump();
+        // 知らせは host が md を探し終えてから（重い機械では 1 回の pump の後になる — 2026-12-14 の gate で 0 件のまま落ちた）。来るまで pump する
+        await expect.poll(async () => { await env.pump(); return env.rec.errors.length; }).toBe(1);
         expect(env.rec.navigated).toEqual([]);
-        expect(env.rec.errors).toHaveLength(1);
         expect(env.rec.sidePanelMd).toHaveLength(3);
         await expect(page.locator('.side-panel.open')).toBeVisible();
         await expect(page.locator('.side-panel .side-panel-filename')).toHaveText(path.basename(env.pagePath));
@@ -473,8 +472,7 @@ test.describe('CSP-AC-1 キャンバスのカードをサイドパネル・新�
         await selectCard(page, 'fpdf');
         expect(await panelOps(page)).toEqual(['open', 'open-tab', 'open-side']);
         await page.keyboard.press(`${MOD}+/`);
-        await env.pump();
-        expect(env.rec.sidePanelFile).toEqual([env.pdf]);
+        await expect.poll(async () => { await env.pump(); return env.rec.sidePanelFile; }).toEqual([env.pdf]);
 
         // 右クリック: カード（選んでいないものも）はそのカードだけを選んで開く操作だけの縦のメニュー（リンクを置く・画像・レイヤーは出さない）
         await card(page, 'latt').click({ button: 'right', position: { x: 12, y: 12 } });
@@ -483,8 +481,7 @@ test.describe('CSP-AC-1 キャンバスのカードをサイドパネル・新�
         expect(await page.evaluate(() => (window as any).FractalCanvas.getSelection())).toEqual({ items: ['latt'], edges: [] });
         await ctxMenu(page).locator('[data-canvas-menu="open-side"]').click();
         await expect(ctxMenu(page)).toHaveCount(0);
-        await env.pump();
-        expect(env.rec.sidePanelFile).toEqual([env.pdf, env.att]);
+        await expect.poll(async () => { await env.pump(); return env.rec.sidePanelFile; }).toEqual([env.pdf, env.att]);
         await card(page, 'fzip').click({ button: 'right', position: { x: 12, y: 12 } });
         expect(await menuIds(page)).toEqual(['open', 'open-tab']);
         await page.keyboard.press('Escape');

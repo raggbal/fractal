@@ -381,4 +381,71 @@ test.describe('canvas のキーボード（round2）', () => {
         await expect.poll(async () => [await itemPos(page, 'f'), await itemPos(page, 'a'), await itemPos(page, 'o')])
             .toEqual([{ x: 0, y: 50 }, { x: 40, y: 90 }, { x: 420, y: 40 }]);
     });
+
+    // 2026-12-14: 前はツールバーのボタン（「書き出し」のほか）の上の Enter が選んだ item を書き始め、Space がパンになった（ボタンは押されない）
+    test('ツールバーのボタンの上の Enter / Space はボタンを押す — 選んだ item を書き始めない・パンにしない。ボタンの外の Enter は今までどおり書き始める', async ({ page }) => {
+        await setup(page, canvasOf([sticky('a', 100, 100, 'A')]));
+        await page.locator('.canvas-item[data-id="a"]').click();
+        expect((await selection(page)).items).toEqual(['a']);
+        const scale = async () => (await page.evaluate(() => (window as any).FractalCanvas.getView())).scale;
+        const panning = () => page.evaluate(() => document.querySelector('.canvas-root')!.classList.contains('canvas-root--space'));
+        const s0 = await scale();
+        const zoomIn = page.locator('[data-canvas-action="zoom-in"]');
+        await zoomIn.focus();
+        await page.keyboard.press('Enter');
+        await expect.poll(scale).toBeCloseTo(s0 * 1.2, 5);
+        await expect(page.locator('.canvas-item--editing')).toHaveCount(0);
+        await expect(zoomIn).toBeFocused();
+        // Space: 押している間もパンにしない。離すとボタンが押される
+        await page.keyboard.down(' ');
+        expect(await panning()).toBe(false);
+        await page.keyboard.up(' ');
+        await expect.poll(scale).toBeCloseTo(s0 * 1.2 * 1.2, 5);
+        await expect(page.locator('.canvas-item--editing')).toHaveCount(0);
+        // 置くボタン（四角）も: Enter で置く（選んだ付箋の文字はそのまま）
+        const n0 = (await doc(page)).items.length;
+        await page.locator('[data-canvas-action="add-shape"][data-shape="rect"]').focus();
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await doc(page)).items.length).toBe(n0 + 1);
+        await expect(page.locator('.canvas-item--editing')).toHaveCount(0);
+        expect((await doc(page)).items.find((i: any) => i.id === 'a').text).toBe('A');
+        // ボタンの外（canvas）: Enter は選んだ item を書き始める・Space はパン
+        await page.locator('.canvas-item[data-id="a"]').click();
+        await page.keyboard.down(' ');
+        expect(await panning()).toBe(true);
+        await page.keyboard.up(' ');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.canvas-item--editing[data-id="a"]')).toHaveCount(1);
+    });
+
+    // 上の 1 つのボタンだけでなく、ツールバーの押せるボタンを全部（足したボタンの取りこぼしを残さない — L-20261202-key-routing-across-panes）
+    test('ツールバーの押せるボタン全部で、付箋を選んだまま Enter / Space を押しても付箋を書き始めず、パンにしない', async ({ page }) => {
+        await setup(page, canvasOf([sticky('a', 100, 100, 'A')]));
+        const actions: string[] = await page.evaluate(() => Array.from(document.querySelectorAll('.canvas-toolbar [data-canvas-action]'))
+            .map((b) => (b.getAttribute('data-canvas-action') || '') + '|' + (b.getAttribute('data-shape') || '')));
+        expect(actions.length).toBeGreaterThan(15);
+        const checked: string[] = [];
+        for (const key of ['Enter', ' ']) {
+            for (const act of actions) {
+                const [a, shape] = act.split('|');
+                await setup(page, canvasOf([sticky('a', 100, 100, 'A')]));
+                await page.locator('.canvas-item[data-id="a"]').click();
+                const btn = page.locator(`.canvas-toolbar [data-canvas-action="${a}"]` + (shape ? `[data-shape="${shape}"]` : ''));
+                if (!(await btn.isVisible()) || await btn.isDisabled()) { continue; }
+                await btn.focus();
+                await page.keyboard.down(key);
+                const panning = await page.evaluate(() => document.querySelector('.canvas-root')!.classList.contains('canvas-root--space'));
+                await page.keyboard.up(key);
+                await page.waitForTimeout(50);
+                expect(panning, `${act} の上の ${JSON.stringify(key)} でパンにしない`).toBe(false);
+                await expect(page.locator('.canvas-item--editing[data-id="a"]'), `${act} の上の ${JSON.stringify(key)} で付箋を書き始めない`).toHaveCount(0);
+                // メニュー・パネルを開いたボタン（書き出し・色など）は Esc で閉じておく（次のボタンは setup で作り直す）
+                await page.keyboard.press('Escape');
+                checked.push(`${key === ' ' ? 'Space' : key}:${act}`);
+            }
+        }
+        // 選んでいるときに押せるボタン（付箋を足す・図形・ズーム・全体を表示・重なり順・消す・書き出しなど）を両方のキーで見た
+        expect(checked.filter((c) => c.startsWith('Enter:')).length).toBeGreaterThan(12);
+        expect(checked.filter((c) => c.startsWith('Space:')).length).toBe(checked.filter((c) => c.startsWith('Enter:')).length);
+    });
 });

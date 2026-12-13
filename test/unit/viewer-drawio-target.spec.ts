@@ -96,8 +96,13 @@ test.describe('drawio viewType の登録', () => {
         };
         walk(path.join(ROOT, 'src'));
         expect(hits.sort()).toEqual(['src/fileViewerProvider.ts', 'src/shared/viewer-target.ts']);
+        // standalone md の 📎 を開く openLocalLinkTarget は 2026-12-13 に shared/md-link-actions-host.ts へ移した（outliner のサイドパネルの md の
+        // 新しいタブと共有）。kind → viewType はそこでも viewer-target の表を引き、editorProvider は写しを持たずに re-export するだけ
+        const host = fs.readFileSync(path.join(ROOT, 'src', 'shared', 'md-link-actions-host.ts'), 'utf8');
+        expect(host).toMatch(/import\s*\{[^}]*\bviewerViewType\b[^}]*\}\s*from\s*'\.\/viewer-target'/);
+        expect(host).toMatch(/viewerViewType\(kind\)/);
         const ep = fs.readFileSync(path.join(ROOT, 'src', 'editorProvider.ts'), 'utf8');
-        expect(ep).toMatch(/import\s*\{[^}]*\bviewerViewType\b[^}]*\}\s*from\s*'\.\/shared\/viewer-target'/);
-        expect(ep).toMatch(/viewerViewType\(kind\)/);
+        expect(ep).toMatch(/import\s*\{[^}]*\bopenLocalLinkTarget\b[^}]*\}\s*from\s*'\.\/shared\/md-link-actions-host'/);
+        expect(ep).not.toMatch(/function openLocalLinkTarget/);
     });
 });
