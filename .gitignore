@@ -55,3 +55,5 @@ electron/dist-src/
 test/e2e-electron/
 # MCP サーバーの bundle（agent-capability/server-src/build.mjs が直接書く生成物。plugin/ に入る物）
 agent-capability/plugin/server/
+# spec 20261214-0000-gdrive-sync D1: Fractal の Google の OAuth クライアントの番号（esbuild.js が作るときに読む — git には入れない）
+.fractal-google-client.json

@@ -183,8 +183,13 @@ test('TC-SDK-05 Delete API は deleteAllUnderPrefix / removeSyncedObject の関�
     expect(body.indexOf('new CopyObjectCommand')).toBeLessThan(body.indexOf('new DeleteObjectCommand'));
     expect(body).toContain("opts.versioning !== 'enabled'");
 
-    // 同期のエンジン (s3-per-file-sync.ts / notes-s3-sync.ts / s3-sync-base.ts) に Delete 系 0 件
-    for (const rel of ['../../src/s3-per-file-sync.ts', '../../src/notes-s3-sync.ts', '../../src/s3-sync-base.ts']) {
+    // 同期のエンジン (s3-per-file-sync.ts / notes-s3-sync.ts / s3-sync-base.ts) に Delete 系 0 件。spec 20261214-0000-gdrive-sync D5: S3 と
+    // Google Drive で共通のエンジン・note の操作・基準（sync-engine.ts / sync-operations.ts / sync-base.ts）と S3 の相手（s3-sync-remote.ts —
+    // 消すのは removeSyncedObject / deleteAllUnderPrefix だけ）も同じ
+    for (const rel of [
+        '../../src/s3-per-file-sync.ts', '../../src/notes-s3-sync.ts', '../../src/s3-sync-base.ts',
+        '../../src/sync-engine.ts', '../../src/sync-operations.ts', '../../src/sync-base.ts', '../../src/s3-sync-remote.ts',
+    ]) {
         const src = fs.readFileSync(path.join(__dirname, rel), 'utf8');
         expect(src.includes('DeleteObject'), rel).toBe(false);
     }

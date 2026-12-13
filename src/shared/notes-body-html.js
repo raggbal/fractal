@@ -866,6 +866,27 @@ function generateNotesFilePanelHtml(options) {
         .s3-progress { padding: 7px 11px; }
         .s3-progress-message { font-size: var(--fr-text-xs, 11px); font-weight: 500; }
         .s3-progress-detail { font-size: 10px; color: var(--fr-color-text-tertiary); margin-top: 2px; word-break: break-all; }
+        /* spec 20261214-0000-gdrive-sync D6: note ごとの同期先（S3 / Google Drive）— タブと同じ pill の 2 択（選んだほうは bg-elevated + 影 1）。
+           Google Drive のログイン・アカウント・note の Drive のフォルダ。文字は textContent で入れる（アカウント・フォルダの名前は相手から来る） */
+        .sync-target { display: flex; gap: 2px; padding: 2px; border-radius: var(--fr-radius-sm, 6px); background: var(--fr-color-fill-subtle, rgba(128, 128, 128, 0.08)); }
+        .sync-target-btn {
+            flex: 1; min-width: 0; height: 24px; padding: 0 6px; border: none; background: transparent; cursor: pointer;
+            border-radius: var(--fr-radius-xs, 4px); font: inherit; font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-secondary);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .sync-target-btn:hover { background: var(--fr-color-fill-hover, rgba(128, 128, 128, 0.12)); color: var(--fr-color-text-primary); }
+        .sync-target-btn[aria-checked="true"] {
+            background: var(--fr-color-bg-elevated, #fff); color: var(--fr-color-text-primary); font-weight: 500;
+            box-shadow: var(--fr-shadow-1, 0 1px 2px rgba(0, 0, 0, 0.08));
+        }
+        .sync-target-btn:focus-visible { outline: 2px solid var(--fr-color-focus-ring, #0A68E6); outline-offset: 1px; }
+        .gdrive-account { font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-secondary); margin-bottom: 5px; overflow-wrap: anywhere; }
+        .gdrive-account-row { display: flex; gap: 4px; flex-wrap: wrap; }
+        .gdrive-folder { font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-primary); overflow-wrap: anywhere; }
+        .gdrive-folder.none { color: var(--fr-color-text-tertiary); }
+        .sync-open-remote { display: block; width: 100%; text-align: center; font-size: var(--fr-text-xs, 11px); }
+        /* hidden の属性で消す（.file-panel-btn などの display より強く） */
+        #notesSyncSection [hidden] { display: none !important; }
 
         /* ── Tools Tab ── */
         .file-panel-tools-section {
@@ -960,16 +981,44 @@ function generateNotesFilePanelHtml(options) {
                 <div class="file-panel-search-results" id="notesSearchResults"></div>
             </div>
             <div class="file-panel-content" id="filePanelContentTools" style="display:none">
-                <!-- S3 Sync Section -->
-                <div class="file-panel-tools-section">
-                    <div class="file-panel-section-title">${m('notesS3Sync', 'S3 Sync')}</div>
+                <!-- Sync Section（spec 20261214-0000-gdrive-sync D6: note ごとに S3 / Google Drive。S3 の欄・ボタンの id は前のまま） -->
+                <div class="file-panel-tools-section" id="notesSyncSection">
+                    <div class="file-panel-section-title">${m('notesSyncSection', 'Sync')}</div>
                     <div class="s3-panel-section">
-                        <label class="s3-label">S3 Bucket Path</label>
-                        <div class="s3-input-row">
-                            <input type="text" class="file-panel-search-input" id="s3BucketPathInput" placeholder="my-bucket/path" />
-                            <button class="file-panel-btn" id="s3SavePath" title="${m('notesS3Save', 'Save')}">${m('notesS3Save', 'Save')}</button>
+                        <div class="sync-target" id="syncTarget" role="radiogroup" aria-label="${m('notesSyncTargetLabel', 'Sync with')}">
+                            <button type="button" class="sync-target-btn" role="radio" id="syncTargetS3" data-target="s3" aria-checked="true">S3</button>
+                            <button type="button" class="sync-target-btn" role="radio" id="syncTargetGDrive" data-target="gdrive" aria-checked="false">Google Drive</button>
                         </div>
-                        <div class="s3-status" id="s3CredentialStatus"></div>
+                    </div>
+                    <div class="sync-pane" id="syncPaneS3">
+                        <div class="s3-panel-section">
+                            <label class="s3-label">S3 Bucket Path</label>
+                            <div class="s3-input-row">
+                                <input type="text" class="file-panel-search-input" id="s3BucketPathInput" placeholder="my-bucket/path" />
+                                <button class="file-panel-btn" id="s3SavePath" title="${m('notesS3Save', 'Save')}">${m('notesS3Save', 'Save')}</button>
+                            </div>
+                            <div class="s3-status" id="s3PathHint" hidden></div>
+                            <div class="s3-status" id="s3CredentialStatus"></div>
+                        </div>
+                    </div>
+                    <div class="sync-pane" id="syncPaneGDrive" hidden>
+                        <div class="s3-panel-section">
+                            <div class="gdrive-account" id="gdriveAccount"></div>
+                            <div class="gdrive-account-row">
+                                <button class="file-panel-btn" type="button" id="gdriveSignIn" hidden>${m('notesGDriveSignIn', 'Sign in with Google')}</button>
+                                <button class="file-panel-btn" type="button" id="gdriveSignOut" hidden>${m('notesGDriveSignOut', 'Sign out')}</button>
+                                <button class="file-panel-btn" type="button" id="gdriveOpenSettings" hidden>${m('notesGDriveOpenSettings', 'Open Settings')}</button>
+                            </div>
+                        </div>
+                        <div class="s3-panel-section">
+                            <label class="s3-label">${m('notesGDriveFolderLabel', 'Google Drive folder')}</label>
+                            <div class="gdrive-folder" id="gdriveFolder"></div>
+                            <div class="s3-status" id="gdriveStatus"></div>
+                            <!-- 2026-12-14 のレビュー: note の Drive のフォルダが見えない・ゴミ箱の中 — つなぎ直す（host が確かめて、作り直す・同じ名前のノートなら聞く） -->
+                            <div class="gdrive-account-row">
+                                <button class="file-panel-btn" type="button" id="gdriveRelink" hidden>${m('notesGDriveRelink', 'Reconnect')}</button>
+                            </div>
+                        </div>
                     </div>
                     <div class="s3-panel-section s3-actions">
                         <button class="file-panel-btn s3-action-btn" id="s3BtnSync" disabled>${m('notesS3Sync', 'Sync (Backup)')}</button>
@@ -980,6 +1029,10 @@ function generateNotesFilePanelHtml(options) {
                     <div class="s3-progress" id="s3Progress" style="display:none">
                         <div class="s3-progress-message" id="s3ProgressMessage"></div>
                         <div class="s3-progress-detail" id="s3ProgressDetail"></div>
+                    </div>
+                    <!-- D7: ほかの端末のノートを S3 / Google Drive の Fractal/ の下から選んで受け取る（作ったばかりで中身の無いこの note にも） -->
+                    <div class="s3-panel-section">
+                        <button class="file-panel-btn sync-open-remote" type="button" id="syncOpenRemoteNote">${m('notesOpenRemoteNote', 'Open a note from S3 / Google Drive…')}</button>
                     </div>
                 </div>
 

@@ -25,51 +25,10 @@ export function getAwsEnv(creds: AwsCredentials): NodeJS.ProcessEnv {
 }
 
 /**
- * ファイルの size + mtime 情報
+ * ファイルの size + mtime 情報と、sync 方向の判定ロジック (true newer-wins、tolerance window 付き)。S3 と Google Drive で共通の
+ * sync-newer-wins.ts へ移した（spec 20261214-0000-gdrive-sync D5）— 今までの import のために同じものをここからも出す
  */
-export interface FileInfo {
-    mtime: Date;
-    size: number;
-}
-
-/**
- * sync 方向の判定ロジック (true newer-wins、tolerance window 付き)
- *
- * @param s3Info S3 上のファイル情報 (なければ null)
- * @param localInfo ローカルのファイル情報 (なければ null)
- * @param toleranceSec mtime 比較の tolerance 秒数 (default 5、upload 完了直後の re-download 抑止用)
- *
- * 判定:
- * - 両方なし → skip
- * - S3 のみ → download
- * - local のみ → upload
- * - 両方あり、|s3.mtime - local.mtime| <= tolerance → skip (upload 直後の wasteful 転送回避)
- * - 両方あり、s3 newer → download
- * - 両方あり、local newer → upload
- */
-export function decideSyncDirection(
-    s3Info: FileInfo | null,
-    localInfo: FileInfo | null,
-    toleranceSec: number = 5,
-): 'upload' | 'download' | 'skip' {
-    if (!s3Info && !localInfo) return 'skip';
-    if (!s3Info) return 'upload';
-    if (!localInfo) return 'download';
-
-    // size 違いは内容違いを意味するので mtime tolerance を無視して newer-wins
-    if (s3Info.size !== localInfo.size) {
-        const deltaMs = s3Info.mtime.getTime() - localInfo.mtime.getTime();
-        if (deltaMs >= 0) return 'download';
-        return 'upload';
-    }
-
-    // 同 size の時のみ mtime tolerance で skip 判定
-    const deltaMs = s3Info.mtime.getTime() - localInfo.mtime.getTime();
-    const deltaSec = Math.abs(deltaMs) / 1000;
-    if (deltaSec <= toleranceSec) return 'skip';
-    if (deltaMs > 0) return 'download';
-    return 'upload';
-}
+export { type FileInfo, decideSyncDirection } from './sync-newer-wins';
 
 /**
  * S3 Bucket Path をパース

@@ -267,7 +267,8 @@ test.describe('NotesFolderProvider × .fractal', () => {
         const declared = pkg.contributes.commands.map((c: any) => c.command);
         const menus = [...pkg.contributes.menus['view/title'], ...pkg.contributes.menus['view/item/context']];
         const inView = (id: string) => menus.filter((m: any) => m.when.includes(`view == ${id}`)).map((m: any) => m.command);
-        expect(inView('notesExplorer').sort()).toEqual(['fractal.addNotesFolder', 'fractal.migrateToFlatLayout', 'fractal.newNote', 'fractal.removeNotesFolder', 'fractal.revealNotesFolder']);
+        // fractal.openNoteFromRemote = S3 / Google Drive にあるノートを開く（spec 20261214-0000-gdrive-sync D7 — Note 追加と同じ notesExplorer の見出し）
+        expect(inView('notesExplorer').sort()).toEqual(['fractal.addNotesFolder', 'fractal.migrateToFlatLayout', 'fractal.newNote', 'fractal.openNoteFromRemote', 'fractal.removeNotesFolder', 'fractal.revealNotesFolder']);
         expect(inView('notesLists').sort()).toEqual(['fractal.createNotesRegistry', 'fractal.openNotesRegistry', 'fractal.removeNotesRegistry', 'fractal.revealNotesRegistry']);
         // 解除ボタンは両ビューとも ✕、行には Reveal と解除が並ぶ
         const icon = (c: string) => pkg.contributes.commands.find((x: any) => x.command === c).icon;

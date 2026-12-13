@@ -756,14 +756,64 @@ const testNotesHostBridge = `
             var p = payload || {};
             window.__testApi.notesMessages.push({ type: 'notesExportCanvasImage', filePath: filePath, requestId: requestId, mode: p.mode, png: p.png, svg: p.svg, name: p.name });
         },
-        s3Sync: function() {},
-        s3RemoteDeleteAndUpload: function() {},
-        s3LocalDeleteAndDownload: function() {},
-        s3SaveBucketPath: function() {},
+        // spec 20261214-0000-gdrive-sync GDS-AC-4: 同期の欄の操作（本番 notes-host-bridge.js と同じ type を notesMessages に積む）。S3 の進捗・状態は
+        // 本番と同じく window の message で受ける（init が 2 回走ることがあるので、受け口は 1 つにして最後に登録された handler を呼ぶ）
+        s3Sync: function(bucketPath) {
+            window.__testApi.notesMessages.push({ type: 'notesS3Sync', bucketPath: bucketPath });
+        },
+        s3RemoteDeleteAndUpload: function(bucketPath) {
+            window.__testApi.notesMessages.push({ type: 'notesS3RemoteDeleteUpload', bucketPath: bucketPath });
+        },
+        s3LocalDeleteAndDownload: function(bucketPath) {
+            window.__testApi.notesMessages.push({ type: 'notesS3LocalDeleteDownload', bucketPath: bucketPath });
+        },
+        s3SaveBucketPath: function(bucketPath) {
+            window.__testApi.notesMessages.push({ type: 'notesS3SaveBucketPath', bucketPath: bucketPath });
+        },
         s3GetStatus: function() {},
-        onS3Progress: function() {},
-        onS3Status: function() {}
+        onS3Progress: function(handler) { syncHandlers.progress = handler; },
+        onS3Status: function(handler) { syncHandlers.status = handler; },
+        gdriveGetStatus: function() {
+            window.__testApi.notesMessages.push({ type: 'notesGDriveGetStatus' });
+        },
+        gdriveSignIn: function() {
+            window.__testApi.notesMessages.push({ type: 'notesGDriveSignIn' });
+        },
+        gdriveSignOut: function() {
+            window.__testApi.notesMessages.push({ type: 'notesGDriveSignOut' });
+        },
+        gdriveSync: function() {
+            window.__testApi.notesMessages.push({ type: 'notesGDriveSync' });
+        },
+        gdriveStart: function() {
+            window.__testApi.notesMessages.push({ type: 'notesGDriveStart' });
+        },
+        gdriveRemoteDeleteAndUpload: function() {
+            window.__testApi.notesMessages.push({ type: 'notesGDriveRemoteDeleteUpload' });
+        },
+        gdriveLocalDeleteAndDownload: function() {
+            window.__testApi.notesMessages.push({ type: 'notesGDriveLocalDeleteDownload' });
+        },
+        gdriveUnlink: function() {
+            window.__testApi.notesMessages.push({ type: 'notesGDriveUnlink' });
+        },
+        gdriveRelink: function() {
+            window.__testApi.notesMessages.push({ type: 'notesGDriveRelink' });
+        },
+        openNoteFromRemote: function(kind) {
+            window.__testApi.notesMessages.push({ type: 'notesOpenNoteFromRemote', kind: kind === 'gdrive' ? 'gdrive' : 's3' });
+        },
+        openSyncSettings: function(kind) {
+            window.__testApi.notesMessages.push({ type: 'notesOpenSyncSettings', kind: kind === 'gdrive' ? 'gdrive' : 's3' });
+        }
     };
+    var syncHandlers = {};
+    window.addEventListener('message', function(e) {
+        var d = e.data;
+        if (!d) { return; }
+        if (d.type === 'notesS3Progress' && syncHandlers.progress) { syncHandlers.progress(d); }
+        else if (d.type === 'notesS3Status' && syncHandlers.status) { syncHandlers.status(d); }
+    });
 
     // テスト用ヘルパー: fileChangeId更新シミュレーション
     window.__testApi.setFileChangeId = function(id) {

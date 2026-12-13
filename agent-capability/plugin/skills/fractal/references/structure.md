@@ -164,7 +164,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 - `noteTitle`（optional）= **Note 全体の表示名**。未設定ならフォルダ名で表示（本体 `resolveNoteLabel` / clipper / skills も同規約）
 - `type: "folder"` は仮想フォルダ（ディスク上のディレクトリではない）
 - `color` は Tailwind palette 名（`red`/`orange`/.../`zinc`）または undefined
-- その他の optional フィールド（**AI が outline.note を書き換えるとき消さないこと**）: `panelWidth` / `sidePanelWidth` / `sidePanelOutlineWidth` / `s3BucketPath` / `favorites`（お気に入り id 配列）/ `history`（最近開いたファイル履歴）/ `historyPanelHeight` / `historyPanelCollapsed`
+- その他の optional フィールド（**AI が outline.note を書き換えるとき消さないこと**）: `panelWidth` / `sidePanelWidth` / `sidePanelOutlineWidth` / `s3BucketPath` / `googleDriveFolder`（Google Drive の同期先 `{ id, name }`。`null` = Drive をやめた）/ `favorites`（お気に入り id 配列）/ `history`（最近開いたファイル履歴）/ `historyPanelHeight` / `historyPanelCollapsed`
 - 既存 `.out` が `outline.note` に登録されていない場合は自動でフラット構造に追加される
 
 ---

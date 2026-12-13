@@ -31,7 +31,7 @@ export interface SettingSection {
 type Json = Record<string, unknown>;
 
 /** Fields shown as a password box */
-const SECRET_KEYS = new Set(['awsSecretAccessKey']);
+const SECRET_KEYS = new Set(['awsSecretAccessKey', 'googleDrive.clientSecret']);
 /** Fields with a "Choose…" button */
 const PICKS: Record<string, SettingPick> = {
     resourceRoots: 'folder',

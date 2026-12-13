@@ -12,6 +12,7 @@ import {
     updateRegistryNotes,
     validateName,
 } from './shared/notes-registry';
+import { isEmptyFolder } from './note-sync-layout';
 
 /**
  * FR-NT-03: note フォルダの表示名を解決する。
@@ -187,9 +188,18 @@ export class NotesFolderProvider
      * 作ったフォルダのパスを返す（呼び出し側が開く）。空フォルダを開くと Note として始まる
      */
     async newNote(): Promise<string | undefined> {
+        return this.newNoteFolder();
+    }
+
+    /**
+     * 新しい Note のフォルダ（newNote の中身）。spec 20261214-0000-gdrive-sync D7「S3 / Google Drive にあるノートを開く」は、名前の既定を相手の
+     * ノートの名前にし（defaultName）、もうある中身の無いフォルダもそのまま置き場所にできる（allowEmptyExisting — 中身のあるフォルダは断る:
+     * notEmpty の文）。画面の文は呼ぶ側が渡す（無ければ newNote の文）。もう登録してあるフォルダは足し直さない
+     */
+    async newNoteFolder(o: NewNoteFolderOptions = {}): Promise<string | undefined> {
         if (!this.active) {
             const ok = await this.promptSetup();
-            if (!ok || !this.active) return undefined;
+            if (!ok || !this.active) { return undefined; }
         }
         const notes = this.getFolders();
         const last = notes[notes.length - 1];
@@ -198,26 +208,47 @@ export class NotesFolderProvider
             canSelectFiles: false,
             canSelectFolders: true,
             canSelectMany: false,
-            title: 'Select the folder to create the new note in',
-            openLabel: 'Create here',
+            title: o.parentTitle || 'Select the folder to create the new note in',
+            openLabel: o.parentLabel || 'Create here',
             defaultUri: vscode.Uri.file(start),
         });
-        if (!parentPick || parentPick.length === 0) return undefined;
+        if (!parentPick || parentPick.length === 0) { return undefined; }
         const parent = parentPick[0].fsPath;
+        const validate = (v: string): string | null => {
+            const chars = noteFolderNameProblem(v);
+            if (chars) { return chars; }
+            const n = v.trim();
+            const p = path.join(parent, n);
+            if (!fs.existsSync(p)) { return null; }
+            if (o.allowEmptyExisting) {
+                // もうある名前: 中身の無いフォルダならそのまま使う
+                let dir = false;
+                try { dir = fs.statSync(p).isDirectory(); } catch { dir = false; }
+                if (dir && isEmptyFolder(p)) { return null; }
+                if (o.notEmpty) { return o.notEmpty(n); }
+            }
+            return `"${n}" already exists in this folder.`;
+        };
         const name = await vscode.window.showInputBox({
-            title: 'New note name (a folder with this name is created)',
+            title: o.nameTitle || 'New note name (a folder with this name is created)',
             placeHolder: 'My note',
-            validateInput: v => validateNoteFolderName(parent, v) ?? undefined,
+            value: o.defaultName,
+            validateInput: v => validate(v) ?? undefined,
         });
-        if (name === undefined) return undefined;
+        if (name === undefined) { return undefined; }
+        const problem = validate(name);
+        if (problem) {
+            vscode.window.showErrorMessage(problem);
+            return undefined;
+        }
         const folderPath = path.join(parent, name.trim());
         try {
-            fs.mkdirSync(folderPath);
+            if (!fs.existsSync(folderPath)) { fs.mkdirSync(folderPath); }
         } catch (e: any) {
             vscode.window.showErrorMessage(`Could not create ${folderPath}. ${e?.message || e}`);
             return undefined;
         }
-        await this.mutateActive(n => [...n, folderPath]);
+        await this.mutateActive(n => (n.includes(folderPath) ? n : [...n, folderPath]));
         return this.getFolders().includes(folderPath) ? folderPath : undefined;
     }
 
@@ -512,11 +543,32 @@ export class NotesFolderProvider
 
 /** 新しい Note のフォルダ名の検証（OS で使えない文字・既存の名前を拒否）。正しければ null */
 export function validateNoteFolderName(parent: string, name: string): string | null {
+    const chars = noteFolderNameProblem(name);
+    if (chars) { return chars; }
     const n = name.trim();
-    if (!n) return 'Name is required.';
-    if (/[\\/:*?"<>|]/.test(n) || n === '.' || n === '..') return 'These characters cannot be used: \\ / : * ? " < > |';
-    if (fs.existsSync(path.join(parent, n))) return `"${n}" already exists in this folder.`;
+    if (fs.existsSync(path.join(parent, n))) { return `"${n}" already exists in this folder.`; }
     return null;
+}
+
+/** Note のフォルダ名の文字の検証（空・OS で使えない文字・. / ..）。正しければ null */
+export function noteFolderNameProblem(name: string): string | null {
+    const n = name.trim();
+    if (!n) { return 'Name is required.'; }
+    if (/[\\/:*?"<>|]/.test(n) || n === '.' || n === '..') { return 'These characters cannot be used: \\ / : * ? " < > |'; }
+    return null;
+}
+
+/** newNoteFolder の文と決まり（spec 20261214-0000-gdrive-sync D7 — S3 / Google Drive にあるノートを開く） */
+export interface NewNoteFolderOptions {
+    /** 名前の欄の既定（相手のノートの名前） */
+    defaultName?: string;
+    /** もうある中身の無いフォルダを置き場所にしてよい */
+    allowEmptyExisting?: boolean;
+    parentTitle?: string;
+    parentLabel?: string;
+    nameTitle?: string;
+    /** もうあって中身のあるフォルダの文 */
+    notEmpty?: (name: string) => string;
 }
 
 /** Fractal List ビュー（上）: 登録した .fractal を出す。クリックで切替、行の ✕ で解除 */

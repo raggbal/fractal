@@ -3455,6 +3455,8 @@ var notesFilePanel = (function() {
         if (searchContent) searchContent.style.display = tabName === 'results' ? '' : 'none';
         if (toolsContent) toolsContent.style.display = tabName === 'tools' ? '' : 'none';
         if (tabName === 'tools' && bridge.s3GetStatus) bridge.s3GetStatus();
+        // spec 20261214-0000-gdrive-sync D6: Google Drive の状態（使えるか・ログイン・アカウント・note の Drive のフォルダ）も
+        if (tabName === 'tools' && bridge.gdriveGetStatus) bridge.gdriveGetStatus();
     }
 
     /** D2: 検索を投げたら Results タブを出してアクティブにする（Enter と onSearchStart の両方から呼ぶ = 冪等）。 */
@@ -4669,7 +4671,11 @@ var notesFilePanel = (function() {
 
     // ── S3 Confirm Dialog (confirm() は VSCode webview sandbox で使えない) ──
 
-    function showS3ConfirmDialog(title, message, onConfirm) {
+    function showS3ConfirmDialog(title, message, onConfirm, opts) {
+        // opts.confirmLabel = 実行のボタンの文字・opts.danger === false = 危険でない確かめ（主ボタン — spec 20261214-0000-gdrive-sync D6:
+        // Drive をやめて S3 にする。Drive のファイルは消さない）
+        var o = opts || {};
+        var danger = o.danger !== false;
         // 既存ダイアログがあれば削除
         var existing = document.getElementById('s3ConfirmOverlay');
         if (existing) existing.remove();
@@ -4684,7 +4690,7 @@ var notesFilePanel = (function() {
         dialog.style.cssText = 'background:var(--fr-color-bg-elevated,#fff);color:var(--fr-color-text-primary,inherit);border:1px solid var(--fr-color-border,#ccc);border-radius:var(--fr-radius-xl,14px);padding:20px;max-width:400px;width:90%;box-shadow:var(--fr-shadow-4,0 4px 20px rgba(0,0,0,0.3));';
 
         var titleEl = document.createElement('div');
-        titleEl.style.cssText = 'font-size:14px;font-weight:600;margin-bottom:8px;color:var(--fr-color-danger,#c44);';
+        titleEl.style.cssText = 'font-size:14px;font-weight:600;margin-bottom:8px;color:' + (danger ? 'var(--fr-color-danger,#c44)' : 'var(--fr-color-text-primary,inherit)') + ';';
         titleEl.textContent = title;
 
         var msgEl = document.createElement('div');
@@ -4700,8 +4706,11 @@ var notesFilePanel = (function() {
         cancelBtn.addEventListener('click', function() { overlay.remove(); });
 
         var confirmBtn = document.createElement('button');
-        confirmBtn.textContent = i18n.notesS3Continue || 'Continue';
-        confirmBtn.style.cssText = 'height:28px;padding:0 14px;border:none;border-radius:var(--fr-radius-sm,6px);background:var(--fr-color-danger-solid,#c44);color:#fff;cursor:pointer;font-size:13px;font-weight:500;font-family:inherit;';
+        confirmBtn.id = 's3ConfirmOk';
+        confirmBtn.textContent = o.confirmLabel || i18n.notesS3Continue || 'Continue';
+        confirmBtn.style.cssText = 'height:28px;padding:0 14px;border:none;border-radius:var(--fr-radius-sm,6px);'
+            + (danger ? 'background:var(--fr-color-danger-solid,#c44);color:#fff;' : 'background:var(--fr-color-primary,#0A68E6);color:var(--fr-color-primary-fg,#fff);')
+            + 'cursor:pointer;font-size:13px;font-weight:500;font-family:inherit;';
         confirmBtn.addEventListener('click', function() { overlay.remove(); onConfirm(); });
 
         btnRow.appendChild(cancelBtn);
@@ -4719,14 +4728,37 @@ var notesFilePanel = (function() {
         cancelBtn.focus();
     }
 
-    // ── S3 Tab ──
+    // ── Sync Tab（S3 / Google Drive） ──
 
     var s3Operating = false;
+
+    // spec 20261214-0000-gdrive-sync D6: note ごとの同期先（S3 / Google Drive）。stored = 保存した同期先の種類（outline.note に Drive のフォルダが
+    // あれば 'gdrive' — host の notesGDriveStatus の folder）、view = 出している欄（ラジオ。Drive をつなぐ前でも Drive の欄を見られる — つなぐ・
+    // 外すのは host が outline.note に書き、状態が来たら合わせる）。S3 の欄（保存したパス・既定のパス・認証）と Drive の欄（使えるか・ログイン・
+    // アカウント・フォルダ）の値。画面に出す文字はすべて textContent（アカウント・フォルダの名前は Google から来る）
+    var syncState = {
+        stored: 's3',
+        view: 's3',
+        // 利用者がラジオで欄を選んだ（最初の状態が来ても見ている欄を戻さない）
+        viewChosen: false,
+        s3: { savedPath: '', defaultPath: '', allowed: false },
+        // signInRequested = この panel で「Google でログイン」を押して、host がまだ答えていない（その間に来た状態で「待っている」を外さない）。
+        // folderMissing = note の Drive のフォルダが見えない・ゴミ箱の中（「つなぎ直す」を出す）
+        gdrive: { known: false, available: false, signedIn: false, account: null, folder: null, signingIn: false, signInRequested: false, folderMissing: false, error: '', message: '', messageOk: false },
+        autoStatus: null,
+    };
+
+    /** 文の {key} を埋める（$ を含む値でも崩れないように関数で置く） */
+    function syncFill(template, key, value) {
+        return String(template).split('{' + key + '}').join(String(value));
+    }
 
     // spec 20261211-1506-s3-auto-sync D6: 自動同期の状態（host の notesS3AutoSyncStatus — あと N 秒・同期中・HH:MM に同期・失敗・消すかどうかの
     // 確かめが要る・最初の同期はボタンで）を
     // 同期ボタンのすぐ下に出す。文字を書き換えるだけで focus は取らない（L-20261202-key-routing-across-panes）。オフ・S3 の場所が無い
-    // （off）・まだ何も無い（idle）ときは何も出さない。あと N 秒は host が送った残りの時間から、この画面で 1 秒ごとに数える
+    // （off）・まだ何も無い（idle）ときは何も出さない。あと N 秒は host が送った残りの時間から、この画面で 1 秒ごとに数える。
+    // spec 20261214-0000-gdrive-sync D6: 状態は保存した同期先のもの — 文は同期先の種類で（Drive の note は「Google Drive 同期」）、ほかの欄を
+    // 見ている間（Drive をつなぐ前に Drive の欄を見ている・S3 の欄を見ている）は出さない
     var s3AutoSyncTimer = null;
     function s3AutoSyncTime(at) {
         var d = new Date(Number(at) || Date.now());
@@ -4738,12 +4770,13 @@ var notesFilePanel = (function() {
         var el = document.getElementById('s3AutoSyncStatus');
         if (!el) return;
         var state = st && st.state;
+        var drive = syncState.stored === 'gdrive';
         el.classList.remove('failed');
         el.classList.remove('attention');
         el.removeAttribute('title');
         el.dataset.state = state || 'off';
         if (state === 'pending') {
-            var deadline = Date.now() + Math.max(0, Number(st.remainingMs) || 0);
+            var deadline = Number(st.deadline) || Date.now();
             var tick = function() {
                 var sec = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
                 el.textContent = (i18n.notesS3AutoSyncPending || 'Auto sync in {seconds} s').replace('{seconds}', String(sec));
@@ -4760,23 +4793,185 @@ var notesFilePanel = (function() {
             el.title = String(st.reason || '');
             el.classList.add('failed');
         } else if (state === 'held') {
-            // 2026-12-11 のレビュー: D5 で消さずに止めたもの — 消すかどうかを「S3 同期」で決めるまで（中身は title）
-            el.textContent = i18n.notesS3AutoSyncHeld || 'Deletes held — press S3 Sync to decide';
+            // 2026-12-11 のレビュー: D5 で消さずに止めたもの — 消すかどうかを同期のボタンで決めるまで（中身は title）
+            el.textContent = drive ? (i18n.notesGDriveAutoSyncHeld || 'Deletes held — press Google Drive Sync to decide')
+                : (i18n.notesS3AutoSyncHeld || 'Deletes held — press S3 Sync to decide');
             el.title = String(st.reason || '');
             el.classList.add('attention');
         } else if (state === 'needs-manual') {
             // 同期の基準がまだ無い — 自動同期は最初の同期（ボタン）のあとから（中身は title）
-            el.textContent = i18n.notesS3AutoSyncNeedsFirstSync || 'Press S3 Sync once to start auto sync';
+            el.textContent = drive ? (i18n.notesGDriveAutoSyncNeedsFirstSync || 'Press Google Drive Sync once to start auto sync')
+                : (i18n.notesS3AutoSyncNeedsFirstSync || 'Press S3 Sync once to start auto sync');
             el.title = String(st.reason || '');
             el.classList.add('attention');
         } else {
             el.textContent = '';
         }
-        el.hidden = !el.textContent;
+        el.hidden = !el.textContent || syncState.view !== syncState.stored;
     }
     window.addEventListener('message', function(e) {
-        if (e.data && e.data.type === 'notesS3AutoSyncStatus') { renderS3AutoSyncStatus(e.data); }
+        var d = e.data;
+        if (!d) return;
+        if (d.type === 'notesS3AutoSyncStatus') {
+            // あと N 秒は受け取った時から数える（欄を切り替えて出し直しても数え直さない）
+            var st = {};
+            for (var k in d) { if (Object.prototype.hasOwnProperty.call(d, k)) st[k] = d[k]; }
+            if (st.state === 'pending') { st.deadline = Date.now() + Math.max(0, Number(st.remainingMs) || 0); }
+            syncState.autoStatus = st;
+            renderS3AutoSyncStatus(st);
+        } else if (d.type === 'notesGDriveStatus') {
+            onGDriveStatus(d);
+        } else if (d.type === 'notesS3UseBucketPath') {
+            // D7: 同じ名前のノートが S3 にあり「別のノート」を選んだ — 入力欄をそのパスに（保存はしない — 「保存」で決める: ADR-0017）
+            var input = document.getElementById('s3BucketPathInput');
+            if (input && typeof d.bucketPath === 'string') { input.value = d.bucketPath; }
+            updateS3PathHint();
+        }
     });
+
+    /** S3 のパスの比べる形（s3:// と末尾の / を外す — host の normalizeS3BucketPath と同じ） */
+    function normalizeS3Path(p) {
+        return String(p || '').trim().replace(/^s3:\/\//, '').replace(/\/+$/, '');
+    }
+
+    /** 入力欄のパスが保存したものと違えば「未保存」を出す（既定の同期先・別のノートの名前 — 自動同期とほかの端末は保存したパスを使う） */
+    function updateS3PathHint() {
+        var hint = document.getElementById('s3PathHint');
+        var input = document.getElementById('s3BucketPathInput');
+        if (!hint || !input) return;
+        var v = normalizeS3Path(input.value);
+        var show = !!v && v !== normalizeS3Path(syncState.s3.savedPath);
+        hint.textContent = show ? (i18n.notesS3PathNotSaved || 'Not saved — Save makes it this note’s sync location (auto sync and other computers use the saved path)') : '';
+        hint.hidden = !show;
+    }
+
+    /** ボタンを押せるか（S3 = 認証の確かめ済み・パスあり / Drive = 使える・ログイン済み — Remote / Local Delete はフォルダがあるときだけ） */
+    function updateSyncButtons() {
+        var syncBtn = document.getElementById('s3BtnSync');
+        var remoteDeleteBtn = document.getElementById('s3BtnRemoteDeleteUpload');
+        var localDeleteBtn = document.getElementById('s3BtnLocalDeleteDownload');
+        var openRemoteBtn = document.getElementById('syncOpenRemoteNote');
+        var signOutBtn = document.getElementById('gdriveSignOut');
+        var on, both;
+        if (syncState.view === 'gdrive') {
+            var g = syncState.gdrive;
+            on = !s3Operating && g.available && g.signedIn && !g.signingIn;
+            both = on && !!g.folder;
+        } else {
+            var input = document.getElementById('s3BucketPathInput');
+            var hasBucket = !!input && input.value.trim().length > 0;
+            on = !s3Operating && syncState.s3.allowed && hasBucket;
+            both = on;
+        }
+        if (syncBtn) syncBtn.disabled = !on;
+        if (remoteDeleteBtn) remoteDeleteBtn.disabled = !both;
+        if (localDeleteBtn) localDeleteBtn.disabled = !both;
+        if (openRemoteBtn) openRemoteBtn.disabled = s3Operating;
+        if (signOutBtn) signOutBtn.disabled = s3Operating;
+        var relinkBtn = document.getElementById('gdriveRelink');
+        if (relinkBtn) relinkBtn.disabled = s3Operating;
+    }
+
+    /** Google Drive の欄（ログイン・アカウント・note の Drive のフォルダ・失敗の文） */
+    function renderGDrive() {
+        var g = syncState.gdrive;
+        var accountEl = document.getElementById('gdriveAccount');
+        var signIn = document.getElementById('gdriveSignIn');
+        var signOut = document.getElementById('gdriveSignOut');
+        var openSettings = document.getElementById('gdriveOpenSettings');
+        var folderEl = document.getElementById('gdriveFolder');
+        var statusEl = document.getElementById('gdriveStatus');
+        var relink = document.getElementById('gdriveRelink');
+        if (!accountEl || !signIn || !signOut || !openSettings || !folderEl || !statusEl) return;
+        signIn.disabled = false;
+        if (relink) {
+            // note の Drive のフォルダが見えない・ゴミ箱の中のときだけ（使える・ログインしている — host が確かめて作り直す・同じ名前なら聞く）
+            relink.hidden = !(g.known && g.available && g.signedIn && !g.signingIn && g.folder && g.folderMissing);
+            relink.disabled = s3Operating;
+        }
+        if (!g.known) {
+            accountEl.textContent = '';
+            signIn.hidden = true;
+            signOut.hidden = true;
+            openSettings.hidden = true;
+        } else if (!g.available) {
+            // この版にクライアントが入っていない — 自分のクライアントを設定に入れると使える
+            accountEl.textContent = i18n.notesGDriveNotAvailable || 'Google Drive sync is not available in this build. To use it, set your own Google OAuth client in Settings.';
+            signIn.hidden = true;
+            signOut.hidden = true;
+            openSettings.hidden = false;
+        } else if (g.signingIn) {
+            accountEl.textContent = i18n.notesGDriveSigningIn || 'Finish signing in in your browser…';
+            signIn.hidden = false;
+            signIn.disabled = true;
+            signOut.hidden = true;
+            openSettings.hidden = true;
+        } else if (g.signedIn) {
+            var who = (g.account && (g.account.email || g.account.name)) || '';
+            accountEl.textContent = who ? syncFill(i18n.notesGDriveSignedInAs || 'Signed in as {account}', 'account', who)
+                : (i18n.notesGDriveSignedIn || 'Signed in to Google Drive');
+            signIn.hidden = true;
+            signOut.hidden = false;
+            openSettings.hidden = true;
+        } else {
+            accountEl.textContent = i18n.notesGDriveNotSignedIn || 'Not signed in to Google Drive';
+            signIn.hidden = false;
+            signOut.hidden = true;
+            openSettings.hidden = true;
+        }
+        var name = g.folder ? String(g.folder.name || '') : String(noteFolderName || '');
+        folderEl.textContent = g.folder
+            ? syncFill(i18n.notesGDriveFolderPath || 'My Drive › Fractal › {name}', 'name', name)
+            : syncFill(i18n.notesGDriveFolderNone || 'Not synced yet — Google Drive Sync creates My Drive › Fractal › {name}', 'name', name);
+        folderEl.classList.toggle('none', !g.folder);
+        var text = g.error || g.message || '';
+        statusEl.textContent = text;
+        statusEl.className = 's3-status' + (g.error ? ' error' : (text && g.messageOk ? ' ok' : (text ? ' error' : '')));
+    }
+
+    /** 同期の欄を出し直す（ラジオ・欄・ボタンの文字と押せるか・自動同期の状態） */
+    function renderSync() {
+        var view = syncState.view;
+        var s3Btn = document.getElementById('syncTargetS3');
+        var gdBtn = document.getElementById('syncTargetGDrive');
+        if (s3Btn) s3Btn.setAttribute('aria-checked', view === 's3' ? 'true' : 'false');
+        if (gdBtn) gdBtn.setAttribute('aria-checked', view === 'gdrive' ? 'true' : 'false');
+        var paneS3 = document.getElementById('syncPaneS3');
+        var paneGD = document.getElementById('syncPaneGDrive');
+        if (paneS3) paneS3.hidden = view !== 's3';
+        if (paneGD) paneGD.hidden = view !== 'gdrive';
+        var syncBtn = document.getElementById('s3BtnSync');
+        if (syncBtn) syncBtn.textContent = view === 'gdrive' ? (i18n.notesGDriveSync || 'Google Drive Sync') : (i18n.notesS3Sync || 'Sync (Backup)');
+        renderGDrive();
+        updateSyncButtons();
+        renderS3AutoSyncStatus(syncState.autoStatus);
+    }
+
+    /**
+     * host の Google Drive の状態（notesGDriveStatus）。保存した同期先は Drive のフォルダがあれば Drive。最初の状態・フォルダをつないだ・外した
+     * ときは、その同期先の欄を出す（それ以外 — ログイン・ログアウト — では見ている欄を変えない）
+     */
+    function onGDriveStatus(d) {
+        var g = syncState.gdrive;
+        var hadFolder = !!g.folder;
+        var first = !g.known;
+        g.known = true;
+        g.available = !!d.available;
+        g.signedIn = !!d.signedIn;
+        g.account = d.account && typeof d.account === 'object' ? { email: d.account.email ? String(d.account.email) : '', name: d.account.name ? String(d.account.name) : '' } : null;
+        var prevFolderId = hadFolder ? g.folder.id : '';
+        g.folder = d.folder && typeof d.folder === 'object' && d.folder.id ? { id: String(d.folder.id), name: String(d.folder.name || '') } : null;
+        // ログインを待っている: host の状態（どのパネルから始めたものでも）。押したあと host が答えるまでは、その前に出た状態が来ても外さない
+        // （2026-12-14 のレビュー: 前はどの状態でも外し、待っている間に「Google でログイン」がまた押せた）
+        if (d.signingIn || d.signInFinished || d.signedIn) { g.signInRequested = false; }
+        g.signingIn = !!d.signingIn || g.signInRequested;
+        // フォルダが見えない（つなぎ直す）は、その失敗の状態が来たときだけ。ほかの状態ではそのまま（フォルダが変わったら外す）
+        if (d.folderMissing) { g.folderMissing = true; } else if (!g.folder || g.folder.id !== prevFolderId) { g.folderMissing = false; }
+        g.error = typeof d.error === 'string' ? d.error : '';
+        syncState.stored = g.folder ? 'gdrive' : 's3';
+        if ((first && !syncState.viewChosen) || hadFolder !== !!g.folder) { syncState.view = syncState.stored; }
+        renderSync();
+    }
 
     function setupS3() {
         var bucketInput = document.getElementById('s3BucketPathInput');
@@ -4790,13 +4985,94 @@ var notesFilePanel = (function() {
         var progressDetail = document.getElementById('s3ProgressDetail');
 
         if (!bucketInput || !bridge) return;
+        // init が 2 回呼ばれても（テストのハーネス）押したときの処理・進捗の受け口を 2 重に張らない（ボタンの処理は今の bridge を使う）
+        if (bucketInput.dataset.syncWired === '1') {
+            renderSync();
+            return;
+        }
+        bucketInput.dataset.syncWired = '1';
 
+        /** S3 の欄のボタン（認証の確かめの前は押せない — 前のまま: 状態が来たら認証で、入力・保存したら押せる） */
         function setS3ButtonsEnabled(enabled) {
-            var hasBucket = bucketInput && bucketInput.value.trim().length > 0;
-            var isEnabled = enabled && hasBucket;
-            if (syncBtn) syncBtn.disabled = !isEnabled;
-            if (remoteDeleteBtn) remoteDeleteBtn.disabled = !isEnabled;
-            if (localDeleteBtn) localDeleteBtn.disabled = !isEnabled;
+            syncState.s3.allowed = !!enabled;
+            updateSyncButtons();
+        }
+
+        function startOperation(message) {
+            s3Operating = true;
+            syncState.gdrive.message = '';
+            updateSyncButtons();
+            renderGDrive();
+            if (progressEl) progressEl.style.display = '';
+            if (progressMsg) progressMsg.textContent = message;
+            if (progressDetail) progressDetail.textContent = '';
+        }
+
+        // 同期先の選択（S3 / Google Drive — D6）
+        var targetS3 = document.getElementById('syncTargetS3');
+        var targetGDrive = document.getElementById('syncTargetGDrive');
+        if (targetS3) {
+            targetS3.addEventListener('click', function() {
+                if (syncState.view === 's3' || s3Operating) return;
+                if (syncState.stored === 'gdrive') {
+                    // Drive とつないだ note を S3 に戻す（Drive のファイルは消さない — host が outline.note の googleDriveFolder を外す）
+                    var folderName = syncState.gdrive.folder ? syncState.gdrive.folder.name : '';
+                    showS3ConfirmDialog(
+                        i18n.notesGDriveSwitchToS3 || 'Sync with S3 instead',
+                        syncFill(i18n.notesGDriveSwitchToS3Confirm || 'This note stops syncing with Google Drive (My Drive › Fractal › {name}). The files in Google Drive are not deleted.', 'name', folderName),
+                        function() { if (bridge.gdriveUnlink) bridge.gdriveUnlink(); },
+                        { confirmLabel: i18n.notesGDriveSwitch || 'Switch to S3', danger: false }
+                    );
+                    return;
+                }
+                syncState.view = 's3';
+                syncState.viewChosen = true;
+                renderSync();
+            });
+        }
+        if (targetGDrive) {
+            targetGDrive.addEventListener('click', function() {
+                if (syncState.view === 'gdrive' || s3Operating) return;
+                syncState.view = 'gdrive';
+                syncState.viewChosen = true;
+                renderSync();
+                if (bridge.gdriveGetStatus) bridge.gdriveGetStatus();
+            });
+        }
+
+        // Google Drive: ログイン（ブラウザで Google の画面 — host が 127.0.0.1 の受け口で待つ）・ログアウト（Google に取り消しを送る）・設定
+        var signInBtn = document.getElementById('gdriveSignIn');
+        var signOutBtn = document.getElementById('gdriveSignOut');
+        var openSettingsBtn = document.getElementById('gdriveOpenSettings');
+        if (signInBtn) {
+            signInBtn.addEventListener('click', function() {
+                if (syncState.gdrive.signingIn) return;
+                syncState.gdrive.signingIn = true;
+                syncState.gdrive.signInRequested = true;
+                syncState.gdrive.error = '';
+                renderSync();
+                if (bridge.gdriveSignIn) bridge.gdriveSignIn();
+            });
+        }
+        // Drive のフォルダが見えない・ゴミ箱の中 — つなぎ直す（host が確かめて、見えなければ外して同期をはじめ直す — 進捗は同期と同じ）
+        var relinkBtn = document.getElementById('gdriveRelink');
+        if (relinkBtn) {
+            relinkBtn.addEventListener('click', function() {
+                if (s3Operating || !syncState.gdrive.folderMissing) return;
+                startOperation('Starting sync...');
+                if (bridge.gdriveRelink) bridge.gdriveRelink();
+            });
+        }
+        if (signOutBtn) {
+            signOutBtn.addEventListener('click', function() {
+                if (s3Operating) return;
+                if (bridge.gdriveSignOut) bridge.gdriveSignOut();
+            });
+        }
+        if (openSettingsBtn) {
+            openSettingsBtn.addEventListener('click', function() {
+                if (bridge.openSyncSettings) bridge.openSyncSettings('gdrive');
+            });
         }
 
         // Save bucket path
@@ -4805,6 +5081,8 @@ var notesFilePanel = (function() {
                 var val = bucketInput.value.trim();
                 if (val && bridge.s3SaveBucketPath) {
                     bridge.s3SaveBucketPath(val);
+                    syncState.s3.savedPath = val;
+                    updateS3PathHint();
                     if (statusEl) {
                         statusEl.textContent = 'Bucket path saved.';
                         statusEl.className = 's3-status ok';
@@ -4816,19 +5094,25 @@ var notesFilePanel = (function() {
 
         // Enable/disable buttons on input change
         bucketInput.addEventListener('input', function() {
+            updateS3PathHint();
             if (!s3Operating) setS3ButtonsEnabled(true);
         });
 
-        // Sync button
+        // Sync button（S3 = 入力欄のパス / Drive = note の Drive のフォルダ — まだ無ければ Fractal/<ノート> を作って同期をはじめる）
         if (syncBtn) {
             syncBtn.addEventListener('click', function() {
+                if (s3Operating) return;
+                if (syncState.view === 'gdrive') {
+                    var g = syncState.gdrive;
+                    if (!g.available || !g.signedIn) return;
+                    startOperation('Starting sync...');
+                    if (g.folder) { if (bridge.gdriveSync) bridge.gdriveSync(); }
+                    else if (bridge.gdriveStart) { bridge.gdriveStart(); }
+                    return;
+                }
                 var bp = bucketInput.value.trim();
-                if (!bp || s3Operating) return;
-                s3Operating = true;
-                setS3ButtonsEnabled(false);
-                if (progressEl) progressEl.style.display = '';
-                if (progressMsg) progressMsg.textContent = 'Starting sync...';
-                if (progressDetail) progressDetail.textContent = '';
+                if (!bp) return;
+                startOperation('Starting sync...');
                 if (bridge.s3Sync) bridge.s3Sync(bp);
             });
         }
@@ -4836,18 +5120,28 @@ var notesFilePanel = (function() {
         // Remote Delete & Upload button
         if (remoteDeleteBtn) {
             remoteDeleteBtn.addEventListener('click', function() {
+                if (s3Operating) return;
+                if (syncState.view === 'gdrive') {
+                    var folder = syncState.gdrive.folder;
+                    if (!folder) return;
+                    showS3ConfirmDialog(
+                        i18n.notesS3RemoteDeleteUpload || 'Remote Delete & Upload',
+                        syncFill(i18n.notesGDriveRemoteDeleteUploadConfirm || 'This DELETES all files in My Drive › Fractal › {name} (they go to the Google Drive trash) and then uploads the files on this computer. On other computers, the next sync moves files that exist only there to the trash.', 'name', folder.name),
+                        function() {
+                            startOperation('Starting remote delete & upload...');
+                            if (bridge.gdriveRemoteDeleteAndUpload) bridge.gdriveRemoteDeleteAndUpload();
+                        }
+                    );
+                    return;
+                }
                 var bp = bucketInput.value.trim();
-                if (!bp || s3Operating) return;
+                if (!bp) return;
                 // spec 20261207-1238-s3-sync-merge: ほかのコンピューターの次の同期では、そのコンピューターにしか無いファイルがゴミ箱へ移る
                 showS3ConfirmDialog(
                     i18n.notesS3RemoteDeleteUpload || 'Remote Delete & Upload',
                     (i18n.notesS3RemoteDeleteUploadConfirm || 'This DELETES all data in s3://{path} and then uploads the files on this computer. On other computers, the next sync moves files that exist only there to the trash.').replace('{path}', function() { return bp; }),
                     function() {
-                        s3Operating = true;
-                        setS3ButtonsEnabled(false);
-                        if (progressEl) progressEl.style.display = '';
-                        if (progressMsg) progressMsg.textContent = 'Starting remote delete & upload...';
-                        if (progressDetail) progressDetail.textContent = '';
+                        startOperation('Starting remote delete & upload...');
                         if (bridge.s3RemoteDeleteAndUpload) bridge.s3RemoteDeleteAndUpload(bp);
                     }
                 );
@@ -4857,45 +5151,69 @@ var notesFilePanel = (function() {
         // Local Delete & Download button
         if (localDeleteBtn) {
             localDeleteBtn.addEventListener('click', function() {
+                if (s3Operating) return;
+                if (syncState.view === 'gdrive') {
+                    var folder = syncState.gdrive.folder;
+                    if (!folder) return;
+                    showS3ConfirmDialog(
+                        i18n.notesS3LocalDeleteDownload || 'Local Delete & Download',
+                        syncFill(i18n.notesGDriveLocalDeleteDownloadConfirm || 'This DELETES all files of this note on this computer and then downloads My Drive › Fractal › {name}.', 'name', folder.name),
+                        function() {
+                            startOperation('Starting local delete & download...');
+                            if (bridge.gdriveLocalDeleteAndDownload) bridge.gdriveLocalDeleteAndDownload();
+                        }
+                    );
+                    return;
+                }
                 var bp = bucketInput.value.trim();
-                if (!bp || s3Operating) return;
+                if (!bp) return;
                 showS3ConfirmDialog(
                     i18n.notesS3LocalDeleteDownload || 'Local Delete & Download',
                     (i18n.notesS3LocalDeleteDownloadConfirm || 'This DELETES all files of this note on this computer and then downloads s3://{path}.').replace('{path}', function() { return bp; }),
                     function() {
-                        s3Operating = true;
-                        setS3ButtonsEnabled(false);
-                        if (progressEl) progressEl.style.display = '';
-                        if (progressMsg) progressMsg.textContent = 'Starting local delete & download...';
-                        if (progressDetail) progressDetail.textContent = '';
+                        startOperation('Starting local delete & download...');
                         if (bridge.s3LocalDeleteAndDownload) bridge.s3LocalDeleteAndDownload(bp);
                     }
                 );
             });
         }
 
-        // Progress listener
+        // D7: S3 / Google Drive にあるノートを開く（いま見ている同期先の Fractal/ の下から — host が一覧を出す）
+        var openRemoteBtn = document.getElementById('syncOpenRemoteNote');
+        if (openRemoteBtn) {
+            openRemoteBtn.addEventListener('click', function() {
+                if (s3Operating) return;
+                if (bridge.openNoteFromRemote) bridge.openNoteFromRemote(syncState.view);
+            });
+        }
+
+        // Progress listener（同期先に共通 — 終わり・失敗・取り消しで押せるように戻す）
         if (bridge.onS3Progress) {
             bridge.onS3Progress(function(data) {
                 if (progressMsg) progressMsg.textContent = data.message || '';
                 if (progressDetail) progressDetail.textContent = data.currentFile || '';
-                if (data.phase === 'complete' || data.phase === 'error') {
+                if (data.phase === 'complete' || data.phase === 'error' || data.phase === 'cancelled') {
                     s3Operating = false;
-                    setS3ButtonsEnabled(true);
-                    if (data.phase === 'complete') {
-                        if (statusEl) {
-                            statusEl.textContent = data.message;
-                            statusEl.className = 's3-status ok';
-                        }
+                    updateSyncButtons();
+                    var ok = data.phase === 'complete';
+                    // 同期できた — Drive のフォルダはまた見える（「つなぎ直す」を外す）
+                    if (ok && syncState.view === 'gdrive') syncState.gdrive.folderMissing = false;
+                    if (data.phase === 'cancelled') {
+                        // 取り消した（保存していない文書の確かめ・同じ名前のノートの確かめで閉じた）— 前は押せないまま残っていた
+                        if (progressEl) progressEl.style.display = 'none';
+                    } else if (syncState.view === 'gdrive') {
+                        syncState.gdrive.message = data.message || '';
+                        syncState.gdrive.messageOk = ok;
+                        renderGDrive();
+                    } else if (statusEl) {
+                        statusEl.textContent = data.message;
+                        statusEl.className = ok ? 's3-status ok' : 's3-status error';
+                    }
+                    if (ok) {
                         // 進捗を3秒後に隠す
                         setTimeout(function() {
                             if (progressEl && !s3Operating) progressEl.style.display = 'none';
                         }, 3000);
-                    } else {
-                        if (statusEl) {
-                            statusEl.textContent = data.message;
-                            statusEl.className = 's3-status error';
-                        }
                     }
                 }
             });
@@ -4904,9 +5222,16 @@ var notesFilePanel = (function() {
         // Status listener (receives bucket path and credential info)
         if (bridge.onS3Status) {
             bridge.onS3Status(function(data) {
+                // 保存したパス（そのまま — D7: 今のパスは変えない）。無ければ既定の同期先（<既定のバケット>/Fractal/<ノートのフォルダ名>）を
+                // 入力欄に出す（保存はしない — 「未保存」と出す）
+                syncState.s3.savedPath = typeof data.bucketPath === 'string' ? data.bucketPath : '';
+                syncState.s3.defaultPath = typeof data.defaultBucketPath === 'string' ? data.defaultBucketPath : '';
                 if (bucketInput && data.bucketPath) {
                     bucketInput.value = data.bucketPath;
+                } else if (bucketInput && !bucketInput.value.trim() && syncState.s3.defaultPath) {
+                    bucketInput.value = syncState.s3.defaultPath;
                 }
+                updateS3PathHint();
                 if (statusEl) {
                     // 認証: 設定のキー / AWS CLI と同じ探し方（キーが空）/ キーが片方だけ（ADRL-0141）
                     var region = data.region || 'us-east-1';
@@ -4924,8 +5249,9 @@ var notesFilePanel = (function() {
                 if (!s3Operating) setS3ButtonsEnabled(data.hasCredentials);
             });
         }
-    }
 
+        renderSync();
+    }
     function getCurrentOutFileId() {
         if (!currentFile) return null;
         for (var i = 0; i < fileList.length; i++) {

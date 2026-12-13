@@ -8,10 +8,11 @@ import * as path from 'path';
 
 let tmpCounter = 0;
 
-export function writeFileAtomicSync(filePath: string, data: string): void {
+/** `mode` (e.g. 0o600 for the encrypted secrets file) applies to the new file — the rename keeps it. */
+export function writeFileAtomicSync(filePath: string, data: string, mode?: number): void {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.${tmpCounter++}.tmp`;
-    const fd = fs.openSync(tmp, 'w');
+    const fd = fs.openSync(tmp, 'w', mode ?? 0o666);
     try {
         fs.writeFileSync(fd, data, 'utf8');
         fs.fsyncSync(fd);

@@ -13,6 +13,8 @@ import * as path from 'path';
 import type { Messages } from './i18n/messages';
 import { defaultSyncBaseRoot, deleteSyncBase, listSyncBases, pruneSyncBases, type SyncBaseInfo } from './s3-sync-base';
 import { s3EmptySyncTrash, s3SyncTrashInfo, type S3SyncConfig, type S3SyncDeps } from './notes-s3-sync';
+import { readNoteSyncLocationForPrune } from './note-sync-location';
+import { GDRIVE_LOCATION_PREFIX } from './gdrive-sync-remote';
 
 type Translate = (key: keyof Messages) => string;
 
@@ -70,7 +72,8 @@ function noteLabel(note: string | null): string {
 export async function runSyncBaseCleanup(deps: SyncBaseCleanupDeps): Promise<{ pruned: number; deleted: number }> {
     const { t } = deps;
     const root = deps.root || defaultSyncBaseRoot();
-    const pruned = pruneSyncBases(root, { registeredNotes: deps.registeredNotes, registryComplete: deps.registryComplete === true });
+    // その note の同期先（spec 20261214-0000-gdrive-sync D4 — Drive のフォルダがあれば S3 の s3BucketPath が空でも消さない）
+    const pruned = pruneSyncBases(root, { registeredNotes: deps.registeredNotes, registryComplete: deps.registryComplete === true, readBucketPath: readNoteSyncLocationForPrune });
     if (pruned.length > 0) {
         const bytes = pruned.reduce((n, p) => n + p.sizeBytes, 0);
         deps.showInformationMessage(fill(t('syncBaseCleanPruned'), { count: pruned.length, size: formatBytes(bytes) }));
@@ -82,7 +85,7 @@ export async function runSyncBaseCleanup(deps: SyncBaseCleanupDeps): Promise<{ p
     }
     const items: SyncBasePickItem[] = bases.map((b) => ({
         label: noteLabel(b.note),
-        description: `${formatBytes(b.sizeBytes)} · s3://${b.bucket}/${b.prefix}${b.locked ? ' — ' + t('syncBaseCleanBusy') : ''}`
+        description: `${formatBytes(b.sizeBytes)} · ${b.bucket.startsWith(GDRIVE_LOCATION_PREFIX) ? 'Google Drive' : `s3://${b.bucket}/${b.prefix}`}${b.locked ? ' — ' + t('syncBaseCleanBusy') : ''}`
             + (b.note && !b.noteExists ? ' — ' + t('syncBaseCleanNoteMissing') : ''),
         detail: fill(t('syncBaseCleanItemDetail'), { files: b.fileCount, date: formatDate(b.updatedAt) }) + (b.note ? ` — ${b.note}` : ''),
         base: b,

@@ -5,7 +5,7 @@
 <!-- 本番 fileViewerContent.ts の CSP を忠実に再現（cspSource → 'self'）。blob iframe はこの CSP を
      policy container 継承する — ユーザー script 抑止の実体（script-src nonce）・外部送信遮断
      （connect-src）・外部 URL への iframe 遷移抑止（frame-src — TC-FV-03）が全てここに依存する -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'nonce-ZHBK8wAJelN/u3cNYrhfFA==' 'self'; frame-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; font-src 'self' blob: data:; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'nonce-+Dl5bJcIjU4CI2blW2DI7g==' 'self'; frame-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; font-src 'self' blob: data:; form-action 'none'">
 <title>Standalone File Viewer Test</title>
 <style>
 /*
@@ -7675,14 +7675,14 @@ html, body { margin: 0; height: 100%; }
 </head>
 <body>
 <div id="viewer-root"></div>
-<script nonce="ZHBK8wAJelN/u3cNYrhfFA==">
+<script nonce="+Dl5bJcIjU4CI2blW2DI7g==">
 // TASK-13（不変条件7）: 本番 fileViewerContent.ts と同じ "null" origin capture 遮断を
 // bootstrap 最初期（全 message listener 登録より前）に再現 — TC-FV-47/48 の検証対象
 window.addEventListener('message', function (e) {
     if (e.origin === 'null') { e.stopImmediatePropagation(); }
 }, true);
 </script>
-<script type="module" nonce="ZHBK8wAJelN/u3cNYrhfFA==">
+<script type="module" nonce="+Dl5bJcIjU4CI2blW2DI7g==">
 // テストハーネス: vscode webview API のスタブ + postMessage 記録
 // （ハーネス bootstrap 自身も nonce 必須 — script-src に 'self'/'unsafe-inline' だけでは inline module が動かない）
 window.__postedMessages = [];
@@ -7711,7 +7711,7 @@ window.__viewerConfig = {
         viewerStatic: './drawio-viewer/viewer-static.min.js',
         stencils: './drawio-viewer/stencils.min.js',
     },
-    nonce: 'ZHBK8wAJelN/u3cNYrhfFA==',
+    nonce: '+Dl5bJcIjU4CI2blW2DI7g==',
 };
 /**
  * file-viewer.js — file viewer webview 本体（PDF レンダ + HTML sandbox 表示 + 読み込み失敗 UI）
@@ -8692,7 +8692,8 @@ window.__viewerConfig = {
         container.style.outline = 'none';
         const focusViewer = () => { try { container.focus({ preventScroll: true }); } catch { /* noop */ } };
         container.addEventListener('mousedown', focusViewer);
-        eventBus.on('pagesinit', focusViewer);   // 開いた直後の cmd+A も viewer に閉じる
+        // 開いた直後の cmd+A も viewer に閉じる（ただし開いている間に使う人がビューアの外を押した・打ったなら奪わない — open の mayAutoFocus）
+        eventBus.on('pagesinit', () => { if (!state || typeof state.mayAutoFocus !== 'function' || state.mayAutoFocus()) { focusViewer(); } });
         container.addEventListener('keydown', (e) => {
             if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === 'a') {
                 e.preventDefault();
@@ -8783,6 +8784,22 @@ window.__viewerConfig = {
         // ON でも防御は変わらない: sandbox=allow-scripts のみ（allow-same-origin なし = opaque origin）+ 継承 CSP の connect-src
         const liveConfig = window.__viewerConfig || config;
         const state = { allowScripts: kind === 'html' && liveConfig.htmlScriptsDefault !== false, rerenderHtml: null, onToggleScripts: null };
+        // 開き終わり・PDF のページができたときの自動の focus（TASK-12・第 8 ラウンド①）は、開いている間に使う人がビューアの外を押した・打った
+        // （サイドパネルのビューアを開いてからキャンバスのカードを選んだ など）なら奪わない（2026-12-14: 読み込みが遅いと、あとから選んだ所の
+        // focus を奪い、打ったキーがビューアに入った — canvas-sidepanel-open CSP-AC-1 が混んだときだけ落ちた）。30 秒で見張りをやめる
+        let userActedElsewhere = false;
+        const stopWatchingUser = () => {
+            document.removeEventListener('pointerdown', onUserAct, true);
+            document.removeEventListener('keydown', onUserAct, true);
+        };
+        const onUserAct = (e) => {
+            if (e.type === 'keydown' && /^(Meta|Control|Alt|Shift)$/.test(e.key)) { return; }
+            if (!e.target || !mount.contains(e.target)) { userActedElsewhere = true; stopWatchingUser(); }
+        };
+        document.addEventListener('pointerdown', onUserAct, true);
+        document.addEventListener('keydown', onUserAct, true);
+        setTimeout(stopWatchingUser, 30000);
+        state.mayAutoFocus = () => !userActedElsewhere;
         state.onToggleScripts = () => {
             if (typeof state.rerenderHtml !== 'function') { return; }
             state.allowScripts = !state.allowScripts;
@@ -8859,8 +8876,10 @@ window.__viewerConfig = {
                 showError(mount, fileUri, `unsupported kind: ${kind}`);
             }
             // TASK-12: open 完了時に viewer へ focus（隠れた md editor に focus が残ったままだと
-            // Cmd+F の対象が曖昧になる — 開いた直後の Cmd+F を viewer に確定させる）
-            try { mount.focus({ preventScroll: true }); } catch (e2) { /* noop */ }
+            // Cmd+F の対象が曖昧になる — 開いた直後の Cmd+F を viewer に確定させる）。開いている間にビューアの外を押した・打ったなら奪わない
+            if (state.mayAutoFocus()) {
+                try { mount.focus({ preventScroll: true }); } catch (e2) { /* noop */ }
+            }
             // FR-VFB-04 / TASK-12d: 検索ヒット経由の open は自動 find。pdf はページ移動 **完了後** に
             // find を発行（FindController が現在ページ起点のため — ヒントページのマッチに着地する）
             // module kind（text/image/docx/xlsx/pptx）は mount ctx 経由でモジュール自身が消費するため除外

@@ -18,6 +18,39 @@ const esbuild = require('esbuild');
 
 const watch = process.argv.includes('--watch');
 
+// spec 20261214-0000-gdrive-sync D1: Fractal の Google の OAuth クライアント（デスクトップのアプリ）の番号は git にもリポジトリの中の設定にも
+// 書かない — 作るときに環境変数 FRACTAL_GOOGLE_CLIENT_ID / FRACTAL_GOOGLE_CLIENT_SECRET か、git に入れないファイル .fractal-google-client.json
+// （{ "clientId": "…", "clientSecret": "…" }）から入れる（src/gdrive-oauth.ts の bundledGoogleClient）。どちらも無ければ空 — この版では
+// Google Drive 同期は使えず、設定 fractal.googleDrive.clientId / clientSecret に自分のクライアントを入れると使える
+function googleClient() {
+  let id = process.env.FRACTAL_GOOGLE_CLIENT_ID || '';
+  let secret = process.env.FRACTAL_GOOGLE_CLIENT_SECRET || '';
+  if (!id) {
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(__dirname, '.fractal-google-client.json'), 'utf8'));
+      id = j && typeof j.clientId === 'string' ? j.clientId : '';
+      secret = j && typeof j.clientSecret === 'string' ? j.clientSecret : '';
+    } catch {
+      /* 入れない版 */
+    }
+  }
+  return { id: id.trim(), secret: secret.trim() };
+}
+const google = googleClient();
+
+// spec 20261214-0000-gdrive-sync D3: gaxios（google-auth-library の HTTP）の node-fetch・https-proxy-agent をバンドルに入れない（TC-SDK-32）。
+// src/gdrive-oauth.ts は gaxios に Node の fetch（fetchImplementation）を渡すので node-fetch（と polyfill — 約 95KB）は使われず、Node の fetch は
+// agent を使わないので proxy の agent（約 16KB）も要らない。置き換えるのは gaxios が読むときだけ（scripts/esbuild-shims）
+const gaxiosShims = {
+  name: 'gaxios-native-fetch',
+  setup(build) {
+    build.onResolve({ filter: /^(node-fetch|https-proxy-agent)$/ }, (args) => {
+      if (!/[\\/]node_modules[\\/]gaxios[\\/]/.test(args.importer)) { return undefined; }
+      return { path: path.join(__dirname, 'scripts', 'esbuild-shims', args.path === 'node-fetch' ? 'native-fetch.js' : 'no-proxy-agent.js') };
+    });
+  },
+};
+
 /** @type {import('esbuild').BuildOptions} */
 const buildOptions = {
   entryPoints: [path.join(__dirname, 'src', 'extension.ts')],
@@ -30,6 +63,15 @@ const buildOptions = {
   minify: true,
   sourcemap: true,
   logLevel: 'info',
+  // 文字列の ASCII でない文字（7 つの言語の文 — 日本語・韓国語・中国語は 1 字が \uXXXX の 6 バイト）を UTF-8 のまま出す（Node は .js を UTF-8 で
+  // 読むので中身は同じ。2026-12-14 spec 20261214-0000-gdrive-sync で、Google のログインのライブラリと Drive の文が入って TC-SDK-32 の 3.75MB を
+  // 超えた（ASCII のままで 3,979,558 バイト）ため。UTF-8 で 3,845,158 バイト — 上限は変えていない）
+  charset: 'utf8',
+  define: {
+    __FRACTAL_GOOGLE_CLIENT_ID__: JSON.stringify(google.id),
+    __FRACTAL_GOOGLE_CLIENT_SECRET__: JSON.stringify(google.secret),
+  },
+  plugins: [gaxiosShims],
 };
 
 function reportSize() {
@@ -54,7 +96,12 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error('[esbuild] build failed:', err);
-  process.exit(1);
-});
+// require されたとき（unit がバンドルの中身を metafile で確かめる — GDS-AC-5）は作らずに設定だけを出す
+module.exports = { buildOptions };
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('[esbuild] build failed:', err);
+    process.exit(1);
+  });
+}

@@ -30,9 +30,17 @@ test.describe('v7 Cleanup Logic - Static Verification', () => {
     });
 
     test('v7.2: switchTab に s3 参照が残っていない', () => {
-        const cmd = `grep -n "'s3'" "${projectRoot}/src/shared/notes-file-panel.js" || true`;
-        const output = execSync(cmd, { encoding: 'utf-8' }).trim();
-        expect(output).toBe('');
+        // 前は notes-file-panel.js のどこにも 's3' が無いことを見ていた。spec 20261214-0000-gdrive-sync D6 で Tools タブの同期の欄が
+        // 同期先の値（'s3' / 'gdrive'）を持つようになったので、タブ（switchTab の中・タブを選ぶ呼び出し・タブのボタン）に s3 のタブが無いことを見る
+        const panel = fs.readFileSync(path.join(projectRoot, 'src', 'shared', 'notes-file-panel.js'), 'utf-8');
+        const start = panel.indexOf('function switchTab(tabName) {');
+        expect(start).toBeGreaterThan(-1);
+        const body = panel.slice(start, panel.indexOf('\n    }\n', start));
+        expect(body).toContain("tabName === 'tools'");
+        expect(body).not.toContain("'s3'");
+        expect(panel).not.toMatch(/switchTab\(\s*'s3'\s*\)|currentTab\s*===\s*'s3'/);
+        const html = fs.readFileSync(path.join(projectRoot, 'src', 'shared', 'notes-body-html.js'), 'utf-8');
+        expect(html).not.toContain('data-tab="s3"');
     });
 
     test('v7.2: fractal.cleanUnusedFilesInCurrentNote コマンドが package.json に登録されている', () => {
@@ -67,12 +75,13 @@ test.describe('v7 Cleanup Logic - Static Verification', () => {
     });
 
     test('DOD-24: src/ has no immediate delete APIs (unlinkSync, rmSync, rmdirSync)', () => {
-        const cmd = `grep -rn 'unlinkSync\\|rmSync\\|rmdirSync' "${projectRoot}/src/" --include='*.ts' --include='*.js' | grep -v 'test/' | grep -v 'paste-asset-handler.ts' | grep -v 'notes-s3-sync.ts' | grep -v 'drop-stream.ts' | grep -v 'notes-file-manager.ts' | grep -v 'flat-migrate.ts' || true`;
+        const cmd = `grep -rn 'unlinkSync\\|rmSync\\|rmdirSync' "${projectRoot}/src/" --include='*.ts' --include='*.js' | grep -v 'test/' | grep -v 'paste-asset-handler.ts' | grep -v 'drop-stream.ts' | grep -v 'notes-file-manager.ts' | grep -v 'flat-migrate.ts' || true`;
         const output = execSync(cmd, { encoding: 'utf-8' }).trim();
 
         // 例外 (DOD-24 除外リスト):
         // - paste-asset-handler.ts: cross-outliner cut-paste の move semantics (実害ゼロ)
-        // - notes-s3-sync.ts: S3 同期処理、リモートから再取得できる即時削除セマンティクス（S3 の同期は別の spec）
+        // - （spec 20261214-0000-gdrive-sync D5: notes-s3-sync.ts のファイルごとの除外はやめた — Local Delete & Download の削除は S3 と
+        //   Google Drive で共通の sync-operations.ts へ移り、下の ALLOWED で行ごとに許す。notes-s3-sync.ts は S3 の入口だけで、消す行は無い）
         // - drop-stream.ts: ストリーミング D&D の中断時 temp ファイル削除 (ユーザーデータでない)
         // - notes-file-manager.ts: (a) 空 legacy pages/ dir の rmdirSync (remaining.length===0 ガード),
         //     (b) copy-error 時に「作成した dst コピー」のみ rollback rmSync (src ユーザーデータは消さない)。
@@ -94,9 +103,17 @@ test.describe('v7 Cleanup Logic - Static Verification', () => {
             { file: /\/shared\/folderview-state\.ts$/, line: /unlinkSync\(p\)/, why: 'フォルダビューの開閉・表示の状態の sidecar' },
             { file: /\/shared\/notes-registry\.ts$/, line: /unlinkSync\(tmp\)/, why: 'レジストリを書くときの一時ファイル' },
             { file: /\/shared\/pdf-export-host\.ts$/, line: /rmSync/, why: 'PDF 書き出しの一時ファイル・一時フォルダ' },
-            // spec 20261207-1238-s3-sync-merge: 手元のファイルを消すのは OS のゴミ箱（engine の trash — NotesFileManager.moveToTrash）だけ
-            { file: /\/s3-sync-base\.ts$/, line: /fs\.rmSync\(target, \{ recursive: true, force: true \}\)/, why: 'S3 同期の基準（~/.fractal/sync-base の中だけ — removeUnderRoot が root の外を拒む）' },
-            { file: /\/s3-per-file-sync\.ts$/, line: /fs\.unlinkSync\(tmpPath\)/, why: 'S3 同期が書きかけた一時ファイル（.fractal-sync-*.tmp — removeTemp が名前を確かめる）' },
+            // spec 20261207-1238-s3-sync-merge: 手元のファイルを消すのは OS のゴミ箱（engine の trash — NotesFileManager.moveToTrash）だけ。
+            // spec 20261214-0000-gdrive-sync D5: 同期の基準・エンジン・note の操作は S3 と Google Drive で共通のファイルへ移った（前は s3-sync-base.ts・
+            // s3-per-file-sync.ts・notes-s3-sync.ts — 同じ行）
+            { file: /\/sync-base\.ts$/, line: /fs\.rmSync\(target, \{ recursive: true, force: true \}\)/, why: '同期の基準（~/.fractal/sync-base の中だけ — removeUnderRoot が root の外を拒む）' },
+            { file: /\/sync-engine\.ts$/, line: /fs\.unlinkSync\(tmpPath\)/, why: '同期が書きかけた一時ファイル（.fractal-sync-*.tmp — removeTemp が名前を確かめる）' },
+            { file: /\/sync-operations\.ts$/, line: /try \{ fs\.unlinkSync\(tmp\); \} catch \{/, why: 'Local Delete & Download が受け取りかけた一時ファイル（受け取る一時フォルダの中 — 自分で作ったもの。受け取り直す前に消す）' },
+            { file: /\/sync-operations\.ts$/, line: /fs\.rmSync\(fullPath, \{ recursive: true, force: true \}\);|fs\.unlinkSync\(fullPath\);/, why: 'Local Delete & Download（ユーザーが確かめて選ぶ「手元を全部消して受け取り直す」— 一覧を取れて、相手のファイルが全部届いてから消す。前は notes-s3-sync.ts のファイルごとの除外）' },
+            // spec 20261214-0000-gdrive-sync（2026-12-14 のレビュー）: Local Delete & Download は note の直下の一時フォルダへ全部受け取ってから入れ替える
+            { file: /\/sync-operations\.ts$/, line: /try \{ fs\.rmSync\(stage, \{ recursive: true, force: true \}\); \} catch \{/, why: 'Local Delete & Download が受け取った一時フォルダ（note の直下の .fractal-sync-<16 進>.tmp/ — 自分で作ったもの。入れ替えたあと・受け取りがそろわなかったとき。名前と置き場所を確かめてから消す）' },
+            // spec 20261214-0000-gdrive-sync D5: Drive に埋もれたほかの端末の版を先頭に戻すとき、その版を通した一時ファイル
+            { file: /\/gdrive-sync-remote\.ts$/, line: /try \{ fs\.unlinkSync\(tmp\); \} catch \{/, why: 'Drive の版を先頭に戻すときに通した一時ファイル（os.tmpdir() の fractal-gdrive-<乱数>.tmp — 自分で作ったもの）' },
             // spec 20261208-1211-canvas-selection-image D4
             { file: /\/shared\/canvas-image-export-host\.ts$/, line: /fs\.unlinkSync\(tmp\)/, why: 'キャンバスの「画像としてコピー」で OS の clipboard の道具に渡した一時ファイル（os.tmpdir() の fractal-canvas-*.png — 自分で作った PNG）' },
             // spec 20261211-1033-db-relations-two-way D1: tmp + rename で書く正典 atomic-write（outline.note の台帳・outline.relations・相手の .out の列 —

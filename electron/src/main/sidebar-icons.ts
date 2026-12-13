@@ -30,6 +30,8 @@ export const SIDEBAR_ICONS: Readonly<Record<string, IconDef>> = {
         paths: [{ d: 'M7 14.5H4.5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1h5l3 3V7' }, { d: fold }, { d: 'M8.5 11.5h6M12.5 9.5l2 2-2 2' }],
     },
     close: { paths: [{ d: 'M4 4l8 8M12 4l-8 8' }] },
+    // Open Note from S3 / Google Drive (spec 20261214-0000-gdrive-sync D7): a cloud with a down arrow
+    'cloud-download': { paths: [{ d: 'M4.5 12.5H4a3 3 0 0 1-.5-5.96A4.5 4.5 0 0 1 12.2 5.5a3.5 3.5 0 0 1 .3 7' }, { d: 'M8 7.5v6M5.8 11.3L8 13.5l2.2-2.2' }] },
     // tree item icons (ThemeIcon ids of NotesListItem / NotesFolderItem)
     check: { paths: [{ d: 'M3 8.5l3.2 3.2L13 5' }] },
     warning: { paths: [{ d: 'M8 2l6.5 11.5h-13z' }, { d: 'M8 6.5v3.5M8 12v.01' }] },

@@ -37,6 +37,8 @@ export interface MenuActions {
     newNote(): void;
     openNoteFolder(): void;
     addNoteFolderToList(): void;
+    /** a note that is on S3 / Google Drive (spec 20261214-0000-gdrive-sync D7) */
+    openNoteFromRemote(): void;
     openNote(folderPath: string): void;
     activateList(file: string): void;
     addExistingList(): void;
@@ -131,6 +133,7 @@ export function buildMenu(model: MenuModel, a: MenuActions): Menu {
                 { label: 'New Note…', click: () => a.newNote() },
                 { label: 'Open Note Folder…', accelerator: 'CmdOrCtrl+O', click: () => a.openNoteFolder() },
                 { label: 'Add Note Folder to List…', click: () => a.addNoteFolderToList() },
+                { label: 'Open Note from S3 / Google Drive…', click: () => a.openNoteFromRemote() },
                 { type: 'separator' },
                 { label: 'Notes', submenu: notesSubmenu },
                 { label: 'Notes Lists (.fractal)', submenu: listsSubmenu },

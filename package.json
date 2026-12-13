@@ -94,7 +94,7 @@
       },
       {
         "view": "notesExplorer",
-        "contents": "This .fractal has no notes yet. A note is a folder.\n[New Note](command:fractal.newNote)\n[Add Existing Note Folder](command:fractal.addNotesFolder)",
+        "contents": "This .fractal has no notes yet. A note is a folder.\n[New Note](command:fractal.newNote)\n[Add Existing Note Folder](command:fractal.addNotesFolder)\n[Open Note from S3 / Google Drive](command:fractal.openNoteFromRemote)",
         "when": "fractal.hasNotesRegistry"
       }
     ],
@@ -251,6 +251,22 @@
         "command": "fractal.emptyS3SyncTrash",
         "title": "%command.emptyS3SyncTrash.title%",
         "category": "Fractal Note"
+      },
+      {
+        "command": "fractal.googleDrive.signIn",
+        "title": "%command.googleDriveSignIn.title%",
+        "category": "Fractal Note"
+      },
+      {
+        "command": "fractal.googleDrive.signOut",
+        "title": "%command.googleDriveSignOut.title%",
+        "category": "Fractal Note"
+      },
+      {
+        "command": "fractal.openNoteFromRemote",
+        "title": "%command.openNoteFromRemote.title%",
+        "category": "Fractal Note",
+        "icon": "$(cloud-download)"
       },
       {
         "command": "fractal.translate",
@@ -691,6 +707,14 @@
             "description": "%config.translateTerminology.description%",
             "order": 4
           },
+          "fractal.s3Bucket": {
+            "title": "%config.s3Bucket.title%",
+            "type": "string",
+            "default": "",
+            "scope": "application",
+            "description": "%config.s3Bucket.description%",
+            "order": 7
+          },
           "fractal.s3AutoSync": {
             "title": "%config.s3AutoSync.title%",
             "type": "boolean",
@@ -772,9 +796,32 @@
         }
       },
       {
+        "id": "fractal.googleDrive",
+        "title": "%config.category.googleDrive%",
+        "order": 5,
+        "properties": {
+          "fractal.googleDrive.clientId": {
+            "title": "%config.googleDriveClientId.title%",
+            "type": "string",
+            "default": "",
+            "scope": "application",
+            "description": "%config.googleDriveClientId.description%",
+            "order": 1
+          },
+          "fractal.googleDrive.clientSecret": {
+            "title": "%config.googleDriveClientSecret.title%",
+            "type": "string",
+            "default": "",
+            "scope": "application",
+            "description": "%config.googleDriveClientSecret.description%",
+            "order": 2
+          }
+        }
+      },
+      {
         "id": "fractal.advanced",
         "title": "%config.category.advanced%",
-        "order": 5,
+        "order": 6,
         "properties": {
           "fractal.enableDebugLogging": {
             "title": "%config.enableDebugLogging.title%",
@@ -844,6 +891,11 @@
           "command": "fractal.addNotesFolder",
           "when": "view == notesExplorer && fractal.hasNotesRegistry",
           "group": "navigation@2"
+        },
+        {
+          "command": "fractal.openNoteFromRemote",
+          "when": "view == notesExplorer && fractal.hasNotesRegistry",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -974,6 +1026,7 @@
     "@aws-sdk/client-s3": "^3.1101.0",
     "@aws-sdk/client-translate": "^3.1101.0",
     "@aws-sdk/lib-storage": "^3.1101.0",
+    "google-auth-library": "^10.9.1",
     "katex": "^0.16.9",
     "mermaid": "^10.6.0",
     "pdfjs-dist": "4.10.38",

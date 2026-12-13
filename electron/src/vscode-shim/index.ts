@@ -349,7 +349,7 @@ export function createVscodeShim(options: ShimOptions): VscodeShim {
         setLanguageConfiguration: noopRegistration,
     };
 
-    const context = createExtensionContext({ extensionRoot, userDataDir, extensionId, globalState, workspaceState });
+    const context = createExtensionContext({ extensionRoot, userDataDir, extensionId, globalState, workspaceState, secretCipher: host.secretCipher, log });
 
     const extensions = {
         getExtension: (id: string) => (id === extensionId ? context.extension : undefined),

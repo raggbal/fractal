@@ -48,3 +48,4 @@ screenshots/**
 agent-capability/**
 chrome-extension/**
 html-md-converter/**
+.fractal-google-client.json

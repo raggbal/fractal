@@ -17,6 +17,7 @@ import {
     CopyObjectCommand,
     GetBucketVersioningCommand,
     AbortMultipartUploadCommand,
+    ListObjectsV2Command,
     paginateListObjectsV2,
     type _Object as S3ContentObject,
     type ObjectIdentifier,
@@ -195,6 +196,27 @@ export async function listObjectsWithEtag(
         // ゴミ箱の key は `<skip><YYYY-MM-DD>/…`（日付の数字で始まる）。U+FFFD（UTF-8 で EF BF BD）はそれより後ろ、`<skip の最後の / の次の文字>` より前
         startAfter = skip + '\uFFFD';
     }
+}
+
+/**
+ * prefix の直下の「フォルダ」（ListObjectsV2 の Delimiter '/' の CommonPrefixes — `<prefix><名前>/`。ページをたどる）。spec 20261214-0000-gdrive-sync
+ * D7: 既定のバケットの `Fractal/` の下のノートの一覧（S3 にあるノートを開く・同じ名前のノート）
+ */
+export async function listCommonPrefixes(s3: S3Client, bucket: string, prefix: string): Promise<string[]> {
+    const out: string[] = [];
+    const paginator = paginateListObjectsV2({ client: s3, pageSize: 1000 }, { Bucket: bucket, Prefix: prefix, Delimiter: '/' });
+    for await (const page of paginator) {
+        for (const cp of page.CommonPrefixes ?? []) {
+            if (cp && typeof cp.Prefix === 'string' && cp.Prefix.startsWith(prefix)) out.push(cp.Prefix);
+        }
+    }
+    return out;
+}
+
+/** prefix の下にオブジェクトが 1 つでもあるか（1 件だけ聞く — D7: 同期をはじめる同期先に、同じ名前のノートがもうあるか） */
+export async function prefixHasObjects(s3: S3Client, bucket: string, prefix: string): Promise<boolean> {
+    const out = await s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, MaxKeys: 1 }));
+    return (out.Contents ?? []).some((o) => typeof o.Key === 'string' && o.Key.startsWith(prefix));
 }
 
 /** GetObject の Body を Buffer に読む（maxBytes を超えたら止めて throw — 混ぜるために読む中身の上限） */
@@ -395,39 +417,10 @@ export async function uploadFile(
 }
 
 /**
- * items を最大 limit 並列で fn に流す逐次プール。fail-fast:
- * 最初の reject 以降は新規 fn を開始せず、その例外を伝播する
- * (Promise.all 化すると全件開始してしまうため、逐次プールで縮退性を保つ)。
+ * items を最大 limit 並列で fn に流す逐次プール（fail-fast）。S3 と Google Drive の同期で共通なので run-with-concurrency.ts に移した
+ * （spec 20261214-0000-gdrive-sync D5）— 今までの import のために同じものをここからも出す
  */
-export async function runWithConcurrency<T>(
-    items: T[],
-    limit: number,
-    fn: (item: T) => Promise<void>,
-): Promise<void> {
-    let idx = 0;
-    let failed = false;
-    let firstError: unknown;
-    const n = Math.max(1, Math.min(limit, items.length || 1));
-    const worker = async (): Promise<void> => {
-        // failed が立った後は新しい item を取り出さない (= 新規 fn を開始しない)
-        while (idx < items.length && !failed) {
-            const cur = items[idx++];
-            try {
-                await fn(cur);
-            } catch (err) {
-                if (!failed) {
-                    failed = true;
-                    firstError = err;
-                }
-                return;
-            }
-        }
-    };
-    const runners: Array<Promise<void>> = [];
-    for (let i = 0; i < n; i++) runners.push(worker());
-    await Promise.all(runners);
-    if (failed) throw firstError;
-}
+export { runWithConcurrency } from './run-with-concurrency';
 
 /**
  * prefix 配下を全削除して削除件数を返す (rm -r 相当・ユーザー起動経路のみ)。

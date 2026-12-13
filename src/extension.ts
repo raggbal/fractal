@@ -5,6 +5,7 @@ import { OutlinerProvider, buildPdfExportDeps } from './outlinerProvider';
 import { CanvasProvider } from './canvasProvider';
 import { NotesFolderProvider } from './notesFolderProvider';
 import { NotesEditorProvider } from './notesEditorProvider';
+import { GoogleDriveAccount } from './gdrive-account';
 import { registerFileViewer } from './fileViewerProvider';
 import { initLocale, t } from './i18n/messages';
 import { runNotesCleanup } from './notesCleanupCommand';
@@ -286,6 +287,16 @@ export function activate(context: vscode.ExtensionContext) {
     const notesEditorProvider = new NotesEditorProvider(context);
     // FR-NT-03 / FR-MV-01: editor provider が Notes Folder ツリーを更新・列挙できるよう配線
     notesEditorProvider.setFolderProvider(notesFolderProvider);
+    // spec 20261214-0000-gdrive-sync D1・D2: Google Drive のログイン（1 つ — Notes のパネルとコマンドで同じもの。情報は context.secrets だけ）
+    const googleDrive = new GoogleDriveAccount(context);
+    context.subscriptions.push(googleDrive);
+    notesEditorProvider.setGoogleDriveAccount(googleDrive);
+    context.subscriptions.push(
+        vscode.commands.registerCommand('fractal.googleDrive.signIn', () => googleDrive.signIn()),
+        vscode.commands.registerCommand('fractal.googleDrive.signOut', () => googleDrive.signOut()),
+        // spec 20261214-0000-gdrive-sync D7: S3 / Google Drive にあるノートを開く（既定のバケット・マイドライブの Fractal/ の下から選んで受け取る）
+        vscode.commands.registerCommand('fractal.openNoteFromRemote', () => notesEditorProvider.openNoteFromRemote()),
+    );
     // spec 20261207-1323-cleanup-reference-safety D1 / D3: 削除・移動の後始末（NotesFileManager → notes-asset-mover.cleanupSources）も、
     // ほかの登録した note からの In-App リンク・パスを Clean Unused Files と同じに数える（登録したすべての一覧の note — D10 の和集合）
     setRegisteredNotesProvider(() => notesFolderProvider.getAllFolders());

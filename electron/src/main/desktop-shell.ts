@@ -11,7 +11,7 @@
  * sidebar's welcome content. Quit in VS Code's order: every window closes every note it holds (each
  * flushed) → extension deactivate → state flush.
  */
-import { app, BaseWindow, clipboard, dialog, Menu, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron';
+import { app, BaseWindow, clipboard, dialog, Menu, nativeTheme, safeStorage, shell, type MenuItemConstructorOptions } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { bootExtension, type BootedExtension } from '../vscode-shim/boot';
@@ -197,7 +197,7 @@ export class DesktopShell implements AppWindowDelegate {
         if (this.o.ignoredSwitches && this.o.ignoredSwitches.length > 0) {
             this.log.warn(`[shell] ignored ${this.o.ignoredSwitches.join(', ')}: development / test switches are not honored by this build`);
         }
-        this.contributes = readSidebarContributes(this.readExtensionPackageJson());
+        this.contributes = readSidebarContributes(this.readExtensionPackageJson(), this.readExtensionNls());
         const shellAdapter: ShellAdapter = {
             openExternal: (url) => this.openExternalUrl(url),
             openPath: async (p) => {
@@ -223,6 +223,25 @@ export class DesktopShell implements AppWindowDelegate {
                 writeText: async (text) => clipboard.writeText(text),
             },
             shell: shellAdapter,
+            // spec 20261214-0000-gdrive-sync D2: context.secrets（Google Drive のログイン）を OS の安全な保管場所の鍵で暗号化して userData に
+            // 残す（起動し直してもログインが残る）。Linux の basic_text（決まった鍵 — 平文と同じ）は使わない（その間はメモリだけ）
+            secretCipher: {
+                isAvailable: async () => {
+                    try {
+                        if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') {
+                            return false;
+                        }
+                        return await safeStorage.isAsyncEncryptionAvailable();
+                    } catch {
+                        return false;
+                    }
+                },
+                encrypt: (plain) => safeStorage.encryptStringAsync(plain),
+                decrypt: async (data) => {
+                    const r = await safeStorage.decryptStringAsync(data);
+                    return { value: r.result, reencrypt: r.shouldReEncrypt };
+                },
+            },
             env: { language: () => this.systemLanguage() },
             webviewHost: this.panels,
             opener: createOpener({
@@ -269,6 +288,20 @@ export class DesktopShell implements AppWindowDelegate {
         } catch (err) {
             this.log.warn('[shell] could not read the extension package.json (the sidebar has no buttons / welcome):', err);
             return undefined;
+        }
+    }
+
+    /**
+     * The extension's package.nls.json — the English text of the `"%key%"` command titles the sidebar
+     * shows (its other entries and the app menu are English; VS Code would localize them).
+     */
+    private readExtensionNls(): Record<string, string> {
+        try {
+            const nls: unknown = JSON.parse(fs.readFileSync(path.join(this.o.extensionRoot, 'package.nls.json'), 'utf8'));
+            return nls && typeof nls === 'object' && !Array.isArray(nls) ? (nls as Record<string, string>) : {};
+        } catch (err) {
+            this.log.warn('[shell] could not read the extension package.nls.json (localized titles show their keys):', err);
+            return {};
         }
     }
 
@@ -925,6 +958,8 @@ export class DesktopShell implements AppWindowDelegate {
             newNote: () => void this.command('fractal.newNote'),
             openNoteFolder: () => void this.openNoteFolderDialog(),
             addNoteFolderToList: () => void this.command('fractal.addNotesFolder'),
+            // spec 20261214-0000-gdrive-sync D7: S3 / Google Drive にあるノートを開く（拡張機能のコマンド — 一覧・置き場所は quick pick とダイアログ）
+            openNoteFromRemote: () => void this.command('fractal.openNoteFromRemote'),
             openNote: (folder) => void this.command('fractal.openNotesFolder', folder),
             activateList: (file) => void this.command('fractal.activateNotesRegistry', file),
             addExistingList: () => void this.command('fractal.openNotesRegistry'),

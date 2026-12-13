@@ -1890,16 +1890,18 @@ test.describe('S3A-AC-4 設定（VS Code・デスクトップ版）と README', 
         for (const f of files.filter((x) => x !== 'package.nls.json')) {
             expect(texts[f]['config.s3AutoSync.title'], f).not.toBe(texts['package.nls.json']['config.s3AutoSync.title']);
         }
-        expect(texts['package.nls.ja.json']['config.s3AutoSync.title']).toBe('S3 の自動同期');
+        // spec 20261214-0000-gdrive-sync D6: Google Drive の note も同じ設定で自動同期する — 見出しは S3 / Google Drive（キーは同じ）
+        expect(texts['package.nls.ja.json']['config.s3AutoSync.title']).toBe('自動同期（S3 / Google Drive）');
         // デスクトップ版の設定の画面（ADRL-0141 — package.json から欄を作る）: AWS のところに出て、秒数は 5〜3600 に収めて書く
         const ja = readJson(path.join(ROOT, 'package.nls.ja.json'));
         const en = readJson(path.join(ROOT, 'package.nls.json'));
         const sections = buildSettingsSchema(pkg, ja, en);
         const awsSec = sections.find((s) => s.title === 'AWS（S3 同期・翻訳）')!;
-        expect(awsSec.fields.map((f) => f.key)).toEqual(['awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology', 's3AutoSync', 's3AutoSyncDelay']);
-        expect(findField(sections, 's3AutoSync')).toMatchObject({ kind: 'boolean', title: 'S3 の自動同期', defaultValue: false });
+        // spec 20261214-0000-gdrive-sync D7: 既定の S3 バケット（s3Bucket）が自動同期のあとに足された
+        expect(awsSec.fields.map((f) => f.key)).toEqual(['awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology', 's3AutoSync', 's3AutoSyncDelay', 's3Bucket']);
+        expect(findField(sections, 's3AutoSync')).toMatchObject({ kind: 'boolean', title: '自動同期（S3 / Google Drive）', defaultValue: false });
         const delay = findField(sections, 's3AutoSyncDelay')!;
-        expect(delay).toMatchObject({ kind: 'number', min: 5, max: 3600, defaultValue: 30, title: 'S3 の自動同期までの秒数' });
+        expect(delay).toMatchObject({ kind: 'number', min: 5, max: 3600, defaultValue: 30, title: '自動同期までの秒数' });
         expect(delay.description).toContain('数え直します');
         expect(checkSettingValue(delay, 99999)).toEqual({ ok: true, value: 3600 });
         expect(checkSettingValue(delay, 1)).toEqual({ ok: true, value: 5 });

@@ -45,7 +45,9 @@ import { SIDEBAR_CSP, SIDEBAR_META_CSP, SIDEBAR_PAGE_CSS, SIDEBAR_PAGE_HTML } fr
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const PKG = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-const contributes = readSidebarContributes(PKG);
+// the desktop shell passes package.nls.json for the "%key%" titles (DesktopShell.readExtensionNls)
+const NLS = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.nls.json'), 'utf8'));
+const contributes = readSidebarContributes(PKG, NLS);
 
 function mkTmp(prefix = 'fx-sidebar-'): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -128,6 +130,8 @@ test.describe('electron sidebar — AC-3 package.json contributes', () => {
             ['fractal.openNotesRegistry', 'navigation', 2],
             ['fractal.newNote', 'navigation', 1],
             ['fractal.addNotesFolder', 'navigation', 2],
+            // spec 20261214-0000-gdrive-sync D7: S3 / Google Drive にあるノートを開く（ほかの端末のノートを受け取る）
+            ['fractal.openNoteFromRemote', 'navigation', 3],
         ]);
         expect(contributes.viewItemContext.map((e) => [e.command, e.group])).toEqual([
             ['fractal.revealNotesRegistry', 'inline'],
@@ -170,6 +174,7 @@ test.describe('electron sidebar — AC-3 package.json contributes', () => {
         expect(notes.actions.map((a) => [a.title, a.icon])).toEqual([
             ['New Note…', 'new-folder'],
             ['Add Existing Note Folder…', 'folder-opened'],
+            ['Open Note from S3 / Google Drive…', 'cloud-download'],
         ]);
         expect(lists.actions.map((a) => commandOf(withList, a.token))).toEqual([
             { command: 'fractal.createNotesRegistry', args: [] },
@@ -265,7 +270,7 @@ test.describe('electron sidebar — AC-3 package.json contributes', () => {
             { command: 'fractal.createNotesRegistry', args: [] },
         ]);
         const notes = section(empty, 'notesExplorer');
-        expect(notes.welcome.filter((l) => l.kind === 'button').map((l) => (l as { title: string }).title)).toEqual(['New Note', 'Add Existing Note Folder']);
+        expect(notes.welcome.filter((l) => l.kind === 'button').map((l) => (l as { title: string }).title)).toEqual(['New Note', 'Add Existing Note Folder', 'Open Note from S3 / Google Drive']);
         const noRegistry = await snapshotOf({ notesExplorer: [] }, { 'fractal.hasNotesRegistry': false });
         expect(section(noRegistry, 'notesExplorer').welcome).toEqual([{ kind: 'paragraph', parts: [{ text: 'Choose or create a .fractal in Fractal List above.' }] }]);
         // not shown when the view has items
@@ -721,8 +726,8 @@ test.describe('electron sidebar — AC-3 the extension\'s own tree views through
             expect(r.first.sections).toEqual(['notesLists', 'notesExplorer']);
             expect(r.first.lists).toEqual([{ label: 'default.fractal', description: '●', icon: 'check', inline: ['Reveal in Finder / Explorer', 'Remove from Fractal List (keeps the file)'] }]);
             expect(r.first.notesDescription).toBe('default.fractal');
-            expect(r.first.notesWelcome).toEqual(['This .fractal has no notes yet. A note is a folder.', '[New Note]', '[Add Existing Note Folder]']);
-            expect(r.first.notesActions).toEqual(['New Note…', 'Add Existing Note Folder…']);
+            expect(r.first.notesWelcome).toEqual(['This .fractal has no notes yet. A note is a folder.', '[New Note]', '[Add Existing Note Folder]', '[Open Note from S3 / Google Drive]']);
+            expect(r.first.notesActions).toEqual(['New Note…', 'Add Existing Note Folder…', 'Open Note from S3 / Google Drive…']);
             // the header button "Add Existing Note Folder…" ran the extension's command (folder picker answered): the note is a row
             expect(r.second.notes).toEqual([{ label: 'n1', tooltip: note, icon: 'notebook', note: true }]);
             expect(r.second.click).toEqual({ command: 'fractal.openNotesFolder', args: [note] });
@@ -731,7 +736,7 @@ test.describe('electron sidebar — AC-3 the extension\'s own tree views through
             // its inline × (Remove from Notes) took it off the .fractal; the list is empty again (welcome)
             expect(r.third.notes).toEqual([]);
             expect(r.third.registryNotes).toEqual([]);
-            expect(r.third.welcomeButtons).toEqual(['New Note', 'Add Existing Note Folder']);
+            expect(r.third.welcomeButtons).toEqual(['New Note', 'Add Existing Note Folder', 'Open Note from S3 / Google Drive']);
         } finally {
             rmrf(tmp);
         }
@@ -752,7 +757,7 @@ async function waitFor(fn, ms) { const end = Date.now() + ms; while (Date.now() 
     ui: { showMessage: async () => undefined, showOpenDialog: async () => [note], showSaveDialog: async () => undefined, showInputBox: async () => undefined, showQuickPick: async () => undefined },
   });
   const ext = await b.bootExtension({ extensionRoot: repoRoot, userDataDir, host });
-  const contributes = b.readSidebarContributes(JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')));
+  const contributes = b.readSidebarContributes(JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')), JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.nls.json'), 'utf8')));
   let rev = 0;
   const snap = async () => {
     const trees = new Map();

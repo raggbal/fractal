@@ -194,10 +194,28 @@ export interface WebviewHostAdapter {
     createPanel(init: PanelInit): PanelBinding;
 }
 
+/**
+ * ExtensionContext.secrets' encryption (spec 20261214-0000-gdrive-sync D2): the shell passes Electron's safeStorage
+ * (macOS Keychain / Windows DPAPI / a Linux keyring). Without it — or when it is not available — secrets stay in memory only
+ * (never written as plain text).
+ */
+export interface SecretCipherAdapter {
+    /** The system's secure storage can encrypt now (Linux "basic_text" counts as not available). */
+    isAvailable(): Promise<boolean>;
+    encrypt(plain: string): Promise<Buffer>;
+    /**
+     * Rejects when the data cannot be decrypted (another user's / machine's key, the keychain item was removed).
+     * reencrypt = the key was rotated — store the value again
+     */
+    decrypt(data: Buffer): Promise<{ value: string; reencrypt?: boolean }>;
+}
+
 export interface ShimHost {
     ui: UiAdapter;
     clipboard: ClipboardAdapter;
     shell: ShellAdapter;
+    /** context.secrets persistence (Electron safeStorage). Default: memory only. */
+    secretCipher?: SecretCipherAdapter;
     env: EnvAdapter;
     webviewHost: WebviewHostAdapter;
     /** Defaults to: file → shell.openPath, http(s) → shell.openExternal. */
@@ -309,6 +327,7 @@ export function createHeadlessHost(overrides: Partial<ShimHost> = {}): HeadlessH
         },
         opener: overrides.opener,
         workbench: overrides.workbench,
+        secretCipher: overrides.secretCipher,
     };
     return host;
 }

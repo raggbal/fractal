@@ -264,6 +264,33 @@ export interface NotesPlatformActions {
     s3LocalDeleteAndDownload?(bucketPath: string): void;
     /** S3ステータス取得（認証情報の有無、バケットパス） */
     s3GetStatus?(): void;
+    /**
+     * spec 20261214-0000-gdrive-sync: Google Drive（host が notesGDriveStatus で状態を返す — 使えるか・ログイン・アカウント・note の Drive のフォルダ）。
+     * 同期・Remote Delete & Upload・Local Delete & Download は note の Drive のフォルダ（outline.note の googleDriveFolder）で、進捗は S3 と同じ
+     * notesS3Progress
+     */
+    gdriveGetStatus?(): void;
+    gdriveSignIn?(): void;
+    gdriveSignOut?(): void;
+    gdriveSync?(): void;
+    /** Drive のフォルダがまだ無い note の同期をはじめる（Fractal/<ノート> を作る — 同じ名前のノートがもうあれば聞く: D7） */
+    gdriveStart?(): void;
+    gdriveRemoteDeleteAndUpload?(): void;
+    gdriveLocalDeleteAndDownload?(): void;
+    /** spec 20261214-0000-gdrive-sync D7: S3 / Google Drive にあるノートを開く（kind = 's3' / 'gdrive'・無ければ選ぶ） */
+    openNoteFromRemote?(kind?: string): void;
+    /** 同期先の設定を開く（'s3' = 既定のバケット / 'gdrive' = 自分の Google のクライアント） */
+    openSyncSettings?(kind?: string): void;
+    /** Fractal/ の下のノートのフォルダの一覧（notesGDriveNotes で返す） */
+    gdriveListNotes?(): void;
+    /** Fractal/<name>/ を作って、この note の同期先にする */
+    gdriveCreateNoteFolder?(name: string): void;
+    /** Fractal/ の下のある（ほかの端末の同じ note の）フォルダを、この note の同期先にする */
+    gdriveUseNoteFolder?(folderId: string): void;
+    /** この note の同期先を Drive から外す（S3 の s3BucketPath に戻る） */
+    gdriveUnlink?(): void;
+    /** この note の Drive のフォルダが見えない・ゴミ箱の中 — つなぎ直す（見えればそのまま・見えなければ外して同期をはじめ直す） */
+    gdriveRelink?(): void;
     /** Outlinerノード画像保存 */
     saveOutlinerImage?(nodeId: string, dataUrl: string, fileName: string): void;
     /** .mdファイルインポートダイアログ表示 */
@@ -3438,6 +3465,65 @@ export async function handleNotesMessage(
         }
         case 'notesS3GetStatus': {
             if (platform.s3GetStatus) platform.s3GetStatus();
+            break;
+        }
+
+        // ── Google Drive Sync（spec 20261214-0000-gdrive-sync） ──
+
+        case 'notesGDriveGetStatus': {
+            if (platform.gdriveGetStatus) { platform.gdriveGetStatus(); }
+            break;
+        }
+        case 'notesGDriveSignIn': {
+            if (platform.gdriveSignIn) { platform.gdriveSignIn(); }
+            break;
+        }
+        case 'notesGDriveSignOut': {
+            if (platform.gdriveSignOut) { platform.gdriveSignOut(); }
+            break;
+        }
+        case 'notesGDriveSync': {
+            if (platform.gdriveSync) { platform.gdriveSync(); }
+            break;
+        }
+        case 'notesGDriveStart': {
+            if (platform.gdriveStart) { platform.gdriveStart(); }
+            break;
+        }
+        case 'notesOpenNoteFromRemote': {
+            if (platform.openNoteFromRemote) { platform.openNoteFromRemote(message.kind === 's3' || message.kind === 'gdrive' ? message.kind : undefined); }
+            break;
+        }
+        case 'notesOpenSyncSettings': {
+            if (platform.openSyncSettings) { platform.openSyncSettings(message.kind === 'gdrive' ? 'gdrive' : 's3'); }
+            break;
+        }
+        case 'notesGDriveRemoteDeleteUpload': {
+            if (platform.gdriveRemoteDeleteAndUpload) { platform.gdriveRemoteDeleteAndUpload(); }
+            break;
+        }
+        case 'notesGDriveLocalDeleteDownload': {
+            if (platform.gdriveLocalDeleteAndDownload) { platform.gdriveLocalDeleteAndDownload(); }
+            break;
+        }
+        case 'notesGDriveListNotes': {
+            if (platform.gdriveListNotes) { platform.gdriveListNotes(); }
+            break;
+        }
+        case 'notesGDriveCreateNoteFolder': {
+            if (platform.gdriveCreateNoteFolder && typeof message.name === 'string') { platform.gdriveCreateNoteFolder(message.name); }
+            break;
+        }
+        case 'notesGDriveUseNoteFolder': {
+            if (platform.gdriveUseNoteFolder && typeof message.folderId === 'string') { platform.gdriveUseNoteFolder(message.folderId); }
+            break;
+        }
+        case 'notesGDriveUnlink': {
+            if (platform.gdriveUnlink) { platform.gdriveUnlink(); }
+            break;
+        }
+        case 'notesGDriveRelink': {
+            if (platform.gdriveRelink) { platform.gdriveRelink(); }
             break;
         }
 

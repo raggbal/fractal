@@ -3,7 +3,7 @@
  *
  * 本物の S3Client を作って send だけ差し替える（s3-sdk-client.spec.ts と同じ方式 — paginateListObjectsV2・lib-storage の Upload が
  * `instanceof S3Client` を求めるため）。ネットワークには出ない。対応するコマンド:
- *   ListObjectsV2（prefix・ページ送り）/ HeadObject / GetObject / PutObject（IfMatch・IfNoneMatch → 412 / 404）/
+ *   ListObjectsV2（prefix・ページ送り・Delimiter の CommonPrefixes）/ HeadObject / GetObject / PutObject（IfMatch・IfNoneMatch → 412 / 404）/
  *   CopyObject（CopySourceIfMatch・IfNoneMatch）/ DeleteObject（IfMatch）/ DeleteObjects / GetBucketVersioning /
  *   multipart（Create / UploadPart / Complete — Complete に IfMatch・IfNoneMatch）
  * ETag は中身の md5（multipart は md5 の md5 + '-N'）。etagMode = 'kms' なら SSE-KMS のバケットと同じく、32 桁の 16 進だが中身の md5 では
@@ -150,6 +150,33 @@ export class FakeS3 {
                     .sort((x, y) => Buffer.compare(Buffer.from(x), Buffer.from(y)));
                 const start = input.ContinuationToken ? Number(input.ContinuationToken) : 0;
                 const max = input.MaxKeys || 1000;
+                if (input.Delimiter) {
+                    // spec 20261214-0000-gdrive-sync D7: Delimiter — prefix のあとに区切りがある key は CommonPrefixes（`<prefix><名前><区切り>`）に
+                    // まとめる（本物の S3 と同じく、まとめたものも 1 件に数えてページを分ける）
+                    const delim: string = input.Delimiter;
+                    const rows: Array<{ key?: string; cp?: string }> = [];
+                    const seen = new Set<string>();
+                    for (const k of all) {
+                        const i = k.slice(prefix.length).indexOf(delim);
+                        if (i < 0) { rows.push({ key: k }); continue; }
+                        const cp = k.slice(0, prefix.length + i + delim.length);
+                        if (!seen.has(cp)) { seen.add(cp); rows.push({ cp }); }
+                    }
+                    const page = rows.slice(start, start + max);
+                    const truncated = start + max < rows.length;
+                    const keys = page.filter((r) => r.key).map((r) => r.key!);
+                    this.listedKeys.push(...keys);
+                    return {
+                        Contents: keys.map((k) => {
+                            const o = this.objects.get(k)!;
+                            return { Key: k, LastModified: o.lastModified, Size: this.sizeOf(k, o), ETag: o.etag };
+                        }),
+                        CommonPrefixes: page.filter((r) => r.cp).map((r) => ({ Prefix: r.cp })),
+                        KeyCount: page.length,
+                        IsTruncated: truncated,
+                        NextContinuationToken: truncated ? String(start + max) : undefined,
+                    };
+                }
                 const page = all.slice(start, start + max);
                 const truncated = start + max < all.length;
                 this.listedKeys.push(...page);

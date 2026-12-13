@@ -10,6 +10,8 @@
  * - view/item/context: group `inline` → row buttons, any other group → the row's right-click menu
  * - viewsWelcome: shown while a view has no items; a line that is one link is a button
  * - commands: titles and `$(codicon)` icons
+ * - `"%key%"` (a package.nls key — VS Code localizes these): the text of the nls passed in (the desktop
+ *   shell passes package.nls.json: its sidebar and app menu are English); a key it lacks stays as written
  *
  * when: only `view`, `viewItem` and setContext keys are known; `!`, `&&`, `||`, `( )`, `==`, `!=`
  * (VS Code's loose equality). Anything else (`=~`, `<`, `in`, …) makes the clause false, so an entry
@@ -86,6 +88,12 @@ export function parseMenuGroup(group: unknown): { group: string; order: number }
     return { group, order: Number.POSITIVE_INFINITY };
 }
 
+/** `"%key%"` → nls[key] (VS Code's package.nls placeholder); anything else, or a key nls lacks, as written. */
+export function localizeContribution(value: string, nls: Readonly<Record<string, string>>): string {
+    const m = /^%(.+)%$/.exec(value);
+    return m && typeof nls[m[1]] === 'string' ? nls[m[1]] : value;
+}
+
 function readMenu(entries: unknown): MenuContribution[] {
     const out: MenuContribution[] = [];
     arrayOf(entries).forEach((e, index) => {
@@ -98,7 +106,9 @@ function readMenu(entries: unknown): MenuContribution[] {
     return out;
 }
 
-export function readSidebarContributes(pkg: unknown): SidebarContributes {
+/** `nls`: the package.nls texts for `"%key%"` titles / names / welcome contents (none = as written). */
+export function readSidebarContributes(pkg: unknown, nls: Readonly<Record<string, string>> = {}): SidebarContributes {
+    const text = (v: string) => localizeContribution(v, nls);
     const contributes = isObject(pkg) && isObject(pkg.contributes) ? pkg.contributes : {};
     const containers = isObject(contributes.viewsContainers) ? arrayOf(contributes.viewsContainers.activitybar) : [];
     const container = containers.find((c): c is Record<string, unknown> => isObject(c) && typeof c.id === 'string');
@@ -108,25 +118,25 @@ export function readSidebarContributes(pkg: unknown): SidebarContributes {
     if (containerId) {
         for (const v of arrayOf(viewsByContainer[containerId])) {
             if (isObject(v) && typeof v.id === 'string' && v.id && !views.some((x) => x.id === v.id)) {
-                views.push({ id: v.id, name: typeof v.name === 'string' ? v.name : v.id });
+                views.push({ id: v.id, name: typeof v.name === 'string' ? text(v.name) : v.id });
             }
         }
     }
     const commands = new Map<string, ContributedCommand>();
     for (const c of arrayOf(contributes.commands)) {
         if (isObject(c) && typeof c.command === 'string' && c.command) {
-            commands.set(c.command, { id: c.command, title: typeof c.title === 'string' ? c.title : c.command, icon: codiconId(c.icon) });
+            commands.set(c.command, { id: c.command, title: typeof c.title === 'string' ? text(c.title) : c.command, icon: codiconId(c.icon) });
         }
     }
     const menus = isObject(contributes.menus) ? contributes.menus : {};
     const viewsWelcome: WelcomeContribution[] = [];
     for (const w of arrayOf(contributes.viewsWelcome)) {
         if (isObject(w) && typeof w.view === 'string' && typeof w.contents === 'string') {
-            viewsWelcome.push({ view: w.view, contents: w.contents, when: typeof w.when === 'string' ? w.when : undefined });
+            viewsWelcome.push({ view: w.view, contents: text(w.contents), when: typeof w.when === 'string' ? w.when : undefined });
         }
     }
     return {
-        containerTitle: container && typeof container.title === 'string' ? container.title : '',
+        containerTitle: container && typeof container.title === 'string' ? text(container.title) : '',
         views,
         commands,
         viewTitle: readMenu(menus['view/title']),

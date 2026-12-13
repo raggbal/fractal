@@ -1372,6 +1372,51 @@
             });
         },
 
+        // ── Google Drive Sync（spec 20261214-0000-gdrive-sync D6・D7 — 状態は host の notesGDriveStatus・進捗は S3 と同じ notesS3Progress） ──
+
+        gdriveGetStatus: function() {
+            api.postMessage({ type: 'notesGDriveGetStatus' });
+        },
+        gdriveSignIn: function() {
+            api.postMessage({ type: 'notesGDriveSignIn' });
+        },
+        gdriveSignOut: function() {
+            api.postMessage({ type: 'notesGDriveSignOut' });
+        },
+        gdriveSync: function() {
+            flushOutlinerSync();
+            api.postMessage({ type: 'notesGDriveSync' });
+        },
+        // note に Drive のフォルダがまだ無い — Fractal/<ノート> を作って（同じ名前のノートがあれば host が聞いて）同期をはじめる
+        gdriveStart: function() {
+            flushOutlinerSync();
+            api.postMessage({ type: 'notesGDriveStart' });
+        },
+        gdriveRemoteDeleteAndUpload: function() {
+            flushOutlinerSync();
+            api.postMessage({ type: 'notesGDriveRemoteDeleteUpload' });
+        },
+        gdriveLocalDeleteAndDownload: function() {
+            flushOutlinerSync();
+            api.postMessage({ type: 'notesGDriveLocalDeleteDownload' });
+        },
+        gdriveUnlink: function() {
+            api.postMessage({ type: 'notesGDriveUnlink' });
+        },
+        // Drive のフォルダが見えない・ゴミ箱の中 — つなぎ直す（host が確かめて、見えなければ同期をはじめ直す）
+        gdriveRelink: function() {
+            flushOutlinerSync();
+            api.postMessage({ type: 'notesGDriveRelink' });
+        },
+        // D7: S3 / Google Drive にあるノートを開く（kind = 's3' / 'gdrive'）・同期先の設定を開く
+        openNoteFromRemote: function(kind) {
+            flushOutlinerSync();
+            api.postMessage({ type: 'notesOpenNoteFromRemote', kind: kind === 'gdrive' ? 'gdrive' : 's3' });
+        },
+        openSyncSettings: function(kind) {
+            api.postMessage({ type: 'notesOpenSyncSettings', kind: kind === 'gdrive' ? 'gdrive' : 's3' });
+        },
+
         // ── Cleanup ──
 
         cleanupUnusedFilesAllNotes: function() {

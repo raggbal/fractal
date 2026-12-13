@@ -224,6 +224,9 @@ export interface NoteStructure {
     sidePanelWidth?: number;              // ノート全体共通の sidepanel md 幅 (px)
     sidePanelOutlineWidth?: number;       // ノート全体共通の sidepanel TOC 幅 (px)
     s3BucketPath?: string;                // S3バケットパス (例: "my-bucket/notes-backup")
+    // spec 20261214-0000-gdrive-sync D4: Google Drive の同期先（Fractal/<ノート> のフォルダの id と名前）。あれば同期先は Drive（S3 か Drive の
+    // どちらか 1 つ — src/note-sync-location.ts）。null = Drive をはっきりやめた
+    googleDriveFolder?: { id: string; name: string } | null;
     favorites?: string[];                 // v0.207.36: お気に入り outliner ID 配列 (NoteTreeFile.id を参照、順序維持)
     noteTitle?: string;                   // FR-NT-01: note フォルダ全体のタイトル。未設定=フォルダ名表示 (後方互換)
     history?: HistoryEntry[];             // FR-HP-02: 最近開いたファイル履歴 (最新順・最大 HISTORY_MAX 件)
@@ -1676,6 +1679,22 @@ export class NotesFileManager {
      */
     getS3BucketPath(): string | undefined {
         return this.getStructure().s3BucketPath;
+    }
+
+    /**
+     * spec 20261214-0000-gdrive-sync D4: Google Drive の同期先（Fractal/<ノート> のフォルダ）を outline.note に保存（null = Drive をやめる — 同期先は
+     * S3 の s3BucketPath に戻る）。outline.note は同期されるので、ほかの端末にも伝わる
+     */
+    saveGoogleDriveFolder(folder: { id: string; name: string } | null): void {
+        const structure = this.getStructure();
+        structure.googleDriveFolder = folder ? { id: folder.id, name: folder.name } : null;
+        this.saveStructure();
+    }
+
+    /** Google Drive の同期先（無い・やめた = undefined） */
+    getGoogleDriveFolder(): { id: string; name: string } | undefined {
+        const v = this.getStructure().googleDriveFolder;
+        return v && typeof v.id === 'string' && v.id ? { id: v.id, name: typeof v.name === 'string' ? v.name : '' } : undefined;
     }
 
     /**

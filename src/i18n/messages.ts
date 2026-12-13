@@ -157,6 +157,74 @@ export interface Messages {
   s3AutoSyncNeedsFirstSync: string;   // 同期の基準がまだ無い — 最初の同期はボタンで（note）
   s3AutoSyncWatchFailed: string;      // note のフォルダを見張れない（note・reason）
   s3SyncWaitingForAutoSync: string;   // 手動の同期が、走っている自動同期の終わりを待っている（進捗の文）
+  // spec 20261214-0000-gdrive-sync: Google Drive 同期の文（相手の名前が入る文だけ — ほかは上の s3Sync* と同じ鍵を使う。notes-gdrive-sync の
+  // GDRIVE_SYNC_TEXTS）。プレースは S3 の同じ文と同じ名前
+  gdriveSyncComparing: string;
+  gdriveSyncDeleteFailed: string;      // count・files
+  gdriveSyncRetryExhausted: string;    // file
+  gdriveSyncConfirmDeletes: string;    // local・remote
+  gdriveSyncConfirmDeletesDetail: string;
+  gdriveAutoSyncNotice: string;        // note・details
+  gdriveAutoSyncDeletesHeld: string;   // local・remote
+  gdriveAutoSyncFailed: string;        // note・reason
+  gdriveAutoSyncNeedsFirstSync: string; // note
+  gdriveAutoSyncWatchFailed: string;   // note・reason
+  // 〃 ログイン（gdrive-account）・Drive の失敗（notes-gdrive-sync の gdriveErrorText）
+  gdriveNotAvailable: string;          // この版ではクライアントが入っていない — 自分のクライアントを設定に入れると使える
+  gdriveSigningIn: string;             // 進捗の通知（ブラウザでログインを待っている）
+  gdriveSignedIn: string;              // account
+  gdriveSignInTimeout: string;
+  gdriveSignInNoDriveAccess: string;   // 同意の画面で Drive の許可を外した
+  gdriveSignInFailed: string;          // reason
+  gdriveSignInDenied: string;          // reason（Google の画面でログインが終わらなかった — 取り消し access_denied のほかの理由）
+  gdriveSignInBrowserFailed: string;   // ブラウザを開けなかった
+  gdriveSignInRemoteWindow: string;    // リモートの窓で、Google の返事を手元の PC の loopback へ転送できない — 手元の窓でログインする（D1 の改め）
+  gdriveSignedOut: string;
+  gdriveRevokeFailed: string;          // reason（手元は消した・Google に取り消しを送れなかった）
+  gdriveBrowserDone: string;           // ブラウザのタブに出す（受け取った）
+  gdriveBrowserFailed: string;         // ブラウザのタブに出す（受け取れなかった）
+  gdriveNeedsSignIn: string;
+  gdriveSignInExpired: string;         // invalid_grant（取り消された・期限切れ）
+  gdriveFolderMissing: string;         // note の Drive のフォルダが見えない（消された・ほかのアカウント・ほかのクライアント）— 何もしない
+  gdriveFolderTrashed: string;         // note の Drive のフォルダが Google Drive のゴミ箱の中 — 何もしない（戻すか、つなぎ直す）
+  gdriveRateLimited: string;           // 呼び出しの上限で待って取り直しても続いた
+  gdriveOffline: string;
+  gdriveError: string;                 // reason（Google の文）
+  gdriveNotLinked: string;             // note に Drive のフォルダがまだ無い
+  // spec 20261214-0000-gdrive-sync D7: 同期をはじめる同期先に同じ名前のノートがもうある（聞く — S3 と Drive で同じ）
+  syncSameNameS3: string;              // name・location
+  syncSameNameGDrive: string;          // name
+  syncSameNameDetail: string;          // next
+  syncSameNameDetailFresh: string;     // next（この note はまだ空 — 同じノートなら受け取る）
+  syncSameNameSame: string;            // ボタン: 同じノート — それと同期する
+  syncSameNameDifferent: string;       // ボタン: 別のノート — next にする（next）
+  syncReceiveNotEmpty: string;         // 作ったばかりの note に受け取る前に、その note に書いたものができた — 受け取らずに止めた（何も変えていない）
+  // 〃 S3 / Google Drive にあるノートを開く（コマンド fractal.openNoteFromRemote・Tools タブ）
+  openRemoteNoteTitle: string;
+  openRemoteNotePickTarget: string;    // S3 か Google Drive かを選ぶ
+  openRemoteNoteS3NoBucketShort: string; // 選ぶ一覧の S3 の行（既定のバケットが無い）
+  openRemoteNoteNotSignedIn: string;   // 選ぶ一覧の Google Drive の行（ログインしていない）
+  openRemoteNoteNotAvailable: string;  // 〃（この版では使えない）
+  openRemoteNoteS3NoBucket: string;    // 既定のバケットを設定で決める
+  openRemoteNoteOpenSettings: string;  // ボタン
+  openRemoteNoteGDriveSignIn: string;  // Drive のノートを見るにはログイン
+  openRemoteNoteSignIn: string;        // ボタン
+  openRemoteNoteGDriveWhere: string;   // 場所の名前（マイドライブ › Fractal）
+  openRemoteNoteListing: string;       // where
+  openRemoteNoteNone: string;          // where
+  openRemoteNotePickNote: string;      // where
+  openRemoteNoteAlreadyHere: string;   // name・path（このコンピューターにもうある）
+  openRemoteNoteOpenIt: string;        // ボタン
+  openRemoteNoteCopy: string;          // ボタン
+  openRemoteNotePickPlace: string;     // この（空の）note か新しいノートか
+  openRemoteNoteIntoThis: string;
+  openRemoteNoteAsNew: string;
+  openRemoteNoteParent: string;        // 置くフォルダを選ぶダイアログ
+  openRemoteNoteParentButton: string;
+  openRemoteNoteName: string;          // ノートのフォルダの名前の欄
+  openRemoteNoteNotEmpty: string;      // name（もうあって中身がある）
+  openRemoteNoteDownloading: string;   // name・where
+  openRemoteNoteFailed: string;        // name・reason
   // spec 20261207-1238-s3-sync-merge AC-4: コマンド「同期の基準を掃除」
   syncBaseCleanTitle: string;
   syncBaseCleanPlaceholder: string;
@@ -841,6 +909,30 @@ export interface WebviewMessages {
   notesS3AutoSyncFailed: string;    // 〃 失敗（理由は title に出す）
   notesS3AutoSyncHeld: string;      // 〃 消すかどうかを決めていない（D5 — 中身は title に出す）
   notesS3AutoSyncNeedsFirstSync: string;   // 〃 同期の基準がまだ無い — 最初の同期はボタンで（中身は title に出す）
+  notesS3PathNotSaved: string;      // spec 20261214-0000-gdrive-sync D7: 入力欄のパスが保存したものと違う（既定の同期先・別のノートの名前）
+  notesSyncSection: string;         // 〃 D6: Tools タブの同期の見出し
+  notesSyncTargetLabel: string;     // 〃 同期先の選択（S3 / Google Drive）の名前
+  notesGDriveSync: string;          // 〃 Google Drive の同期のボタン
+  notesGDriveSignIn: string;        // 〃 Google でログイン
+  notesGDriveSigningIn: string;     // 〃 ブラウザでのログインを待っている
+  notesGDriveSignOut: string;
+  notesGDriveSignedInAs: string;    // 〃 ログインしているアカウント（account のプレースあり）
+  notesGDriveSignedIn: string;      // 〃 アカウントが分からないとき
+  notesGDriveNotSignedIn: string;
+  notesGDriveNotAvailable: string;  // 〃 この版では使えない — 自分のクライアントを設定に
+  notesGDriveOpenSettings: string;
+  notesGDriveFolderLabel: string;   // 〃 note の Drive のフォルダ
+  notesGDriveFolderPath: string;    // 〃 name のプレースあり
+  notesGDriveFolderNone: string;    // 〃 まだ同期していない — 同期で作る（name のプレースあり）
+  notesGDriveRelink: string;        // 〃 Drive のフォルダが見えない・ゴミ箱の中 — つなぎ直すボタン（作り直す・同じ名前のノートなら聞く）
+  notesGDriveSwitchToS3: string;    // 〃 Drive をやめて S3 にする確かめの見出し
+  notesGDriveSwitchToS3Confirm: string;  // 〃 name のプレースあり
+  notesGDriveSwitch: string;        // 〃 確かめのボタン
+  notesGDriveRemoteDeleteUploadConfirm: string;  // 〃 全消しの確かめ（name のプレースあり）
+  notesGDriveLocalDeleteDownloadConfirm: string; // 〃
+  notesGDriveAutoSyncHeld: string;           // 〃 同期ボタンのそばの状態（Drive の note — 消すかどうかを決めていない）
+  notesGDriveAutoSyncNeedsFirstSync: string; // 〃 同期の基準がまだ無い
+  notesOpenRemoteNote: string;      // 〃 D7: S3 / Google Drive にあるノートを開く
   // MD-47: Insert Drawio Diagram (Cmd+/ palette)
   insertDrawioDiagram?: string;
   // TBE-14: Outliner Table editor (TASK-B7 + TASK-B5/B6 + TASK-C2)
