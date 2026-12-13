@@ -11,6 +11,12 @@
  *  - save: host の保存の画面（PNG / SVG の filter）。名前の拡張子が .svg なら SVG・.png なら PNG。ほかの拡張子・拡張子なしは .png（PNG が無ければ
  *    .svg）を足し、足した名前は新しく作るときだけ書く（あれば — 壊れた symlink も — error 'exists' と名前）。書くのは保存の画面が返した URI
  *    （scheme はそのまま — remote の窓で手元を選んだときも）
+ *  - pdf（spec 20261213-2155-canvas-export-whole D4 — ツールバーの「書き出し」の「PDF として保存…」）: SVG（根の width / height = 1 ページの
+ *    大きさ）を、md の PDF の書き出しと同じエンジン（pdf-export-host の printHtmlToPdf — headless Chromium の print-to-pdf。VS Code・デスクトップ版
+ *    で同じ）で絵の大きさの 1 ページの PDF にする（SVG のまま — 画像にしない）。保存の画面（PDF・既定の名前と場所は画像の保存と同じ）→ PDF を
+ *    作る（進み具合の知らせ — やめられる）→ 保存の画面が返した URI に書く（.pdf でなければ .pdf を足し、足した名前は新しく作るときだけ）。
+ *    Chromium / Chrome / Edge が無ければ error 'browser'・時間切れ（絵の大きさで延ばす — canvasPdfTimeoutMs。やり直さない）は 'pdf-timeout'・
+ *    できなければ 'pdf-failed'。同じキャンバス（opts.key）の PDF を作っている間の 2 つ目は、保存の画面を出さずに 'busy'（D10 / D11）
  * 知らせは webview が出す（返す結果で — Notes・VS Code 単体・Electron で同じ文言）。
  */
 import * as vscode from 'vscode';
@@ -19,11 +25,19 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { writeImageFileToClipboard } from './image-clipboard';
+import { buildSvgPdfHtml, SVG_PDF_MAX_SIDE_PX } from './pdf-export-core';
+import { printHtmlToPdf, nodeExecFile, PdfEngineDeps, PdfCancelToken, PdfPrintResult, PDF_PRINT_TIMEOUT_MS } from './pdf-export-host';
+import { t } from '../i18n/messages';
 
 /** 受ける PNG・SVG の大きさの上限（長い辺 8192px の PNG でも収まる大きさ） */
 export const CANVAS_EXPORT_MAX_BYTES = 200 * 1024 * 1024;
 
-export type CanvasImageExportError = 'invalid' | 'too-large' | 'clipboard' | 'cancelled' | 'write-failed' | 'exists';
+/**
+ * spec 20261213-2155-canvas-export-whole: browser = PDF を作る Chromium / Chrome / Edge が無い・pdf-failed = PDF ができなかった（D4）・
+ * pdf-timeout = 時間内に作れなかった（D10）・busy = 同じキャンバスの PDF をまだ作っている（D11）
+ */
+export type CanvasImageExportError = 'invalid' | 'too-large' | 'clipboard' | 'cancelled' | 'write-failed' | 'exists' | 'browser' | 'pdf-failed'
+    | 'pdf-timeout' | 'busy';
 
 export interface CanvasImageExportMessage {
     mode?: unknown;
@@ -33,7 +47,7 @@ export interface CanvasImageExportMessage {
 }
 
 export interface CanvasImageExportResult {
-    mode: 'copy' | 'save';
+    mode: 'copy' | 'save' | 'pdf';
     ok: boolean;
     error?: CanvasImageExportError;
     fileName?: string;
@@ -52,11 +66,20 @@ export function decodePngDataUrl(v: unknown): Decoded {
     return { bytes };
 }
 
-/** SVG の文字（webview の CanvasRender.exportSvgString — `<svg` で始まる）→ バイト列 */
+/**
+ * SVG の文字（webview の CanvasRender.exportSvgString — `<svg` で始まる）の形と大きさだけを見る（バイト列は作らない — PDF は文字のまま HTML に
+ * 入れる）。形が違えば invalid・大きすぎれば too-large・よければ null
+ */
+export function svgTextProblem(v: unknown): 'invalid' | 'too-large' | null {
+    if (typeof v !== 'string' || !/^<svg[\s>]/.test(v)) { return 'invalid'; }
+    return v.length > CANVAS_EXPORT_MAX_BYTES ? 'too-large' : null;
+}
+
+/** SVG の文字（webview の CanvasRender.exportSvgString — `<svg` で始まる）→ バイト列（保存する SVG） */
 export function encodeSvgText(v: unknown): Decoded {
-    if (typeof v !== 'string' || !/^<svg[\s>]/.test(v)) { return { error: 'invalid' }; }
-    if (v.length > CANVAS_EXPORT_MAX_BYTES) { return { error: 'too-large' }; }
-    return { bytes: Buffer.from(v, 'utf8') };
+    const problem = svgTextProblem(v);
+    if (problem) { return { error: problem }; }
+    return { bytes: Buffer.from(v as string, 'utf8') };
 }
 
 /** 保存の名前の長さの上限: 100 文字（書記素 — 絵文字・結合文字を割らない）・UTF-8 で 200 バイト（拡張子を足しても、名前を 255 バイトまでに
@@ -126,14 +149,35 @@ async function copyPngToClipboard(bytes: Buffer): Promise<boolean> {
 }
 
 /**
- * exportCanvasImage / notesExportCanvasImage を処理する（D2 / D4 / D8）。
+ * 保存の画面を出す（D8: 既定はこの起動の間に保存したフォルダ — 無ければ defaultDir — の defaultName）。画像の保存と PDF の保存で同じ。
+ * 出せなかったら write-failed・やめたら cancelled
+ */
+async function pickSaveTarget(defaultName: string, filters: Record<string, string[]>, defaultDir: string):
+    Promise<{ target: vscode.Uri } | { error: 'write-failed' | 'cancelled' }> {
+    const defaultUri = lastSaveDir ? vscode.Uri.joinPath(lastSaveDir, defaultName)
+        : (defaultDir ? vscode.Uri.file(path.join(defaultDir, defaultName)) : undefined);
+    let target: vscode.Uri | undefined;
+    try {
+        target = await vscode.window.showSaveDialog({ defaultUri, filters });
+    } catch (e) {
+        console.warn('[Canvas] save dialog failed:', e instanceof Error ? e.message : String(e));
+        return { error: 'write-failed' };
+    }
+    return target ? { target } : { error: 'cancelled' };
+}
+
+/**
+ * exportCanvasImage / notesExportCanvasImage を処理する（D2 / D4 / D8。mode 'pdf' = spec 20261213-2155-canvas-export-whole D4 の
+ * 「PDF として保存…」— exportCanvasPdf）。
  * @param opts.defaultDir 保存の画面の既定のフォルダ（VS Code 単体 = .canvas のフォルダ・Notes = defaultNotesExportDir）
  * @param opts.fallbackName title が無いときの名前（VS Code 単体 = .canvas のファイル名）
+ * @param opts.key どのキャンバスか（PDF を作っている間の印 — 同じ key の 2 つ目は busy。VS Code 単体 = 文書の URI・Notes = canvas のパス）
  */
 export async function handleCanvasImageExport(
     message: CanvasImageExportMessage,
-    opts: { defaultDir: string; fallbackName?: string }
+    opts: { defaultDir: string; fallbackName?: string; key?: string }
 ): Promise<CanvasImageExportResult> {
+    if (message && message.mode === 'pdf') { return exportCanvasPdf(message, opts); }
     const mode: 'copy' | 'save' = message && message.mode === 'save' ? 'save' : 'copy';
     const png = decodePngDataUrl(message ? message.png : undefined);
     if (mode === 'copy') {
@@ -154,17 +198,9 @@ export async function handleCanvasImageExport(
     if (svgBytes) { filters.SVG = ['svg']; }
     const stem = exportFileStem(message.name, opts.fallbackName);
     const firstExt = pngBytes ? 'png' : 'svg';
-    const defaultName = `${stem}.${firstExt}`;
-    const defaultUri = lastSaveDir ? vscode.Uri.joinPath(lastSaveDir, defaultName)
-        : (opts.defaultDir ? vscode.Uri.file(path.join(opts.defaultDir, defaultName)) : undefined);
-    let target: vscode.Uri | undefined;
-    try {
-        target = await vscode.window.showSaveDialog({ defaultUri, filters });
-    } catch (e) {
-        console.warn('[Canvas] save dialog failed:', e instanceof Error ? e.message : String(e));
-        return { mode, ok: false, error: 'write-failed' };
-    }
-    if (!target) { return { mode, ok: false, error: 'cancelled' }; }
+    const picked = await pickSaveTarget(`${stem}.${firstExt}`, filters, opts.defaultDir);
+    if ('error' in picked) { return { mode, ok: false, error: picked.error }; }
+    const target = picked.target;
     // 書く形は名前の拡張子（.png / .svg — 大文字小文字は問わない）。ほかの拡張子（「Release 1.3」の .3・打った「notes.md」）・拡張子なしは
     // 「名前 + .png」（PNG が無ければ .svg）にする — 選んだ名前を PNG の中身で上書きしない・拡張子の無い PNG を作らない
     let ext = path.posix.extname(target.path).toLowerCase();
@@ -217,4 +253,142 @@ async function writeNewFile(dest: vscode.Uri, bytes: Buffer): Promise<'ok' | 'ex
         return 'exists';
     } catch { /* 無い — 書く */ }
     return writeChosenFile(dest, bytes);
+}
+
+// ── spec 20261213-2155-canvas-export-whole D4: 「PDF として保存…」──
+
+/**
+ * webview の SVG（CanvasRender.exportSvgString — 根に整数の width / height を書く）の根の width / height = PDF の 1 ページの大きさ（CSS px）。
+ * 無い・数でない・1 より小さい・長い辺が SVG_PDF_MAX_SIDE_PX（200 インチ — 超える絵は webview がページを縮めて送る）を超えるなら null
+ */
+export function svgPageSize(svg: string): { width: number; height: number } | null {
+    const root = /^<svg\b[^>]*>/.exec(svg);
+    if (!root) { return null; }
+    const num = (name: string) => {
+        const m = new RegExp('\\s' + name + '="([0-9]+(?:\\.[0-9]+)?)"').exec(root[0]);
+        return m ? Number(m[1]) : NaN;
+    };
+    const width = num('width'), height = num('height');
+    if (!(width >= 1 && height >= 1) || Math.max(width, height) > SVG_PDF_MAX_SIDE_PX) { return null; }
+    return { width, height };
+}
+
+/** PDF を作るエンジンの deps（md の PDF の deps — outlinerProvider の buildPdfExportDeps — と同じ設定・同じ execFile のラッパ） */
+function pdfEngineDeps(): PdfEngineDeps {
+    return {
+        getConfig: (key: string) => vscode.workspace.getConfiguration('fractal').get(key),
+        execFile: nodeExecFile,
+        debugLog: (s: string) => console.warn('[Canvas] PDF export:', s),
+    };
+}
+
+/**
+ * PDF を作る間の進み具合の知らせ（md の PDF と同じ — vscode.window.withProgress・やめられる。デスクトップ版は vscode の shim の同じ口）。
+ * 口の無い面（テストの stub）ではそのまま走らせる
+ */
+async function withPdfProgress<T>(task: (token: PdfCancelToken) => Promise<T>): Promise<T> {
+    const win = vscode.window as unknown as { withProgress?: typeof vscode.window.withProgress };
+    if (typeof win.withProgress !== 'function') {
+        return task({ isCancellationRequested: false, onCancellationRequested: () => ({ dispose: () => undefined }) });
+    }
+    const PL = (vscode as unknown as { ProgressLocation?: { Notification: number } }).ProgressLocation;
+    return win.withProgress(
+        { location: (PL ? PL.Notification : 15) as vscode.ProgressLocation, title: t('pdfExportProgress'), cancellable: true },
+        (_progress, token) => task(token)
+    );
+}
+
+/** dest にもう何かあるか（file は lstat — 壊れた symlink も「ある」。ほかの scheme は stat） */
+async function existsAt(dest: vscode.Uri): Promise<boolean> {
+    try {
+        if (dest.scheme === 'file') { await fs.promises.lstat(dest.fsPath); } else { await vscode.workspace.fs.stat(dest); }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** 1 MB（SVG の文字数）ごとに延ばす印刷の時間・上限（spec 20261213-2155-canvas-export-whole D10） */
+const PDF_TIMEOUT_PER_MB_MS = 10_000;
+const PDF_TIMEOUT_MAX_MS = 10 * 60_000;
+
+/**
+ * キャンバスの PDF の 1 回の印刷を待つ時間（D10）: md の PDF と同じ PDF_PRINT_TIMEOUT_MS（120 秒）に、SVG の 1,000,000 文字ごとに 10 秒を足す
+ * （上限 10 分）。手元（mac・Chrome 158）の測った値: 図形 3000 個・各 300 字の SVG 2680 万字が 87 秒（→ 待つのは 380 秒）・付箋 3000 枚・各 300 字の
+ * 1370 万字が 10 秒（影を path で — D9。filter のときは 48 秒）。3〜4 倍遅い機械でも収まる大きさ
+ */
+export function canvasPdfTimeoutMs(svgLength: number): number {
+    const mb = Math.floor(Math.max(0, Number(svgLength) || 0) / 1_000_000);
+    return Math.min(PDF_TIMEOUT_MAX_MS, PDF_PRINT_TIMEOUT_MS + mb * PDF_TIMEOUT_PER_MB_MS);
+}
+
+/** PDF を作っている間のキャンバス（handleCanvasImageExport の opts.key — D11: 同じキャンバスの 2 つ目は保存の画面も Chromium も出さずに busy） */
+const pdfInProgress = new Set<string>();
+
+/**
+ * 「PDF として保存…」（D4）: 保存の画面（PDF・既定は「題.pdf」— 場所は画像の保存と同じ: VS Code 単体 = .canvas のフォルダ・Notes = Downloads・
+ * この起動の間は前に保存したフォルダ）→ md の PDF の書き出しと同じエンジン（printHtmlToPdf — 絵の大きさの 1 ページ・SVG のまま: buildSvgPdfHtml）
+ * で PDF を作る → 保存の画面が返した URI に書く（拡張子が .pdf でなければ .pdf を足し、足した名前は新しく作るときだけ — 先にあれば PDF を作らずに
+ * exists）。やめたら（保存の画面・進み具合の知らせ）何も書かない。同じキャンバスの PDF を作っている間は busy（D11）。思わぬ例外でも返事は返す
+ * （pdf-failed — webview が知らせる）
+ */
+async function exportCanvasPdf(message: CanvasImageExportMessage, opts: { defaultDir: string; fallbackName?: string; key?: string }): Promise<CanvasImageExportResult> {
+    const mode = 'pdf' as const;
+    const key = typeof opts.key === 'string' ? opts.key : '';
+    if (pdfInProgress.has(key)) { return { mode, ok: false, error: 'busy' }; }
+    pdfInProgress.add(key);
+    try {
+        return await exportCanvasPdfOnce(message, opts);
+    } catch (e) {
+        console.warn('[Canvas] PDF export failed:', e instanceof Error ? e.message : String(e));
+        return { mode, ok: false, error: 'pdf-failed' };
+    } finally {
+        pdfInProgress.delete(key);
+    }
+}
+
+async function exportCanvasPdfOnce(message: CanvasImageExportMessage, opts: { defaultDir: string; fallbackName?: string }): Promise<CanvasImageExportResult> {
+    const mode = 'pdf' as const;
+    const svgText = typeof message.svg === 'string' ? message.svg : '';
+    const problem = svgTextProblem(svgText);
+    if (problem) { return { mode, ok: false, error: problem }; }
+    const size = svgPageSize(svgText);
+    if (!size) { return { mode, ok: false, error: 'invalid' }; }
+    const stem = exportFileStem(message.name, opts.fallbackName);
+    const picked = await pickSaveTarget(`${stem}.pdf`, { PDF: ['pdf'] }, opts.defaultDir);
+    if ('error' in picked) { return { mode, ok: false, error: picked.error }; }
+    const appended = path.posix.extname(picked.target.path).toLowerCase() !== '.pdf';
+    const dest = appended ? picked.target.with({ path: picked.target.path + '.pdf' }) : picked.target;
+    const fileName = path.posix.basename(dest.path);
+    // 足した名前は保存の画面が上書きを確かめていない — もうあれば作らずに知らせる（書くときも 'wx' で確かめる — 間に作られても上書きしない）
+    if (appended && await existsAt(dest)) { return { mode, ok: false, error: 'exists', fileName }; }
+    const html = buildSvgPdfHtml({ svg: svgText, width: size.width, height: size.height, title: stem });
+    const timeoutMs = canvasPdfTimeoutMs(svgText.length);
+    let printed: PdfPrintResult;
+    try {
+        // やり直しの途中でやめても PDF はできない — 「作れませんでした」と出さずにやめた扱い（md の PDF の通知は変えない — エンジンの外で見る）
+        printed = await withPdfProgress(async (token): Promise<PdfPrintResult> => {
+            const r = await printHtmlToPdf(pdfEngineDeps(), html, { token, timeoutMs });
+            return !r.ok && r.error === 'failed' && token.isCancellationRequested ? { ok: false, error: 'cancelled' } : r;
+        });
+    } catch (e) {
+        console.warn('[Canvas] PDF export failed:', e instanceof Error ? e.message : String(e));
+        return { mode, ok: false, error: 'pdf-failed' };
+    }
+    if (!printed.ok) {
+        if (printed.error === 'browser-not-found') { return { mode, ok: false, error: 'browser' }; }
+        if (printed.error === 'cancelled') { return { mode, ok: false, error: 'cancelled' }; }
+        if (printed.error === 'timeout') {
+            console.warn(`[Canvas] PDF export timed out after ${timeoutMs} ms (SVG ${svgText.length} chars)`);
+            return { mode, ok: false, error: 'pdf-timeout' };
+        }
+        console.warn('[Canvas] PDF export failed:', String(printed.stderr || '').split(/\r?\n/).filter((l) => l.trim()).slice(-4).join(' / '));
+        return { mode, ok: false, error: 'pdf-failed' };
+    }
+    const bytes = printed.bytes;
+    if (!bytes || bytes.length < 5 || bytes.toString('latin1', 0, 5) !== '%PDF-') { return { mode, ok: false, error: 'pdf-failed' }; }
+    const written = appended ? await writeNewFile(dest, bytes) : await writeChosenFile(dest, bytes);
+    if (written !== 'ok') { return { mode, ok: false, error: written, fileName }; }
+    lastSaveDir = dest.with({ path: path.posix.dirname(dest.path) });
+    return { mode, ok: true, fileName };
 }

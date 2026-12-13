@@ -10,7 +10,7 @@ node scripts/build-viewer-modules.js
 node test/build-standalone-viewer.js
 
 if ! curl -s http://localhost:3000 > /dev/null 2>&1; then
-  npx serve test/html -l 3000 > /dev/null 2>&1 &
+  npx serve test/html -l tcp://127.0.0.1:3000 > /dev/null 2>&1 &   # loopback only (playwright.config.ts と同じ)
   SERVER_PID=$!
   trap "kill $SERVER_PID 2>/dev/null || true" EXIT
   sleep 2

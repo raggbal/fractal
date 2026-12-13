@@ -46,7 +46,8 @@ import {
     CanvasPasteImageTarget, CanvasPathLink, CanvasLinkCandidate, readCanvasExportImages,
     resolveCanvasFileLinkPath, resolveCanvasPageLinkPath,
 } from './notes-canvas-host';
-// spec 20261208-1211-canvas-selection-image: 選んだものの画像のコピー / 保存（VS Code 単体の canvas と同じ関数）
+// spec 20261208-1211-canvas-selection-image: 選んだもの・全体の画像のコピー / 保存・PDF として保存（spec 20261213-2155-canvas-export-whole —
+// VS Code 単体の canvas と同じ関数）
 import { handleCanvasImageExport, defaultNotesExportDir } from './canvas-image-export-host';
 // spec 20261207-1143-canvas-icon-libraries: アイコン集の正典（VS Code 単体の canvas と同じ関数）
 import { listCanvasIconLibraries, readCanvasIconThumbs, placeCanvasIcon } from './canvas-icon-libraries';
@@ -2415,9 +2416,12 @@ export async function handleNotesMessage(
             break;
         }
 
-        // D2 / D4 / D8: 選んだものの画像のコピー（OS の clipboard）・保存（保存の画面 — 既定は ~/Downloads。note のフォルダには書かない）
+        // D2 / D4 / D8: 選んだもの・全体の画像のコピー（OS の clipboard）・保存（保存の画面 — 既定は ~/Downloads。note のフォルダには書かない）・
+        // PDF として保存（mode 'pdf' — spec 20261213-2155-canvas-export-whole D4。この canvas の PDF を作っている間の 2 つ目は busy — key は canvas のパス）
         case 'notesExportCanvasImage': {
-            const result = await handleCanvasImageExport(message, { defaultDir: defaultNotesExportDir(), fallbackName: 'canvas' });
+            const result = await handleCanvasImageExport(message, {
+                defaultDir: defaultNotesExportDir(), fallbackName: 'canvas', key: typeof message.filePath === 'string' ? message.filePath : '',
+            });
             sender.postMessage({ type: 'canvasImageExported', filePath: message.filePath || null, requestId: typeof message.requestId === 'string' ? message.requestId : null, ...result });
             break;
         }

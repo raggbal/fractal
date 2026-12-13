@@ -162,7 +162,8 @@
                     if (typeof bridge.openCanvasIconSettings === 'function') { bridge.openCanvasIconSettings(); }
                 },
                 // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（host がこの note の canvas のフォルダの中から読む）・
-                // 選んだものの画像のコピー / 保存（host の画像のクリップボードの口・保存の画面）
+                // 選んだもの・全体の画像のコピー / 保存・PDF として保存（host の画像のクリップボードの口・保存の画面・md の PDF と同じエンジン —
+                // spec 20261213-2155-canvas-export-whole）
                 requestCanvasExportImages: function(requestId, srcs) {
                     if (typeof bridge.requestCanvasExportImages === 'function') { bridge.requestCanvasExportImages(fp, requestId, srcs); }
                 },

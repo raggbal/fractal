@@ -91,6 +91,8 @@ export interface Messages {
   pdfExportDone: string;
   pdfExportFailed: string;
   pdfExportCssSkipped: string;
+  // spec 20261213-2155-canvas-export-whole D10: 印刷が時間切れ（やり直さずに止めた — md の PDF の通知）
+  pdfExportTimedOut: string;
   imageDirChanged: string;
   fileModifiedExternally: string;
   // 移行ゲート + 移行完了 toast + 翻訳系エラー (sprint 20260813-073112-host-message-i18n)。
@@ -668,6 +670,20 @@ export interface WebviewMessages {
   canvasImageScaledDown: string;
   canvasImageSomeMissing: string;
   canvasImageSaveExists: string;
+  // spec 20261213-2155-canvas-export-whole: ツールバーの「書き出し」のメニュー（キャンバス全体 — 画像としてコピー・画像として保存は上の 2 つ）と PDF の知らせ。
+  // canvasPdfSavedAs と canvasPdfSaveExists は name、canvasWholeScaledDown と canvasPdfScaledDown は scale のプレースあり
+  canvasExport: string;
+  canvasSaveAsPdf: string;
+  canvasWholeScaledDown: string;
+  canvasPdfExporting: string;
+  canvasPdfSavedAs: string;
+  canvasPdfScaledDown: string;
+  canvasPdfBrowserNotFound: string;
+  canvasPdfSaveExists: string;
+  canvasPdfSaveFailed: string;
+  canvasPdfExportFailed: string;
+  canvasPdfTimedOut: string;          // 印刷が時間切れ（D10 — 画像として保存を勧める）
+  canvasPdfBusy: string;              // 同じキャンバスの PDF をまだ作っている（D11）
   // spec 20261211-1911-canvas-frame-style-icon-frame: フレームの角・色（まとめて・線・中）・アイコンを外す・アイコンをフレームにする（浮くパネル・右クリック）
   canvasFrameCorner: string;
   canvasFrameCornerRound: string;

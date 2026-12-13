@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { AnyMarkdownEditorProvider } from './editorProvider';
-import { OutlinerProvider } from './outlinerProvider';
+import { OutlinerProvider, buildPdfExportDeps } from './outlinerProvider';
 import { CanvasProvider } from './canvasProvider';
 import { NotesFolderProvider } from './notesFolderProvider';
 import { NotesEditorProvider } from './notesEditorProvider';
@@ -17,8 +17,7 @@ import { parseTerminologySetting } from './shared/translate-terminology';
 import { awsErrorTexts } from './shared/translate-host';
 import { initTranslateLangs, setTranslateLangs, TRANSLATE_LANGS_KEY } from './shared/translate-langs';
 import { applySettingsMigration, MigrationNotice, MigrationScope } from './shared/settings-migration';
-import { execFile as cpExecFile } from 'child_process';
-import { runExportMdToPdf, PdfExportDeps, ExecResult } from './shared/pdf-export-host';
+import { runExportMdToPdf } from './shared/pdf-export-host';
 
 interface FractalLinkParams {
     noteFolderName: string;
@@ -293,63 +292,18 @@ export function activate(context: vscode.ExtensionContext) {
 
     // FR-PDF-01/05/07: md → PDF エクスポート（design/system.md §5）。
     // 3 provider の getActivePanelForPdf を thunk で deps 注入し、対象解決→HTML 回収
-    // →dialog→core→spawn→掃除の編成は runExportMdToPdf に委譲。
+    // →dialog→core→spawn→掃除の編成は runExportMdToPdf に委譲。deps は 3 面のボタンと同じ buildPdfExportDeps
+    // （execFile は正典の nodeExecFile — 時間切れを返す: spec 20261213-2155-canvas-export-whole D10。写しを持たない）。
     context.subscriptions.push(
         vscode.commands.registerCommand('fractal.exportToPdf', () => {
-            const deps: PdfExportDeps = {
-                getTargets: () => [
+            const deps = buildPdfExportDeps(
+                () => [
                     provider.getActivePanelForPdf(),
                     notesEditorProvider.getActivePanelForPdf(),
                     outlinerProvider.getActivePanelForPdf(),
                 ],
-                showSaveDialog: async (opts) => {
-                    const uri = await vscode.window.showSaveDialog({
-                        defaultUri: opts.defaultPath ? vscode.Uri.file(opts.defaultPath) : undefined,
-                        filters: opts.filters,
-                    });
-                    return uri ? { fsPath: uri.fsPath } : undefined;
-                },
-                withProgress: (opts, task) =>
-                    vscode.window.withProgress(
-                        {
-                            location: vscode.ProgressLocation.Notification,
-                            title: opts.title,
-                            cancellable: opts.cancellable,
-                        },
-                        (progress, token) =>
-                            task(progress as any, {
-                                get isCancellationRequested() {
-                                    return token.isCancellationRequested;
-                                },
-                                onCancellationRequested: (cb: () => void) =>
-                                    token.onCancellationRequested(cb),
-                            })
-                    ),
-                getConfig: (key) => vscode.workspace.getConfiguration('fractal').get(key),
-                notify: {
-                    info: (m) => vscode.window.showInformationMessage(m),
-                    warn: (m) => vscode.window.showWarningMessage(m),
-                    error: (m) => vscode.window.showErrorMessage(m),
-                },
-                t: (key) => t(key as any),
-                execFile: (file, args, execOpts, onChild) =>
-                    new Promise<ExecResult>((resolve) => {
-                        const child = cpExecFile(
-                            file,
-                            args,
-                            { timeout: execOpts.timeout },
-                            (err, _stdout, stderr) => {
-                                resolve({
-                                    code: err && typeof (err as any).code === 'number' ? (err as any).code : err ? 1 : 0,
-                                    stderr: stderr ? String(stderr) : (err ? String((err as any).message || err) : ''),
-                                });
-                            }
-                        );
-                        if (onChild) onChild(() => child.kill());
-                    }),
-                workspaceRoot: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
-                debugLog: (s) => console.log('[PDF export]', s),
-            };
+                (key) => t(key as any)
+            );
             void runExportMdToPdf(deps);
         })
     );

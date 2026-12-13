@@ -196,6 +196,7 @@ A Notion-style WYSIWYG editor. What you see is exactly what's in the file.
 - **Smart page breaks** — Breaks before `h1`/`h2` by default, but not before the first `h1` or the first `h2` right after an `h1` — chapters flow naturally
 - **Your own stylesheet** — `fractal.pdfStyles` (array of CSS file paths) is applied after the built-in print style, so your rules win. Page breaks are plain CSS (`break-before`), so you can disable or extend them freely
 - **Local & dependency-free** — Uses your installed Chrome/Edge headlessly; no network access during export, nothing added to the extension bundle
+- **Canvases too** — The canvas toolbar's **Export** menu has **Copy as image**, **Save as image…** (PNG / SVG) and **Save as PDF…** for the whole canvas (every visible layer — nothing needs to be selected, and read-only canvases work too). The PDF is one page the size of the drawing and stays vector (text, lines and shadows are not turned into pictures), so it stays sharp when you zoom in. It uses the same installed Chrome / Edge as markdown export (`fractal.pdfBrowserPath`). The long side of the page is capped at 200 inches (a larger canvas is scaled down on the page); a canvas too large to print in time tells you to use **Save as image…** instead
 
 ### Export bundle — take a document out of the note
 Notes keep files flat with note-relative links, so copying a single `.md` out by hand breaks its images and subpages. **Export bundle** packs everything into one portable folder:

@@ -44,8 +44,7 @@ import {
     handleRelationsMessage, relationFailureNeedsNotice, deliverColumnChange, registerOutPeer, onRelationsChanged, scheduleMissingRefresh,
     resolveNodeLinkInNote,
 } from './shared/outline-relations-host';
-import { runExportMdToPdf, PdfExportDeps, ExecResult, PdfPanelLike } from './shared/pdf-export-host';
-import { execFile as cpExecFile } from 'child_process';
+import { runExportMdToPdf, PdfExportDeps, PdfPanelLike, nodeExecFile } from './shared/pdf-export-host';
 
 /**
  * FR-PDF-08: md → PDF export の VS Code 依存 deps を組み立てる共有ビルダ。
@@ -95,21 +94,8 @@ export function buildPdfExportDeps(
             error: (m) => vscode.window.showErrorMessage(m),
         },
         t: tFn,
-        execFile: (file, args, execOpts, onChild) =>
-            new Promise<ExecResult>((resolve) => {
-                const child = cpExecFile(
-                    file,
-                    args,
-                    { timeout: execOpts.timeout },
-                    (err, _stdout, stderr) => {
-                        resolve({
-                            code: err && typeof (err as any).code === 'number' ? (err as any).code : err ? 1 : 0,
-                            stderr: stderr ? String(stderr) : (err ? String((err as any).message || err) : ''),
-                        });
-                    }
-                );
-                if (onChild) onChild(() => child.kill());
-            }),
+        // child_process.execFile のラッパ（キャンバスの「PDF として保存…」と同じもの — spec 20261213-2155-canvas-export-whole D4）
+        execFile: nodeExecFile,
         workspaceRoot: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         debugLog: (s) => console.log('[PDF export]', s),
     };

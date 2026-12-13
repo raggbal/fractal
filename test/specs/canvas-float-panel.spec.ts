@@ -557,9 +557,10 @@ test.describe('浮くパネル（round2 D14）', () => {
         await expect.poll(() => order(page)).toEqual(ORDER);
         expect(await winKeys(page)).toEqual([]);
 
-        // キーボード: ヘッダーの toolbar の最後のボタンから Tab でパネルに入る（Tab の止まる所は 1 つ — 最初のボタン）
+        // キーボード: ヘッダーの toolbar の最後のボタンから Tab でパネルに入る（Tab の止まる所は 1 つ — 最初のボタン）。最後のボタンは「書き出し」
+        // （spec 20261213-2155-canvas-export-whole D1 — 全体を表示の右に足した）
         await clickItem(page, 's');
-        await page.locator('[data-canvas-action="fit"]').focus();
+        await page.locator('[data-canvas-action="export"]').focus();
         await recordWindowKeys(page);
         await page.keyboard.press('Tab');
         await expect(opBtn(page, 'color')).toBeFocused();

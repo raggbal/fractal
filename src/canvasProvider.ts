@@ -13,7 +13,8 @@ import {
     listCanvasLinkCandidates, CANVAS_MAX_RESOLVE, CanvasLinkInfo, CanvasPathLink, CanvasPasteImageTarget, CanvasLinkCandidate,
     readCanvasExportImages,
 } from './shared/notes-canvas-host';
-// spec 20261208-1211-canvas-selection-image: 選んだものの画像のコピー / 保存（Notes の message handler と同じ関数）
+// spec 20261208-1211-canvas-selection-image: 選んだもの・全体の画像のコピー / 保存・PDF として保存（spec 20261213-2155-canvas-export-whole —
+// Notes の message handler と同じ関数）
 import { handleCanvasImageExport } from './shared/canvas-image-export-host';
 // spec 20261207-1143-canvas-icon-libraries: アイコン集の正典（Notes の message handler と同じ関数）
 import { listCanvasIconLibraries, readCanvasIconThumbs, placeCanvasIcon } from './shared/canvas-icon-libraries';
@@ -405,9 +406,11 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                     }
 
                     case 'exportCanvasImage': {
-                        // D2 / D4 / D8: コピー（OS の clipboard — 写せなければ webview が保存を勧める）・保存（保存の画面 — 既定は .canvas のフォルダ）
+                        // D2 / D4 / D8: mode 'copy' = コピー（OS の clipboard — 写せなければ webview が保存を勧める）・'save' = 保存（保存の画面 — 既定は
+                        // .canvas のフォルダ）・'pdf' = PDF として保存（spec 20261213-2155-canvas-export-whole D4 — md の PDF と同じエンジン。error 'browser' /
+                        // 'pdf-failed' / 'pdf-timeout'・この文書の PDF を作っている間の 2 つ目は 'busy' — key は文書の URI）
                         const requestId = typeof message.requestId === 'string' ? message.requestId : null;
-                        const result = await handleCanvasImageExport(message, { defaultDir: path.dirname(document.uri.fsPath), fallbackName: stem });
+                        const result = await handleCanvasImageExport(message, { defaultDir: path.dirname(document.uri.fsPath), fallbackName: stem, key: document.uri.toString() });
                         post({ type: 'canvasImageExported', requestId, ...result });
                         break;
                     }

@@ -770,7 +770,9 @@
         openCanvasIconSettings: function() {
             api.postMessage({ type: 'notesOpenCanvasIconSettings' });
         },
-        // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（返事は canvasExportImages）・選んだものの画像のコピー / 保存（返事は canvasImageExported）
+        // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（返事は canvasExportImages）・選んだもの・全体の画像のコピー / 保存（返事は canvasImageExported）。
+        // payload の mode は 'copy' | 'save' | 'pdf'（spec 20261213-2155-canvas-export-whole D4 — PDF として保存: svg だけ。error 'browser' / 'pdf-failed' /
+        // 'pdf-timeout' / 'busy'）
         requestCanvasExportImages: function(filePath, requestId, srcs) {
             api.postMessage({ type: 'notesCanvasExportImages', filePath: filePath, requestId: requestId, srcs: (srcs || []).slice() });
         },

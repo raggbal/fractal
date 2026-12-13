@@ -14,11 +14,13 @@
  *  - TC-PDF-26: 正常系で dialog < mkdtemp < execFile の呼び出し順を配列で記録。
  *  - TC-PDF-27: findChromiumExecutable=undefined → execFile 未呼出・notify.error 呼出・
  *    （tmp を作っていれば）掃除。
+ *  - CEW-AC-3（spec 20261213-2155-canvas-export-whole D10）: 時間切れはやり直さず pdfExportTimedOut・nodeExecFile の timedOut・
+ *    コマンドパレットの fractal.exportToPdf も buildPdfExportDeps（正典の nodeExecFile）を使う。
  */
 import { test, expect } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { runExportMdToPdf, PdfExportDeps } from '../../src/shared/pdf-export-host';
+import { runExportMdToPdf, PdfExportDeps, nodeExecFile } from '../../src/shared/pdf-export-host';
 
 /** 呼び出し順を記録するトレース配列。 */
 type Trace = string[];
@@ -420,5 +422,82 @@ test.describe('runExportMdToPdf 編成順序・掃除（TC-PDF-24〜27）', () =
         await runExportMdToPdf(deps2);
         expect(getTargetsCalled2).toBe(1); // 対象解決を実行
         expect(requestedTargets2[0]).toBe('auto'); // opts なしは 'auto'
+    });
+});
+
+// spec 20261213-2155-canvas-export-whole D10（レビューの直し）: 印刷の時間切れはやり直さない（md の PDF とキャンバスの PDF の共通のエンジン
+// printHtmlToPdf）。時間切れは正典の execFile のラッパ nodeExecFile が返す（コマンドパレットの fractal.exportToPdf も同じラッパ — 写しを持たない）
+test.describe('CEW: PDF のエンジンの時間切れ（spec 20261213-2155-canvas-export-whole D10）', () => {
+    // 直しの前（時間切れも失敗として legacy headless でやり直し・pdfExportFailed）は execFileCalls が 2 で落ちる
+    test('CEW-AC-3: md の PDF — 1 回目の印刷が時間切れ（timedOut）なら legacy headless でやり直さず、pdfExportTimedOut を知らせる（一時のフォルダは消す）', async () => {
+        const state = freshState();
+        const timeouts: number[] = [];
+        const deps = makeDeps(
+            {
+                fs: {
+                    mkdtemp: () => { state.mkdtempCalls++; return '/tmp/fractal-pdf-mock'; },
+                    writeFile: () => { state.writeFileCalls++; },
+                    existsSync: () => false, // 時間切れ = dest はできていない
+                    rmSync: () => { state.rmSyncCalls++; },
+                },
+                execFile: async (_file, _args, o) => {
+                    state.execFileCalls++;
+                    timeouts.push(o.timeout);
+                    return { code: 1, stderr: '', timedOut: true };
+                },
+            },
+            state
+        );
+        await runExportMdToPdf(deps);
+        expect(state.execFileCalls, 'やり直さない').toBe(1);
+        expect(timeouts, 'md の PDF は 120 秒').toEqual([120000]);
+        expect(state.notifyError).toEqual(['pdfExportTimedOut']);
+        expect(state.rmSyncCalls).toBeGreaterThanOrEqual(1);
+        // 時間切れでない失敗は今までどおり 1 回やり直してから pdfExportFailed
+        const state2 = freshState();
+        const deps2 = makeDeps(
+            {
+                fs: { mkdtemp: () => '/tmp/fractal-pdf-mock', writeFile: () => undefined, existsSync: () => false, rmSync: () => undefined },
+                execFile: async () => { state2.execFileCalls++; return { code: 1, stderr: 'crashed', timedOut: false }; },
+            },
+            state2
+        );
+        await runExportMdToPdf(deps2);
+        expect(state2.execFileCalls).toBe(2);
+        expect(state2.notifyError.length).toBe(1);
+        expect(state2.notifyError[0]).toMatch(/^pdfExportFailed/);
+    });
+
+    // 直しの前（nodeExecFile が timedOut を返さない）は r1.timedOut が undefined で落ちる
+    test('CEW-AC-3: nodeExecFile — 待つ時間を過ぎて止めた子は timedOut。やめた（onChild の kill）子・自分で終わった子は timedOut にしない', async () => {
+        const node = process.execPath;
+        const slow = ['-e', 'setTimeout(() => {}, 20000)'];
+        const t0 = Date.now();
+        const r1 = await nodeExecFile(node, slow, { timeout: 300 });
+        expect(r1.timedOut).toBe(true);
+        expect(r1.code).not.toBe(0);
+        expect(Date.now() - t0, '待つ時間で止める').toBeLessThan(10000);
+        let kill: (() => void) | undefined;
+        const p2 = nodeExecFile(node, slow, { timeout: 20000 }, (k) => { kill = k; });
+        await new Promise((r) => setTimeout(r, 300));
+        kill!();
+        const r2 = await p2;
+        expect([r2.timedOut, r2.code === 0]).toEqual([false, false]);
+        const r3 = await nodeExecFile(node, ['-e', 'process.exit(3)'], { timeout: 20000 });
+        expect([r3.code, r3.timedOut]).toEqual([3, false]);
+        const r4 = await nodeExecFile(node, ['-e', ''], { timeout: 20000 });
+        expect([r4.code, r4.timedOut]).toEqual([0, false]);
+    });
+
+    // 番人: 直しの前の extension.ts は child_process.execFile のラッパを自分で持っていた（時間切れの直しがコマンドパレットの PDF に効かない）ので落ちる
+    test('CEW-AC-3: コマンドパレットの fractal.exportToPdf も 3 面のボタンと同じ deps（buildPdfExportDeps — 正典の nodeExecFile）を使う（execFile のラッパの写しを持たない）', () => {
+        const src = fs.readFileSync(path.resolve(__dirname, '../../src/extension.ts'), 'utf8');
+        expect(src).not.toMatch(/from 'child_process'/);
+        expect(src).not.toMatch(/\bcpExecFile\b/);
+        const reg = src.slice(src.indexOf("registerCommand('fractal.exportToPdf'"));
+        expect(reg.indexOf('buildPdfExportDeps(')).toBeGreaterThan(-1);
+        expect(reg.indexOf('buildPdfExportDeps(')).toBeLessThan(reg.indexOf('runExportMdToPdf('));
+        const builder = fs.readFileSync(path.resolve(__dirname, '../../src/outlinerProvider.ts'), 'utf8');
+        expect(builder).toMatch(/execFile: nodeExecFile,/);
     });
 });

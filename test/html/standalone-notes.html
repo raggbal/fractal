@@ -79438,8 +79438,13 @@ if (typeof module !== 'undefined' && module.exports) {
             var cx = Math.max(0, lenOf(v[0], r.w)), cy = Math.max(0, lenOf(v.length > 1 ? v[1] : v[0], r.h));
             return cx > 0 && cy > 0 ? { x: cx, y: cy } : { x: 0, y: 0 };
         });
+        return fitRadii(out, r.w, r.h);
+    }
+
+    /** 角の丸み（4 つ）が w × h の辺より長ければ、全部を同じ割合で縮める（CSS の決まり — cornerRadii・影の path） */
+    function fitRadii(out, w, h) {
         var lim = function (len, a, b) { return a + b > 0 ? len / (a + b) : Infinity; };
-        var f = Math.min(1, lim(r.w, out[0].x, out[1].x), lim(r.w, out[3].x, out[2].x), lim(r.h, out[0].y, out[3].y), lim(r.h, out[1].y, out[2].y));
+        var f = Math.min(1, lim(w, out[0].x, out[1].x), lim(w, out[3].x, out[2].x), lim(h, out[0].y, out[3].y), lim(h, out[1].y, out[2].y));
         if (f < 1) { out.forEach(function (c) { c.x *= f; c.y *= f; }); }
         return out;
     }
@@ -79467,7 +79472,8 @@ if (typeof module !== 'undefined' && module.exports) {
 
     /**
      * 書き出しの途中の状態: out = 本体の部品・defs = clipPath / filter / marker・bounds = 描いたものの world の範囲・
-     * wr = .canvas-world の client の左上（client → world の変換）・scale = 表示の倍率
+     * wr = .canvas-world の client の左上（client → world の変換）・scale = 表示の倍率・shadowPaths = 影を filter でなく path で描く（PDF —
+     * exportShadowPaths）
      */
     function newExportCtx(o) {
         return {
@@ -79475,7 +79481,8 @@ if (typeof module !== 'undefined' && module.exports) {
             prefix: 'fx' + Math.random().toString(36).slice(2, 7) + '-',
             wr: o.world.getBoundingClientRect(), scale: o.scale > 0 ? o.scale : 1,
             imageHref: typeof o.imageHref === 'function' ? o.imageHref : function () { return null; },
-            frameColor: parseCssColor(o.frameColor) || { hex: '#d1d1d6', a: 1 }
+            frameColor: parseCssColor(o.frameColor) || { hex: '#d1d1d6', a: 1 },
+            shadowPaths: o.shadows === 'paths'
         };
     }
 
@@ -79545,6 +79552,34 @@ if (typeof module !== 'undefined' && module.exports) {
         return id;
     }
 
+    /** 影のぼかしを近似する段（正規分布の 1/8・3/8・5/8・7/8 の分位点 — 標準偏差の倍数。exportShadowPaths） */
+    var SHADOW_PATH_STEPS = [-1.15, -0.32, 0.32, 1.15];
+
+    /**
+     * 影を filter（ぼかし）を使わずに、半透明の角丸の四角の path を重ねて描く（spec 20261213-2155-canvas-export-whole D9 — PDF: Chromium の印刷は
+     * filter を画像にする（付箋 1 枚に画像 2 つ）。path ならベクターのまま・印刷も速い）。ぼかし（標準偏差 = blur / 2 — shadowFilter と同じ）の
+     * 濃さの変わり方を、分位点（SHADOW_PATH_STEPS）だけ広げた / 縮めた四角 4 枚で近似する（全部が重なる所の濃さ = 影の色の濃さ。ぼかしの無い影は
+     * 1 枚）。角の丸みも同じだけ広げる / 縮める。CSS と同じく最初の影がいちばん上
+     */
+    function exportShadowPaths(X, shadows, r, radii) {
+        for (var i = shadows.length - 1; i >= 0; i--) {
+            var s = shadows[i], sd = s.blur / 2;
+            var steps = sd > 0 ? SHADOW_PATH_STEPS : [0];
+            var op = Math.round((1 - Math.pow(1 - s.color.a, 1 / steps.length)) * 1000) / 1000;
+            if (!(op > 0)) { continue; }
+            steps.forEach(function (z) {
+                var d = z * sd, w = r.w + 2 * d, h = r.h + 2 * d;
+                if (!(w > 0) || !(h > 0)) { return; }
+                var k = fitRadii(radii.map(function (c) {
+                    var x = Math.max(0, c.x + d), y = Math.max(0, c.y + d);
+                    return x > 0 && y > 0 ? { x: x, y: y } : { x: 0, y: 0 };
+                }), w, h);
+                var p = roundedRectPath(r.x + s.dx - d, r.y + s.dy - d, w, h, k);
+                if (p) { X.out.push('<path d="' + p + '" fill="' + s.color.hex + '" fill-opacity="' + op + '"/>'); }
+            });
+        }
+    }
+
     /** 箱の縁（辺ごと { w, style, color }）を描く。4 辺が同じなら 1 つの輪（破線・点線は真ん中の線）、違えば辺ごとの台形で切った輪 */
     function exportBorders(X, r, radii, sides) {
         var t = sides[0], rt = sides[1], b = sides[2], l = sides[3];
@@ -79596,7 +79631,8 @@ if (typeof module !== 'undefined' && module.exports) {
         if (!bg && !bordered && !shadows.length) { return; }
         var radii = cornerRadii(cs, r);
         var outer = roundedRectPath(r.x, r.y, r.w, r.h, radii);
-        if (shadows.length) { X.out.push('<path d="' + outer + '" fill="#000000" filter="url(#' + shadowFilter(X, shadows, r) + ')"/>'); }
+        if (shadows.length && X.shadowPaths) { exportShadowPaths(X, shadows, r, radii); }
+        else if (shadows.length) { X.out.push('<path d="' + outer + '" fill="#000000" filter="url(#' + shadowFilter(X, shadows, r) + ')"/>'); }
         if (bg) { X.out.push('<path d="' + outer + '"' + paintOf('fill', bg) + '/>'); }
         if (bordered) { exportBorders(X, r, radii, sides); }
     }
@@ -80017,7 +80053,8 @@ if (typeof module !== 'undefined' && module.exports) {
      * paintOrderedItems）→ そのレイヤーの線。範囲は item の箱・はみ出した文字（フレームの
      * 名前・アイコンの名前）・線（矢じり・ラベル）を合わせ、まわりに pad（world px — 整数にそろえる）。影は範囲に入れない（余白に出る）
      * @param {object} o { doc, itemIds, edgeIds, itemEl(id) → 画面の item の要素, edgeEl(id) → 画面の線の g, world: .canvas-world,
-     *                     scale: 表示の倍率, imageHref(src) → data URL | null, frameColor: 読めない画像の枠の色, pad }
+     *                     scale: 表示の倍率, imageHref(src) → data URL | null, frameColor: 読めない画像の枠の色, pad,
+     *                     shadows: 'paths' = 影を filter でなく半透明の path で（PDF — spec 20261213-2155-canvas-export-whole D9。既定は filter） }
      * @returns {{ x, y, width, height, defs, body, missingImages }} | null（描くものが無い）
      */
     function exportSvg(o) {
@@ -80507,9 +80544,11 @@ if (typeof module !== 'undefined' && module.exports) {
 //   host.openCanvasIconSettings()                     設定 fractal.canvas.iconLibraries を開く（アイコンの一覧の「設定を開く」）
 //   host.requestCanvasExportImages(requestId, srcs[]) 選んだものの書き出しに埋め込む画像（spec 20261208-1211-canvas-selection-image D6 —
 //                                                     host が canvas のフォルダの中の実体を読んで data URL で返す）
-//   host.exportCanvasImage(requestId, { mode, png, svg?, name })  選んだものの画像（D2 / D4: mode 'copy' = PNG を OS のクリップボードへ —
+//   host.exportCanvasImage(requestId, { mode, png, svg?, name })  選んだもの・全体の画像（D2 / D4: mode 'copy' = PNG を OS のクリップボードへ —
 //                                                     webview のクリップボードで写せなかったときだけ・'save' = host の保存の画面で PNG / SVG を
-//                                                     選んで書く。svg は保存のときだけ）
+//                                                     選んで書く。svg は保存のときだけ。spec 20261213-2155-canvas-export-whole D4: 'pdf' = svg
+//                                                     だけ — 根の width / height が 1 ページの大きさ。host が md の PDF と同じエンジンで PDF にして
+//                                                     保存の画面で選んだ所に書く）
 //   host.setCanvasViewState(view)                     表示位置（任意。ファイルには入れない — D1）
 //   host.onMessage(handler)                           host → webview の受け口
 // ── host → webview（handler に渡る msg.type）──
@@ -80539,13 +80578,22 @@ if (typeof module !== 'undefined' && module.exports) {
 //   'canvasIconsChanged'       {}  設定 fractal.canvas.iconLibraries が変わった（アイコンの一覧を出していれば頼み直す）
 //   'canvasExportImages'       { requestId, images:[{ src, dataUrl } | { src, error }] }  書き出しに埋め込む画像（読めないものは枠だけ）
 //   'canvasImageExported'      { requestId, mode, ok, error?, fileName? }  コピー・保存の結果（error 'clipboard' = 写せない → 保存を勧める・
-//                              'cancelled' = 保存の画面でやめた — 知らせない・'exists' = 拡張子を足した名前 fileName のファイルがある — 書かない）
+//                              'cancelled' = 保存の画面でやめた — 知らせない・'exists' = 拡張子を足した名前 fileName のファイルがある — 書かない・
+//                              'browser' = PDF を作る Chrome / Edge が無い・'pdf-failed' = PDF ができなかった・'pdf-timeout' = 時間内に
+//                              作れなかった（spec 20261213-2155-canvas-export-whole D10）・'busy' = このキャンバスの PDF をまだ作っている（D11））
 //
 // 選んだものを画像に（spec 20261208-1211-canvas-selection-image）: 選んだものの上の右クリック・線のメニュー・浮くパネルの「…」の
 //   「画像としてコピー」「画像として保存…」。選んだ item と、選んだものどうしをつなぐ線・選んだ線（非表示・ロックのレイヤーの線は
 //   入れない — copySelection と同じ）を、白地・明るいテーマ・選んだ印なしで、まわりに 16px・2 倍の PNG（長い辺は 8192px まで — 超えたら
 //   倍率を下げて知らせる）に。描き方は CanvasRender.exportSvg（画面の DOM → 純粋な SVG — D5）。コピーはまず webview のクリップボード
 //   （navigator.clipboard.write — 画面のある手元の機械。remote の窓でも）、写せなければ host の道具（D4）。読み取り専用では出さない（D9）
+// キャンバス全体を書き出す（spec 20261213-2155-canvas-export-whole）: ツールバーの右の「書き出し」のメニュー（画像としてコピー・画像として
+//   保存…・PDF として保存… — D1。メニューは右クリックのメニューと同じ口 openContextMenu: ↑↓・Enter・Esc。何も選んでいなくても範囲はいつも
+//   全体・読み取り専用でも使える・見えているレイヤーに何も無ければ押せない）。範囲は見えているレイヤーの item と画面に描いている線の全部
+//   （非表示のレイヤーは入れない — ロックのレイヤーは見えているので入れる）を囲む箱 + 16px（D2 — wholeExportTargets）。描き方・倍率・縮め方・
+//   コピー / 保存の道は選んだ所の画像と同じ（startExportJob → buildExportImage — D3）。PDF は 1 倍の SVG（根の width / height = 1 ページの
+//   大きさ — 長い辺は 200 インチまで: 超えたらページを縮めて知らせる — D6。影は filter でなく半透明の path — D9）を host へ（D4 — md の PDF と
+//   同じエンジン）。メニューをマウスで開いたら、閉じた後の focus は root（選んだまま打つ最初のキーが受け口に入る）・キーで開いたらボタンへ
 //
 // 右クリック（round2 D4 / D5）: 線の上 = 線のメニュー（矢印・向き・線の種類・太さ・色・ラベル・削除）、ほか = 置くものの横のメニュー。
 //   何も無い所（spec 20261208-1213-canvas-empty-context-insert D1 / D2）: 右クリックした所に、浮くパネルと同じ見た目の横のボタン（付箋・
@@ -80806,6 +80854,14 @@ if (typeof module !== 'undefined' && module.exports) {
     var EXPORT_SCALE = 2;
     var EXPORT_MAX_SIDE = 8192;
     var EXPORT_IMAGES_TIMEOUT_MS = 15000;
+    /**
+     * spec 20261213-2155-canvas-export-whole D6: PDF の 1 ページの長い辺の上限（CSS px — 200 インチ = 14400pt。PDF の読み手の多くが開ける上限 —
+     * host の pdf-export-core の SVG_PDF_MAX_SIDE_PX と同じ値: 同じことを test/unit/canvas-selection-image-host.spec.ts の CEW-AC-3 が確かめる）。
+     * 超える絵はページを縮める（SVG のままなので粗くならない — 知らせる）
+     */
+    var EXPORT_PDF_MAX_SIDE = 19200;
+    /** PDF が作れなかった知らせ（Chrome / Edge が無い — 設定の案内つき・作れない・時間切れ）を出しておく時間（読んで直す — D12） */
+    var EXPORT_ERROR_NOTICE_MS = 12000;
     /** webview のクリップボードへ書くのを待つ時間（終わらなければ host の道具に回す） */
     var EXPORT_CLIPBOARD_TIMEOUT_MS = 8000;
     /** host から受ける埋め込み画像の data URL の形（base64 の文字だけ — SVG に属性のまま入れる） */
@@ -80960,6 +81016,10 @@ if (typeof module !== 'undefined' && module.exports) {
         copyImage: [['rect', { x: '8', y: '8', width: '14', height: '14', rx: '2', ry: '2' }], ['path', { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' }]],
         saveImage: [['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }], ['path', { d: 'm7 10 5 5 5-5' }], ['path', { d: 'M12 15V3' }]],
         more: [['circle', { cx: '12', cy: '12', r: '1' }], ['circle', { cx: '19', cy: '12', r: '1' }], ['circle', { cx: '5', cy: '12', r: '1' }]],
+        // spec 20261213-2155-canvas-export-whole D1: ツールバーの「書き出し」（Lucide share — 箱から上へ出る矢印）・「PDF として保存…」（Lucide file-text）
+        exportMenu: [['path', { d: 'M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8' }], ['path', { d: 'm16 6-4-4-4 4' }], ['path', { d: 'M12 2v13' }]],
+        pdf: [['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }], ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }],
+            ['path', { d: 'M10 9H8' }], ['path', { d: 'M16 13H8' }], ['path', { d: 'M16 17H8' }]],
         // spec 20261211-1911-canvas-frame-style-icon-frame: フレームの角（角丸 / 直角の四角）・アイコンを外す（Lucide image-off）・フレームにする
         // （四角の枠と、左上の角の小さな塗った四角 — 角のアイコンの形）・色の「元に戻す」（Lucide rotate-ccw）
         cornerRound: [['rect', { x: '4', y: '4', width: '16', height: '16', rx: '5' }]],
@@ -81047,6 +81107,10 @@ if (typeof module !== 'undefined' && module.exports) {
         zoomLabel.classList.add('canvas-zoom-label');
         btn('zoom-in', '+', msg('canvasZoomIn', 'Zoom in'));
         btn('fit', '⤢', msg('canvasFit', 'Fit to screen'));
+        sep();
+        // spec 20261213-2155-canvas-export-whole D1: 書き出し（キャンバス全体を画像としてコピー・画像として保存…・PDF として保存… のメニュー —
+        // openExportMenu）。読み取り専用でも押せる（data-edit を付けない — 書き出すだけ）。見えているレイヤーに何も無いと押せない（updateToolbar）
+        var exportBtn = iconBtn('export', 'exportMenu', msg('canvasExport', 'Export'), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
 
         var palettePop = el('div', 'canvas-color-popover');
         palettePop.hidden = true;
@@ -81169,7 +81233,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
         return {
             typeReceiver: typeRx ? typeRx.el : null, typeShadow: typeRx ? typeRx.shadow : null,
-            root: container, toolbar: toolbar, colorBtn: colorBtn, palettePop: palettePop, fileInput: fileInput, anyFileInput: anyFileInput,
+            root: container, toolbar: toolbar, colorBtn: colorBtn, exportBtn: exportBtn, palettePop: palettePop, fileInput: fileInput, anyFileInput: anyFileInput,
             edgeStylePop: edgeStylePop, zoomLabel: zoomLabel, banner: banner, notice: notice, viewport: viewport, world: world,
             itemsLayer: itemsLayer, svg: svg, edgesGroup: edgesGroup, tempLine: tempLine, guides: guides, overlay: overlay,
             snapGuideV: snapGuideV, snapGuideH: snapGuideH, lineSnapDot: lineSnapDot,
@@ -81436,6 +81500,8 @@ if (typeof module !== 'undefined' && module.exports) {
         if (S.readOnly || !edges.length) { showEdgeStylePop(false); }
         if (!colorable) { S.dom.palettePop.hidden = true; }
         setToolPressed('line-tool', S.lineMode ? 'true' : 'false');
+        // spec 20261213-2155-canvas-export-whole D1: 書き出しは読み取り専用でも押せる。見えているレイヤーに何も無い（書き出すものが無い）と押せない
+        setToolDisabled('export', !canExportWhole());
         // 押したボタン（または focus のあったボタン）が押せなくなった・隠れた（もう一番手前・消した・戻す履歴が無い・矢印の選択が外れた・フレームだけを
         // 選んだ）: focus が body に落ちると Delete・Cmd+Z が canvas に届かないので root へ戻す（編集に入ったときは編集欄のまま）
         if (focused && (focused.disabled || focused.hidden) && !S.editing) { S.dom.root.focus({ preventScroll: true }); }
@@ -83496,12 +83562,13 @@ if (typeof module !== 'undefined' && module.exports) {
     }
 
     var _noticeTimer = 0;
-    function showNotice(text) {
+    /** 知らせを出す（ms の後に消す — 既定 4 秒。読んで直すことのある長い知らせは長く: EXPORT_ERROR_NOTICE_MS） */
+    function showNotice(text, ms) {
         var n = S.dom.notice;
         n.textContent = text;
         n.hidden = false;
         clearTimeout(_noticeTimer);
-        _noticeTimer = setTimeout(function () { n.hidden = true; }, 4000);
+        _noticeTimer = setTimeout(function () { n.hidden = true; }, ms > 0 ? ms : 4000);
     }
 
     // ── つなぐ先の候補（矢印のハンドルを何もない所で離したとき — Miro / FigJam と同じ）──
@@ -84149,10 +84216,17 @@ if (typeof module !== 'undefined' && module.exports) {
      * opts.bar（spec 20261208-1213-canvas-empty-context-insert D1）: 横のボタンの並び — 浮くパネルと同じ見た目・同じボタン（floatButton の
      *   icon だけ・名前は aria-label と tooltip）、{ sep: true } は群の区切り。選ぶ・キー・外のクリック / ホイール / undo で閉じるのは縦の
      *   メニューと同じ（S.ctxMenu）。entries は { id, label, icon, action } と { sep: true } だけ
+     * opts.anchor（spec 20261213-2155-canvas-export-whole D1 — ツールバーの「書き出し」）: メニューを開いたボタン。メニューはその下に出し
+     *   （placePopupBeside）、開いている間はボタンの aria-expanded を true にする。閉じたら false に戻す。そのボタンを押しても外を押したとして
+     *   閉じない（click で閉じる — onToolbarClick）。opts.byKey = キーで開いた: メニューにあった focus は閉じたら（Esc・選んだ後）そのボタンへ
+     *   戻す（キーボードで続けてもう一度開ける・ツールバーを回れる）。マウスで開いたら root へ（右クリックのメニューと同じ — 選んだまま打つ
+     *   最初のキーが受け口に入って IME を通る: onRootFocus → syncTypeReceiver。onToolbarClick の図形・フレームと同じ決まり）
      */
     function openContextMenu(kind, label, entries, clientX, clientY, opts) {
         closeContextMenu(false);
         var bar = !!(opts && opts.bar);
+        var anchor = opts && opts.anchor ? opts.anchor : null;
+        var byKey = !!(opts && opts.byKey);
         var menu = el('div', 'canvas-context-menu' + (bar ? ' canvas-context-menu--bar' : ''), { role: 'menu', 'aria-label': label, 'data-menu-kind': kind });
         if (bar) {
             menu.setAttribute('aria-orientation', 'horizontal');
@@ -84223,8 +84297,13 @@ if (typeof module !== 'undefined' && module.exports) {
             addButton(menu, en);
         });
         S.dom.root.appendChild(menu);
-        S.ctxMenu = { kind: kind, el: menu, items: buttons, actions: actions, index: 0 };
-        placePopup(menu, clientX, clientY);
+        S.ctxMenu = { kind: kind, el: menu, items: buttons, actions: actions, index: 0, anchor: anchor, byKey: byKey };
+        if (anchor) {
+            placePopupBeside(menu, anchor.getBoundingClientRect(), 'bottom');
+            anchor.setAttribute('aria-expanded', 'true');
+        } else {
+            placePopup(menu, clientX, clientY);
+        }
         focusContextMenuItem(0);
         updateFloatPanel();   // メニューが出ている間は浮くパネルを隠す（同じ操作が 2 か所に重ならない — round2 D14）
     }
@@ -84237,14 +84316,21 @@ if (typeof module !== 'undefined' && module.exports) {
         try { m.items[i].focus({ preventScroll: true }); } catch (err) { m.items[i].focus(); }
     }
 
-    /** メニューを閉じる（何もしない）。restoreFocus !== false なら、メニューにあった focus を root へ戻す */
+    /**
+     * メニューを閉じる（何もしない）。restoreFocus !== false なら、メニューにあった focus を root へ戻す（ボタンからキーで開いたメニュー —
+     * opts.anchor・opts.byKey — は、そのボタンが押せる間はボタンへ）
+     */
     function closeContextMenu(restoreFocus) {
         var m = S && S.ctxMenu;
         if (!m) { return; }
         S.ctxMenu = null;
         var hadFocus = m.el.contains(document.activeElement);
         if (m.el.parentNode) { m.el.parentNode.removeChild(m.el); }
-        if (restoreFocus !== false && hadFocus) { S.dom.root.focus({ preventScroll: true }); }
+        if (m.anchor) { m.anchor.setAttribute('aria-expanded', 'false'); }
+        if (restoreFocus !== false && hadFocus) {
+            var back = m.anchor && m.byKey && !m.anchor.disabled && !m.anchor.hidden && S.dom.root.contains(m.anchor) ? m.anchor : S.dom.root;
+            back.focus({ preventScroll: true });
+        }
         updateFloatPanel();
     }
 
@@ -84612,15 +84698,105 @@ if (typeof module !== 'undefined' && module.exports) {
         if (!canExportImage() || S.exportJob) { return; }
         var t = exportTargets();
         if (!t.items.length && !t.edges.length) { return; }
-        var st = S, job = { id: 'img' + (++S.reqSeq), mode: mode === 'save' ? 'save' : 'copy', ids: t.items.map(function (it) { return it.id; }), eids: t.edges.map(function (e) { return e.id; }), timer: 0 };
+        startExportJob(mode, t, false);
+    }
+
+    // ── キャンバス全体を書き出す（spec 20261213-2155-canvas-export-whole）──
+    //   ツールバーの「書き出し」のメニュー（openExportMenu — 画像としてコピー・画像として保存…・PDF として保存…）から。範囲は見えているレイヤーの
+    //   全部（wholeExportTargets — 選んでいるかによらない）。あとは選んだ所の画像と同じ道（startExportJob → buildExportImage — 描き方・倍率・
+    //   縮め方・コピー / 保存）。PDF は画像にせず SVG を host へ（buildExportImage の mode 'pdf'）
+
+    /**
+     * 全体の書き出しに入れるか（D2）: item = 見えているレイヤーのもの（ロックのレイヤーは見えているので入れる）・線 = 見えているレイヤーの、画面に
+     * 描いている線（端が無くて描けない線は画面にも無い — renderEdges の覚え）。非表示のレイヤーのものは入れない
+     */
+    function wholeExportFilters() {
+        var info = M.layerInfo(S.doc), g0 = S.dom.edgeLayers[0] && S.dom.edgeLayers[0].group;
+        return {
+            item: function (it) { return !!it && !M.layerOf(info, it).hidden && !!S.itemCache[it.id]; },
+            edge: function (e) { return !!e && !M.layerOf(info, e).hidden && !!R.edgeElementOf(g0, e.id); }
+        };
+    }
+
+    /** 全体の書き出しの範囲（D2 — 選んでいるかによらない。重なりの順は exportSvg が正典の順に並べ直す） */
+    function wholeExportTargets() {
+        var f = wholeExportFilters();
+        return { items: S.doc.items.filter(f.item), edges: S.doc.edges.filter(f.edge) };
+    }
+
+    /**
+     * 全体を書き出せるか（D1: 読み取り専用でも — 書き出すだけ。host に口が無い面・見えているレイヤーに描くものが無いときは押せない — ツールバーを
+     * 出し直すたびに見るので、描くものを 1 つ見つけたらそこでやめる）
+     */
+    function canExportWhole() {
+        if (!S || !S.doc || !S.host || typeof S.host.exportCanvasImage !== 'function') { return false; }
+        var f = wholeExportFilters();
+        return S.doc.items.some(f.item) || S.doc.edges.some(f.edge);
+    }
+
+    /**
+     * ツールバーの「書き出し」のメニュー（D1）。右クリックのメニューと同じ口（openContextMenu — ↑↓・Enter・Esc。出ている間のキーはメニューだけが
+     * 受ける）で、ボタンの下に出す。もう開いていれば閉じる（ボタンの 2 度押し）。書き出すものが無ければ開かない。byKey = キーで開いた（閉じた後の
+     * focus はボタン）— マウスで開いた・マウスの 2 度押しで閉じたら root（選んだまま打つ最初のキーが受け口に入る — openContextMenu の opts.byKey）
+     */
+    function openExportMenu(btn, byKey) {
+        if (S.ctxMenu && S.ctxMenu.kind === 'export') {
+            closeContextMenu();
+            if (!byKey && !S.editing) { S.dom.root.focus({ preventScroll: true }); }
+            return;
+        }
+        if (!canExportWhole()) { return; }
+        closePopups();
+        S.dom.palettePop.hidden = true;   // ツールバーの色の選択肢も（ほかのポップアップと重ねない）
+        openContextMenu('export', msg('canvasExport', 'Export'), [
+            { id: 'export-copy-image', icon: 'copyImage', label: msg('canvasCopyAsImage', 'Copy as image'), action: function () { exportWholeCanvas('copy'); } },
+            { id: 'export-save-image', icon: 'saveImage', label: msg('canvasSaveAsImage', 'Save as image…'), action: function () { exportWholeCanvas('save'); } },
+            { id: 'export-save-pdf', icon: 'pdf', label: msg('canvasSaveAsPdf', 'Save as PDF…'), action: function () { exportWholeCanvas('pdf'); } }
+        ], 0, 0, { anchor: btn, byKey: !!byKey });
+    }
+
+    /**
+     * 「書き出し」のボタンの上のキー（D1 — キーで操作できる）: Enter・Space・↓ = メニューを開く（最初の項目に focus — そこからは ↑↓・Enter・Esc）。
+     * ヘッダーの toolbar のキーは canvas の受け口（onKeyDown）にも届く — 開くキーはここで止める（Enter が選んだ item の文字を書き始めない・
+     * Space がパンにならない・↓ が選んだものを動かさない）。ほかのキーは今までどおり（L-20261202-key-routing-across-panes: 処理したものだけ止める）
+     */
+    function onExportButtonKey(e) {
+        var k = e.key;
+        if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) { return; }
+        if (k !== 'Enter' && k !== ' ' && k !== 'ArrowDown') { return; }
+        consumeKey(e);
+        var b = S && S.dom.exportBtn;
+        if (e.repeat || !b || b.disabled) { return; }
+        if (S.editing) { commitEdit(); }
+        if (!(S.ctxMenu && S.ctxMenu.kind === 'export')) { openExportMenu(b, true); }
+    }
+
+    /** キャンバス全体を書き出す（mode 'copy' | 'save' | 'pdf' — D3 / D4）。書き出すものが無い・作っている途中なら何もしない */
+    function exportWholeCanvas(mode) {
+        if (!canExportWhole() || S.exportJob) { return; }
+        startExportJob(mode, wholeExportTargets(), true);
+    }
+
+    /**
+     * 書き出しを始める（選んだ所の画像と全体の書き出しの共通 — spec 20261213-2155-canvas-export-whole D3: 同じ道）: 埋め込む画像を host に頼み
+     * （無ければすぐ）、そろったら buildExportImage。t = { items, edges }・mode 'copy' | 'save' | 'pdf'・whole = 全体（知らせの文言）
+     */
+    function startExportJob(mode, t, whole) {
+        var st = S, job = {
+            id: 'img' + (++S.reqSeq), mode: mode === 'save' || mode === 'pdf' ? mode : 'copy', whole: !!whole,
+            ids: t.items.map(function (it) { return it.id; }), eids: t.edges.map(function (e) { return e.id; }), timer: 0
+        };
         S.exportJob = job;
-        showNotice(msg('canvasImageExporting', 'Creating the image…'));
-        var srcs = [];
+        showNotice(job.mode === 'pdf' ? msg('canvasPdfExporting', 'Creating the PDF…') : msg('canvasImageExporting', 'Creating the image…'));
+        var srcs = [], seen = Object.create(null);
+        var embed = function (src) {
+            if (typeof src === 'string' && !seen[src] && R.resolveImageSrc(src, '')) { seen[src] = true; srcs.push(src); }
+        };
         t.items.forEach(function (it) {
-            if (it.type === 'image' && typeof it.src === 'string' && R.resolveImageSrc(it.src, '') && srcs.indexOf(it.src) < 0) { srcs.push(it.src); }
+            if (it.type === 'image') { embed(it.src); }
             // spec 20261211-1911-canvas-frame-style-icon-frame D5: フレームの角のアイコンも埋め込む（書き出しの img の data-canvas-src — canvas-render の exportImg）
             var fic = it.type === 'frame' ? M.frameStyle(it).icon : null;
-            if (fic && R.resolveImageSrc(fic.src, '') && srcs.indexOf(fic.src) < 0) { srcs.push(fic.src); }
+            if (fic) { embed(fic.src); }
         });
         if (!srcs.length || typeof S.host.requestCanvasExportImages !== 'function') {
             setTimeout(function () { if (S === st && S.exportJob === job) { buildExportImage(job, {}); } }, 0);   // 知らせを先に描く
@@ -84681,7 +84857,10 @@ if (typeof module !== 'undefined' && module.exports) {
         if (text) { showNotice(text); }
     }
 
-    /** SVG → PNG（2 倍。長い辺が EXPORT_MAX_SIDE を超えるなら倍率を下げる — D1 のエッジケース）→ host へ */
+    /**
+     * SVG → PNG（2 倍。長い辺が EXPORT_MAX_SIDE を超えるなら倍率を下げる — D1 のエッジケース）→ host へ。spec 20261213-2155-canvas-export-whole
+     * D4: mode 'pdf' は画像にせず SVG のまま host へ（sendPdfToHost）
+     */
     function buildExportImage(job, data) {
         var st = S;
         job.building = true;
@@ -84696,7 +84875,9 @@ if (typeof module !== 'undefined' && module.exports) {
                     itemEl: function (id) { var e = S.itemCache[id]; return e ? e.el : null; },
                     edgeEl: function (id) { return R.edgeElementOf(g0, id); },
                     imageHref: function (src) { return data[src] || null; },
-                    frameColor: frame
+                    frameColor: frame,
+                    // spec 20261213-2155-canvas-export-whole D9: PDF の影は filter でなく半透明の path（Chromium の印刷は filter を画像にする）
+                    shadows: job.mode === 'pdf' ? 'paths' : 'filter'
                 });
             });
             missing = part ? part.missingImages : 0;
@@ -84704,7 +84885,11 @@ if (typeof module !== 'undefined' && module.exports) {
             console.error('[Canvas] export image failed:', e);
             part = null;
         }
-        if (!part) { endExportJob(job, msg('canvasImageExportFailed', 'Could not create the image.')); return; }
+        if (!part) {
+            endExportJob(job, job.mode === 'pdf' ? msg('canvasPdfExportFailed', 'Could not create the PDF.') : msg('canvasImageExportFailed', 'Could not create the image.'));
+            return;
+        }
+        if (job.mode === 'pdf') { sendPdfToHost(job, part, missing); return; }
         var side = Math.max(part.width, part.height);
         var scale = side * EXPORT_SCALE > EXPORT_MAX_SIDE ? EXPORT_MAX_SIDE / side : EXPORT_SCALE;
         var pw = Math.max(1, Math.min(EXPORT_MAX_SIDE, Math.round(part.width * scale))), ph = Math.max(1, Math.min(EXPORT_MAX_SIDE, Math.round(part.height * scale)));
@@ -84712,7 +84897,7 @@ if (typeof module !== 'undefined' && module.exports) {
         job.scaledDown = scale < EXPORT_SCALE;
         job.scaled = job.scaledDown ? exportScaleLabel(scale) : 0;
         job.missing = missing;
-        var info = { mode: job.mode, scaledDown: job.scaledDown, scaled: job.scaled, missing: job.missing };
+        var info = { mode: job.mode, whole: job.whole, scaledDown: job.scaledDown, scaled: job.scaled, missing: job.missing };
         var failed = function (err) {
             console.error('[Canvas] rasterize failed:', err);
             if (S === st) { endExportJob(job, msg('canvasImageExportFailed', 'Could not create the image.')); }
@@ -84740,6 +84925,20 @@ if (typeof module !== 'undefined' && module.exports) {
                 showNotice(exportResultNotice({ ok: true }, info));
             });
         }).then(null, failed);
+    }
+
+    /**
+     * spec 20261213-2155-canvas-export-whole D4: PDF は画像にしない — 1 倍の SVG（保存の SVG と同じ部品。根の width / height = 1 ページの大きさ
+     * — CSS px）を host へ（host が md の PDF と同じエンジンで PDF にして、保存の画面で選んだ所に書く）。長い辺が EXPORT_PDF_MAX_SIDE（200 インチ）
+     * を超える絵はページを縮める（viewBox はそのまま — 中身は縮むだけで粗くならない）— 結果と一緒に知らせる
+     */
+    function sendPdfToHost(job, part, missing) {
+        var side = Math.max(part.width, part.height), k = side > EXPORT_PDF_MAX_SIDE ? EXPORT_PDF_MAX_SIDE / side : 1;
+        var svg = R.exportSvgString(part, Math.min(EXPORT_PDF_MAX_SIDE, part.width * k), Math.min(EXPORT_PDF_MAX_SIDE, part.height * k));
+        S.exportSent = S.exportSent || {};
+        S.exportSent[job.id] = { mode: 'pdf', whole: job.whole, scaledDown: k < 1, scaled: k < 1 ? exportScaleLabel(k) : 0, missing: missing };
+        endExportJob(job, '');
+        S.host.exportCanvasImage(job.id, { mode: 'pdf', svg: svg, name: String((S.doc && S.doc.title) || '') });
     }
 
     /** 縮めた倍率の知らせの数（小数 2 桁で切り捨て。それで 0 になる — 0.01 倍より小さい — ときは有効数字 2 桁） */
@@ -84773,10 +84972,11 @@ if (typeof module !== 'undefined' && module.exports) {
     /**
      * 書き出しの結果の知らせ（m = { ok, error?, fileName? } — host の canvasImageExported・webview のクリップボードで写せた）: コピーした・保存した・
      * 写せない（保存を勧める）・同じ名前のファイルがある・保存できない。縮めた（PNG だけ — 保存した SVG は 1 倍のベクターのまま）・枠だけにしたも。
-     * やめた（cancelled）は '' — 何も出さない
+     * やめた（cancelled）は '' — 何も出さない。PDF（spec 20261213-2155-canvas-export-whole D4）は pdfResultNotice
      */
     function exportResultNotice(m, sent) {
         if (!m.ok && m.error === 'cancelled') { return ''; }
+        if (sent.mode === 'pdf') { return pdfResultNotice(m, sent); }
         var name = function () { return String(m.fileName || ''); };
         var parts = [];
         if (m.ok) {
@@ -84784,7 +84984,11 @@ if (typeof module !== 'undefined' && module.exports) {
             parts.push(sent.mode === 'save'
                 ? msg('canvasImageSavedAs', 'Saved the image ({name}).').replace('{name}', name)
                 : msg('canvasImageCopied', 'Copied as an image.'));
-            if (sent.scaledDown && !svgSaved) { parts.push(msg('canvasImageScaledDown', 'The selection is large, so it was exported at {scale}× (up to 8192 px on the long side).').replace('{scale}', String(sent.scaled))); }
+            // 全体の書き出し（spec 20261213-2155-canvas-export-whole D2）は「キャンバスが大きいので」— 選んだ所は今までどおり
+            var scaledText = sent.whole
+                ? msg('canvasWholeScaledDown', 'The canvas is large, so it was exported at {scale}× (up to 8192 px on the long side).')
+                : msg('canvasImageScaledDown', 'The selection is large, so it was exported at {scale}× (up to 8192 px on the long side).');
+            if (sent.scaledDown && !svgSaved) { parts.push(scaledText.replace('{scale}', String(sent.scaled))); }
             if (sent.missing) { parts.push(msg('canvasImageSomeMissing', '{count} image(s) could not be read and are shown as empty frames.').replace('{count}', String(sent.missing))); }
         } else if (sent.mode === 'copy' && m.error === 'clipboard') {
             parts.push(msg('canvasImageCopyFailed', 'Could not write the image to the clipboard. Use “Save as image…” to save it instead.'));
@@ -84797,6 +85001,43 @@ if (typeof module !== 'undefined' && module.exports) {
         return parts.join(' ');
     }
 
+    /**
+     * 「PDF として保存…」の結果の知らせ（spec 20261213-2155-canvas-export-whole D4 — host の canvasImageExported）: 保存した（ページを縮めた・
+     * 読めない画像を枠だけにしたも）・PDF を作る Chrome / Edge が無い（設定 fractal.pdfBrowserPath の案内 — md の PDF と同じ）・時間内に作れない
+     * （画像として保存を勧める — D10）・同じキャンバスの PDF をまだ作っている（D11）・同じ名前のファイルがある・書けない・作れない
+     */
+    function pdfResultNotice(m, sent) {
+        var name = function () { return String(m.fileName || ''); };
+        var parts = [];
+        if (m.ok) {
+            parts.push(msg('canvasPdfSavedAs', 'Saved the PDF ({name}).').replace('{name}', name));
+            if (sent.scaledDown) { parts.push(msg('canvasPdfScaledDown', 'The canvas is large, so the PDF page was made {scale}× as large (up to 200 inches on the long side). The drawing stays sharp when zoomed.').replace('{scale}', String(sent.scaled))); }
+            if (sent.missing) { parts.push(msg('canvasImageSomeMissing', '{count} image(s) could not be read and are shown as empty frames.').replace('{count}', String(sent.missing))); }
+        } else if (m.error === 'browser') {
+            parts.push(msg('canvasPdfBrowserNotFound', 'Saving as PDF requires Google Chrome or Microsoft Edge. Install one, or set "fractal.pdfBrowserPath".'));
+        } else if (m.error === 'pdf-timeout') {
+            parts.push(msg('canvasPdfTimedOut', 'The canvas is too large to make a PDF in time. Use “Save as image…” instead.'));
+        } else if (m.error === 'busy') {
+            parts.push(msg('canvasPdfBusy', 'A PDF of this canvas is still being made. Try again when it is done.'));
+        } else if (m.error === 'exists' && m.fileName) {
+            parts.push(msg('canvasPdfSaveExists', 'A file with the same name ({name}) already exists, so the PDF was not saved. Save it with a different name.').replace('{name}', name));
+        } else if (m.error === 'write-failed') {
+            parts.push(msg('canvasPdfSaveFailed', 'Could not save the PDF.'));
+        } else {
+            parts.push(msg('canvasPdfExportFailed', 'Could not create the PDF.'));
+        }
+        return parts.join(' ');
+    }
+
+    /**
+     * 結果の知らせを出しておく時間: PDF が作れなかった（Chrome / Edge が無い・作れない・時間切れ — 読んで直す: 設定の案内・画像として保存）は
+     * EXPORT_ERROR_NOTICE_MS（D12）。ほかは既定（showNotice）
+     */
+    function exportNoticeMs(m, sent) {
+        if (sent.mode !== 'pdf' || m.ok) { return 0; }
+        return m.error === 'browser' || m.error === 'pdf-timeout' || m.error === 'pdf-failed' ? EXPORT_ERROR_NOTICE_MS : 0;
+    }
+
     /** host の結果（canvasImageExported）を知らせる（exportResultNotice。やめたら知らせを消す） */
     function onImageExported(m) {
         var sent = S.exportSent && m ? S.exportSent[m.requestId] : null;
@@ -84804,7 +85045,7 @@ if (typeof module !== 'undefined' && module.exports) {
         delete S.exportSent[m.requestId];
         var text = exportResultNotice(m, sent);
         if (!text) { S.dom.notice.hidden = true; return; }
-        showNotice(text);
+        showNotice(text, exportNoticeMs(m, sent));
     }
 
     // ── 浮くパネル（round2 D14）──
@@ -88544,6 +88785,9 @@ if (typeof module !== 'undefined' && module.exports) {
         if (a === 'layers') { setLayersPanelOpen(!S.layersOpen); return; }
         // spec 20261207-1142-canvas-shapes-uml D2: 左の図形の一覧の開け閉め（focus は押したボタンのまま — キーボードで続けて一覧へ Tab で入れる）
         if (a === 'shapes') { setShapesPanelOpen(!S.shapesOpen); return; }
+        // spec 20261213-2155-canvas-export-whole D1: 書き出しのメニューの開け閉め（書いていた文字は上で決めた — 書き出しに入る）。キーボードで
+        // 押したら（e.detail === 0 — 支援技術の click など）閉じた後の focus はボタン、マウスなら root（openExportMenu の byKey）
+        if (a === 'export') { openExportMenu(b, e.detail === 0); return; }
         if (/^add-/.test(a)) { setLineMode(false); }
         var n = S.doc.items.length % 5;
         var c = viewCenterWorld();
@@ -88847,6 +89091,10 @@ if (typeof module !== 'undefined' && module.exports) {
         // root は overflow: hidden でもスクロールはできる（変換中の文字・カーソルを見せようとしたブラウザが動かす）— いつも 0 に戻す
         on(S.dom.root, 'scroll', function () { if (S && (S.dom.root.scrollTop || S.dom.root.scrollLeft)) { S.dom.root.scrollTop = 0; S.dom.root.scrollLeft = 0; } });
         on(S.dom.toolbar, 'click', onToolbarClick);
+        // spec 20261213-2155-canvas-export-whole D1: 「書き出し」のボタンは Enter・Space・↓ でメニューを開く（canvas の受け口より先 — onExportButtonKey）。
+        // Space の keyup の既定（ボタンの click）は止める — keydown で開いたメニューを keyup の click で閉じない
+        on(S.dom.exportBtn, 'keydown', onExportButtonKey);
+        on(S.dom.exportBtn, 'keyup', function (e) { if (e.key === ' ') { e.preventDefault(); } });
         // 置き方: ツールバー = 画面の真ん中 / つなぐ候補 = 元からつなぐ / 右クリックの横のメニュー = 右クリックした所（pickedPlacement）
         on(S.dom.fileInput, 'change', function () {
             var p = pickedPlacement(takePendingPick(S.dom.fileInput));
@@ -88898,8 +89146,9 @@ if (typeof module !== 'undefined' && module.exports) {
         // つなぐ先の候補の外を押した: 何も作らずに閉じる（capture — 押した所のいつもの処理より先に）
         on(window, 'pointerdown', function (e) {
             if (S && S.connectMenu && !S.connectMenu.el.contains(e.target)) { closeConnectMenu(); }
-            // 右クリックのメニュー・「リンクを置く」のポップアップの外も同じ（round2 D4 / D5）
-            if (S && S.ctxMenu && !S.ctxMenu.el.contains(e.target)) { closeContextMenu(); }
+            // 右クリックのメニュー・「リンクを置く」のポップアップの外も同じ（round2 D4 / D5）。ボタンから開いたメニュー（ツールバーの「書き出し」—
+            // spec 20261213-2155-canvas-export-whole D1）のそのボタンは除く — その click が閉じる（ここで先に閉じると click が開き直す）
+            if (S && S.ctxMenu && !S.ctxMenu.el.contains(e.target) && !(S.ctxMenu.anchor && S.ctxMenu.anchor.contains(e.target))) { closeContextMenu(); }
             if (S && S.linkPicker && !S.linkPicker.el.contains(e.target)) { closeLinkPicker(); }
             // 浮くパネルの選択肢も、パネルの外を押したら閉じる（round2 D14）
             if (S && S.floatPop && !S.dom.floatPanel.contains(e.target)) { closeFloatPop(false); }
@@ -89140,7 +89389,8 @@ if (typeof module !== 'undefined' && module.exports) {
                     if (typeof bridge.openCanvasIconSettings === 'function') { bridge.openCanvasIconSettings(); }
                 },
                 // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（host がこの note の canvas のフォルダの中から読む）・
-                // 選んだものの画像のコピー / 保存（host の画像のクリップボードの口・保存の画面）
+                // 選んだもの・全体の画像のコピー / 保存・PDF として保存（host の画像のクリップボードの口・保存の画面・md の PDF と同じエンジン —
+                // spec 20261213-2155-canvas-export-whole）
                 requestCanvasExportImages: function(requestId, srcs) {
                     if (typeof bridge.requestCanvasExportImages === 'function') { bridge.requestCanvasExportImages(fp, requestId, srcs); }
                 },

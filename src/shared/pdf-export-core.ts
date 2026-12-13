@@ -6,6 +6,8 @@
  *
  * 対応 FR/NFR: FR-PDF-03 (見出しページ区切り), FR-PDF-04 (ユーザー CSS 合成),
  *              NFR-PDF-01 (自己完結・オフライン), NFR-PDF-02 (ネットワーク遮断)。
+ * spec 20261213-2155-canvas-export-whole D4: キャンバスの「PDF として保存…」も同じエンジン（自己完結 HTML → headless Chromium の
+ * print-to-pdf — buildPrintArgs）。HTML は buildSvgPdfHtml（絵の大きさの 1 ページ・SVG のまま）。
  *
  * import は node 標準のみ。パス解決は resolveTerminologyPath と同一規則を
  * 内部複製 (aws-translate は vscode 非依存だが core の独立性を保つため複製)。
@@ -234,6 +236,8 @@ export interface BuildSelfContainedHtmlOptions {
     bodyHtml: string;
     css: string;
     title?: string;
+    /** Content-Security-Policy（meta — charset の直後。キャンバスの PDF は外のものを読まない: SVG_PDF_CSP）。無ければ付けない（md の PDF） */
+    csp?: string;
 }
 
 /**
@@ -241,8 +245,10 @@ export interface BuildSelfContainedHtmlOptions {
  */
 export function buildSelfContainedHtml(opts: BuildSelfContainedHtmlOptions): string {
     const title = escapeHtmlText(opts.title || '');
+    const csp = opts.csp ? `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlText(opts.csp).replace(/"/g, '&quot;')}">` : '';
     return (
         '<!DOCTYPE html><html><head><meta charset="utf-8">' +
+        csp +
         `<title>${title}</title>` +
         `<style>\n${opts.css}\n</style>` +
         '</head><body class="pdf-export">' +
@@ -256,6 +262,48 @@ function escapeHtmlText(s: string): string {
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+}
+
+/**
+ * spec 20261213-2155-canvas-export-whole D4: キャンバスの PDF の 1 ページの長い辺の上限（CSS px — 200 インチ = 14400pt。PDF の読み手の多くが
+ * 開けるページの大きさの上限 — Acrobat の 200 × 200 インチ。超える絵は webview がページを縮めて送る — SVG なので粗くならない）
+ */
+export const SVG_PDF_MAX_SIDE_PX = 19200;
+
+/** キャンバスの PDF の HTML の CSP: 外のものは何も読まない（埋め込んだ data: の画像・フォントと、中の style だけ） */
+export const SVG_PDF_CSP = "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'";
+
+export interface BuildSvgPdfHtmlOptions {
+    /** 描いた SVG の文字（webview の CanvasRender.exportSvgString — 選んだ所の画像と同じ描き方） */
+    svg: string;
+    /** 1 ページの大きさ（CSS px — 1px = 0.75pt） */
+    width: number;
+    height: number;
+    /** PDF の題（キャンバスの題） */
+    title?: string;
+}
+
+/**
+ * spec 20261213-2155-canvas-export-whole D4: キャンバスの「PDF として保存…」の自己完結 HTML（md の PDF と同じエンジン — buildPrintArgs の
+ * headless Chromium の print-to-pdf — に渡す）。
+ *  - 1 ページ = 絵の大きさ（@page の size・余白なし）。地は白
+ *  - SVG は画像にせずそのまま body に置く（Chromium の印刷が path・文字のまま PDF に描く — 拡大しても粗くならない）。ページいっぱいに広げる
+ *    （width / height 100% — Chromium はページの大きさを 1pt 未満丸めるので、px の大きさのままだと 2 ページ目に溢れうる）
+ *  - 外のものは読まない（CSP — 印刷の引数のネットワーク遮断・JS 無効と重ねる）。md の pdfStyles（印刷の CSS）は当てない（@page の大きさを変えて
+ *    しまう — 絵の見た目は SVG がすべて持つ）
+ */
+export function buildSvgPdfHtml(opts: BuildSvgPdfHtmlOptions): string {
+    const side = (v: number) => {
+        const n = Math.round(Number(v));
+        return isFinite(n) && n >= 1 ? Math.min(n, SVG_PDF_MAX_SIDE_PX) : 1;
+    };
+    const w = side(opts.width), h = side(opts.height);
+    const css =
+        `@page { size: ${w}px ${h}px; margin: 0; }\n` +
+        'html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #fff; ' +
+        '-webkit-print-color-adjust: exact; print-color-adjust: exact; }\n' +
+        'body > svg { display: block; width: 100%; height: 100%; }';
+    return buildSelfContainedHtml({ bodyHtml: opts.svg, css, title: opts.title, csp: SVG_PDF_CSP });
 }
 
 /**

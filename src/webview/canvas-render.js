@@ -1448,8 +1448,13 @@
             var cx = Math.max(0, lenOf(v[0], r.w)), cy = Math.max(0, lenOf(v.length > 1 ? v[1] : v[0], r.h));
             return cx > 0 && cy > 0 ? { x: cx, y: cy } : { x: 0, y: 0 };
         });
+        return fitRadii(out, r.w, r.h);
+    }
+
+    /** 角の丸み（4 つ）が w × h の辺より長ければ、全部を同じ割合で縮める（CSS の決まり — cornerRadii・影の path） */
+    function fitRadii(out, w, h) {
         var lim = function (len, a, b) { return a + b > 0 ? len / (a + b) : Infinity; };
-        var f = Math.min(1, lim(r.w, out[0].x, out[1].x), lim(r.w, out[3].x, out[2].x), lim(r.h, out[0].y, out[3].y), lim(r.h, out[1].y, out[2].y));
+        var f = Math.min(1, lim(w, out[0].x, out[1].x), lim(w, out[3].x, out[2].x), lim(h, out[0].y, out[3].y), lim(h, out[1].y, out[2].y));
         if (f < 1) { out.forEach(function (c) { c.x *= f; c.y *= f; }); }
         return out;
     }
@@ -1477,7 +1482,8 @@
 
     /**
      * 書き出しの途中の状態: out = 本体の部品・defs = clipPath / filter / marker・bounds = 描いたものの world の範囲・
-     * wr = .canvas-world の client の左上（client → world の変換）・scale = 表示の倍率
+     * wr = .canvas-world の client の左上（client → world の変換）・scale = 表示の倍率・shadowPaths = 影を filter でなく path で描く（PDF —
+     * exportShadowPaths）
      */
     function newExportCtx(o) {
         return {
@@ -1485,7 +1491,8 @@
             prefix: 'fx' + Math.random().toString(36).slice(2, 7) + '-',
             wr: o.world.getBoundingClientRect(), scale: o.scale > 0 ? o.scale : 1,
             imageHref: typeof o.imageHref === 'function' ? o.imageHref : function () { return null; },
-            frameColor: parseCssColor(o.frameColor) || { hex: '#d1d1d6', a: 1 }
+            frameColor: parseCssColor(o.frameColor) || { hex: '#d1d1d6', a: 1 },
+            shadowPaths: o.shadows === 'paths'
         };
     }
 
@@ -1555,6 +1562,34 @@
         return id;
     }
 
+    /** 影のぼかしを近似する段（正規分布の 1/8・3/8・5/8・7/8 の分位点 — 標準偏差の倍数。exportShadowPaths） */
+    var SHADOW_PATH_STEPS = [-1.15, -0.32, 0.32, 1.15];
+
+    /**
+     * 影を filter（ぼかし）を使わずに、半透明の角丸の四角の path を重ねて描く（spec 20261213-2155-canvas-export-whole D9 — PDF: Chromium の印刷は
+     * filter を画像にする（付箋 1 枚に画像 2 つ）。path ならベクターのまま・印刷も速い）。ぼかし（標準偏差 = blur / 2 — shadowFilter と同じ）の
+     * 濃さの変わり方を、分位点（SHADOW_PATH_STEPS）だけ広げた / 縮めた四角 4 枚で近似する（全部が重なる所の濃さ = 影の色の濃さ。ぼかしの無い影は
+     * 1 枚）。角の丸みも同じだけ広げる / 縮める。CSS と同じく最初の影がいちばん上
+     */
+    function exportShadowPaths(X, shadows, r, radii) {
+        for (var i = shadows.length - 1; i >= 0; i--) {
+            var s = shadows[i], sd = s.blur / 2;
+            var steps = sd > 0 ? SHADOW_PATH_STEPS : [0];
+            var op = Math.round((1 - Math.pow(1 - s.color.a, 1 / steps.length)) * 1000) / 1000;
+            if (!(op > 0)) { continue; }
+            steps.forEach(function (z) {
+                var d = z * sd, w = r.w + 2 * d, h = r.h + 2 * d;
+                if (!(w > 0) || !(h > 0)) { return; }
+                var k = fitRadii(radii.map(function (c) {
+                    var x = Math.max(0, c.x + d), y = Math.max(0, c.y + d);
+                    return x > 0 && y > 0 ? { x: x, y: y } : { x: 0, y: 0 };
+                }), w, h);
+                var p = roundedRectPath(r.x + s.dx - d, r.y + s.dy - d, w, h, k);
+                if (p) { X.out.push('<path d="' + p + '" fill="' + s.color.hex + '" fill-opacity="' + op + '"/>'); }
+            });
+        }
+    }
+
     /** 箱の縁（辺ごと { w, style, color }）を描く。4 辺が同じなら 1 つの輪（破線・点線は真ん中の線）、違えば辺ごとの台形で切った輪 */
     function exportBorders(X, r, radii, sides) {
         var t = sides[0], rt = sides[1], b = sides[2], l = sides[3];
@@ -1606,7 +1641,8 @@
         if (!bg && !bordered && !shadows.length) { return; }
         var radii = cornerRadii(cs, r);
         var outer = roundedRectPath(r.x, r.y, r.w, r.h, radii);
-        if (shadows.length) { X.out.push('<path d="' + outer + '" fill="#000000" filter="url(#' + shadowFilter(X, shadows, r) + ')"/>'); }
+        if (shadows.length && X.shadowPaths) { exportShadowPaths(X, shadows, r, radii); }
+        else if (shadows.length) { X.out.push('<path d="' + outer + '" fill="#000000" filter="url(#' + shadowFilter(X, shadows, r) + ')"/>'); }
         if (bg) { X.out.push('<path d="' + outer + '"' + paintOf('fill', bg) + '/>'); }
         if (bordered) { exportBorders(X, r, radii, sides); }
     }
@@ -2027,7 +2063,8 @@
      * paintOrderedItems）→ そのレイヤーの線。範囲は item の箱・はみ出した文字（フレームの
      * 名前・アイコンの名前）・線（矢じり・ラベル）を合わせ、まわりに pad（world px — 整数にそろえる）。影は範囲に入れない（余白に出る）
      * @param {object} o { doc, itemIds, edgeIds, itemEl(id) → 画面の item の要素, edgeEl(id) → 画面の線の g, world: .canvas-world,
-     *                     scale: 表示の倍率, imageHref(src) → data URL | null, frameColor: 読めない画像の枠の色, pad }
+     *                     scale: 表示の倍率, imageHref(src) → data URL | null, frameColor: 読めない画像の枠の色, pad,
+     *                     shadows: 'paths' = 影を filter でなく半透明の path で（PDF — spec 20261213-2155-canvas-export-whole D9。既定は filter） }
      * @returns {{ x, y, width, height, defs, body, missingImages }} | null（描くものが無い）
      */
     function exportSvg(o) {
