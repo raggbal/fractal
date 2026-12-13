@@ -43,6 +43,8 @@ export interface HostBridge {
     sendToChat(startLine: number, endLine: number, selectedMarkdown: string, sidePanelFilePath?: string): void;
     saveSidePanelFile(filePath: string, content: string): void;
     sidePanelOpenLink(href: string, sidePanelFilePath: string): void;
+    /** サイドパネルの md のリンクの新しいタブ（Cmd/Ctrl+Shift+クリック）。host が sidePanelFilePath から解く（openLinkInTab は絶対パスの口） */
+    sidePanelOpenLinkInTab(href: string, sidePanelFilePath: string): void;
     notifySidePanelClosed(): void;
     sidePanelOpenInTextEditor(sidePanelFilePath: string): void;
     getSidePanelImageDir(sidePanelFilePath: string): void;

@@ -686,7 +686,8 @@
      * items を描画する（id で既存の要素を使い回す）。
      * spec 20261207-1141-canvas-layers: 重なり = レイヤーの順が先（z-index の帯 — LAYER_Z_BAND。entry.z に覚える — 動かしている間の placeItem）。
      * 同じレイヤーの中は描く重なりの順（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 正典 CanvasModel.paintOrderedItems: フレームはいつも
-     * フレームでない item の下・フレームどうしは入れ子の浅い方が下・ほかは items の並び。中身の並びは変えない）。非表示のレイヤーの item は描かない
+     * フレームでない item の下・フレームどうしはいつも自動（面積の大きい方が下 — 入れ子は外が下・一部だけ重なるフレームは小さい方が上・同じ面積は
+     * 並び — 2026-12-13 の改め 2）・ほかは items の並び。中身の並びは変えない）。非表示のレイヤーの item は描かない
      * （display: none — 当たらない・印も付かない。要素は残して、表示に戻したときに作り直さない）。ロックのレイヤーの item は描くがポインタを受けない
      * （canvas.css — 下の item・何も無い所に当たる）
      * @param {HTMLElement} layer .canvas-items
@@ -2411,8 +2412,8 @@
         var slots = [];
         var slot = function (k) { return slots[k] || (slots[k] = { items: [], edges: [] }); };
         // 重なりは画面と同じ描く重なりの順（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 正典 paintOrderedItems: レイヤーの順 → 同じレイヤーの
-        // 中はフレームが下・フレームどうしは外が下。2026-12-13: 前は並びの順（layerOrderedItems）で、並びで中身より後ろの不透明なフレーム — 既定の色の
-        // フレームも不透明になった — が絵の中身を隠した）
+        // 中はフレームが下・フレームどうしは外が下・一部だけ重なるフレームは小さい方が上。2026-12-13: 前は並びの順（layerOrderedItems）で、並びで中身より
+        // 後ろの不透明なフレーム — 既定の色のフレームも不透明になった — が絵の中身を隠した）
         (typeof M.paintOrderedItems === 'function' ? M.paintOrderedItems(doc) : M.layerOrderedItems(doc)).forEach(function (it) {
             if (!it) { return; }
             var li = M.layerIndexOf(info, it);

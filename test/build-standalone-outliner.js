@@ -259,6 +259,11 @@ const testOutlinerHostBridge = `
         openAttachedFile: function(nodeId) {
             window.__testApi.messages.push({ type: 'openAttachedFile', nodeId: nodeId });
         },
+        // spec 20261208-1235-canvas-as-attachment D7: ノードのキャンバスを開く口。本番 outliner-host-bridge.js と同じ type・形で記録する
+        // （VS Code 単体の outliner — 作る口 makeCanvas は本番にも無い）
+        openNodeCanvas: function(nodeId, canvasId, newTab) {
+            window.__testApi.messages.push({ type: 'openNodeCanvas', nodeId: nodeId, canvasId: canvasId, newTab: !!newTab });
+        },
         handleFileAssetCross: function(filePath, clipboardPlainText, nodeId, isCut) {
             window.__testApi.messages.push({ type: 'handleFileAssetCross', filePath: filePath, clipboardPlainText: clipboardPlainText, nodeId: nodeId, isCut: !!isCut });
         },

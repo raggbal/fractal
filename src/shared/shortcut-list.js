@@ -188,6 +188,10 @@ var SHORTCUTS_TABLE = [
         { keys: '←/→/↑/↓', desc: 'Move between cells (while editing: at the cell edge)' },
         { keys: 'Tab / Shift+Tab', desc: 'Next / previous cell' },
         { keys: '↑↓ + Enter', desc: 'Choose in the tag list (after typing)' },
+        // ユーザー依頼 2026-12-13: outline の列（編集中・選択中とも）の Cmd+Enter・Cmd+/ は通常の outliner と同じ（SHORTCUTS_OUTLINER の文言 —
+        // Cmd+/ は page を作らない）
+        { keys: 'Cmd+Enter', desc: 'Outliner column: open the page (creates if missing)' },
+        { keys: 'Cmd+/', desc: 'Outliner column: open the page / attached file in the side panel (canvas: new tab)' },
     ] },
     { category: 'other', items: [
         { keys: '(Outliner column)', desc: 'Outliner shortcuts work while editing' },

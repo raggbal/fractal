@@ -314,7 +314,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 }
 ```
 
-- `items[].type`: `sticky`（付箋・`color`）/ `text` / `shape`（`shape` = 形 — 下の一覧）/ `frame`（`text` = フレームの名前）/ `image`（`src`）/ `link`（リンクカード・`link`）。座標は負でもよい。**並び順が重なり順**（後ろほど手前）。ただし同じレイヤーの中では `frame` をいつもほかの item の下に描き、フレームどうしは入れ子の浅い方（外のフレーム）が下・同じ深さなら並び順（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 描くときだけの決まりで、`items` の並びは書き換えない）
+- `items[].type`: `sticky`（付箋・`color`）/ `text` / `shape`（`shape` = 形 — 下の一覧）/ `frame`（`text` = フレームの名前）/ `image`（`src`）/ `link`（リンクカード・`link`）。座標は負でもよい。**並び順が重なり順**（後ろほど手前）。ただし同じレイヤーの中では `frame` をいつもほかの item の下に描き、フレームどうしの上下はいつも自動 — 面積（`w` × `h`）の大きい方が下（入れ子は外のフレームが下・一部だけ重なるフレームは小さい方が上）・同じ面積なら並び順（spec 20261212-1730-canvas-zorder-step-frame-fill D5 と 2026-12-13 の改め 2 — 描くときだけの決まりで、`items` の並びは書き換えない。フレームには最前面へ・1 つ前へなどの重なり順の操作が無い）
 - 図形の `shape`（spec 20261207-1142-canvas-shapes-uml）: 基本 `rect` / `rounded` / `ellipse` / `diamond` / `triangle` / `parallelogram` / `hexagon` / `cylinder` / `cloud` / `callout`、フローチャート `flow-process` / `flow-decision` / `flow-terminator` / `flow-data` / `flow-document` / `flow-database`、UML `uml-class` / `uml-interface` / `uml-actor` / `uml-usecase` / `uml-component` / `uml-package` / `uml-note` / `uml-lifeline`（生存線）/ `uml-activation`（実行中の箱）/ `uml-start` / `uml-end` / `uml-fork`（同期バー）。
   - クラス（`uml-class`）は `"sections": ["<名前>", "<属性>", "<操作>"]`（区画ごとの文字。属性・操作は 1 行ずつ改行で）。名前は `text` が正典（`sections[0]` は `text` と同じ — 古い版でも名前は見える）。検索は名前・属性・操作に当たる（クラスから形を変えた図形の `sections` は描かないので、検索にも当たらない — クラスに戻すと戻る）
   - 生存線（`uml-lifeline`）は上の 40px が名前の箱、その下が点線（`h` = 40 + 点線の長さ 40〜20000。範囲の外の `h` は Fractal が読むときに範囲に収める — 付いた線の端は world の同じ高さのまま、はみ出した端は点線の端へ）。線（メッセージ）は付く位置（`fromAnchor` / `toAnchor`）で点線の上の高さに付く。実行中の箱は真ん中の x が点線にそろったもの（欄は無い — 形で決まる）

@@ -255,8 +255,10 @@
      * （round2 D2: 中身は変えない）。複数を選んだら、選んだもの全部にできる操作だけ（floatPanelOpIds）
      */
     // spec 20261208-1211-canvas-selection-image D1: どの種類にも「…」（more — 画像としてコピー・画像として保存…）
-    // spec 20261212-1730-canvas-zorder-step-frame-fill D2 / D3: 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ — Z_OPS）はどの種類の item にも
-    // （フレーム・リンクカード・ファイルのカードにも。線は線の並びなので無し）
+    // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ — Z_OPS）はフレームでない種類の item に
+    // （リンクカード・ファイルのカードにも。線は線の並びなので無し）。2026-12-13 の改め 2: フレームには出さない（フレームの上下はいつも自動 — 入れ子は
+    // 外が下・一部だけ重なるフレームは小さい方が上・いつもフレームでない item の下: 正典 CanvasModel.paintOrderedItems）。フレームとほかの item を
+    // 一緒に選んでいるときも出さない（全部にできる操作だけ — ヘッダーの toolbar とキーはほかの item に効く: zOrderTargetIds）
     var FLOAT_OPS_BY_KIND = {
         sticky: ['color', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
         // spec 20261207-1142-canvas-shapes-uml D6: 「形」は 1 つのボタン — 押すと分類つきで全部の形（四角・丸・ひし形だけの 3 つのボタンの代わり）
@@ -268,7 +270,7 @@
         icon: ['rename', 'to-frame', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
         // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角・色（まとめて・線・中）・線の種類、D5: アイコンを外す（角のアイコンが
         // あるときだけ — floatPanelOpIds）
-        frame: ['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
+        frame: ['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', 'layer', 'delete', 'more'],
         // spec 20261211-0047-canvas-sidepanel-open D1: サイドパネルで開く（md・page・ビューアで見られる添付のリンクカード / ビューアで見られる
         // ファイルのカード — sidePanelTarget）・ファイルのカードの新しいタブ（canOpenInNewTab）
         link: ['open', 'open-tab', 'open-side', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
@@ -529,6 +531,9 @@
             return b;
         }
         function sep() { toolbar.appendChild(el('span', 'canvas-tool-sep')); }
+        // spec 20261207-1142-canvas-shapes-uml D2: 左の図形の一覧の開け閉め（押した状態 = 開いている。読み取り専用では置けないので押せない）。
+        // ツールバーの一番左（2026-12-13 ユーザー依頼 — 開く一覧が左にあるので、その真上に）
+        iconBtn('shapes', 'shapes', msg('canvasShapes', 'Shapes'), { 'data-edit': '1', 'aria-pressed': 'false' });
         // spec 20261208-1213-canvas-empty-context-insert D3: 付箋・テキスト・四角・丸・ひし形はつなぐ候補・右クリックのメニューと同じ icon
         // （ICONS — 付箋は黄色の塗りと折った角、四角は枠だけ。▢ と □ の文字では見分けがつかなかった）
         iconBtn('add-sticky', 'sticky', msg('canvasAddSticky', 'Sticky note'), { 'data-edit': '1' });
@@ -536,8 +541,6 @@
         iconBtn('add-shape', 'rect', msg('canvasAddRect', 'Rectangle'), { 'data-shape': 'rect', 'data-edit': '1' });
         iconBtn('add-shape', 'ellipse', msg('canvasAddEllipse', 'Ellipse'), { 'data-shape': 'ellipse', 'data-edit': '1' });
         iconBtn('add-shape', 'diamond', msg('canvasAddDiamond', 'Diamond'), { 'data-shape': 'diamond', 'data-edit': '1' });
-        // spec 20261207-1142-canvas-shapes-uml D2: 左の図形の一覧の開け閉め（押した状態 = 開いている。読み取り専用では置けないので押せない）
-        iconBtn('shapes', 'shapes', msg('canvasShapes', 'Shapes'), { 'data-edit': '1', 'aria-pressed': 'false' });
         btn('add-frame', '⬚', msg('canvasAddFrame', 'Frame'), { 'data-edit': '1' });
         btn('add-image', '🖼', msg('canvasAddImage', 'Image'), { 'data-edit': '1' });
         btn('add-file', '📎', msg('canvasAddFile', 'File'), { 'data-edit': '1' });
@@ -546,7 +549,7 @@
         sep();
         var colorBtn = btn('color', '●', msg('canvasColor', 'Color'), { 'data-edit': '1' });
         // 選んだ item の重なり順（選んでいない・もう一番手前 / 奥なら押せない — updateToolbar）。spec 20261212-1730-canvas-zorder-step-frame-fill D3:
-        // 1 つ前へ / 1 つ後ろへ（重なっているものを越えられなければ押せない）
+        // 1 つ前へ / 1 つ後ろへ（重なっているものを越えられなければ押せない）。2026-12-13 の改め 2: フレームだけを選んでいるときは出さない
         Z_OPS.forEach(function (op) { var v = zOrderView(op); iconBtn(op, v.icon, v.label, { 'data-edit': '1' }); });
         btn('delete', '✕', msg('canvasDelete', 'Delete'), { 'data-edit': '1' });
         sep();
@@ -935,8 +938,14 @@
         var ids = sel.map(function (it) { return it.id; });
         var edges = selectedEdgeList();
         // 重なり順は item だけ（矢印はいつも item の上）。もう一番手前 / 奥・越える item が無い（1 つ前へ / 後ろへ — spec 20261212-1730 D3）なら
-        // 押しても何も変わらないので押せなくする
-        Z_OPS.forEach(function (op) { setToolDisabled(op, S.readOnly || !zOrderChanges(op, ids)); });
+        // 押しても何も変わらないので押せなくする。2026-12-13 の改め 2: フレームには重なり順が無い — フレームだけを選んでいるときはボタンを出さない
+        // （押せないのでなく隠す — 浮くパネル・右クリックと同じくフレームには見せない）。フレームとほかの item を一緒に選んでいれば出して、ほかの
+        // item に効く（zOrderTargetIds）。何も選んでいない・線だけは今までどおり出して押せない
+        var zIds = zOrderTargetIds(sel), zHidden = sel.length > 0 && !zIds.length;
+        Z_OPS.forEach(function (op) {
+            setToolHidden(op, zHidden);
+            setToolDisabled(op, S.readOnly || !zOrderChanges(op, zIds));
+        });
         setToolDisabled('delete', S.readOnly || (!ids.length && !edges.length));
         // 矢印の端: 選んだ矢印が全部その端に矢じりを持つ = 押した状態（一部だけ = mixed）
         ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-style'].forEach(function (a) { setToolDisabled(a, S.readOnly || !edges.length); });
@@ -950,13 +959,15 @@
         if (S.readOnly || !edges.length) { showEdgeStylePop(false); }
         if (!colorable) { S.dom.palettePop.hidden = true; }
         setToolPressed('line-tool', S.lineMode ? 'true' : 'false');
-        // 押したボタン（または focus のあったボタン）が押せなくなった（もう一番手前・消した・戻す履歴が無い・矢印の選択が外れた）:
-        // focus が body に落ちると Delete・Cmd+Z が canvas に届かないので root へ戻す（編集に入ったときは編集欄のまま）
-        if (focused && focused.disabled && !S.editing) { S.dom.root.focus({ preventScroll: true }); }
+        // 押したボタン（または focus のあったボタン）が押せなくなった・隠れた（もう一番手前・消した・戻す履歴が無い・矢印の選択が外れた・フレームだけを
+        // 選んだ）: focus が body に落ちると Delete・Cmd+Z が canvas に届かないので root へ戻す（編集に入ったときは編集欄のまま）
+        if (focused && (focused.disabled || focused.hidden) && !S.editing) { S.dom.root.focus({ preventScroll: true }); }
     }
 
     function toolBtn(action) { return S.dom.toolbar.querySelector('[data-canvas-action="' + action + '"]'); }
     function setToolDisabled(action, disabled) { var b = toolBtn(action); if (b) { b.disabled = !!disabled; } }
+    /** ボタンを出す / 隠す（隠したボタンは canvas.css の .canvas-tool-btn[hidden] — icon のボタンの display: inline-flex より先） */
+    function setToolHidden(action, hidden) { var b = toolBtn(action); if (b) { b.hidden = !!hidden; } }
     function setToolPressed(action, state) { var b = toolBtn(action); if (b) { b.setAttribute('aria-pressed', state); } }
 
     /**
@@ -1461,7 +1472,8 @@
         props.y = Math.round(c.y - h / 2);
         var it = change(function () {
             var created = M.addItem(S.doc, type, props);
-            if (type === 'frame') { M.sendToBack(S.doc, [created.id]); }
+            // フレームは並びの一番奥（round2 から — 正典 placeAtBack。重なり順の操作の sendToBack はフレームを動かさない: spec 20261212-1730 2026-12-13 の改め 2）
+            if (type === 'frame') { M.placeAtBack(S.doc, [created.id]); }
             snapActivation(created);   // 実行中の箱は近くの生存線の点線に吸い付く（D4 — 同じ 1 回の undo）
             return created;
         });
@@ -2052,7 +2064,23 @@
     //   （Z_OPS の並び）。選んだ item に効き（線の並びは変えない）、どれも正典 CanvasModel の関数で 1 回の undo。重なり順はレイヤーの中だけ。
     //   何も変わらないとき（もう一番手前 / 奥・重なっている item を越えられない）は undo を積まない（change）・ボタンは押せない（zOrderChanges）。
     //   見た目で決める（D5 — 2026-12-12 レビュー）: 同じレイヤーではフレームがいつもフレームでない item の下（正典 paintOrderedItems）なので、組の
-    //   違う item（フレームと付箋など）とは並びを変えても上下が変わらない — 数えない（フレームの最前面へは中身を隠さず、フレームどうしの上下だけ）
+    //   違う item（フレームと付箋など）とは並びを変えても上下が変わらない — 数えない。2026-12-13 の改め 2: フレームには重なり順の操作が無い（フレームの
+    //   上下はいつも自動 — 入れ子は外が下・一部だけ重なるフレームは小さい方が上）。浮くパネル・右クリックはフレームに出さず（FLOAT_OPS_BY_KIND）、
+    //   ヘッダーの toolbar はフレームだけを選んでいると隠し、キーはフレームだけなら外へ通す。フレームとほかの item を一緒に選んでいれば、ほかの item
+    //   だけが動く（zOrderTargetIds — 正典の関数もフレームを動かさない）
+
+    /** 重なり順の操作が効く選んだ item の id（items = 選んだ item — 省けば今の選択。フレームは除く — 2026-12-13 の改め 2） */
+    function zOrderTargetIds(items) {
+        return (items || selectedItems()).filter(function (it) { return it.type !== 'frame'; }).map(function (it) { return it.id; });
+    }
+
+    /**
+     * 重なり順のキー（zOrderKey）を canvas が受けるか: 書ける canvas で、フレームでない item を選んでいるとき（そのときだけキーを止める —
+     * L-20261202-key-routing-across-panes。何も選んでいない・線だけ・フレームだけ・読み取り専用では外へ通す）
+     */
+    function zOrderKeyHandled() {
+        return !S.readOnly && zOrderTargetIds().length > 0;
+    }
 
     /** 操作の名前（i18n）と icon */
     function zOrderView(op) {
@@ -2072,12 +2100,13 @@
     }
 
     /**
-     * 選んだ item に op（1 回の undo。見た目が何も変わらなければ何もしない — 並びも変えず undo も積まない: zOrderChanges。D5 で上下の変わらない
-     * 組の違う item の後ろへ並びだけ動かして、何も起きない undo を作らない）
+     * 選んだ item（フレームは除く — zOrderTargetIds）に op（1 回の undo。見た目が何も変わらなければ何もしない — 並びも変えず undo も積まない:
+     * zOrderChanges。D5 で上下の変わらない組の違う item の後ろへ並びだけ動かして、何も起きない undo を作らない）
      */
     function runZOrder(op) {
-        var ids = selectedIds();
-        if (!S || S.readOnly || !ids.length || Z_OPS.indexOf(op) < 0 || !zOrderChanges(op, ids)) { return; }
+        if (!S || S.readOnly || Z_OPS.indexOf(op) < 0) { return; }
+        var ids = zOrderTargetIds();
+        if (!ids.length || !zOrderChanges(op, ids)) { return; }
         change(function () {
             if (op === 'front') { M.bringToFront(S.doc, ids); }
             else if (op === 'forward') { M.bringForward(S.doc, ids); }
@@ -2091,11 +2120,14 @@
         return !!(S && S.drag && (S.drag.mode === 'move' || S.drag.mode === 'resize'));
     }
 
-    /** 中身を変えるキーか（directDragActive の間は止めて何もしない — onKeyDown） */
+    /**
+     * 中身を変えるキーか（directDragActive の間は止めて何もしない — onKeyDown）。重なり順のキーは canvas が受けるときだけ（zOrderKeyHandled —
+     * フレームだけを動かしている途中は、いつもと同じく外へ通す: 2026-12-13 の改め 2）
+     */
     function keyChangesDoc(e) {
         var k = e.key;
         if ((e.metaKey || e.ctrlKey) && /^[zZyYxXvV]$/.test(k)) { return true; }
-        if (zOrderKey(e)) { return true; }
+        if (zOrderKey(e)) { return zOrderKeyHandled(); }
         return k === 'Delete' || k === 'Backspace' || k === 'Enter' || !!ARROW_DIRS[k] || isTypedCharKey(e);
     }
 
@@ -3899,7 +3931,8 @@
     /**
      * spec 20261212-1730-canvas-zorder-step-frame-fill D3: 右クリックの縦のメニューの重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）— 今の選択で
      * 浮くパネルに出す重なり順の操作（floatPanelOpIds の Z_OPS — 同じ判定・同じ名前・同じ icon・同じ関数 runFloatOp）。押しても何も変わらない
-     * もの（もう一番手前・越える item が無い）は押せない項目（disabled）のまま並べる
+     * もの（もう一番手前・越える item が無い）は押せない項目（disabled）のまま並べる。フレームを選んでいれば出さない（浮くパネルと同じ — 2026-12-13 の
+     * 改め 2）
      */
     function zOrderMenuEntries() {
         var items = selectedItems(), edges = selectedEdgeList();
@@ -4379,7 +4412,7 @@
             case 'front': case 'forward': case 'backward': case 'back': {
                 var zv = zOrderView(id);
                 v.icon = zv.icon; v.label = zv.label;
-                v.disabled = !zOrderChanges(id, items.map(function (it) { return it.id; }));
+                v.disabled = !zOrderChanges(id, zOrderTargetIds(items));
                 break;
             }
             case 'delete': v.icon = 'trash'; v.label = msg('canvasDelete', 'Delete'); v.danger = true; break;
@@ -6324,7 +6357,8 @@
      * 非表示・ロックのレイヤーのフレームは数えない（canPick — spec 20261207-1141-canvas-layers D4 / D5。外側に選べるフレームがあればそれ）。
      * 見えている = 手前に描いた中の色の不透明なフレームに覆われていない（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 2026-12-12 レビュー:
      * visibleFramesAtWorld）。いちばん内側 = ほかの候補をすっぽり含まないもの。内側どうし（一部だけ重なる・同じ箱）は手前に描かれている方（描く
-     * 重なりの順 — 正典 CanvasModel.paintOrderedItems: 同じレイヤーでは入れ子の内のフレームが外の上）。onlySelected = 選んでいるフレームだけから
+     * 重なりの順 — 正典 CanvasModel.paintOrderedItems: 同じレイヤーでは入れ子の内のフレームが外の上・一部だけ重なるフレームは小さい方が上・同じ面積は
+     * 並びの順）。onlySelected = 選んでいるフレームだけから
      * （覆うのは選んでいないフレームでも — その点で見えていない選んだフレームは返さない）
      */
     function frameAtWorld(wx, wy, onlySelected) {
@@ -7667,13 +7701,14 @@
         if (mod && (k === '0')) { consumeKey(e); zoomCenter(1); return; }
         if (mod && (k === '=' || k === '+')) { consumeKey(e); zoomCenter(S.view.scale * 1.2); return; }
         if (mod && k === '-') { consumeKey(e); zoomCenter(S.view.scale / 1.2); return; }
-        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: Cmd（Ctrl）+] / [ = 1 つ前へ / 後ろへ、+Shift で最前面 / 最背面（zOrderKey）。item を
-        // 選んでいる書ける canvas のときだけ処理する — もう一番手前・越えるものが無くても選んだ item の操作として止める（何も変えない・undo を
-        // 積まない。押すたびに VS Code のタブの切り替え — Cmd+Shift+] / [ — に化けない）。選んでいない・線だけ・読み取り専用ではキーを外へ通す
-        // （L-20261202-key-routing-across-panes — 文字の入力中・レイヤー / 図形の一覧の中は上で外へ通している）
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: Cmd（Ctrl）+] / [ = 1 つ前へ / 後ろへ、+Shift で最前面 / 最背面（zOrderKey）。フレームで
+        // ない item を選んでいる書ける canvas のときだけ処理する（zOrderKeyHandled）— もう一番手前・越えるものが無くても選んだ item の操作として止める
+        // （何も変えない・undo を積まない。押すたびに VS Code のタブの切り替え — Cmd+Shift+] / [ — に化けない）。選んでいない・線だけ・フレームだけ
+        // （2026-12-13 の改め 2 — フレームには重なり順が無い）・読み取り専用ではキーを外へ通す（L-20261202-key-routing-across-panes — 文字の入力中・
+        // レイヤー / 図形の一覧の中は上で外へ通している）。フレームとほかの item を一緒に選んでいれば、ほかの item だけが動く
         var zk = zOrderKey(e);
         if (zk) {
-            if (S.readOnly || !selectedIds().length) { return; }
+            if (!zOrderKeyHandled()) { return; }
             consumeKey(e);
             runZOrder(zk);
             return;

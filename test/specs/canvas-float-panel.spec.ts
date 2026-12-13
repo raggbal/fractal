@@ -122,8 +122,9 @@ const ORDER = ['s', 'p', 't', 'i', 'u', 'f', 'l', 'd'];
 // 中身は canvas-selection-image.spec.ts の CSI-AC-2）
 // 'edge-bend'（形 — 自動 / 手動）は spec 20261211-1925-canvas-line-bend-points D2 で足した（切り替えは canvas-line-bend-points.spec.ts の CBP-AC-2）
 const EDGE_OPS = ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-bend', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'delete', 'more'];
-// 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）。1 つ前へ / 1 つ後ろへは spec 20261212-1730-canvas-zorder-step-frame-fill D3 で足し、フレーム・リンクカード・
-// ファイルのカードにも出すようにした（D2 / D3 — 中身は canvas-zorder.spec.ts の CZF-AC-2）
+// 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）。1 つ前へ / 1 つ後ろへは spec 20261212-1730-canvas-zorder-step-frame-fill D3 で足し、リンクカード・
+// ファイルのカードにも出すようにした（D3 — 中身は canvas-zorder.spec.ts の CZF-AC-2）。フレームには出さない（2026-12-13 の改め 2 — フレームの上下はいつも
+// 自動。前の期待: フレームにも出す・付箋 + フレームにも出す — D2）
 const Z_OPS = ['front', 'forward', 'backward', 'back'];
 const Z_LABELS = ['最前面へ', '1 つ前へ', '1 つ後ろへ', '最背面へ'];
 
@@ -142,7 +143,7 @@ test.describe('浮くパネル（round2 D14）', () => {
             ['画像', () => clickItem(page, 'i'), [...Z_OPS, 'delete', 'more']],
             ['この版が知らない種類（round2 D2: 重なり順と削除だけ）', () => clickItem(page, 'u'), [...Z_OPS, 'delete', 'more']],
             // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角・色・線の種類（アイコンを外すは角のアイコンのあるフレームだけ）
-            ['フレーム', () => clickFrame(page, 'f'), ['frame-corner', 'frame-color', 'frame-line', 'rename', ...Z_OPS, 'delete', 'more']],
+            ['フレーム', () => clickFrame(page, 'f'), ['frame-corner', 'frame-color', 'frame-line', 'rename', 'delete', 'more']],
             ['リンクカード', () => clickItem(page, 'l'), ['open', 'open-tab', ...Z_OPS, 'delete', 'more']],
             // spec 20261211-0047-canvas-sidepanel-open D1: ファイルのカードにも「新しいタブで開く」（サイドパネルは Notes だけ — このハーネスは VS Code 単体の口）
             ['ファイルのカード', () => clickItem(page, 'd'), ['open', 'open-tab', ...Z_OPS, 'delete', 'more']],
@@ -151,7 +152,7 @@ test.describe('浮くパネル（round2 D14）', () => {
             ['付箋 + 図形', async () => { await clickItem(page, 's'); await clickItem(page, 'p', true); }, ['color', ...Z_OPS, 'delete', 'more']],
             ['付箋 + テキスト', async () => { await clickItem(page, 's'); await clickItem(page, 't', true); }, [...Z_OPS, 'delete', 'more']],
             ['テキスト + 画像', async () => { await clickItem(page, 't'); await clickItem(page, 'i', true); }, [...Z_OPS, 'delete', 'more']],
-            ['付箋 + フレーム', async () => { await clickItem(page, 's'); await clickFrame(page, 'f', true); }, [...Z_OPS, 'delete', 'more']],
+            ['付箋 + フレーム', async () => { await clickItem(page, 's'); await clickFrame(page, 'f', true); }, ['delete', 'more']],
             ['リンクカード 2 枚分（リンクカード + ファイルのカード — 開くは 1 つのときだけ）', async () => { await clickItem(page, 'l'); await clickItem(page, 'd', true); }, [...Z_OPS, 'delete', 'more']],
             ['付箋 + 線', async () => { await clickItem(page, 's'); await clickEdge(page, 'e1', true); }, ['delete', 'more']],
         ];
@@ -184,7 +185,7 @@ test.describe('浮くパネル（round2 D14）', () => {
         await expect(opBtn(page, 'shape')).toHaveAttribute('aria-haspopup', 'true');
         await expect(opBtn(page, 'shape').locator('svg')).toHaveAttribute('data-shape', 'rect');
         await clickFrame(page, 'f');
-        expect(await panelLabels(page)).toEqual(['角', '色', '線の種類', '名前を変える', ...Z_LABELS, '削除', 'ほかの操作']);   // spec 20261211-1911 D2
+        expect(await panelLabels(page)).toEqual(['角', '色', '線の種類', '名前を変える', '削除', 'ほかの操作']);   // spec 20261211-1911 D2・重なり順は無い（20261212-1730 改め 2）
         await clickItem(page, 'l');
         expect(await panelLabels(page)).toEqual(['開く', '新しいタブで開く', ...Z_LABELS, '削除', 'ほかの操作']);
         await clickItem(page, 'd');

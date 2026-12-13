@@ -39,7 +39,7 @@ HEAD `bf96db4` 時点のコードを読んで作った表。動かしての確�
 | ツリー: folder 行 | 単○ 複△ — 対応 (W5)。中央帯（0.25-0.60）= フォルダ内の末尾、上下 = 兄弟。開いたフォルダの子の隙間にも落とせる。複は 対応 (W3, W4)（`notesRegisterFromMdLinksBatch`） | 単○ 複○ — 対応 (W11)。フォルダの見出しにフォーカス = その中の末尾（root と同じ処理） | 単○ 複○ — 対応 (W11)。フォルダの見出しにフォーカス = その中の末尾（root と同じ処理） |
 | ツリー: md 行（中央帯） | 単○ 複○ — 対象 md の末尾にリンク行を追記して元リンク除去。複は 対応 (W3, W4)（`linkMdLinksIntoMdItemBatch`、1 行ずつ選択順） | 単△ 複△ — 対応 (W11)。cmd+v はフォーカス行の後ろに兄弟として登録する（行の中へは入れない = D&D の中央帯と違う） | 単△ 複△ — 対応 (W11)。cmd+v はフォーカス行の後ろに兄弟として登録する（行の中へは入れない = D&D の中央帯と違う） |
 | ツリー: .out 行（中央帯） | 単○ 複○ — root 先頭に page / file node、元リンク除去。複は 対応 (W3, W4)（`importMdLinksIntoOutItemBatch`、選択順） | 単△ 複△ — 対応 (W11)。cmd+v はフォーカス行の後ろに兄弟として登録する（行の中へは入れない = D&D の中央帯と違う） | 単△ 複△ — 対応 (W11)。cmd+v はフォーカス行の後ろに兄弟として登録する（行の中へは入れない = D&D の中央帯と違う） |
-| ツリー: linkedfd 行 | 単○ 複○ — 常に複製（元リンク・実体を残す）。複は 対応 (W3, W4)（`folderViewMoveFromMdBatch`） | 単○ 複○ — 対応 (W11)。その linkedfd の root へ複製（元は残る） | 単○ 複○ — 対応 (W11)。その linkedfd の root へ複製（元は残る） |
+| ツリー: linkedfd 行 | 単○ 複○ — 中央帯 = 常に複製（元リンク・実体を残す）。上下帯は前後に兄弟として登録（隣り合う linkedfd 行の間にも置ける — `isRowIntoZone`）。複は 対応 (W3, W4)（`folderViewMoveFromMdBatch`） | 単○ 複○ — 対応 (W11)。その linkedfd の root へ複製（元は残る） | 単○ 複○ — 対応 (W11)。その linkedfd の root へ複製（元は残る） |
 | ツリー: 普通の file 行 | 単○ 複○ — その前後に兄弟として登録。複は 対応 (W3, W4)（`notesRegisterFromMdLinksBatch`） | 単○ 複○ — 対応 (W11)。行の後ろに兄弟として登録（移動 / 複製の決め方は root と同じ） | 単○ 複○ — 対応 (W11)。行の後ろに兄弟として登録（移動 / 複製の決め方は root と同じ） |
 | OS の Finder / デスクトップ | 単× 複× — DownloadURL・uri-list を積まない。代わりは右クリックの「Export folder」 | 単× 複× — clipboard は文字だけ | 単× 複× |
 | 他の VS Code エディタ | 単× 複× — 標準のアンカー文字だけ（未実測）。standalone の Fractal md の host には `attachMdFileLinkToMd` が無い | 単△ 複△ — テキストエディタには相対リンクの md 文字列。standalone の Fractal md / outliner は複製する | 単△ 複△ — 同上（standalone で同じ dir なら移動） |
@@ -72,11 +72,11 @@ HEAD `bf96db4` 時点のコードを読んで作った表。動かしての確�
 | sidepanel md | 単○ 複○ — page アイコン = subpage リンク（移動、node は残して page を外す）、file アイコン = 📎（移動、葉 node は消える）、linkedfd の md = 複製。複は 対応 (W8)：bullet / page / file アイコンのどこを掴んでも `out-node-assets` を読み `attachOutNodeAssetsToMd` を 1 回（選択順に 1 行 1 リンク、件数ゲート + 集計通知 1 回、添付ごとに host が linkedfd 境界で移動 / 複製を決める）。bullet 単体も同じ経路で添付を運ぶ | 単○ 複○ — 複製 | 単○ 複○ — 対応 (W9)。貼る側が cut を host へ伝え、同じ note = 複製せず実体をそのまま指す（移動。Store の cut は 1 回で消費）、別 note・linkedfd の md = 複製 |
 | sidepanel outliner | －（P2） | －（P2） | －（P2） |
 | linkedfd view | 単－ 複－（P1。受け口のコードはある） | 単○ 複○ — 対応 (W9)：カーソルを置いただけの単一 copy にも `nodeIds` を載せる（複製） | 単○ 複○ — 対応 (W9)：cut にも `nodeIds` と cut の印を載せ、host は Store の nodes から書き出す（境界をまたぐので複製） |
-| ツリー: root / 余白 | 単○ 複○ — 移動。添付のある node を表示順に登録、文字だけの node は残る | 単○ 複○ — 対応 (W11)。`pasteOutlinerClipToTree`：Store の nodes の page / 添付を表示順に複製して登録 | 単○ 複○ — 対応 (W11)。同じ note = 実体をそのまま登録（移動。Store の cut を消費）、別 note・linkedfd = 複製 |
-| ツリー: folder 行 | 単○ 複○ — 対応 (W5)。page / file アイコン・bullet とも中央帯 = フォルダの中、上下 = 兄弟。子の隙間にも file アイコンを落とせる | 単○ 複○ — 対応 (W11)。`pasteOutlinerClipToTree`：Store の nodes の page / 添付を表示順に複製して登録 | 単○ 複○ — 対応 (W11)。同じ note = 実体をそのまま登録（移動。Store の cut を消費）、別 note・linkedfd = 複製 |
+| ツリー: root / 余白 | 単○ 複○ — 移動。添付のある node を表示順に登録、文字だけの node は残る（添付が 1 つも無い drag は受け付けない — 線を出さない。受け手は .out 行・linkedfd 行だけ） | 単○ 複○ — 対応 (W11)。`pasteOutlinerClipToTree`：Store の nodes の page / 添付を表示順に複製して登録 | 単○ 複○ — 対応 (W11)。同じ note = 実体をそのまま登録（移動。Store の cut を消費）、別 note・linkedfd = 複製 |
+| ツリー: folder 行 | 単○ 複○ — 対応 (W5)。page / file アイコン・bullet とも中央帯 = フォルダの中の末尾（page アイコンもほかと同じ `computeExternalDropInsert`）、上下 = 兄弟。開いたフォルダの見出しの帯は見出しの行で測り、下の帯 = 最初の子の前。子の隙間にも file アイコンを落とせる | 単○ 複○ — 対応 (W11)。`pasteOutlinerClipToTree`：Store の nodes の page / 添付を表示順に複製して登録 | 単○ 複○ — 対応 (W11)。同じ note = 実体をそのまま登録（移動。Store の cut を消費）、別 note・linkedfd = 複製 |
 | ツリー: md 行（中央帯） | 単○ 複○ — md の末尾に 1 行ずつリンクを追記（移動） | 単△ 複△ — 対応 (W11)。行の後ろに兄弟として登録（行の中へは入れない） | 単△ 複△ — 対応 (W11)。同上 |
-| ツリー: .out 行（中央帯） | 単○ 複○ — node の部分木を相手の root 先頭へ移動。対応 (W8)：複数選択中のアイコン drag も subtree に選択の根（`nodeIds`）を載せ、bullet と同じ集合が動く（linkedfd 行 / linkedfd view も同じ） | 単△ 複△ — 対応 (W11)。行の後ろに兄弟として登録（行の中へは入れない） | 単△ 複△ — 対応 (W11)。同上 |
-| ツリー: linkedfd 行 | 単○ 複○ — 書き出し（複製）。元の .out は変えない | 単○ 複○ — 対応 (W9, W11)。その linkedfd の root へ書き出し（複製） | 単○ 複○ — 対応 (W9, W11)。Store の nodes から書き出し（複製） |
+| ツリー: .out 行（中央帯） | 単○ 複○ — node の部分木を相手の root 先頭へ移動。対応 (W8)：複数選択中のアイコン drag も subtree に選択の根（`nodeIds`）を載せ、bullet と同じ集合が動く（linkedfd 行 / linkedfd view も同じ）。上下帯は普通の file 行と同じく前後に兄弟として登録するので、隣り合う 2 つの .out 行の間にも置ける（`isRowIntoZone`。添付の無い文字だけの node は置く物が無いので行の全域 = 移動） | 単△ 複△ — 対応 (W11)。行の後ろに兄弟として登録（行の中へは入れない） | 単△ 複△ — 対応 (W11)。同上 |
+| ツリー: linkedfd 行 | 単○ 複○ — 中央帯 = 書き出し（複製）。元の .out は変えない。上下帯は前後に兄弟として登録（添付の無い文字だけの node は行の全域 = 書き出し） | 単○ 複○ — 対応 (W9, W11)。その linkedfd の root へ書き出し（複製） | 単○ 複○ — 対応 (W9, W11)。Store の nodes から書き出し（複製） |
 | ツリー: 普通の file 行 | 単○ 複○ — 前後に兄弟として登録（移動） | 単○ 複○ — 対応 (W11)。`pasteOutlinerClipToTree`：Store の nodes の page / 添付を表示順に複製して登録 | 単○ 複○ — 対応 (W11)。同じ note = 実体をそのまま登録（移動。Store の cut を消費）、別 note・linkedfd = 複製 |
 | OS の Finder | 単× 複× | 単× 複× | 単× 複× |
 | 他の VS Code エディタ | 単× 複× | 単△ 複△ — node の文字だけ（タブ字下げ） | 単△ 複△ — 同上 |
@@ -100,7 +100,7 @@ HEAD `bf96db4` 時点のコードを読んで作った表。動かしての確�
 | ツリー: root / 余白 | 単○ 複○ — note へ複製して登録（フォルダも再帰で） | 単○ 複○ — 対応 (W11)。ツリーの cmd+v = note へ複製して登録（D&D と同じ入口）。ツリーにフォーカスがある paste は linkedfd view が受けない（誤配送を直した） | 単× 複×（仕様） |
 | ツリー: folder 行 | 単○ 複○ — 中央帯 = フォルダ内の末尾、上下 = 兄弟（複製） | 単○ 複○ — 対応 (W11)。見出しにフォーカス = その中 | 単× 複× |
 | ツリー: md 行（中央帯） | 単○ 複○ — 対象 md に追記（複製）。フォルダは除外して 1 回通知。件数ゲートは 対応 (W7)（md 本文と同じ `folderViewMoveIntoMdBatch` を通す） | 単△ 複△ — 対応 (W11)。行の後ろに兄弟として複製（行の中へは入れない） | 単× 複× |
-| ツリー: .out 行 | 単○ 複○ — root 先頭へ取り込む（複製、フォルダは node の木） | 単△ 複△ — 対応 (W11)。行の後ろに兄弟として複製（行の中へは入れない） | 単× 複× |
+| ツリー: .out 行 | 単○ 複○ — 中央帯 = root 先頭へ取り込む（複製、フォルダは node の木）。上下帯は前後に兄弟として複製（隣り合う .out 行の間にも置ける） | 単△ 複△ — 対応 (W11)。行の後ろに兄弟として複製（行の中へは入れない） | 単× 複× |
 | ツリー: linkedfd 行 | 単○ 複○ — 対応 (W12)。中央帯 = その linkedfd の root（別の linkedfd = 複製、同じ linkedfd = 移動）。上下帯は従来どおり note ツリーの兄弟として複製 | 単○ 複○ — 対応 (W11, W12)。別の linkedfd = 複製、同じ linkedfd = その中で複製 | 単× 複× |
 | ツリー: 普通の file 行 | 単○ 複○ — 前後に兄弟として複製 | 単○ 複○ — 対応 (W11)。行の後ろに兄弟として複製 | 単× 複× |
 | OS の Finder | 単× 複× | 単× 複× — 文字だけ | 単× 複× |

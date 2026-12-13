@@ -104,6 +104,11 @@ window.__createSidePanelBridgeMethods = function(postFn) {
         sidePanelOpenLink: function(href, sidePanelFilePath) {
             postFn({ type: 'sidePanelOpenLink', href: href, sidePanelFilePath: sidePanelFilePath });
         },
+        // サイドパネルの md のリンクの Cmd/Ctrl+Shift+クリック（新しいタブ — ADRL-0112）。host はリンクを sidePanelFilePath（その md）から解き、
+        // メインペインの md の新しいタブと同じ開き方をする。openLinkInTab（ヘッダーの「タブで開く」の絶対パスの口）とは別の口
+        sidePanelOpenLinkInTab: function(href, sidePanelFilePath) {
+            postFn({ type: 'sidePanelOpenLinkInTab', href: href, sidePanelFilePath: sidePanelFilePath });
+        },
         notifySidePanelClosed: function() {
             postFn({ type: 'sidePanelClosed' });
         },

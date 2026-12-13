@@ -18,7 +18,13 @@ class SidePanelHostBridge {
     reportFocus() {}
     reportBlur() {}
     openLink(href) { this._mainHost.sidePanelOpenLink(href, this.filePath); }
-    openLinkInTab(href) { this._mainHost.openLinkInTab(href); }
+    // md のリンクの Cmd/Ctrl+Shift+クリック（新しいタブ — ADRL-0112）: openLink と同じく、この md（this.filePath）を付けて送り、host がそこから解く。
+    // _mainHost.openLinkInTab はヘッダーの「タブで開く」の絶対パスの口 — 相対の href（[[aaa]](1797146601071.md)・files/…）を渡すと
+    // メインの document・作業フォルダから解かれ、「File not found」・別のファイルになっていた（2026-12-13）。口の無い host はサイドパネルで開く
+    openLinkInTab(href) {
+        if (typeof this._mainHost.sidePanelOpenLinkInTab === 'function') { this._mainHost.sidePanelOpenLinkInTab(href, this.filePath); return; }
+        this._mainHost.sidePanelOpenLink(href, this.filePath);
+    }
     copyImageToClipboard(absPath) { this._mainHost.copyImageToClipboard(absPath); }
     openImageInNewTab(absPath) { this._mainHost.openImageInNewTab(absPath); }
     openDrawioExternal(absPath) { if (this._mainHost.openDrawioExternal) this._mainHost.openDrawioExternal(absPath); }
@@ -1467,8 +1473,8 @@ class EditorInstance {
      * D7: キャンバスのリンク（`[[題]](x.canvas)`・ふつうのリンク・In-App のキャンバスのリンク）を開く。キャンバスを開く口（openCanvasAttachment —
      * Notes のメインペイン・サイドパネル）があれば、この editor の md（サイドパネルならその md）から解いて今のタブ / 新しいタブ。口の無い面（VS Code
      * 単体の md エディタ・outliner のサイドパネル）はキャンバスがいつも VS Code のタブ（canvas のエディタ）で開くので、今のタブと新しいタブは同じ
-     * openLink（サイドパネルではその md から解く sidePanelOpenLink）。openLinkInTab へは渡さない（サイドパネルの openLinkInTab はヘッダーの
-     * 「タブで開く」の絶対パスの口 — 相対の href を渡すと別のファイルを開いた。2026-12-13 レビュー）
+     * openLink（サイドパネルではその md から解く sidePanelOpenLink）。2026-12-13 レビュー: 前はサイドパネルの openLinkInTab が md のパスを付けずに
+     * ヘッダーの「タブで開く」の絶対パスの口へ渡し、相対の href が別のファイルを開いた（今はほかのリンクも sidePanelOpenLinkInTab でその md から解く）
      */
     function openCanvasHref(href, newTab) {
         if (host && typeof host.openCanvasAttachment === 'function') { host.openCanvasAttachment(href, !!newTab, canvasEmbedFromPath()); return; }

@@ -210,6 +210,11 @@ export interface NotesPlatformActions {
     saveSidePanelFile(filePath: string, content: string): Promise<void>;
     /** サイドパネルのリンクを処理 */
     handleSidePanelOpenLink(href: string, sidePanelFilePath: string): void;
+    /**
+     * サイドパネルの md のリンクの Cmd/Ctrl+Shift+クリック（新しいタブ）。リンクは sidePanelFilePath（その md）から解き、メインペインの md の
+     * 新しいタブ（notesMdOpenLinkInTab）と同じ開き方をする（見出し `#…` だけはサイドパネルの中で動く）
+     */
+    handleSidePanelOpenLinkInTab?(href: string, sidePanelFilePath: string): void;
     /** サイドパネルファイルをテキストエディタで開く */
     handleSidePanelOpenInTextEditor?(sidePanelFilePath: string): void;
     /** サイドパネルが閉じられた */
@@ -1604,6 +1609,14 @@ export async function handleNotesMessage(
 
         case 'sidePanelOpenLink':
             platform.handleSidePanelOpenLink(message.href, message.sidePanelFilePath);
+            break;
+
+        // サイドパネルの md のリンクの Cmd/Ctrl+Shift+クリック（SidePanelHostBridge.openLinkInTab → 共有 factory）。
+        // その md（sidePanelFilePath）が無ければ解く基準が無いので開かない（openLinkInTab の絶対パスの口へは落とさない）
+        case 'sidePanelOpenLinkInTab':
+            if (typeof message.href === 'string' && message.href && typeof message.sidePanelFilePath === 'string' && message.sidePanelFilePath) {
+                platform.handleSidePanelOpenLinkInTab?.(message.href, message.sidePanelFilePath);
+            }
             break;
 
         case 'sidePanelOpenInTextEditor':

@@ -4194,6 +4194,10 @@ var Outliner = (function() {
                 forwardTableSelKeyToRow(e);
                 return;
             }
+            // outline の列の Cmd+/（Windows・Linux は Ctrl+/ — e.key の '/' だけで見る。通常の outliner と同じ）: 編集中と同じく行の
+            // handleNodeKeydown へ（通常の outliner と同じ — page・添付 = サイドパネル / キャンバス = 新しいタブ / どれも無い node は何もしない:
+            // page を作らない・キーはそこが外へ通す — ユーザー依頼 2026-12-13）。ほかの列の Cmd+/ は今どおり document へ
+            if (kind === 'outline' && !e.altKey && !e.shiftKey && key === '/') { forwardTableSelKeyToRow(e); return; }
             return;   // ほか（Cmd+] / Cmd+F / Cmd+N など）は document の keydown へ
         }
         if (e.altKey) return;
@@ -10558,7 +10562,8 @@ var Outliner = (function() {
         // 開く（マインドマップ・キャンバスの Cmd+/ と同じキー。page = openPage = サイドパネルの md・ファイル = openAttachedFileFromNode = Fractal の
         // ビューアで見られるものはサイドパネルのビューア — Cmd+Enter と同じ開き方）。Cmd+Enter と違って page を作らない。どちらも無い node では
         // 何もしない（キーは外へ通す — L-20261202-key-routing-across-panes）。押し続けた repeat はキーを止めるだけで開き直さない（開くたびに
-        // サイドパネルの md を読み直して作り直し、戻る履歴を消していた）
+        // サイドパネルの md を読み直して作り直し、戻る履歴を消していた）。データベースモードの outline の列も同じ（編集中 = この keydown・
+        // 選択モード = 受け口の onTableSelKeydown から forwardTableSelKeyToRow でここへ — ユーザー依頼 2026-12-13）
         if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === '/') {   // e.key だけ（md のアクションパレットと同じ — e.code は配列で別の字）
             // spec 20261208-1235-canvas-as-attachment D7: キャンバスのノード = 新しいタブで開く（キャンバスはサイドパネルで開けない — 今の画面を
             // 残して開く代わり）。page と同じく repeat は開き直さない

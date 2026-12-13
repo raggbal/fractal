@@ -11,8 +11,9 @@
  * - CFS-AC-4（D5）: 選んだ所の画像（保存の SVG・コピーの PNG）でも、フレームの色・角・線の種類・角のアイコンで描く
  * - spec 20261212-1730-canvas-zorder-step-frame-fill で改めた所（このファイルの今までの test の期待も直した）: 色は付箋と同じ 20 色（D4 — 9 色の
  *   並びの期待をパレットの全部に）・中の色は地の色と 12% で混ぜた不透明な色（D1 — 色の 12% の rgba の期待を、地の色から数えた色に）・浮くパネル /
- *   右クリックに重なり順（D2 / D3 — 操作の並びの期待に 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）・「フレームにする」のフレームはそのレイヤーの
- *   一番奥（D4 — 並びの期待）。新しい確かめは CZF-AC-1 / CZF-AC-3（このファイルの最後）
+ *   右クリックに重なり順（D2 / D3 — 操作の並びの期待に 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ。2026-12-13 の改め 2 でフレームには出さなくなった —
+ *   操作の並びの期待から外した）・「フレームにする」のフレームはそのレイヤーの一番奥（D4 — 並びの期待）。新しい確かめは CZF-AC-1 / CZF-AC-3（この
+ *   ファイルの最後）
  * - 2026-12-11 レビューの直し（名前に「2026-12-11 レビュー」）: 「ほかの色…」は undo・選び直しで終わる（CFS-AC-2）・押した状態の透明 / ほかの色… /
  *   元に戻すの丸は見本のまま（CFS-AC-2）・パレットに無い色名は color の色で描く（CFS-AC-2）・ロックのレイヤーの角のアイコンの上で付箋を作らない
  *   （CFS-AC-3）・淡い色はほかの色があれば後回し（CFS-AC-3 — 自作の pale-heavy.svg）
@@ -176,13 +177,13 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         // 1 つ: 角・色・線の種類・名前を変える（アイコンが無いので「アイコンを外す」は出さない）
         await labelEl(page, 'f').click();
         await expect(panel(page)).toBeVisible();
-        // spec 20261212-1730 D2 / D3: 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）も
-        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', ...Z, 'delete', 'more']);
-        expect(await panelLabels(page)).toEqual(['角', '色', '線の種類', '名前を変える', '最前面へ', '1 つ前へ', '1 つ後ろへ', '最背面へ', '削除', 'ほかの操作']);
+        // spec 20261212-1730 2026-12-13 の改め 2: フレームには重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）を出さない（前の期待: D2 / D3 で出す）
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'delete', 'more']);
+        expect(await panelLabels(page)).toEqual(['角', '色', '線の種類', '名前を変える', '削除', 'ほかの操作']);
         // 2 つ（Shift で g を足す）: 角・色・線の種類は全部に（名前は 1 つのときだけ）
         await labelEl(page, 'g').click({ modifiers: ['Shift'] });
         expect((await selection(page)).items).toEqual(['f', 'g']);
-        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', ...Z, 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'delete', 'more']);
 
         // 角: 角丸（今 — 印）/ 直角 → 直角
         await opBtn(page, 'frame-corner').click();
@@ -303,8 +304,8 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         await labelEl(page, 'f').click({ button: 'right' });
         await expect(ctxMenu(page)).toBeVisible();
         expect((await selection(page)).items).toEqual(['f']);
-        // spec 20261212-1730 D2 / D3: 最後に重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）
-        expect(await menuIds(page)).toEqual(['frame-corner-round', 'frame-corner-square', 'frame-line-dashed', 'frame-line-solid', 'frame-color', 'frame-unicon', 'place-link', 'copy-image', 'save-image', ...Z]);
+        // spec 20261212-1730 2026-12-13 の改め 2: フレームには重なり順を出さない（前の期待: D2 / D3 で最後に 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）
+        expect(await menuIds(page)).toEqual(['frame-corner-round', 'frame-corner-square', 'frame-line-dashed', 'frame-line-solid', 'frame-color', 'frame-unicon', 'place-link', 'copy-image', 'save-image']);
         await expect(ctxMenu(page).locator('.canvas-context-menu-header')).toHaveText(['角', '線の種類']);
         await expect(ctxMenu(page).locator('[data-canvas-menu="frame-corner-round"]')).toHaveAttribute('aria-checked', 'true');
         await ctxMenu(page).locator('[data-canvas-menu="frame-corner-square"]').click();
@@ -579,9 +580,9 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         expect(Math.abs(bb.width - 32 * v.scale)).toBeLessThan(0.6);
         expect(Math.abs(bb.height - 32 * v.scale)).toBeLessThan(0.6);
         expect((await selection(page)).items).toEqual(['sub']);
-        // 浮くパネルはフレームのもの（角のアイコンがあるので「アイコンを外す」も）
+        // 浮くパネルはフレームのもの（角のアイコンがあるので「アイコンを外す」も。重なり順は無い — spec 20261212-1730 2026-12-13 の改め 2）
         await expect(panel(page)).toBeVisible();
-        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', ...Z, 'layer', 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', 'layer', 'delete', 'more']);
         // 1 回の undo で元のアイコンに戻る（中身がそのまま同じ）
         await undo(page);
         expect(await doc(page)).toEqual(original);

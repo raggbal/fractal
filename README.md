@@ -494,6 +494,8 @@ Like a spreadsheet, every cell is first **selected** (frame, no caret) and then 
 | `←/→/↑/↓` while editing | Move to the next cell at the cell edge (first / last line, start / end); the next cell opens in edit mode |
 | `Tab` / `Shift+Tab` | Next / previous cell |
 | `Cmd+B` / `Cmd+I` / `Cmd+E` | Inline formatting in text columns |
+| `Cmd+Enter` (outliner column, selected or editing) | Same as Outliner mode: open the page (creates one if missing) |
+| `Cmd+/` (outliner column, selected or editing) | Same as Outliner mode: open the page or the attached file in the side panel (never creates a page; a canvas opens in a new tab) |
 
 Date columns: type digits (`20261106` → `2026-11-06`) or use the calendar / clock buttons.
 

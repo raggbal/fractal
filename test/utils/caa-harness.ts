@@ -19,7 +19,9 @@ import * as path from 'path';
 import { pathToFileURL, fileURLToPath } from 'url';
 
 export const REPO = path.resolve(__dirname, '../..');
-export const SRC = process.env.CAA_SRC ? path.resolve(process.env.CAA_SRC) : path.join(REPO, 'src');
+// realpath: require.cache の key は実パス（macOS の /tmp → /private/tmp）。SRC が symlink を含むと makeProviderHost の cache の掃除
+//（key.startsWith(SRC)）が効かず、前のテストの module（前の vscode の stub に結び付いたもの）を使い回していた
+export const SRC = process.env.CAA_SRC ? fs.realpathSync(path.resolve(process.env.CAA_SRC)) : path.join(REPO, 'src');
 export const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 
 const dirs: string[] = [];
@@ -33,8 +35,12 @@ export function cleanupTmp(): void {
 }
 export function sleep(ms: number): Promise<void> { return new Promise((r) => setTimeout(r, ms)); }
 
-/** 本物の NotesEditorProvider を vscode の stub の上で起動する */
-export function makeProviderHost(root: string): any {
+/**
+ * 本物の NotesEditorProvider を vscode の stub の上で起動する。
+ * opts.webviewUri = webview の asWebviewUri の形（省略 = 'vscode-resource://' + fsPath。本番と同じ形 — https://file%2B.vscode-resource.vscode-cdn.net… —
+ * にすると、editor.js の cleanImageSrc が画像の絶対パスへ戻せる。sidepanel-md-links-matrix.spec.ts）
+ */
+export function makeProviderHost(root: string, opts?: { webviewUri?: (fsPath: string) => string }): any {
     const D = { dispose: () => undefined };
     const uri = (p: string): any => ({
         fsPath: p, path: p, scheme: 'file', toString: () => pathToFileURL(p).href,
@@ -46,7 +52,7 @@ export function makeProviderHost(root: string): any {
     const docs = new Map<string, any>();
     const webview = {
         html: '', options: {}, cspSource: 'vscode-resource:',
-        asWebviewUri: (u: { fsPath: string }) => ({ fsPath: u.fsPath, toString: () => 'vscode-resource://' + u.fsPath }),
+        asWebviewUri: (u: { fsPath: string }) => ({ fsPath: u.fsPath, toString: () => (opts && opts.webviewUri ? opts.webviewUri(u.fsPath) : 'vscode-resource://' + u.fsPath) }),
         postMessage: (m: any) => {
             if (m && m.type === 'notesFlushPendingSaves') {
                 setTimeout(() => { void h.onMessage?.({ type: 'notesPendingSavesFlushed', requestId: m.requestId }); }, 10);
@@ -61,6 +67,7 @@ export function makeProviderHost(root: string): any {
         webview, active: true, visible: true, viewColumn: 1, title: '',
         onDidDispose: () => D, onDidChangeViewState: () => D, reveal: () => undefined, dispose: () => undefined,
     };
+    h.panel = panel;   // VS Code 単体の provider（resolveCustomTextEditor）に渡す panel（Notes は createWebviewPanel が同じものを返す）
     h.vscode = {
         Uri: {
             file: uri,
@@ -220,11 +227,11 @@ export interface NotesEnv {
 /**
  * note を作り（setup が中身を書く — 台帳は NotesFileManager で）、provider で開き、webview を初期化する。open = 最初に開くファイル
  */
-export async function bootNotes(page: Page, opts: { noteName?: string; setup: (note: string, NFM: any) => void; open?: (note: string) => string; viewport?: { width: number; height: number } }): Promise<NotesEnv> {
+export async function bootNotes(page: Page, opts: { noteName?: string; setup: (note: string, NFM: any) => void; open?: (note: string) => string; viewport?: { width: number; height: number }; webviewUri?: (fsPath: string) => string }): Promise<NotesEnv> {
     const root = tmp('caa-ui-');
     const note = path.join(root, opts.noteName || 'Note');
     fs.mkdirSync(note, { recursive: true });
-    const h = makeProviderHost(root);
+    const h = makeProviderHost(root, { webviewUri: opts.webviewUri });
     const { NotesFileManager } = h.load(path.join(SRC, 'shared', 'notes-file-manager'));
     const CM = h.load(path.join(SRC, 'shared', 'canvas-model.js'));
     opts.setup(note, NotesFileManager);

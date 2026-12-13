@@ -4,7 +4,7 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import { getOutlinerWebviewContent, getBrokenOutlinerHtml, classifyOutlinerContent } from './outlinerWebviewContent';
 import { runExportBundle, runExportOutlinerNodesBundle } from './shared/export-bundle-host';
-import { revealMdLinkTarget, runExportMdSelectionBundle, runExportMdSelectionFolder } from './shared/md-link-actions-host';
+import { revealMdLinkTarget, runExportMdSelectionBundle, runExportMdSelectionFolder, openMdLinkInVscodeTab } from './shared/md-link-actions-host';
 import { t, getWebviewMessages, initLocale } from './i18n/messages';
 import { SidePanelManager } from './shared/sidePanelManager';
 import { recordSelfWrite, isRecentSelfWrite, clearSelfWrites } from './shared/self-write-registry';
@@ -1276,6 +1276,18 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                     case 'sidePanelOpenLink':
                         await sidePanel.handleOpenLink(message.href, message.sidePanelFilePath);
                         break;
+
+                    // サイドパネルの md のリンクの Cmd/Ctrl+Shift+クリック（SidePanelHostBridge.openLinkInTab）: VS Code の md エディタのリンクと同じ
+                    // 開き方（正典 openMdLinkInVscodeTab — md = Fractal の md エディタのタブ・📎 = ビューアのタブ / OS）で、リンクはサイドパネルの md から
+                    // 解く（前は openLinkInTab = ヘッダーの「タブで開く」の絶対パスの口に落ち、相対の href を Uri.file(href) で開いていた — 2026-12-13）
+                    case 'sidePanelOpenLinkInTab': {
+                        const spFrom = typeof message.sidePanelFilePath === 'string' ? message.sidePanelFilePath : '';
+                        if (!spFrom || typeof message.href !== 'string') { break; }
+                        openMdLinkInVscodeTab(message.href, vscode.Uri.file(spFrom), (anchor) => {
+                            webviewPanel.webview.postMessage({ type: 'sidePanelMessage', data: { type: 'scrollToAnchor', anchor } });
+                        });
+                        break;
+                    }
 
                     case 'sidePanelNavigateBack':
                         await sidePanel.navigateBack(message.sidePanelFilePath || '');

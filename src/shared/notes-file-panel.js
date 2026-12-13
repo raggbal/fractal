@@ -1625,10 +1625,44 @@ var notesFilePanel = (function() {
         return true;
     }
 
+    /**
+     * 2026-12-13（ツリーの D&D の対応表の監査）: 行の上・中・下の帯を測る要素。仮想フォルダは**見出しの行**
+     *（drop の相手 = `[data-item-id]` の wrapper は開いていると子の行も含むので、子の数で帯がずれ、開いたフォルダの見出しの真ん中が
+     * 「フォルダの前」の線になっていた — 子が 3 つ以上なら見出しのどこでもフォルダの中へ入れられなかった）
+     */
+    function dropZoneElOf(targetEl) {
+        if (targetEl && targetEl.classList && targetEl.classList.contains('file-panel-folder')) {
+            return targetEl.querySelector(':scope > .file-panel-folder-header') || targetEl;
+        }
+        return targetEl;
+    }
+    /** 帯の位置（0 = 行の上端 / 1 = 下端）。仮想フォルダは見出しの行で測る（dropZoneElOf） */
+    function dropZoneRatio(targetEl, clientY) {
+        var rect = dropZoneElOf(targetEl).getBoundingClientRect();
+        return rect.height ? (clientY - rect.top) / rect.height : 0;
+    }
+    /**
+     * 開いていて子のある仮想フォルダの最初の子の行（無ければ null）。その見出しの下の帯（> 0.60）= 見出しと最初の子の間なので、
+     * 線は「最初の子の前」（フォルダの中の先頭）。旧: 「フォルダの後ろ」の線が子をすべて越えたフォルダの下端に出ていた
+     */
+    function firstChildOfOpenFolder(targetEl) {
+        if (!targetEl || !targetEl.classList || !targetEl.classList.contains('file-panel-folder') || targetEl.classList.contains('collapsed')) { return null; }
+        var ch = targetEl.querySelector(':scope > .file-panel-folder-children');
+        for (var c = ch ? ch.firstElementChild : null; c; c = c.nextElementSibling) {
+            if (c.classList && c.classList.contains('file-panel-drop-line')) { continue; }
+            if (c.dataset && c.dataset.itemId) { return c; }
+        }
+        return null;
+    }
+
     // 外部 drop / subpage / out-node-file / md-filelink の drop 位置 → 兄弟挿入 {parentId, index} 解決。
     function computeSiblingInsert(targetEl, e) {
-        var rect = targetEl.getBoundingClientRect();
-        var ratio = rect.height ? (e.clientY - rect.top) / rect.height : 0;
+        var ratio = dropZoneRatio(targetEl, e.clientY);
+        // 2026-12-13: 開いたフォルダの見出しの下の帯 = 最初の子の前（dragover の線と同じ — firstChildOfOpenFolder）
+        if (ratio >= 0.5) {
+            var firstKid = firstChildOfOpenFolder(targetEl);
+            if (firstKid) { return { parentId: targetEl.dataset.folderId || targetEl.dataset.itemId, index: 0 }; }
+        }
         var parentId = targetEl.dataset.parentId || null;
         var sib = getChildIdsOfParent(parentId);
         var idx = sib.indexOf(targetEl.dataset.itemId);
@@ -1639,12 +1673,12 @@ var notesFilePanel = (function() {
     /**
      * W5: 外部 payload（md の subpage / 📎、outliner の file / 添付、linkedfd のエントリ、外部ファイル）の
      * item 上 drop 位置。仮想フォルダ行の中央帯（0.25-0.60 — dragover の「フォルダの中」表示と同じ帯）=
-     * フォルダ内末尾、それ以外 = 兄弟挿入（computeSiblingInsert）。全ての外部 payload がこの 1 つを通る。
+     * フォルダ内末尾、それ以外 = 兄弟挿入（computeSiblingInsert）。全ての外部 payload がこの 1 つを通る
+     *（2026-12-13: outliner の 📄 アイコン = Feature B もここを通す — 旧はフォルダの中の先頭で、ほかの外部 payload と食い違っていた）。
      */
     function computeExternalDropInsert(targetEl, e) {
         if (targetEl.dataset.itemType === 'folder' || targetEl.classList.contains('file-panel-folder-header')) {
-            var rect = targetEl.getBoundingClientRect();
-            var ratio = rect.height ? (e.clientY - rect.top) / rect.height : 0;
+            var ratio = dropZoneRatio(targetEl, e.clientY);
             if (ratio >= 0.25 && ratio <= 0.60) {
                 var folderId = targetEl.dataset.folderId || targetEl.dataset.itemId;
                 return { parentId: folderId, index: getChildIdsOfParent(folderId).length };
@@ -1809,6 +1843,39 @@ var notesFilePanel = (function() {
         } catch (err) {
             return null;
         }
+    }
+
+    /**
+     * 2026-12-13: 外から来た drag がツリーに置ける物を運ぶか（ツリーの行の前後・余白・フォルダの中へ兄弟として登録できる）。
+     * outliner の添付 payload / 📄・📎 アイコン、md のリンク（subpage・📎・キャンバスの絵のカード・範囲選択の複数）、linkedfd view のエントリ。
+     * 置けないのは outliner の添付の無い node の subtree だけの drag（文字だけの node — 余白・md 行の上下帯に落としても何も起きない）
+     */
+    function carriesTreeItem(e) {
+        return isOutNodeAssetsDrag(e) || isOutNodePageDrag(e) || isOutNodeFileDrag(e)
+            || isMdSubpageDrag(e) || isMdFileLinkDrag(e) || isFolderViewEntryDrag(e);
+    }
+    /**
+     * 2026-12-13: ツリーに置ける物の無い outliner の drag（添付の無い node の subtree だけ・複数選択でも添付が 1 つも無い）。
+     * 受け手は `.out` 行（その outliner へ移す）と linkedfd 行（書き出す）だけ — ほかの行では受け付けない（線・青・黄色を出さない）。
+     * 旧: md・file・キャンバスの行の上下帯に線、フォルダの中に青、md 行の中央に黄色が出るのに、落としても何も起きなかった
+     *（host は添付の無い node から何も集めない）。キャンバスのアイコンの payload は添付 payload と一緒に積まれる（outliner.js setIconAssetsPayload）
+     */
+    function isPlainOutlinerDrag(e) {
+        return !dragItemId && isOutNodeSubtreeDrag(e) && !carriesTreeItem(e) && !isOutNodeCanvasDrag(e)
+            && !isExternalFilesDrag(e) && !isVscodeUriListDrag(e);
+    }
+    /**
+     * 2026-12-13（ユーザー報告: outliner のノードのファイルをツリーへ運ぶと、隣り合う 2 つの `.out` 行の間に線が出ず、そこへ落とせない）:
+     * 外から来た drag（outliner のノード・md のリンク・linkedfd view のエントリ）を `.out` 行・linkedfd 行に落としたとき、「行の中」
+     *（その outliner へ移す・取り込む / その linkedfd へ送る）の帯か。dragover の受け手ゾーン（黄色）と drop（dispatchExternalPayloadOnOutOrMdItem）が
+     * **この 1 つ**を使う（線 = 実 drop）。
+     * - ツリーに置ける物を運ぶ drag（carriesTreeItem）→ 中央帯（0.25–0.75）だけ。上下帯は行の前後の線 → 兄弟として登録（md の行と同じ帯）
+     * - 置ける物が無い drag（isPlainOutlinerDrag）→ 行の全域のまま（前後に置く物が無い）
+     * 旧: outliner 発は `.out` 行・linkedfd 行の全域（FR-TGT-01 / 裁定 R20・R25）、md のリンクは linkedfd 行の全域（R26）、linkedfd view の
+     * エントリは `.out` 行の全域（R24 / R28）。隣り合う 2 行の境目がどちらかの行の中になり、線が出ず、その間に置けなかった
+     */
+    function isRowIntoZone(e, ratio) {
+        return !carriesTreeItem(e) || (ratio >= 0.25 && ratio <= 0.75);
     }
 
     // FR-T01 (sprint 20260805-124854): Finder / VS Code Explorer からの外部ファイル D&D 判定。
@@ -2117,10 +2184,10 @@ var notesFilePanel = (function() {
      *
      * | 送り手 | → `.out` item | → md item（中央帯 25–75%） |
      * |---|---|---|
-     * | outliner node（subtree / page アイコン / file アイコン。複数可） | node（subtree）ごとその outliner へ move（item 全域・従来 TC-NM-11 の契約） | 添付を md へリンク化（page → subpage / file → 📎 / 画像）+ node から外す |
+     * | outliner node（subtree / page アイコン / file アイコン。複数可） | node（subtree）ごとその outliner へ move（isRowIntoZone の帯 = ツリーに置ける物を運ぶ drag は中央帯・添付の無い subtree だけの drag は item 全域 = TC-NM-11） | 添付を md へリンク化（page → subpage / file → 📎 / 画像）+ node から外す |
      * | md editor の subpage / 📎 リンク | 中央帯: page / file node として root 先頭へ | リンクを対象 md へ移す |
      *
-     * 上記に当たらないとき（md item の上下帯 / 中央帯以外の md リンク 等）は false を返し、従来の経路
+     * 上記に当たらないとき（`.out` / md item の上下帯 / 中央帯以外の md リンク 等）は false を返し、従来の経路
      *（添付 → 兄弟 item 登録 / Feature B / 兄弟挿入）に落ちる。
      * @returns handled
      */
@@ -2138,12 +2205,13 @@ var notesFilePanel = (function() {
         var fileP = isOutNodeFileDrag(e) ? readOutNodeFilePayload(e) : null;
         var canvasP = isOutNodeCanvasDrag(e) ? readOutNodeCanvasPayload(e) : null;   // spec 20261208-1235 D8
         var nodeRef = subtree || pageP || fileP || canvasP;   // outliner 発（{ outFileKey, nodeId }）
-        // ── 2026-09-05 R24/R28: linkedfd の entry → tree の .out 行（全域）= その outliner へ / md 行（中央帯）= その md へ移す ──
+        // ── 2026-09-05 R24/R28: linkedfd の entry → tree の .out 行 = その outliner へ / md 行（中央帯）= その md へ移す ──
+        //（2026-12-13: .out 行も中央帯だけ — isRowIntoZone。旧は全域で、隣り合う .out 行の間に線が出ず置けなかった。上下帯は兄弟として登録）
         var fvP = isFolderViewEntryDrag(e) ? readFolderViewEntryPayload(e) : null;
         if (fvP && fvP.folderLinkId !== undefined) {
             var fvItems = window.__batchPayload.extractBatchItems(fvP);
             var fvLink = fvP.folderLinkId || (fvItems[0] && fvItems[0].folderLinkId);
-            if (ext === 'out' && fvLink) {
+            if (ext === 'out' && isRowIntoZone(e, ratio) && fvLink) {
                 clearAllDragOver(); removeDropIndicator();
                 var relAll = fvItems.filter(function (it) { return it && it.relPath !== undefined; }).map(function (it) { return it.relPath; });
                 if (relAll.length > 0 && typeof bridge.sendFolderViewToOutliner === 'function') {
@@ -2179,8 +2247,9 @@ var notesFilePanel = (function() {
             return false;   // linkedfd 行の上下帯は従来（FR-FLV-20 の tree 登録）
         }
         if (nodeRef && nodeRef.outFileKey && nodeRef.nodeId) {
-            // ── 2026-09-05 R25: outliner node → tree の linkedfd 行（全域）= 「linkedfd に送る」（root へ export） ──
-            if (ext === 'folder') {
+            // ── 2026-09-05 R25: outliner node → tree の linkedfd 行 = 「linkedfd に送る」（root へ export） ──
+            //（2026-12-13: 帯は isRowIntoZone — ツリーに置ける物を運ぶ drag は中央帯だけ。添付の無い subtree だけの drag は全域のまま）
+            if (ext === 'folder' && isRowIntoZone(e, ratio)) {
                 clearAllDragOver(); removeDropIndicator();
                 var mvF = { outFileKey: nodeRef.outFileKey, nodeId: nodeRef.nodeId };
                 var idsF = (subtree && Array.isArray(subtree.nodeIds)) ? subtree.nodeIds
@@ -2189,7 +2258,9 @@ var notesFilePanel = (function() {
                 if (typeof bridge.sendOutNodesToFolderLinkFromDrop === 'function') { bridge.sendOutNodesToFolderLinkFromDrop(mvF, targetId, ''); }
                 return true;
             }
-            if (ext === 'out') {
+            // 2026-12-13: 帯は isRowIntoZone（ツリーに置ける物を運ぶ drag は中央帯だけ。上下帯は false で返し、
+            // 呼び出し側の兄弟登録（添付の道 / Feature B / file アイコンの道）へ — dragover の前後の線と同じ位置）
+            if (ext === 'out' && isRowIntoZone(e, ratio)) {
                 clearAllDragOver(); removeDropIndicator();
                 // 自分自身の .out への drop は no-op（同一 outliner 内は tree D&D が担う）
                 if (!targetOutPath || nodeRef.outFileKey === targetOutPath) { return true; }
@@ -2200,7 +2271,8 @@ var notesFilePanel = (function() {
                 if (typeof bridge.notesMoveOutNodeSubtreeIntoOut === 'function') { bridge.notesMoveOutNodeSubtreeIntoOut(mv, targetOutPath); }
                 return true;
             }
-            if (ext === 'md' && center) {
+            // 2026-12-13: 添付の無い node の drag（isPlainOutlinerDrag）は md 行に運ぶ物が無い（dragover も受け付けない — 対で外す）
+            if (ext === 'md' && center && !isPlainOutlinerDrag(e)) {
                 clearAllDragOver(); removeDropIndicator();
                 var ap = assetsP || { v: 1, outFileKey: nodeRef.outFileKey, nodeId: nodeRef.nodeId, assets: [] };
                 if (!assetsP && pageP && pageP.pageId) { ap.assets = [{ kind: 'page', pageId: pageP.pageId }]; }
@@ -2213,7 +2285,8 @@ var notesFilePanel = (function() {
         }
         // W4: 範囲選択から運んだ複数リンクは種類が混ざっても seq 順に 1 本にして bridge を 1 回
         var mdBatch = readMdLinksBatch(e);
-        if (mdBatch && ext === 'folder') {
+        //（2026-12-13: linkedfd 行も中央帯だけ — isRowIntoZone。上下帯は兄弟として登録（notesRegisterFromMdLinksBatch））
+        if (mdBatch && ext === 'folder' && isRowIntoZone(e, ratio)) {
             clearAllDragOver(); removeDropIndicator();
             if (typeof bridge.folderViewMoveFromMdBatch === 'function') { bridge.folderViewMoveFromMdBatch(targetId, '', mdBatch); }
             return true;
@@ -2230,8 +2303,9 @@ var notesFilePanel = (function() {
         var spP = isMdSubpageDrag(e) ? readMdSubpagePayload(e) : null;
         var flP = (!spP && isMdFileLinkDrag(e)) ? readMdFileLinkPayload(e) : null;
         var mdLink = spP || flP;
-        // ── 2026-09-05 R26: md 内リンク → tree の linkedfd 行（全域）= linkedfd root へ移す（FR-FLV-24 と同経路） ──
-        if (mdLink && mdLink.href && ext === 'folder') {
+        // ── 2026-09-05 R26: md 内リンク → tree の linkedfd 行 = linkedfd root へ移す（FR-FLV-24 と同経路） ──
+        //（2026-12-13: 中央帯だけ — isRowIntoZone。旧は全域で、隣り合う linkedfd 行の間に線が出ず置けなかった。上下帯は兄弟として登録）
+        if (mdLink && mdLink.href && ext === 'folder' && isRowIntoZone(e, ratio)) {
             clearAllDragOver(); removeDropIndicator();
             if (typeof bridge.folderViewMoveFromMd === 'function') {
                 bridge.folderViewMoveFromMd(targetId, '', mdLink.href, mdLink.sourceMdPath || '', !!spP);
@@ -2451,31 +2525,40 @@ var notesFilePanel = (function() {
             var fromNodeAssets = isOutNodeAssetsDrag(e);
             var fromExternal = !dragItemId && !fromOutliner && !fromOutlinerSubtree && !fromMdSubpage && !fromOutNodeFile && !fromMdFileLink && !fromFolderView && !fromNodeAssets && (isExternalFilesDrag(e) || isVscodeUriListDrag(e));
             if (!dragItemId && !fromOutliner && !fromOutlinerSubtree && !fromMdSubpage && !fromOutNodeFile && !fromMdFileLink && !fromFolderView && !fromNodeAssets && !fromExternal) return;
+
+            var target = el.closest('[data-item-id]') || el;
+            // 2026-12-13: ツリーに置ける物の無い outliner の drag（添付の無い node）は `.out` 行・linkedfd 行だけが受け手。ほかの行は受け付けない
+            //（preventDefault しない = drop しても何も起きない所に線・青・黄色を出さない — isPlainOutlinerDrag）
+            if (isPlainOutlinerDrag(e) && !(target.dataset.itemType === 'file' && (target.dataset.fileExt === 'out' || target.dataset.fileExt === 'folder'))) {
+                clearAllDragOver();
+                removeDropIndicator();
+                return;
+            }
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
 
             clearAllDragOver();
             removeDropIndicator();
 
-            var target = el.closest('[data-item-id]') || el;
             if (!fromOutliner && !fromOutlinerSubtree && target.dataset.itemId === dragItemId) return;
 
+            // フォルダヘッダーの場合: 上半分=前に挿入、中央=中に入れる、下半分=後に挿入
+            // ファイルの場合: 上半分=前に挿入、下半分=後に挿入
+            // 2026-12-13: 仮想フォルダは見出しの行で測る（dropZoneRatio — wrapper は開いていると子を含み、帯がずれていた）
+            var ratio = dropZoneRatio(target, e.clientY);
+
             // node-move-to-other-outliner: outliner node（サブツリー）を .out item にドロップ → 別 outliner へ move
-            // （page 付き node は Feature B の -out-node-page も持つが、.out item が drop 先のときは本経路を優先）
+            // （page 付き node は Feature B の -out-node-page も持つが、.out item が drop 先のときは本経路を優先）。
+            // 2026-12-13: 帯は isRowIntoZone（drop 側と同じ 1 つ）— ツリーに置ける物を運ぶ drag は中央帯だけ、上下帯は下の前後の線へ
             if (
                 fromOutlinerSubtree &&
                 target.dataset.itemType === 'file' &&
-                target.dataset.fileExt === 'out'
+                target.dataset.fileExt === 'out' &&
+                isRowIntoZone(e, ratio)
             ) {
                 target.classList.add('file-panel-drag-over-md-into-out');
                 return;
             }
-
-            // フォルダヘッダーの場合: 上半分=前に挿入、中央=中に入れる、下半分=後に挿入
-            // ファイルの場合: 上半分=前に挿入、下半分=後に挿入
-            var rect = target.getBoundingClientRect();
-            var y = e.clientY - rect.top;
-            var ratio = y / rect.height;
 
             // FR-MSEL-04 rev3: 複数選択 drag → `.out` / md / linkedfd item の中央帯 = 受け手ゾーン。
             // 単一 md / file → linkedfd item の中央帯も同じ（root へ複製）。選択集合内の item 上は no-op（線も出さない）。
@@ -2492,16 +2575,17 @@ var notesFilePanel = (function() {
             }
 
             // 2026-09-04: 外部 payload の `.out` / md item 宛て受け手ゾーン（drop 側 dispatchExternalPayloadOnOutOrMdItem と対）。
-            // outliner 発（subtree / page / file アイコン）→ .out = item 全域 / md = 中央帯。md リンク → .out / md = 中央帯。
+            // 2026-12-13: `.out` 行・linkedfd 行は isRowIntoZone（ツリーに置ける物を運ぶ drag = outliner の添付 / アイコン・md のリンク・
+            // linkedfd view のエントリは中央帯だけ。上下帯は md の行と同じく前後の線。添付の無い node の drag は行の全域）/ md 行 = 中央帯。
+            // 旧: outliner 発は .out・linkedfd 行の全域、md リンクは linkedfd 行の全域、linkedfd view は .out 行の全域で、隣り合う 2 行の間に線が出なかった
             if (!dragItemId && target.dataset.itemType === 'file') {
                 var extOv = target.dataset.fileExt;
                 var centerOv = ratio >= 0.25 && ratio <= 0.75;
                 var nodeOrigin = fromOutlinerSubtree || fromOutliner || fromOutNodeFile || isOutNodeCanvasDrag(e);   // canvas: spec 20261208-1235 D8
                 var mdLinkOrigin = fromMdSubpage || fromMdFileLink;
-                if ((extOv === 'out' && (nodeOrigin || (mdLinkOrigin && centerOv) || fromFolderView))
-                    || (extOv === 'md' && centerOv && (nodeOrigin || mdLinkOrigin || fromFolderView))
-                    || (extOv === 'folder' && (nodeOrigin || mdLinkOrigin))   // 2026-09-05 R24..R26
-                    || (extOv === 'folder' && centerOv && fromFolderView)) {   // W12: linkedfd → 別の linkedfd の root
+                var rowInto = (nodeOrigin || mdLinkOrigin || fromFolderView) && isRowIntoZone(e, ratio);
+                if (((extOv === 'out' || extOv === 'folder') && rowInto)   // folder = linkedfd（2026-09-05 R24..R26 / W12）
+                    || (extOv === 'md' && centerOv && (nodeOrigin || mdLinkOrigin || fromFolderView))) {
                     target.classList.add('file-panel-drag-over-md-into-out');
                     return;
                 }
@@ -2545,8 +2629,12 @@ var notesFilePanel = (function() {
                 if (ratio < 0.25) {
                     showDropLine(target, 'before');
                 } else if (ratio > 0.60) {
+                    // 2026-12-13: 開いていて子のあるフォルダの見出しの下 = 見出しと最初の子の間 → 最初の子の前（フォルダの中の先頭）
+                    //（旧: 「フォルダの後ろ」の線が子をすべて越えた下端に出ていた。drop 側の firstChildOfOpenFolder と対）
+                    var firstKidOv = firstChildOfOpenFolder(target);
+                    if (firstKidOv) { showDropLine(firstKidOv, 'before'); }
                     // 改善1: 最終子なら X 座標で「この階層の後ろ / 親フォルダの後ろ」を選ぶ
-                    showDropLine(resolveAfterEscalation(target, e.clientX), 'after');
+                    else { showDropLine(resolveAfterEscalation(target, e.clientX), 'after'); }
                 } else {
                     // フォルダの中にドロップ
                     target.classList.add('file-panel-drag-over');
@@ -2678,36 +2766,18 @@ var notesFilePanel = (function() {
             // 2026-09-04 に dispatchExternalPayloadOnOutOrMdItem（handler 先頭）へ移動（添付 payload より先に判定する）。
 
             // Feature B: outliner page-node → Notes panel
+            // 2026-12-13: 置く位置はほかの外部 payload と同じ computeExternalDropInsert（W5 — フォルダ行の中央帯 = フォルダ内の末尾・
+            // 開いたフォルダの見出しの下 = 最初の子の前）。旧はここだけ自前で、フォルダの中は先頭・帯は wrapper（開いたフォルダは子を含む）で測っていた
             if (outPayload) {
-                var rectB = target.getBoundingClientRect();
-                var yB = e.clientY - rectB.top;
-                var ratioB = yB / rectB.height;
-                var insertParentB = null;
-                var insertIndexB = 0;
-                if ((targetType === 'folder' || target.classList.contains('file-panel-folder-header')) && ratioB >= 0.25 && ratioB <= 0.60) {
-                    // フォルダ中央 → フォルダ内先頭
-                    // sprint 20260802-010347 再オープン② (TASK-06): dragover の after 帯拡大(>0.60)と対称。
-                    insertParentB = target.dataset.folderId || targetId;
-                    insertIndexB = 0;
-                } else {
-                    insertParentB = targetParentId;
-                    var siblingsB = getChildIdsOfParent(insertParentB);
-                    var tIdxB = siblingsB.indexOf(targetId);
-                    if (tIdxB === -1) tIdxB = siblingsB.length;
-                    var aboveB = (targetType === 'folder' || target.classList.contains('file-panel-folder-header'))
-                        ? ratioB < 0.25
-                        : ratioB < 0.5;
-                    insertIndexB = aboveB ? tIdxB : tIdxB + 1;
-                }
+                var insB = computeExternalDropInsert(target, e);
                 if (typeof bridge.notesImportOutPageNodeAsMd === 'function') {
-                    bridge.notesImportOutPageNodeAsMd(outPayload, insertParentB, insertIndexB);
+                    bridge.notesImportOutPageNodeAsMd(outPayload, insB.parentId, insB.index);
                 }
                 return;
             }
 
-            var rect = target.getBoundingClientRect();
-            var y = e.clientY - rect.top;
-            var ratio = y / rect.height;
+            // 2026-12-13: 仮想フォルダは見出しの行で測る（dropZoneRatio — dragover と同じ）
+            var ratio = dropZoneRatio(target, e.clientY);
 
             // FR-MSEL-04 rev3（手動テスト (1)）: 複数選択 → `.out` / md / linkedfd item の中央帯、
             // 単一 md / file → linkedfd item の中央帯。dispatch は dispatchTreeItemsOnTreeItem に集約。
@@ -2801,6 +2871,14 @@ var notesFilePanel = (function() {
 
             // 前/後に挿入
             var isBefore = (targetType === 'folder' || target.classList.contains('file-panel-folder-header')) ? ratio < 0.25 : ratio < 0.5;
+            // 2026-12-13: 開いていて子のあるフォルダの見出しの下 = 最初の子の前（dragover の線と同じ — firstChildOfOpenFolder）
+            var firstKidDp = !isBefore ? firstChildOfOpenFolder(target) : null;
+            if (firstKidDp) {
+                target = firstKidDp;
+                targetId = firstKidDp.dataset.itemId;
+                targetParentId = firstKidDp.dataset.parentId || null;
+                isBefore = true;
+            }
             // 改善1: after は dragover の線と同じ escalation を適用 (線 = 実 drop の一致)
             if (!isBefore) {
                 var esc = resolveAfterEscalation(target, e.clientX);
@@ -2866,7 +2944,9 @@ var notesFilePanel = (function() {
                 clearAllDragOver();
                 // 改善1: 子を持つフォルダの隙間では「children 全域ハイライト → 末尾追加」を廃止
                 // (っっd+w が丸ごと選択される分かりづらい挙動)。直近の線を復元して線基準にする。
-                if (!fromOutliner && childrenHasItems(childrenEl)) {
+                // 2026-12-13: outliner の 📄 アイコン（fromOutliner）も同じ（旧 `!fromOutliner` は page の隙間 drop がフォルダ末尾だった頃の名残 —
+                // drop は FR-TF-21 から線の位置（resolveGapInsert）なのに、隙間ではフォルダ全体が青くなり、隣り合う行の間で線と食い違っていた）
+                if (childrenHasItems(childrenEl)) {
                     if (lastDropLine && lastDropLine.refItemId) {
                         restoreDropLineAt(e.clientX); // after は escalation 再評価 (改善1)
                     }
@@ -3004,6 +3084,33 @@ var notesFilePanel = (function() {
         }
         lastDropLine = null;
         return out;
+    }
+
+    /**
+     * 2026-12-13（ツリーの D&D の対応表の監査）: ツリーの余白のうち、いちばん上の行より上（listEl の上の余白）・最後の行より下（空き）の線。
+     * 直近の線（lastDropLine）を引き継がず、その場所の線にする — 上の余白へ直に入って離す（VS Code の Explorer + Shift で止めて離す =
+     * dragenter → drop）と線が出ないまま root の末尾へ入り、下の空きでは遠くの古い線の位置へ入っていた。行と行の間（谷間）は従来どおり
+     * 直近の線（TASK-A2）。showDropLine が lastDropLine を更新するので、drop（resolveGapInsert / 内部の並べ替え）はこの線の位置へ入る。
+     * clientX は使わない（下の空きは root の末尾 — X で階層を選ぶ改善1 は行の上・フォルダの子の余白で効く）
+     * @returns { el, position } | null（行と行の間・行が無い）
+     */
+    function listEdgeDropLine(clientX, clientY) {
+        if (!listEl) { return null; }
+        var first = null, last = null;
+        for (var c = listEl.firstElementChild; c; c = c.nextElementSibling) {
+            if (c.classList && c.classList.contains('file-panel-drop-line')) { continue; }
+            if (!c.dataset || !c.dataset.itemId) { continue; }
+            if (!first) { first = c; }
+            last = c;
+        }
+        if (!first) { return null; }
+        // 座標の無い合成イベント（clientY = 0 — ツリーの外）は対象にしない（従来どおり直近の線 / 末尾）
+        var lr = listEl.getBoundingClientRect();
+        if (clientY < lr.top || clientY > lr.bottom) { return null; }
+        if (clientY < first.getBoundingClientRect().top) { return { el: first, position: 'before' }; }
+        // 最後の行より下の空き = root の末尾（FR-T01「root 空白 drop → ルート末尾」— 開いたフォルダが最後でも、その中へは入れない）
+        if (clientY > last.getBoundingClientRect().bottom) { return { el: last, position: 'after' }; }
+        return null;
     }
 
     /** 谷間 (listEl / children の隙間) での線復元。after 線は X 座標の escalation を
@@ -4412,9 +4519,17 @@ var notesFilePanel = (function() {
                 if (e.target !== listEl) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = (fromOutliner || fromMdSubpageR || fromOutNodeFileR || fromMdFileLinkR || fromFolderViewR || fromNodeAssetsR || fromExternalR) ? 'copy' : 'move';
+                // 2026-12-13: いちばん上の行より上・最後の行より下の空きは、その場所の線（listEdgeDropLine — 直近の線を引き継がない）
+                var edgeLine = listEdgeDropLine(e.clientX, e.clientY);
+                if (edgeLine) {
+                    showDropLine(edgeLine.el, edgeLine.position);
+                    return;
+                }
                 // TASK-A2: item 間の谷間では直近の drop-line を復元表示 (線と drop 可否を一致させる)。
                 // after 線は X 座標の escalation を毎回再評価 (改善1: 谷間でも階層を選べる)。
-                if (!fromOutliner && lastDropLine && lastDropLine.refItemId) {
+                // 2026-12-13: outliner の 📄 アイコン（fromOutliner）も同じ（谷間の drop は FR-TF-21 から線の位置 — 旧 `!fromOutliner` は
+                // ルート末尾へ落としていた頃の名残。線を出さないと、drop が使う位置と表示が食い違う）
+                if (lastDropLine && lastDropLine.refItemId) {
                     restoreDropLineAt(e.clientX);
                 }
             });

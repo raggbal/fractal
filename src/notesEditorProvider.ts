@@ -2662,6 +2662,13 @@ export class NotesEditorProvider {
             handleSidePanelOpenLink: (href: string, sidePanelFilePath: string) => {
                 sidePanel.handleOpenLink(href, sidePanelFilePath);
             },
+            // サイドパネルの md のリンクの Cmd/Ctrl+Shift+クリック = メインペインの md の新しいタブ（notesMdOpenLinkInTab — 正典）と同じ開き方で、
+            // リンクはサイドパネルの md から解く（2026-12-13: 前は md のパスが付かず「File not found: 1797146601071.md」・別のファイル）。
+            // 見出し（#…）だけはサイドパネルの中で動く（メインペインの md の新しいタブも自分の md の中を動く）
+            handleSidePanelOpenLinkInTab: (href: string, sidePanelFilePath: string) => {
+                if (href.startsWith('#')) { void sidePanel.handleOpenLink(href, sidePanelFilePath); return; }
+                void platform.notesMdOpenLinkInTab?.(sidePanelFilePath, href);
+            },
             handleSidePanelOpenInTextEditor: (sidePanelFilePath: string) => {
                 if (sidePanelFilePath) {
                     const spTextUri = vscode.Uri.file(sidePanelFilePath);

@@ -519,14 +519,15 @@ test.describe('CZF-AC-3 フレームにしたフレームはそのレイヤー�
         CM.iconToFrame(c, 'sub', { color: '#7aa116' });
         expect(c.items.map((it: any) => it.id)).toEqual(['sub', 'vpc', 'ec2']);   // 並びはそのレイヤーの一番奥（D4 のまま）
         expect(CM.paintOrderedItems(c).map((it: any) => it.id)).toEqual(['vpc', 'sub', 'ec2']);
-        // ツールバーのフレーム（webview の placeNewItem — addItem の後に sendToBack）: 色つきの VPC の中なら VPC の上・中の付箋の下
+        // ツールバーのフレーム（webview の placeNewItem — addItem の後に placeAtBack。spec 20261212-1730 2026-12-13 の改め 2 で sendToBack から替えた —
+        // 重なり順の操作の sendToBack はフレームを動かさない）: 色つきの VPC の中なら VPC の上・中の付箋の下
         const t = CM.parseCanvas(JSON.stringify({
             version: 3, id: 't', title: '',
             items: [{ id: 'vpc', type: 'frame', x: -600, y: -500, w: 2000, h: 1600, text: 'VPC', color: 'purple' }, { id: 's', type: 'sticky', x: 0, y: 0, w: 160, h: 120 }],
             edges: [],
         })).canvas;
         const nf = CM.addItem(t, 'frame', { x: -100, y: -100, text: 'Frame' });
-        CM.sendToBack(t, [nf.id]);
+        CM.placeAtBack(t, [nf.id]);
         expect(t.items.map((it: any) => it.id)).toEqual([nf.id, 'vpc', 's']);
         expect(CM.paintOrderedItems(t).map((it: any) => it.id)).toEqual(['vpc', nf.id, 's']);
     });

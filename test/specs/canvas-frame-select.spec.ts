@@ -125,8 +125,9 @@ test.describe('キャンバス: フレームの中の何も無い所をクリッ
         // 浮くパネル（フレーム = 角・色・線の種類（spec 20261211-1911-canvas-frame-style-icon-frame D2）・名前・削除・ほかの操作 — round2 D14）・
         // 青丸 4 つ・四隅のハンドル
         await expect(panel(page)).toBeVisible();
-        // spec 20261212-1730-canvas-zorder-step-frame-fill D2 / D3: 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）も
-        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'front', 'forward', 'backward', 'back', 'delete', 'more']);
+        // spec 20261212-1730-canvas-zorder-step-frame-fill 2026-12-13 の改め 2: フレームには重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）を出さない
+        // （前の期待: D2 / D3 で出す）
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'delete', 'more']);
         await expect(page.locator('.canvas-overlay .canvas-connect-handle[data-id="o"]')).toHaveCount(4);
         await expect(page.locator('.canvas-overlay .canvas-resize-handle')).toHaveCount(4);
         // 中に置いたものをクリックすればそのもの（今までどおり）
@@ -319,8 +320,8 @@ test.describe('キャンバス: フレームの中の何も無い所をクリッ
         await expect(itemMenu(page)).not.toHaveClass(/canvas-context-menu--bar/);
         await expect(insertMenu(page)).toHaveCount(0);
         // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角・線の種類・色…（浮くパネルと同じ項目）が先頭に
-        // spec 20261212-1730-canvas-zorder-step-frame-fill D2 / D3: 最後に重なり順
-        expect(await menuIds(page)).toEqual(['frame-corner-round', 'frame-corner-square', 'frame-line-dashed', 'frame-line-solid', 'frame-color', 'place-link', 'copy-image', 'save-image', 'front', 'forward', 'backward', 'back']);
+        // spec 20261212-1730-canvas-zorder-step-frame-fill 2026-12-13 の改め 2: フレームには重なり順を出さない（前の期待: D2 / D3 で最後に重なり順）
+        expect(await menuIds(page)).toEqual(['frame-corner-round', 'frame-corner-square', 'frame-line-dashed', 'frame-line-solid', 'frame-color', 'place-link', 'copy-image', 'save-image']);
         expect(await selected(page)).toEqual(['f']);
         await page.keyboard.press('Escape');
         await expect(itemMenu(page)).toHaveCount(0);
@@ -433,7 +434,7 @@ test.describe('キャンバス: フレームの中の何も無い所をクリッ
         expect(await posOf(page, ALL)).toEqual([[220, 240], [600, 300], [540, 240], [160, 160], [940, 160]]);
         expect(await selected(page)).toEqual(['o']);
         await expect(panel(page)).toBeVisible();
-        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'front', 'forward', 'backward', 'back', 'delete', 'more']);   // spec 20261211-1911 D2・20261212-1730 D2 / D3
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'delete', 'more']);   // spec 20261211-1911 D2・20261212-1730 改め 2（重なり順は無い）
         await expect.poll(async () => (await page.evaluate(() => (window as any).__testApi.getSaved()))?.items?.find((i: any) => i.id === 'o')?.x).toBe(160);
         // 1 回の undo で全部が戻る（ほかの 1 歩は無い — undo のボタンが押せなくなる）
         await expect(undoBtn).toBeEnabled();

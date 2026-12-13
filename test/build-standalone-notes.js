@@ -1093,6 +1093,15 @@ const html = `<!DOCTYPE html>
         reportEditingState: function(editing) {
             window.__testApi.messages.push({ type: 'editingStateChanged', editing: editing });
         },
+        // 本番 notes-host-bridge.js の notesMarkdownHostBridge の openLink / openLinkInTab override のミラー（v0.207.86 — メインペインの md の
+        // リンクのクリック / Cmd(Ctrl)+Shift+クリックは自分の filePath を付けて notesMdOpenLink / notesMdOpenLinkInTab）。無いと共有 factory の
+        // openLink / openLinkInTab（href だけ — サイドパネルの「タブで開く」の絶対パスの口）に落ち、本番と違う道を通った（sidepanel-md-links-matrix.spec.ts）
+        openLink: function(href) {
+            window.__testApi.messages.push({ type: 'notesMdOpenLink', filePath: window.notesMarkdownHostBridge.filePath || '', href: href });
+        },
+        openLinkInTab: function(href) {
+            window.__testApi.messages.push({ type: 'notesMdOpenLinkInTab', filePath: window.notesMarkdownHostBridge.filePath || '', href: href });
+        },
         // FR-B09 (TASK-08): ツリー md → md editor D&D（本番 notes-host-bridge.js と同名メソッド）
         // FR-MSEL-04: 複数選択では N 回呼ばれる（mdFileId も記録して枚数対応を数えられるようにする）
         linkMdAsSubpage: function(filePath, mdFileId) {

@@ -5,7 +5,6 @@ import { t, getWebviewMessages, initLocale } from './i18n/messages';
 import { OutlinerProvider, buildPdfExportDeps } from './outlinerProvider';
 import { runExportMdToPdf, PdfPanelLike } from './shared/pdf-export-host';
 import { SidePanelManager } from './shared/sidePanelManager';
-import { isViewerTarget, VIEWER_SIZE_LIMIT, viewerViewType } from './shared/viewer-target';
 import {
     extractImageDir,
     extractForceRelativePath,
@@ -28,7 +27,7 @@ import {
     detectStandaloneOutlinerPage,
 } from './shared/save-dir-directive';
 import { runExportBundle } from './shared/export-bundle-host';
-import { revealMdLinkTarget, runExportMdSelectionBundle, runExportMdSelectionFolder } from './shared/md-link-actions-host';
+import { revealMdLinkTarget, runExportMdSelectionBundle, runExportMdSelectionFolder, openLocalLinkTarget, openMdLinkInVscodeTab } from './shared/md-link-actions-host';
 import { resolveResourceRoots, findOutOfRangeImages } from './shared/resource-roots';
 import { translateText, TRANSLATE_LANGUAGES } from './shared/aws-translate';
 import { handleTranslateRequest } from './shared/translate-host';
@@ -166,26 +165,10 @@ function normalizeTrailingSlash(p: string): string {
 }
 
 /**
- * standalone md の 📎 リンク（md 以外のローカルファイル）を開く。
- * FR-FV-01 マトリクス行5: viewer 対象は standalone 面（新タブで kind 別 viewType）。50MB 超・例外は openExternal 縮退（ARCH-5 / FR-FV-07）。
- * sprint 20261009-130815 / TC-DIO-41b: resolveCustomTextEditor のクロージャから切り出した seam（unit から呼べるように）。
+ * standalone md の 📎 リンク（md 以外のローカルファイル）を開く — 正典は shared/md-link-actions-host（2026-12-13 に移した。
+ * outliner のサイドパネルの md の新しいタブも同じ開き方）。TC-DIO-41b がこの module から呼ぶので re-export する
  */
-export function openLocalLinkTarget(resolvedUri: vscode.Uri): void {
-    let viewerOpened = false;
-    try {
-        const kind = isViewerTarget(path.basename(resolvedUri.fsPath));
-        if (kind && fs.existsSync(resolvedUri.fsPath)
-            && fs.statSync(resolvedUri.fsPath).size <= VIEWER_SIZE_LIMIT) {
-            // ADRL-0093: kind → viewType は viewer-target.ts の表が唯一の定義（インライン複製しない）
-            vscode.commands.executeCommand('vscode.openWith', resolvedUri, viewerViewType(kind));
-            viewerOpened = true;
-        }
-    } catch { viewerOpened = false; }
-    if (!viewerOpened) {
-        // Non-MD local file - open with OS default application
-        vscode.env.openExternal(resolvedUri);
-    }
-}
+export { openLocalLinkTarget };
 
 export class ImageDirectoryManager {
     // ファイルURIをキーとしたIMAGE_DIRのマップ
@@ -868,7 +851,12 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                 postMessage: (msg: any) => webviewPanel.webview.postMessage(msg),
                 asWebviewUri: (uri: vscode.Uri) => webviewPanel.webview.asWebviewUri(uri)
             },
-            { logPrefix: '[Any MD]' }
+            {
+                logPrefix: '[Any MD]',
+                // この webview にはビューアのサイドパネルが無い（viewer-side-panel.js を読まない）ので、サイドパネルの md の 📎 などは
+                // メインの md のリンクと同じ開き方（ビューアのタブ / OS）。前は openViewerPanel を送るだけで何も開かなかった（2026-12-13）
+                openLocalFile: (absPath: string) => openLocalLinkTarget(vscode.Uri.file(absPath)),
+            }
         );
 
         // Listen for configuration changes
@@ -1207,34 +1195,22 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
 
                 case 'openLink':
                 case 'openLinkInTab': {
-                    const linkHref: string = message.href;
-                    // v0.207.23+: openLink / openLinkInTab どちらも tab 固定 (sidePanel 経路撤廃)
-                    if (linkHref.startsWith('fractal://')) {
-                        vscode.commands.executeCommand('fractal.navigateInAppLink', linkHref);
-                    } else if (linkHref.startsWith('http')) {
-                        vscode.env.openExternal(vscode.Uri.parse(linkHref));
-                    } else if (linkHref.startsWith('#')) {
-                        webviewPanel.webview.postMessage({
-                            type: 'scrollToAnchor',
-                            anchor: linkHref.substring(1)
-                        });
-                    } else {
-                        const resolvedUri = path.isAbsolute(linkHref)
-                            ? vscode.Uri.file(linkHref)
-                            : vscode.Uri.joinPath(document.uri, '..', linkHref);
-                        const resolvedPath = resolvedUri.fsPath.toLowerCase();
-                        if (resolvedPath.endsWith('.md') || resolvedPath.endsWith('.markdown')) {
-                            // v0.207.23+: 常に新タブで standalone customEditor として開く (fractal.linkOpenMode 設定撤廃済)。
-                            // 旧 sidePanel オプションは sidepanel が peek 用途として頻度低く、混乱の元になるため tab 固定化。
-                            vscode.commands.executeCommand('vscode.openWith', resolvedUri, 'fractal.editor');
-                        } else if (resolvedPath.endsWith('.canvas')) {
-                            // spec 20261208-1235-canvas-as-attachment D7 / D10: md の中のキャンバス（絵のカードの「開く」・ダブルクリック・ふつうの
-                            // リンク）は Fractal の canvas エディタで開く（OS の既定のアプリへ渡さない — md と同じく VS Code のタブ）
-                            vscode.commands.executeCommand('vscode.openWith', resolvedUri, 'fractal.canvas');
-                        } else {
-                            openLocalLinkTarget(resolvedUri);
-                        }
-                    }
+                    // v0.207.23+: openLink / openLinkInTab どちらも tab 固定 (sidePanel 経路撤廃 — md は常に新タブで standalone customEditor。
+                    // fractal.linkOpenMode 設定撤廃済)。開き方の正典は openMdLinkInVscodeTab（サイドパネルの md の新しいタブと共有）
+                    openMdLinkInVscodeTab(String(message.href || ''), document.uri, (anchor) => {
+                        webviewPanel.webview.postMessage({ type: 'scrollToAnchor', anchor });
+                    });
+                    break;
+                }
+
+                // サイドパネルの md のリンクの Cmd/Ctrl+Shift+クリック（SidePanelHostBridge.openLinkInTab）: メインの md のリンクと同じ開き方で、
+                // リンクはサイドパネルの md から解く（前は openLinkInTab に落ちてメインの document から解かれた — 2026-12-13）。見出しはサイドパネルの中
+                case 'sidePanelOpenLinkInTab': {
+                    const spFrom = typeof message.sidePanelFilePath === 'string' ? message.sidePanelFilePath : '';
+                    if (!spFrom || typeof message.href !== 'string') { break; }
+                    openMdLinkInVscodeTab(message.href, vscode.Uri.file(spFrom), (anchor) => {
+                        webviewPanel.webview.postMessage({ type: 'sidePanelMessage', data: { type: 'scrollToAnchor', anchor } });
+                    });
                     break;
                 }
 

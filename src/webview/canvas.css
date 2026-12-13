@@ -61,6 +61,9 @@
 .canvas-tool-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--fr-color-primary-soft-hover, #c9deff); }
 .canvas-tool-btn[aria-pressed="mixed"] { background: var(--fr-color-fill-active, rgba(0, 0, 0, 0.085)); }
 .canvas-tool-btn--icon { display: inline-flex; align-items: center; justify-content: center; }
+/* 隠したボタン（spec 20261212-1730-canvas-zorder-step-frame-fill 2026-12-13 の改め 2: フレームだけを選んでいるときの重なり順 — canvas.js の
+   setToolHidden）。icon のボタンの display: inline-flex が hidden の既定の display: none より強いので */
+.canvas-tool-btn[hidden] { display: none; }
 /* icon（Lucide の outline の描き方 — 線の太さは CSS で 1.75。§5.5） */
 .canvas-icon { display: block; flex: 0 0 auto; width: 16px; height: 16px; stroke-width: 1.75; pointer-events: none; }
 .canvas-icon .canvas-icon-fill { fill: currentColor; fill-opacity: 0.3; }

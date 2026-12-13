@@ -2,7 +2,8 @@
  * 2026-09-04（rc.7 手動テスト）— note tree の **`.out` item / md item を drop 先**にする経路（受け手 = notes-file-panel.js）。
  *
  * TC-TGT-01 tree md → md item 中央 = subpage 登録（notesLinkMdIntoMd）/ 上下帯 = 従来の兄弟挿入
- * TC-TGT-02 outliner node（subtree+添付）→ .out item = その outliner へ move（添付の兄弟登録にならない）。自分の .out は no-op
+ * TC-TGT-02 outliner node（subtree+添付）→ .out item 中央 = その outliner へ move（添付の兄弟登録にならない）/ 上下帯 = 前後に兄弟登録
+ *           （2026-12-13 — 旧は全域 = move。添付の無い subtree だけの drag は全域のまま）。自分の .out は no-op
  * TC-TGT-03 outliner node → md item 中央 = 添付を md へ（notesAttachOutNodeAssetsToMdItem）/ 上下帯 = 従来の兄弟登録
  * TC-TGT-04 page アイコン payload → .out = move / → md 中央 = 添付（page）を md へ
  * TC-TGT-05 md editor の subpage リンク → .out 中央 = page node（notesImportMdLinkIntoOutItem）/ 上下帯 = 従来の tree 登録 / → md 中央 = リンク移動
@@ -92,15 +93,26 @@ test('TC-TGT-01 tree md → md item 中央 = notesLinkMdIntoMd / 上帯 = 従来
     expect(types(m), 'edge は兄弟挿入のまま').toEqual(['moveItem']);
 });
 
-test('TC-TGT-02 outliner node（subtree + 添付）→ .out item = move（添付の兄弟登録にならない）。自分の .out は no-op', async ({ page }) => {
+test('TC-TGT-02 outliner node（subtree + 添付）→ .out item 中央 = move（添付の兄弟登録にならない）/ 上下帯 = 前後に兄弟登録。自分の .out は no-op', async ({ page }) => {
     await setup(page);
-    for (const ratio of [0.5, 0.1]) {
-        const m = await dropExternal(page, { [SUBTREE]: NODE_A, [ASSETS]: ASSETS_A }, 'o2', ratio);
-        expect(types(m), `ratio=${ratio}: ${types(m).join(',')}`).toEqual(['notesMoveOutNodeSubtreeIntoOut']);
-        expect(m[0].payload).toMatchObject({ outFileKey: '/n/o1.out', nodeId: 'na' });
-        expect(m[0].targetOutFilePath).toBe('/n/o2.out');
+    const m = await dropExternal(page, { [SUBTREE]: NODE_A, [ASSETS]: ASSETS_A }, 'o2', 0.5);
+    expect(types(m), `center: ${types(m).join(',')}`).toEqual(['notesMoveOutNodeSubtreeIntoOut']);
+    expect(m[0].payload).toMatchObject({ outFileKey: '/n/o1.out', nodeId: 'na' });
+    expect(m[0].targetOutFilePath).toBe('/n/o2.out');
+    expect(await page.evaluate(() => (window as any).__lastZone), '.out item の中央に受け手ゾーンの highlight が出ない').toBe(true);
+    // 2026-12-13 test_update（ユーザー報告「隣り合う 2 つの .out 行の間に線が出ず落とせない」/ isRowIntoZone）: 旧契約は .out 行の全域 = move
+    //（FR-TGT-01 / 裁定 R20）だったので、上下帯（0.1 / 0.9）も move を pin していた。ツリーに置ける物を運ぶ drag の上下帯は md リンクと同じく
+    // 前後の兄弟登録（添付の道）。実機の D&D の番人は notetree-dnd-outrows.spec.ts（TREE-DND-OUTROWS）
+    for (const [ratio, index] of [[0.1, 1], [0.9, 2]] as const) {
+        const e = await dropExternal(page, { [SUBTREE]: NODE_A, [ASSETS]: ASSETS_A }, 'o2', ratio);
+        expect(types(e), `ratio=${ratio}: ${types(e).join(',')}`).toEqual(['notesRegisterNodeAssets']);
+        expect(e[0]).toMatchObject({ parentId: null, index });
+        expect(await page.evaluate(() => (window as any).__lastZone), `ratio=${ratio}: 上下帯に受け手ゾーンの highlight が出た`).toBe(false);
     }
-    expect(await page.evaluate(() => (window as any).__lastZone), '.out item に受け手ゾーンの highlight が出ない').toBe(true);
+    // 置ける物が無い drag（添付の無い node の subtree だけ）は従来どおり行の全域 = move（TC-NM-11）
+    const bare = await dropExternal(page, { [SUBTREE]: NODE_A }, 'o2', 0.1);
+    expect(types(bare), 'subtree だけの drag の上帯').toEqual(['notesMoveOutNodeSubtreeIntoOut']);
+    expect(await page.evaluate(() => (window as any).__lastZone)).toBe(true);
     // 複数選択（assets.items / subtree.nodeIds）→ nodeIds が渡る
     const multi = await dropExternal(page, {
         [SUBTREE]: { outFileKey: '/n/o1.out', nodeId: 'nb', nodeIds: ['na', 'nb'] },

@@ -50,6 +50,12 @@ export interface SidePanelManagerConfig {
      * 未指定の provider（editor/outliner）は VS Code の canvas のエディタで開く
      */
     onOpenCanvas?: (href: string, sidePanelFilePath: string) => boolean;
+    /**
+     * sidepanel の md の中の md でないローカルファイルのリンク（📎 など）を開く（任意）。webview にビューアのサイドパネルが無い面
+     *（VS Code 単体の md エディタ — viewer-side-panel.js を読まない）が、メインの md のリンクと同じ開き方（ビューアのタブ / OS）にするのに使う。
+     * 未指定の provider（notes / outliner）はビューアのサイドパネル（overlay）→ OS の既定のアプリ
+     */
+    openLocalFile?: (absPath: string) => void;
 }
 
 // Re-export TocItem for backward compatibility
@@ -480,6 +486,8 @@ export class SidePanelManager {
                 await this.openFile(resolvedUri.fsPath, false);
                 // openFile 内で sendNavStateUpdate される
             } else {
+                // ビューアのサイドパネルの無い面（VS Code 単体の md エディタ）はメインの md のリンクと同じ開き方
+                if (this.config.openLocalFile) { this.config.openLocalFile(resolvedUri.fsPath); return; }
                 // FR-FV-01 sink #9（sprint 20260815-075428）: sidepanel md 内 📎 リンクの viewer 対象は
                 // fractal 内 viewer で開く。判定・表示の例外は従来 openExternal に縮退（NFR-FV-01 防御）
                 let handled = false;

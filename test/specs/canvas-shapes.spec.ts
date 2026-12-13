@@ -142,6 +142,13 @@ const classAt = (page: Page, p: P) => page.evaluate(({ x, y }) => {
 }, p);
 
 test.describe('canvas の図形の一覧と UML（spec 20261207-1142-canvas-shapes-uml）', () => {
+    test('SH-AC-2: ツールバーの「図形」は一番左（開く一覧の真上 — 2026-12-13 ユーザー依頼）', async ({ page }) => {
+        await setup(page, canvasOf([]));
+        const actions = await page.locator('.canvas-toolbar .canvas-tool-btn').evaluateAll((bs) => bs.map((b) => b.getAttribute('data-canvas-action')));
+        expect(actions[0]).toBe('shapes');
+        expect(actions.slice(1, 3)).toEqual(['add-sticky', 'add-text']);
+    });
+
     test('SH-AC-2: ツールバーの「図形」で左の一覧が開き（分類ごとに 28 の形）、検索で絞れる。見本を押すと画面の真ん中に・ドラッグで落とした所に置き（1 回の undo）、置けない所で離したら置かない。キーボードでも探して置ける', async ({ page }) => {
         await setup(page, canvasOf([]));
         await recordWindowKeys(page);

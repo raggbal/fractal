@@ -8049,6 +8049,9 @@ body.mm-dragging, body.mm-dragging * {
 .canvas-tool-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--fr-color-primary-soft-hover, #c9deff); }
 .canvas-tool-btn[aria-pressed="mixed"] { background: var(--fr-color-fill-active, rgba(0, 0, 0, 0.085)); }
 .canvas-tool-btn--icon { display: inline-flex; align-items: center; justify-content: center; }
+/* 隠したボタン（spec 20261212-1730-canvas-zorder-step-frame-fill 2026-12-13 の改め 2: フレームだけを選んでいるときの重なり順 — canvas.js の
+   setToolHidden）。icon のボタンの display: inline-flex が hidden の既定の display: none より強いので */
+.canvas-tool-btn[hidden] { display: none; }
 /* icon（Lucide の outline の描き方 — 線の太さは CSS で 1.75。§5.5） */
 .canvas-icon { display: block; flex: 0 0 auto; width: 16px; height: 16px; stroke-width: 1.75; pointer-events: none; }
 .canvas-icon .canvas-icon-fill { fill: currentColor; fill-opacity: 0.3; }
@@ -11950,6 +11953,11 @@ window.__createSidePanelBridgeMethods = function(postFn) {
         sidePanelOpenLink: function(href, sidePanelFilePath) {
             postFn({ type: 'sidePanelOpenLink', href: href, sidePanelFilePath: sidePanelFilePath });
         },
+        // サイドパネルの md のリンクの Cmd/Ctrl+Shift+クリック（新しいタブ — ADRL-0112）。host はリンクを sidePanelFilePath（その md）から解き、
+        // メインペインの md の新しいタブと同じ開き方をする。openLinkInTab（ヘッダーの「タブで開く」の絶対パスの口）とは別の口
+        sidePanelOpenLinkInTab: function(href, sidePanelFilePath) {
+            postFn({ type: 'sidePanelOpenLinkInTab', href: href, sidePanelFilePath: sidePanelFilePath });
+        },
         notifySidePanelClosed: function() {
             postFn({ type: 'sidePanelClosed' });
         },
@@ -14430,6 +14438,10 @@ var SHORTCUTS_TABLE = [
         { keys: '←/→/↑/↓', desc: 'Move between cells (while editing: at the cell edge)' },
         { keys: 'Tab / Shift+Tab', desc: 'Next / previous cell' },
         { keys: '↑↓ + Enter', desc: 'Choose in the tag list (after typing)' },
+        // ユーザー依頼 2026-12-13: outline の列（編集中・選択中とも）の Cmd+Enter・Cmd+/ は通常の outliner と同じ（SHORTCUTS_OUTLINER の文言 —
+        // Cmd+/ は page を作らない）
+        { keys: 'Cmd+Enter', desc: 'Outliner column: open the page (creates if missing)' },
+        { keys: 'Cmd+/', desc: 'Outliner column: open the page / attached file in the side panel (canvas: new tab)' },
     ] },
     { category: 'other', items: [
         { keys: '(Outliner column)', desc: 'Outliner shortcuts work while editing' },
@@ -14816,7 +14828,13 @@ class SidePanelHostBridge {
     reportFocus() {}
     reportBlur() {}
     openLink(href) { this._mainHost.sidePanelOpenLink(href, this.filePath); }
-    openLinkInTab(href) { this._mainHost.openLinkInTab(href); }
+    // md のリンクの Cmd/Ctrl+Shift+クリック（新しいタブ — ADRL-0112）: openLink と同じく、この md（this.filePath）を付けて送り、host がそこから解く。
+    // _mainHost.openLinkInTab はヘッダーの「タブで開く」の絶対パスの口 — 相対の href（[[aaa]](1797146601071.md)・files/…）を渡すと
+    // メインの document・作業フォルダから解かれ、「File not found」・別のファイルになっていた（2026-12-13）。口の無い host はサイドパネルで開く
+    openLinkInTab(href) {
+        if (typeof this._mainHost.sidePanelOpenLinkInTab === 'function') { this._mainHost.sidePanelOpenLinkInTab(href, this.filePath); return; }
+        this._mainHost.sidePanelOpenLink(href, this.filePath);
+    }
     copyImageToClipboard(absPath) { this._mainHost.copyImageToClipboard(absPath); }
     openImageInNewTab(absPath) { this._mainHost.openImageInNewTab(absPath); }
     openDrawioExternal(absPath) { if (this._mainHost.openDrawioExternal) this._mainHost.openDrawioExternal(absPath); }
@@ -16265,8 +16283,8 @@ class EditorInstance {
      * D7: キャンバスのリンク（`[[題]](x.canvas)`・ふつうのリンク・In-App のキャンバスのリンク）を開く。キャンバスを開く口（openCanvasAttachment —
      * Notes のメインペイン・サイドパネル）があれば、この editor の md（サイドパネルならその md）から解いて今のタブ / 新しいタブ。口の無い面（VS Code
      * 単体の md エディタ・outliner のサイドパネル）はキャンバスがいつも VS Code のタブ（canvas のエディタ）で開くので、今のタブと新しいタブは同じ
-     * openLink（サイドパネルではその md から解く sidePanelOpenLink）。openLinkInTab へは渡さない（サイドパネルの openLinkInTab はヘッダーの
-     * 「タブで開く」の絶対パスの口 — 相対の href を渡すと別のファイルを開いた。2026-12-13 レビュー）
+     * openLink（サイドパネルではその md から解く sidePanelOpenLink）。2026-12-13 レビュー: 前はサイドパネルの openLinkInTab が md のパスを付けずに
+     * ヘッダーの「タブで開く」の絶対パスの口へ渡し、相対の href が別のファイルを開いた（今はほかのリンクも sidePanelOpenLinkInTab でその md から解く）
      */
     function openCanvasHref(href, newTab) {
         if (host && typeof host.openCanvasAttachment === 'function') { host.openCanvasAttachment(href, !!newTab, canvasEmbedFromPath()); return; }
@@ -55142,6 +55160,10 @@ var Outliner = (function() {
                 forwardTableSelKeyToRow(e);
                 return;
             }
+            // outline の列の Cmd+/（Windows・Linux は Ctrl+/ — e.key の '/' だけで見る。通常の outliner と同じ）: 編集中と同じく行の
+            // handleNodeKeydown へ（通常の outliner と同じ — page・添付 = サイドパネル / キャンバス = 新しいタブ / どれも無い node は何もしない:
+            // page を作らない・キーはそこが外へ通す — ユーザー依頼 2026-12-13）。ほかの列の Cmd+/ は今どおり document へ
+            if (kind === 'outline' && !e.altKey && !e.shiftKey && key === '/') { forwardTableSelKeyToRow(e); return; }
             return;   // ほか（Cmd+] / Cmd+F / Cmd+N など）は document の keydown へ
         }
         if (e.altKey) return;
@@ -61506,7 +61528,8 @@ var Outliner = (function() {
         // 開く（マインドマップ・キャンバスの Cmd+/ と同じキー。page = openPage = サイドパネルの md・ファイル = openAttachedFileFromNode = Fractal の
         // ビューアで見られるものはサイドパネルのビューア — Cmd+Enter と同じ開き方）。Cmd+Enter と違って page を作らない。どちらも無い node では
         // 何もしない（キーは外へ通す — L-20261202-key-routing-across-panes）。押し続けた repeat はキーを止めるだけで開き直さない（開くたびに
-        // サイドパネルの md を読み直して作り直し、戻る履歴を消していた）
+        // サイドパネルの md を読み直して作り直し、戻る履歴を消していた）。データベースモードの outline の列も同じ（編集中 = この keydown・
+        // 選択モード = 受け口の onTableSelKeydown から forwardTableSelKeyToRow でここへ — ユーザー依頼 2026-12-13）
         if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === '/') {   // e.key だけ（md のアクションパレットと同じ — e.code は配列で別の字）
             // spec 20261208-1235-canvas-as-attachment D7: キャンバスのノード = 新しいタブで開く（キャンバスはサイドパネルで開けない — 今の画面を
             // 残して開く代わり）。page と同じく repeat は開き直さない
@@ -69321,10 +69344,44 @@ var notesFilePanel = (function() {
         return true;
     }
 
+    /**
+     * 2026-12-13（ツリーの D&D の対応表の監査）: 行の上・中・下の帯を測る要素。仮想フォルダは**見出しの行**
+     *（drop の相手 = `[data-item-id]` の wrapper は開いていると子の行も含むので、子の数で帯がずれ、開いたフォルダの見出しの真ん中が
+     * 「フォルダの前」の線になっていた — 子が 3 つ以上なら見出しのどこでもフォルダの中へ入れられなかった）
+     */
+    function dropZoneElOf(targetEl) {
+        if (targetEl && targetEl.classList && targetEl.classList.contains('file-panel-folder')) {
+            return targetEl.querySelector(':scope > .file-panel-folder-header') || targetEl;
+        }
+        return targetEl;
+    }
+    /** 帯の位置（0 = 行の上端 / 1 = 下端）。仮想フォルダは見出しの行で測る（dropZoneElOf） */
+    function dropZoneRatio(targetEl, clientY) {
+        var rect = dropZoneElOf(targetEl).getBoundingClientRect();
+        return rect.height ? (clientY - rect.top) / rect.height : 0;
+    }
+    /**
+     * 開いていて子のある仮想フォルダの最初の子の行（無ければ null）。その見出しの下の帯（> 0.60）= 見出しと最初の子の間なので、
+     * 線は「最初の子の前」（フォルダの中の先頭）。旧: 「フォルダの後ろ」の線が子をすべて越えたフォルダの下端に出ていた
+     */
+    function firstChildOfOpenFolder(targetEl) {
+        if (!targetEl || !targetEl.classList || !targetEl.classList.contains('file-panel-folder') || targetEl.classList.contains('collapsed')) { return null; }
+        var ch = targetEl.querySelector(':scope > .file-panel-folder-children');
+        for (var c = ch ? ch.firstElementChild : null; c; c = c.nextElementSibling) {
+            if (c.classList && c.classList.contains('file-panel-drop-line')) { continue; }
+            if (c.dataset && c.dataset.itemId) { return c; }
+        }
+        return null;
+    }
+
     // 外部 drop / subpage / out-node-file / md-filelink の drop 位置 → 兄弟挿入 {parentId, index} 解決。
     function computeSiblingInsert(targetEl, e) {
-        var rect = targetEl.getBoundingClientRect();
-        var ratio = rect.height ? (e.clientY - rect.top) / rect.height : 0;
+        var ratio = dropZoneRatio(targetEl, e.clientY);
+        // 2026-12-13: 開いたフォルダの見出しの下の帯 = 最初の子の前（dragover の線と同じ — firstChildOfOpenFolder）
+        if (ratio >= 0.5) {
+            var firstKid = firstChildOfOpenFolder(targetEl);
+            if (firstKid) { return { parentId: targetEl.dataset.folderId || targetEl.dataset.itemId, index: 0 }; }
+        }
         var parentId = targetEl.dataset.parentId || null;
         var sib = getChildIdsOfParent(parentId);
         var idx = sib.indexOf(targetEl.dataset.itemId);
@@ -69335,12 +69392,12 @@ var notesFilePanel = (function() {
     /**
      * W5: 外部 payload（md の subpage / 📎、outliner の file / 添付、linkedfd のエントリ、外部ファイル）の
      * item 上 drop 位置。仮想フォルダ行の中央帯（0.25-0.60 — dragover の「フォルダの中」表示と同じ帯）=
-     * フォルダ内末尾、それ以外 = 兄弟挿入（computeSiblingInsert）。全ての外部 payload がこの 1 つを通る。
+     * フォルダ内末尾、それ以外 = 兄弟挿入（computeSiblingInsert）。全ての外部 payload がこの 1 つを通る
+     *（2026-12-13: outliner の 📄 アイコン = Feature B もここを通す — 旧はフォルダの中の先頭で、ほかの外部 payload と食い違っていた）。
      */
     function computeExternalDropInsert(targetEl, e) {
         if (targetEl.dataset.itemType === 'folder' || targetEl.classList.contains('file-panel-folder-header')) {
-            var rect = targetEl.getBoundingClientRect();
-            var ratio = rect.height ? (e.clientY - rect.top) / rect.height : 0;
+            var ratio = dropZoneRatio(targetEl, e.clientY);
             if (ratio >= 0.25 && ratio <= 0.60) {
                 var folderId = targetEl.dataset.folderId || targetEl.dataset.itemId;
                 return { parentId: folderId, index: getChildIdsOfParent(folderId).length };
@@ -69505,6 +69562,39 @@ var notesFilePanel = (function() {
         } catch (err) {
             return null;
         }
+    }
+
+    /**
+     * 2026-12-13: 外から来た drag がツリーに置ける物を運ぶか（ツリーの行の前後・余白・フォルダの中へ兄弟として登録できる）。
+     * outliner の添付 payload / 📄・📎 アイコン、md のリンク（subpage・📎・キャンバスの絵のカード・範囲選択の複数）、linkedfd view のエントリ。
+     * 置けないのは outliner の添付の無い node の subtree だけの drag（文字だけの node — 余白・md 行の上下帯に落としても何も起きない）
+     */
+    function carriesTreeItem(e) {
+        return isOutNodeAssetsDrag(e) || isOutNodePageDrag(e) || isOutNodeFileDrag(e)
+            || isMdSubpageDrag(e) || isMdFileLinkDrag(e) || isFolderViewEntryDrag(e);
+    }
+    /**
+     * 2026-12-13: ツリーに置ける物の無い outliner の drag（添付の無い node の subtree だけ・複数選択でも添付が 1 つも無い）。
+     * 受け手は `.out` 行（その outliner へ移す）と linkedfd 行（書き出す）だけ — ほかの行では受け付けない（線・青・黄色を出さない）。
+     * 旧: md・file・キャンバスの行の上下帯に線、フォルダの中に青、md 行の中央に黄色が出るのに、落としても何も起きなかった
+     *（host は添付の無い node から何も集めない）。キャンバスのアイコンの payload は添付 payload と一緒に積まれる（outliner.js setIconAssetsPayload）
+     */
+    function isPlainOutlinerDrag(e) {
+        return !dragItemId && isOutNodeSubtreeDrag(e) && !carriesTreeItem(e) && !isOutNodeCanvasDrag(e)
+            && !isExternalFilesDrag(e) && !isVscodeUriListDrag(e);
+    }
+    /**
+     * 2026-12-13（ユーザー報告: outliner のノードのファイルをツリーへ運ぶと、隣り合う 2 つの `.out` 行の間に線が出ず、そこへ落とせない）:
+     * 外から来た drag（outliner のノード・md のリンク・linkedfd view のエントリ）を `.out` 行・linkedfd 行に落としたとき、「行の中」
+     *（その outliner へ移す・取り込む / その linkedfd へ送る）の帯か。dragover の受け手ゾーン（黄色）と drop（dispatchExternalPayloadOnOutOrMdItem）が
+     * **この 1 つ**を使う（線 = 実 drop）。
+     * - ツリーに置ける物を運ぶ drag（carriesTreeItem）→ 中央帯（0.25–0.75）だけ。上下帯は行の前後の線 → 兄弟として登録（md の行と同じ帯）
+     * - 置ける物が無い drag（isPlainOutlinerDrag）→ 行の全域のまま（前後に置く物が無い）
+     * 旧: outliner 発は `.out` 行・linkedfd 行の全域（FR-TGT-01 / 裁定 R20・R25）、md のリンクは linkedfd 行の全域（R26）、linkedfd view の
+     * エントリは `.out` 行の全域（R24 / R28）。隣り合う 2 行の境目がどちらかの行の中になり、線が出ず、その間に置けなかった
+     */
+    function isRowIntoZone(e, ratio) {
+        return !carriesTreeItem(e) || (ratio >= 0.25 && ratio <= 0.75);
     }
 
     // FR-T01 (sprint 20260805-124854): Finder / VS Code Explorer からの外部ファイル D&D 判定。
@@ -69813,10 +69903,10 @@ var notesFilePanel = (function() {
      *
      * | 送り手 | → `.out` item | → md item（中央帯 25–75%） |
      * |---|---|---|
-     * | outliner node（subtree / page アイコン / file アイコン。複数可） | node（subtree）ごとその outliner へ move（item 全域・従来 TC-NM-11 の契約） | 添付を md へリンク化（page → subpage / file → 📎 / 画像）+ node から外す |
+     * | outliner node（subtree / page アイコン / file アイコン。複数可） | node（subtree）ごとその outliner へ move（isRowIntoZone の帯 = ツリーに置ける物を運ぶ drag は中央帯・添付の無い subtree だけの drag は item 全域 = TC-NM-11） | 添付を md へリンク化（page → subpage / file → 📎 / 画像）+ node から外す |
      * | md editor の subpage / 📎 リンク | 中央帯: page / file node として root 先頭へ | リンクを対象 md へ移す |
      *
-     * 上記に当たらないとき（md item の上下帯 / 中央帯以外の md リンク 等）は false を返し、従来の経路
+     * 上記に当たらないとき（`.out` / md item の上下帯 / 中央帯以外の md リンク 等）は false を返し、従来の経路
      *（添付 → 兄弟 item 登録 / Feature B / 兄弟挿入）に落ちる。
      * @returns handled
      */
@@ -69834,12 +69924,13 @@ var notesFilePanel = (function() {
         var fileP = isOutNodeFileDrag(e) ? readOutNodeFilePayload(e) : null;
         var canvasP = isOutNodeCanvasDrag(e) ? readOutNodeCanvasPayload(e) : null;   // spec 20261208-1235 D8
         var nodeRef = subtree || pageP || fileP || canvasP;   // outliner 発（{ outFileKey, nodeId }）
-        // ── 2026-09-05 R24/R28: linkedfd の entry → tree の .out 行（全域）= その outliner へ / md 行（中央帯）= その md へ移す ──
+        // ── 2026-09-05 R24/R28: linkedfd の entry → tree の .out 行 = その outliner へ / md 行（中央帯）= その md へ移す ──
+        //（2026-12-13: .out 行も中央帯だけ — isRowIntoZone。旧は全域で、隣り合う .out 行の間に線が出ず置けなかった。上下帯は兄弟として登録）
         var fvP = isFolderViewEntryDrag(e) ? readFolderViewEntryPayload(e) : null;
         if (fvP && fvP.folderLinkId !== undefined) {
             var fvItems = window.__batchPayload.extractBatchItems(fvP);
             var fvLink = fvP.folderLinkId || (fvItems[0] && fvItems[0].folderLinkId);
-            if (ext === 'out' && fvLink) {
+            if (ext === 'out' && isRowIntoZone(e, ratio) && fvLink) {
                 clearAllDragOver(); removeDropIndicator();
                 var relAll = fvItems.filter(function (it) { return it && it.relPath !== undefined; }).map(function (it) { return it.relPath; });
                 if (relAll.length > 0 && typeof bridge.sendFolderViewToOutliner === 'function') {
@@ -69875,8 +69966,9 @@ var notesFilePanel = (function() {
             return false;   // linkedfd 行の上下帯は従来（FR-FLV-20 の tree 登録）
         }
         if (nodeRef && nodeRef.outFileKey && nodeRef.nodeId) {
-            // ── 2026-09-05 R25: outliner node → tree の linkedfd 行（全域）= 「linkedfd に送る」（root へ export） ──
-            if (ext === 'folder') {
+            // ── 2026-09-05 R25: outliner node → tree の linkedfd 行 = 「linkedfd に送る」（root へ export） ──
+            //（2026-12-13: 帯は isRowIntoZone — ツリーに置ける物を運ぶ drag は中央帯だけ。添付の無い subtree だけの drag は全域のまま）
+            if (ext === 'folder' && isRowIntoZone(e, ratio)) {
                 clearAllDragOver(); removeDropIndicator();
                 var mvF = { outFileKey: nodeRef.outFileKey, nodeId: nodeRef.nodeId };
                 var idsF = (subtree && Array.isArray(subtree.nodeIds)) ? subtree.nodeIds
@@ -69885,7 +69977,9 @@ var notesFilePanel = (function() {
                 if (typeof bridge.sendOutNodesToFolderLinkFromDrop === 'function') { bridge.sendOutNodesToFolderLinkFromDrop(mvF, targetId, ''); }
                 return true;
             }
-            if (ext === 'out') {
+            // 2026-12-13: 帯は isRowIntoZone（ツリーに置ける物を運ぶ drag は中央帯だけ。上下帯は false で返し、
+            // 呼び出し側の兄弟登録（添付の道 / Feature B / file アイコンの道）へ — dragover の前後の線と同じ位置）
+            if (ext === 'out' && isRowIntoZone(e, ratio)) {
                 clearAllDragOver(); removeDropIndicator();
                 // 自分自身の .out への drop は no-op（同一 outliner 内は tree D&D が担う）
                 if (!targetOutPath || nodeRef.outFileKey === targetOutPath) { return true; }
@@ -69896,7 +69990,8 @@ var notesFilePanel = (function() {
                 if (typeof bridge.notesMoveOutNodeSubtreeIntoOut === 'function') { bridge.notesMoveOutNodeSubtreeIntoOut(mv, targetOutPath); }
                 return true;
             }
-            if (ext === 'md' && center) {
+            // 2026-12-13: 添付の無い node の drag（isPlainOutlinerDrag）は md 行に運ぶ物が無い（dragover も受け付けない — 対で外す）
+            if (ext === 'md' && center && !isPlainOutlinerDrag(e)) {
                 clearAllDragOver(); removeDropIndicator();
                 var ap = assetsP || { v: 1, outFileKey: nodeRef.outFileKey, nodeId: nodeRef.nodeId, assets: [] };
                 if (!assetsP && pageP && pageP.pageId) { ap.assets = [{ kind: 'page', pageId: pageP.pageId }]; }
@@ -69909,7 +70004,8 @@ var notesFilePanel = (function() {
         }
         // W4: 範囲選択から運んだ複数リンクは種類が混ざっても seq 順に 1 本にして bridge を 1 回
         var mdBatch = readMdLinksBatch(e);
-        if (mdBatch && ext === 'folder') {
+        //（2026-12-13: linkedfd 行も中央帯だけ — isRowIntoZone。上下帯は兄弟として登録（notesRegisterFromMdLinksBatch））
+        if (mdBatch && ext === 'folder' && isRowIntoZone(e, ratio)) {
             clearAllDragOver(); removeDropIndicator();
             if (typeof bridge.folderViewMoveFromMdBatch === 'function') { bridge.folderViewMoveFromMdBatch(targetId, '', mdBatch); }
             return true;
@@ -69926,8 +70022,9 @@ var notesFilePanel = (function() {
         var spP = isMdSubpageDrag(e) ? readMdSubpagePayload(e) : null;
         var flP = (!spP && isMdFileLinkDrag(e)) ? readMdFileLinkPayload(e) : null;
         var mdLink = spP || flP;
-        // ── 2026-09-05 R26: md 内リンク → tree の linkedfd 行（全域）= linkedfd root へ移す（FR-FLV-24 と同経路） ──
-        if (mdLink && mdLink.href && ext === 'folder') {
+        // ── 2026-09-05 R26: md 内リンク → tree の linkedfd 行 = linkedfd root へ移す（FR-FLV-24 と同経路） ──
+        //（2026-12-13: 中央帯だけ — isRowIntoZone。旧は全域で、隣り合う linkedfd 行の間に線が出ず置けなかった。上下帯は兄弟として登録）
+        if (mdLink && mdLink.href && ext === 'folder' && isRowIntoZone(e, ratio)) {
             clearAllDragOver(); removeDropIndicator();
             if (typeof bridge.folderViewMoveFromMd === 'function') {
                 bridge.folderViewMoveFromMd(targetId, '', mdLink.href, mdLink.sourceMdPath || '', !!spP);
@@ -70147,31 +70244,40 @@ var notesFilePanel = (function() {
             var fromNodeAssets = isOutNodeAssetsDrag(e);
             var fromExternal = !dragItemId && !fromOutliner && !fromOutlinerSubtree && !fromMdSubpage && !fromOutNodeFile && !fromMdFileLink && !fromFolderView && !fromNodeAssets && (isExternalFilesDrag(e) || isVscodeUriListDrag(e));
             if (!dragItemId && !fromOutliner && !fromOutlinerSubtree && !fromMdSubpage && !fromOutNodeFile && !fromMdFileLink && !fromFolderView && !fromNodeAssets && !fromExternal) return;
+
+            var target = el.closest('[data-item-id]') || el;
+            // 2026-12-13: ツリーに置ける物の無い outliner の drag（添付の無い node）は `.out` 行・linkedfd 行だけが受け手。ほかの行は受け付けない
+            //（preventDefault しない = drop しても何も起きない所に線・青・黄色を出さない — isPlainOutlinerDrag）
+            if (isPlainOutlinerDrag(e) && !(target.dataset.itemType === 'file' && (target.dataset.fileExt === 'out' || target.dataset.fileExt === 'folder'))) {
+                clearAllDragOver();
+                removeDropIndicator();
+                return;
+            }
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
 
             clearAllDragOver();
             removeDropIndicator();
 
-            var target = el.closest('[data-item-id]') || el;
             if (!fromOutliner && !fromOutlinerSubtree && target.dataset.itemId === dragItemId) return;
 
+            // フォルダヘッダーの場合: 上半分=前に挿入、中央=中に入れる、下半分=後に挿入
+            // ファイルの場合: 上半分=前に挿入、下半分=後に挿入
+            // 2026-12-13: 仮想フォルダは見出しの行で測る（dropZoneRatio — wrapper は開いていると子を含み、帯がずれていた）
+            var ratio = dropZoneRatio(target, e.clientY);
+
             // node-move-to-other-outliner: outliner node（サブツリー）を .out item にドロップ → 別 outliner へ move
-            // （page 付き node は Feature B の -out-node-page も持つが、.out item が drop 先のときは本経路を優先）
+            // （page 付き node は Feature B の -out-node-page も持つが、.out item が drop 先のときは本経路を優先）。
+            // 2026-12-13: 帯は isRowIntoZone（drop 側と同じ 1 つ）— ツリーに置ける物を運ぶ drag は中央帯だけ、上下帯は下の前後の線へ
             if (
                 fromOutlinerSubtree &&
                 target.dataset.itemType === 'file' &&
-                target.dataset.fileExt === 'out'
+                target.dataset.fileExt === 'out' &&
+                isRowIntoZone(e, ratio)
             ) {
                 target.classList.add('file-panel-drag-over-md-into-out');
                 return;
             }
-
-            // フォルダヘッダーの場合: 上半分=前に挿入、中央=中に入れる、下半分=後に挿入
-            // ファイルの場合: 上半分=前に挿入、下半分=後に挿入
-            var rect = target.getBoundingClientRect();
-            var y = e.clientY - rect.top;
-            var ratio = y / rect.height;
 
             // FR-MSEL-04 rev3: 複数選択 drag → `.out` / md / linkedfd item の中央帯 = 受け手ゾーン。
             // 単一 md / file → linkedfd item の中央帯も同じ（root へ複製）。選択集合内の item 上は no-op（線も出さない）。
@@ -70188,16 +70294,17 @@ var notesFilePanel = (function() {
             }
 
             // 2026-09-04: 外部 payload の `.out` / md item 宛て受け手ゾーン（drop 側 dispatchExternalPayloadOnOutOrMdItem と対）。
-            // outliner 発（subtree / page / file アイコン）→ .out = item 全域 / md = 中央帯。md リンク → .out / md = 中央帯。
+            // 2026-12-13: `.out` 行・linkedfd 行は isRowIntoZone（ツリーに置ける物を運ぶ drag = outliner の添付 / アイコン・md のリンク・
+            // linkedfd view のエントリは中央帯だけ。上下帯は md の行と同じく前後の線。添付の無い node の drag は行の全域）/ md 行 = 中央帯。
+            // 旧: outliner 発は .out・linkedfd 行の全域、md リンクは linkedfd 行の全域、linkedfd view は .out 行の全域で、隣り合う 2 行の間に線が出なかった
             if (!dragItemId && target.dataset.itemType === 'file') {
                 var extOv = target.dataset.fileExt;
                 var centerOv = ratio >= 0.25 && ratio <= 0.75;
                 var nodeOrigin = fromOutlinerSubtree || fromOutliner || fromOutNodeFile || isOutNodeCanvasDrag(e);   // canvas: spec 20261208-1235 D8
                 var mdLinkOrigin = fromMdSubpage || fromMdFileLink;
-                if ((extOv === 'out' && (nodeOrigin || (mdLinkOrigin && centerOv) || fromFolderView))
-                    || (extOv === 'md' && centerOv && (nodeOrigin || mdLinkOrigin || fromFolderView))
-                    || (extOv === 'folder' && (nodeOrigin || mdLinkOrigin))   // 2026-09-05 R24..R26
-                    || (extOv === 'folder' && centerOv && fromFolderView)) {   // W12: linkedfd → 別の linkedfd の root
+                var rowInto = (nodeOrigin || mdLinkOrigin || fromFolderView) && isRowIntoZone(e, ratio);
+                if (((extOv === 'out' || extOv === 'folder') && rowInto)   // folder = linkedfd（2026-09-05 R24..R26 / W12）
+                    || (extOv === 'md' && centerOv && (nodeOrigin || mdLinkOrigin || fromFolderView))) {
                     target.classList.add('file-panel-drag-over-md-into-out');
                     return;
                 }
@@ -70241,8 +70348,12 @@ var notesFilePanel = (function() {
                 if (ratio < 0.25) {
                     showDropLine(target, 'before');
                 } else if (ratio > 0.60) {
+                    // 2026-12-13: 開いていて子のあるフォルダの見出しの下 = 見出しと最初の子の間 → 最初の子の前（フォルダの中の先頭）
+                    //（旧: 「フォルダの後ろ」の線が子をすべて越えた下端に出ていた。drop 側の firstChildOfOpenFolder と対）
+                    var firstKidOv = firstChildOfOpenFolder(target);
+                    if (firstKidOv) { showDropLine(firstKidOv, 'before'); }
                     // 改善1: 最終子なら X 座標で「この階層の後ろ / 親フォルダの後ろ」を選ぶ
-                    showDropLine(resolveAfterEscalation(target, e.clientX), 'after');
+                    else { showDropLine(resolveAfterEscalation(target, e.clientX), 'after'); }
                 } else {
                     // フォルダの中にドロップ
                     target.classList.add('file-panel-drag-over');
@@ -70374,36 +70485,18 @@ var notesFilePanel = (function() {
             // 2026-09-04 に dispatchExternalPayloadOnOutOrMdItem（handler 先頭）へ移動（添付 payload より先に判定する）。
 
             // Feature B: outliner page-node → Notes panel
+            // 2026-12-13: 置く位置はほかの外部 payload と同じ computeExternalDropInsert（W5 — フォルダ行の中央帯 = フォルダ内の末尾・
+            // 開いたフォルダの見出しの下 = 最初の子の前）。旧はここだけ自前で、フォルダの中は先頭・帯は wrapper（開いたフォルダは子を含む）で測っていた
             if (outPayload) {
-                var rectB = target.getBoundingClientRect();
-                var yB = e.clientY - rectB.top;
-                var ratioB = yB / rectB.height;
-                var insertParentB = null;
-                var insertIndexB = 0;
-                if ((targetType === 'folder' || target.classList.contains('file-panel-folder-header')) && ratioB >= 0.25 && ratioB <= 0.60) {
-                    // フォルダ中央 → フォルダ内先頭
-                    // sprint 20260802-010347 再オープン② (TASK-06): dragover の after 帯拡大(>0.60)と対称。
-                    insertParentB = target.dataset.folderId || targetId;
-                    insertIndexB = 0;
-                } else {
-                    insertParentB = targetParentId;
-                    var siblingsB = getChildIdsOfParent(insertParentB);
-                    var tIdxB = siblingsB.indexOf(targetId);
-                    if (tIdxB === -1) tIdxB = siblingsB.length;
-                    var aboveB = (targetType === 'folder' || target.classList.contains('file-panel-folder-header'))
-                        ? ratioB < 0.25
-                        : ratioB < 0.5;
-                    insertIndexB = aboveB ? tIdxB : tIdxB + 1;
-                }
+                var insB = computeExternalDropInsert(target, e);
                 if (typeof bridge.notesImportOutPageNodeAsMd === 'function') {
-                    bridge.notesImportOutPageNodeAsMd(outPayload, insertParentB, insertIndexB);
+                    bridge.notesImportOutPageNodeAsMd(outPayload, insB.parentId, insB.index);
                 }
                 return;
             }
 
-            var rect = target.getBoundingClientRect();
-            var y = e.clientY - rect.top;
-            var ratio = y / rect.height;
+            // 2026-12-13: 仮想フォルダは見出しの行で測る（dropZoneRatio — dragover と同じ）
+            var ratio = dropZoneRatio(target, e.clientY);
 
             // FR-MSEL-04 rev3（手動テスト (1)）: 複数選択 → `.out` / md / linkedfd item の中央帯、
             // 単一 md / file → linkedfd item の中央帯。dispatch は dispatchTreeItemsOnTreeItem に集約。
@@ -70497,6 +70590,14 @@ var notesFilePanel = (function() {
 
             // 前/後に挿入
             var isBefore = (targetType === 'folder' || target.classList.contains('file-panel-folder-header')) ? ratio < 0.25 : ratio < 0.5;
+            // 2026-12-13: 開いていて子のあるフォルダの見出しの下 = 最初の子の前（dragover の線と同じ — firstChildOfOpenFolder）
+            var firstKidDp = !isBefore ? firstChildOfOpenFolder(target) : null;
+            if (firstKidDp) {
+                target = firstKidDp;
+                targetId = firstKidDp.dataset.itemId;
+                targetParentId = firstKidDp.dataset.parentId || null;
+                isBefore = true;
+            }
             // 改善1: after は dragover の線と同じ escalation を適用 (線 = 実 drop の一致)
             if (!isBefore) {
                 var esc = resolveAfterEscalation(target, e.clientX);
@@ -70562,7 +70663,9 @@ var notesFilePanel = (function() {
                 clearAllDragOver();
                 // 改善1: 子を持つフォルダの隙間では「children 全域ハイライト → 末尾追加」を廃止
                 // (っっd+w が丸ごと選択される分かりづらい挙動)。直近の線を復元して線基準にする。
-                if (!fromOutliner && childrenHasItems(childrenEl)) {
+                // 2026-12-13: outliner の 📄 アイコン（fromOutliner）も同じ（旧 `!fromOutliner` は page の隙間 drop がフォルダ末尾だった頃の名残 —
+                // drop は FR-TF-21 から線の位置（resolveGapInsert）なのに、隙間ではフォルダ全体が青くなり、隣り合う行の間で線と食い違っていた）
+                if (childrenHasItems(childrenEl)) {
                     if (lastDropLine && lastDropLine.refItemId) {
                         restoreDropLineAt(e.clientX); // after は escalation 再評価 (改善1)
                     }
@@ -70700,6 +70803,33 @@ var notesFilePanel = (function() {
         }
         lastDropLine = null;
         return out;
+    }
+
+    /**
+     * 2026-12-13（ツリーの D&D の対応表の監査）: ツリーの余白のうち、いちばん上の行より上（listEl の上の余白）・最後の行より下（空き）の線。
+     * 直近の線（lastDropLine）を引き継がず、その場所の線にする — 上の余白へ直に入って離す（VS Code の Explorer + Shift で止めて離す =
+     * dragenter → drop）と線が出ないまま root の末尾へ入り、下の空きでは遠くの古い線の位置へ入っていた。行と行の間（谷間）は従来どおり
+     * 直近の線（TASK-A2）。showDropLine が lastDropLine を更新するので、drop（resolveGapInsert / 内部の並べ替え）はこの線の位置へ入る。
+     * clientX は使わない（下の空きは root の末尾 — X で階層を選ぶ改善1 は行の上・フォルダの子の余白で効く）
+     * @returns { el, position } | null（行と行の間・行が無い）
+     */
+    function listEdgeDropLine(clientX, clientY) {
+        if (!listEl) { return null; }
+        var first = null, last = null;
+        for (var c = listEl.firstElementChild; c; c = c.nextElementSibling) {
+            if (c.classList && c.classList.contains('file-panel-drop-line')) { continue; }
+            if (!c.dataset || !c.dataset.itemId) { continue; }
+            if (!first) { first = c; }
+            last = c;
+        }
+        if (!first) { return null; }
+        // 座標の無い合成イベント（clientY = 0 — ツリーの外）は対象にしない（従来どおり直近の線 / 末尾）
+        var lr = listEl.getBoundingClientRect();
+        if (clientY < lr.top || clientY > lr.bottom) { return null; }
+        if (clientY < first.getBoundingClientRect().top) { return { el: first, position: 'before' }; }
+        // 最後の行より下の空き = root の末尾（FR-T01「root 空白 drop → ルート末尾」— 開いたフォルダが最後でも、その中へは入れない）
+        if (clientY > last.getBoundingClientRect().bottom) { return { el: last, position: 'after' }; }
+        return null;
     }
 
     /** 谷間 (listEl / children の隙間) での線復元。after 線は X 座標の escalation を
@@ -72108,9 +72238,17 @@ var notesFilePanel = (function() {
                 if (e.target !== listEl) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = (fromOutliner || fromMdSubpageR || fromOutNodeFileR || fromMdFileLinkR || fromFolderViewR || fromNodeAssetsR || fromExternalR) ? 'copy' : 'move';
+                // 2026-12-13: いちばん上の行より上・最後の行より下の空きは、その場所の線（listEdgeDropLine — 直近の線を引き継がない）
+                var edgeLine = listEdgeDropLine(e.clientX, e.clientY);
+                if (edgeLine) {
+                    showDropLine(edgeLine.el, edgeLine.position);
+                    return;
+                }
                 // TASK-A2: item 間の谷間では直近の drop-line を復元表示 (線と drop 可否を一致させる)。
                 // after 線は X 座標の escalation を毎回再評価 (改善1: 谷間でも階層を選べる)。
-                if (!fromOutliner && lastDropLine && lastDropLine.refItemId) {
+                // 2026-12-13: outliner の 📄 アイコン（fromOutliner）も同じ（谷間の drop は FR-TF-21 から線の位置 — 旧 `!fromOutliner` は
+                // ルート末尾へ落としていた頃の名残。線を出さないと、drop が使う位置と表示が食い違う）
+                if (lastDropLine && lastDropLine.refItemId) {
                     restoreDropLineAt(e.clientX);
                 }
             });
@@ -73460,9 +73598,9 @@ if (typeof module !== 'undefined' && module.exports) {
     /**
      * D4: アイコン（isIconImage）を直角・実線のフレームにする（大きなアイコンは残さず、角の小さなアイコンになる — 1 つのフレームの item）。
      * 同じ id・同じ layer に置き換え、そのレイヤーの並びの一番奥に置く（spec 20261212-1730-canvas-zorder-step-frame-fill D4 — 中身を囲む入れ物なので
-     * 後ろ。描くのは D5 の決まり — 同じレイヤーのフレームでない item の下、すっぽり含むフレームの上: paintOrderedItems。中の色は不透明（D1）でも
-     * 中身・外のフレームの中の item を隠さず、外の色つきのフレームにも隠れない）。いくつかをまとめて変えるときは、手前のものから順に呼ぶと変えた
-     * フレームどうしの並びを保つ。付いていた線は id のままフレームに付く — もう片方の端・
+     * 後ろ: placeAtBack。描くのは D5 の決まり — 同じレイヤーのフレームでない item の下、すっぽり含むフレームの上・一部だけ重なる大きいフレームの上:
+     * paintOrderedItems。中の色は不透明（D1）でも中身・外のフレームの中の item を隠さず、外の色つきのフレームにも隠れない）。いくつかをまとめて
+     * 変えるときは、手前のものから順に呼ぶと変えたフレームどうしの並びを保つ。付いていた線は id のままフレームに付く — もう片方の端・
      * その線に付いた線もそのまま。呼ぶ側の change が線に付いた端の位置を決め直す）。名前 = アイコンの名前（空なら画像のファイル名から拡張子を
      * 除いたもの — 元のアイコンのファイル（icon.path）の名前が先: images/ の写しの名前は重なると -1 などが付く。無ければ写しの src）、左上 =
      * アイコンの箱の左上、大きさ = FRAME_FROM_ICON_SIZE、角のアイコン = { src, library, path }（アイコンの src と icon の写し — 同じ写しの画像を
@@ -73490,7 +73628,7 @@ if (typeof module !== 'undefined' && module.exports) {
         copyExtraKeys(fr, it, KNOWN_ITEM_KEYS.image.concat(KNOWN_ITEM_KEYS.frame, ['layer']));
         if (it.layer !== undefined) { fr.layer = clone(it.layer); }
         canvas.items[canvas.items.indexOf(it)] = fr;
-        sendToBack(canvas, [fr.id]);   // spec 20261212-1730-canvas-zorder-step-frame-fill D4: そのレイヤーの一番奥（レイヤーはアイコンのまま）
+        placeAtBack(canvas, [fr.id]);   // spec 20261212-1730-canvas-zorder-step-frame-fill D4: そのレイヤーの一番奥（レイヤーはアイコンのまま）
         raiseVersion(canvas, itemVersion(fr));
         return fr;
     }
@@ -74211,42 +74349,64 @@ if (typeof module !== 'undefined' && module.exports) {
     }
 
     /**
+     * 重なり順の操作（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）が動かす item の id の集まり（toSet と同じ形）: ids のうちフレームでない item。
+     * spec 20261212-1730-canvas-zorder-step-frame-fill 2026-12-13 の改め 2: フレームの上下はいつも自動（paintGroups — 入れ子は外が下・一部だけ
+     * 重なるフレームは小さい方が上）で、重なり順の操作では動かさない。フレームとほかの item を一緒に選んでいれば、ほかの item だけが動く
+     */
+    function zOrderSet(canvas, ids) {
+        var s = toSet(ids || []);
+        ((canvas && canvas.items) || []).forEach(function (it) { if (it && it.type === 'frame' && s[it.id]) { delete s[it.id]; } });
+        return s;
+    }
+
+    /** 集まり s の item を、それぞれのレイヤーの並びの一番手前（front）/ 奥へ寄せる（寄せたものの相対順は保つ — フレームも動かす） */
+    function stackToEnd(canvas, s, front) {
+        var keep = [], picked = [];
+        canvas.items.forEach(function (it) { (s[it.id] ? picked : keep).push(it); });
+        canvas.items = front ? keep.concat(picked) : picked.concat(keep);
+    }
+
+    /**
      * 最前面へ（選んだものの相対順は保つ）。重なり順はレイヤーの順が先なので、選んだものはそれぞれのレイヤーの中で一番手前になる
-     * （spec 20261207-1141-canvas-layers D6 — items の並びの後ろへ寄せるだけ。書き出しでレイヤーの順に並べ直す）
+     * （spec 20261207-1141-canvas-layers D6 — items の並びの後ろへ寄せるだけ。書き出しでレイヤーの順に並べ直す）。フレームは動かさない（zOrderSet）
      */
     function bringToFront(canvas, ids) {
         assertWritable(canvas);
-        var s = toSet(ids);
-        var keep = [], picked = [];
-        canvas.items.forEach(function (it) { (s[it.id] ? picked : keep).push(it); });
-        canvas.items = keep.concat(picked);
+        stackToEnd(canvas, zOrderSet(canvas, ids), true);
     }
 
-    /** 最背面へ（それぞれのレイヤーの中で一番奥 — bringToFront と同じ） */
+    /** 最背面へ（それぞれのレイヤーの中で一番奥 — bringToFront と同じ。フレームは動かさない） */
     function sendToBack(canvas, ids) {
         assertWritable(canvas);
-        var s = toSet(ids);
-        var keep = [], picked = [];
-        canvas.items.forEach(function (it) { (s[it.id] ? picked : keep).push(it); });
-        canvas.items = picked.concat(keep);
+        stackToEnd(canvas, zOrderSet(canvas, ids), false);
+    }
+
+    /**
+     * 置いたもの（ids — フレームも）を、それぞれのレイヤーの並びの一番奥へ（置くときの並び: ツールバーで置くフレーム — round2 から・「フレームに
+     * する」— spec 20261212-1730-canvas-zorder-step-frame-fill D4。中身を囲む入れ物なので後ろ — 並びを読む古い版でも中身の下に描かれる）。
+     * 重なり順の操作の sendToBack はフレームを動かさない
+     */
+    function placeAtBack(canvas, ids) {
+        assertWritable(canvas);
+        stackToEnd(canvas, toSet(ids || []), false);
     }
 
     /**
      * 選んだ item（ids のうち在るもの）がもう一番手前に並んでいる = bringToFront しても何も変わらない（在るものが無いときも true）。
-     * レイヤーごとに見る（D6: 選んだものの手前に、同じレイヤーの選んでいない item が無い）
+     * レイヤーごとに見る（D6: 選んだものの手前に、同じレイヤーの選んでいない item が無い）。フレームは数えない（bringToFront が動かさない）
      */
     function isFrontmost(canvas, ids) {
         return isPickedAtEnd(canvas, ids, true);
     }
 
-    /** 選んだ item がもう一番奥に並んでいる = sendToBack しても何も変わらない（レイヤーごと — isFrontmost と同じ） */
+    /** 選んだ item がもう一番奥に並んでいる = sendToBack しても何も変わらない（レイヤーごと・フレームは数えない — isFrontmost と同じ） */
     function isBackmost(canvas, ids) {
         return isPickedAtEnd(canvas, ids, false);
     }
 
-    /** 各レイヤーの中で、選んだ item が手前（front）/ 奥の端にまとまっているか */
+    /** 各レイヤーの中で、選んだ item（フレームでないもの — zOrderSet）が手前（front）/ 奥の端にまとまっているか */
     function isPickedAtEnd(canvas, ids, front) {
-        var s = toSet(ids), items = (canvas && canvas.items) || [], info = layerInfo(canvas);
+        var s = zOrderSet(canvas, ids), items = (canvas && canvas.items) || [], info = layerInfo(canvas);
         var unpicked = Object.create(null);
         for (var n = 0; n < items.length; n++) {
             var it = items[front ? items.length - 1 - n : n];
@@ -74257,41 +74417,36 @@ if (typeof module !== 'undefined' && module.exports) {
         return true;
     }
 
-    // ── 描く重なり（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 2026-12-12 レビュー）──
+    // ── 描く重なり（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 2026-12-12 レビュー・2026-12-13 の改め 2）──
     //   重なりはレイヤーの順が先（spec 20261207-1141-canvas-layers D6）。同じレイヤーの中では、フレームをいつもフレームでない item の下に描く（フレームは
-    //   中身を囲む入れ物 — 中の色は不透明（D1）なので、上に描くと中身・ほかの item を隠す）。フレームどうしは入れ子の深さ（そのフレームをすっぽり含む
-    //   同じレイヤーのフレームの数 — 同じ箱どうしは数えない）の浅い方が下（外のフレームが内のフレームを隠さない）、同じ深さなら items の並び。
-    //   フレームでない item どうしは items の並び。描くときだけの決まりで、中身（items の並び）は書き換えない（今までの canvas — フレームを並びの奥へ
-    //   置いた・中身より手前に並んだ — も、そのまま中身が見える。古い版・S3 の 3-way は今までどおり並びを読む）。この「描く重なりの組」（レイヤー・
-    //   フレームの深さ / フレームでない item — paintGroups）の違う item どうしの上下は、並びを変えても変わらない — 重なり順の操作（最前面へ・1 つ
-    //   前へ…）は同じ組の中で見た目が変わるものだけを数える。画面の z-index・ミニマップ・選んだ所の画像・当たり判定は paintOrderedItems の順
-
-    /** 箱 a（{ x, y, w, h }）が箱 b の中に収まっているか（縁も — 同じ箱どうしは互いに収まる。webview の rectWithin と同じ） */
-    function boxWithin(a, b) {
-        var ax = num(a.x, 0), ay = num(a.y, 0), bx = num(b.x, 0), by = num(b.y, 0);
-        return ax >= bx && ay >= by && ax + Math.max(0, num(a.w, 0)) <= bx + Math.max(0, num(b.w, 0)) &&
-            ay + Math.max(0, num(a.h, 0)) <= by + Math.max(0, num(b.h, 0));
-    }
+    //   中身を囲む入れ物 — 中の色は不透明（D1）なので、上に描くと中身・ほかの item を隠す）。フレームどうしの上下はいつも自動（2026-12-13 の改め 2 —
+    //   フレームには重なり順の操作が無い）: 面積の大きい方が下 — すっぽり含む外のフレームはいつも内より大きいので入れ子は外が下、入れ子でなく一部だけ
+    //   重なるフレームは小さい方が上、同じ面積なら items の並び（frameSlotsInPaintOrder）。フレームでない item どうしは items の並び。描くときだけの
+    //   決まりで、中身（items の並び）は書き換えない（今までの canvas — フレームを並びの奥へ置いた・中身より手前に並んだ — も、そのまま中身が見える。
+    //   古い版・S3 の 3-way は今までどおり並びを読む）。重なり順の操作（最前面へ・1 つ前へ…）はフレームを動かさず（zOrderSet）、同じレイヤーの
+    //   フレームでない item どうし（paintGroups のフレームでない組）の中で見た目が変わるものだけを数える。画面の z-index・ミニマップ・選んだ所の画像・
+    //   md の中のキャンバスの絵・当たり判定は paintOrderedItems の順
 
     /**
-     * 同じレイヤーのフレーム frames の入れ子の深さ（frames と同じ並びの数の配列 — そのフレームをすっぽり含む（同じ箱でない）ほかのフレームの数）。
-     * 比べるのは frames の数の 2 乗（同じレイヤーのフレームどうし — ふつうは数十）
+     * 同じレイヤーのフレームの canvas.items の中の位置 slots（並びの順）を、描く重なりの順（奥から手前）に並べた新しい配列（2026-12-13 の改め 2）:
+     * 箱の面積（幅 × 高さ — 負は 0）の大きい方が奥。すっぽり含む外のフレームは内より面積が大きい（同じ箱どうしは入れ子でない — 同じ面積）ので
+     * 入れ子は外が奥、入れ子でなく一部だけ重なるフレームは小さい方が手前、同じ面積なら並びの順。幅か高さが 0 の箱（読み取り専用の中身だけ — 書ける
+     * 中身は MIN_SIZE より小さくならない）は面積がどれも 0 なので、幅 + 高さの大きい方を奥にする（すっぽり含む外の方がいつも大きい — 入れ子は外が奥の
+     * まま）。並べ替えはフレームの数 n の n log n（前の入れ子の深さは n の 2 乗）
      */
-    function frameDepths(frames) {
-        var out = [];
-        for (var a = 0; a < frames.length; a++) {
-            var d = 0;
-            for (var b = 0; b < frames.length; b++) {
-                if (a !== b && boxWithin(frames[a], frames[b]) && !boxWithin(frames[b], frames[a])) { d++; }
-            }
-            out.push(d);
-        }
-        return out;
+    function frameSlotsInPaintOrder(items, slots) {
+        var keys = slots.map(function (k) {
+            var w = Math.max(0, num(items[k].w, 0)), h = Math.max(0, num(items[k].h, 0));
+            return { k: k, area: w * h, span: w * h > 0 ? 0 : w + h };
+        });
+        keys.sort(function (a, b) { return (b.area - a.area) || (b.span - a.span) || (a.k - b.k); });
+        return keys.map(function (x) { return x.k; });
     }
 
     /**
-     * 描く重なりの組（D5 — 奥から手前の順）: [{ layer: レイヤーの位置, frame: フレームの組か, depth: フレームの入れ子の深さ（フレームでない組は -1）,
-     * slots: 組の item の canvas.items の中の位置（並びの順）}]。null の item は入れない。canvas は変えない（読み取り専用の中身でも投げない）
+     * 描く重なりの組（D5 — 奥から手前の順）: [{ layer: レイヤーの位置, frame: フレームの組か, slots: 組の item の canvas.items の中の位置 }]。
+     * レイヤーごとに、フレームの組（slots は描く重なりの順 — frameSlotsInPaintOrder）→ フレームでない item の組（slots は並びの順）。null の item は
+     * 入れない。canvas は変えない（読み取り専用の中身でも投げない）
      */
     function paintGroups(canvas) {
         var items = (canvas && canvas.items) || [], info = layerInfo(canvas), byLayer = [], groups = [];
@@ -74302,18 +74457,17 @@ if (typeof module !== 'undefined' && module.exports) {
         }
         byLayer.forEach(function (slots, li) {
             var frames = slots.filter(function (k) { return items[k].type === 'frame'; });
-            var depth = frameDepths(frames.map(function (k) { return items[k]; })), byDepth = [];
-            frames.forEach(function (k, n) { (byDepth[depth[n]] || (byDepth[depth[n]] = [])).push(k); });
-            byDepth.forEach(function (s, d) { groups.push({ layer: li, frame: true, depth: d, slots: s }); });
+            if (frames.length) { groups.push({ layer: li, frame: true, slots: frameSlotsInPaintOrder(items, frames) }); }
             var rest = slots.filter(function (k) { return items[k].type !== 'frame'; });
-            if (rest.length) { groups.push({ layer: li, frame: false, depth: -1, slots: rest }); }
+            if (rest.length) { groups.push({ layer: li, frame: false, slots: rest }); }
         });
         return groups;
     }
 
     /**
-     * items を描く重なりの順（奥から手前 — D5: レイヤーの順 → フレーム（入れ子の浅い方から・同じ深さは並び）→ フレームでない item（並び））に
-     * 並べた新しい配列（null の item は入れない）。画面の z-index・ミニマップ・選んだ所の画像・キャンバスの止まった絵・当たり判定はこの順
+     * items を描く重なりの順（奥から手前 — D5: レイヤーの順 → フレーム（面積の大きい方から・同じ面積は並び — frameSlotsInPaintOrder）→ フレームで
+     * ない item（並び））に並べた新しい配列（null の item は入れない）。画面の z-index・ミニマップ・選んだ所の画像・キャンバスの止まった絵・当たり判定は
+     * この順
      */
     function paintOrderedItems(canvas) {
         var items = (canvas && canvas.items) || [], out = [];
@@ -74322,13 +74476,14 @@ if (typeof module !== 'undefined' && module.exports) {
     }
 
     /**
-     * 最前面へ（front）/ 最背面へで見た目が変わるか（D5 — ツールバー・浮くパネル・右クリック・キーの押せる / 押せない）: 選んだ item のどれかの
-     * 手前（奥）に、同じ描く重なりの組の選んでいない item がある。組の違う item（ほかのレイヤー・フレームとフレームでない item・入れ子の深さの違う
-     * フレーム）とは並びを変えても上下が変わらないので数えない（並べ方は今までどおり bringToFront / sendToBack — isFrontmost / isBackmost は並びの判定）
+     * 最前面へ（front）/ 最背面へで見た目が変わるか（D5 — ツールバー・浮くパネル・右クリック・キーの押せる / 押せない）: 選んだフレームでない item
+     * （zOrderSet）のどれかの手前（奥）に、同じレイヤーの選んでいないフレームでない item がある。フレーム（上下はいつも自動 — 動かさない）・ほかの
+     * レイヤーの item とは並びを変えても上下が変わらないので数えない（並べ方は bringToFront / sendToBack — isFrontmost / isBackmost は並びの判定）
      */
     function canStackToEnd(canvas, ids, front) {
-        var s = toSet(ids || []), items = (canvas && canvas.items) || [];
+        var s = zOrderSet(canvas, ids), items = (canvas && canvas.items) || [];
         return paintGroups(canvas).some(function (g) {
+            if (g.frame) { return false; }
             var other = false;
             for (var n = 0; n < g.slots.length; n++) {
                 var it = items[g.slots[front ? g.slots.length - 1 - n : n]];
@@ -74345,16 +74500,14 @@ if (typeof module !== 'undefined' && module.exports) {
     function canSendToBack(canvas, ids) { return canStackToEnd(canvas, ids, false); }
 
     // ── 1 つ前へ / 1 つ後ろへ（spec 20261212-1730-canvas-zorder-step-frame-fill D3）──
-    //   描く重なりの組（D5 — paintGroups: 同じレイヤーの、同じ深さのフレームどうし / フレームでない item どうし）の中だけで並べ替える（ほかの組の item は
-    //   並びの位置もそのまま — 組の item の位置（slots）の中で入れ替える）。選んだ item はそれぞれ、自分と重なっている（stackBox — 箱の外に描く名前も）
+    //   描く重なりの組（D5 — paintGroups）のうち、同じレイヤーのフレームでない item どうしの組の中だけで並べ替える（ほかの item は並びの位置も
+    //   そのまま — 組の item の位置（slots）の中で入れ替える）。フレームは動かさず、越えるものにも数えない（2026-12-13 の改め 2 — フレームの上下は
+    //   いつも自動・いつもフレームでない item の下: zOrderSet）。選んだ item はそれぞれ、自分と重なっている（stackBox — 箱の外に描くアイコンの名前も）
     //   選んでいない item のうち、すぐ前（後ろ）のもの 1 つを越える。重なっていない item は越えても見た目が変わらないので数えない。選んだものどうしの
     //   並びは保つ: 奥の選んだ item が越えて手前の選んだ item を追い越すときは、手前のものも一緒にその先へ押していく（2026-12-12 レビュー: それぞれが
     //   1 つ越える — 前は最初に見つかった越えるものより奥の選んだ item だけが動いた）。越えるもののある選んだ item が 1 つも無ければ何もしない（並びも
     //   変えない — webview の change は undo を積まない）
 
-    /** フレームの名前（箱の上の 1 行 — canvas.css の .canvas-frame-label: 13px・行の高さ 1.4・下に 4px・左右に 2px）の帯の高さ（world px） */
-    var FRAME_LABEL_BAND = 22;
-    var FRAME_LABEL_PX = 13;
     /** アイコンの名前の字の大きさ（canvas.css の .canvas-icon-label — 12px） */
     var ICON_LABEL_PX = 12;
 
@@ -74379,17 +74532,13 @@ if (typeof module !== 'undefined' && module.exports) {
     }
 
     /**
-     * 重なりを見る箱（world { x1, y1, x2, y2 }）: item の箱と、箱の外に描く名前（2026-12-12 レビュー — 名前だけが重なる item も上下が見える）。
-     * フレームの名前は箱の上の 1 行（左寄せ・折り返さない — 幅は字の見積もり）、アイコンの名前は箱の下の帯（iconLabelBand の高さ・真ん中寄せ・
-     * 折り返さない — 幅はいちばん長い行の字の見積もり）
+     * 重なりを見る箱（world { x1, y1, x2, y2 }）: item の箱と、箱の外に描くアイコンの名前（2026-12-12 レビュー — 名前だけが重なる item も上下が
+     * 見える）。アイコンの名前は箱の下の帯（iconLabelBand の高さ・真ん中寄せ・折り返さない — 幅はいちばん長い行の字の見積もり）。フレーム（名前は
+     * 箱の上の 1 行）はここに来ない — 1 つ前へ / 1 つ後ろへで動かさず越えない（2026-12-13 の改め 2）
      */
     function stackBox(it) {
         var x = num(it.x, 0), y = num(it.y, 0), w = Math.max(0, num(it.w, 0)), h = Math.max(0, num(it.h, 0));
         var b = { x1: x, y1: y, x2: x + w, y2: y + h };
-        if (it.type === 'frame' && typeof it.text === 'string' && /\S/.test(it.text)) {
-            b.y1 = y - FRAME_LABEL_BAND;
-            b.x2 = Math.max(b.x2, x + approxLineWidth(it.text.replace(/\s+/g, ' ').trim(), FRAME_LABEL_PX) + 4);
-        }
         var band = iconLabelBand(it);
         if (band) {
             var lw = 0;
@@ -74465,12 +74614,13 @@ if (typeof module !== 'undefined' && module.exports) {
 
     /**
      * 1 つ前へ（dir 1）/ 1 つ後ろへ（dir -1）の並べ替え: 変わる組ごとの { slots: 組の item の canvas.items の中の位置, next: その位置に入れる item の
-     * 並び }（変わる組が無ければ空 — 何も変わらない）。canvas は変えない（読み取り専用の中身でも投げない）
+     * 並び }（変わる組が無ければ空 — 何も変わらない）。フレームの組は見ない（選んだフレームは動かさない — zOrderSet）。canvas は変えない（読み取り
+     * 専用の中身でも投げない）
      */
     function stepPlan(canvas, ids, dir) {
-        var s = toSet(ids || []), items = (canvas && canvas.items) || [], plan = [];
+        var s = zOrderSet(canvas, ids), items = (canvas && canvas.items) || [], plan = [];
         paintGroups(canvas).forEach(function (g) {
-            if (!g.slots.some(function (k) { return s[items[k].id]; })) { return; }
+            if (g.frame || !g.slots.some(function (k) { return s[items[k].id]; })) { return; }
             var seq = g.slots.map(function (k) { return items[k]; });
             if (dir < 0) { seq.reverse(); }
             var next = stepSeq(seq, s);
@@ -74492,10 +74642,13 @@ if (typeof module !== 'undefined' && module.exports) {
         return true;
     }
 
-    /** 1 つ前へ（D3）: 選んだ item がそれぞれ、同じ描く重なりの組の中で重なっているすぐ前の item を 1 つ越える。変えたら true（越えるものが無ければ何もしない） */
+    /**
+     * 1 つ前へ（D3）: 選んだ item（フレームは動かさない — 2026-12-13 の改め 2）がそれぞれ、同じレイヤーのフレームでない item のうち重なっているすぐ前の
+     * ものを 1 つ越える。変えたら true（越えるものが無ければ何もしない）
+     */
     function bringForward(canvas, ids) { return stepItems(canvas, ids, 1); }
 
-    /** 1 つ後ろへ（D3）: 選んだ item がそれぞれ、同じ描く重なりの組の中で重なっているすぐ後ろの item を 1 つ越える。変えたら true */
+    /** 1 つ後ろへ（D3）: 選んだ item（フレームは動かさない）がそれぞれ、同じレイヤーのフレームでない item のうち重なっているすぐ後ろのものを 1 つ越える。変えたら true */
     function sendBackward(canvas, ids) { return stepItems(canvas, ids, -1); }
 
     /** 1 つ前へで何かが動くか（越えるものがあるか — ツールバー・浮くパネル・右クリックの押せる / 押せない） */
@@ -75136,8 +75289,9 @@ if (typeof module !== 'undefined' && module.exports) {
         canvas.items.forEach(function (it) { if (it && s[it.id] && put(it)) { (it.type === 'frame' ? back : front).push(it.id); } });
         canvas.edges.forEach(function (e) { if (e && es[e.id]) { put(e); } });
         if (!(opts && opts.keepOrder)) {
-            if (front.length) { bringToFront(canvas, front); }
-            if (back.length) { sendToBack(canvas, back); }
+            // 置くときの並び（重なり順の操作の bringToFront / sendToBack はフレームを動かさない — spec 20261212-1730 2026-12-13 の改め 2）
+            if (front.length) { stackToEnd(canvas, toSet(front), true); }
+            if (back.length) { placeAtBack(canvas, back); }
         }
         if (lid !== null && n) { raiseVersion(canvas, 2); }
         return n;
@@ -77722,17 +77876,20 @@ if (typeof module !== 'undefined' && module.exports) {
         updateItem: updateItem,
         moveItems: moveItems,
         removeItems: removeItems,
+        // 重なり順の操作（最前面へ・最背面へ・1 つ前へ・1 つ後ろへ と押せるか）はフレームを動かさない（spec 20261212-1730-canvas-zorder-step-frame-fill
+        // 2026-12-13 の改め 2）。置いたフレームをレイヤーの一番奥へ並べるのは placeAtBack
         bringToFront: bringToFront,
         sendToBack: sendToBack,
+        placeAtBack: placeAtBack,
         isFrontmost: isFrontmost,
         isBackmost: isBackmost,
-        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 1 つ前へ / 1 つ後ろへ（重なっている item だけを数える・同じ描く重なりの組の中）
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 1 つ前へ / 1 つ後ろへ（重なっている item だけを数える・同じレイヤーのフレームでない item の中）
         bringForward: bringForward,
         sendBackward: sendBackward,
         canBringForward: canBringForward,
         canSendBackward: canSendBackward,
-        // D5（2026-12-12 レビュー）: 描く重なり（同じレイヤーではフレームがいつも下・フレームどうしは入れ子の浅い方が下 — 中身の並びは変えない）と、
-        // 最前面へ / 最背面へで見た目が変わるか
+        // D5（2026-12-12 レビュー・2026-12-13 の改め 2）: 描く重なり（同じレイヤーではフレームがいつも下・フレームどうしは面積の大きい方が下 — 入れ子は
+        // 外が下・一部だけ重なるフレームは小さい方が上。中身の並びは変えない）と、最前面へ / 最背面へで見た目が変わるか
         paintGroups: paintGroups,
         paintOrderedItems: paintOrderedItems,
         canBringToFront: canBringToFront,
@@ -78519,7 +78676,8 @@ if (typeof module !== 'undefined' && module.exports) {
      * items を描画する（id で既存の要素を使い回す）。
      * spec 20261207-1141-canvas-layers: 重なり = レイヤーの順が先（z-index の帯 — LAYER_Z_BAND。entry.z に覚える — 動かしている間の placeItem）。
      * 同じレイヤーの中は描く重なりの順（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 正典 CanvasModel.paintOrderedItems: フレームはいつも
-     * フレームでない item の下・フレームどうしは入れ子の浅い方が下・ほかは items の並び。中身の並びは変えない）。非表示のレイヤーの item は描かない
+     * フレームでない item の下・フレームどうしはいつも自動（面積の大きい方が下 — 入れ子は外が下・一部だけ重なるフレームは小さい方が上・同じ面積は
+     * 並び — 2026-12-13 の改め 2）・ほかは items の並び。中身の並びは変えない）。非表示のレイヤーの item は描かない
      * （display: none — 当たらない・印も付かない。要素は残して、表示に戻したときに作り直さない）。ロックのレイヤーの item は描くがポインタを受けない
      * （canvas.css — 下の item・何も無い所に当たる）
      * @param {HTMLElement} layer .canvas-items
@@ -80244,8 +80402,8 @@ if (typeof module !== 'undefined' && module.exports) {
         var slots = [];
         var slot = function (k) { return slots[k] || (slots[k] = { items: [], edges: [] }); };
         // 重なりは画面と同じ描く重なりの順（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 正典 paintOrderedItems: レイヤーの順 → 同じレイヤーの
-        // 中はフレームが下・フレームどうしは外が下。2026-12-13: 前は並びの順（layerOrderedItems）で、並びで中身より後ろの不透明なフレーム — 既定の色の
-        // フレームも不透明になった — が絵の中身を隠した）
+        // 中はフレームが下・フレームどうしは外が下・一部だけ重なるフレームは小さい方が上。2026-12-13: 前は並びの順（layerOrderedItems）で、並びで中身より
+        // 後ろの不透明なフレーム — 既定の色のフレームも不透明になった — が絵の中身を隠した）
         (typeof M.paintOrderedItems === 'function' ? M.paintOrderedItems(doc) : M.layerOrderedItems(doc)).forEach(function (it) {
             if (!it) { return; }
             var li = M.layerIndexOf(info, it);
@@ -80574,8 +80732,10 @@ if (typeof module !== 'undefined' && module.exports) {
      * （round2 D2: 中身は変えない）。複数を選んだら、選んだもの全部にできる操作だけ（floatPanelOpIds）
      */
     // spec 20261208-1211-canvas-selection-image D1: どの種類にも「…」（more — 画像としてコピー・画像として保存…）
-    // spec 20261212-1730-canvas-zorder-step-frame-fill D2 / D3: 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ — Z_OPS）はどの種類の item にも
-    // （フレーム・リンクカード・ファイルのカードにも。線は線の並びなので無し）
+    // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ — Z_OPS）はフレームでない種類の item に
+    // （リンクカード・ファイルのカードにも。線は線の並びなので無し）。2026-12-13 の改め 2: フレームには出さない（フレームの上下はいつも自動 — 入れ子は
+    // 外が下・一部だけ重なるフレームは小さい方が上・いつもフレームでない item の下: 正典 CanvasModel.paintOrderedItems）。フレームとほかの item を
+    // 一緒に選んでいるときも出さない（全部にできる操作だけ — ヘッダーの toolbar とキーはほかの item に効く: zOrderTargetIds）
     var FLOAT_OPS_BY_KIND = {
         sticky: ['color', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
         // spec 20261207-1142-canvas-shapes-uml D6: 「形」は 1 つのボタン — 押すと分類つきで全部の形（四角・丸・ひし形だけの 3 つのボタンの代わり）
@@ -80587,7 +80747,7 @@ if (typeof module !== 'undefined' && module.exports) {
         icon: ['rename', 'to-frame', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
         // spec 20261211-1911-canvas-frame-style-icon-frame D2: フレームの角・色（まとめて・線・中）・線の種類、D5: アイコンを外す（角のアイコンが
         // あるときだけ — floatPanelOpIds）
-        frame: ['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
+        frame: ['frame-corner', 'frame-color', 'frame-line', 'rename', 'frame-unicon', 'layer', 'delete', 'more'],
         // spec 20261211-0047-canvas-sidepanel-open D1: サイドパネルで開く（md・page・ビューアで見られる添付のリンクカード / ビューアで見られる
         // ファイルのカード — sidePanelTarget）・ファイルのカードの新しいタブ（canOpenInNewTab）
         link: ['open', 'open-tab', 'open-side', 'front', 'forward', 'backward', 'back', 'layer', 'delete', 'more'],
@@ -80848,6 +81008,9 @@ if (typeof module !== 'undefined' && module.exports) {
             return b;
         }
         function sep() { toolbar.appendChild(el('span', 'canvas-tool-sep')); }
+        // spec 20261207-1142-canvas-shapes-uml D2: 左の図形の一覧の開け閉め（押した状態 = 開いている。読み取り専用では置けないので押せない）。
+        // ツールバーの一番左（2026-12-13 ユーザー依頼 — 開く一覧が左にあるので、その真上に）
+        iconBtn('shapes', 'shapes', msg('canvasShapes', 'Shapes'), { 'data-edit': '1', 'aria-pressed': 'false' });
         // spec 20261208-1213-canvas-empty-context-insert D3: 付箋・テキスト・四角・丸・ひし形はつなぐ候補・右クリックのメニューと同じ icon
         // （ICONS — 付箋は黄色の塗りと折った角、四角は枠だけ。▢ と □ の文字では見分けがつかなかった）
         iconBtn('add-sticky', 'sticky', msg('canvasAddSticky', 'Sticky note'), { 'data-edit': '1' });
@@ -80855,8 +81018,6 @@ if (typeof module !== 'undefined' && module.exports) {
         iconBtn('add-shape', 'rect', msg('canvasAddRect', 'Rectangle'), { 'data-shape': 'rect', 'data-edit': '1' });
         iconBtn('add-shape', 'ellipse', msg('canvasAddEllipse', 'Ellipse'), { 'data-shape': 'ellipse', 'data-edit': '1' });
         iconBtn('add-shape', 'diamond', msg('canvasAddDiamond', 'Diamond'), { 'data-shape': 'diamond', 'data-edit': '1' });
-        // spec 20261207-1142-canvas-shapes-uml D2: 左の図形の一覧の開け閉め（押した状態 = 開いている。読み取り専用では置けないので押せない）
-        iconBtn('shapes', 'shapes', msg('canvasShapes', 'Shapes'), { 'data-edit': '1', 'aria-pressed': 'false' });
         btn('add-frame', '⬚', msg('canvasAddFrame', 'Frame'), { 'data-edit': '1' });
         btn('add-image', '🖼', msg('canvasAddImage', 'Image'), { 'data-edit': '1' });
         btn('add-file', '📎', msg('canvasAddFile', 'File'), { 'data-edit': '1' });
@@ -80865,7 +81026,7 @@ if (typeof module !== 'undefined' && module.exports) {
         sep();
         var colorBtn = btn('color', '●', msg('canvasColor', 'Color'), { 'data-edit': '1' });
         // 選んだ item の重なり順（選んでいない・もう一番手前 / 奥なら押せない — updateToolbar）。spec 20261212-1730-canvas-zorder-step-frame-fill D3:
-        // 1 つ前へ / 1 つ後ろへ（重なっているものを越えられなければ押せない）
+        // 1 つ前へ / 1 つ後ろへ（重なっているものを越えられなければ押せない）。2026-12-13 の改め 2: フレームだけを選んでいるときは出さない
         Z_OPS.forEach(function (op) { var v = zOrderView(op); iconBtn(op, v.icon, v.label, { 'data-edit': '1' }); });
         btn('delete', '✕', msg('canvasDelete', 'Delete'), { 'data-edit': '1' });
         sep();
@@ -81254,8 +81415,14 @@ if (typeof module !== 'undefined' && module.exports) {
         var ids = sel.map(function (it) { return it.id; });
         var edges = selectedEdgeList();
         // 重なり順は item だけ（矢印はいつも item の上）。もう一番手前 / 奥・越える item が無い（1 つ前へ / 後ろへ — spec 20261212-1730 D3）なら
-        // 押しても何も変わらないので押せなくする
-        Z_OPS.forEach(function (op) { setToolDisabled(op, S.readOnly || !zOrderChanges(op, ids)); });
+        // 押しても何も変わらないので押せなくする。2026-12-13 の改め 2: フレームには重なり順が無い — フレームだけを選んでいるときはボタンを出さない
+        // （押せないのでなく隠す — 浮くパネル・右クリックと同じくフレームには見せない）。フレームとほかの item を一緒に選んでいれば出して、ほかの
+        // item に効く（zOrderTargetIds）。何も選んでいない・線だけは今までどおり出して押せない
+        var zIds = zOrderTargetIds(sel), zHidden = sel.length > 0 && !zIds.length;
+        Z_OPS.forEach(function (op) {
+            setToolHidden(op, zHidden);
+            setToolDisabled(op, S.readOnly || !zOrderChanges(op, zIds));
+        });
         setToolDisabled('delete', S.readOnly || (!ids.length && !edges.length));
         // 矢印の端: 選んだ矢印が全部その端に矢じりを持つ = 押した状態（一部だけ = mixed）
         ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-style'].forEach(function (a) { setToolDisabled(a, S.readOnly || !edges.length); });
@@ -81269,13 +81436,15 @@ if (typeof module !== 'undefined' && module.exports) {
         if (S.readOnly || !edges.length) { showEdgeStylePop(false); }
         if (!colorable) { S.dom.palettePop.hidden = true; }
         setToolPressed('line-tool', S.lineMode ? 'true' : 'false');
-        // 押したボタン（または focus のあったボタン）が押せなくなった（もう一番手前・消した・戻す履歴が無い・矢印の選択が外れた）:
-        // focus が body に落ちると Delete・Cmd+Z が canvas に届かないので root へ戻す（編集に入ったときは編集欄のまま）
-        if (focused && focused.disabled && !S.editing) { S.dom.root.focus({ preventScroll: true }); }
+        // 押したボタン（または focus のあったボタン）が押せなくなった・隠れた（もう一番手前・消した・戻す履歴が無い・矢印の選択が外れた・フレームだけを
+        // 選んだ）: focus が body に落ちると Delete・Cmd+Z が canvas に届かないので root へ戻す（編集に入ったときは編集欄のまま）
+        if (focused && (focused.disabled || focused.hidden) && !S.editing) { S.dom.root.focus({ preventScroll: true }); }
     }
 
     function toolBtn(action) { return S.dom.toolbar.querySelector('[data-canvas-action="' + action + '"]'); }
     function setToolDisabled(action, disabled) { var b = toolBtn(action); if (b) { b.disabled = !!disabled; } }
+    /** ボタンを出す / 隠す（隠したボタンは canvas.css の .canvas-tool-btn[hidden] — icon のボタンの display: inline-flex より先） */
+    function setToolHidden(action, hidden) { var b = toolBtn(action); if (b) { b.hidden = !!hidden; } }
     function setToolPressed(action, state) { var b = toolBtn(action); if (b) { b.setAttribute('aria-pressed', state); } }
 
     /**
@@ -81780,7 +81949,8 @@ if (typeof module !== 'undefined' && module.exports) {
         props.y = Math.round(c.y - h / 2);
         var it = change(function () {
             var created = M.addItem(S.doc, type, props);
-            if (type === 'frame') { M.sendToBack(S.doc, [created.id]); }
+            // フレームは並びの一番奥（round2 から — 正典 placeAtBack。重なり順の操作の sendToBack はフレームを動かさない: spec 20261212-1730 2026-12-13 の改め 2）
+            if (type === 'frame') { M.placeAtBack(S.doc, [created.id]); }
             snapActivation(created);   // 実行中の箱は近くの生存線の点線に吸い付く（D4 — 同じ 1 回の undo）
             return created;
         });
@@ -82371,7 +82541,23 @@ if (typeof module !== 'undefined' && module.exports) {
     //   （Z_OPS の並び）。選んだ item に効き（線の並びは変えない）、どれも正典 CanvasModel の関数で 1 回の undo。重なり順はレイヤーの中だけ。
     //   何も変わらないとき（もう一番手前 / 奥・重なっている item を越えられない）は undo を積まない（change）・ボタンは押せない（zOrderChanges）。
     //   見た目で決める（D5 — 2026-12-12 レビュー）: 同じレイヤーではフレームがいつもフレームでない item の下（正典 paintOrderedItems）なので、組の
-    //   違う item（フレームと付箋など）とは並びを変えても上下が変わらない — 数えない（フレームの最前面へは中身を隠さず、フレームどうしの上下だけ）
+    //   違う item（フレームと付箋など）とは並びを変えても上下が変わらない — 数えない。2026-12-13 の改め 2: フレームには重なり順の操作が無い（フレームの
+    //   上下はいつも自動 — 入れ子は外が下・一部だけ重なるフレームは小さい方が上）。浮くパネル・右クリックはフレームに出さず（FLOAT_OPS_BY_KIND）、
+    //   ヘッダーの toolbar はフレームだけを選んでいると隠し、キーはフレームだけなら外へ通す。フレームとほかの item を一緒に選んでいれば、ほかの item
+    //   だけが動く（zOrderTargetIds — 正典の関数もフレームを動かさない）
+
+    /** 重なり順の操作が効く選んだ item の id（items = 選んだ item — 省けば今の選択。フレームは除く — 2026-12-13 の改め 2） */
+    function zOrderTargetIds(items) {
+        return (items || selectedItems()).filter(function (it) { return it.type !== 'frame'; }).map(function (it) { return it.id; });
+    }
+
+    /**
+     * 重なり順のキー（zOrderKey）を canvas が受けるか: 書ける canvas で、フレームでない item を選んでいるとき（そのときだけキーを止める —
+     * L-20261202-key-routing-across-panes。何も選んでいない・線だけ・フレームだけ・読み取り専用では外へ通す）
+     */
+    function zOrderKeyHandled() {
+        return !S.readOnly && zOrderTargetIds().length > 0;
+    }
 
     /** 操作の名前（i18n）と icon */
     function zOrderView(op) {
@@ -82391,12 +82577,13 @@ if (typeof module !== 'undefined' && module.exports) {
     }
 
     /**
-     * 選んだ item に op（1 回の undo。見た目が何も変わらなければ何もしない — 並びも変えず undo も積まない: zOrderChanges。D5 で上下の変わらない
-     * 組の違う item の後ろへ並びだけ動かして、何も起きない undo を作らない）
+     * 選んだ item（フレームは除く — zOrderTargetIds）に op（1 回の undo。見た目が何も変わらなければ何もしない — 並びも変えず undo も積まない:
+     * zOrderChanges。D5 で上下の変わらない組の違う item の後ろへ並びだけ動かして、何も起きない undo を作らない）
      */
     function runZOrder(op) {
-        var ids = selectedIds();
-        if (!S || S.readOnly || !ids.length || Z_OPS.indexOf(op) < 0 || !zOrderChanges(op, ids)) { return; }
+        if (!S || S.readOnly || Z_OPS.indexOf(op) < 0) { return; }
+        var ids = zOrderTargetIds();
+        if (!ids.length || !zOrderChanges(op, ids)) { return; }
         change(function () {
             if (op === 'front') { M.bringToFront(S.doc, ids); }
             else if (op === 'forward') { M.bringForward(S.doc, ids); }
@@ -82410,11 +82597,14 @@ if (typeof module !== 'undefined' && module.exports) {
         return !!(S && S.drag && (S.drag.mode === 'move' || S.drag.mode === 'resize'));
     }
 
-    /** 中身を変えるキーか（directDragActive の間は止めて何もしない — onKeyDown） */
+    /**
+     * 中身を変えるキーか（directDragActive の間は止めて何もしない — onKeyDown）。重なり順のキーは canvas が受けるときだけ（zOrderKeyHandled —
+     * フレームだけを動かしている途中は、いつもと同じく外へ通す: 2026-12-13 の改め 2）
+     */
     function keyChangesDoc(e) {
         var k = e.key;
         if ((e.metaKey || e.ctrlKey) && /^[zZyYxXvV]$/.test(k)) { return true; }
-        if (zOrderKey(e)) { return true; }
+        if (zOrderKey(e)) { return zOrderKeyHandled(); }
         return k === 'Delete' || k === 'Backspace' || k === 'Enter' || !!ARROW_DIRS[k] || isTypedCharKey(e);
     }
 
@@ -84218,7 +84408,8 @@ if (typeof module !== 'undefined' && module.exports) {
     /**
      * spec 20261212-1730-canvas-zorder-step-frame-fill D3: 右クリックの縦のメニューの重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）— 今の選択で
      * 浮くパネルに出す重なり順の操作（floatPanelOpIds の Z_OPS — 同じ判定・同じ名前・同じ icon・同じ関数 runFloatOp）。押しても何も変わらない
-     * もの（もう一番手前・越える item が無い）は押せない項目（disabled）のまま並べる
+     * もの（もう一番手前・越える item が無い）は押せない項目（disabled）のまま並べる。フレームを選んでいれば出さない（浮くパネルと同じ — 2026-12-13 の
+     * 改め 2）
      */
     function zOrderMenuEntries() {
         var items = selectedItems(), edges = selectedEdgeList();
@@ -84698,7 +84889,7 @@ if (typeof module !== 'undefined' && module.exports) {
             case 'front': case 'forward': case 'backward': case 'back': {
                 var zv = zOrderView(id);
                 v.icon = zv.icon; v.label = zv.label;
-                v.disabled = !zOrderChanges(id, items.map(function (it) { return it.id; }));
+                v.disabled = !zOrderChanges(id, zOrderTargetIds(items));
                 break;
             }
             case 'delete': v.icon = 'trash'; v.label = msg('canvasDelete', 'Delete'); v.danger = true; break;
@@ -86643,7 +86834,8 @@ if (typeof module !== 'undefined' && module.exports) {
      * 非表示・ロックのレイヤーのフレームは数えない（canPick — spec 20261207-1141-canvas-layers D4 / D5。外側に選べるフレームがあればそれ）。
      * 見えている = 手前に描いた中の色の不透明なフレームに覆われていない（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 2026-12-12 レビュー:
      * visibleFramesAtWorld）。いちばん内側 = ほかの候補をすっぽり含まないもの。内側どうし（一部だけ重なる・同じ箱）は手前に描かれている方（描く
-     * 重なりの順 — 正典 CanvasModel.paintOrderedItems: 同じレイヤーでは入れ子の内のフレームが外の上）。onlySelected = 選んでいるフレームだけから
+     * 重なりの順 — 正典 CanvasModel.paintOrderedItems: 同じレイヤーでは入れ子の内のフレームが外の上・一部だけ重なるフレームは小さい方が上・同じ面積は
+     * 並びの順）。onlySelected = 選んでいるフレームだけから
      * （覆うのは選んでいないフレームでも — その点で見えていない選んだフレームは返さない）
      */
     function frameAtWorld(wx, wy, onlySelected) {
@@ -87986,13 +88178,14 @@ if (typeof module !== 'undefined' && module.exports) {
         if (mod && (k === '0')) { consumeKey(e); zoomCenter(1); return; }
         if (mod && (k === '=' || k === '+')) { consumeKey(e); zoomCenter(S.view.scale * 1.2); return; }
         if (mod && k === '-') { consumeKey(e); zoomCenter(S.view.scale / 1.2); return; }
-        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: Cmd（Ctrl）+] / [ = 1 つ前へ / 後ろへ、+Shift で最前面 / 最背面（zOrderKey）。item を
-        // 選んでいる書ける canvas のときだけ処理する — もう一番手前・越えるものが無くても選んだ item の操作として止める（何も変えない・undo を
-        // 積まない。押すたびに VS Code のタブの切り替え — Cmd+Shift+] / [ — に化けない）。選んでいない・線だけ・読み取り専用ではキーを外へ通す
-        // （L-20261202-key-routing-across-panes — 文字の入力中・レイヤー / 図形の一覧の中は上で外へ通している）
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: Cmd（Ctrl）+] / [ = 1 つ前へ / 後ろへ、+Shift で最前面 / 最背面（zOrderKey）。フレームで
+        // ない item を選んでいる書ける canvas のときだけ処理する（zOrderKeyHandled）— もう一番手前・越えるものが無くても選んだ item の操作として止める
+        // （何も変えない・undo を積まない。押すたびに VS Code のタブの切り替え — Cmd+Shift+] / [ — に化けない）。選んでいない・線だけ・フレームだけ
+        // （2026-12-13 の改め 2 — フレームには重なり順が無い）・読み取り専用ではキーを外へ通す（L-20261202-key-routing-across-panes — 文字の入力中・
+        // レイヤー / 図形の一覧の中は上で外へ通している）。フレームとほかの item を一緒に選んでいれば、ほかの item だけが動く
         var zk = zOrderKey(e);
         if (zk) {
-            if (S.readOnly || !selectedIds().length) { return; }
+            if (!zOrderKeyHandled()) { return; }
             consumeKey(e);
             runZOrder(zk);
             return;
@@ -100753,6 +100946,15 @@ button.hasPopupMenu[aria-expanded="false"] + menu{
         save: function() { window.__testApi.messages.push({ type: 'save' }); },
         reportEditingState: function(editing) {
             window.__testApi.messages.push({ type: 'editingStateChanged', editing: editing });
+        },
+        // 本番 notes-host-bridge.js の notesMarkdownHostBridge の openLink / openLinkInTab override のミラー（v0.207.86 — メインペインの md の
+        // リンクのクリック / Cmd(Ctrl)+Shift+クリックは自分の filePath を付けて notesMdOpenLink / notesMdOpenLinkInTab）。無いと共有 factory の
+        // openLink / openLinkInTab（href だけ — サイドパネルの「タブで開く」の絶対パスの口）に落ち、本番と違う道を通った（sidepanel-md-links-matrix.spec.ts）
+        openLink: function(href) {
+            window.__testApi.messages.push({ type: 'notesMdOpenLink', filePath: window.notesMarkdownHostBridge.filePath || '', href: href });
+        },
+        openLinkInTab: function(href) {
+            window.__testApi.messages.push({ type: 'notesMdOpenLinkInTab', filePath: window.notesMarkdownHostBridge.filePath || '', href: href });
         },
         // FR-B09 (TASK-08): ツリー md → md editor D&D（本番 notes-host-bridge.js と同名メソッド）
         // FR-MSEL-04: 複数選択では N 回呼ばれる（mdFileId も記録して枚数対応を数えられるようにする）

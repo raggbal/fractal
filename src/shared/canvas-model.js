@@ -689,9 +689,9 @@
     /**
      * D4: アイコン（isIconImage）を直角・実線のフレームにする（大きなアイコンは残さず、角の小さなアイコンになる — 1 つのフレームの item）。
      * 同じ id・同じ layer に置き換え、そのレイヤーの並びの一番奥に置く（spec 20261212-1730-canvas-zorder-step-frame-fill D4 — 中身を囲む入れ物なので
-     * 後ろ。描くのは D5 の決まり — 同じレイヤーのフレームでない item の下、すっぽり含むフレームの上: paintOrderedItems。中の色は不透明（D1）でも
-     * 中身・外のフレームの中の item を隠さず、外の色つきのフレームにも隠れない）。いくつかをまとめて変えるときは、手前のものから順に呼ぶと変えた
-     * フレームどうしの並びを保つ。付いていた線は id のままフレームに付く — もう片方の端・
+     * 後ろ: placeAtBack。描くのは D5 の決まり — 同じレイヤーのフレームでない item の下、すっぽり含むフレームの上・一部だけ重なる大きいフレームの上:
+     * paintOrderedItems。中の色は不透明（D1）でも中身・外のフレームの中の item を隠さず、外の色つきのフレームにも隠れない）。いくつかをまとめて
+     * 変えるときは、手前のものから順に呼ぶと変えたフレームどうしの並びを保つ。付いていた線は id のままフレームに付く — もう片方の端・
      * その線に付いた線もそのまま。呼ぶ側の change が線に付いた端の位置を決め直す）。名前 = アイコンの名前（空なら画像のファイル名から拡張子を
      * 除いたもの — 元のアイコンのファイル（icon.path）の名前が先: images/ の写しの名前は重なると -1 などが付く。無ければ写しの src）、左上 =
      * アイコンの箱の左上、大きさ = FRAME_FROM_ICON_SIZE、角のアイコン = { src, library, path }（アイコンの src と icon の写し — 同じ写しの画像を
@@ -719,7 +719,7 @@
         copyExtraKeys(fr, it, KNOWN_ITEM_KEYS.image.concat(KNOWN_ITEM_KEYS.frame, ['layer']));
         if (it.layer !== undefined) { fr.layer = clone(it.layer); }
         canvas.items[canvas.items.indexOf(it)] = fr;
-        sendToBack(canvas, [fr.id]);   // spec 20261212-1730-canvas-zorder-step-frame-fill D4: そのレイヤーの一番奥（レイヤーはアイコンのまま）
+        placeAtBack(canvas, [fr.id]);   // spec 20261212-1730-canvas-zorder-step-frame-fill D4: そのレイヤーの一番奥（レイヤーはアイコンのまま）
         raiseVersion(canvas, itemVersion(fr));
         return fr;
     }
@@ -1440,42 +1440,64 @@
     }
 
     /**
+     * 重なり順の操作（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）が動かす item の id の集まり（toSet と同じ形）: ids のうちフレームでない item。
+     * spec 20261212-1730-canvas-zorder-step-frame-fill 2026-12-13 の改め 2: フレームの上下はいつも自動（paintGroups — 入れ子は外が下・一部だけ
+     * 重なるフレームは小さい方が上）で、重なり順の操作では動かさない。フレームとほかの item を一緒に選んでいれば、ほかの item だけが動く
+     */
+    function zOrderSet(canvas, ids) {
+        var s = toSet(ids || []);
+        ((canvas && canvas.items) || []).forEach(function (it) { if (it && it.type === 'frame' && s[it.id]) { delete s[it.id]; } });
+        return s;
+    }
+
+    /** 集まり s の item を、それぞれのレイヤーの並びの一番手前（front）/ 奥へ寄せる（寄せたものの相対順は保つ — フレームも動かす） */
+    function stackToEnd(canvas, s, front) {
+        var keep = [], picked = [];
+        canvas.items.forEach(function (it) { (s[it.id] ? picked : keep).push(it); });
+        canvas.items = front ? keep.concat(picked) : picked.concat(keep);
+    }
+
+    /**
      * 最前面へ（選んだものの相対順は保つ）。重なり順はレイヤーの順が先なので、選んだものはそれぞれのレイヤーの中で一番手前になる
-     * （spec 20261207-1141-canvas-layers D6 — items の並びの後ろへ寄せるだけ。書き出しでレイヤーの順に並べ直す）
+     * （spec 20261207-1141-canvas-layers D6 — items の並びの後ろへ寄せるだけ。書き出しでレイヤーの順に並べ直す）。フレームは動かさない（zOrderSet）
      */
     function bringToFront(canvas, ids) {
         assertWritable(canvas);
-        var s = toSet(ids);
-        var keep = [], picked = [];
-        canvas.items.forEach(function (it) { (s[it.id] ? picked : keep).push(it); });
-        canvas.items = keep.concat(picked);
+        stackToEnd(canvas, zOrderSet(canvas, ids), true);
     }
 
-    /** 最背面へ（それぞれのレイヤーの中で一番奥 — bringToFront と同じ） */
+    /** 最背面へ（それぞれのレイヤーの中で一番奥 — bringToFront と同じ。フレームは動かさない） */
     function sendToBack(canvas, ids) {
         assertWritable(canvas);
-        var s = toSet(ids);
-        var keep = [], picked = [];
-        canvas.items.forEach(function (it) { (s[it.id] ? picked : keep).push(it); });
-        canvas.items = picked.concat(keep);
+        stackToEnd(canvas, zOrderSet(canvas, ids), false);
+    }
+
+    /**
+     * 置いたもの（ids — フレームも）を、それぞれのレイヤーの並びの一番奥へ（置くときの並び: ツールバーで置くフレーム — round2 から・「フレームに
+     * する」— spec 20261212-1730-canvas-zorder-step-frame-fill D4。中身を囲む入れ物なので後ろ — 並びを読む古い版でも中身の下に描かれる）。
+     * 重なり順の操作の sendToBack はフレームを動かさない
+     */
+    function placeAtBack(canvas, ids) {
+        assertWritable(canvas);
+        stackToEnd(canvas, toSet(ids || []), false);
     }
 
     /**
      * 選んだ item（ids のうち在るもの）がもう一番手前に並んでいる = bringToFront しても何も変わらない（在るものが無いときも true）。
-     * レイヤーごとに見る（D6: 選んだものの手前に、同じレイヤーの選んでいない item が無い）
+     * レイヤーごとに見る（D6: 選んだものの手前に、同じレイヤーの選んでいない item が無い）。フレームは数えない（bringToFront が動かさない）
      */
     function isFrontmost(canvas, ids) {
         return isPickedAtEnd(canvas, ids, true);
     }
 
-    /** 選んだ item がもう一番奥に並んでいる = sendToBack しても何も変わらない（レイヤーごと — isFrontmost と同じ） */
+    /** 選んだ item がもう一番奥に並んでいる = sendToBack しても何も変わらない（レイヤーごと・フレームは数えない — isFrontmost と同じ） */
     function isBackmost(canvas, ids) {
         return isPickedAtEnd(canvas, ids, false);
     }
 
-    /** 各レイヤーの中で、選んだ item が手前（front）/ 奥の端にまとまっているか */
+    /** 各レイヤーの中で、選んだ item（フレームでないもの — zOrderSet）が手前（front）/ 奥の端にまとまっているか */
     function isPickedAtEnd(canvas, ids, front) {
-        var s = toSet(ids), items = (canvas && canvas.items) || [], info = layerInfo(canvas);
+        var s = zOrderSet(canvas, ids), items = (canvas && canvas.items) || [], info = layerInfo(canvas);
         var unpicked = Object.create(null);
         for (var n = 0; n < items.length; n++) {
             var it = items[front ? items.length - 1 - n : n];
@@ -1486,41 +1508,36 @@
         return true;
     }
 
-    // ── 描く重なり（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 2026-12-12 レビュー）──
+    // ── 描く重なり（spec 20261212-1730-canvas-zorder-step-frame-fill D5 — 2026-12-12 レビュー・2026-12-13 の改め 2）──
     //   重なりはレイヤーの順が先（spec 20261207-1141-canvas-layers D6）。同じレイヤーの中では、フレームをいつもフレームでない item の下に描く（フレームは
-    //   中身を囲む入れ物 — 中の色は不透明（D1）なので、上に描くと中身・ほかの item を隠す）。フレームどうしは入れ子の深さ（そのフレームをすっぽり含む
-    //   同じレイヤーのフレームの数 — 同じ箱どうしは数えない）の浅い方が下（外のフレームが内のフレームを隠さない）、同じ深さなら items の並び。
-    //   フレームでない item どうしは items の並び。描くときだけの決まりで、中身（items の並び）は書き換えない（今までの canvas — フレームを並びの奥へ
-    //   置いた・中身より手前に並んだ — も、そのまま中身が見える。古い版・S3 の 3-way は今までどおり並びを読む）。この「描く重なりの組」（レイヤー・
-    //   フレームの深さ / フレームでない item — paintGroups）の違う item どうしの上下は、並びを変えても変わらない — 重なり順の操作（最前面へ・1 つ
-    //   前へ…）は同じ組の中で見た目が変わるものだけを数える。画面の z-index・ミニマップ・選んだ所の画像・当たり判定は paintOrderedItems の順
-
-    /** 箱 a（{ x, y, w, h }）が箱 b の中に収まっているか（縁も — 同じ箱どうしは互いに収まる。webview の rectWithin と同じ） */
-    function boxWithin(a, b) {
-        var ax = num(a.x, 0), ay = num(a.y, 0), bx = num(b.x, 0), by = num(b.y, 0);
-        return ax >= bx && ay >= by && ax + Math.max(0, num(a.w, 0)) <= bx + Math.max(0, num(b.w, 0)) &&
-            ay + Math.max(0, num(a.h, 0)) <= by + Math.max(0, num(b.h, 0));
-    }
+    //   中身を囲む入れ物 — 中の色は不透明（D1）なので、上に描くと中身・ほかの item を隠す）。フレームどうしの上下はいつも自動（2026-12-13 の改め 2 —
+    //   フレームには重なり順の操作が無い）: 面積の大きい方が下 — すっぽり含む外のフレームはいつも内より大きいので入れ子は外が下、入れ子でなく一部だけ
+    //   重なるフレームは小さい方が上、同じ面積なら items の並び（frameSlotsInPaintOrder）。フレームでない item どうしは items の並び。描くときだけの
+    //   決まりで、中身（items の並び）は書き換えない（今までの canvas — フレームを並びの奥へ置いた・中身より手前に並んだ — も、そのまま中身が見える。
+    //   古い版・S3 の 3-way は今までどおり並びを読む）。重なり順の操作（最前面へ・1 つ前へ…）はフレームを動かさず（zOrderSet）、同じレイヤーの
+    //   フレームでない item どうし（paintGroups のフレームでない組）の中で見た目が変わるものだけを数える。画面の z-index・ミニマップ・選んだ所の画像・
+    //   md の中のキャンバスの絵・当たり判定は paintOrderedItems の順
 
     /**
-     * 同じレイヤーのフレーム frames の入れ子の深さ（frames と同じ並びの数の配列 — そのフレームをすっぽり含む（同じ箱でない）ほかのフレームの数）。
-     * 比べるのは frames の数の 2 乗（同じレイヤーのフレームどうし — ふつうは数十）
+     * 同じレイヤーのフレームの canvas.items の中の位置 slots（並びの順）を、描く重なりの順（奥から手前）に並べた新しい配列（2026-12-13 の改め 2）:
+     * 箱の面積（幅 × 高さ — 負は 0）の大きい方が奥。すっぽり含む外のフレームは内より面積が大きい（同じ箱どうしは入れ子でない — 同じ面積）ので
+     * 入れ子は外が奥、入れ子でなく一部だけ重なるフレームは小さい方が手前、同じ面積なら並びの順。幅か高さが 0 の箱（読み取り専用の中身だけ — 書ける
+     * 中身は MIN_SIZE より小さくならない）は面積がどれも 0 なので、幅 + 高さの大きい方を奥にする（すっぽり含む外の方がいつも大きい — 入れ子は外が奥の
+     * まま）。並べ替えはフレームの数 n の n log n（前の入れ子の深さは n の 2 乗）
      */
-    function frameDepths(frames) {
-        var out = [];
-        for (var a = 0; a < frames.length; a++) {
-            var d = 0;
-            for (var b = 0; b < frames.length; b++) {
-                if (a !== b && boxWithin(frames[a], frames[b]) && !boxWithin(frames[b], frames[a])) { d++; }
-            }
-            out.push(d);
-        }
-        return out;
+    function frameSlotsInPaintOrder(items, slots) {
+        var keys = slots.map(function (k) {
+            var w = Math.max(0, num(items[k].w, 0)), h = Math.max(0, num(items[k].h, 0));
+            return { k: k, area: w * h, span: w * h > 0 ? 0 : w + h };
+        });
+        keys.sort(function (a, b) { return (b.area - a.area) || (b.span - a.span) || (a.k - b.k); });
+        return keys.map(function (x) { return x.k; });
     }
 
     /**
-     * 描く重なりの組（D5 — 奥から手前の順）: [{ layer: レイヤーの位置, frame: フレームの組か, depth: フレームの入れ子の深さ（フレームでない組は -1）,
-     * slots: 組の item の canvas.items の中の位置（並びの順）}]。null の item は入れない。canvas は変えない（読み取り専用の中身でも投げない）
+     * 描く重なりの組（D5 — 奥から手前の順）: [{ layer: レイヤーの位置, frame: フレームの組か, slots: 組の item の canvas.items の中の位置 }]。
+     * レイヤーごとに、フレームの組（slots は描く重なりの順 — frameSlotsInPaintOrder）→ フレームでない item の組（slots は並びの順）。null の item は
+     * 入れない。canvas は変えない（読み取り専用の中身でも投げない）
      */
     function paintGroups(canvas) {
         var items = (canvas && canvas.items) || [], info = layerInfo(canvas), byLayer = [], groups = [];
@@ -1531,18 +1548,17 @@
         }
         byLayer.forEach(function (slots, li) {
             var frames = slots.filter(function (k) { return items[k].type === 'frame'; });
-            var depth = frameDepths(frames.map(function (k) { return items[k]; })), byDepth = [];
-            frames.forEach(function (k, n) { (byDepth[depth[n]] || (byDepth[depth[n]] = [])).push(k); });
-            byDepth.forEach(function (s, d) { groups.push({ layer: li, frame: true, depth: d, slots: s }); });
+            if (frames.length) { groups.push({ layer: li, frame: true, slots: frameSlotsInPaintOrder(items, frames) }); }
             var rest = slots.filter(function (k) { return items[k].type !== 'frame'; });
-            if (rest.length) { groups.push({ layer: li, frame: false, depth: -1, slots: rest }); }
+            if (rest.length) { groups.push({ layer: li, frame: false, slots: rest }); }
         });
         return groups;
     }
 
     /**
-     * items を描く重なりの順（奥から手前 — D5: レイヤーの順 → フレーム（入れ子の浅い方から・同じ深さは並び）→ フレームでない item（並び））に
-     * 並べた新しい配列（null の item は入れない）。画面の z-index・ミニマップ・選んだ所の画像・キャンバスの止まった絵・当たり判定はこの順
+     * items を描く重なりの順（奥から手前 — D5: レイヤーの順 → フレーム（面積の大きい方から・同じ面積は並び — frameSlotsInPaintOrder）→ フレームで
+     * ない item（並び））に並べた新しい配列（null の item は入れない）。画面の z-index・ミニマップ・選んだ所の画像・キャンバスの止まった絵・当たり判定は
+     * この順
      */
     function paintOrderedItems(canvas) {
         var items = (canvas && canvas.items) || [], out = [];
@@ -1551,13 +1567,14 @@
     }
 
     /**
-     * 最前面へ（front）/ 最背面へで見た目が変わるか（D5 — ツールバー・浮くパネル・右クリック・キーの押せる / 押せない）: 選んだ item のどれかの
-     * 手前（奥）に、同じ描く重なりの組の選んでいない item がある。組の違う item（ほかのレイヤー・フレームとフレームでない item・入れ子の深さの違う
-     * フレーム）とは並びを変えても上下が変わらないので数えない（並べ方は今までどおり bringToFront / sendToBack — isFrontmost / isBackmost は並びの判定）
+     * 最前面へ（front）/ 最背面へで見た目が変わるか（D5 — ツールバー・浮くパネル・右クリック・キーの押せる / 押せない）: 選んだフレームでない item
+     * （zOrderSet）のどれかの手前（奥）に、同じレイヤーの選んでいないフレームでない item がある。フレーム（上下はいつも自動 — 動かさない）・ほかの
+     * レイヤーの item とは並びを変えても上下が変わらないので数えない（並べ方は bringToFront / sendToBack — isFrontmost / isBackmost は並びの判定）
      */
     function canStackToEnd(canvas, ids, front) {
-        var s = toSet(ids || []), items = (canvas && canvas.items) || [];
+        var s = zOrderSet(canvas, ids), items = (canvas && canvas.items) || [];
         return paintGroups(canvas).some(function (g) {
+            if (g.frame) { return false; }
             var other = false;
             for (var n = 0; n < g.slots.length; n++) {
                 var it = items[g.slots[front ? g.slots.length - 1 - n : n]];
@@ -1574,16 +1591,14 @@
     function canSendToBack(canvas, ids) { return canStackToEnd(canvas, ids, false); }
 
     // ── 1 つ前へ / 1 つ後ろへ（spec 20261212-1730-canvas-zorder-step-frame-fill D3）──
-    //   描く重なりの組（D5 — paintGroups: 同じレイヤーの、同じ深さのフレームどうし / フレームでない item どうし）の中だけで並べ替える（ほかの組の item は
-    //   並びの位置もそのまま — 組の item の位置（slots）の中で入れ替える）。選んだ item はそれぞれ、自分と重なっている（stackBox — 箱の外に描く名前も）
+    //   描く重なりの組（D5 — paintGroups）のうち、同じレイヤーのフレームでない item どうしの組の中だけで並べ替える（ほかの item は並びの位置も
+    //   そのまま — 組の item の位置（slots）の中で入れ替える）。フレームは動かさず、越えるものにも数えない（2026-12-13 の改め 2 — フレームの上下は
+    //   いつも自動・いつもフレームでない item の下: zOrderSet）。選んだ item はそれぞれ、自分と重なっている（stackBox — 箱の外に描くアイコンの名前も）
     //   選んでいない item のうち、すぐ前（後ろ）のもの 1 つを越える。重なっていない item は越えても見た目が変わらないので数えない。選んだものどうしの
     //   並びは保つ: 奥の選んだ item が越えて手前の選んだ item を追い越すときは、手前のものも一緒にその先へ押していく（2026-12-12 レビュー: それぞれが
     //   1 つ越える — 前は最初に見つかった越えるものより奥の選んだ item だけが動いた）。越えるもののある選んだ item が 1 つも無ければ何もしない（並びも
     //   変えない — webview の change は undo を積まない）
 
-    /** フレームの名前（箱の上の 1 行 — canvas.css の .canvas-frame-label: 13px・行の高さ 1.4・下に 4px・左右に 2px）の帯の高さ（world px） */
-    var FRAME_LABEL_BAND = 22;
-    var FRAME_LABEL_PX = 13;
     /** アイコンの名前の字の大きさ（canvas.css の .canvas-icon-label — 12px） */
     var ICON_LABEL_PX = 12;
 
@@ -1608,17 +1623,13 @@
     }
 
     /**
-     * 重なりを見る箱（world { x1, y1, x2, y2 }）: item の箱と、箱の外に描く名前（2026-12-12 レビュー — 名前だけが重なる item も上下が見える）。
-     * フレームの名前は箱の上の 1 行（左寄せ・折り返さない — 幅は字の見積もり）、アイコンの名前は箱の下の帯（iconLabelBand の高さ・真ん中寄せ・
-     * 折り返さない — 幅はいちばん長い行の字の見積もり）
+     * 重なりを見る箱（world { x1, y1, x2, y2 }）: item の箱と、箱の外に描くアイコンの名前（2026-12-12 レビュー — 名前だけが重なる item も上下が
+     * 見える）。アイコンの名前は箱の下の帯（iconLabelBand の高さ・真ん中寄せ・折り返さない — 幅はいちばん長い行の字の見積もり）。フレーム（名前は
+     * 箱の上の 1 行）はここに来ない — 1 つ前へ / 1 つ後ろへで動かさず越えない（2026-12-13 の改め 2）
      */
     function stackBox(it) {
         var x = num(it.x, 0), y = num(it.y, 0), w = Math.max(0, num(it.w, 0)), h = Math.max(0, num(it.h, 0));
         var b = { x1: x, y1: y, x2: x + w, y2: y + h };
-        if (it.type === 'frame' && typeof it.text === 'string' && /\S/.test(it.text)) {
-            b.y1 = y - FRAME_LABEL_BAND;
-            b.x2 = Math.max(b.x2, x + approxLineWidth(it.text.replace(/\s+/g, ' ').trim(), FRAME_LABEL_PX) + 4);
-        }
         var band = iconLabelBand(it);
         if (band) {
             var lw = 0;
@@ -1694,12 +1705,13 @@
 
     /**
      * 1 つ前へ（dir 1）/ 1 つ後ろへ（dir -1）の並べ替え: 変わる組ごとの { slots: 組の item の canvas.items の中の位置, next: その位置に入れる item の
-     * 並び }（変わる組が無ければ空 — 何も変わらない）。canvas は変えない（読み取り専用の中身でも投げない）
+     * 並び }（変わる組が無ければ空 — 何も変わらない）。フレームの組は見ない（選んだフレームは動かさない — zOrderSet）。canvas は変えない（読み取り
+     * 専用の中身でも投げない）
      */
     function stepPlan(canvas, ids, dir) {
-        var s = toSet(ids || []), items = (canvas && canvas.items) || [], plan = [];
+        var s = zOrderSet(canvas, ids), items = (canvas && canvas.items) || [], plan = [];
         paintGroups(canvas).forEach(function (g) {
-            if (!g.slots.some(function (k) { return s[items[k].id]; })) { return; }
+            if (g.frame || !g.slots.some(function (k) { return s[items[k].id]; })) { return; }
             var seq = g.slots.map(function (k) { return items[k]; });
             if (dir < 0) { seq.reverse(); }
             var next = stepSeq(seq, s);
@@ -1721,10 +1733,13 @@
         return true;
     }
 
-    /** 1 つ前へ（D3）: 選んだ item がそれぞれ、同じ描く重なりの組の中で重なっているすぐ前の item を 1 つ越える。変えたら true（越えるものが無ければ何もしない） */
+    /**
+     * 1 つ前へ（D3）: 選んだ item（フレームは動かさない — 2026-12-13 の改め 2）がそれぞれ、同じレイヤーのフレームでない item のうち重なっているすぐ前の
+     * ものを 1 つ越える。変えたら true（越えるものが無ければ何もしない）
+     */
     function bringForward(canvas, ids) { return stepItems(canvas, ids, 1); }
 
-    /** 1 つ後ろへ（D3）: 選んだ item がそれぞれ、同じ描く重なりの組の中で重なっているすぐ後ろの item を 1 つ越える。変えたら true */
+    /** 1 つ後ろへ（D3）: 選んだ item（フレームは動かさない）がそれぞれ、同じレイヤーのフレームでない item のうち重なっているすぐ後ろのものを 1 つ越える。変えたら true */
     function sendBackward(canvas, ids) { return stepItems(canvas, ids, -1); }
 
     /** 1 つ前へで何かが動くか（越えるものがあるか — ツールバー・浮くパネル・右クリックの押せる / 押せない） */
@@ -2365,8 +2380,9 @@
         canvas.items.forEach(function (it) { if (it && s[it.id] && put(it)) { (it.type === 'frame' ? back : front).push(it.id); } });
         canvas.edges.forEach(function (e) { if (e && es[e.id]) { put(e); } });
         if (!(opts && opts.keepOrder)) {
-            if (front.length) { bringToFront(canvas, front); }
-            if (back.length) { sendToBack(canvas, back); }
+            // 置くときの並び（重なり順の操作の bringToFront / sendToBack はフレームを動かさない — spec 20261212-1730 2026-12-13 の改め 2）
+            if (front.length) { stackToEnd(canvas, toSet(front), true); }
+            if (back.length) { placeAtBack(canvas, back); }
         }
         if (lid !== null && n) { raiseVersion(canvas, 2); }
         return n;
@@ -4951,17 +4967,20 @@
         updateItem: updateItem,
         moveItems: moveItems,
         removeItems: removeItems,
+        // 重なり順の操作（最前面へ・最背面へ・1 つ前へ・1 つ後ろへ と押せるか）はフレームを動かさない（spec 20261212-1730-canvas-zorder-step-frame-fill
+        // 2026-12-13 の改め 2）。置いたフレームをレイヤーの一番奥へ並べるのは placeAtBack
         bringToFront: bringToFront,
         sendToBack: sendToBack,
+        placeAtBack: placeAtBack,
         isFrontmost: isFrontmost,
         isBackmost: isBackmost,
-        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 1 つ前へ / 1 つ後ろへ（重なっている item だけを数える・同じ描く重なりの組の中）
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D3: 1 つ前へ / 1 つ後ろへ（重なっている item だけを数える・同じレイヤーのフレームでない item の中）
         bringForward: bringForward,
         sendBackward: sendBackward,
         canBringForward: canBringForward,
         canSendBackward: canSendBackward,
-        // D5（2026-12-12 レビュー）: 描く重なり（同じレイヤーではフレームがいつも下・フレームどうしは入れ子の浅い方が下 — 中身の並びは変えない）と、
-        // 最前面へ / 最背面へで見た目が変わるか
+        // D5（2026-12-12 レビュー・2026-12-13 の改め 2）: 描く重なり（同じレイヤーではフレームがいつも下・フレームどうしは面積の大きい方が下 — 入れ子は
+        // 外が下・一部だけ重なるフレームは小さい方が上。中身の並びは変えない）と、最前面へ / 最背面へで見た目が変わるか
         paintGroups: paintGroups,
         paintOrderedItems: paintOrderedItems,
         canBringToFront: canBringToFront,

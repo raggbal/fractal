@@ -1,18 +1,21 @@
 /**
- * canvas-zorder.spec.ts — 重なり順を 1 つずつ動かす・フレームの最前面 / 最背面（spec 20261212-1730-canvas-zorder-step-frame-fill D2 / D3）
+ * canvas-zorder.spec.ts — 重なり順を 1 つずつ動かす・フレームの重なり順はいつも自動（spec 20261212-1730-canvas-zorder-step-frame-fill D3 / D5・2026-12-13 の改め 2）
  *
- * - CZF-AC-2（D3）: ヘッダーのツールバー・浮くパネルのすべての種類（付箋・テキスト・図形・画像・アイコン・フレーム・リンクカード・ファイルのカード・
+ * - CZF-AC-2（D3）: ヘッダーのツールバー・浮くパネルのフレームでないすべての種類（付箋・テキスト・図形・画像・アイコン・リンクカード・ファイルのカード・
  *   知らない種類の item）・右クリックの縦のメニューに「最前面へ」「1 つ前へ」「1 つ後ろへ」「最背面へ」が並ぶ。1 つ前へ / 1 つ後ろへは、同じレイヤーの
  *   中で、選んだものと重なっているすぐ前（後ろ）の item を 1 つ越える（重なっていない item は数えない）。越えるものが無ければ押せない・何もしない
  *   （undo を積まない）。複数は並びを保つ。1 回の操作 = 1 回の undo
- * - CZF-AC-2（D2）: フレームの浮くパネル・右クリックにも最前面 / 最背面（1 回の undo）
  * - CZF-AC-2（D3 のキー）: Cmd（Ctrl）+] / [ = 1 つ前へ / 後ろへ、+Shift で最前面 / 最背面。canvas に focus があり item を選んでいるときだけ効き、
  *   処理したキーだけ止める（選んでいない・文字の入力中・レイヤーの一覧の中は外へ通す — L-20261202-key-routing-across-panes）。字（e.key）で見る
  *   （JIS の配列の [ のキーは code が BracketRight）。Notes では、canvas が通した Cmd+] で隠れた outliner の scope が変わらず、focus も取られない
+ * - CZF-AC-2（2026-12-13 の改め 2 — 名前に「改め 2」）: フレームには重なり順の操作を見せない（浮くパネル・右クリックに無い・フレームだけを選んでいると
+ *   ヘッダーのツールバーのボタンを隠す・キーは何もせず外へ通す）。フレームとほかの item を一緒に選ぶと、ツールバー・キーはほかの item だけを動かす。
+ *   フレームどうしの上下はいつも自動（入れ子は外が下・一部だけ重なるフレームは面積の小さい方が上・同じ面積は並び — 中身の並びは書き換えない）で、
+ *   画面・当たり判定・ミニマップ・選んだ所の画像・md の中のキャンバスの絵が同じ順
  *
- * - 2026-12-12 レビューの直し（D5 — 描く重なり: 同じレイヤーではフレームがいつもフレームでない item の下・フレームどうしは入れ子の浅い方が下）:
- *   フレームの重なり順は重なったフレームどうしの上下だけ（中の付箋は隠さない — 浮くパネル・右クリックの test の期待を改めた: 前の期待は
- *   「最前面へでフレームが中の付箋の手前」）。VPC の奥に隠れた subnet を最前面へ出しても中の付箋は見える。動かしている途中のキーは何もしない
+ * - 2026-12-12 レビューの直し（D5 — 描く重なり: 同じレイヤーではフレームがいつもフレームでない item の下）: 中の付箋はフレームに隠れない。動かしている
+ *   途中のキーは何もしない。（D2 の「フレームの浮くパネル・右クリックの最前面 / 最背面」と「VPC の奥に隠れた subnet を最前面へ出す」は 2026-12-13 の
+ *   改め 2 で無くなった — その test の期待は改め 2 に合わせた: 各 test の注）
  *
  * ハーネス: test/build-standalone-canvas.js → test/html/standalone-canvas.html（本物の canvas.js / canvas-render.js / canvas-model.js / canvas.css・
  * 本物の ja の i18n の表）と、Notes の canvas は test/build-standalone-notes.js → standalone-notes.html（host は本物 — canvas-notes.spec.ts と同じ組み方）
@@ -208,7 +211,9 @@ test.describe('キャンバスの重なり順（spec 20261212-1730-canvas-zorder
         expect(await order(page)).toEqual(['a', 'far', 'b', 'c']);
     });
 
-    test('CZF-AC-2: 浮くパネルのすべての種類（付箋・テキスト・図形・画像・アイコン・フレーム・リンクカード・ファイルのカード・知らない種類）に 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ。フレーム（D2）・カードでも効き、それぞれ 1 回の undo', async ({ page }) => {
+    // 2026-12-13 の改め 2 で改めた（前の期待: フレームの浮くパネルにも 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ が出て、一部だけ重なるフレーム g との上下を
+    // 変えられる — D2）: フレームには出さない。f と g の上下はいつも自動（g の方が小さいので上 — 下の注）
+    test('CZF-AC-2: 浮くパネルのフレームでないすべての種類（付箋・テキスト・図形・画像・アイコン・リンクカード・ファイルのカード・知らない種類）に 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ。カードでも効き、それぞれ 1 回の undo。フレームには出さない（改め 2）', async ({ page }) => {
         await setup(page, canvasOf([
             { id: 'f', type: 'frame', x: 0, y: 300, w: 420, h: 300, text: 'F', color: 'blue' },
             sticky('fs', 40, 360),                                               // フレームの中（手前）
@@ -230,15 +235,13 @@ test.describe('キャンバスの重なり順（spec 20261212-1730-canvas-zorder
             ['図形', 'p', ['shape', 'color', ...z, 'delete', 'more']],
             ['画像', 'i', [...z, 'delete', 'more']],
             ['アイコン', 'ic', ['rename', 'to-frame', ...z, 'delete', 'more']],
-            ['フレーム', 'f', ['frame-corner', 'frame-color', 'frame-line', 'rename', ...z, 'delete', 'more']],
             ['リンクカード', 'l', ['open', 'open-tab', ...z, 'delete', 'more']],
             ['ファイルのカード', 'd', ['open', 'open-tab', ...z, 'delete', 'more']],
             ['知らない種類', 'u', [...z, 'delete', 'more']],
         ];
         for (const [name, id, ops] of cases) {
             await page.keyboard.press('Escape');
-            if (id === 'f') { await page.locator('.canvas-item[data-id="f"] .canvas-frame-label').click(); }
-            else { await page.locator(`.canvas-item[data-id="${id}"]`).click({ position: { x: 6, y: 6 } }); }
+            await page.locator(`.canvas-item[data-id="${id}"]`).click({ position: { x: 6, y: 6 } });
             expect(await selection(page), name).toEqual([id]);
             await expect(panel(page), name).toBeVisible();
             expect(await panelOps(page), name).toEqual(ops);
@@ -250,37 +253,14 @@ test.describe('キャンバスの重なり順（spec 20261212-1730-canvas-zorder
         await page.locator('.canvas-item[data-id="l"]').click({ position: { x: 6, y: 6 }, modifiers: ['Shift'] });
         expect(await panelOps(page)).toEqual([...z, 'delete', 'more']);
 
-        // フレーム（D2）: 上下が変わるのは重なるフレーム g とだけ（2026-12-12 レビューで改めた — 前の期待: 最前面へで中の付箋 fs より手前。D5: フレームは
-        // いつも中の付箋の下に描く — 中の色は不透明なので、上に出すと中身が隠れる）。f は g の奥 → 最前面へ・1 つ前へで g の上（fs はいつも上のまま）・
-        // それぞれ 1 回の undo
-        const before = (a: string, b: string) => async () => { const o = await order(page); return o.indexOf(a) < o.indexOf(b); };
+        // フレーム（2026-12-13 の改め 2）: 浮くパネルに重なり順は無い。f と一部だけ重なる g は f より小さいので上・中の付箋 fs はいつもその上（D5 — 自動）
         await page.keyboard.press('Escape');
         await page.locator('.canvas-item[data-id="f"] .canvas-frame-label').click();
         expect(await selection(page)).toEqual(['f']);
-        await expect(opBtn(page, 'back')).toBeDisabled();
-        await expect(opBtn(page, 'backward')).toBeDisabled();
-        await expect(opBtn(page, 'forward')).toBeEnabled();
-        await expect(opBtn(page, 'front')).toBeEnabled();
+        await expect(panel(page)).toBeVisible();
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'delete', 'more']);
         expect(await zOf(page, 'f')).toBeLessThan(await zOf(page, 'g'));
         expect(await zOf(page, 'g')).toBeLessThan(await zOf(page, 'fs'));
-        await opBtn(page, 'front').click();
-        await expect.poll(before('g', 'f')).toBe(true);
-        expect(await zOf(page, 'f')).toBeGreaterThan(await zOf(page, 'g'));
-        expect(await zOf(page, 'fs')).toBeGreaterThan(await zOf(page, 'f'));   // 中の付箋は隠れない
-        await expect(opBtn(page, 'front')).toBeDisabled();
-        await expect(opBtn(page, 'forward')).toBeDisabled();
-        await undo(page);
-        await expect.poll(before('f', 'g')).toBe(true);
-        await opBtn(page, 'forward').click();
-        await expect.poll(before('g', 'f')).toBe(true);
-        expect(await zOf(page, 'fs')).toBeGreaterThan(await zOf(page, 'f'));
-        await opBtn(page, 'backward').click();
-        await expect.poll(before('f', 'g')).toBe(true);
-        await expect(opBtn(page, 'back')).toBeDisabled();   // もう g の奥
-        await undo(page);
-        await expect.poll(before('g', 'f')).toBe(true);
-        await undo(page);
-        await expect.poll(before('f', 'g')).toBe(true);
         // 中の付箋 fs: フレームの下へは行かない — 越える付箋の無い 1 つ後ろへ・最背面へは押せない（フレームは数えない）
         await page.keyboard.press('Escape');
         await page.locator('.canvas-item[data-id="fs"]').click({ position: { x: 6, y: 6 } });
@@ -298,7 +278,7 @@ test.describe('キャンバスの重なり順（spec 20261212-1730-canvas-zorder
         await expect.poll(async () => { const o = await order(page); return o.indexOf('l') > o.indexOf('under'); }).toBe(true);
     });
 
-    test('CZF-AC-2: 右クリックの縦のメニューにも 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ（レイヤーへ移すの前）。押しても何も変わらない項目は押せないまま並び（押しても閉じない・何もしない）、押せる項目は 1 回の undo', async ({ page }) => {
+    test('CZF-AC-2: 右クリックの縦のメニューにも 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ（レイヤーへ移すの前）。押しても何も変わらない項目は押せないまま並び（押しても閉じない・何もしない）、押せる項目は 1 回の undo。フレームの右クリックには出さない（改め 2）', async ({ page }) => {
         await setup(page, board());
         await clickWorld(page, A_ONLY);
         await clickWorld(page, A_ONLY, { button: 'right' });
@@ -328,21 +308,17 @@ test.describe('キャンバスの重なり順（spec 20261212-1730-canvas-zorder
         await expect.poll(() => order(page)).toEqual(['far', 'b', 'c', 'a']);
         // 1 つの操作ごとに 1 回の undo
         expect(await undoCount(page)).toBe(2);
-        // フレームの右クリック（選んでいないフレームの名前 — そのフレームを選んで縦のメニュー）にも並ぶ。中の付箋とは上下が変わらない（D5 — 4 つとも
-        // 押せない: 2026-12-12 レビューで改めた — 前の期待: 最前面へで中の付箋の手前）。重なるフレーム g があれば g との上下で押せる
-        await setup(page, canvasOf([{ id: 'f', type: 'frame', x: 0, y: 200, w: 400, h: 300, text: 'F' }, sticky('in', 40, 260)]));
-        await page.locator('.canvas-item[data-id="f"] .canvas-frame-label').click({ button: 'right' });
-        await expect(ctxMenu(page)).toBeVisible();
-        expect((await menuEntries(page)).slice(-4)).toEqual(['front (押せない)', 'forward (押せない)', 'backward (押せない)', 'back (押せない)']);
-        await page.keyboard.press('Escape');
+        // フレームの右クリック（選んでいないフレームの名前 — そのフレームを選んで縦のメニュー）には並べない（2026-12-13 の改め 2 で改めた — 前の期待: 中の
+        // 付箋だけと重なるフレームでは 4 つとも押せないまま並び、一部だけ重なるフレーム g があれば最前面へで g の上へ出せた — D2）。g は f より小さいので
+        // いつも上（D5 — 自動）
         await setup(page, canvasOf([{ id: 'f', type: 'frame', x: 0, y: 200, w: 400, h: 300, text: 'F' }, sticky('in', 40, 260), { id: 'g', type: 'frame', x: 300, y: 300, w: 300, h: 300, text: 'G' }]));
         await page.locator('.canvas-item[data-id="f"] .canvas-frame-label').click({ button: 'right' });
         await expect(ctxMenu(page)).toBeVisible();
-        expect((await menuEntries(page)).slice(-4)).toEqual(['front', 'forward', 'backward (押せない)', 'back (押せない)']);
-        await ctxMenu(page).locator('[data-canvas-menu="front"]').click();
-        await expect.poll(() => order(page)).toEqual(['in', 'g', 'f']);
-        await undo(page);
-        await expect.poll(() => order(page)).toEqual(['f', 'in', 'g']);
+        expect(await selection(page)).toEqual(['f']);
+        expect(await menuEntries(page)).toEqual(['frame-corner-round', 'frame-corner-square', 'frame-line-dashed', 'frame-line-solid', 'frame-color', 'place-link', 'copy-image', 'save-image']);
+        await page.keyboard.press('Escape');
+        expect(await order(page)).toEqual(['f', 'in', 'g']);
+        expect(await zOf(page, 'f')).toBeLessThan(await zOf(page, 'g'));
     });
 
     test('CZF-AC-2: キー — Cmd（Ctrl）+] / [ で 1 つ前へ / 後ろへ、+Shift で最前面 / 最背面（字で見る — JIS の [ のキーも）。処理したキーは外へ流さず、越えるものが無くても選んだ item の操作として止める（undo は積まない）。選んでいない・文字の入力中・レイヤーの一覧の中は外へ通す', async ({ page }) => {
@@ -434,9 +410,11 @@ test.describe('キャンバスの重なり順（spec 20261212-1730-canvas-zorder
     });
 
     // 2026-12-12 レビュー（D5）: 前はフレームを最前面へ・1 つ前へで出すと、フレームだけが手前へ出て中の付箋・アイコンを不透明な中の色で隠した。
-    // 落ちることの確かめ方: 作業ツリーの写しで canvas-model.js の paintGroups を「レイヤーごとに items の並びのまま 1 つの組」に戻すと落ちる
-    // （中の EC2 が subnet の色に隠れる — 2026-12-12 に確かめた）
-    test('CZF-AC-2: VPC の奥に隠れた subnet（一部だけ重なる同じ深さのフレーム）を最前面へ・1 つ前へ出すと、重なった所は subnet の色になり、中の付箋（EC2）は隠れない。1 回の undo で戻る（D5 — 2026-12-12 レビュー）', async ({ page }) => {
+    // 2026-12-13 の改め 2 で改めた（前の期待: 並びで VPC の奥にある subnet は VPC に隠れていて、浮くパネルの最前面へ・Cmd+] で上へ出す — 1 回の undo で
+    // 戻る）: 一部だけ重なる（入れ子でない）フレームは面積の小さい方がいつも上 — 操作しなくても subnet が上に見え、押すと subnet・中身の並びはそのまま。
+    // 重なり順のボタンは無い。落ちることの確かめ方: 作業ツリーの写しで canvas-model.js の frameSlotsInPaintOrder を外し（フレームを並びの順のまま —
+    // paintGroups の frames）、test/build-standalone-canvas.js で html を作り直すと落ちる（重なった所が VPC の色 — 2026-12-13 に確かめた。下の改め 2 の注も）
+    test('CZF-AC-2: 改め 2 — VPC と一部だけ重なる subnet（並びは VPC が手前）は、操作しなくても面積の小さい subnet が上に見え（重なった所は subnet の色・中の付箋 EC2 は隠れない）、重なった所を押すと subnet。中身の並びは書き換えない。subnet を選んでも重なり順のボタンは無い', async ({ page }) => {
         await setup(page, canvasOf([
             { id: 'sub', type: 'frame', x: 400, y: 100, w: 500, h: 350, text: 'Public subnet', color: 'green', corner: 'square', lineStyle: 'solid' },
             sticky('ec2', 450, 150),
@@ -444,31 +422,29 @@ test.describe('キャンバスの重なり順（spec 20261212-1730-canvas-zorder
             sticky('x', 60, 60, { color: 'pink' }),
         ]));
         await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 20, scale: 1 }));
-        const OV = { x: 650, y: 400 }, ON_EC2 = { x: 540, y: 250 }, SUB_ONLY = { x: 800, y: 300 };
+        const OV = { x: 650, y: 400 }, ON_EC2 = { x: 540, y: 250 }, SUB_ONLY = { x: 800, y: 300 }, VPC_ONLY = { x: 200, y: 400 };
         const green = await fillOf(page, 'sub'), purple = await fillOf(page, 'vpc');
-        let px = await screenPixels(page, [OV, ON_EC2, SUB_ONLY]);
-        expect(near(px[0], purple), `重なった所（vpc が上）: ${px[0]}`).toBe(true);
+        const px = await screenPixels(page, [OV, ON_EC2, SUB_ONLY, VPC_ONLY]);
+        expect(near(px[0], green), `重なった所（小さい subnet が上）: ${px[0]}`).toBe(true);
         expect(near(px[1], purple, 20) || near(px[1], green, 20), `EC2 は見える: ${px[1]}`).toBe(false);
         expect(near(px[2], green), `subnet だけの所: ${px[2]}`).toBe(true);
-        // subnet だけの所を押して subnet を選ぶ（名前は vpc の中の色の下 — 押すと vpc になる）
-        await clickWorld(page, SUB_ONLY);
-        expect(await selection(page)).toEqual(['sub']);
-        await expect(opBtn(page, 'front')).toBeEnabled();
-        await expect(opBtn(page, 'forward')).toBeEnabled();
-        await opBtn(page, 'front').click();
-        await expect.poll(async () => near((await screenPixels(page, [OV]))[0], green)).toBe(true);
-        px = await screenPixels(page, [ON_EC2]);
-        expect(near(px[0], purple, 20) || near(px[0], green, 20), `最前面へのあとも EC2 は見える: ${px[0]}`).toBe(false);
-        expect(await zOf(page, 'ec2')).toBeGreaterThan(await zOf(page, 'sub'));
+        expect(near(px[3], purple), `VPC だけの所: ${px[3]}`).toBe(true);
+        expect(await zOf(page, 'vpc')).toBeLessThan(await zOf(page, 'sub'));
+        expect(await zOf(page, 'sub')).toBeLessThan(await zOf(page, 'ec2'));
         expect(await zOf(page, 'x')).toBeGreaterThan(await zOf(page, 'vpc'));
-        await expect(opBtn(page, 'front')).toBeDisabled();
-        await undo(page);
-        await expect.poll(async () => near((await screenPixels(page, [OV]))[0], purple)).toBe(true);
-        // 1 つ前へ（キー Cmd+]）でも同じ
-        await page.keyboard.press(`${MOD}+BracketRight`);
-        await expect.poll(async () => near((await screenPixels(page, [OV]))[0], green)).toBe(true);
-        expect(await zOf(page, 'ec2')).toBeGreaterThan(await zOf(page, 'sub'));
-        expect(await undoCount(page)).toBe(1);
+        // 重なった所を押すと上に見えている subnet（当たり判定も描く重なりの順）
+        await clickWorld(page, OV);
+        expect(await selection(page)).toEqual(['sub']);
+        // subnet の浮くパネル・ヘッダーのツールバーに重なり順は無い
+        await expect(panel(page)).toBeVisible();
+        expect((await panelOps(page)).filter((op) => Z_OPS.includes(op))).toEqual([]);
+        for (const op of Z_OPS) { await expect(tool(page, op), op).toBeHidden(); }
+        // 中身の並びは書き換えない（開いただけ・押しただけ — 保存もしない）
+        expect(await order(page)).toEqual(['sub', 'ec2', 'vpc', 'x']);
+        await expect(tool(page, 'undo')).toBeDisabled();
+        await page.evaluate(() => (window as any).__testApi.flushSave());
+        const saved = await page.evaluate(() => (window as any).__testApi.getSaved());
+        expect(saved === null || saved === undefined || saved.items.map((it: any) => it.id).join() === 'sub,ec2,vpc,x', JSON.stringify(saved && saved.items)).toBe(true);
     });
 
     // 2026-12-12 レビュー: item を動かしている途中に Cmd+] を押すと、change が途中の中身を undo に積み、離したときに動かす前の中身も積んでいた
@@ -500,6 +476,200 @@ test.describe('キャンバスの重なり順（spec 20261212-1730-canvas-zorder
         await clickWorld(page, A_ONLY);
         await page.keyboard.press(`${MOD}+BracketRight`);
         await expect.poll(() => order(page)).toEqual(['far', 'b', 'a', 'c']);
+    });
+
+    // ── 2026-12-13 の改め 2（ユーザー指摘: フレームの重なり順は入れ子で決まり図形より常に下 — ボタンは要らない・「フレーム自体にそもそもいらないなら
+    //    消してください」）: フレームには重なり順の操作を見せない・フレームとほかの item を一緒に選ぶとほかの item だけが動く・フレームの上下はいつも自動 ──
+    // 落ちることの確かめ方（2026-12-13 に確かめた）: 作業ツリーの写し（/tmp — src・test を写し、node_modules は symlink・playwright.config.ts の port を
+    // 3000 以外に）の canvas-model.js / canvas.js / canvas-render.js / canvas.css を改め 2 の前（d90098f — git show）に戻し、test/build-standalone-canvas.js
+    // で html を作り直して回すと、この 3 つと上の「VPC と一部だけ重なる subnet」が落ちる（フレームだけでもツールバーのボタンが出ている・フレームだけの
+    // キーを止める・画面の重なった所が VPC の色）。写しの canvas-model.js の frameSlotsInPaintOrder だけを外す（フレームを並びの順のまま）と、最後の 1 つと
+    // 「VPC と一部だけ重なる subnet」が落ちる。最後の 1 つは、前の確かめを 1 つずつ外しても、ミニマップの画素の数・保存の SVG の並び・PNG の重なった所の
+    // 色・md の中の絵の並びのそれぞれで落ちる
+    /** f（大きいフレーム）の中に付箋 s1・s2（s2 が s1 の手前で重なる）。g は f と一部だけ重なる小さいフレーム（f より上 — 自動）。並び: f, s1, s2, g */
+    const framesBoard = () => canvasOf([
+        { id: 'f', type: 'frame', x: 0, y: 0, w: 600, h: 400, text: 'F', color: 'blue' },
+        sticky('s1', 40, 60),
+        sticky('s2', 120, 120, { color: 'pink' }),
+        { id: 'g', type: 'frame', x: 500, y: 300, w: 300, h: 200, text: 'G', color: 'green' },
+    ]);
+    const clickFrameLabel = (page: Page, id: string, shift = false) => page.locator(`.canvas-item[data-id="${id}"] .canvas-frame-label`).click({ modifiers: shift ? ['Shift'] : [] });
+    /** framesBoard を開き、f の名前（箱の上 — world の y が負）がヘッダーのツールバーの下に隠れないように表示をずらす */
+    const setupFrames = async (page: Page) => {
+        await setup(page, framesBoard());
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 40, y: 60, scale: 1 }));
+    };
+
+    test('CZF-AC-2: 改め 2 — フレームだけを選ぶと、ヘッダーのツールバーの 最前面へ・1 つ前へ・1 つ後ろへ・最背面へ を隠す（押せないで出すのでなく出さない — 浮くパネル・右クリックにも無い）。フレームと付箋を一緒に選ぶとボタンが出て付箋だけが動く（フレームは並びの位置もそのまま・1 回の undo）。浮くパネルは全部にできる操作だけなので重なり順を出さない。何も選んでいないときは今までどおり出して押せない', async ({ page }) => {
+        await setupFrames(page);
+        const zVisible = async () => { const out: boolean[] = []; for (const op of Z_OPS) { out.push(await tool(page, op).isVisible()); } return out; };
+        // 何も選んでいない: 出して押せない（今までどおり）
+        expect(await zVisible()).toEqual([true, true, true, true]);
+        expect(await toolEnabled(page)).toEqual({ front: false, forward: false, backward: false, back: false });
+        // フレームだけ（1 つ・2 つ）: 4 つとも隠す。ほかのボタン（色・削除）はそのまま出ている
+        await clickFrameLabel(page, 'f');
+        expect(await selection(page)).toEqual(['f']);
+        expect(await zVisible()).toEqual([false, false, false, false]);
+        for (const op of Z_OPS) { await expect(tool(page, op), op).toHaveAttribute('hidden', ''); }
+        await expect(tool(page, 'color')).toBeVisible();
+        await expect(tool(page, 'delete')).toBeVisible();
+        await expect(panel(page)).toBeVisible();
+        expect((await panelOps(page)).filter((op) => Z_OPS.includes(op))).toEqual([]);
+        await clickFrameLabel(page, 'g', true);
+        expect(await selection(page)).toEqual(['f', 'g']);
+        expect(await zVisible()).toEqual([false, false, false, false]);
+        // 付箋だけにすると出る（s1 は s2 の奥 — 最前面へ・1 つ前へが押せる）
+        await page.keyboard.press('Escape');
+        await page.locator('.canvas-item[data-id="s1"]').click({ position: { x: 6, y: 6 } });
+        expect(await zVisible()).toEqual([true, true, true, true]);
+        expect(await toolEnabled(page)).toEqual({ front: true, forward: true, backward: false, back: false });
+        // 付箋 + フレーム: ボタンは出て、押せるかは付箋で決まる。浮くパネルは全部にできる操作だけ（重なり順はフレームにできないので出さない）
+        await clickFrameLabel(page, 'f', true);
+        expect(await selection(page)).toEqual(['f', 's1']);
+        expect(await zVisible()).toEqual([true, true, true, true]);
+        expect(await toolEnabled(page)).toEqual({ front: true, forward: true, backward: false, back: false });
+        expect(await panelOps(page)).toEqual(['delete', 'more']);
+        // 最前面へ: 付箋 s1 だけが一番手前へ（フレーム f は並びの先頭のまま — 前は f も一緒に g の後ろへ動いた）
+        await tool(page, 'front').click();
+        await expect.poll(() => order(page)).toEqual(['f', 's2', 'g', 's1']);
+        expect(await toolEnabled(page)).toEqual({ front: false, forward: false, backward: true, back: true });
+        await undo(page);
+        await expect.poll(() => order(page)).toEqual(['f', 's1', 's2', 'g']);
+        // 1 つ前へ: s1 は重なる s2 を越える（フレームは越えるものにも数えない・動かない）
+        await tool(page, 'forward').click();
+        await expect.poll(() => order(page)).toEqual(['f', 's2', 's1', 'g']);
+        expect(await undoCount(page)).toBe(1);
+        expect(await order(page)).toEqual(['f', 's1', 's2', 'g']);
+        // 右クリック（選んでいる s1 の上）の縦のメニューにも重なり順は無い（浮くパネルと同じ — フレームも選んでいる）
+        await page.keyboard.press('Escape');
+        await page.locator('.canvas-item[data-id="s1"]').click({ position: { x: 6, y: 6 } });
+        await clickFrameLabel(page, 'f', true);
+        expect(await selection(page)).toEqual(['f', 's1']);
+        await page.locator('.canvas-item[data-id="s1"]').click({ button: 'right', position: { x: 30, y: 30 } });
+        await expect(ctxMenu(page)).toBeVisible();
+        expect((await menuEntries(page)).map((s) => s.split(' ')[0]).filter((id) => Z_OPS.includes(id))).toEqual([]);
+        await page.keyboard.press('Escape');
+    });
+
+    test('CZF-AC-2: 改め 2 — フレームだけを選んでいるときの Cmd+] / Cmd+[ / Cmd+Shift+] / Cmd+Shift+[ は何もせず止めない（外へ通す — VS Code のタブの切り替えなどに届く・並びも undo も変えない）。フレームだけを動かしている途中も同じ（Delete は今までどおり止める）。フレームと付箋を一緒に選んでいれば付箋だけが動いてキーは止める', async ({ page }) => {
+        await setupFrames(page);
+        await clickFrameLabel(page, 'f');
+        expect(await selection(page)).toEqual(['f']);
+        await recordWindowKeys(page);
+        await page.keyboard.press(`${MOD}+BracketRight`);
+        await page.keyboard.press(`${MOD}+BracketLeft`);
+        await page.keyboard.press(`${MOD}+Shift+BracketRight`);
+        await page.keyboard.press(`${MOD}+Shift+BracketLeft`);
+        expect(await winKeys(page)).toEqual([`${MOD}+]`, `${MOD}+[`, `${MOD}+Shift+}`, `${MOD}+Shift+{`]);
+        // JIS の配列の [ のキー（code は BracketRight・字は [）も外へ通す
+        await page.locator('.canvas-root').evaluate((root, mac) => {
+            root.dispatchEvent(new KeyboardEvent('keydown', { key: '[', code: 'BracketRight', metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true }));
+        }, MOD === 'Meta');
+        expect((await winKeys(page)).length).toBe(5);
+        expect(await order(page)).toEqual(['f', 's1', 's2', 'g']);
+        await expect(tool(page, 'undo')).toBeDisabled();
+        // フレーム 2 つでも同じ
+        await clickFrameLabel(page, 'g', true);
+        expect(await selection(page)).toEqual(['f', 'g']);
+        await recordWindowKeys(page);
+        await page.keyboard.press(`${MOD}+Shift+BracketRight`);
+        expect(await winKeys(page)).toEqual([`${MOD}+Shift+}`]);
+        expect(await order(page)).toEqual(['f', 's1', 's2', 'g']);
+        // フレームだけを動かしている途中（中の何も無い所を押して動かす）: 重なり順のキーは外へ通し、Delete は止める（何もしない）。離すと 1 回の undo
+        await page.keyboard.press('Escape');
+        await recordWindowKeys(page);
+        const p0 = await screenOf(page, { x: 300, y: 300 });
+        await page.mouse.move(p0.x, p0.y);
+        await page.mouse.down();
+        await page.mouse.move(p0.x + 30, p0.y, { steps: 3 });
+        await page.mouse.move(p0.x + 60, p0.y, { steps: 3 });
+        expect(await selection(page)).toEqual(['f']);
+        await page.keyboard.press(`${MOD}+Shift+BracketRight`);
+        await page.keyboard.press('Delete');
+        await page.mouse.move(p0.x + 100, p0.y, { steps: 3 });
+        await page.mouse.up();
+        expect(await winKeys(page)).toEqual([`${MOD}+Shift+}`]);
+        const doc = await page.evaluate(() => (window as any).FractalCanvas.getDoc());
+        expect(doc.items.map((it: any) => [it.id, it.x])).toEqual([['f', 100], ['s1', 140], ['s2', 220], ['g', 500]]);
+        expect(await undoCount(page)).toBe(1);
+        expect(await order(page)).toEqual(['f', 's1', 's2', 'g']);
+        // フレーム + 付箋: Cmd+Shift+] は止めて付箋 s1 だけを最前面へ（フレーム f は並びの先頭のまま）。Cmd+[ は s1 が重なる s2 の奥へ（付箋の位置の
+        // 中で入れ替える — フレーム g の位置はそのまま）
+        await page.keyboard.press('Escape');
+        await page.locator('.canvas-item[data-id="s1"]').click({ position: { x: 6, y: 6 } });
+        await clickFrameLabel(page, 'f', true);
+        expect(await selection(page)).toEqual(['f', 's1']);
+        await recordWindowKeys(page);
+        await page.keyboard.press(`${MOD}+Shift+BracketRight`);
+        await expect.poll(() => order(page)).toEqual(['f', 's2', 'g', 's1']);
+        await page.keyboard.press(`${MOD}+BracketLeft`);
+        await expect.poll(() => order(page)).toEqual(['f', 's1', 'g', 's2']);
+        expect(await winKeys(page)).toEqual([]);
+        expect(await undoCount(page)).toBe(2);
+    });
+
+    test('CZF-AC-2: 改め 2 — 一部だけ重なる（入れ子でない）フレームは、並びによらず面積の小さい方が上 — ミニマップ・選んだ所の画像（保存の SVG の並び・PNG の重なった所の色）・md の中のキャンバスの絵（止まった絵の並び）も画面と同じ。中身の並びは書き換えない', async ({ page }) => {
+        // 並び: 小さい subnet → 大きい VPC（並びのままなら VPC が上）
+        await setup(page, canvasOf([
+            { id: 'sub', type: 'frame', x: 400, y: 100, w: 500, h: 350, text: 'SUBNET', color: 'green', corner: 'square', lineStyle: 'solid' },
+            { id: 'vpc', type: 'frame', x: 0, y: 0, w: 700, h: 500, text: 'VPC', color: 'purple', corner: 'square', lineStyle: 'solid' },
+        ]));
+        await page.evaluate(() => (window as any).FractalCanvas.setView({ x: 0, y: 20, scale: 1 }));
+        const hexOf = (name: string) => page.evaluate((n) => (window as any).NOTES_COLOR_PALETTE.find((p: any) => p.name === n).hex, name);
+        const rgbOf = (h: string) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+        const mix12 = (hex: string, bg: number[]) => rgbOf(hex).map((c, i) => c * 0.12 + bg[i] * 0.88);
+        const GREEN = await hexOf('green'), PURPLE = await hexOf('purple');
+        // 画面: 重なった所は subnet の色
+        expect(near((await screenPixels(page, [{ x: 650, y: 400 }]))[0], await fillOf(page, 'sub'))).toBe(true);
+        // ミニマップ: 不透明な subnet の色の画素の数 — subnet が上なら subnet の全部（VPC の 1 / 2 — 175000 対 VPC の見える所 245000 で約 0.71）、VPC が上なら
+        // 重なっていない所だけ（約 0.2）
+        const mb = cssRgb(await page.locator('.canvas-minimap').evaluate((el) => getComputedStyle(el).backgroundColor));
+        const minimapCount = (rgb: number[]) => page.evaluate((c) => {
+            const cv = document.querySelector('.canvas-minimap-canvas') as HTMLCanvasElement;
+            const d = cv.getContext('2d')!.getImageData(0, 0, cv.width, cv.height).data;
+            let n = 0;
+            for (let i = 0; i < d.length; i += 4) { if (d[i + 3] === 255 && Math.abs(d[i] - c[0]) <= 2 && Math.abs(d[i + 1] - c[1]) <= 2 && Math.abs(d[i + 2] - c[2]) <= 2) { n++; } }
+            return n;
+        }, rgb);
+        await expect.poll(() => minimapCount(mix12(GREEN, mb)), { message: 'ミニマップの subnet' }).toBeGreaterThan(0);
+        const nSub = await minimapCount(mix12(GREEN, mb)), nVpc = await minimapCount(mix12(PURPLE, mb));
+        expect(nSub / nVpc, `ミニマップの subnet ${nSub} / VPC ${nVpc}`).toBeGreaterThan(0.45);
+        // 選んだ所の画像（「…」→ 画像として保存…）: SVG は VPC → subnet の順・PNG（2 倍）の重なった所は subnet の色を白と混ぜた色。選ぶのはそれぞれの
+        // フレームだけの所（重ならない所 — 描く重なりの順によらず押せる）
+        await clickWorld(page, { x: 200, y: 400 });
+        await clickWorld(page, { x: 800, y: 300 }, { shift: true });
+        expect(await selection(page)).toEqual(['sub', 'vpc']);
+        await panel(page).locator('.canvas-float-btn[data-float-op="more"]').click();
+        await page.locator('.canvas-float-pop .canvas-float-option[data-float-value="save-image"]').click();
+        await expect.poll(() => page.evaluate(() => (window as any).__testApi.messages.filter((m: any) => m.type === 'exportCanvasImage').length), { timeout: 15000 }).toBeGreaterThan(0);
+        const m = await page.evaluate(() => { const l = (window as any).__testApi.messages.filter((x: any) => x.type === 'exportCanvasImage'); return l[l.length - 1]; });
+        const ids = await page.evaluate((text) => Array.from(new DOMParser().parseFromString(text, 'image/svg+xml').querySelectorAll('g[data-item-id]'))
+            .map((g) => g.getAttribute('data-item-id')), m.svg as string);
+        expect(ids).toEqual(['vpc', 'sub']);
+        const vb = (/viewBox="([-\d.]+) ([-\d.]+) /.exec(m.svg) || []).slice(1).map(Number);
+        expect(vb.length).toBe(2);
+        const ov = await page.evaluate(async ({ u, x, y }) => {
+            const img = new Image();
+            img.src = u;
+            await img.decode();
+            const c = document.createElement('canvas');
+            c.width = img.naturalWidth; c.height = img.naturalHeight;
+            const g = c.getContext('2d')!;
+            g.drawImage(img, 0, 0);
+            return Array.from(g.getImageData(x, y, 1, 1).data);
+        }, { u: m.png as string, x: Math.round((650 - vb[0]) * 2), y: Math.round((400 - vb[1]) * 2) });
+        const onWhite = (hex: string) => rgbOf(hex).map((c) => c * 0.12 + 255 * 0.88);
+        expect(near(ov.slice(0, 3), onWhite(GREEN)), `PNG の重なった所: ${ov} / ${onWhite(GREEN)}`).toBe(true);
+        // md の中のキャンバスの絵（正典 CanvasRender.renderStaticSvg — spec 20261208-1235 D10）: VPC を先（下）に、subnet を後（上）に描く
+        const pic = await page.evaluate(() => {
+            const w = window as any;
+            const svg: string = w.CanvasRender.renderStaticSvg(w.FractalCanvas.getDoc(), {}).svg;
+            return { vpc: svg.indexOf('>VPC<'), sub: svg.indexOf('>SUBNET<') };
+        });
+        expect(pic.vpc, 'md の中の絵に VPC').toBeGreaterThan(-1);
+        expect(pic.vpc, 'VPC を先に（下に）描く').toBeLessThan(pic.sub);
+        // 中身の並びはそのまま（描くときだけの決まり）
+        expect(await order(page)).toEqual(['sub', 'vpc']);
     });
 });
 

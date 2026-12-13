@@ -148,6 +148,11 @@ async function boot(page: Page) {
             if (!parsed || parsed.pageId) { return; }
             await H.Provider.prototype.navigateToLink.call(provider, note, parsed);
         },
+        // 本番 notesEditorProvider の notesMdOpenLink（メインペインの md のリンクのクリック — テスト bridge も本番と同じく notesMdOpenLink を送る）の
+        // fractal:// の枝と同じ: fractal.navigateInAppLink（extension.ts の糊 = 上の navigateInAppLink）
+        notesMdOpenLink: async (_mdPath: string, href: string) => {
+            if (/^fractal:\/\//i.test(String(href || ''))) { await platform.navigateInAppLink(href); }
+        },
         // 本番 notesEditorProvider の openTreeFileExternal / openNoteFilesExternal と同じ: Recent に記録（main）→ 画面へ送る → note 面の viewer
         //（この並びは下の source 契約で守る）
         openTreeFileExternal: async (id: string, senderRef: any) => {
@@ -295,9 +300,9 @@ async function boot(page: Page) {
         for (let round = 0; round < 12; round++) {
             const msgs: any[] = await page.evaluate(() => {
                 const api = (window as any).__testApi;
-                // タブの open（tab manager の bridge.openFile）と md の本文のリンク（openLink）・タブを切り替えたときのサイドパネルの開き直し
-                //（tab manager の bridge.restoreSidePanel）は __testApi.messages に積まれる
-                const take = (m: any) => !!m && (m.type === 'notesOpenFile' || m.type === 'openLink' || m.type === 'notesRestoreSidePanel');
+                // タブの open（tab manager の bridge.openFile）と md の本文のリンク（メインペインの md = 本番と同じ notesMdOpenLink・ほかは openLink）・
+                // タブを切り替えたときのサイドパネルの開き直し（tab manager の bridge.restoreSidePanel）は __testApi.messages に積まれる
+                const take = (m: any) => !!m && (m.type === 'notesOpenFile' || m.type === 'openLink' || m.type === 'notesMdOpenLink' || m.type === 'notesRestoreSidePanel');
                 const fromMain = api.messages.filter(take);
                 api.messages = api.messages.filter((m: any) => !take(m));
                 return api.notesMessages.splice(0).concat(fromMain);

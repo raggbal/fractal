@@ -287,11 +287,19 @@ test.describe('W4: ツリーの受け手が items[] を読んで batch bridge �
         expect(b.length, `.out 行: ${msgs.map((m) => m.type).join(',')}`).toBe(1);
         expect(b[0]).toMatchObject({ payload: { items: SEL_ORDER }, targetOutId: 'o2' });
         expect(singles(msgs)).toEqual([]);
-        ({ msgs } = await dragFromSelection(page, { editorSel: MAIN, grabIndex: 1, dstSel: '[data-item-id="fl1"]', ratio: 0.2 }));
+        // 2026-12-13 test_update（ツリーの D&D の対応表の監査 / isRowIntoZone）: 旧契約は linkedfd 行の全域 = linkedfd へ（裁定 R26）で、
+        // 上帯（0.2）も folderViewMoveFromMdBatch を pin していた。linkedfd 行の中は中央帯だけ — 上下帯は行の前後に兄弟として登録
+        //（隣り合う 2 つの linkedfd 行の間に線が出ず置けなかった）。対応表の番人は notetree-dnd-matrix.spec.ts（TREE-DND-MATRIX）
+        ({ msgs } = await dragFromSelection(page, { editorSel: MAIN, grabIndex: 1, dstSel: '[data-item-id="fl1"]', ratio: 0.5 }));
         b = msgs.filter((m) => m.type === 'folderViewMoveFromMdBatch');
         expect(b.length, `linkedfd 行: ${msgs.map((m) => m.type).join(',')}`).toBe(1);
         expect(b[0]).toMatchObject({ id: 'fl1', dstDirRelPath: '', payload: { sourceMdPath: '/n/cur.md', items: SEL_ORDER } });
         expect(singles(msgs)).toEqual([]);
+        ({ msgs } = await dragFromSelection(page, { editorSel: MAIN, grabIndex: 1, dstSel: '[data-item-id="fl1"]', ratio: 0.2 }));
+        b = msgs.filter((m) => m.type === 'notesRegisterFromMdLinksBatch');
+        expect(b.length, `linkedfd 行の上帯: ${msgs.map((m) => m.type).join(',')}`).toBe(1);
+        expect(b[0]).toMatchObject({ parentId: null, index: STRUCTURE.rootIds.indexOf('fl1'), payload: { items: SEL_ORDER } });
+        expect(msgs.filter((m) => m.type === 'folderViewMoveFromMdBatch'), '上帯は linkedfd へ送らない').toEqual([]);
     });
 });
 
