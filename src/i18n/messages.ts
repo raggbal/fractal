@@ -191,6 +191,19 @@ export interface Messages {
   gdriveOffline: string;
   gdriveError: string;                 // reason（Google の文）
   gdriveNotLinked: string;             // note に Drive のフォルダがまだ無い
+  // 2026-12-14: 同期の間の画面（sync-lock）と Remote Delete & Upload / Local Delete & Download の段の文（前は英語のまま・見出しは S3 決め打ち）
+  syncOverlayTitle: string;  // 同期の間の画面の見出し（{remote} = S3 / Google Drive）
+  syncOverlayHint: string;  // 同期の間の画面の案内
+  syncOverlayPreparing: string;  // 同期の間の画面の最初の段
+  syncStepListing: string;  // Local Delete & Download: 相手の一覧
+  syncStepDownloadStart: string;  // Local Delete & Download: 受け取り始め
+  syncStepDownloaded: string;  // Local Delete & Download: 受け取った件数（{count}）
+  syncStepDeletingLocal: string;  // Local Delete & Download: 手元を消す
+  syncStepDeletingRemote: string;  // Remote Delete & Upload: 相手を消す
+  syncStepUploadStart: string;  // Remote Delete & Upload: 送り始め
+  syncStepUploaded: string;  // Remote Delete & Upload: 送った件数（{count}）
+  syncStepRduComplete: string;  // Remote Delete & Upload の終わり
+  syncStepLddComplete: string;  // Local Delete & Download の終わり
   // spec 20261214-0000-gdrive-sync D7: 同期をはじめる同期先に同じ名前のノートがもうある（聞く — S3 と Drive で同じ）
   syncSameNameS3: string;              // name・location
   syncSameNameGDrive: string;          // name

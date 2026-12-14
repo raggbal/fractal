@@ -21,6 +21,7 @@ import { syncErrorText, type SyncTexts, type Translate } from './sync-notices';
 
 /** Google Drive の画面の文の鍵 */
 export const GDRIVE_SYNC_TEXTS: SyncTexts = {
+    remoteName: 'Google Drive',
     comparing: 'gdriveSyncComparing',
     progressUpload: 's3SyncProgressUpload',
     progressDownload: 's3SyncProgressDownload',

@@ -52,7 +52,7 @@ import {
 import { createS3 } from './shared/s3-sdk-client';
 import type { NewNoteFolderOptions } from './notesFolderProvider';
 import type { NoteSyncTarget, SyncDeps, SyncProgress } from './sync-operations';
-import { syncProgressText, syncSummaryText, syncSkippedText, type SyncTexts } from './sync-notices';
+import { syncProgressText, syncSummaryText, syncSkippedText, syncOverlayTexts, type SyncTexts } from './sync-notices';
 import { pruneSyncBases, defaultSyncBaseRoot, SyncBaseBusyError } from './sync-base';
 import { AutoSyncScheduler, createFsWatch, dirtyDocumentRelPaths, autoSyncPathKey, type AutoSyncNotice, type AutoSyncOutcome, type AutoSyncRunContext, type AutoSyncStatus, type AutoSyncWatchHandle, type HeldDeletes } from './sync-auto';
 import { readAutoSyncSettings } from './s3-auto-sync';
@@ -5012,9 +5012,10 @@ export class NotesEditorProvider {
             }
         };
         // spec 20261207-1238-s3-sync-merge D5: 同期の進捗は i18n の文で。終わりの知らせ（件数）は同期のあとにここで出す
+        // Remote Delete & Upload / Local Delete & Download の段も i18n の文で（2026-12-14: 前は英語の message のまま — syncProgressText の step）
         const onProgress = (p: SyncProgress) => {
             if (op === 'sync' && p.phase === 'complete') return;
-            postProgress(op === 'sync' ? { ...p, message: syncProgressText(p, t, k) } : p);
+            postProgress({ ...p, message: syncProgressText(p, t, k) });
         };
         // spec 20261207-1238-s3-sync-merge D4: 手元で消すのは OS のゴミ箱へ・競合の写しの名前。消す前に確かめるのは、基準の中身のファイルが
         // 片側で全部消えた・outline.note が消えた・前に「そのまま」にしたもの（決めるまで）を消すときだけ（spec 20261211-1506-s3-auto-sync D5 /
@@ -5047,8 +5048,9 @@ export class NotesEditorProvider {
             } : {}),
         };
 
-        // VSCode キャッシュ対策: 全 NT-09 操作中は webview を lock
-        if (panel) panel.webview.postMessage({ type: 'sync-lock' });
+        // VSCode キャッシュ対策: 全 NT-09 操作中は webview を lock。画面の見出し・案内は同期先の文（2026-12-14: 前は webview の HTML の
+        // 「Syncing with S3…」決め打ち — Google Drive の同期でも S3 と出た）
+        if (panel) panel.webview.postMessage({ type: 'sync-lock', ...syncOverlayTexts(t, k) });
 
         let needsDisposeAndReopen = false;
         let needsReinit = false;
@@ -5084,7 +5086,7 @@ export class NotesEditorProvider {
                 runAfter();
                 const skipped = syncSkippedText(ldd, t, k);
                 if (skipped.length > 0) void vscode.window.showWarningMessage(skipped.join(' '));
-                sender.postMessage({ type: 'notesS3Progress', phase: 'complete', message: 'Local delete & download complete. Reopening...' });
+                sender.postMessage({ type: 'notesS3Progress', phase: 'complete', message: t('syncStepLddComplete') });   // 開き直すのは下（needsDisposeAndReopen）
                 // local が完全置換 → panel を dispose して再生成
                 needsDisposeAndReopen = true;
             }

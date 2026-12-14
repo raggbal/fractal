@@ -30,6 +30,38 @@ const S3_READY = { type: 'notesS3Status', bucketPath: '', defaultBucketPath: '',
 const driveStatus = (o: Msg) => ({ type: 'notesGDriveStatus', available: true, clientSource: 'fractal', signedIn: false, account: null, folder: null, ...o });
 
 test.describe('GDS-AC-4 Notes のパネルの同期（S3 / Google Drive）', () => {
+    // 2026-12-14: 同期の間にエディタを止める画面（sync-lock）の見出しが「Syncing with S3…」決め打ち（Google Drive の同期でも S3）だった
+    test('GDS-AC-4 同期の間の画面は host の sync-lock の文（同期先の見出し・案内・最初の段）を出す。文が無い古い host なら HTML の文のまま', async ({ page }) => {
+        await page.goto('/standalone-notes.html');
+        await page.waitForFunction(() => (window as any).__testApi?.ready);
+        await page.evaluate(() => {
+            (window as any).__testApi.initOutliner({ version: 1, rootIds: [], nodes: {} });
+            // 本番の Notes の HTML（src/notesWebviewContent.ts）と同じ overlay
+            const o = document.createElement('div');
+            o.className = 'outliner-s3-sync-overlay';
+            o.innerHTML = '<div class="outliner-s3-sync-overlay-spinner"></div><p class="outliner-s3-sync-overlay-title">Syncing with S3…</p>'
+                + '<p class="outliner-s3-sync-overlay-phase">Preparing…</p><p class="outliner-s3-sync-overlay-hint">Editor is locked during sync. Please wait.</p>';
+            document.body.prepend(o);
+        });
+        const title = page.locator('.outliner-s3-sync-overlay-title');
+        const hint = page.locator('.outliner-s3-sync-overlay-hint');
+        const phase = page.locator('.outliner-s3-sync-overlay-phase');
+        await send(page, { type: 'sync-lock', title: 'Google Drive と同期しています…', hint: '同期の間は編集できません。終わるまでお待ちください。', preparing: '準備しています…' });
+        await expect(page.locator('body')).toHaveClass(/outliner-sync-locked/);
+        await expect(title).toHaveText('Google Drive と同期しています…');
+        await expect(hint).toHaveText('同期の間は編集できません。終わるまでお待ちください。');
+        await expect(phase).toHaveText('準備しています…');
+        // 段の文は sync-progress の文
+        await send(page, { type: 'sync-progress', phase: 'downloading', message: '受け取っています…（3 件）' });
+        await expect(phase).toHaveText('受け取っています…（3 件）');
+        await send(page, { type: 'sync-applied', data: null });
+        await expect(page.locator('body')).not.toHaveClass(/outliner-sync-locked/);
+        // 文の無い sync-lock（古い host）— 見出しは前の文のまま（壊れない）・段は既定
+        await send(page, { type: 'sync-lock' });
+        await expect(title).toHaveText('Google Drive と同期しています…');
+        await expect(phase).toHaveText('Preparing…');
+    });
+
     test('GDS-AC-4 ノートごとに S3 / Google Drive を選ぶ: 最初は S3 の欄。S3 のパスが保存されていなければ既定の同期先（<既定のバケット>/Fractal/<ノート>）を入れて「未保存」と出し、保存したパスはそのまま。同期は入力欄のパスで・同じ名前で「別のノート」になったパスも入力欄へ', async ({ page }) => {
         await boot(page);
         await expect(page.locator('#syncTargetS3')).toHaveAttribute('aria-checked', 'true');

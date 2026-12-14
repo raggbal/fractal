@@ -917,6 +917,48 @@ test.describe('GDS-AC-3 レビュー: 同じ名前のノート・作ったばか
         });
     });
 
+    // 2026-12-14: Google Drive の同期でも、エディタを止める画面の見出しが「Syncing with S3…」（webview の HTML の決め打ち）・受け取りの段の文が
+    // 英語（downloading... (48 files)）のままだった
+    test('GDS-AC-4 同期の間の画面（sync-lock）の見出しは同期先の名前（Google Drive / S3）・案内も i18n の文。Local Delete & Download（作ったばかりの note の受け取り）の段の文も i18n（件数つき）', async () => {
+        // provider は英語の locale で動く（偽の vscode）— 前の英語の文（エンジンの message — 末尾が ... ・小文字の downloading など）と
+        // 今の i18n の文（… ・大文字）は字面で見分けられる
+        const drive = new FakeDrive();
+        const { folder: theirs } = await otherMachineOnDrive(drive);
+        await withProvider({ 'googleDrive.clientId': CLIENT_ID }, async ({ h, provider }) => {
+            await signInDrive(h, provider, drive);
+            // 中身のある note を Drive で同期する（作って同期 — sync）
+            const a = path.join(mkTmp('gd-overlay'), 'cafe');
+            put(path.join(a, 'menu.md'), '# Menu\n');
+            const fa: FakePanel = h.queuePanel();
+            await provider.openNotesFolder(a);
+            const n0 = fa.posted.length;
+            await fa.send({ type: 'notesGDriveStart' });
+            expect((await waitDone(fa, n0)).phase).toBe('complete');
+            const lock = fa.posted.slice(n0).find((m) => m.type === 'sync-lock');
+            expect(lock, 'エディタを止める').toBeTruthy();
+            expect(lock!.title).toBe(t('syncOverlayTitle').replace('{remote}', 'Google Drive'));
+            expect(lock!.title).not.toContain('S3');
+            expect(lock!.hint).toBe(t('syncOverlayHint'));
+            expect(lock!.preparing).toBe(t('syncOverlayPreparing'));
+            // 作ったばかりの note が「同じノート」— 受け取り（Local Delete & Download）の段の文は i18n（英語の message をそのまま出さない）
+            const b = path.join(mkTmp('gd-overlay-ldd'), 'shop');
+            put(path.join(b, 'outline.note'), JSON.stringify({ version: 1, rootIds: [], items: {}, googleDriveFolder: { id: theirs.id, name: 'shop' } }, null, 2));
+            const fb: FakePanel = h.queuePanel();
+            h.queuePanel();   // 受け取ったあとに開き直す
+            await provider.openNotesFolder(b);
+            answerSameName(h, 'same');
+            const n1 = fb.posted.length;
+            await fb.send({ type: 'notesGDriveSync' });
+            expect((await waitDone(fb, n1)).phase).toBe('complete');
+            const shown = fb.posted.slice(n1).filter((m) => m.type === 'notesS3Progress' || m.type === 'sync-progress').map((m) => String(m.message || ''));
+            expect(shown.filter((m) => /\.\.\.$|^(downloading|uploading)\b|^(Local|Remote) delete & /.test(m)), 'エンジンの英語の message をそのまま出さない').toEqual([]);
+            const downloaded = t('syncStepDownloaded').split('{count}')[0];
+            expect(shown.some((m) => m.startsWith(downloaded)), '受け取った件数の文').toBe(true);
+            expect(shown).toContain(t('syncStepListing').replace('{remote}', 'Google Drive'));
+            expect(shown).toContain(t('syncStepLddComplete'));
+        });
+    });
+
     test('GDS-AC-3 Drive: note のフォルダがゴミ箱に入った・見えないと、同期は何も変えずに止め、状態に「つなぎ直す」（folderMissing）と分けた文を出す。つなぎ直すと、見えればそのまま・見えなければ外して Fractal/<ノート> を作り直して同期する', async () => {
         const drive = new FakeDrive();
         await withProvider({ 'googleDrive.clientId': CLIENT_ID }, async ({ h, provider }) => {

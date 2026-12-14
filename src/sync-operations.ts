@@ -48,6 +48,12 @@ export interface SyncProgress {
     /** 同期の 1 ファイル（syncNoteWithRemote の進捗） */
     action?: SyncDirectoryProgress['action'];
     total?: number;
+    /**
+     * Remote Delete & Upload / Local Delete & Download の段（画面の文は syncProgressText が i18n で作る — 2026-12-14: 前は英語の
+     * message がそのまま出た）。count = そこまでに送った / 受け取った件数
+     */
+    step?: 'listing' | 'downloadStart' | 'downloaded' | 'deletingLocal' | 'deletingRemote' | 'uploadStart' | 'uploaded' | 'rduComplete' | 'lddComplete';
+    count?: number;
 }
 
 /** 同期の差し替え口（unit は偽の相手・一時フォルダの基準を渡す。拡張機能はゴミ箱・i18n・確かめの画面を渡す） */
@@ -209,11 +215,11 @@ export async function remoteDeleteAndUploadNote(
         // Phase 1: 基準を空にしてから（途中で落ちても、次の同期は基準なし — 消えた分は写し戻し、手元を消さない）、
         // リモート全削除 (場所の下。同期のゴミ箱は残す)
         base?.reset();
-        onProgress({ phase: 'deleting', message: 'Deleting remote files...' });
+        onProgress({ phase: 'deleting', message: 'Deleting remote files...', step: 'deletingRemote' });
         await remote.removeAll();
 
         // Phase 2: ローカルをアップロード (per-file 進捗を保つ)
-        onProgress({ phase: 'uploading', message: 'Uploading local files...' });
+        onProgress({ phase: 'uploading', message: 'Uploading local files...', step: 'uploadStart' });
         let uploaded = 0;
         await runWithConcurrency(localFiles, TRANSFER_CONCURRENCY, async (relPath) => {
             const abs = path.join(localPath, relPath);
@@ -224,6 +230,8 @@ export async function remoteDeleteAndUploadNote(
                 message: `uploading... (${uploaded} files)`,
                 currentFile: relPath,
                 filesProcessed: uploaded,
+                step: 'uploaded',
+                count: uploaded,
             });
         });
         base?.markEstablished();
@@ -231,7 +239,7 @@ export async function remoteDeleteAndUploadNote(
         base?.close();
     }
 
-    onProgress({ phase: 'complete', message: 'Remote delete & upload complete.' });
+    onProgress({ phase: 'complete', message: 'Remote delete & upload complete.', step: 'rduComplete' });
 }
 
 /**
@@ -258,7 +266,7 @@ export async function localDeleteAndDownloadNote(
     try {
         // Phase 1: 相手の一覧を先に取る。認証・場所のまちがい（AWS CLI の認証が切れているなど）はここで止まり、
         // ローカルは消さない（消してからダウンロードに失敗すると note が無くなる）
-        onProgress({ phase: 'checking', message: `Listing ${remote.name} files...` });
+        onProgress({ phase: 'checking', message: `Listing ${remote.name} files...`, step: 'listing' });
         const entries = await remote.list();
         const candidates: string[] = [];
         for (const entry of entries) {
@@ -278,7 +286,7 @@ export async function localDeleteAndDownloadNote(
         // Phase 2: 相手から一時フォルダへ受け取る（per-file 進捗を保つ）。そろわなければ手元も基準も変えずに止める（一時フォルダは finally で消す）
         stage = path.join(localPath, `.fractal-sync-${crypto.randomBytes(8).toString('hex')}.tmp`);
         fs.mkdirSync(stage);
-        onProgress({ phase: 'downloading', message: `Downloading from ${remote.name}...` });
+        onProgress({ phase: 'downloading', message: `Downloading from ${remote.name}...`, step: 'downloadStart' });
         const received: Array<{ relPath: string; abs: string; staged: string; meta: RemoteFileRead; content?: Buffer }> = [];
         let downloaded = 0;
         const stageDir = stage;
@@ -297,6 +305,8 @@ export async function localDeleteAndDownloadNote(
                 message: `downloading... (${downloaded} files)`,
                 currentFile: relPath,
                 filesProcessed: downloaded,
+                step: 'downloaded',
+                count: downloaded,
             });
         });
 
@@ -306,7 +316,7 @@ export async function localDeleteAndDownloadNote(
         // Phase 4: 基準を空にしてから（途中で落ちても、次の同期は基準なし — 消えた分は受け取り直し、相手を消さない）、ローカルファイルを
         // 全削除（フォルダ自体と受け取った一時フォルダは残す — D7 の作ったばかりの note はゴミ箱へ）して、受け取ったものを置く（台帳は最後）
         base?.reset();
-        onProgress({ phase: 'deleting', message: 'Deleting local files...' });
+        onProgress({ phase: 'deleting', message: 'Deleting local files...', step: 'deletingLocal' });
         if (deps.replaceToTrash) {
             await trashLocalEntries(localPath, stage, deps.replaceToTrash);
         } else {
@@ -326,7 +336,7 @@ export async function localDeleteAndDownloadNote(
         base?.close();
     }
 
-    onProgress({ phase: 'complete', message: 'Local delete & download complete.' });
+    onProgress({ phase: 'complete', message: 'Local delete & download complete.', step: 'lddComplete' });
     return out;
 }
 

@@ -51,6 +51,7 @@ export { getAwsEnv } from './outliner-s3-sync-utils';
 
 /** S3 の画面の文の鍵（今までの文 — 鍵は前のまま。組み立ては相手に共通の sync-notices。前は sync-notices の中 — S3 の決まりなのでここへ） */
 export const S3_SYNC_TEXTS: SyncTexts = {
+    remoteName: 'S3',
     comparing: 's3SyncComparing',
     progressUpload: 's3SyncProgressUpload',
     progressDownload: 's3SyncProgressDownload',

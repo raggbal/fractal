@@ -62416,7 +62416,11 @@ var Outliner = (function() {
     // ※ outliner ヘッダーの per-outliner sync ボタンは廃止したが、これらの受信ハンドラは
     //   左サイドパネル sync（runS3Operation / revertAndReinitNotePanel）が送出する
     //   sync-lock / sync-progress / sync-applied を処理するため残す。
-    function enterSyncLock() {
+    /**
+     * texts = host の sync-lock の文（同期先の見出し — 「Google Drive と同期しています…」・案内・最初の段。i18n 済み）。無ければ HTML の文のまま
+     * （2026-12-14: 前は見出しが HTML の「Syncing with S3…」決め打ちで、Google Drive の同期でも S3 と出た）
+     */
+    function enterSyncLock(texts) {
         // 編集中フラグ強制 false + timer clear
         isActivelyEditing = false;
         if (editingIdleTimer) { clearTimeout(editingIdleTimer); editingIdleTimer = null; }
@@ -62424,8 +62428,13 @@ var Outliner = (function() {
             clearTimeout(syncDebounceTimer); syncDebounceTimer = null;
         }
         queuedExternalUpdate = null;
+        var t = texts || {};
+        var titleEl = document.querySelector('.outliner-s3-sync-overlay-title');
+        var hintEl = document.querySelector('.outliner-s3-sync-overlay-hint');
+        if (titleEl && typeof t.title === 'string' && t.title) { titleEl.textContent = t.title; }
+        if (hintEl && typeof t.hint === 'string' && t.hint) { hintEl.textContent = t.hint; }
         document.body.classList.add('outliner-sync-locked');
-        updateSyncOverlayPhase('Preparing…');
+        updateSyncOverlayPhase(typeof t.preparing === 'string' && t.preparing ? t.preparing : 'Preparing…');
     }
 
     function updateSyncOverlayPhase(message) {
@@ -62514,7 +62523,7 @@ var Outliner = (function() {
 
                 // 左サイドパネル S3 sync（notes 全体 sync）経路の webview lock / 再描画
                 case 'sync-lock':
-                    enterSyncLock();
+                    enterSyncLock(msg);
                     break;
                 case 'sync-progress':
                     updateSyncOverlayPhase(msg.message || '');

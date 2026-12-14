@@ -15,6 +15,8 @@ export type Translate = (key: keyof Messages) => string;
 
 /** 同期の画面の文の鍵（相手ごとに 1 組 — 中の {…} の名前は S3 の文と同じにする） */
 export interface SyncTexts {
+    /** 画面の文に入れる相手の名前（製品の名前なので訳さない — 'S3' / 'Google Drive'） */
+    remoteName: string;
     /** 比べている間 */
     comparing: keyof Messages;
     /** 1 ファイルの進捗（{processed}/{total}: {file}） */
@@ -66,8 +68,29 @@ function listFiles(files: string[], max = 5): string {
     return files.length > max ? `${shown}, … (+${files.length - max})` : shown;
 }
 
-/** 進捗の文（同期の 1 ファイル・比べている間）。ほかは英語の message のまま */
+/** Remote Delete & Upload / Local Delete & Download の段の文（{remote} = 相手の名前・{count} = 件数 — 相手で共通の鍵） */
+const STEP_KEYS: Record<NonNullable<SyncProgress['step']>, keyof Messages> = {
+    listing: 'syncStepListing',
+    downloadStart: 'syncStepDownloadStart',
+    downloaded: 'syncStepDownloaded',
+    deletingLocal: 'syncStepDeletingLocal',
+    deletingRemote: 'syncStepDeletingRemote',
+    uploadStart: 'syncStepUploadStart',
+    uploaded: 'syncStepUploaded',
+    rduComplete: 'syncStepRduComplete',
+    lddComplete: 'syncStepLddComplete',
+};
+
+/** 同期の間の画面（エディタを止める overlay — sync-lock）の見出し・案内・最初の段の文 */
+export function syncOverlayTexts(t: Translate, k: SyncTexts): { title: string; hint: string; preparing: string } {
+    return { title: fill(t('syncOverlayTitle'), { remote: k.remoteName }), hint: t('syncOverlayHint'), preparing: t('syncOverlayPreparing') };
+}
+
+/** 進捗の文（同期の 1 ファイル・比べている間・Remote Delete & Upload / Local Delete & Download の段）。ほかは英語の message のまま */
 export function syncProgressText(p: SyncProgress, t: Translate, k: SyncTexts): string {
+    if (p.step) {
+        return fill(t(STEP_KEYS[p.step]), { remote: k.remoteName, count: p.count ?? 0 });
+    }
     if (p.action && p.total !== undefined) {
         const key: keyof Messages = p.action === 'upload' ? k.progressUpload : p.action === 'download' ? k.progressDownload
             : p.action === 'merge' ? k.progressMerge : k.progressDelete;
