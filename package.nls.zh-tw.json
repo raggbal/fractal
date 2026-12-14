@@ -55,7 +55,7 @@
   "config.s3AutoSync.title": "自動同步（S3 / Google Drive）",
   "config.s3AutoSyncDelay.description": "從最後一次變更到自動同步的秒數（5–3600，所有 Fractal 相同）。等待期間有變更則重新計時。",
   "config.s3AutoSyncDelay.title": "自動同步的等待秒數",
-  "config.s3Bucket.description": "例如 my-bucket（也可以是 my-bucket/prefix）。開始與 S3 同步的筆記會建議 <儲存貯體>/Fractal/<筆記資料夾名> 作為 S3 路徑（在 Tools 分頁按「儲存」即成為該筆記的同步目標），「開啟 S3 / Google Drive 中的筆記」會列出 <儲存貯體>/Fractal/ 下的筆記。已有 S3 路徑的筆記保持不變。",
+  "config.s3Bucket.description": "例如 my-bucket（也可以是 my-bucket/prefix）。開始與 S3 同步的筆記會建議 <儲存貯體>/Fractal/<筆記資料夾名> 作為 S3 路徑（在 Tools 分頁按「儲存」即成為該筆記的同步目標），「開啟 S3 / Google Drive 中的筆記」會列出 <儲存貯體>/Fractal/ 下的筆記。已有 S3 路徑的筆記保持不變。沒有自己的 S3 位置（Fractal 設定中的「S3 位置」）的 Fractal 使用此設定。",
   "config.s3Bucket.title": "預設 S3 儲存貯體",
   "config.showOpenInTextEditor.description": "以純文字開啟檔案的按鈕（VS Code：其文字編輯器；桌面版：系統中開啟該檔案的應用程式）。",
   "config.showOpenInTextEditor.title": "顯示「在文字編輯器中開啟」",

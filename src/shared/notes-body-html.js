@@ -665,25 +665,7 @@ function generateNotesFilePanelHtml(options) {
         }
 
         /* ── Search ── */
-        /* 共通の入力欄（Tools の S3 bucket 欄も使う） */
-        /* 入力欄（§7.5）: 休みは地 fill-subtle + 透明の縁（縁で囲まない）。focus で地 bg-app + 縁 focus-ring + halo */
-        .file-panel-search-input {
-            width: 100%; padding: 4px 8px; font-size: var(--fr-text-sm, 12px);
-            border: 1px solid transparent;
-            border-radius: var(--fr-radius-sm, 6px);
-            background: var(--fr-color-fill-subtle, var(--outliner-bg, #fff));
-            color: var(--fr-color-text-primary, inherit); outline: none;
-            font-family: inherit;
-            box-sizing: border-box;
-        }
-        .file-panel-search-input:hover:not(:focus) { background: var(--fr-color-fill-hover); }
-        .file-panel-search-input:focus {
-            background: var(--fr-color-bg-app);
-            border-color: var(--fr-color-focus-ring);
-            box-shadow: var(--fr-shadow-focus, 0 0 0 3px rgba(79, 107, 255, 0.25));
-        }
-        .file-panel-search-input::placeholder { color: var(--fr-color-text-tertiary); opacity: 1; }
-        /* 20261016 常設の検索行（D1/D2）: ヘッダー直下に検索 BOX（旧: Search タブの中）。
+` + SYNC_SECTION_PARTS.INPUT_CSS + `        /* 20261016 常設の検索行（D1/D2）: ヘッダー直下に検索 BOX（旧: Search タブの中）。
          * D13/D15: Aa/W/.* と ✕ は BOX の中の右端に置き、BOX に focus がある間だけ出す。
          * 非 focus の BOX は従来の幅（行 − 旧 Aa/W/.* 3 つ分）、focus で行いっぱいに伸びる */
         .file-panel-search-bar {

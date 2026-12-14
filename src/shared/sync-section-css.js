@@ -8,6 +8,8 @@
  * SYNC_SECTION_CSS: 同期の欄（.s3-* の見出し・状態・ボタン・自動同期の状態・進み具合 / .sync-target の pill / Google Drive のアカウント・フォルダ /
  *   .sync-line の文 / .sync-adopt）
  * TOOLS_SECTION_CSS: Tools タブの欄と見出し（.file-panel-tools-section / .file-panel-section-title）
+ * INPUT_CSS: 入力欄 .file-panel-search-input（§7.5 — Notes の検索・Tools タブの S3 のパスの欄・「Fractal の設定」の画面の S3 の置き場所の欄:
+ *   2026-12-15 の改め）
  */
 var BUTTON_CSS = `        /* 副ボタン（§7.4）: 地 bg-elevated・縁 1px border-strong・文字 text-primary。hover で fill-hover を重ねる。
            icon だけのボタン（☰ / < >）と新規の行のボタンは下で枠のない形に上書きする */
@@ -100,4 +102,24 @@ var TOOLS_SECTION_CSS = `        .file-panel-tools-section {
 
 `;
 
-module.exports = { BUTTON_CSS, SYNC_SECTION_CSS, TOOLS_SECTION_CSS };
+var INPUT_CSS = `        /* 共通の入力欄（Tools の S3 bucket 欄も使う） */
+        /* 入力欄（§7.5）: 休みは地 fill-subtle + 透明の縁（縁で囲まない）。focus で地 bg-app + 縁 focus-ring + halo */
+        .file-panel-search-input {
+            width: 100%; padding: 4px 8px; font-size: var(--fr-text-sm, 12px);
+            border: 1px solid transparent;
+            border-radius: var(--fr-radius-sm, 6px);
+            background: var(--fr-color-fill-subtle, var(--outliner-bg, #fff));
+            color: var(--fr-color-text-primary, inherit); outline: none;
+            font-family: inherit;
+            box-sizing: border-box;
+        }
+        .file-panel-search-input:hover:not(:focus) { background: var(--fr-color-fill-hover); }
+        .file-panel-search-input:focus {
+            background: var(--fr-color-bg-app);
+            border-color: var(--fr-color-focus-ring);
+            box-shadow: var(--fr-shadow-focus, 0 0 0 3px rgba(79, 107, 255, 0.25));
+        }
+        .file-panel-search-input::placeholder { color: var(--fr-color-text-tertiary); opacity: 1; }
+`;
+
+module.exports = { BUTTON_CSS, SYNC_SECTION_CSS, TOOLS_SECTION_CSS, INPUT_CSS };

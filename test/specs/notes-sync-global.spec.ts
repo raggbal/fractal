@@ -9,7 +9,8 @@
  * SGD-AC-4: このノートの自動同期（Fractal に従う / オン / オフ — この PC だけ）と実効の値（どの Fractal の設定か）・同期先が無くその Fractal が
  *           同期するなら「Fractal「…」の同期先で同期します」（使えなければわけ）・同期先が Fractal と違えば「Fractal の同期先に合わせる」（確かめて
  *           から）。2026-12-14 の改め: 全体 = そのノートの Fractal（全体の切り替えは Tools タブに置かない — Fractal の設定の画面: SGD-AC-5）。
- *           Tools タブの「S3 / Google Drive にあるノートを開く…」は外した（同じ日の決定）
+ *           Tools タブの「S3 / Google Drive にあるノートを開く…」は外した（同じ日の決定）。2026-12-15 の改め: S3 のパスの欄の既定（その Fractal の
+ *           S3 の置き場所）が変わったら、手で書き換えていない欄は新しい既定に
  */
 import { test, expect, type Page } from '@playwright/test';
 
@@ -233,5 +234,30 @@ test.describe('SGD-AC-4 2 回目のレビューの直し（Tools タブ）', () 
         await page.keyboard.press('ArrowRight');
         await expect(page.locator('#syncTargetGDrive')).toHaveAttribute('aria-checked', 'true');
         await expect(page.locator('#syncPaneGDrive')).toBeVisible();
+    });
+});
+
+test.describe('SGD-AC-4 2026-12-15 の改め（Tools タブ — Fractal ごとの S3 の置き場所）', () => {
+    test('SGD-AC-4 S3 のパスの欄: 同期先の無いノートの既定のパス（その Fractal の S3 の置き場所 — host が決める）が変わったら、手で書き換えていなければ新しい既定にする（書き換えていれば残す・保存したパスがあればそれ）', async ({ page }) => {
+        await boot(page);
+        const input = page.locator('#s3BucketPathInput');
+        await send(page, { ...S3_READY, defaultBucketPath: 'team-bucket/work/Fractal/shop' });
+        await expect(input).toHaveValue('team-bucket/work/Fractal/shop');
+        // その Fractal の場所を変えた
+        await send(page, { ...S3_READY, defaultBucketPath: 'team-bucket/other/Fractal/shop' });
+        await expect(input).toHaveValue('team-bucket/other/Fractal/shop');
+        // 場所が無くなった（使えない形など）— 前の既定を残さない
+        await send(page, { ...S3_READY, defaultBucketPath: '' });
+        await expect(input).toHaveValue('');
+        // 空にした — 共通の設定 fractal.s3Bucket
+        await send(page, { ...S3_READY, defaultBucketPath: 'common-bucket/Fractal/shop' });
+        await expect(input).toHaveValue('common-bucket/Fractal/shop');
+        // 手で書き換えた — 残す
+        await input.fill('my-bucket/own');
+        await send(page, { ...S3_READY, defaultBucketPath: 'team-bucket/work/Fractal/shop' });
+        await expect(input).toHaveValue('my-bucket/own');
+        // 保存したパスがあればそれ（今のパスは動かさない）
+        await send(page, { ...S3_READY, bucketPath: 'team-bucket/saved', defaultBucketPath: 'team-bucket/work/Fractal/shop' });
+        await expect(input).toHaveValue('team-bucket/saved');
     });
 });

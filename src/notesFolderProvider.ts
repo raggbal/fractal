@@ -103,8 +103,8 @@ export class NotesFolderProvider
     }
 
     /**
-     * その Fractal の同期の設定を変える（無い欄は今の値 — 無ければ 無効・S3・手動）。書く直前にディスクから読み直す（notes・ほかの欄はそのまま）。
-     * 書けなければ警告して false
+     * その Fractal の同期の設定を変える（無い欄は今の値 — 無ければ 無効・S3・手動・S3 の置き場所は共通の設定。s3Location: '' = 共通の設定に戻す）。
+     * 書く直前にディスクから読み直す（notes・ほかの欄はそのまま）。書けなければ警告して false
      */
     async setRegistrySync(file: string, patch: Partial<RegistrySync>): Promise<boolean> {
         if (!this.registries.includes(file)) { return false; }

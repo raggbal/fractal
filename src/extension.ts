@@ -307,20 +307,26 @@ export function activate(context: vscode.ExtensionContext) {
     // Fractal（今 Notes に出している Fractal に入っていればそれ・無ければ Fractal List の上から最初に入っている Fractal）の sync — 秒数は共通の
     // fractal.s3AutoSyncDelay。Fractal の同期の設定が変わったら（Fractal の設定の画面・.fractal を外で書き換えた・Notes に出す Fractal を変えた）
     // 自動同期と開いているノートの Tools タブを出し直す
+    const fractalSyncOf = (file: string | undefined) => fractalGlobalSync(
+        file ? { file, name: registryDisplayName(file), sync: notesFolderProvider.getRegistrySync(file) } : null,
+        (k) => vscode.workspace.getConfiguration('fractal').get(k));
     notesEditorProvider.setGlobalSyncResolver((note, fractal) => {
         // fractal = その Fractal の設定で（Fractal の設定の画面のすべて同期 — そのノートが入っているときだけ: 2 回目のレビュー 7）
         const inFractal = !!fractal && notesFolderProvider.getNotesOf(fractal).some((p) => path.resolve(p) === path.resolve(note));
-        const file = inFractal ? fractal : notesFolderProvider.fractalOfNote(note);
-        return fractalGlobalSync(file ? { file, name: registryDisplayName(file), sync: notesFolderProvider.getRegistrySync(file) } : null,
-            (k) => vscode.workspace.getConfiguration('fractal').get(k));
+        return fractalSyncOf(inFractal ? fractal : notesFolderProvider.fractalOfNote(note));
     });
+    // ノートでなく Fractal から（2026-12-15 の改め: S3 にあるノートを開く — その Fractal の S3 の置き場所。registry が無ければ今 Notes に出している Fractal）
+    notesEditorProvider.setFractalSyncResolver((registry) => fractalSyncOf(
+        registry && notesFolderProvider.getRegistries().includes(registry) ? registry : notesFolderProvider.getActiveRegistry()));
     context.subscriptions.push(notesFolderProvider.lists.onDidChangeTreeData(() => notesEditorProvider.onGlobalSyncChanged()));
     // 「Fractal の設定」の画面（Fractal List の行の ⚙・Notes の見出しの ⚙ — 同期の設定・すべて同期・S3 / Google Drive にあるノートを開く）
     const fractalSettings = new FractalSettingsPanels(context, { folders: notesFolderProvider, notes: notesEditorProvider, googleDrive: () => googleDrive });
     fractalSettings.watchGoogleDrive(googleDrive);
     context.subscriptions.push(
         fractalSettings,
-        vscode.commands.registerCommand('fractal.openFractalSettings', (item?: { file?: string }) => fractalSettings.open(item && typeof item.file === 'string' ? item.file : undefined)),
+        // item = Fractal List の行（file）。focus: 's3Location' = S3 の場所の欄へ（S3 にあるノートを開く — 置き場所が無いときの案内: 2026-12-15 の改め）
+        vscode.commands.registerCommand('fractal.openFractalSettings', (item?: { file?: string; focus?: string }) => fractalSettings.open(
+            item && typeof item.file === 'string' ? item.file : undefined, item && item.focus === 's3Location' ? { focus: 's3Location' } : {})),
     );
     // spec 20261207-1323-cleanup-reference-safety D1 / D3: 削除・移動の後始末（NotesFileManager → notes-asset-mover.cleanupSources）も、
     // ほかの登録した note からの In-App リンク・パスを Clean Unused Files と同じに数える（登録したすべての一覧の note — D10 の和集合）

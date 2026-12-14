@@ -168,9 +168,10 @@ settings of the settings screen (ADRL-0141 — AWS section; the auto sync delay 
 *Sync (S3 / Google Drive)* section; the old `fractal.s3AutoSync` is not shown, not used and not moved — sync and auto
 sync are turned on in the Fractal Settings), and so do File > Sync All Notes / the ⟳ button of the Notes header, the sync at
 startup and the **Fractal Settings** screen — the ⚙ of a Fractal List row and of the Notes header in the sidebar,
-a panel like a note's, closed with ⌘W (spec 20261214-1335-sync-global-defaults); they are not covered by these E2E
-specs (the unit tests drive the same provider code, and one boots the real bundle on the shim to open the Fractal
-Settings from the sidebar model and change them; two-machine use is checked by hand). Auto sync messages wait until
+a panel like a note's, closed with ⌘W (spec 20261214-1335-sync-global-defaults — with the Fractal's own S3 location
+field, saved into its `.fractal`); they are not covered by these E2E specs (the unit tests drive the same provider
+code, and one boots the real bundle on the shim to open the Fractal Settings from the sidebar model, change them and
+save an S3 location; two-machine use is checked by hand). Auto sync messages wait until
 the note is shown in the window you work in (no message box). While that window shows no note, progress (Sync All
 Notes, with Cancel) is a card in its sidebar page instead of a toast. PDF export is the extension's own (headless Chrome / Edge `--print-to-pdf`, found on the machine);
 it worked once by hand but is not covered by the tests.

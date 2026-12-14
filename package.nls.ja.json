@@ -55,7 +55,7 @@
   "config.s3AutoSync.title": "自動同期（S3 / Google Drive）",
   "config.s3AutoSyncDelay.description": "最後の変更から自動同期するまでの秒数（5〜3600 — どの Fractal でも同じ）。待っている間に変更があれば数え直します。",
   "config.s3AutoSyncDelay.title": "自動同期までの秒数",
-  "config.s3Bucket.description": "例: my-bucket（my-bucket/prefix も可）。S3 と同期をはじめる note には、S3 のパスとして <バケット>/Fractal/<ノートのフォルダ名> を出し（ツール タブの「保存」でその note の同期先になります）、「S3 / Google Drive にあるノートを開く」は <バケット>/Fractal/ の下のノートを一覧にします。S3 のパスをもう持っている note はそのままです。",
+  "config.s3Bucket.description": "例: my-bucket（my-bucket/prefix も可）。S3 と同期をはじめる note には、S3 のパスとして <バケット>/Fractal/<ノートのフォルダ名> を出し（ツール タブの「保存」でその note の同期先になります）、「S3 / Google Drive にあるノートを開く」は <バケット>/Fractal/ の下のノートを一覧にします。S3 のパスをもう持っている note はそのままです。自分の S3 の場所（Fractal の設定の「S3 の場所」）を持たない Fractal が使います。",
   "config.s3Bucket.title": "既定の S3 バケット",
   "config.showOpenInTextEditor.description": "ファイルを文字のまま開くボタン（VS Code はテキストエディタ、デスクトップ版はそのファイルを開く OS のアプリ）。",
   "config.showOpenInTextEditor.title": "「テキストエディタで開く」を出す",

@@ -10,6 +10,9 @@
  * .fractal の sync の欄（notes-registry の registrySyncOf / updateRegistrySync — この PC のファイル）。ノートの Fractal = 今 Notes に出している
  * Fractal に入っていればそれ・無ければ Fractal List の上から最初にそのノートを含む Fractal（NotesFolderProvider.fractalOfNote）。ここの関数は
  * 全体の設定を引数で受ける（どこから読むかは provider の差し替え口 — extension がノート → その Fractal の sync の読み方 fractalGlobalSync を渡す）。
+ * 2026-12-15 の改め（ユーザー確認）: S3 の置き場所も Fractal ごと（.fractal の sync.s3Location — `バケット` か `バケット/フォルダ`）。同期先の無い
+ * ノートの既定の S3 の同期先は `<その Fractal の s3Location>/Fractal/<フォルダ名>`・空なら共通の設定 fractal.s3Bucket（globalS3Setting — 決めるのは
+ * ここだけ: Tools タブ・すべて同期・Fractal の同期先に合わせる・同じ名前の確かめ・S3 にあるノートを開く が同じ値を使う）。
  * vscode 非依存。
  */
 import * as path from 'path';
@@ -32,6 +35,21 @@ export interface GlobalSyncSettings {
     delaySeconds: number;
     /** どの Fractal の設定か（画面に「Fractal "<名前>"」と出す — 無ければ Fractal に入っていない） */
     fractal?: { file: string; name: string };
+    /**
+     * その Fractal の S3 の置き場所（2026-12-15 の改め — .fractal の sync.s3Location そのまま。無い・空 = 共通の設定 fractal.s3Bucket）。
+     * 使うのは globalS3Setting を通してだけ（有効・無効にかかわらず — その Fractal の場所）
+     */
+    s3Location?: string;
+}
+
+/**
+ * 全体の S3 の置き場所の設定の値（2026-12-15 の改め）: その Fractal の s3Location → 空なら共通の設定 fractal.s3Bucket（get は 'fractal.' の下の
+ * キー）。形の確かめ・Fractal/ の付け方は note-sync-layout（normalizeS3BucketSetting・defaultS3BucketPathFor・fractalS3Root）。その Fractal の値が
+ * 使えない形なら共通の設定に代えない（使えない — わけを出す: 黙ってほかのバケットへ送らない）
+ */
+export function globalS3Setting(global: Pick<GlobalSyncSettings, 's3Location'>, get: (key: string) => unknown): unknown {
+    const own = typeof global.s3Location === 'string' ? global.s3Location.trim() : '';
+    return own || get('s3Bucket');
 }
 
 /**
@@ -39,18 +57,20 @@ export interface GlobalSyncSettings {
  * 入っていない: 全体を使わない）。sync の欄が無ければ無効（同期先は S3 のつもり — 有効にしたときの既定）。秒数は fractal.s3AutoSyncDelay（共通）
  */
 export function fractalGlobalSync(
-    fractal: { file: string; name: string; sync: { enabled: boolean; target: SyncTargetKind; autoSync: boolean } | null } | null,
+    fractal: { file: string; name: string; sync: { enabled: boolean; target: SyncTargetKind; autoSync: boolean; s3Location?: string } | null } | null,
     get: (key: string) => unknown,
 ): GlobalSyncSettings {
     const delaySeconds = clampAutoSyncDelay(get('s3AutoSyncDelay'));
     if (!fractal) { return { enabled: false, target: null, autoSync: false, delaySeconds }; }
     const sync = fractal.sync;
+    const s3Location = sync && typeof sync.s3Location === 'string' ? sync.s3Location.trim() : '';
     return {
         enabled: !!sync && sync.enabled === true,
         target: sync ? (sync.target === 'gdrive' ? 'gdrive' : 's3') : 's3',
         autoSync: !!sync && sync.autoSync === true,
         delaySeconds,
         fractal: { file: fractal.file, name: fractal.name },
+        ...(s3Location ? { s3Location } : {}),
     };
 }
 
@@ -281,9 +301,10 @@ export async function renewStartupSync(store: MementoLike, windowId: string, now
 // ────────────────────────────────────────────────
 
 /**
- * このノートの全体の同期先。S3 = 既定のバケットの `<バケット>/Fractal/<フォルダ名>`（この note が「別のノート」で最後まで同期した `<名前>-N` が
- * あればそれ — Tools タブの既定と同じ defaultS3BucketPathFor）/ Drive = マイドライブの `Fractal/<フォルダ名>`（フォルダの id は最初の同期で
- * 作る・見つける）。使えない = 既定のバケットが無い（noBucket）・フォルダの名前が同期先の名前に使えない（badName）
+ * このノートの全体の同期先。S3 = その Fractal の S3 の置き場所（s3Setting = globalS3Setting の値 — その Fractal の s3Location・空なら既定の
+ * バケット）の `<置き場所>/Fractal/<フォルダ名>`（この note が「別のノート」で最後まで同期した `<名前>-N` があればそれ — Tools タブの既定と同じ
+ * defaultS3BucketPathFor）/ Drive = マイドライブの `Fractal/<フォルダ名>`（フォルダの id は最初の同期で作る・見つける）。使えない = S3 の置き場所が
+ * 無い・使えない形（noBucket）・フォルダの名前が同期先の名前に使えない（badName）
  */
 export type GlobalSyncLocation =
     | { usable: true; kind: 's3'; bucketPath: string }
@@ -293,16 +314,16 @@ export type GlobalSyncLocation =
 export function globalSyncLocationFor(
     target: SyncTargetKind,
     notePath: string,
-    s3BucketSetting: unknown,
+    s3Setting: unknown,
     s3Established: (bucketPath: string) => boolean,
 ): GlobalSyncLocation {
     const name = path.basename(path.resolve(notePath));
     if (target === 'gdrive') {
         return usableNoteName(name) ? { usable: true, kind: 'gdrive', name } : { usable: false, kind: 'gdrive', problem: 'badName' };
     }
-    const bucketPath = defaultS3BucketPathFor(s3BucketSetting, notePath, s3Established);
+    const bucketPath = defaultS3BucketPathFor(s3Setting, notePath, s3Established);
     if (bucketPath) { return { usable: true, kind: 's3', bucketPath }; }
-    return { usable: false, kind: 's3', problem: fractalS3Root(s3BucketSetting) ? 'badName' : 'noBucket' };
+    return { usable: false, kind: 's3', problem: fractalS3Root(s3Setting) ? 'badName' : 'noBucket' };
 }
 
 /** ノートが同期先を持っているか（S3 の空のパス = 持っていない） */
@@ -312,13 +333,13 @@ export function hasNoteSyncLocation(loc: NoteSyncLocation | null | undefined): l
 
 /**
  * ノートの同期先が全体の同期先の決まりの中か（「全体の同期先に合わせる」を出すかどうか — D5）。Drive = Drive のフォルダ（どれも
- * マイドライブの Fractal/ の下 — `<名前>-2` もそう）/ S3 = 既定のバケット（と prefix）の `Fractal/<名前>`（`<名前>-N` も — 同じ名前の
- * 「別のノート」）。既定のバケットが無ければ合わせられない（false — 画面はわけを出す）
+ * マイドライブの Fractal/ の下 — `<名前>-2` もそう）/ S3 = その Fractal の S3 の置き場所（s3Setting = globalS3Setting の値 — バケットと
+ * フォルダ）の `Fractal/<名前>`（`<名前>-N` も — 同じ名前の「別のノート」）。置き場所が無ければ合わせられない（false — 画面はわけを出す）
  */
-export function matchesGlobalLocation(loc: NoteSyncLocation, target: SyncTargetKind, s3BucketSetting: unknown): boolean {
+export function matchesGlobalLocation(loc: NoteSyncLocation, target: SyncTargetKind, s3Setting: unknown): boolean {
     if (target === 'gdrive') { return loc.kind === 'gdrive'; }
     if (loc.kind !== 's3') { return false; }
-    const root = fractalS3Root(s3BucketSetting);
+    const root = fractalS3Root(s3Setting);
     const at = fractalS3Location(loc.bucketPath);
     return !!root && !!at && at.bucket === root.bucket && at.rootPrefix === root.rootPrefix;
 }

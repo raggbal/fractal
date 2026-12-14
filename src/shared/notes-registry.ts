@@ -9,7 +9,7 @@ import * as path from 'path';
  *
  * 形式: JSON { version: 1, notes: string[] }（notes は Note フォルダの絶対パス）。表示名はファイル名。
  * 読んだ未知のキーは書き戻しで保持する（rc.8 の *-fractal-notes.json の name / title もそのまま残る）。
- * spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: その Fractal の同期の設定 `sync: { enabled, target, autoSync }`（この PC の
+ * spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: その Fractal の同期の設定 `sync: { enabled, target, autoSync, s3Location? }`（この PC の
  * ファイル — ほかの PC へは運ばれない。古い版は知らない欄として書き戻しで残す）。読み書きはここの registrySyncOf / updateRegistrySync だけ。
  */
 
@@ -203,19 +203,25 @@ export function updateRegistryNotes(file: string, mutate: (notes: string[]) => s
 // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: その Fractal の同期の設定（.fractal の sync の欄）
 // ────────────────────────────────────────────────
 
-/** その Fractal の同期の設定（有効・同期先 — 同期先をまだ持たないノートの既定・自動同期） */
+/** その Fractal の同期の設定（有効・同期先 — 同期先をまだ持たないノートの既定・自動同期・S3 の置き場所） */
 export interface RegistrySync {
     enabled: boolean;
     target: 's3' | 'gdrive';
     autoSync: boolean;
+    /**
+     * その Fractal の S3 の置き場所（2026-12-15 の改め — `バケット` か `バケット/フォルダ`。同期先の無いノートの既定は `<これ>/Fractal/<フォルダ名>`）。
+     * 無い = 共通の設定 fractal.s3Bucket を使う。形の確かめは書く側・使う側（note-sync-layout の normalizeS3BucketSetting — ここは文字のまま持つ）
+     */
+    s3Location?: string;
 }
 
-/** 一覧の sync の欄（無い・形の違うもの = null — 同期の設定を持たない） */
+/** 一覧の sync の欄（無い・形の違うもの = null — 同期の設定を持たない）。s3Location は空でない文字のときだけ */
 export function registrySyncOf(doc: NotesRegistryDoc | null | undefined): RegistrySync | null {
     const v = doc ? (doc as Record<string, unknown>).sync : undefined;
     if (!v || typeof v !== 'object' || Array.isArray(v)) { return null; }
     const o = v as Record<string, unknown>;
-    return { enabled: o.enabled === true, target: o.target === 'gdrive' ? 'gdrive' : 's3', autoSync: o.autoSync === true };
+    const s3Location = typeof o.s3Location === 'string' ? o.s3Location.trim() : '';
+    return { enabled: o.enabled === true, target: o.target === 'gdrive' ? 'gdrive' : 's3', autoSync: o.autoSync === true, ...(s3Location ? { s3Location } : {}) };
 }
 
 /** 表示名（ファイル名から .fractal を外したもの） */
@@ -234,7 +240,12 @@ export function updateRegistrySync(file: string, mutate: (current: RegistrySync 
     const next = mutate(registrySyncOf(r.doc));
     const raw = (r.doc as Record<string, unknown>).sync;
     const keep = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-    const sync = { ...keep, enabled: next.enabled === true, target: next.target === 'gdrive' ? 'gdrive' : 's3', autoSync: next.autoSync === true };
+    const sync: Record<string, unknown> = { ...keep, enabled: next.enabled === true, target: next.target === 'gdrive' ? 'gdrive' : 's3', autoSync: next.autoSync === true };
+    // S3 の置き場所: 文字が来たときだけ変える（空 = 外す — 共通の設定に戻す）。来なければ今の欄のまま（知らない形 — 新しい版のもの — も残す）
+    if (typeof next.s3Location === 'string') {
+        const loc = next.s3Location.trim();
+        if (loc) { sync.s3Location = loc; } else { delete sync.s3Location; }
+    }
     const doc: NotesRegistryDoc = { ...r.doc, sync };
     writeRegistryAtomic(file, doc);
     return doc;

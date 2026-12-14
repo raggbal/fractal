@@ -215,11 +215,12 @@ export interface Messages {
   // 〃 S3 / Google Drive にあるノートを開く（コマンド fractal.openNoteFromRemote）
   openRemoteNoteTitle: string;
   openRemoteNotePickTarget: string;    // S3 か Google Drive かを選ぶ
-  openRemoteNoteS3NoBucketShort: string; // 選ぶ一覧の S3 の行（既定のバケットが無い）
+  openRemoteNoteS3NoBucketShort: string; // 選ぶ一覧の S3 の行（その Fractal の S3 の置き場所が無い）
   openRemoteNoteNotSignedIn: string;   // 選ぶ一覧の Google Drive の行（ログインしていない）
   openRemoteNoteNotAvailable: string;  // 〃（この版では使えない）
-  openRemoteNoteS3NoBucket: string;    // 既定のバケットを設定で決める
-  openRemoteNoteOpenSettings: string;  // ボタン
+  openRemoteNoteS3NoBucket: string;    // その Fractal の S3 の置き場所を Fractal の設定の画面の欄で決める（2026-12-15 の改め）
+  openRemoteNoteOpenSettings: string;  // ボタン（設定を開く）
+  openRemoteNoteOpenFractalSettings: string;  // ボタン（その Fractal の設定の画面の S3 の置き場所の欄へ）
   openRemoteNoteGDriveSignIn: string;  // Drive のノートを見るにはログイン
   openRemoteNoteSignIn: string;        // ボタン
   openRemoteNoteGDriveWhere: string;   // 場所の名前（マイドライブ › Fractal）
@@ -236,7 +237,7 @@ export interface Messages {
   openRemoteNoteDownloading: string;   // name・where
   openRemoteNoteFailed: string;        // name・reason（開かない — もう一度このコマンドで同じ空のフォルダを選ぶ）
   // spec 20261214-1335-sync-global-defaults: 全体の同期先が使えないわけ・すべて同期（D1・D6）
-  syncGlobalNoBucket: string;  // 全体の同期先が S3 で既定のバケットが無い（同期しない — わけ）
+  syncGlobalNoBucket: string;  // 全体の同期先が S3 でその Fractal の S3 の置き場所が無い（同期しない — わけ）
   syncGlobalBadName: string;  // ノートのフォルダの名前が全体の同期先のフォルダの名前に使えない
   syncGlobalNone: string;  // 全体の同期先が無い（全体の同期先に合わせる）
   syncAllTitle: string;  // すべて同期の進み具合の見出し
@@ -267,9 +268,14 @@ export interface Messages {
   fractalSettingsOn: string;  // 〃 pill
   fractalSettingsOff: string;  // 〃 pill
   fractalSettingsTarget: string;  // 〃 同期先をまだ持たないノートの同期先
-  fractalSettingsS3Where: string;  // 〃 S3 の場所（root）
-  fractalSettingsS3NoBucket: string;  // 〃 既定のバケットが無い
-  fractalSettingsS3Bucket: string;  // 〃 ボタン（設定 fractal.s3Bucket を開く）
+  fractalSettingsOffNote: string;  // 〃 同期がオフのとき（欄を薄く押せない形で出す — 2026-12-15 の改め）
+  fractalSettingsS3Location: string;  // 〃 S3 の置き場所の欄（その Fractal の sync.s3Location — 2026-12-15 の改め）
+  fractalSettingsS3Placeholder: string;  // 〃 その欄の placeholder
+  fractalSettingsS3Save: string;  // 〃 ボタン
+  fractalSettingsS3Where: string;  // 〃 S3 の場所の例（root）
+  fractalSettingsS3Empty: string;  // 〃 欄が空のとき（setting — 共通の設定 fractal.s3Bucket を開くリンクに置き換える）
+  fractalSettingsS3Invalid: string;  // 〃 使えない形
+  fractalSettingsS3NoBucket: string;  // 〃 その Fractal にも共通の設定にも S3 の置き場所が無い
   fractalSettingsDriveWhere: string;  // 〃 Google Drive の場所
   fractalSettingsDriveSignedIn: string;  // 〃 account
   fractalSettingsDriveSignedOut: string;  // 〃
