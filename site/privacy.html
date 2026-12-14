@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy — Fractal Note</title>
+<meta name="description" content="How Fractal Note handles your data, including Google Drive sync.">
+<link rel="icon" type="image/png" href="favicon.png">
+<script>
+  // language before the first paint: saved choice, else the browser's (same as index.html)
+  (function () {
+    var lang = 'en';
+    try { lang = localStorage.getItem('fractal-site-lang') || ''; } catch (e) { lang = ''; }
+    if (lang !== 'en' && lang !== 'ja') { lang = /^ja\b/i.test(navigator.language || '') ? 'ja' : 'en'; }
+    document.documentElement.setAttribute('data-lang', lang);
+    document.documentElement.lang = lang;
+  })();
+</script>
+<style>
+  /* the same look as index.html (docs/design/modern-2026.md) */
+  :root {
+    color-scheme: light;
+    --bg: #FFFFFF; --panel: #F5F4FB; --text: #18181B; --text-2: #52525B; --text-3: #64646C;
+    --divider: #E7E7EA; --border: #E2E2E6; --primary-strong: #0256C3; --primary-soft: #E3EEFF; --code: #F4F4F5;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, "Noto Sans JP", "Noto Sans", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg: #1F1F22; --panel: #18181B; --text: #EDEDEF; --text-2: #B4B4BC; --text-3: #9A9AA2;
+      --divider: #2E2E33; --border: #38383E; --primary-strong: #6EA6FE; --primary-soft: #263651; --code: #2C2C31;
+    }
+  }
+  [data-lang="en"] [lang="ja"], [data-lang="ja"] [lang="en"] { display: none !important; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 16px; line-height: 1.7; -webkit-font-smoothing: antialiased; }
+  a { color: var(--primary-strong); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font-family: var(--mono); font-size: .88em; background: var(--code); border-radius: 4px; padding: 1px 5px; overflow-wrap: anywhere; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 0 24px; }
+  header { border-bottom: 1px solid var(--divider); }
+  header .wrap { display: flex; align-items: center; gap: 16px; height: 56px; max-width: 1080px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text); white-space: nowrap; }
+  .brand:hover { text-decoration: none; }
+  .brand img { width: 28px; height: 28px; border-radius: 7px; }
+  .lang { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; padding: 2px; margin-left: auto; }
+  .lang button { appearance: none; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 13px; padding: 3px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+  .lang button[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary-strong); font-weight: 600; }
+  main { padding: 40px 0 56px; }
+  h1 { font-size: 32px; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 20px; margin: 36px 0 8px; }
+  .updated { color: var(--text-3); font-size: 14px; margin: 0 0 24px; }
+  .summary { background: var(--panel); border-radius: 12px; padding: 16px 20px; }
+  .summary p { margin: 0 0 8px; }
+  .summary p:last-child { margin: 0; }
+  ul { padding-left: 1.3em; }
+  li { margin: 4px 0; }
+  footer { border-top: 1px solid var(--divider); padding: 24px 0 40px; color: var(--text-3); font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 20px; max-width: 1080px; }
+  footer a { color: var(--text-2); }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="./"><img src="images/icon.png" alt="" width="28" height="28">Fractal Note</a>
+    <span class="lang" role="group" aria-label="Language">
+      <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
+      <button type="button" data-set-lang="ja" aria-pressed="false">日本語</button>
+    </span>
+  </div>
+</header>
+
+<main>
+  <article class="wrap" lang="en">
+    <h1>Privacy Policy</h1>
+    <p class="updated">Last updated: December 14, 2026</p>
+    <p>Fractal Note ("Fractal") is a note-taking app that runs on your own computer: a desktop app for macOS and an extension for Visual Studio Code and editors built on it. It is open-source software (MIT License) made by an individual developer.</p>
+
+    <div class="summary">
+      <p><strong>In short:</strong> your notes stay on your computer. Fractal has no servers and no accounts, and it does not collect analytics or usage data.</p>
+      <p>Fractal connects to a cloud service only when you turn on a feature that uses it (Google Drive sync, Amazon S3 sync, translation). Your data then goes directly between your computer and that service, under your own account. Nothing is sent to the developer.</p>
+    </div>
+
+    <h2>1. Data on your computer</h2>
+    <p>Your notes, attachments and settings are saved as files in the folders you choose and in the app's settings on your computer. The developer cannot see them.</p>
+
+    <h2>2. Google Drive sync (optional)</h2>
+    <ul>
+      <li><strong>Permission:</strong> when you choose "Sign in with Google", Fractal asks Google for one permission only: <code>https://www.googleapis.com/auth/drive.file</code>. It lets Fractal use only the files and folders that Fractal itself creates in your Google Drive. Fractal cannot see or change any other file in your Drive.</li>
+      <li><strong>What Fractal does with it:</strong> it creates the folder <code>Fractal/&lt;note name&gt;</code> in your My Drive, and reads, writes, renames and moves to the trash the files in it, so that your notes stay the same on your computers. It also reads the email address and name of your Google account, to show which account is signed in.</li>
+      <li><strong>Where your sign-in is kept:</strong> the sign-in credential (a refresh token) is stored only on your computer, encrypted in the secure storage of VS Code or of your operating system. It is not written to your notes, settings files or logs, and it is never sent to the developer.</li>
+      <li><strong>Sharing:</strong> Fractal does not share your Google user data with anyone, does not use it for advertising, does not sell it, and does not use it to train AI models. Fractal never changes the sharing settings of your files.</li>
+      <li>Fractal's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</li>
+      <li><strong>Stopping:</strong> "Sign out" in Fractal revokes the permission and deletes the credential from your computer. You can also remove Fractal's access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>. The files in your Drive stay until you delete them (the <code>Fractal</code> folder).</li>
+    </ul>
+
+    <h2>3. Amazon S3 sync and translation (optional)</h2>
+    <p>If you set them up, Fractal uses your own AWS credentials on your computer to sync your notes with your own Amazon S3 bucket, or to send the text you choose to Amazon Translate. The data goes directly between your computer and AWS, under your AWS account and AWS's terms.</p>
+
+    <h2>4. Other connections</h2>
+    <ul>
+      <li>To display text, the editor loads the Inter font from Google Fonts (<code>fonts.googleapis.com</code>). As with any web font, Google receives your IP address and browser information for this request.</li>
+      <li>Web pages and links you open go to those sites.</li>
+      <li>PDF export uses the Chrome or Edge installed on your computer, with network access turned off.</li>
+    </ul>
+
+    <h2>5. Changes</h2>
+    <p>If this policy changes, this page will be updated and the date at the top will change.</p>
+
+    <h2>6. Contact</h2>
+    <p>Questions and requests: <a href="https://github.com/raggbal/fractal/issues">github.com/raggbal/fractal/issues</a></p>
+  </article>
+
+  <article class="wrap" lang="ja">
+    <h1>プライバシーポリシー</h1>
+    <p class="updated">最終更新: 2026 年 12 月 14 日</p>
+    <p>Fractal Note（以下「Fractal」）は、自分のコンピューターの上で動くノートのアプリです（macOS のデスクトップ版と、Visual Studio Code とそれをもとにしたエディタの拡張機能）。個人の開発者が作るオープンソースのソフトウェア（MIT License）です。</p>
+
+    <div class="summary">
+      <p><strong>まとめ:</strong> ノートは自分のコンピューターの中に置かれます。Fractal にはサーバーもアカウントも無く、利用状況のデータも集めません。</p>
+      <p>Fractal がクラウドのサービスにつなぐのは、それを使う機能（Google Drive 同期・Amazon S3 同期・翻訳）を自分で有効にしたときだけです。そのときデータは、自分のアカウントで、自分のコンピューターとそのサービスの間を直接行き来します。開発者には何も送られません。</p>
+    </div>
+
+    <h2>1. コンピューターの中のデータ</h2>
+    <p>ノート・添付ファイル・設定は、自分で選んだフォルダとアプリの設定に、ファイルとして保存されます。開発者からは見えません。</p>
+
+    <h2>2. Google Drive 同期（使うときだけ）</h2>
+    <ul>
+      <li><strong>許可の範囲:</strong> 「Google でログイン」を選ぶと、Fractal は Google に 1 つの許可だけを求めます: <code>https://www.googleapis.com/auth/drive.file</code>。Fractal が自分で作ったファイルとフォルダだけを使える許可です。Google Drive のほかのファイルは、見ることも変えることもできません。</li>
+      <li><strong>使い方:</strong> マイドライブに <code>Fractal/&lt;ノートの名前&gt;</code> のフォルダを作り、その中のファイルを読む・書く・名前を変える・ゴミ箱へ移すことで、自分のコンピューターどうしのノートを同じに保ちます。ログインしているアカウントを表示するために、Google アカウントのメールアドレスと名前も読みます。</li>
+      <li><strong>ログインの情報の置き場所:</strong> ログインの情報（refresh token）は、自分のコンピューターの中だけに、VS Code か OS の安全な保管場所で暗号化して保存します。ノート・設定のファイル・ログには書かず、開発者にも送りません。</li>
+      <li><strong>共有:</strong> Fractal は、Google のユーザーデータを誰とも共有せず、広告に使わず、売らず、AI の学習にも使いません。ファイルの共有の設定を変えることもありません。</li>
+      <li>Fractal による Google API から受け取った情報の使用と移転は、限定使用（Limited Use）の要件を含む <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API サービスのユーザーデータに関するポリシー</a> に従います。</li>
+      <li><strong>やめるとき:</strong> Fractal の「ログアウト」で許可を取り消し、ログインの情報をコンピューターから消します。<a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> からも、いつでも Fractal のアクセスを外せます。Google Drive の中のファイル（<code>Fractal</code> のフォルダ）は、自分で消すまで残ります。</li>
+    </ul>
+
+    <h2>3. Amazon S3 同期と翻訳（使うときだけ）</h2>
+    <p>設定したときだけ、Fractal はコンピューターにある自分の AWS の認証情報で、自分の Amazon S3 のバケットとノートを同期したり、選んだ文を Amazon Translate に送ったりします。データは、自分の AWS のアカウントで、AWS の規約のもと、自分のコンピューターと AWS の間を直接行き来します。</p>
+
+    <h2>4. そのほかの通信</h2>
+    <ul>
+      <li>文字を表示するために、エディタは Google Fonts（<code>fonts.googleapis.com</code>）から Inter のフォントを読み込みます。ほかの Web フォントと同じく、このとき Google に IP アドレスとブラウザの情報が届きます。</li>
+      <li>開いた Web ページ・リンクは、それぞれのサイトにつながります。</li>
+      <li>PDF の書き出しは、コンピューターに入っている Chrome か Edge を、ネットワークを切った状態で使います。</li>
+    </ul>
+
+    <h2>5. 変更</h2>
+    <p>このポリシーを変えたときは、このページを更新し、上の日付を変えます。</p>
+
+    <h2>6. 問い合わせ</h2>
+    <p>質問・依頼: <a href="https://github.com/raggbal/fractal/issues">github.com/raggbal/fractal/issues</a></p>
+  </article>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a href="./">Fractal Note</a>
+    <a href="privacy.html"><span lang="en">Privacy Policy</span><span lang="ja">プライバシーポリシー</span></a>
+    <a href="terms.html"><span lang="en">Terms of Use</span><span lang="ja">利用規約</span></a>
+    <a href="https://github.com/raggbal/fractal">GitHub</a>
+    <span>MIT License</span>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    var root = document.documentElement;
+    function setLang(lang) {
+      root.setAttribute('data-lang', lang);
+      root.lang = lang;
+      try { localStorage.setItem('fractal-site-lang', lang); } catch (e) { /* private mode */ }
+      document.querySelectorAll('[data-set-lang]').forEach(function (b) {
+        b.setAttribute('aria-pressed', b.getAttribute('data-set-lang') === lang ? 'true' : 'false');
+      });
+    }
+    document.querySelectorAll('[data-set-lang]').forEach(function (b) {
+      b.addEventListener('click', function () { setLang(b.getAttribute('data-set-lang')); });
+    });
+    setLang(root.getAttribute('data-lang') === 'ja' ? 'ja' : 'en');
+  })();
+</script>
+</body>
+</html>
