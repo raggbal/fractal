@@ -6,7 +6,8 @@
  *   returns the close-affordance item if there is one.
  * - open / save dialogs: native, as sheets on the current window.
  * - input box / quick pick: PromptService (prompt-window.ts).
- * - progress: a toast with a spinner (and Cancel when cancellable).
+ * - progress: a toast with a spinner (and Cancel when cancellable) in the shown note; when the window
+ *   shows no note, the same card in its sidebar page (progress-surface.ts).
  */
 import { dialog, type BaseWindow, type MessageBoxOptions, type OpenDialogOptions, type SaveDialogOptions } from 'electron';
 import type {
@@ -23,6 +24,7 @@ import type {
 import type { PanelHost } from './panel-host';
 import type { PromptService } from './prompt-window';
 import { plainLabel } from './labels';
+import { startProgressOn, type SidebarProgressSurface } from './progress-surface';
 
 export interface ElectronUiOptions {
     panels: PanelHost;
@@ -30,6 +32,8 @@ export interface ElectronUiOptions {
     log: ShimLogger;
     /** The window the user works in, when it is on screen (dialogs attach to it as sheets). */
     currentWindow(): BaseWindow | undefined;
+    /** The sidebar page of the window the user works in, when it is on screen (progress while it shows no note). */
+    currentSidebar?(): SidebarProgressSurface | undefined;
 }
 
 export class ElectronUi implements UiAdapter {
@@ -124,31 +128,12 @@ export class ElectronUi implements UiAdapter {
     }
 
     startProgress(req: ProgressRequest, onCancel: () => void): ProgressHandle {
+        // the shown note's toast; else the sidebar page of that window (it shows no note); else a log line
         const panel = this.o.panels.current();
-        const title = plainLabel(req.title || 'Working…');
-        if (!panel || !panel.isShown) {
-            this.o.log.info(`[progress] ${title}`);
-            return { report: () => undefined, done: () => undefined };
-        }
-        const items = req.cancellable ? ['Cancel'] : [];
-        const toast = { severity: 'info' as const, message: title, items, timeoutMs: 0, progress: true };
-        const { id, result } = panel.showToast(toast);
-        let finished = false;
-        void result.then((index) => {
-            if (!finished && index === 0 && req.cancellable) {
-                onCancel();
-            }
-        });
-        return {
-            report: (value) => {
-                if (!finished && value && typeof value.message === 'string' && value.message) {
-                    panel.updateToast(id, { ...toast, message: `${title} — ${plainLabel(value.message)}` });
-                }
-            },
-            done: () => {
-                finished = true;
-                panel.closeToast(id);
-            },
-        };
+        return startProgressOn(
+            { panel, sidebar: panel && panel.isShown ? undefined : this.o.currentSidebar?.(), log: this.o.log, label: plainLabel },
+            req,
+            onCancel
+        );
     }
 }

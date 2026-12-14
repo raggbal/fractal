@@ -212,7 +212,7 @@ export interface Messages {
   syncSameNameSame: string;            // ボタン: 同じノート — それと同期する
   syncSameNameDifferent: string;       // ボタン: 別のノート — next にする（next）
   syncReceiveNotEmpty: string;         // 作ったばかりの note に受け取る前に、その note に書いたものができた — 受け取らずに止めた（何も変えていない）
-  // 〃 S3 / Google Drive にあるノートを開く（コマンド fractal.openNoteFromRemote・Tools タブ）
+  // 〃 S3 / Google Drive にあるノートを開く（コマンド fractal.openNoteFromRemote）
   openRemoteNoteTitle: string;
   openRemoteNotePickTarget: string;    // S3 か Google Drive かを選ぶ
   openRemoteNoteS3NoBucketShort: string; // 選ぶ一覧の S3 の行（既定のバケットが無い）
@@ -229,15 +229,72 @@ export interface Messages {
   openRemoteNoteAlreadyHere: string;   // name・path（このコンピューターにもうある）
   openRemoteNoteOpenIt: string;        // ボタン
   openRemoteNoteCopy: string;          // ボタン
-  openRemoteNotePickPlace: string;     // この（空の）note か新しいノートか
-  openRemoteNoteIntoThis: string;
-  openRemoteNoteAsNew: string;
   openRemoteNoteParent: string;        // 置くフォルダを選ぶダイアログ
   openRemoteNoteParentButton: string;
   openRemoteNoteName: string;          // ノートのフォルダの名前の欄
   openRemoteNoteNotEmpty: string;      // name（もうあって中身がある）
   openRemoteNoteDownloading: string;   // name・where
-  openRemoteNoteFailed: string;        // name・reason
+  openRemoteNoteFailed: string;        // name・reason（開かない — もう一度このコマンドで同じ空のフォルダを選ぶ）
+  // spec 20261214-1335-sync-global-defaults: 全体の同期先が使えないわけ・すべて同期（D1・D6）
+  syncGlobalNoBucket: string;  // 全体の同期先が S3 で既定のバケットが無い（同期しない — わけ）
+  syncGlobalBadName: string;  // ノートのフォルダの名前が全体の同期先のフォルダの名前に使えない
+  syncGlobalNone: string;  // 全体の同期先が無い（全体の同期先に合わせる）
+  syncAllTitle: string;  // すべて同期の進み具合の見出し
+  syncAllProgress: string;  // index・total・name
+  syncAllAlreadyRunning: string;
+  syncAllNoNotes: string;
+  syncAllSummary: string;  // synced・held・skipped・failed
+  syncAllSyncedList: string;  // names
+  syncAllFailedList: string;  // names（わけつき）
+  syncAllSkippedList: string;  // names（わけつき）
+  syncAllStoppedList: string;  // names（すべて同期を途中でやめたので同期していない）
+  syncAllNoLocation: string;  // 飛ばしたわけ: 同期先が無い（全体の同期先も無い）
+  syncAllFolderMissing: string;  // 飛ばしたわけ: フォルダが見つからない
+  syncAllNeedsMigration: string;  // 飛ばしたわけ: 古いフォルダの形
+  syncAllCancelled: string;  // 止めたわけ: 確かめ（同じ名前・保存していない文書）を閉じた
+  syncAllHeldList: string;  // names（止めた — わけつき: 消すのを止めた・確かめを閉じた）
+  syncAllHeldDeletes: string;  // 止めたわけ: 消すかどうかの確かめを閉じた（決めるまで消さない）
+  syncAllAboutNote: string;  // name・text（すべて同期の間の確かめ・まとめに入れるノートごとの知らせ — どのノートの話か）
+  syncUnsavedChanges: string;  // 同期の前: VS Code のエディタで保存していない文書がある（確かめの見出し）
+  syncUnsavedChangesDetail: string;  // count
+  syncUnsavedSave: string;  // ボタン
+  syncUnsavedDiscard: string;  // ボタン（その文書の変更を捨てる）
+  syncUnsavedCancel: string;  // ボタン
+  // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 「Fractal の設定」の画面（Fractal List の行・Notes の見出しの ⚙）
+  fractalSettingsTitle: string;  // 「Fractal の設定」の画面の見出し（name）
+  fractalSettingsSync: string;  // 〃 同期の見出し
+  fractalSettingsEnabled: string;  // 〃 有効・無効
+  fractalSettingsOn: string;  // 〃 pill
+  fractalSettingsOff: string;  // 〃 pill
+  fractalSettingsTarget: string;  // 〃 同期先をまだ持たないノートの同期先
+  fractalSettingsS3Where: string;  // 〃 S3 の場所（root）
+  fractalSettingsS3NoBucket: string;  // 〃 既定のバケットが無い
+  fractalSettingsS3Bucket: string;  // 〃 ボタン（設定 fractal.s3Bucket を開く）
+  fractalSettingsDriveWhere: string;  // 〃 Google Drive の場所
+  fractalSettingsDriveSignedIn: string;  // 〃 account
+  fractalSettingsDriveSignedOut: string;  // 〃
+  fractalSettingsDriveSigningIn: string;  // 〃 ブラウザでのログインを待っている
+  fractalSettingsDriveNotAvailable: string;  // 〃 この版では使えない
+  fractalSettingsDriveSettings: string;  // 〃 ボタン（設定 fractal.googleDrive.clientId を開く）
+  fractalSettingsSignIn: string;  // 〃 ボタン
+  fractalSettingsSignOut: string;  // 〃 ボタン
+  fractalSettingsAuto: string;  // 〃 この PC の自動同期
+  fractalSettingsDelay: string;  // 〃 秒数（seconds — すべての Fractal で共通）
+  fractalSettingsDelayChange: string;  // 〃 リンク（設定 fractal.s3AutoSyncDelay を開く）
+  fractalSettingsHint: string;  // 〃 説明
+  fractalSettingsNotes: string;  // 〃 ノートの見出し
+  fractalSettingsNotesCount: string;  // 〃 count
+  fractalSettingsSyncAll: string;  // 〃 ボタン（その Fractal のノート）
+  fractalSettingsSyncAllRunning: string;  // 〃 すべて同期が走っている
+  fractalSettingsOpenRemote: string;  // 〃 ボタン（受け取ったノートはその Fractal に足す）
+  fractalSettingsUnreadable: string;  // 〃 .fractal を読めない（error）
+  fractalSettingsNoFractal: string;  // 〃 Fractal がまだ無い（コマンド）
+  // 〃 2 回目のレビュー: .fractal を書けない（7 つの言語 — Fractal の設定の画面で書くとき）・Fractal の同期先に合わせたことをほかの PC へ知らせる
+  registryWriteFailed: string;  // .fractal を書けなかった（file・reason）
+  registryReadOnly: string;  // そのわけ: 読み取り専用のファイル（書かずに断った）
+  syncAdoptNotAnnounced: string;  // Fractal の同期先に合わせたあと、前の同期先へ新しい同期先を送れなかった（location・reason）
+  syncAdoptPreviousGone: string;  // そのわけ: 前の同期先にノートがもう無い
+  syncAdoptDriveFolder: string;  // 前の同期先が Drive のときの場所の名前（name）
   // spec 20261207-1238-s3-sync-merge AC-4: コマンド「同期の基準を掃除」
   syncBaseCleanTitle: string;
   syncBaseCleanPlaceholder: string;
@@ -945,7 +1002,25 @@ export interface WebviewMessages {
   notesGDriveLocalDeleteDownloadConfirm: string; // 〃
   notesGDriveAutoSyncHeld: string;           // 〃 同期ボタンのそばの状態（Drive の note — 消すかどうかを決めていない）
   notesGDriveAutoSyncNeedsFirstSync: string; // 〃 同期の基準がまだ無い
-  notesOpenRemoteNote: string;      // 〃 D7: S3 / Google Drive にあるノートを開く
+  // spec 20261214-1335-sync-global-defaults D2・D5: Tools タブの同期の欄の「このノート」— このノートの自動同期（この PC）・全体の同期先
+  notesSyncNoteAutoLabel: string;  // このノートの自動同期（この PC だけ）の名前
+  notesSyncAutoInherit: string;  // Fractal に従う（全体 = そのノートの Fractal — 2026-12-14 の改め）
+  notesSyncAutoOn: string;
+  notesSyncAutoOff: string;
+  notesSyncAutoEffectiveOnNote: string;  // 実効の値（このノートの上書き）
+  notesSyncAutoEffectiveOffNote: string;
+  notesSyncAutoEffectiveOnGlobal: string;  // 実効の値（Fractal に従う — fractal のプレースあり）
+  notesSyncAutoEffectiveOffGlobal: string;
+  notesSyncAutoEffectiveOffFractalOff: string;  // 実効の値: そのノートの Fractal は同期しない（fractal のプレースあり）
+  notesSyncAutoEffectiveOffNoFractal: string;  // 実効の値: どの Fractal にも入っていない
+  notesSyncUsesGlobal: string;  // D1: 同期先が無い — その Fractal の同期先で同期する（fractal・location のプレースあり）
+  notesSyncGlobalUnavailable: string;  // Fractal の同期先が今は使えない（fractal・reason のプレースあり）
+  notesSyncAdoptGlobal: string;  // Fractal の同期先に合わせる
+  notesSyncAdoptGlobalConfirm: string;  // その確かめ（location・current のプレースあり — ほかの PC も移ることも）
+  notesSyncAdopt: string;  // その確かめのボタン
+  notesSyncAutoNotRunning: string;  // 実効の自動同期はオンだが、まだ動かない（reason のプレースあり）
+  notesSyncAutoNoLocation: string;  // そのわけ: 同期先がまだ無い
+  notesSyncAutoNeedsFirstSync: string;  // そのわけ: この PC でまだ一度も最後まで同期していない（同期の基準が無い）
   // MD-47: Insert Drawio Diagram (Cmd+/ palette)
   insertDrawioDiagram?: string;
   // TBE-14: Outliner Table editor (TASK-B7 + TASK-B5/B6 + TASK-C2)

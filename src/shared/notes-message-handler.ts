@@ -277,10 +277,16 @@ export interface NotesPlatformActions {
     gdriveStart?(): void;
     gdriveRemoteDeleteAndUpload?(): void;
     gdriveLocalDeleteAndDownload?(): void;
-    /** spec 20261214-0000-gdrive-sync D7: S3 / Google Drive にあるノートを開く（kind = 's3' / 'gdrive'・無ければ選ぶ） */
-    openNoteFromRemote?(kind?: string): void;
     /** 同期先の設定を開く（'s3' = 既定のバケット / 'gdrive' = 自分の Google のクライアント） */
     openSyncSettings?(kind?: string): void;
+    /**
+     * spec 20261214-1335-sync-global-defaults D2・D5: Tools タブの同期の欄の「このノート」（host が notesSyncSettings で状態を返す）。このノートの
+     * 自動同期の上書き（'inherit' / 'on' / 'off' — この PC だけ）・全体の同期先に合わせる。「S3 / Google Drive にあるノートを開く」は Tools タブから
+     * 外した（2026-12-14 の決定 — Fractal の道具: Notes の一覧の見出し・コマンド・デスクトップ版の File のメニュー）
+     */
+    syncGetSettings?(): void;
+    syncSetAutoOverride?(value: unknown): void;
+    syncAdoptGlobal?(): void;
     /** Fractal/ の下のノートのフォルダの一覧（notesGDriveNotes で返す） */
     gdriveListNotes?(): void;
     /** Fractal/<name>/ を作って、この note の同期先にする */
@@ -3490,12 +3496,21 @@ export async function handleNotesMessage(
             if (platform.gdriveStart) { platform.gdriveStart(); }
             break;
         }
-        case 'notesOpenNoteFromRemote': {
-            if (platform.openNoteFromRemote) { platform.openNoteFromRemote(message.kind === 's3' || message.kind === 'gdrive' ? message.kind : undefined); }
-            break;
-        }
         case 'notesOpenSyncSettings': {
             if (platform.openSyncSettings) { platform.openSyncSettings(message.kind === 'gdrive' ? 'gdrive' : 's3'); }
+            break;
+        }
+        // spec 20261214-1335-sync-global-defaults D2・D5: 同期の欄の「このノート」（状態・自動同期の上書き・全体の同期先に合わせる）
+        case 'notesSyncGetSettings': {
+            if (platform.syncGetSettings) { platform.syncGetSettings(); }
+            break;
+        }
+        case 'notesSyncSetAutoOverride': {
+            if (platform.syncSetAutoOverride) { platform.syncSetAutoOverride(message.value); }
+            break;
+        }
+        case 'notesSyncAdoptGlobal': {
+            if (platform.syncAdoptGlobal) { platform.syncAdoptGlobal(); }
             break;
         }
         case 'notesGDriveRemoteDeleteUpload': {

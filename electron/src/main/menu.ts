@@ -39,6 +39,8 @@ export interface MenuActions {
     addNoteFolderToList(): void;
     /** a note that is on S3 / Google Drive (spec 20261214-0000-gdrive-sync D7) */
     openNoteFromRemote(): void;
+    /** sync the notes of the active Fractal List one by one (spec 20261214-1335-sync-global-defaults D6) */
+    syncAllNotes(): void;
     openNote(folderPath: string): void;
     activateList(file: string): void;
     addExistingList(): void;
@@ -134,6 +136,7 @@ export function buildMenu(model: MenuModel, a: MenuActions): Menu {
                 { label: 'Open Note Folder…', accelerator: 'CmdOrCtrl+O', click: () => a.openNoteFolder() },
                 { label: 'Add Note Folder to List…', click: () => a.addNoteFolderToList() },
                 { label: 'Open Note from S3 / Google Drive…', click: () => a.openNoteFromRemote() },
+                { label: 'Sync All Notes', click: () => a.syncAllNotes() },
                 { type: 'separator' },
                 { label: 'Notes', submenu: notesSubmenu },
                 { label: 'Notes Lists (.fractal)', submenu: listsSubmenu },

@@ -8,8 +8,8 @@
  *
  * GDS-AC-4: ノートごとに S3 / Google Drive を選ぶ（ラジオ — 保存した同期先の欄を出す。Drive から S3 に戻すのは確かめてから）・Google でログイン /
  *           ログアウト（アカウントを出す — 文字として）・状態の表示（使えない版・ログイン・フォルダ・自動同期の状態は保存した同期先の文）・手動の同期の
- *           ボタンは同期先で（Drive のフォルダが無ければ Fractal/<ノート> をはじめる）・S3 の既定の同期先（未保存と出す）・S3 / Google Drive に
- *           あるノートを開く
+ *           ボタンは同期先で（Drive のフォルダが無ければ Fractal/<ノート> をはじめる）・S3 の既定の同期先（未保存と出す）。「S3 / Google Drive に
+ *           あるノートを開く」は Tools タブから外した（2026-12-14 の決定 — Notes の一覧の見出し・コマンド・デスクトップ版の File のメニュー）
  */
 import { test, expect, type Page } from '@playwright/test';
 
@@ -240,19 +240,8 @@ test.describe('GDS-AC-4 Notes のパネルの同期（S3 / Google Drive）', () 
         expect(right).toMatch(/^Auto sync in [012] s$/);
     });
 
-    test('GDS-AC-4 「S3 / Google Drive にあるノートを開く…」は見ている同期先で host に頼む（notesOpenNoteFromRemote — 一覧と置き場所は host が出す）', async ({ page }) => {
-        await boot(page);
-        await send(page, S3_READY);
-        await expect(page.locator('#syncOpenRemoteNote')).toHaveText('Open a note from S3 / Google Drive…');
-        await page.click('#syncOpenRemoteNote');
-        await page.click('#syncTargetGDrive');
-        await send(page, driveStatus({ signedIn: true }));
-        await page.click('#syncOpenRemoteNote');
-        expect(await sent(page, 'notesOpenNoteFromRemote')).toEqual([
-            { type: 'notesOpenNoteFromRemote', kind: 's3' },
-            { type: 'notesOpenNoteFromRemote', kind: 'gdrive' },
-        ]);
-    });
+    // 2026-12-14 の決定（spec 20261214-1335-sync-global-defaults の見直し）: Tools タブの「S3 / Google Drive にあるノートを開く…」は外した（Fractal の
+    // 道具 — Notes の一覧の見出し・コマンド・デスクトップ版の File のメニュー）。その試験は外した（無いことは notes-sync-global.spec.ts の SGD-AC-4）
 
     // 2026-12-14 のレビュー
     test('GDS-AC-4 Drive のフォルダが見えない・ゴミ箱の中: その失敗の状態（folderMissing）が来たら「つなぎ直す」を出し（ほかの状態が来ても同じフォルダの間は出したまま）、押すと host に頼む（notesGDriveRelink — 待つ間は押せない）。つなぎ直して同期できたら消える', async ({ page }) => {

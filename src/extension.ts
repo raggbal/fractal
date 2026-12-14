@@ -11,6 +11,9 @@ import { initLocale, t } from './i18n/messages';
 import { runNotesCleanup } from './notesCleanupCommand';
 import { runSyncBaseCleanup, runEmptySyncTrash, resolveSyncTrashBucketPath } from './s3-sync-base-command';
 import { readNoteS3BucketPath } from './s3-sync-base';
+import { claimStartupSync, renewStartupSync, releaseStartupSync, fractalGlobalSync } from './sync-settings';
+import { FractalSettingsPanels } from './fractalSettingsPanel';
+import { registryDisplayName } from './shared/notes-registry';
 import { setRegisteredNotesProvider } from './shared/note-references';
 import { importTerminology } from './shared/aws-translate';
 import { readAwsSettings, awsErrorMessage, awsCredentialSource } from './shared/aws-settings';
@@ -94,7 +97,7 @@ export function activate(context: vscode.ExtensionContext) {
     const config = vscode.workspace.getConfiguration('fractal');
     initLocale(config.get<string>('language', 'default'), vscode.env.language);
     initTranslateLangs(context.globalState);
-    void migrateSettings(context);
+    const settingsMigrated = migrateSettings(context);
     
     console.log('Fractal is now active!');
 
@@ -296,6 +299,28 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('fractal.googleDrive.signOut', () => googleDrive.signOut()),
         // spec 20261214-0000-gdrive-sync D7: S3 / Google Drive にあるノートを開く（既定のバケット・マイドライブの Fractal/ の下から選んで受け取る）
         vscode.commands.registerCommand('fractal.openNoteFromRemote', () => notesEditorProvider.openNoteFromRemote()),
+        // spec 20261214-1335-sync-global-defaults D6: すべて同期（Notes に出ている一覧 — アクティブの .fractal — のノートを順に、手動の同期と
+        // 同じ道で。Notes の見出しのボタン・デスクトップ版の左の一覧の見出しと File のメニュー）
+        vscode.commands.registerCommand('fractal.syncAllNotes', () => notesEditorProvider.syncAllNotes(notesFolderProvider.getFolders())),
+    );
+    // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 全体 = Fractal（.fractal の sync の欄）。ノートの全体の設定 = そのノートの
+    // Fractal（今 Notes に出している Fractal に入っていればそれ・無ければ Fractal List の上から最初に入っている Fractal）の sync — 秒数は共通の
+    // fractal.s3AutoSyncDelay。Fractal の同期の設定が変わったら（Fractal の設定の画面・.fractal を外で書き換えた・Notes に出す Fractal を変えた）
+    // 自動同期と開いているノートの Tools タブを出し直す
+    notesEditorProvider.setGlobalSyncResolver((note, fractal) => {
+        // fractal = その Fractal の設定で（Fractal の設定の画面のすべて同期 — そのノートが入っているときだけ: 2 回目のレビュー 7）
+        const inFractal = !!fractal && notesFolderProvider.getNotesOf(fractal).some((p) => path.resolve(p) === path.resolve(note));
+        const file = inFractal ? fractal : notesFolderProvider.fractalOfNote(note);
+        return fractalGlobalSync(file ? { file, name: registryDisplayName(file), sync: notesFolderProvider.getRegistrySync(file) } : null,
+            (k) => vscode.workspace.getConfiguration('fractal').get(k));
+    });
+    context.subscriptions.push(notesFolderProvider.lists.onDidChangeTreeData(() => notesEditorProvider.onGlobalSyncChanged()));
+    // 「Fractal の設定」の画面（Fractal List の行の ⚙・Notes の見出しの ⚙ — 同期の設定・すべて同期・S3 / Google Drive にあるノートを開く）
+    const fractalSettings = new FractalSettingsPanels(context, { folders: notesFolderProvider, notes: notesEditorProvider, googleDrive: () => googleDrive });
+    fractalSettings.watchGoogleDrive(googleDrive);
+    context.subscriptions.push(
+        fractalSettings,
+        vscode.commands.registerCommand('fractal.openFractalSettings', (item?: { file?: string }) => fractalSettings.open(item && typeof item.file === 'string' ? item.file : undefined)),
     );
     // spec 20261207-1323-cleanup-reference-safety D1 / D3: 削除・移動の後始末（NotesFileManager → notes-asset-mover.cleanupSources）も、
     // ほかの登録した note からの In-App リンク・パスを Clean Unused Files と同じに数える（登録したすべての一覧の note — D10 の和集合）
@@ -328,7 +353,49 @@ export function activate(context: vscode.ExtensionContext) {
     const notesListsView = vscode.window.createTreeView('notesLists', { treeDataProvider: notesFolderProvider.lists });
     context.subscriptions.push(notesTreeView, notesListsView, notesFolderProvider);
     // D3: 初回は ~/.fractal/default.fractal を作って今までの Note を入れる
-    void notesFolderProvider.initialize();
+    const notesRegistryReady = notesFolderProvider.initialize();
+
+    // spec 20261214-1335-sync-global-defaults D7: 起動したとき — 設定の移行（AWS の設定 — ADRL-0141）と Notes の一覧を読み終えて少し待ってから
+    // （開き直す note を先に開かせる）、実効の自動同期がオンの登録したノート（すべての一覧・開いていないもの）を背景で 1 回ずつ同期する
+    // （自動同期と同じ — 画面を止めない・聞かない。基準の無いノートは飛ばして状態に出す）。
+    // 2026-12-14 のレビュー: ウィンドウをまたいで 1 回（VS Code はウィンドウごとに拡張機能が動く — globalState は共通）。印（走らせている
+    // ウィンドウ・時刻 — sync-settings の claimStartupSync）は起動してすぐに取り、ほかのウィンドウが走らせている間は走らせない。同じときに
+    // 開いたウィンドウは後から書いたほうが走る（走らせる前にもう一度確かめる）。ノートごとに印の時刻を進め、終えたら（・ウィンドウを閉じて
+    // やめたら）印を外す（次に開いた・Reload Window のウィンドウはまた同期する — 2 回目のレビュー）。終えずに落ちたウィンドウの印は時間で切れる
+    const startupWindowId = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const startupClaimed = claimStartupSync(context.globalState, startupWindowId, Date.now()).catch(() => false);
+    const keepStartupLease = () => renewStartupSync(context.globalState, startupWindowId, Date.now()).catch(() => false);
+    let startupSyncTimer: ReturnType<typeof setTimeout> | undefined;
+    let startupSyncCancelled = false;
+    void Promise.all([settingsMigrated, notesRegistryReady.catch(() => undefined)]).then(() => {
+        if (startupSyncCancelled) { return; }
+        startupSyncTimer = setTimeout(() => {
+            startupSyncTimer = undefined;
+            void (async () => {
+                if (!(await startupClaimed) || !(await keepStartupLease())) { return; }
+                try {
+                    await notesEditorProvider.syncNotesOnStartup(notesFolderProvider.getAllFolders(), { keepGoing: keepStartupLease });
+                } finally {
+                    await releaseStartupSync(context.globalState, startupWindowId).catch(() => undefined);   // 終えた — 印を外す
+                }
+            })().catch((err) => console.warn('[Fractal] startup sync failed:', err));
+        }, STARTUP_SYNC_DELAY_MS);
+        // 待っている間だけのタイマーでプロセスを生かし続けない（終わるプロセスを 3 秒待たせない）
+        startupSyncTimer.unref?.();
+    });
+    context.subscriptions.push({ dispose: () => {
+        startupSyncCancelled = true;
+        if (startupSyncTimer) { clearTimeout(startupSyncTimer); }
+        // ウィンドウを閉じた — このウィンドウの印なら外す（走らせる前でも・途中でも）
+        void releaseStartupSync(context.globalState, startupWindowId).catch(() => undefined);
+    } });
+
+    // 2026-12-14 のレビュー: 登録から外した・動かしたノートの自動同期の上書き（この PC の globalState）を片付ける — 一覧を読み終えてから・
+    // 一覧が変わるたびに（読み終える前は登録が分からない — 消さない）
+    let notesRegistryLoaded = false;
+    const reconcileOverrides = () => { if (notesRegistryLoaded) { void notesEditorProvider.reconcileSyncOverrides(); } };
+    void notesRegistryReady.catch(() => undefined).then(() => { notesRegistryLoaded = true; reconcileOverrides(); });
+    context.subscriptions.push(notesFolderProvider.onDidChangeTreeData(reconcileOverrides), notesFolderProvider.lists.onDidChangeTreeData(reconcileOverrides));
 
     // Notes 一覧ファイル（.fractal）の切替・追加・作成・解除
     context.subscriptions.push(
@@ -749,6 +816,9 @@ export function activate(context: vscode.ExtensionContext) {
         })
     );
 }
+
+/** 起動したときの背景の同期を始めるまで（spec 20261214-1335-sync-global-defaults D7 — 開き直す note・ウィンドウが先に出るように） */
+const STARTUP_SYNC_DELAY_MS = 3000;
 
 function generateMarkdownTable(rows: number, cols: number): string {
     let table = '|';

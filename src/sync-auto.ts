@@ -31,6 +31,12 @@
  * 手動の同期が送らずに終わったら（保存していない文書の確かめで止めた・失敗した）、取り消した自動同期の変更を数え直す。同期が終わったら
  * host.runEnded（同期の間に止めていた画面の読み直し）。
  * オフなら何もしない（見張らない・数えない・開いたときも同期しない・状態は 'off'）。
+ * spec 20261214-1335-sync-global-defaults D2 / ADR-0021: オン・オフは note ごと（host.autoEnabled — この PC の実効の自動同期: ノートの
+ * 上書き → 全体の自動同期。無ければ前と同じく settings().enabled）。秒数は全体で共通（settings(note).delaySeconds — 実効の設定の 1 か所）。
+ * D7: 起動したときは、開いていない note も背景で 1 回同期する（runInBackground — 自動同期と同じ host.runAuto。基準の無い note は同期せずに
+ * 状態を「最初の同期はボタンで」にする）。閉じている note の知らせ（両方残した・消せなかった・消さずに止めた・失敗）はその場で出さず、
+ * takeBackgroundNotices でまとめて受け取る（呼ぶ側が起動したときの同期の終わりに 1 回 — ADR-0019 D4: 1 回知らせる）。その note の状態は
+ * 残し（同期した時刻・止めた削除・失敗・知らせたこと）、開いたときに出す — 同じことを開いたときの同期でもう一度知らせない
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -108,8 +114,11 @@ export type AutoSyncWatch = (
     onError?: (err: unknown) => void,
 ) => AutoSyncWatchHandle | null;
 
-/** 同期のきっかけ: change = 最後の変更から N 秒 / open = 開いたとき（D3）/ manual = 手動の同期のボタン */
-export type AutoSyncRunKind = 'change' | 'open' | 'manual';
+/**
+ * 同期のきっかけ: change = 最後の変更から N 秒 / open = 開いたとき（D3）/ manual = 手動の同期のボタン（すべて同期も）/
+ * startup = 起動したときの背景の同期（開いていない note — spec 20261214-1335-sync-global-defaults D7）
+ */
+export type AutoSyncRunKind = 'change' | 'open' | 'manual' | 'startup';
 
 export interface AutoSyncRunContext {
     kind: AutoSyncRunKind;
@@ -146,8 +155,11 @@ export type AutoSyncStatus =
     | { state: 'pending'; remainingMs: number }
     /** 同期中 */
     | { state: 'syncing' }
-    /** HH:MM に同期（at = 終わった時刻 — epoch ms） */
-    | { state: 'synced'; at: number }
+    /**
+     * HH:MM に同期（at = 終わった時刻 — epoch ms）。detail = 閉じている間の同期（起動したとき）で知らせたこと（両方残した・消せなかった —
+     * title に出す。開いたときにもう一度は知らせない）
+     */
+    | { state: 'synced'; at: number; detail?: string }
     /** 失敗（reason は title に出す — 同期の失敗・フォルダを見張れない） */
     | { state: 'failed'; at: number; reason: string }
     /** 消すかどうかを決めていないものがある（D5 で消さずに止めた — 「S3 同期」のボタンで決める。reason は title に出す） */
@@ -161,7 +173,16 @@ export interface AutoSyncNotice {
 }
 
 export interface AutoSyncHost {
-    settings(): AutoSyncSettings;
+    /**
+     * 秒数（全体で共通）と、autoEnabled が無いときのオン・オフ。notePath = どの note の数え方か（全体の設定の読み方が note ごとに引けるように —
+     * 画面に出す秒数と同じ 1 か所から読む）
+     */
+    settings(notePath?: string): AutoSyncSettings;
+    /**
+     * spec 20261214-1335-sync-global-defaults D2: その note で自動同期を使うか（この PC の実効の値 — ノートの上書き → 全体が有効なら全体の
+     * 自動同期 → オフ）。無ければ settings().enabled（全体で 1 つ）
+     */
+    autoEnabled?(notePath: string): boolean;
     /**
      * 保存してある同期先（S3 = outline.note の s3BucketPath — ここは中身を見ない文字列。runAuto・established・ctx.bucketPath にそのまま渡す）。
      * 無い・空なら null
@@ -306,6 +327,8 @@ interface NoteState {
     lastHeldKey: string;
     /** 最後の同期で消さずに止めたもの（D5 — 消すかどうかを決めるまで。状態「確かめが要ります」） */
     held: { at: number; deletes: HeldDeletes } | null;
+    /** 閉じている間の同期（起動したとき）で知らせたこと（状態の title に出す — 手動の同期・閉じるまで） */
+    backgroundDetail: string | null;
     /** その note・場所の同期の基準がまだ無い（自動同期はしない — 最初の同期はボタンで）・それを知らせた */
     needsManual: boolean;
     needsManualNotified: boolean;
@@ -328,6 +351,14 @@ export class AutoSyncScheduler {
      * ほかの note で知らせた・手動の道がエラーを出したも含む）。知らせる前に閉じた失敗は、次の失敗で知らせる
      */
     private readonly failures = new Map<string, { at: number; reason: string; notified: boolean }>();
+    /**
+     * 閉じている note の起動したときの同期で知らせることになったもの（takeBackgroundNotices でまとめて受け取る）。同じ理由の失敗は 1 つに
+     * まとめて note の名前を並べる（ネットが無いまま起動したとき、登録したノートの数だけ並べない）
+     */
+    private readonly backgroundNotices: Array<
+        | { kind: 'result'; text: string }
+        | { kind: 'failed'; labels: string[]; reason: string; texts: SyncTexts }
+    > = [];
     private readonly clock: AutoSyncClock;
     private disposed = false;
 
@@ -341,7 +372,7 @@ export class AutoSyncScheduler {
         const s = this.stateFor(notePath);
         s.open = true;
         this.refreshState(s);
-        if (this.host.settings().enabled && s.bucket) { this.startRun(s, 'open'); }
+        if (this.enabledFor(notePath) && s.bucket) { this.startRun(s, 'open'); }
     }
 
     /** note を閉じた（D7: 待たせない — 待っていた同期は取り消し、見張りをやめる。走っている同期は終わるまで続ける） */
@@ -361,8 +392,14 @@ export class AutoSyncScheduler {
 
     /** 設定・S3 の場所が変わった（note を省くと開いている全部）: 見張りを張る・やめる、状態を出し直す */
     refresh(notePath?: string): void {
-        // オフにしたら、閉じている note の失敗の続きも忘れる（オンに戻して開き直したあとの失敗は新しい失敗として知らせる）
-        if (!notePath && !this.host.settings().enabled) { this.failures.clear(); }
+        // オフにしたら、閉じている note の失敗の続きも忘れる（オンに戻して開き直したあとの失敗は新しい失敗として知らせる — note ごと: D2）
+        if (!notePath) {
+            for (const n of Array.from(this.failures.keys())) { if (!this.enabledFor(n)) { this.failures.delete(n); } }
+            // 閉じている note の「最初の同期はボタンで」（起動したときの背景の同期 — D7）も、オフにしたら忘れる
+            for (const st of Array.from(this.notes.values())) {
+                if (!st.open && !st.running && st.manualQueued === 0 && !this.enabledFor(st.note)) { this.notes.delete(st.note); }
+            }
+        }
         const targets = notePath ? [this.notes.get(notePath)].filter((x): x is NoteState => !!x) : Array.from(this.notes.values());
         for (const s of targets) { this.refreshState(s); }
     }
@@ -417,11 +454,61 @@ export class AutoSyncScheduler {
             box.outcome = await fn(ctx);
             return box.outcome;
         });
-        const settings = this.host.settings();
         if (pending && box.outcome.status !== 'ok' && s.open && s.dueAt === null && !s.running && s.manualQueued === 0
-            && settings.enabled && s.bucket && !s.needsManual && !this.disposed) {
-            this.arm(s, settings.delaySeconds);
+            && this.enabledFor(s.note) && s.bucket && !s.needsManual && !this.disposed) {
+            this.arm(s, this.host.settings(s.note).delaySeconds);
         }
+    }
+
+    /**
+     * spec 20261214-1335-sync-global-defaults D7: 開いていない note を背景で 1 回同期する（起動したとき — 自動同期と同じ host.runAuto: 画面を
+     * 止めない・開き直さない・聞かない。ADR-0019 の削除の止め方）。同時に 1 つ（手動とも — 走っていれば何もしない）。開いている note は open() の
+     * 同期と見張りに任せる・その note で自動同期を使わない・同期先が無い、なら何もしない（null）。その note・同期先の基準がまだ無ければ同期せず
+     * （ADR-0019 — 自動同期は一度手で同期したあと）、状態を「最初の同期はボタンで」にして返す（閉じている note では知らせない — 開いたときに出る）
+     */
+    async runInBackground(notePath: string): Promise<AutoSyncOutcome | null> {
+        if (this.disposed) { return null; }
+        const existing = this.notes.get(notePath);
+        if (existing && (existing.open || existing.running || existing.manualQueued > 0)) { return null; }
+        if (!this.enabledFor(notePath)) { return null; }
+        const s = this.stateFor(notePath);
+        this.setBucket(s, this.readBucket(notePath));
+        if (!s.bucket) {
+            if (!s.open && !s.running && s.manualQueued === 0 && this.notes.get(notePath) === s) { this.notes.delete(notePath); }
+            return null;
+        }
+        if (!this.isEstablished(s)) {
+            s.needsManual = true;
+            return { status: 'needs-manual' };
+        }
+        s.needsManual = false;
+        const box: { outcome: AutoSyncOutcome } = { outcome: { status: 'cancelled' } };
+        await this.execute(s, 'startup', async (ctx) => {
+            try {
+                box.outcome = await this.host.runAuto(notePath, ctx);
+            } catch (e) {
+                box.outcome = { status: 'failed', reason: e instanceof Error ? e.message : String(e) };
+                throw e;
+            }
+            return box.outcome;
+        });
+        return box.outcome;
+    }
+
+    /**
+     * 閉じている note の起動したときの同期（runInBackground）で知らせることになったものを受け取る（受け取ったら空に — 呼ぶ側が 1 回まとめて
+     * 知らせる。文には note の名前が入る）
+     */
+    takeBackgroundNotices(): AutoSyncNotice[] {
+        const out: AutoSyncNotice[] = [];
+        for (const n of this.backgroundNotices.splice(0)) {
+            if (n.kind === 'result') {
+                out.push({ level: 'warning', text: n.text });
+            } else {
+                out.push({ level: 'error', text: autoSyncFailedText(n.labels.join(', '), n.reason, this.host.t, n.texts) });
+            }
+        }
+        return out;
     }
 
     dispose(): void {
@@ -444,7 +531,7 @@ export class AutoSyncScheduler {
             s = {
                 note: notePath, open: false, watcher: null, bucket: null, timer: null, dueAt: null, running: null,
                 eventsDuringRun: new Set(), unknownDuringRun: false, manualQueued: 0, ownWrites: new Map(),
-                lastSyncedAt: null, lastDeleteFailedKey: '', lastHeldKey: '', held: null, needsManual: false, needsManualNotified: false,
+                lastSyncedAt: null, lastDeleteFailedKey: '', lastHeldKey: '', held: null, backgroundDetail: null, needsManual: false, needsManualNotified: false,
                 watchError: null, watchErrorNotified: false, watchRetryTimer: null, watchRetryMs: WATCH_RETRY_MS, pendingForManual: false,
                 lastPendingEmitAt: -Infinity, pendingEmitTimer: null,
             };
@@ -462,7 +549,7 @@ export class AutoSyncScheduler {
     private refreshState(s: NoteState): void {
         if (!s.open) { return; }
         this.setBucket(s, this.readBucket(s.note));
-        if (this.host.settings().enabled) {
+        if (this.enabledFor(s.note)) {
             // S3 の場所がまだ無い note も見張る（場所を保存した outline.note の変更で数え始める — 数えるのは場所があるときだけ）。
             // 見張れなくて張り直しを待っている間は、その timer に任せる
             if (!s.watcher && s.watchRetryTimer === null) { this.startWatch(s); }
@@ -519,7 +606,7 @@ export class AutoSyncScheduler {
     private watchFailed(s: NoteState, err: unknown): void {
         this.warn('[fractal] S3 auto sync: could not watch the note folder:', err);
         this.stopWatch(s);
-        if (this.disposed || !s.open || this.notes.get(s.note) !== s || !this.host.settings().enabled) { return; }
+        if (this.disposed || !s.open || this.notes.get(s.note) !== s || !this.enabledFor(s.note)) { return; }
         const detail = err instanceof Error ? err.message : err ? String(err) : '';
         s.watchError = { at: this.clock.now(), text: autoSyncWatchFailedText(this.label(s.note), detail, this.host.t, this.texts(s.note)) };
         if (!s.watchErrorNotified) {
@@ -532,7 +619,7 @@ export class AutoSyncScheduler {
         s.watchRetryMs = Math.min(s.watchRetryMs * 2, WATCH_RETRY_MAX_MS);
         s.watchRetryTimer = this.clock.setTimeout(() => {
             s.watchRetryTimer = null;
-            if (!this.disposed && s.open && !s.watcher && this.notes.get(s.note) === s && this.host.settings().enabled) { this.startWatch(s); }
+            if (!this.disposed && s.open && !s.watcher && this.notes.get(s.note) === s && this.enabledFor(s.note)) { this.startWatch(s); }
         }, ms);
     }
 
@@ -563,8 +650,7 @@ export class AutoSyncScheduler {
 
     private onChange(s: NoteState, relPath: string | null): void {
         if (this.disposed || !s.open || this.notes.get(s.note) !== s) { return; }
-        const settings = this.host.settings();
-        if (!settings.enabled) { return; }
+        if (!this.enabledFor(s.note)) { return; }
         let rel: string | null = null;
         if (relPath !== null) {
             rel = relPath.replace(/^\/+/, '').normalize('NFC');
@@ -584,7 +670,7 @@ export class AutoSyncScheduler {
         // 同期の基準がまだ無い — 数えない（状態は「最初の同期はボタンで」のまま。ほかのウィンドウが最初の同期をしたら、ここから数える）
         if (s.needsManual && !this.isEstablished(s)) { return; }
         s.needsManual = false;
-        this.arm(s, settings.delaySeconds);
+        this.arm(s, this.host.settings(s.note).delaySeconds);
     }
 
     /**
@@ -660,7 +746,7 @@ export class AutoSyncScheduler {
             return;
         }
         this.setBucket(s, this.readBucket(s.note));
-        if (!this.host.settings().enabled || !s.bucket) {
+        if (!this.enabledFor(s.note) || !s.bucket) {
             this.emitStatus(s);
             return;
         }
@@ -748,21 +834,23 @@ export class AutoSyncScheduler {
             || (outcome.status === 'busy' && kind !== 'manual') || skippedBusy;
         s.eventsDuringRun.clear();
         s.unknownDuringRun = false;
-        const settings = this.host.settings();
         // 手動の同期が待っている — その変更は手動の同期が送る（送らずに終わったら runManual が数え直す）
         if (changed && s.manualQueued > 0) { s.pendingForManual = true; }
-        if (changed && s.open && s.manualQueued === 0 && settings.enabled && s.bucket && !s.needsManual && !this.disposed) {
-            this.arm(s, settings.delaySeconds);
+        if (changed && s.open && s.manualQueued === 0 && this.enabledFor(s.note) && s.bucket && !s.needsManual && !this.disposed) {
+            this.arm(s, this.host.settings(s.note).delaySeconds);
         } else if (s.open) {
             this.emitStatus(s);
         }
-        if (!s.open && s.manualQueued === 0 && this.notes.get(s.note) === s) { this.notes.delete(s.note); }
+        // 閉じている note の状態は持たない — 起動したときの同期のものは残す（止めた削除・失敗・知らせたこと — 開いたときに出す。もう一度知らせない）
+        if (!s.open && s.manualQueued === 0 && kind !== 'startup' && this.notes.get(s.note) === s) { this.notes.delete(s.note); }
     }
 
     /** 同期が終わった: 状態・失敗の続き・知らせ（D6） */
     private finish(s: NoteState, kind: AutoSyncRunKind, outcome: AutoSyncOutcome): void {
         const now = this.clock.now();
         const label = this.label(s.note);
+        // 閉じている note の起動したときの同期 — 知らせはまとめて（takeBackgroundNotices）、状態に残す
+        const background = kind === 'startup' && !s.open;
         if (outcome.status === 'ok') {
             const keptBothFiles = outcome.result ? outcome.result.keptBothFiles : [];
             const deleteFailedFiles = outcome.result ? outcome.result.deleteFailedFiles : [];
@@ -777,13 +865,21 @@ export class AutoSyncScheduler {
             s.held = held ? { at: now, deletes: held } : null;
             if (kind !== 'manual') {
                 // 両方残した・消せなかった・消さずに止めた、のときだけ 1 回（同じ消せなかったもの・止めたものは同期のたびにくり返さない）
-                const text = s.open ? autoSyncNoticeText({
+                const text = s.open || background ? autoSyncNoticeText({
                     note: label,
                     keptBothFiles,
                     deleteFailedFiles: deleteFailedKey !== s.lastDeleteFailedKey ? deleteFailedFiles : [],
                     heldDeletes: held && heldKey !== s.lastHeldKey ? held : null,
                 }, this.host.t, this.texts(s.note)) : null;
-                if (text) { this.host.notify(s.note, { level: 'warning', text }); }
+                if (text && s.open) {
+                    this.host.notify(s.note, { level: 'warning', text });
+                } else if (text) {
+                    this.backgroundNotices.push({ kind: 'result', text });
+                    s.backgroundDetail = text;
+                }
+            } else {
+                // 手動の同期は自分で知らせた — 閉じている間に知らせたことは、もう状態に出さない
+                s.backgroundDetail = null;
             }
             // 手動の同期は自分で知らせた — 同じことを次の自動同期でくり返さない
             s.lastDeleteFailedKey = deleteFailedKey;
@@ -802,6 +898,17 @@ export class AutoSyncScheduler {
             const prev = this.failures.get(s.note);
             let notified = !!prev && prev.notified;
             if (kind === 'manual') {
+                notified = true;
+            } else if (!notified && background) {
+                // 起動したときの同期: まとめて知らせる（同じ理由はまとめて 1 つ — note の名前を並べる。開いている note がもう知らせた理由なら出さない）
+                const texts = this.texts(s.note);
+                const group = this.backgroundNotices.find((n): n is Extract<typeof n, { kind: 'failed' }> =>
+                    n.kind === 'failed' && n.reason === reason && n.texts === texts);
+                if (group) {
+                    group.labels.push(label);
+                } else if (!this.reasonNotifiedElsewhere(s.note, reason)) {
+                    this.backgroundNotices.push({ kind: 'failed', labels: [label], reason, texts });
+                }
                 notified = true;
             } else if (!notified && s.open) {
                 if (!this.reasonNotifiedElsewhere(s.note, reason)) {
@@ -822,6 +929,19 @@ export class AutoSyncScheduler {
         return false;
     }
 
+    /**
+     * その note で自動同期を使うか（spec 20261214-1335-sync-global-defaults D2 — host.autoEnabled: この PC の実効の値。無ければ全体で 1 つの
+     * settings().enabled）。確かめられなければ使わない側に倒す
+     */
+    private enabledFor(notePath: string): boolean {
+        try {
+            return this.host.autoEnabled ? this.host.autoEnabled(notePath) === true : this.host.settings(notePath).enabled === true;
+        } catch (e) {
+            this.warn('[fractal] S3 auto sync: could not read whether auto sync is on:', e);
+            return false;
+        }
+    }
+
     private label(notePath: string): string {
         try {
             if (this.host.noteLabel) { return this.host.noteLabel(notePath); }
@@ -835,11 +955,11 @@ export class AutoSyncScheduler {
     }
 
     private computeStatusRunning(s: NoteState): AutoSyncStatus {
-        return this.host.settings().enabled && s.bucket ? { state: 'syncing' } : { state: 'off' };
+        return this.enabledFor(s.note) && s.bucket ? { state: 'syncing' } : { state: 'off' };
     }
 
     private computeStatus(s: NoteState): AutoSyncStatus {
-        if (!this.host.settings().enabled || !s.bucket) { return { state: 'off' }; }
+        if (!this.enabledFor(s.note) || !s.bucket) { return { state: 'off' }; }
         if (s.running) { return { state: 'syncing' }; }
         if (s.dueAt !== null) { return { state: 'pending', remainingMs: Math.max(0, s.dueAt - this.clock.now()) }; }
         if (s.watchError) { return { state: 'failed', at: s.watchError.at, reason: s.watchError.text }; }
@@ -847,7 +967,9 @@ export class AutoSyncScheduler {
         const failure = this.failures.get(s.note);
         if (failure) { return { state: 'failed', at: failure.at, reason: failure.reason }; }
         if (s.held) { return { state: 'held', at: s.held.at, reason: autoSyncHeldText(s.held.deletes, this.host.t, this.texts(s.note)) }; }
-        if (s.lastSyncedAt !== null) { return { state: 'synced', at: s.lastSyncedAt }; }
+        if (s.lastSyncedAt !== null) {
+            return s.backgroundDetail ? { state: 'synced', at: s.lastSyncedAt, detail: s.backgroundDetail } : { state: 'synced', at: s.lastSyncedAt };
+        }
         return { state: 'idle' };
     }
 

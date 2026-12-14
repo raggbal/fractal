@@ -26,6 +26,7 @@ import {
     syncNoteWithRemote,
     remoteDeleteAndUploadNote,
     localDeleteAndDownloadNote,
+    updateRemoteLedger,
     type SyncProgress,
     type SyncDeps,
     type LocalDeleteAndDownloadResult,
@@ -283,6 +284,7 @@ export function s3NoteSyncTarget(opts: {
         sync: (onProgress, deps) => s3Sync(config(), onProgress, deps),
         remoteDeleteAndUpload: (onProgress, deps) => s3RemoteDeleteAndUpload(config(), onProgress, deps),
         localDeleteAndDownload: (onProgress, deps) => s3LocalDeleteAndDownload(config(), onProgress, deps),
+        updateLedger: (update) => updateRemoteLedger(s3Remote(config(), {}, config()), update),
         errorText: (err) => s3SyncErrorText(err, opts.t) ?? opts.awsErrorText(err),
     };
 }

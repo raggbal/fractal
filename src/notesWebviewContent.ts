@@ -100,6 +100,9 @@ export function getNotesWebviewContent(
     // Load Notes file panel JS
     const notesFilePanelScript = fs.readFileSync(
         path.join(__dirname, 'shared', 'notes-file-panel.js'), 'utf8');
+    // spec 20261214-1335-sync-global-defaults（2 回目のレビュー 8b）: role="radio" の pill を ←→ で選ぶ（Fractal の設定の画面と同じもの）
+    const radioPillsScript = fs.readFileSync(
+        path.join(__dirname, 'shared', 'radio-pills.js'), 'utf8');
 
     // FR-B04 / FR-B06: In-App link (fractal://) 生成の共有純関数（window.InAppLinkUtils）。
     // notes-file-panel.js / editor.js / outliner.js が消費するため、それらより前に注入する。
@@ -412,6 +415,7 @@ export function getNotesWebviewContent(
     <script nonce="${nonce}">${outlinerSearchScript}</script>
     <script nonce="${nonce}">${clipSelectScript}</script>
     <script nonce="${nonce}">${outlinerScript}</script>
+    <script nonce="${nonce}">${radioPillsScript}</script>
     <script nonce="${nonce}">${notesFilePanelScript}</script>
     <script nonce="${nonce}">${notesMdDispatcherScript}</script>
     <script nonce="${nonce}">${canvasModelScript}</script>

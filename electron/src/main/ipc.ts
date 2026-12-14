@@ -54,6 +54,10 @@ export const SIDEBAR_CH = {
     setWidth: 'fractal-sidebar:set-width',
     /** renderer → main: (viewId, expanded) */
     setSection: 'fractal-sidebar:set-section',
+    /** main → renderer: a progress card { id, message, cancel? } (show / update) or { id, done: true } (progress-surface.ts) */
+    progress: 'fractal-sidebar:progress',
+    /** renderer → main: (id) the card's Cancel was clicked */
+    progressCancel: 'fractal-sidebar:progress-cancel',
 } as const;
 
 /** The settings screen ↔ main (settings-window.ts): keys under "fractal." and values only. */

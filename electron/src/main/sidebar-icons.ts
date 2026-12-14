@@ -32,6 +32,16 @@ export const SIDEBAR_ICONS: Readonly<Record<string, IconDef>> = {
     close: { paths: [{ d: 'M4 4l8 8M12 4l-8 8' }] },
     // Open Note from S3 / Google Drive (spec 20261214-0000-gdrive-sync D7): a cloud with a down arrow
     'cloud-download': { paths: [{ d: 'M4.5 12.5H4a3 3 0 0 1-.5-5.96A4.5 4.5 0 0 1 12.2 5.5a3.5 3.5 0 0 1 .3 7' }, { d: 'M8 7.5v6M5.8 11.3L8 13.5l2.2-2.2' }] },
+    // Sync All Notes (spec 20261214-1335-sync-global-defaults D6): two arrows round a circle
+    sync: { paths: [{ d: 'M13 6.5A5 5 0 0 0 3.7 5.2' }, { d: 'M3.5 2.3v3h3' }, { d: 'M3 9.5a5 5 0 0 0 9.3 1.3' }, { d: 'M12.5 13.7v-3h-3' }] },
+    // Fractal Settings (spec 20261214-1335-sync-global-defaults, 2026-12-14): a gear (a circle in a ring of eight teeth)
+    'settings-gear': {
+        paths: [
+            { d: 'M8 5.6a2.4 2.4 0 1 0 0 4.8a2.4 2.4 0 1 0 0-4.8z' },
+            { d: 'M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4' },
+            { d: 'M8 3.5a4.5 4.5 0 1 0 0 9a4.5 4.5 0 1 0 0-9z' },
+        ],
+    },
     // tree item icons (ThemeIcon ids of NotesListItem / NotesFolderItem)
     check: { paths: [{ d: 'M3 8.5l3.2 3.2L13 5' }] },
     warning: { paths: [{ d: 'M8 2l6.5 11.5h-13z' }, { d: 'M8 6.5v3.5M8 12v.01' }] },

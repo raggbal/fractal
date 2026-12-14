@@ -170,7 +170,17 @@ export class DesktopShell implements AppWindowDelegate {
             isDark: () => this.isDark(),
             designCss: () => this.designCss,
         });
-        this.ui = new ElectronUi({ panels: this.panels, prompts: this.prompts, log: this.log, currentWindow: () => this.windows.current()?.win });
+        this.ui = new ElectronUi({
+            panels: this.panels,
+            prompts: this.prompts,
+            log: this.log,
+            currentWindow: () => this.windows.current()?.win,
+            // progress while the window the user works in shows no note: its sidebar page (spec 20261214-1335-sync-global-defaults D6 — Sync All Notes)
+            currentSidebar: () => {
+                const w = this.windows.current();
+                return w && w.alive && w.isOnScreen() && !w.sidebar.isDestroyed ? w.sidebar : undefined;
+            },
+        });
         this.settingsWindow = new SettingsWindow({
             log: this.log,
             preloadPath: path.join(rendererDir, 'settings-preload.js'),
@@ -960,6 +970,8 @@ export class DesktopShell implements AppWindowDelegate {
             addNoteFolderToList: () => void this.command('fractal.addNotesFolder'),
             // spec 20261214-0000-gdrive-sync D7: S3 / Google Drive にあるノートを開く（拡張機能のコマンド — 一覧・置き場所は quick pick とダイアログ）
             openNoteFromRemote: () => void this.command('fractal.openNoteFromRemote'),
+            // spec 20261214-1335-sync-global-defaults D6: すべて同期（拡張機能のコマンド — Notes に出ている一覧のノートを順に。左の一覧の見出しにも出る）
+            syncAllNotes: () => void this.command('fractal.syncAllNotes'),
             openNote: (folder) => void this.command('fractal.openNotesFolder', folder),
             activateList: (file) => void this.command('fractal.activateNotesRegistry', file),
             addExistingList: () => void this.command('fractal.openNotesRegistry'),

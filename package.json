@@ -269,6 +269,18 @@
         "icon": "$(cloud-download)"
       },
       {
+        "command": "fractal.syncAllNotes",
+        "title": "%command.syncAllNotes.title%",
+        "category": "Fractal Note",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "fractal.openFractalSettings",
+        "title": "%command.openFractalSettings.title%",
+        "category": "Fractal Note",
+        "icon": "$(settings-gear)"
+      },
+      {
         "command": "fractal.translate",
         "title": "Translate",
         "category": "Fractal Note"
@@ -721,17 +733,8 @@
             "default": false,
             "scope": "application",
             "description": "%config.s3AutoSync.description%",
-            "order": 5
-          },
-          "fractal.s3AutoSyncDelay": {
-            "title": "%config.s3AutoSyncDelay.title%",
-            "type": "integer",
-            "default": 30,
-            "minimum": 5,
-            "maximum": 3600,
-            "scope": "application",
-            "description": "%config.s3AutoSyncDelay.description%",
-            "order": 6
+            "order": 5,
+            "deprecationMessage": "%config.deprecated.s3AutoSync%"
           },
           "fractal.s3AccessKeyId": {
             "type": "string",
@@ -819,9 +822,26 @@
         }
       },
       {
+        "id": "fractal.sync",
+        "title": "%config.category.sync%",
+        "order": 6,
+        "properties": {
+          "fractal.s3AutoSyncDelay": {
+            "title": "%config.s3AutoSyncDelay.title%",
+            "type": "integer",
+            "default": 30,
+            "minimum": 5,
+            "maximum": 3600,
+            "scope": "application",
+            "description": "%config.s3AutoSyncDelay.description%",
+            "order": 1
+          }
+        }
+      },
+      {
         "id": "fractal.advanced",
         "title": "%config.category.advanced%",
-        "order": 6,
+        "order": 7,
         "properties": {
           "fractal.enableDebugLogging": {
             "title": "%config.enableDebugLogging.title%",
@@ -896,9 +916,24 @@
           "command": "fractal.openNoteFromRemote",
           "when": "view == notesExplorer && fractal.hasNotesRegistry",
           "group": "navigation@3"
+        },
+        {
+          "command": "fractal.syncAllNotes",
+          "when": "view == notesExplorer && fractal.hasNotesRegistry",
+          "group": "navigation@4"
+        },
+        {
+          "command": "fractal.openFractalSettings",
+          "when": "view == notesExplorer && fractal.hasNotesRegistry",
+          "group": "navigation@5"
         }
       ],
       "view/item/context": [
+        {
+          "command": "fractal.openFractalSettings",
+          "when": "view == notesLists && viewItem == notesList",
+          "group": "inline@0"
+        },
         {
           "command": "fractal.revealNotesRegistry",
           "when": "view == notesLists && viewItem == notesList",

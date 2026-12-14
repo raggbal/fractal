@@ -125,7 +125,8 @@ test('settings screen: change, reset, outside edit; earlier settings are moved',
         // the screen
         page = await openSettings(app);
         await expect(page.locator('h1')).toHaveText('Settings');
-        await expect(page.locator('h2')).toHaveText(['Display', 'Files', 'PDF export', 'AWS (S3 sync and translation)', 'Advanced']);
+        // spec 20261214-0000-gdrive-sync D1（Google Drive sync）/ 20261214-1335-sync-global-defaults（Sync — the auto sync delay）
+        await expect(page.locator('h2')).toHaveText(['Display', 'Files', 'PDF export', 'AWS (S3 sync and translation)', 'Google Drive sync', 'Sync (S3 / Google Drive)', 'Advanced']);
         await expect(page.locator('.row[data-key="awsAccessKeyId"] input')).toHaveValue('AKIAOLDEXAMPLE');
         await expect(page.locator('.row[data-key="awsSecretAccessKey"] input')).toHaveAttribute('type', 'password');
         await expect(page.locator('.row[data-key="s3AccessKeyId"]')).toHaveCount(0); // deprecated: not shown

@@ -1868,22 +1868,30 @@ test.describe('S3A-AC-4 設定（VS Code・デスクトップ版）と README', 
     test('S3A-AC-4 設定 2 つが VS Code（package.json・7 つの言語の説明）とデスクトップ版の設定の画面に出る', () => {
         const pkg = readJson(path.join(ROOT, 'package.json'));
         const awsCat = pkg.contributes.configuration.find((c: any) => c.id === 'fractal.aws');
+        // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 古い fractal.s3AutoSync は使わない（deprecated — 自動同期は Fractal の設定）。
+        // 秒数は「同期（S3 / Google Drive）」の見出し（id fractal.sync）へ移った（キーは同じ）
         expect(awsCat.properties['fractal.s3AutoSync']).toEqual({
             title: '%config.s3AutoSync.title%', type: 'boolean', default: false, scope: 'application', description: '%config.s3AutoSync.description%', order: 5,
+            deprecationMessage: '%config.deprecated.s3AutoSync%',
         });
-        expect(awsCat.properties['fractal.s3AutoSyncDelay']).toEqual({
+        const syncCat = pkg.contributes.configuration.find((c: any) => c.id === 'fractal.sync');
+        expect(awsCat.properties['fractal.s3AutoSyncDelay']).toBeUndefined();
+        expect(syncCat.properties['fractal.s3AutoSyncDelay']).toEqual({
             title: '%config.s3AutoSyncDelay.title%', type: 'integer', default: 30, minimum: 5, maximum: 3600, scope: 'application',
-            description: '%config.s3AutoSyncDelay.description%', order: 6,
+            description: '%config.s3AutoSyncDelay.description%', order: 1,
         });
         // 2026-12-11 のレビュー: ユーザーの設定だけ（開いた workspace の .vscode/settings.json が、使う人の選んでいない自動同期をオンにできない）
-        for (const k of ['fractal.s3AutoSync', 'fractal.s3AutoSyncDelay']) expect(awsCat.properties[k].scope, k).toBe('application');
+        expect(awsCat.properties['fractal.s3AutoSync'].scope).toBe('application');
+        expect(syncCat.properties['fractal.s3AutoSyncDelay'].scope).toBe('application');
         const files = fs.readdirSync(ROOT).filter((f) => /^package\.nls(\.[a-z-]+)?\.json$/.test(f)).sort();
         expect(files.length).toBe(7);
         const texts: Record<string, Record<string, string>> = {};
         for (const f of files) {
             texts[f] = readJson(path.join(ROOT, f));
             for (const k of KEYS) expect(typeof texts[f][k] === 'string' && texts[f][k].length > 0, `${f}: ${k}`).toBe(true);
-            expect(texts[f]['config.s3AutoSync.description'], f).toContain('fractal.s3AutoSyncDelay');
+            // 古い設定の説明（使われない — Fractal の設定で決める）
+            expect(texts[f]['config.s3AutoSync.description'], f).toContain('Fractal');
+            expect(texts[f]['config.deprecated.s3AutoSync'], f).toContain('Fractal');
             expect(texts[f]['config.s3AutoSyncDelay.description'], f).toMatch(/5.3600/);
         }
         // 言語ごとに訳してある（英語のままではない）
@@ -1897,15 +1905,17 @@ test.describe('S3A-AC-4 設定（VS Code・デスクトップ版）と README', 
         const en = readJson(path.join(ROOT, 'package.nls.json'));
         const sections = buildSettingsSchema(pkg, ja, en);
         const awsSec = sections.find((s) => s.title === 'AWS（S3 同期・翻訳）')!;
-        // spec 20261214-0000-gdrive-sync D7: 既定の S3 バケット（s3Bucket）が自動同期のあとに足された
-        expect(awsSec.fields.map((f) => f.key)).toEqual(['awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology', 's3AutoSync', 's3AutoSyncDelay', 's3Bucket']);
-        expect(findField(sections, 's3AutoSync')).toMatchObject({ kind: 'boolean', title: '自動同期（S3 / Google Drive）', defaultValue: false });
+        // spec 20261214-0000-gdrive-sync D7: 既定の S3 バケット（s3Bucket）。spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 古い
+        // fractal.s3AutoSync は出さない（deprecated）・秒数は「同期（S3 / Google Drive）」の見出し
+        expect(awsSec.fields.map((f) => f.key)).toEqual(['awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology', 's3Bucket']);
+        expect(findField(sections, 's3AutoSync')).toBeUndefined();
+        expect(sections.find((s) => s.title === '同期（S3 / Google Drive）')!.fields.map((f) => f.key)).toEqual(['s3AutoSyncDelay']);
         const delay = findField(sections, 's3AutoSyncDelay')!;
         expect(delay).toMatchObject({ kind: 'number', min: 5, max: 3600, defaultValue: 30, title: '自動同期までの秒数' });
         expect(delay.description).toContain('数え直します');
         expect(checkSettingValue(delay, 99999)).toEqual({ ok: true, value: 3600 });
         expect(checkSettingValue(delay, 1)).toEqual({ ok: true, value: 5 });
-        expect(checkSettingValue(findField(sections, 's3AutoSync')!, true)).toEqual({ ok: true, value: true });
+
     });
 
     test('S3A-AC-4 README（英語・日本語）に自動同期の設定と、削除を件数で確かめなくなったこと', () => {

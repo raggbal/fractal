@@ -132,8 +132,14 @@ test.describe('electron sidebar — AC-3 package.json contributes', () => {
             ['fractal.addNotesFolder', 'navigation', 2],
             // spec 20261214-0000-gdrive-sync D7: S3 / Google Drive にあるノートを開く（ほかの端末のノートを受け取る）
             ['fractal.openNoteFromRemote', 'navigation', 3],
+            // spec 20261214-1335-sync-global-defaults D6: すべて同期（Notes に出ている一覧のノートを順に）
+            ['fractal.syncAllNotes', 'navigation', 4],
+            // 〃 2026-12-14 の改め: Fractal の設定（今 Notes に出している Fractal）
+            ['fractal.openFractalSettings', 'navigation', 5],
         ]);
         expect(contributes.viewItemContext.map((e) => [e.command, e.group])).toEqual([
+            // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: Fractal List の行の ⚙（Fractal の設定）— Reveal・× と並ぶ
+            ['fractal.openFractalSettings', 'inline'],
             ['fractal.revealNotesRegistry', 'inline'],
             ['fractal.removeNotesRegistry', 'inline'],
             ['fractal.revealNotesFolder', 'inline'],
@@ -175,6 +181,10 @@ test.describe('electron sidebar — AC-3 package.json contributes', () => {
             ['New Note…', 'new-folder'],
             ['Add Existing Note Folder…', 'folder-opened'],
             ['Open Note from S3 / Google Drive…', 'cloud-download'],
+            // spec 20261214-1335-sync-global-defaults D6
+            ['Sync All Notes', 'sync'],
+            // 〃 2026-12-14 の改め
+            ['Fractal Settings', 'settings-gear'],
         ]);
         expect(lists.actions.map((a) => commandOf(withList, a.token))).toEqual([
             { command: 'fractal.createNotesRegistry', args: [] },
@@ -196,7 +206,7 @@ test.describe('electron sidebar — AC-3 package.json contributes', () => {
         expect(noteRecord.menu.map((g) => g.map((e) => e.title))).toEqual([['Migrate to Flat Layout']]);
         const [listRow] = lists.items;
         expect(listRow).toMatchObject({ label: 'default.fractal', description: '●', icon: 'check', note: false, menu: false });
-        expect(listRow.inline.map((a) => commandOf(withList, a.token)?.command)).toEqual(['fractal.revealNotesRegistry', 'fractal.removeNotesRegistry']);
+        expect(listRow.inline.map((a) => commandOf(withList, a.token)?.command)).toEqual(['fractal.openFractalSettings', 'fractal.revealNotesRegistry', 'fractal.removeNotesRegistry']);
         expect(resolveItem(withList, listRow.handle)?.command).toEqual({ command: 'fractal.activateNotesRegistry', args: [file] });
 
         // fractal.hasNotesRegistry false / unset → no Notes header buttons; the Fractal List ones do not depend on it
@@ -724,10 +734,10 @@ test.describe('electron sidebar — AC-3 the extension\'s own tree views through
             expect(r.errors).toEqual([]);
             // the first run: the extension's own default.fractal, active (● / check), setContext(fractal.hasNotesRegistry, true)
             expect(r.first.sections).toEqual(['notesLists', 'notesExplorer']);
-            expect(r.first.lists).toEqual([{ label: 'default.fractal', description: '●', icon: 'check', inline: ['Reveal in Finder / Explorer', 'Remove from Fractal List (keeps the file)'] }]);
+            expect(r.first.lists).toEqual([{ label: 'default.fractal', description: '●', icon: 'check', inline: ['Fractal Settings', 'Reveal in Finder / Explorer', 'Remove from Fractal List (keeps the file)'] }]);
             expect(r.first.notesDescription).toBe('default.fractal');
             expect(r.first.notesWelcome).toEqual(['This .fractal has no notes yet. A note is a folder.', '[New Note]', '[Add Existing Note Folder]', '[Open Note from S3 / Google Drive]']);
-            expect(r.first.notesActions).toEqual(['New Note…', 'Add Existing Note Folder…', 'Open Note from S3 / Google Drive…']);
+            expect(r.first.notesActions).toEqual(['New Note…', 'Add Existing Note Folder…', 'Open Note from S3 / Google Drive…', 'Sync All Notes', 'Fractal Settings']);
             // the header button "Add Existing Note Folder…" ran the extension's command (folder picker answered): the note is a row
             expect(r.second.notes).toEqual([{ label: 'n1', tooltip: note, icon: 'notebook', note: true }]);
             expect(r.second.click).toEqual({ command: 'fractal.openNotesFolder', args: [note] });

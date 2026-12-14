@@ -8,11 +8,14 @@
  * window's own sidebar page (acceptSidebarSender) — anything else is dropped (and logged). The page
  * never navigates and opens nothing; its CSP allows only its own script and style (sidebar.css is the
  * extension's tokens.css + fr-base.css and the page's own CSS, one file of this origin).
+ * Progress cards (progress-surface.ts): while the window shows no note, withProgress draws its card in
+ * this page (with Cancel when cancellable); the page sends back only the id of a card it was given.
  */
 import { ipcMain, session, WebContentsView, type IpcMainEvent, type IpcMainInvokeEvent, type Session } from 'electron';
 import * as fs from 'fs';
 import type { ShimLogger } from '../vscode-shim/adapters';
 import { SIDEBAR_CH, UI_SCHEME } from './ipc';
+import type { ProgressCard, SidebarProgressSurface } from './progress-surface';
 import { SIDEBAR_CSP, SIDEBAR_PAGE_CSS, SIDEBAR_PAGE_HTML } from './sidebar-assets';
 import { acceptSidebarSender, SIDEBAR_PAGE_URL, type SidebarPageModel } from './sidebar-model';
 
@@ -51,10 +54,12 @@ export interface SidebarServiceOptions {
     designCss(): string;
 }
 
-export class SidebarView {
+export class SidebarView implements SidebarProgressSurface {
     readonly view: WebContentsView;
     readonly webContentsId: number;
     private destroyed = false;
+    /** the progress cards on this page (shown again when the page reloads) */
+    private readonly progress = new Map<number, { card: ProgressCard; onCancel?: () => void }>();
 
     constructor(readonly owner: SidebarOwner, ses: Session, preloadPath: string, background: string, private readonly log: ShimLogger) {
         this.view = new WebContentsView({
@@ -88,6 +93,12 @@ export class SidebarView {
         wc.on('will-prevent-unload', (e) => e.preventDefault());
         wc.on('destroyed', () => {
             this.destroyed = true;
+        });
+        // a reloaded page (renderer gone → load) draws the cards still under way
+        wc.on('did-finish-load', () => {
+            for (const p of this.progress.values()) {
+                this.sendProgress(p.card);
+            }
         });
         wc.on('render-process-gone', (_e, details) => {
             if (this.destroyed || !this.owner.alive || details.reason === 'clean-exit') {
@@ -127,6 +138,43 @@ export class SidebarView {
             this.view.webContents.send(SIDEBAR_CH.model, model);
         } catch (err) {
             this.log.warn('[sidebar] model push failed:', err);
+        }
+    }
+
+    showProgress(card: ProgressCard, onCancel?: () => void): void {
+        const prev = this.progress.get(card.id);
+        this.progress.set(card.id, { card, onCancel: onCancel ?? prev?.onCancel });
+        this.sendProgress(card);
+    }
+
+    closeProgress(id: number): void {
+        if (this.progress.delete(id)) {
+            this.sendProgress({ id, done: true });
+        }
+    }
+
+    /** The page's Cancel of a card it was given (once). */
+    cancelProgress(id: unknown): void {
+        const p = typeof id === 'number' ? this.progress.get(id) : undefined;
+        const fn = p?.onCancel;
+        if (p && fn) {
+            p.onCancel = undefined;
+            try {
+                fn();
+            } catch (err) {
+                this.log.warn('[sidebar] progress cancel failed:', err);
+            }
+        }
+    }
+
+    private sendProgress(msg: ProgressCard | { id: number; done: true }): void {
+        if (this.isDestroyed) {
+            return;
+        }
+        try {
+            this.view.webContents.send(SIDEBAR_CH.progress, msg);
+        } catch (err) {
+            this.log.warn('[sidebar] progress push failed:', err);
         }
     }
 
@@ -201,6 +249,11 @@ export class SidebarService {
 
     /** The sidebar whose page sent this: its window's own top frame only (D4, L-20261106-electron-shell-guards). */
     private ownerFor(e: IpcMainEvent | IpcMainInvokeEvent): SidebarOwner | undefined {
+        return this.viewFor(e)?.owner;
+    }
+
+    /** The sidebar view whose page sent this (the same rule as ownerFor). */
+    private viewFor(e: IpcMainEvent | IpcMainInvokeEvent): SidebarView | undefined {
         const v = this.views.get(e.sender.id);
         const frame = e.senderFrame;
         let frameUrl: string | undefined;
@@ -221,7 +274,7 @@ export class SidebarService {
             }
             return undefined;
         }
-        return v?.owner;
+        return v;
     }
 
     private registerIpc(): void {
@@ -234,5 +287,6 @@ export class SidebarService {
         ipcMain.on(SIDEBAR_CH.setCollapsed, (e, collapsed: unknown) => this.ownerFor(e)?.setCollapsed(collapsed));
         ipcMain.on(SIDEBAR_CH.setWidth, (e, width: unknown, done: unknown) => this.ownerFor(e)?.setSidebarWidth(width, done));
         ipcMain.on(SIDEBAR_CH.setSection, (e, viewId: unknown, expanded: unknown) => this.ownerFor(e)?.setSectionExpanded(viewId, expanded));
+        ipcMain.on(SIDEBAR_CH.progressCancel, (e, id: unknown) => this.viewFor(e)?.cancelProgress(id));
     }
 }

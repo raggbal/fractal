@@ -409,6 +409,37 @@ export interface NoteSyncTarget {
     sync(onProgress: (p: SyncProgress) => void, deps: SyncDeps): Promise<SyncDirectoryResult>;
     remoteDeleteAndUpload(onProgress: (p: SyncProgress) => void, deps: SyncDeps): Promise<void>;
     localDeleteAndDownload(onProgress: (p: SyncProgress) => void, deps: SyncDeps): Promise<LocalDeleteAndDownloadResult>;
+    /** 相手の outline.note だけを書き換える（updateRemoteLedger — 「Fractal の同期先に合わせる」で新しい同期先を前の同期先へ知らせる） */
+    updateLedger(update: (ledger: Record<string, unknown>) => Record<string, unknown>): Promise<void>;
     /** 失敗の画面の文（同期を止めたわけ — sync-notices の syncErrorText。無ければ相手のエラーの文） */
     errorText(err: unknown): string;
+}
+
+/** updateRemoteLedger: 相手に outline.note が無い（そこにノートがもう無い — 知らせられない） */
+export class RemoteLedgerMissingError extends Error {
+    constructor() { super('outline.note is not at the previous sync location'); }
+}
+
+/**
+ * 相手の outline.note だけを書き換える（spec 20261214-1335-sync-global-defaults の 2 回目のレビュー 2 — 「Fractal の同期先に合わせる」の
+ * あと、新しい同期先を前の同期先にも 1 回送る: ほかの PC は前の同期先との次の同期でそれを受け取り、新しい同期先へ移る）。相手の今の
+ * outline.note を読み、update が返したもの（同期先の欄だけを変える — ほかの PC が足した項目は落とさない）を、読んだ版のときだけ書く
+ * （条件付き — 間にほかの端末が書いたら読み直す。3 回まで）。書き方は NotesFileManager と同じ 2 つの空白の JSON。相手に無ければ
+ * RemoteLedgerMissingError。同期の基準は触らない（この PC はもう前の同期先と同期しない）
+ */
+export async function updateRemoteLedger(remote: SyncRemote, update: (ledger: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
+    if (remote.connect) { await remote.connect(); }
+    for (let attempt = 0; ; attempt++) {
+        const cur = await remote.readBuffer('outline.note', MAX_MERGE_BYTES);
+        if (!cur) { throw new RemoteLedgerMissingError(); }
+        const parsed = JSON.parse(cur.body.toString('utf8')) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { throw new Error('outline.note at the previous sync location is not an object'); }
+        const next = update(parsed as Record<string, unknown>);
+        try {
+            await remote.writeBuffer('outline.note', Buffer.from(JSON.stringify(next, null, 2), 'utf8'), { ifRevision: cur.revision });
+            return;
+        } catch (e) {
+            if (!remote.isChangedError(e) || attempt >= 2) { throw e; }
+        }
+    }
 }

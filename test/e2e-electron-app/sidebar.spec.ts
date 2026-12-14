@@ -236,7 +236,14 @@ test.describe('desktop app (Electron) — the sidebar (spec 20261107-0431)', () 
                 // view/title (navigation) buttons with the commands' titles; view/item/context inline buttons
                 const titleButtons = (view: string) => sidebar.locator(`.pane[data-view="${view}"] .pane-header .title-action`);
                 expect(await titleButtons('notesLists').evaluateAll((bs) => bs.map((b) => b.getAttribute('title')))).toEqual(['Create New .fractal…', 'Add Existing .fractal…']);
-                expect(await titleButtons('notesExplorer').evaluateAll((bs) => bs.map((b) => b.getAttribute('title')))).toEqual(['New Note…', 'Add Existing Note Folder…']);
+                // spec 20261214-0000-gdrive-sync D7 / 20261214-1335-sync-global-defaults: Open Note from S3 / Google Drive・Sync All Notes・Fractal Settings
+                expect(await titleButtons('notesExplorer').evaluateAll((bs) => bs.map((b) => b.getAttribute('title')))).toEqual([
+                    'New Note…', 'Add Existing Note Folder…', 'Open Note from S3 / Google Drive…', 'Sync All Notes', 'Fractal Settings',
+                ]);
+                // Fractal List の行: Fractal の設定（⚙）・Reveal・×
+                expect(await row(sidebar, 'notesLists', 'default.fractal').locator('.inline-action').evaluateAll((bs) => bs.map((b) => b.getAttribute('title')))).toEqual([
+                    'Fractal Settings', 'Reveal in Finder / Explorer', 'Remove from Fractal List (keeps the file)',
+                ]);
                 expect(await row(sidebar, 'notesExplorer', 'note-b').locator('.inline-action').evaluateAll((bs) => bs.map((b) => b.getAttribute('title')))).toEqual([
                     'Reveal in Finder / Explorer',
                     'Remove from Notes (keeps the folder)',

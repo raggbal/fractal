@@ -9,6 +9,8 @@ import * as path from 'path';
  *
  * 形式: JSON { version: 1, notes: string[] }（notes は Note フォルダの絶対パス）。表示名はファイル名。
  * 読んだ未知のキーは書き戻しで保持する（rc.8 の *-fractal-notes.json の name / title もそのまま残る）。
+ * spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: その Fractal の同期の設定 `sync: { enabled, target, autoSync }`（この PC の
+ * ファイル — ほかの PC へは運ばれない。古い版は知らない欄として書き戻しで残す）。読み書きはここの registrySyncOf / updateRegistrySync だけ。
  */
 
 export const REGISTRY_VERSION = 1;
@@ -94,11 +96,33 @@ function tmpPathFor(file: string): string {
     return path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`);
 }
 
-/** tmp に書いて rename（途中で落ちても元のファイルは壊れない） */
+/**
+ * 読み取り専用の一覧ファイル（mode に書き込みが無い・Windows の読み取り専用の属性 — 使う人が守っている）。書かずに断る
+ * （spec 20261214-1335-sync-global-defaults の 2 回目のレビュー: 前は tmp を rename で置き換えて、読み取り専用を外していた）
+ */
+export class RegistryReadOnlyError extends Error {
+    readonly code = 'EROFS_FRACTAL';
+    constructor(public readonly file: string) {
+        super(`${path.basename(file)} is read-only.`);
+    }
+}
+
+/**
+ * tmp に書いて rename（途中で落ちても元のファイルは壊れない）。もうあるファイルは書く前に書けるかを確かめ（読み取り専用なら
+ * RegistryReadOnlyError — 置き換えない）、置き換えても mode を変えない（tmp に元の mode を付けてから rename）
+ */
 export function writeRegistryAtomic(file: string, doc: NotesRegistryDoc): void {
+    let mode: number | undefined;
+    try { mode = fs.statSync(file).mode & 0o7777; } catch { mode = undefined; }
+    if (mode !== undefined) {
+        let writable = true;
+        try { fs.accessSync(file, fs.constants.W_OK); } catch { writable = false; }
+        if (!writable || (process.platform !== 'win32' && (mode & 0o222) === 0)) { throw new RegistryReadOnlyError(file); }
+    }
     const tmp = tmpPathFor(file);
     fs.writeFileSync(tmp, serializeRegistry(doc), 'utf8');
     try {
+        if (mode !== undefined) { fs.chmodSync(tmp, mode); }
         fs.renameSync(tmp, file);
     } catch (e) {
         try { fs.unlinkSync(tmp); } catch { /* ignore */ }
@@ -171,6 +195,47 @@ export function updateRegistryNotes(file: string, mutate: (notes: string[]) => s
     const r = readRegistry(file);
     if (!r.ok) throw new Error(`${path.basename(file)}: ${r.error}`);
     const doc: NotesRegistryDoc = { ...r.doc, notes: normalizeNotes(mutate([...r.doc.notes])) };
+    writeRegistryAtomic(file, doc);
+    return doc;
+}
+
+// ────────────────────────────────────────────────
+// spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: その Fractal の同期の設定（.fractal の sync の欄）
+// ────────────────────────────────────────────────
+
+/** その Fractal の同期の設定（有効・同期先 — 同期先をまだ持たないノートの既定・自動同期） */
+export interface RegistrySync {
+    enabled: boolean;
+    target: 's3' | 'gdrive';
+    autoSync: boolean;
+}
+
+/** 一覧の sync の欄（無い・形の違うもの = null — 同期の設定を持たない） */
+export function registrySyncOf(doc: NotesRegistryDoc | null | undefined): RegistrySync | null {
+    const v = doc ? (doc as Record<string, unknown>).sync : undefined;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) { return null; }
+    const o = v as Record<string, unknown>;
+    return { enabled: o.enabled === true, target: o.target === 'gdrive' ? 'gdrive' : 's3', autoSync: o.autoSync === true };
+}
+
+/** 表示名（ファイル名から .fractal を外したもの） */
+export function registryDisplayName(file: string): string {
+    const base = path.basename(file);
+    return base.endsWith(REGISTRY_EXT) ? base.slice(0, -REGISTRY_EXT.length) : base;
+}
+
+/**
+ * 一覧の sync の欄を書く。書く直前にディスクから読み直して mutate を当てる（notes・ほかの欄はそのまま — 別ウィンドウの変更を潰さない。sync の中の
+ * 知らない欄 — 新しい版が足したもの — もそのまま: 2 回目のレビュー）。読めない・壊れている・version が新しい・読み取り専用のときは書かずに throw
+ */
+export function updateRegistrySync(file: string, mutate: (current: RegistrySync | null) => RegistrySync): NotesRegistryDoc {
+    const r = readRegistry(file);
+    if (!r.ok) { throw new Error(`${path.basename(file)}: ${r.error}`); }
+    const next = mutate(registrySyncOf(r.doc));
+    const raw = (r.doc as Record<string, unknown>).sync;
+    const keep = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const sync = { ...keep, enabled: next.enabled === true, target: next.target === 'gdrive' ? 'gdrive' : 's3', autoSync: next.autoSync === true };
+    const doc: NotesRegistryDoc = { ...r.doc, sync };
     writeRegistryAtomic(file, doc);
     return doc;
 }

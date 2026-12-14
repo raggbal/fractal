@@ -3457,6 +3457,8 @@ var notesFilePanel = (function() {
         if (tabName === 'tools' && bridge.s3GetStatus) bridge.s3GetStatus();
         // spec 20261214-0000-gdrive-sync D6: Google Drive の状態（使えるか・ログイン・アカウント・note の Drive のフォルダ）も
         if (tabName === 'tools' && bridge.gdriveGetStatus) bridge.gdriveGetStatus();
+        // spec 20261214-1335-sync-global-defaults D2・D5: このノートの自動同期の上書きと実効の値・全体の同期先の状態も
+        if (tabName === 'tools' && bridge.syncGetSettings) bridge.syncGetSettings();
     }
 
     /** D2: 検索を投げたら Results タブを出してアクティブにする（Enter と onSearchStart の両方から呼ぶ = 冪等）。 */
@@ -4746,6 +4748,9 @@ var notesFilePanel = (function() {
         // folderMissing = note の Drive のフォルダが見えない・ゴミ箱の中（「つなぎ直す」を出す）
         gdrive: { known: false, available: false, signedIn: false, account: null, folder: null, signingIn: false, signInRequested: false, folderMissing: false, error: '', message: '', messageOk: false },
         autoStatus: null,
+        // spec 20261214-1335-sync-global-defaults D2・D5: host の notesSyncSettings（global = 全体の有効・同期先・自動同期 / note = 同期先・自動同期の
+        // 上書きと実効の値・全体の同期先とそれが使えないわけ・全体の同期先の決まりの中か）。まだ来ていなければ null
+        settings: null,
     };
 
     /** 文の {key} を埋める（$ を含む値でも崩れないように関数で置く） */
@@ -4788,6 +4793,11 @@ var notesFilePanel = (function() {
             el.textContent = i18n.notesS3AutoSyncSyncing || 'Syncing…';
         } else if (state === 'synced') {
             el.textContent = (i18n.notesS3AutoSyncSynced || 'Synced at {time}').replace('{time}', s3AutoSyncTime(st.at));
+            // 閉じている間の同期（起動したとき）で知らせたこと（両方残した・消せなかった — 2026-12-14 のレビュー。中身は title）
+            if (st.detail) {
+                el.title = String(st.detail);
+                el.classList.add('attention');
+            }
         } else if (state === 'failed') {
             el.textContent = i18n.notesS3AutoSyncFailed || 'Sync failed';
             el.title = String(st.reason || '');
@@ -4812,7 +4822,9 @@ var notesFilePanel = (function() {
     window.addEventListener('message', function(e) {
         var d = e.data;
         if (!d) return;
-        if (d.type === 'notesS3AutoSyncStatus') {
+        if (d.type === 'notesSyncSettings') {
+            onSyncSettings(d);
+        } else if (d.type === 'notesS3AutoSyncStatus') {
             // あと N 秒は受け取った時から数える（欄を切り替えて出し直しても数え直さない）
             var st = {};
             for (var k in d) { if (Object.prototype.hasOwnProperty.call(d, k)) st[k] = d[k]; }
@@ -4850,7 +4862,6 @@ var notesFilePanel = (function() {
         var syncBtn = document.getElementById('s3BtnSync');
         var remoteDeleteBtn = document.getElementById('s3BtnRemoteDeleteUpload');
         var localDeleteBtn = document.getElementById('s3BtnLocalDeleteDownload');
-        var openRemoteBtn = document.getElementById('syncOpenRemoteNote');
         var signOutBtn = document.getElementById('gdriveSignOut');
         var on, both;
         if (syncState.view === 'gdrive') {
@@ -4866,10 +4877,12 @@ var notesFilePanel = (function() {
         if (syncBtn) syncBtn.disabled = !on;
         if (remoteDeleteBtn) remoteDeleteBtn.disabled = !both;
         if (localDeleteBtn) localDeleteBtn.disabled = !both;
-        if (openRemoteBtn) openRemoteBtn.disabled = s3Operating;
         if (signOutBtn) signOutBtn.disabled = s3Operating;
         var relinkBtn = document.getElementById('gdriveRelink');
         if (relinkBtn) relinkBtn.disabled = s3Operating;
+        // spec 20261214-1335-sync-global-defaults D5: 全体の同期先に合わせるも、同期の間は押せない
+        var adoptBtn = document.getElementById('syncAdoptGlobal');
+        if (adoptBtn) adoptBtn.disabled = s3Operating;
     }
 
     /** Google Drive の欄（ログイン・アカウント・note の Drive のフォルダ・失敗の文） */
@@ -4929,8 +4942,129 @@ var notesFilePanel = (function() {
         statusEl.className = 's3-status' + (g.error ? ' error' : (text && g.messageOk ? ' ok' : (text ? ' error' : '')));
     }
 
-    /** 同期の欄を出し直す（ラジオ・欄・ボタンの文字と押せるか・自動同期の状態） */
+    // ── spec 20261214-1335-sync-global-defaults D1・D2・D5: このノートの自動同期の上書きと実効の値・全体の同期先（2026-12-14 の改め: 全体 = その
+    //    ノートの Fractal — 文に Fractal の名前を出す。全体の切り替えは置かない — Fractal の設定の画面） ──
+
+    /** 同期先の画面の文（S3 = s3://…/・Drive = マイドライブ › Fractal › <名前> — host の { kind, uri / name }） */
+    function syncLocationText(loc) {
+        if (!loc || typeof loc !== 'object') return '';
+        if (loc.kind === 'gdrive') return syncFill(i18n.notesGDriveFolderPath || 'My Drive › Fractal › {name}', 'name', String(loc.name || ''));
+        return String(loc.uri || '');
+    }
+
+    /**
+     * 保存した同期先の種類（Drive のフォルダがあれば Drive・無ければ S3）。同期先がまだ無く、全体が有効で全体の同期先があれば、その種類（D1 —
+     * その欄を出す: 最初の同期はその同期先で）
+     */
+    function computeStoredSync() {
+        if (syncState.gdrive.folder) return 'gdrive';
+        var st = syncState.settings;
+        if (st && !st.note.hasLocation && !syncState.s3.savedPath && st.global.enabled && st.global.target) {
+            return st.global.target === 'gdrive' ? 'gdrive' : 's3';
+        }
+        return 's3';
+    }
+
+    /** pill の 2 択・3 択（role="radio"）の選んだほう */
+    function setSyncRadio(ids, checkedId) {
+        for (var i = 0; i < ids.length; i++) {
+            var b = document.getElementById(ids[i]);
+            if (b) b.setAttribute('aria-checked', ids[i] === checkedId ? 'true' : 'false');
+        }
+    }
+
+    /** このノートの欄の付け足し（全体の同期先で同期する・全体の同期先に合わせる・自動同期の上書きと実効の値） */
+    function renderSyncNoteDefaults() {
+        var st = syncState.settings;
+        var hint = document.getElementById('syncNoteGlobalHint');
+        var adopt = document.getElementById('syncAdoptGlobal');
+        var effective = document.getElementById('syncNoteAutoEffective');
+        var g = st ? st.global : null;
+        var n = st ? st.note : null;
+        var fractal = g && g.fractal ? g.fractal : '';
+        var text = '';
+        var showAdopt = false;
+        if (g && n && g.enabled && g.target) {
+            if (n.globalProblem && (!n.hasLocation || !n.matchesGlobal)) {
+                // その Fractal の同期先が使えない（バケット未設定・Drive にログインしていない）— 同期しない・わけを出す（D1）
+                text = syncFill(syncFill(i18n.notesSyncGlobalUnavailable || 'The sync location of Fractal “{fractal}” cannot be used now: {reason}', 'reason', String(n.globalProblem)), 'fractal', fractal);
+            } else if (!n.hasLocation) {
+                text = syncFill(syncFill(i18n.notesSyncUsesGlobal || 'This note has no sync location yet. It syncs with the sync location of Fractal “{fractal}”: {location}', 'location', syncLocationText(n.globalLocation)), 'fractal', fractal);
+            } else if (!n.matchesGlobal) {
+                showAdopt = true;
+            }
+        }
+        if (hint) {
+            hint.textContent = text;
+            hint.hidden = !text;
+            hint.classList.toggle('attention', !!(n && n.globalProblem && text));
+        }
+        if (adopt) { adopt.hidden = !showAdopt; adopt.disabled = s3Operating; }
+        var override = n && (n.autoOverride === 'on' || n.autoOverride === 'off') ? n.autoOverride : 'inherit';
+        setSyncRadio(['syncNoteAutoInherit', 'syncNoteAutoOn', 'syncNoteAutoOff'],
+            override === 'on' ? 'syncNoteAutoOn' : override === 'off' ? 'syncNoteAutoOff' : 'syncNoteAutoInherit');
+        if (effective) {
+            var et = '';
+            if (n) {
+                if (n.autoSource === 'note') {
+                    et = n.autoEffective ? (i18n.notesSyncAutoEffectiveOnNote || 'Now on (this note, on this computer)') : (i18n.notesSyncAutoEffectiveOffNote || 'Now off (this note, on this computer)');
+                } else if (n.autoSource === 'global') {
+                    // どの Fractal の設定から来たか
+                    et = syncFill(n.autoEffective ? (i18n.notesSyncAutoEffectiveOnGlobal || 'Now on (Fractal “{fractal}”)') : (i18n.notesSyncAutoEffectiveOffGlobal || 'Now off (Fractal “{fractal}”)'), 'fractal', fractal);
+                } else {
+                    // その Fractal は同期しない設定・どの Fractal にも入っていない
+                    et = fractal ? syncFill(i18n.notesSyncAutoEffectiveOffFractalOff || 'Now off (Fractal “{fractal}” does not sync)', 'fractal', fractal)
+                        : (i18n.notesSyncAutoEffectiveOffNoFractal || 'Now off (this note is not in a Fractal)');
+                }
+            }
+            effective.textContent = et;
+            effective.hidden = !et;
+        }
+        // 実効の自動同期がオンでも、このノートでまだ動かないわけ（同期先が無い・この PC でまだ同期していない — 2026-12-14 のレビュー）
+        var blocked = document.getElementById('syncNoteAutoBlocked');
+        if (blocked) {
+            var why = n && n.autoEffective && st.autoBlocked === 'noLocation' ? (i18n.notesSyncAutoNoLocation || 'this note has no sync location yet — sync it once with the sync button.')
+                : n && n.autoEffective && st.autoBlocked === 'needsFirstSync' ? (i18n.notesSyncAutoNeedsFirstSync || 'this note has not been synced on this computer yet — sync it once with the sync button.')
+                : '';
+            blocked.textContent = why ? syncFill(i18n.notesSyncAutoNotRunning || 'Not running yet: {reason}', 'reason', why) : '';
+            blocked.hidden = !why;
+        }
+    }
+
+    /** host の同期の欄の状態（notesSyncSettings）。最初の状態・保存した同期先の種類が変わったら、その欄を出す（選んだ欄はそのまま） */
+    function onSyncSettings(d) {
+        var first = !syncState.settings;
+        var g = d.global && typeof d.global === 'object' ? d.global : {};
+        var n = d.note && typeof d.note === 'object' ? d.note : {};
+        syncState.settings = {
+            global: {
+                enabled: !!g.enabled,
+                target: g.target === 'gdrive' || g.target === 's3' ? g.target : null,
+                autoSync: !!g.autoSync,
+                // どの Fractal の設定か（名前 — 無ければ Fractal に入っていない）
+                fractal: typeof g.fractal === 'string' ? g.fractal : '',
+            },
+            note: {
+                hasLocation: !!n.hasLocation,
+                location: n.location && typeof n.location === 'object' ? n.location : null,
+                matchesGlobal: !!n.matchesGlobal,
+                autoOverride: n.autoOverride === 'on' || n.autoOverride === 'off' ? n.autoOverride : 'inherit',
+                autoEffective: !!n.autoEffective,
+                autoSource: n.autoSource === 'note' || n.autoSource === 'global' ? n.autoSource : 'off',
+                globalLocation: n.globalLocation && typeof n.globalLocation === 'object' ? n.globalLocation : null,
+                globalProblem: typeof n.globalProblem === 'string' ? n.globalProblem : '',
+            },
+            autoBlocked: d.autoBlocked === 'noLocation' || d.autoBlocked === 'needsFirstSync' ? d.autoBlocked : null,
+        };
+        var prevStored = syncState.stored;
+        syncState.stored = computeStoredSync();
+        if (!syncState.viewChosen && (first || prevStored !== syncState.stored)) { syncState.view = syncState.stored; }
+        renderSync();
+    }
+
+    /** 同期の欄を出し直す（ラジオ・欄・ボタンの文字と押せるか・自動同期の状態・このノートの自動同期と全体の同期先） */
     function renderSync() {
+        renderSyncNoteDefaults();
         var view = syncState.view;
         var s3Btn = document.getElementById('syncTargetS3');
         var gdBtn = document.getElementById('syncTargetGDrive');
@@ -4968,7 +5102,8 @@ var notesFilePanel = (function() {
         // フォルダが見えない（つなぎ直す）は、その失敗の状態が来たときだけ。ほかの状態ではそのまま（フォルダが変わったら外す）
         if (d.folderMissing) { g.folderMissing = true; } else if (!g.folder || g.folder.id !== prevFolderId) { g.folderMissing = false; }
         g.error = typeof d.error === 'string' ? d.error : '';
-        syncState.stored = g.folder ? 'gdrive' : 's3';
+        // 保存した同期先（同期先がまだ無く全体が有効なら全体の同期先の種類 — spec 20261214-1335-sync-global-defaults D1）
+        syncState.stored = computeStoredSync();
         if ((first && !syncState.viewChosen) || hadFolder !== !!g.folder) { syncState.view = syncState.stored; }
         renderSync();
     }
@@ -5040,6 +5175,39 @@ var notesFilePanel = (function() {
             });
         }
 
+        // spec 20261214-1335-sync-global-defaults D2: このノートの自動同期（全体に従う / オン / オフ — この PC だけ。実効の値は host が返す）
+        var noteAutoIds = { syncNoteAutoInherit: 'inherit', syncNoteAutoOn: 'on', syncNoteAutoOff: 'off' };
+        Object.keys(noteAutoIds).forEach(function(id) {
+            var b = document.getElementById(id);
+            if (!b) return;
+            b.addEventListener('click', function() {
+                var st = syncState.settings;
+                if (!st || st.note.autoOverride === noteAutoIds[id]) return;
+                st.note.autoOverride = noteAutoIds[id];
+                renderSync();
+                if (bridge.syncSetAutoOverride) bridge.syncSetAutoOverride(noteAutoIds[id]);
+            });
+        });
+        // D1・D5: 全体の同期先に合わせる（このノートの明示の操作 — 確かめてから。最初の同期と同じ道: 同じ名前の確かめ・基準。前の同期先は消さない）
+        var adoptBtn = document.getElementById('syncAdoptGlobal');
+        if (adoptBtn) {
+            adoptBtn.addEventListener('click', function() {
+                var st = syncState.settings;
+                if (s3Operating || !st || !st.note.hasLocation || st.note.matchesGlobal) return;
+                var where = syncLocationText(st.note.globalLocation);
+                var current = syncLocationText(st.note.location);
+                showS3ConfirmDialog(
+                    i18n.notesSyncAdoptGlobal || 'Use the Default Sync Location',
+                    syncFill(syncFill(i18n.notesSyncAdoptGlobalConfirm || 'This note will sync with {location} instead of {current}. Nothing at {current} is deleted. If a note with this name is already there, Fractal asks first.', 'location', where), 'current', current),
+                    function() {
+                        startOperation('Starting sync...');
+                        if (bridge.syncAdoptGlobal) bridge.syncAdoptGlobal();
+                    },
+                    { confirmLabel: i18n.notesSyncAdopt || 'Switch', danger: false }
+                );
+            });
+        }
+
         // Google Drive: ログイン（ブラウザで Google の画面 — host が 127.0.0.1 の受け口で待つ）・ログアウト（Google に取り消しを送る）・設定
         var signInBtn = document.getElementById('gdriveSignIn');
         var signOutBtn = document.getElementById('gdriveSignOut');
@@ -5083,6 +5251,8 @@ var notesFilePanel = (function() {
                     bridge.s3SaveBucketPath(val);
                     syncState.s3.savedPath = val;
                     updateS3PathHint();
+                    // spec 20261214-1335-sync-global-defaults D5: 同期先ができた — 「全体の同期先で同期します」・「全体の同期先に合わせる」を出し直す
+                    if (bridge.syncGetSettings) bridge.syncGetSettings();
                     if (statusEl) {
                         statusEl.textContent = 'Bucket path saved.';
                         statusEl.className = 's3-status ok';
@@ -5178,14 +5348,8 @@ var notesFilePanel = (function() {
             });
         }
 
-        // D7: S3 / Google Drive にあるノートを開く（いま見ている同期先の Fractal/ の下から — host が一覧を出す）
-        var openRemoteBtn = document.getElementById('syncOpenRemoteNote');
-        if (openRemoteBtn) {
-            openRemoteBtn.addEventListener('click', function() {
-                if (s3Operating) return;
-                if (bridge.openNoteFromRemote) bridge.openNoteFromRemote(syncState.view);
-            });
-        }
+        // 「S3 / Google Drive にあるノートを開く…」は Tools タブから外した（2026-12-14 の決定 — Fractal の道具: Notes の一覧の見出し・コマンド・
+        // デスクトップ版の File のメニュー）
 
         // Progress listener（同期先に共通 — 終わり・失敗・取り消しで押せるように戻す）
         if (bridge.onS3Progress) {

@@ -118,4 +118,20 @@ svg.icon path.fill { fill: currentColor; stroke: none; }
   background: var(--fr-color-bg-panel); border-right: 1px solid var(--fr-color-divider); }
 .empty { flex: 1 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center;
   background: var(--fr-color-bg-app); color: var(--fr-color-text-tertiary); }
+.progress-stack { position: fixed; right: 14px; bottom: 14px; z-index: 20; display: flex; flex-direction: column; gap: 8px; align-items: flex-end;
+  pointer-events: none; }
+.progress-card { pointer-events: auto; box-sizing: border-box; width: 380px; max-width: calc(100vw - 28px); padding: 10px 12px;
+  border-radius: var(--fr-radius-lg); background: var(--fr-color-bg-elevated); color: var(--fr-color-text-primary);
+  border: 1px solid var(--fr-color-border); box-shadow: var(--fr-shadow-3); -webkit-user-select: text; user-select: text; cursor: default; }
+.progress-line { display: flex; align-items: flex-start; gap: 7px; line-height: 1.4; }
+.progress-text { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+.spinner { flex: none; width: 10px; height: 10px; margin-top: 3px; border: 2px solid var(--fr-color-primary-strong); border-right-color: transparent;
+  border-radius: 50%; animation: fr-spin .8s linear infinite; }
+@keyframes fr-spin { to { transform: rotate(360deg); } }
+.progress-buttons { display: flex; justify-content: flex-end; margin-top: 6px; }
+.progress-buttons .button { appearance: none; height: 24px; padding: 0 10px; border-radius: var(--fr-radius-sm); font: inherit; font-size: var(--fr-text-sm);
+  font-weight: 500; cursor: pointer; border: 1px solid var(--fr-color-border-strong); background: var(--fr-color-bg-elevated);
+  color: var(--fr-color-text-primary); }
+.progress-buttons .button:hover { background-image: linear-gradient(var(--fr-color-fill-hover), var(--fr-color-fill-hover)); }
+.progress-buttons .button:disabled { opacity: .6; cursor: default; }
 `;

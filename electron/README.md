@@ -164,9 +164,15 @@ The E2E specs open real windows (they take focus), so they are not part of the n
 
 Out of scope for now (not wired or not verified): translation, drawio in an external editor, auto update, signing,
 Windows. S3 sync and its auto sync (spec 20261211-1506-s3-auto-sync) run the extension's own code with the AWS
-settings of the settings screen (ADRL-0141 — AWS section, also `fractal.s3AutoSync` / `fractal.s3AutoSyncDelay`);
-they are not covered by these E2E specs (the unit tests drive the same provider code; two-machine use is checked
-by hand). Auto sync messages wait until the note is shown in the window you work in (no message box). PDF export is the extension's own (headless Chrome / Edge `--print-to-pdf`, found on the machine);
+settings of the settings screen (ADRL-0141 — AWS section; the auto sync delay `fractal.s3AutoSyncDelay` is in the
+*Sync (S3 / Google Drive)* section; the old `fractal.s3AutoSync` is not shown, not used and not moved — sync and auto
+sync are turned on in the Fractal Settings), and so do File > Sync All Notes / the ⟳ button of the Notes header, the sync at
+startup and the **Fractal Settings** screen — the ⚙ of a Fractal List row and of the Notes header in the sidebar,
+a panel like a note's, closed with ⌘W (spec 20261214-1335-sync-global-defaults); they are not covered by these E2E
+specs (the unit tests drive the same provider code, and one boots the real bundle on the shim to open the Fractal
+Settings from the sidebar model and change them; two-machine use is checked by hand). Auto sync messages wait until
+the note is shown in the window you work in (no message box). While that window shows no note, progress (Sync All
+Notes, with Cancel) is a card in its sidebar page instead of a toast. PDF export is the extension's own (headless Chrome / Edge `--print-to-pdf`, found on the machine);
 it worked once by hand but is not covered by the tests.
 VS Code's standalone .md / .out editors do not exist here: "open in a VS Code tab" opens the item inside its
 note when it can, else with the OS app (spec D6).

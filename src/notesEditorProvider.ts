@@ -44,18 +44,23 @@ import { GoogleDriveAccount, type GoogleDriveStatus } from './gdrive-account';
 import { listDriveNotes, createDriveNoteFolder, getDriveNoteFolder, freeNoteFolderName, driveNoteFolderHasContent, type DriveNoteFolder } from './gdrive-layout';
 import type { DriveApi } from './gdrive-api';
 import { GDriveFolderMissingError } from './gdrive-sync-remote';
-import { readNoteSyncLocation, syncLocationString, parseGDriveLocation, readNoteSyncLocationForPrune, type NoteSyncLocation } from './note-sync-location';
+import { readNoteSyncLocation, syncLocationString, parseGDriveLocation, readNoteSyncLocationForPrune, writeNoteSyncLocation, type NoteSyncLocation } from './note-sync-location';
 import {
     defaultS3BucketPathFor, normalizeS3BucketPath, fractalS3Location, fractalS3Root, fractalS3BucketPath, needsSameNameQuestion, isFreshNoteFolder,
     FRACTAL_ROOT_NAME,
 } from './note-sync-layout';
 import { createS3 } from './shared/s3-sdk-client';
 import type { NewNoteFolderOptions } from './notesFolderProvider';
-import type { NoteSyncTarget, SyncDeps, SyncProgress } from './sync-operations';
+import { RemoteLedgerMissingError, type NoteSyncTarget, type SyncDeps, type SyncProgress } from './sync-operations';
 import { syncProgressText, syncSummaryText, syncSkippedText, syncOverlayTexts, type SyncTexts } from './sync-notices';
 import { pruneSyncBases, defaultSyncBaseRoot, SyncBaseBusyError } from './sync-base';
-import { AutoSyncScheduler, createFsWatch, dirtyDocumentRelPaths, autoSyncPathKey, type AutoSyncNotice, type AutoSyncOutcome, type AutoSyncRunContext, type AutoSyncStatus, type AutoSyncWatchHandle, type HeldDeletes } from './sync-auto';
-import { readAutoSyncSettings } from './s3-auto-sync';
+import { readNoteS3BucketPath } from './s3-sync-base';
+import { AutoSyncScheduler, AUTO_SYNC_DEFAULT_DELAY_SECONDS, createFsWatch, dirtyDocumentRelPaths, autoSyncPathKey, type AutoSyncNotice, type AutoSyncOutcome, type AutoSyncRunContext, type AutoSyncStatus, type AutoSyncWatchHandle, type HeldDeletes } from './sync-auto';
+import {
+    readInterimGlobalSync, asAutoSyncOverride, effectiveAutoSync, effectiveSyncLocation, readAutoSyncOverride, writeAutoSyncOverride, reconcileAutoSyncOverrides,
+    globalSyncLocationFor, hasNoteSyncLocation, matchesGlobalLocation,
+    type GlobalSyncSettings, type GlobalSyncLocation, type EffectiveAutoSync, type SyncTargetKind,
+} from './sync-settings';
 import { awsCredentialSource, awsErrorMessage, readAwsSettings, resolveAwsRegion } from './shared/aws-settings';
 import { awsErrorTexts } from './shared/translate-host';
 import { getTranslateLangs, onDidChangeTranslateLangs } from './shared/translate-langs';
@@ -199,6 +204,8 @@ interface NotesFolderTree {
     getFolders(): string[];
     getAllFolders(): string[];
     getRegistryStates?(): Array<{ error?: string }>;
+    /** 今の登録を globalState と .fractal から読み直したもの（自動同期の上書きの片付け — 無ければ getAllFolders・getRegistryStates） */
+    readRegistrationsFresh?(): { notes: string[]; complete: boolean };
     /** spec 20261214-0000-gdrive-sync D7: 新しい Note のフォルダ（置き場所と名前を聞いて作り、登録する — S3 / Google Drive にあるノートを開く） */
     newNoteFolder?(o: NewNoteFolderOptions): Promise<string | undefined>;
 }
@@ -223,12 +230,66 @@ type SameNameAnswer = 'same' | 'different' | 'cancel';
  *  - requireFresh: 作ったばかりの note に受け取る（Local Delete & Download）— 保存待ちを書き出してから作ったばかりのままかを確かめ、手元を消す
  *    直前にもう一度確かめる（違えば何も消さずに止める）。手元のものは消さずに OS のゴミ箱へ
  *  - onError: 失敗したとき（Drive のフォルダが見えない — 「つなぎ直す」を出す）
+ *  - flushWebview: 画面の保存待ち（webview の debounce）も書き出してから（spec 20261214-1335-sync-global-defaults D6 — すべて同期は画面の
+ *    ボタンを押さないので、画面が送る前の編集を host から書き出させる: ボタンの道は bridge が送る前に書き出す — L-20261105-batch-path-invariants）
+ *  - report: すべて同期の間（D6・2026-12-14 のレビュー）— 確かめ（削除・保存していない文書）にノートの名前を出し、ノートごとの知らせはその場で
+ *    出さずに集める（最後のまとめにノートの名前つきで入れる）
  */
 interface ManualSyncOptions {
     afterSuccess?: () => void;
     sameNote?: boolean;
     requireFresh?: boolean;
     onError?: (err: unknown) => void;
+    flushWebview?: boolean;
+    report?: SyncAllReport;
+}
+
+/** すべて同期の 1 つのノートの知らせの受け口（ノートの名前・集めた知らせ） */
+interface SyncAllReport {
+    name: string;
+    notices: Array<{ level: 'info' | 'warning' | 'error'; text: string }>;
+}
+
+/**
+ * S3 / Drive の同期をはじめるときの付け足し（startS3ManualSync・startGDriveSync — spec 20261214-1335-sync-global-defaults）:
+ *  - adoptGlobal: 全体の同期先での最初の同期・「全体の同期先に合わせる」（D1）— 最後まで同期できたら、その同期先（同じ名前で「別のノート」に
+ *    したら <名前>-N）を outline.note に書く（S3 にするときは Drive のフォルダを外す）
+ *  - flushWebview・report: ManualSyncOptions と同じ（すべて同期）
+ */
+interface StartSyncOptions {
+    adoptGlobal?: boolean;
+    flushWebview?: boolean;
+    report?: SyncAllReport;
+}
+
+/**
+ * すべて同期（D6）の 1 つのノートの結果: synced = 同期した / held = 止めた（削除を止めた・確かめを閉じた — 決めるのを待っている。「同期した」に
+ * 数えない — 2026-12-14 のレビュー）/ skipped = 飛ばした / failed = 失敗 / notRun = すべて同期をやめたので同期していない。details = その
+ * ノートの同期の知らせ（その場では出さず、最後のまとめにノートの名前つきで入れる）
+ */
+export interface SyncAllEntry {
+    note: string;
+    name: string;
+    status: 'synced' | 'held' | 'skipped' | 'failed' | 'notRun';
+    reason?: string;
+    details?: Array<{ level: 'info' | 'warning' | 'error'; text: string }>;
+}
+
+/** 何も送らない sender（開いていないノートの同期 — 画面が無い） */
+const NO_SENDER: NotesSender = { postMessage: () => undefined };
+
+/** 同期の知らせ（すべて同期の間は集める — report。ふだんは VS Code の通知 / デスクトップ版の toast） */
+function tellSync(report: SyncAllReport | undefined, level: 'info' | 'warning' | 'error', text: string): void {
+    if (report) {
+        report.notices.push({ level, text });
+        return;
+    }
+    if (level === 'error') { void vscode.window.showErrorMessage(text); } else if (level === 'warning') { void vscode.window.showWarningMessage(text); } else { void vscode.window.showInformationMessage(text); }
+}
+
+/** すべて同期の間の確かめの文（どのノートの話か — ノートの名前を前に: syncAllAboutNote）。ふだんはそのまま */
+function aboutNote(report: SyncAllReport | undefined, question: string): string {
+    return report ? fillText(t('syncAllAboutNote'), { name: report.name, text: question }) : question;
 }
 
 /** 作ったばかりの note に受け取る前に、その note に書いたものができた（D7 — 何も消さずに止める） */
@@ -348,7 +409,15 @@ export class NotesEditorProvider {
     private getAutoSync(): AutoSyncScheduler {
         if (this.autoSync) { return this.autoSync; }
         const scheduler = new AutoSyncScheduler({
-            settings: () => readAutoSyncSettings((k) => vscode.workspace.getConfiguration('fractal').get(k)),
+            // 秒数（全体で共通）は実効の設定の 1 か所から（globalSyncFor — Tools タブに出す notesSyncSettings と同じ読み方: 2026-12-14 のレビュー。
+            // 前は設定 fractal.s3AutoSyncDelay を直に読んだ — 全体の設定の読み方を差し替えると画面と数え方がずれた）。オン・オフは note ごとの
+            // autoEnabled（下 — enabled は autoEnabled が無いときだけ使われる）
+            settings: (note) => {
+                const g = this.globalSyncFor(note || '');
+                return { enabled: g.enabled && g.autoSync, delaySeconds: g.delaySeconds };
+            },
+            // D2: note ごとのオン・オフ（この PC の実効の自動同期 — ノートの上書き → 全体が有効なら全体の自動同期 → オフ）
+            autoEnabled: (note) => this.effectiveAutoFor(note).on,
             bucketPath: (note) => this.noteSyncLocation(note),
             watch: (note, onChange, onError) => this.watchNoteFolderForAutoSync(note, onChange, onError),
             runAuto: (note, ctx) => this.runBackgroundNoteSync(note, ctx),
@@ -356,9 +425,8 @@ export class NotesEditorProvider {
             // D6: 聞かない（ボタンの無い通知 — デスクトップ版は toast。その note が出ていない間は持っておく — notifyAutoSync）
             notify: (note, n) => this.notifyAutoSync(note, n),
             t,
-            noteLabel: (note) => {
-                try { return this.openPanels.get(note)?.fileManager.getNoteTitle() || path.basename(note); } catch { return path.basename(note); }
-            },
+            // ノートの題（開いていないノートは outline.note から読む — 起動したときの同期のまとめた知らせ・一覧と同じ名前）
+            noteLabel: (note) => this.noteLabelOf(note),
             // 2026-12-11 のレビュー: 同期の基準ができるまで自動同期はしない（最初の同期はボタン — 基準の無い同期は newer-wins）
             established: (note, location) => this.syncTargetFor(note, location).established(),
             texts: (note) => this.syncTextsFor(note),
@@ -369,10 +437,13 @@ export class NotesEditorProvider {
             },
         });
         this.autoSync = scheduler;
-        // D1: 設定を変えたら（オン・オフ・秒数）見張りを張る・やめ、状態を出し直す（秒数は次の数え始めから使う）
+        // D1: 設定を変えたら（オン・オフ・秒数）見張りを張る・やめ、状態を出し直す（秒数は次の数え始めから使う）。spec 20261214-1335-sync-global-defaults:
+        // 開いている Notes の Tools タブの同期の欄（実効の自動同期）も出し直す。既定のバケット（全体の同期先の場所）が変わったときも
         try {
             const sub = vscode.workspace.onDidChangeConfiguration((e) => {
-                if (e.affectsConfiguration('fractal.s3AutoSync') || e.affectsConfiguration('fractal.s3AutoSyncDelay')) { scheduler.refresh(); }
+                const auto = e.affectsConfiguration('fractal.s3AutoSync') || e.affectsConfiguration('fractal.s3AutoSyncDelay');
+                if (auto) { scheduler.refresh(); }
+                if (auto || e.affectsConfiguration('fractal.s3Bucket')) { this.postSyncSettingsToAll(); }
             });
             this.context.subscriptions.push(sub, { dispose: () => scheduler.dispose() });
         } catch (e) {
@@ -464,6 +535,238 @@ export class NotesEditorProvider {
         return readNoteSyncLocation(note)?.kind === 'gdrive' ? GDRIVE_SYNC_TEXTS : S3_SYNC_TEXTS;
     }
 
+    // ────────────────────────────────────────────────
+    // spec 20261214-1335-sync-global-defaults / ADR-0021: 全体の同期の設定（読み方は差し替え口）と、ノートごとの自動同期の上書き（この PC）
+    // ────────────────────────────────────────────────
+
+    /**
+     * 全体の同期の設定の読み方（note ごとに引く）。2026-12-14 の改め: 全体 = そのノートの Fractal（.fractal の sync の欄）— extension がノート →
+     * その Fractal の sync の読み方（sync-settings の fractalGlobalSync）を setGlobalSyncResolver で渡す。渡されていなければ（単体の試験）前の設定の
+     * まま（readInterimGlobalSync — 全体の自動同期 = fractal.s3AutoSync・全体の同期先は無し）。実効の値の決め方（sync-settings.ts）は全体の設定を
+     * 引数で受けるので、どこから読むかが変わっても変わらない
+     */
+    private globalSyncResolver: (note: string, fractal?: string) => GlobalSyncSettings =
+        () => readInterimGlobalSync((k) => vscode.workspace.getConfiguration('fractal').get(k));
+
+    /**
+     * 全体の同期の設定の読み方を差し替える（extension — ノート → その Fractal の sync・unit）。開いている note の自動同期と同期の欄を出し直す。
+     * fractal = その Fractal の設定で（Fractal の設定の画面のすべて同期 — そのノートがその Fractal に入っていれば: 2 回目のレビュー 7）
+     */
+    public setGlobalSyncResolver(resolver: (note: string, fractal?: string) => GlobalSyncSettings): void {
+        this.globalSyncResolver = resolver;
+        this.onGlobalSyncChanged();
+    }
+
+    /** 全体の同期の設定が変わった（設定・差し替え — 読み方の持ち主が呼ぶ）: 自動同期の見張りと、開いている Notes の同期の欄を出し直す */
+    public onGlobalSyncChanged(): void {
+        try { this.autoSync?.refresh(); } catch { /* 状態は次の変更で出る */ }
+        this.postSyncSettingsToAll();
+    }
+
+    /** その note の全体の同期の設定（fractal = その Fractal の設定で。読めなければ使わない側 — 全体を使っていない） */
+    private globalSyncFor(note: string, fractal?: string): GlobalSyncSettings {
+        try {
+            return fractal ? this.globalSyncResolver(note, fractal) : this.globalSyncResolver(note);
+        } catch (e) {
+            console.warn('[Notes] could not read the sync settings for all notes:', e);
+            return { enabled: false, target: null, autoSync: false, delaySeconds: AUTO_SYNC_DEFAULT_DELAY_SECONDS };
+        }
+    }
+
+    /** その note の実効の自動同期（D2 — この PC: ノートの上書き（globalState）→ 全体が有効なら全体の自動同期 → オフ） */
+    private effectiveAutoFor(note: string): EffectiveAutoSync {
+        return effectiveAutoSync(readAutoSyncOverride(this.context.globalState, note), this.globalSyncFor(note));
+    }
+
+    /** その note の全体の同期先（D1 — S3 = 既定のバケットの Fractal/<名前>・Drive = マイドライブの Fractal/<名前>） */
+    private globalLocationOf(note: string, target: SyncTargetKind): GlobalSyncLocation {
+        return globalSyncLocationFor(target, note, vscode.workspace.getConfiguration('fractal').get('s3Bucket'), (bp) => s3SyncBaseEstablished(note, bp));
+    }
+
+    /**
+     * 全体の同期先が今は使えないわけ（画面の文 — D1: 使えなければ同期せず、わけを出す）。S3 = 既定のバケットが無い・フォルダの名前が使えない /
+     * Drive = この版で使えない・ログインしていない・フォルダの名前が使えない。使えるなら null
+     */
+    private async globalLocationProblem(loc: GlobalSyncLocation): Promise<string | null> {
+        if (!loc.usable) { return t(loc.problem === 'noBucket' ? 'syncGlobalNoBucket' : 'syncGlobalBadName'); }
+        if (loc.kind !== 'gdrive') { return null; }
+        const problem = this.googleDrive().problem();
+        if (problem) { return problem; }
+        try {
+            return (await this.googleDrive().status()).signedIn ? null : t('gdriveNeedsSignIn');
+        } catch {
+            return t('gdriveNeedsSignIn');
+        }
+    }
+
+    /**
+     * Tools タブで S3 の同期を押した note が、全体の同期先での最初の同期か（D1 — 同期先を持たない・全体が有効で同期先が S3・入力欄のパスが
+     * 全体の同期先）。そうなら最後まで同期できたら、そのパスをノートに書く（ほかのパスは今までどおり「保存」で決める — ADR-0017）
+     */
+    private isGlobalFirstS3Sync(folderPath: string, bucketPath: string): boolean {
+        if (hasNoteSyncLocation(readNoteSyncLocation(folderPath))) { return false; }
+        const global = this.globalSyncFor(folderPath);
+        if (!global.enabled || global.target !== 's3') { return false; }
+        const loc = this.globalLocationOf(folderPath, 's3');
+        return loc.usable && loc.kind === 's3' && normalizeS3BucketPath(loc.bucketPath) === normalizeS3BucketPath(bucketPath);
+    }
+
+    /** 同期先の画面に出す形（S3 = s3://…/ の URI・Drive = フォルダの名前 — 画面が「マイドライブ › Fractal › <名前>」にする） */
+    private static locationView(loc: NoteSyncLocation): { kind: 's3'; uri: string } | { kind: 'gdrive'; name: string } {
+        return loc.kind === 's3' ? { kind: 's3', uri: `s3://${normalizeS3BucketPath(loc.bucketPath)}/` } : { kind: 'gdrive', name: loc.folder.name };
+    }
+
+    /**
+     * Tools タブの同期の欄の「このノート」の状態（notesSyncSettings — D5）: 全体（有効・同期先・自動同期・秒数）と、このノート（同期先・
+     * 自動同期の上書きと実効の値・全体の同期先とそれが使えないわけ・全体の同期先の決まりの中か）
+     */
+    private async syncSettingsMessage(folderPath: string): Promise<Record<string, unknown>> {
+        const cfg = vscode.workspace.getConfiguration('fractal');
+        const global = this.globalSyncFor(folderPath);
+        const override = readAutoSyncOverride(this.context.globalState, folderPath);
+        const auto = effectiveAutoSync(override, global);
+        const noteLoc = readNoteSyncLocation(folderPath);
+        const has = hasNoteSyncLocation(noteLoc);
+        const gl = global.enabled && global.target ? this.globalLocationOf(folderPath, global.target) : null;
+        const problem = gl ? await this.globalLocationProblem(gl) : null;
+        return {
+            type: 'notesSyncSettings',
+            // 実効の自動同期がオンでも、まだ動かないわけ（2026-12-14 のレビュー: 「今はオン」だけでは本当の様子が分からない）
+            autoBlocked: auto.on ? this.autoSyncBlockedReason(folderPath) : null,
+            // どの Fractal の設定か（2026-12-14 の改め — 画面に「Fractal「<名前>」」と出す。無ければ Fractal に入っていない）
+            global: { enabled: global.enabled, target: global.target, autoSync: global.autoSync, delaySeconds: global.delaySeconds, fractal: global.fractal ? global.fractal.name : null },
+            note: {
+                hasLocation: has,
+                location: has && noteLoc ? NotesEditorProvider.locationView(noteLoc) : null,
+                matchesGlobal: has && noteLoc && global.target ? matchesGlobalLocation(noteLoc, global.target, cfg.get('s3Bucket')) : false,
+                autoOverride: override,
+                autoEffective: auto.on,
+                autoSource: auto.source,
+                globalLocation: !gl ? null : gl.usable
+                    ? (gl.kind === 's3' ? { kind: 's3', uri: `s3://${normalizeS3BucketPath(gl.bucketPath)}/` } : { kind: 'gdrive', name: gl.name })
+                    : { kind: gl.kind },
+                globalProblem: problem || '',
+            },
+        };
+    }
+
+    /**
+     * 自動同期がオンでも、このノートでまだ動かないわけ（noLocation = 同期先が無い — 最初の同期で決まる / needsFirstSync = この PC でまだ一度も
+     * 最後まで同期していない — 自動同期は最初の同期のあとから: ADR-0019）。動けるなら null
+     */
+    private autoSyncBlockedReason(folderPath: string): 'noLocation' | 'needsFirstSync' | null {
+        const location = this.noteSyncLocation(folderPath);
+        if (!location) { return 'noLocation'; }
+        let established = false;
+        try { established = this.syncTargetFor(folderPath, location).established(); } catch { established = false; }
+        return established ? null : 'needsFirstSync';
+    }
+
+    /** その note の Tools タブへ同期の欄の状態を出す（sender が無ければ開いている panel へ — 無ければ何もしない） */
+    private async postSyncSettings(folderPath: string, sender?: NotesSender): Promise<void> {
+        const entry = this.openPanels.get(folderPath);
+        const to: NotesSender | null = sender || (entry ? { postMessage: entry.postMessage } : null);
+        if (!to) { return; }
+        let msg: Record<string, unknown>;
+        try {
+            msg = await this.syncSettingsMessage(folderPath);
+        } catch (e) {
+            console.warn('[Notes] could not read the sync settings:', e);
+            return;
+        }
+        try { to.postMessage(msg); } catch { /* 閉じた panel */ }
+    }
+
+    /** 開いている全部の Notes の同期の欄を出し直す（全体の設定・既定のバケット・Drive のログインが変わった） */
+    private postSyncSettingsToAll(): void {
+        for (const folderPath of Array.from(this.openPanels.keys())) { void this.postSyncSettings(folderPath); }
+    }
+
+    /**
+     * 同期先を書いた・外した note の Tools タブの同期の欄（S3 のパス・Drive のフォルダ・このノート）を出し直す（開いていなければ何もしない —
+     * 全体の同期先での最初の同期・全体の同期先に合わせる・受け取ったノート）
+     */
+    private refreshSyncPanel(folderPath: string): void {
+        const entry = this.openPanels.get(folderPath);
+        if (!entry) { return; }
+        const sender: NotesSender = { postMessage: entry.postMessage };
+        try { this.postS3Status(folderPath, sender, entry.fileManager); } catch (e) { console.warn('[Notes] could not post the S3 status:', e); }
+        void this.postGDriveStatus(sender, entry.fileManager);
+        void this.postSyncSettings(folderPath, sender);
+    }
+
+    /** D2: ノートごとの自動同期の上書き（全体に従う / オン / オフ — この PC の globalState だけ。outline.note に書かない・ほかの PC に届かない） */
+    private async setAutoOverride(folderPath: string, value: unknown): Promise<void> {
+        try {
+            // そのノートの今の同期先も覚える（フォルダを動かした・名前を変えたノートの上書きを見つける — reconcileSyncOverrides）
+            await writeAutoSyncOverride(this.context.globalState, folderPath, asAutoSyncOverride(value), this.noteSyncLocation(folderPath));
+        } catch (e) {
+            console.warn('[Notes] could not save the auto sync choice of the note:', e);
+        }
+        try { this.autoSync?.refresh(folderPath); } catch { /* 状態は次の変更で出る */ }
+        await this.postSyncSettings(folderPath);
+    }
+
+    /** 走っている・次に走る上書きの片付け（続けて呼ばれたら 1 回にまとめる） */
+    private overrideReconcile: Promise<void> | null = null;
+    private overrideReconcileAgain = false;
+    /** この窓で前に片付けたときの登録（null = まだ — 一覧から外したとは読まない: 2 回目のレビュー） */
+    private overrideRegistered: string[] | null = null;
+
+    /**
+     * 登録が変わった（extension が Notes の一覧の変更・起動したときに呼ぶ）: この窓で一覧から外すのを見たノート（前に片付けたときの登録との差）と
+     * フォルダが無くなったノートの自動同期の上書きを消し、フォルダを動かした・名前を変えたノートの上書きは同じ同期先のノートへ移す（sync-settings の
+     * reconcileAutoSyncOverrides）。一覧に入っていない（一覧に足さずに開いた）ノート・開いているノートの上書きは消さない。登録は片付けの前に
+     * globalState と .fractal から読み直す（ほかの窓が足した一覧 — 2 回目のレビュー）。すべての一覧を読めないときは何もしない。消した・移した
+     * 鍵のノートが開いていれば、Tools タブと自動同期を出し直す
+     */
+    public reconcileSyncOverrides(): Promise<void> {
+        if (this.overrideReconcile) {
+            this.overrideReconcileAgain = true;
+            return this.overrideReconcile;
+        }
+        const run = async (): Promise<void> => {
+            do {
+                this.overrideReconcileAgain = false;
+                const fp = this.folderProvider;
+                if (!fp) { return; }
+                let registered: string[];
+                let complete: boolean;
+                if (fp.readRegistrationsFresh) {
+                    const fresh = fp.readRegistrationsFresh();
+                    registered = fresh.notes;
+                    complete = fresh.complete;
+                } else {
+                    const states = fp.getRegistryStates?.();
+                    registered = fp.getAllFolders();
+                    // 一覧が 1 つも無い（読み込む前を含む）・読めない一覧がある — 登録が分からない（消さない）
+                    complete = !!states && states.length > 0 && states.every((st) => !st.error);
+                }
+                try {
+                    const r = await reconcileAutoSyncOverrides(this.context.globalState, {
+                        registered,
+                        previous: this.overrideRegistered,
+                        complete,
+                        open: Array.from(this.openPanels.keys()),
+                        exists: (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
+                        locationOf: (p) => this.noteSyncLocation(p),
+                    });
+                    if (r.registered) { this.overrideRegistered = r.registered; }
+                    const touched = new Set<string>([...r.removed, ...r.moved.flatMap((m) => [m.from, m.to])]);
+                    for (const note of Array.from(this.openPanels.keys())) {
+                        if (!touched.has(path.resolve(note))) { continue; }
+                        try { this.autoSync?.refresh(note); } catch { /* 状態は次の変更で出る */ }
+                        void this.postSyncSettings(note);
+                    }
+                } catch (e) {
+                    console.warn('[Notes] could not tidy the auto sync choices of the notes:', e);
+                }
+            } while (this.overrideReconcileAgain);
+        };
+        this.overrideReconcile = run().finally(() => { this.overrideReconcile = null; });
+        return this.overrideReconcile;
+    }
+
     /** spec 20261214-0000-gdrive-sync D1・D2: Google Drive のログインの状態（extension が 1 つ作って渡す — 渡されなければここで作る） */
     private gdrive: GoogleDriveAccount | null = null;
 
@@ -486,6 +789,8 @@ export class NotesEditorProvider {
         try {
             this.context.subscriptions.push(account.onDidChange(() => {
                 for (const entry of this.openPanels.values()) { void this.postGDriveStatus({ postMessage: entry.postMessage }, entry.fileManager); }
+                // spec 20261214-1335-sync-global-defaults D1: 全体の同期先が Drive なら、使えるか（ログイン）も変わる
+                this.postSyncSettingsToAll();
             }));
         } catch (e) {
             console.warn('[Notes] Google Drive: could not watch the sign-in:', e);
@@ -498,6 +803,8 @@ export class NotesEditorProvider {
      * この panel が押したログインが終わった — 画面は押したときに立てた「待っている」を外す）
      */
     private async postGDriveStatus(sender: NotesSender, fileManager: NotesFileManager, error?: string, extra: { folderMissing?: boolean; signInFinished?: boolean } = {}): Promise<void> {
+        // 開いていないノート（すべて同期 — 画面が無い）: 出す先が無い。その台帳も読まない（NotesFileManager の読み込みは台帳を書き直すことがある）
+        if (sender === NO_SENDER) { return; }
         let st: GoogleDriveStatus;
         try {
             st = await this.googleDrive().status();
@@ -512,6 +819,16 @@ export class NotesEditorProvider {
                 ...(extra.folderMissing ? { folderMissing: true } : {}), ...(extra.signInFinished ? { signInFinished: true } : {}),
             });
         } catch { /* 閉じた panel */ }
+    }
+
+    /**
+     * note の Drive のフォルダ（同期先）。開いている note はその panel の NotesFileManager から、開いていないノート（すべて同期）は outline.note を
+     * 読むだけ（readNoteSyncLocation — S3 と同じ。NotesFileManager で読み込むと、同期の前に台帳を書き直すことがある: 2026-12-14 のレビュー）
+     */
+    private driveFolderOf(folderPath: string, fileManager: NotesFileManager): { id: string; name: string } | undefined {
+        if (this.openPanels.get(folderPath)?.fileManager === fileManager) { return fileManager.getGoogleDriveFolder(); }
+        const loc = readNoteSyncLocation(folderPath);
+        return loc && loc.kind === 'gdrive' ? { id: loc.folder.id, name: loc.folder.name } : undefined;
     }
 
     /** Drive の操作の失敗を画面の状態にも出す（note の Drive のフォルダが見えない・ゴミ箱の中なら「つなぎ直す」— 2026-12-14 のレビュー） */
@@ -535,22 +852,25 @@ export class NotesEditorProvider {
         }
     }
 
-    /** Drive の手動の操作（note の Drive のフォルダで — 道は S3 と同じ runManualNoteSync。フォルダが無ければ知らせて止める） */
+    /**
+     * Drive の手動の操作（note の Drive のフォルダで — 道は S3 と同じ runManualNoteSync。フォルダが無ければ知らせて止める）。終わったら
+     * その結果（すべて同期が数える — spec 20261214-1335-sync-global-defaults D6）
+     */
     private runGDriveManual(
         op: 'sync' | 'remoteDeleteAndUpload' | 'localDeleteAndDownload',
         sender: NotesSender,
         fileManager: NotesFileManager,
         folderPath: string,
         opts: ManualSyncOptions = {},
-    ): void {
-        const folder = fileManager.getGoogleDriveFolder();
+    ): Promise<AutoSyncOutcome> {
+        const folder = this.driveFolderOf(folderPath, fileManager);
         if (!folder) {
             const message = t('gdriveNotLinked');
-            void vscode.window.showErrorMessage(message);
+            tellSync(opts.report, 'error', message);
             sender.postMessage({ type: 'notesS3Progress', phase: 'error', message });
-            return;
+            return Promise.resolve({ status: 'failed', reason: message });
         }
-        this.runManualNoteSync(op, GDRIVE_SYNC_TEXTS, () => this.gdriveSyncTarget(folder.id, folderPath), sender, fileManager, folderPath,
+        return this.runManualNoteSync(op, GDRIVE_SYNC_TEXTS, () => this.gdriveSyncTarget(folder.id, folderPath), sender, fileManager, folderPath,
             { ...opts, onError: opts.onError || this.gdriveFailureToStatus(sender, fileManager) });
     }
 
@@ -558,6 +878,8 @@ export class NotesEditorProvider {
     private linkGDriveFolder(fileManager: NotesFileManager, folderPath: string, folder: { id: string; name: string } | null): void {
         fileManager.saveGoogleDriveFolder(folder);
         try { this.autoSync?.refresh(folderPath); } catch { /* 状態は次の変更で出る */ }
+        // spec 20261214-1335-sync-global-defaults D5: このノートの同期先が変わった — 「全体の同期先で同期します」・「全体の同期先に合わせる」を出し直す
+        void this.postSyncSettings(folderPath);
     }
 
     /** Drive の口を使う操作（失敗は Drive の文で状態に添えて返す） */
@@ -617,9 +939,11 @@ export class NotesEditorProvider {
      * 聞く — 2026-12-14 のレビュー）: 同じノート → 作ったばかりで中身の無い note なら受け取る（Local Delete & Download — 受け取った note の
      * 同期先はそのパスにする）・中身があれば基準を空のまま「同期した」にして混ぜる（sameNote — newer-wins にしない）/ 別のノート → `<名前>-2` の
      * 空いている名前で同期する（入力欄もそのパスにする — notesS3UseBucketPath。保存しない — 開き直すと既定の同期先がそのパスになる:
-     * defaultS3BucketPathFor。保存したパスがほかの端末の別のノートの場所だったときだけ、同期できたら <名前>-2 に書き換える）
+     * defaultS3BucketPathFor。保存したパスがほかの端末の別のノートの場所だったときだけ、同期できたら <名前>-2 に書き換える）。
+     * spec 20261214-1335-sync-global-defaults: start.adoptGlobal = 全体の同期先での最初の同期・全体の同期先に合わせる（D1 — 最後まで同期できたら、
+     * 使った同期先をノートに書く）・start.flushWebview = すべて同期（D6 — 画面の保存待ちも書き出す）。終わったら結果を返す（すべて同期が数える）
      */
-    private async startS3ManualSync(bucketPath: string, sender: NotesSender, fileManager: NotesFileManager, folderPath: string): Promise<void> {
+    private async startS3ManualSync(bucketPath: string, sender: NotesSender, fileManager: NotesFileManager, folderPath: string, start: StartSyncOptions = {}): Promise<AutoSyncOutcome> {
         let use = bucketPath;
         let op: 'sync' | 'localDeleteAndDownload' = 'sync';
         let opts: ManualSyncOptions = {};
@@ -640,12 +964,13 @@ export class NotesEditorProvider {
                         const answer = await this.askSameName({ kind: 's3', name: loc.name, next, fresh, location: `s3://${normalizeS3BucketPath(bucketPath)}/` });
                         if (answer === 'cancel') {
                             try { sender.postMessage({ type: 'notesS3Progress', phase: 'cancelled', message: '' }); } catch { /* 閉じた panel */ }
-                            return;
+                            return { status: 'cancelled' };
                         }
                         if (answer === 'different') {
                             use = fractalS3BucketPath(loc, next);
                             try { sender.postMessage({ type: 'notesS3UseBucketPath', bucketPath: use }); } catch { /* 閉じた panel */ }
-                            if (normalizeS3BucketPath(fileManager.getS3BucketPath()) === normalizeS3BucketPath(bucketPath)) {
+                            // 保存したパスは outline.note から読む（開いていないノートでも — すべて同期: 台帳を読み込まない）
+                            if (normalizeS3BucketPath(readNoteS3BucketPath(folderPath) || '') === normalizeS3BucketPath(bucketPath)) {
                                 // 保存したパスがほかの端末の別のノートの場所（既定のパスを「保存」しただけ）— 同期できたら <名前>-2 に書き換える
                                 // （そのままだと自動同期・ほかの端末がほかのノートの場所を使い続ける）
                                 const target = use;
@@ -663,12 +988,19 @@ export class NotesEditorProvider {
             } catch (e) {
                 const message = first.errorText(e);
                 try { sender.postMessage({ type: 'notesS3Progress', phase: 'error', message }); } catch { /* 閉じた panel */ }
-                void vscode.window.showErrorMessage(message);
-                return;
+                tellSync(start.report, 'error', message);
+                return { status: 'failed', reason: message };
             }
         }
         const finalPath = use;
-        this.runManualNoteSync(op, S3_SYNC_TEXTS, () => this.s3SyncTarget(finalPath, folderPath), sender, fileManager, folderPath, opts);
+        if (start.adoptGlobal) {
+            // D1: 全体の同期先での最初の同期・全体の同期先に合わせる — 最後まで同期できたら、使った同期先（同じ名前で「別のノート」にしたら
+            // <名前>-N）をノートに書く（Drive のフォルダは外す — 1 つの note の同期先は 1 つ。以後は全体を変えても動かない）
+            opts = { ...opts, afterSuccess: () => this.saveNoteSyncLocationOf(folderPath, { kind: 's3', bucketPath: finalPath }) };
+        }
+        if (start.flushWebview) { opts = { ...opts, flushWebview: true }; }
+        if (start.report) { opts = { ...opts, report: start.report }; }
+        return this.runManualNoteSync(op, S3_SYNC_TEXTS, () => this.s3SyncTarget(finalPath, folderPath), sender, fileManager, folderPath, opts);
     }
 
     /**
@@ -678,31 +1010,40 @@ export class NotesEditorProvider {
      * して混ぜる）/ 別のノート → <名前>-2 を作る。前に同期した（基準がある）・空の同じ名前のフォルダは聞かずに使う。note が Drive のフォルダを
      * 持っていても、このコンピューターで一度も最後まで同期していなくて中身があれば同じように聞く（2026-12-14 のレビュー: 前は聞かずに基準の無い
      * 同期をした — 受け取りが途中で止まった note・作ったばかりの note が相手の目次を上書きした）。
-     * 同じノートのフォルダは、同期（受け取る）が終わってから outline.note に書く — 先に書くと、手元の outline.note が書き換わる。作ったフォルダ
-     * （まだ空）は先に書く（やり直しで <名前>-3 を作らない）
+     * Drive のフォルダは、S3 と同じく最後まで同期できたら outline.note に書く（失敗したら書かない — 2 回目のレビュー 6。前は作ったフォルダを
+     * 同期の前に書き、開いていないノートでは NotesFileManager の読み込みが台帳を書き直した）。止まったあとのやり直しは、中身の無い同じ名前の
+     * フォルダなら聞かずに使い、途中まで入っていれば同じ名前の確かめ（同じノート → 混ぜる）。
+     * spec 20261214-1335-sync-global-defaults: 全体の同期先（Drive）での最初の同期・全体の同期先に合わせるもこの道（D1 — 同期先を書くのは上と
+     * 同じ時）。start.flushWebview = すべて同期（D6 — 画面の保存待ちも書き出す）。終わったら結果を返す（すべて同期が数える）
      */
-    private async startGDriveSync(sender: NotesSender, fileManager: NotesFileManager, folderPath: string): Promise<void> {
-        const linked = fileManager.getGoogleDriveFolder();
+    private async startGDriveSync(sender: NotesSender, fileManager: NotesFileManager, folderPath: string, start: StartSyncOptions = {}): Promise<AutoSyncOutcome> {
+        const flush: ManualSyncOptions = { ...(start.flushWebview ? { flushWebview: true } : {}), ...(start.report ? { report: start.report } : {}) };
+        const linked = this.driveFolderOf(folderPath, fileManager);
         if (linked && gdriveSyncBaseEstablished(folderPath, linked.id)) {
-            this.runGDriveManual('sync', sender, fileManager, folderPath);
-            return;
+            return this.runGDriveManual('sync', sender, fileManager, folderPath, flush);
         }
-        const fail = async (e: unknown) => {
+        const fail = async (e: unknown): Promise<AutoSyncOutcome> => {
             const message = gdriveErrorText(e, t);
             try { sender.postMessage({ type: 'notesS3Progress', phase: 'error', message }); } catch { /* 閉じた panel */ }
             await this.postGDriveStatus(sender, fileManager, message, { folderMissing: e instanceof GDriveFolderMissingError });
+            return { status: 'failed', reason: message };
         };
         const problem = this.googleDrive().problem();
         if (problem) {
             try { sender.postMessage({ type: 'notesS3Progress', phase: 'error', message: problem }); } catch { /* 閉じた panel */ }
             await this.postGDriveStatus(sender, fileManager, problem);
-            return;
+            return { status: 'failed', reason: problem };
         }
         const name = path.basename(folderPath);
         let folder: { id: string; name: string };
         let op: 'sync' | 'localDeleteAndDownload' = 'sync';
         let opts: ManualSyncOptions = {};
         let linkNow = false;
+        // 最後まで同期できたら Drive のフォルダを outline.note に書く（開いていないノートは同期先の欄だけ — saveNoteSyncLocationOf）
+        const linkAfter = (f: { id: string; name: string }) => () => {
+            this.saveNoteSyncLocationOf(folderPath, { kind: 'gdrive', folder: f });
+            void this.postGDriveStatus(sender, fileManager);
+        };
         try {
             const api: DriveApi = await this.googleDrive().api();
             // 聞く相手（同じ名前のノートのフォルダ・この note が持っているフォルダ）— 無ければ聞かずに同期する
@@ -710,8 +1051,7 @@ export class NotesEditorProvider {
             let notes: DriveNoteFolder[] | null = null;
             if (linked) {
                 if (!(await driveNoteFolderHasContent(api, linked.id))) {
-                    this.runGDriveManual('sync', sender, fileManager, folderPath);
-                    return;
+                    return this.runGDriveManual('sync', sender, fileManager, folderPath, flush);
                 }
                 candidate = linked;
                 folder = linked;
@@ -740,14 +1080,10 @@ export class NotesEditorProvider {
                 const answer = await this.askSameName({ kind: 'gdrive', name: candidate.name || name, next, fresh, location: '' });
                 if (answer === 'cancel') {
                     try { sender.postMessage({ type: 'notesS3Progress', phase: 'cancelled', message: '' }); } catch { /* 閉じた panel */ }
-                    return;
+                    return { status: 'cancelled' };
                 }
                 if (answer === 'same') {
-                    const sameFolder = candidate;
-                    const link = linked ? undefined : () => {
-                        this.saveNoteSyncLocationOf(folderPath, { kind: 'gdrive', folder: sameFolder });
-                        void this.postGDriveStatus(sender, fileManager);
-                    };
+                    const link = linked ? undefined : linkAfter(candidate);
                     if (fresh) {
                         op = 'localDeleteAndDownload';
                         opts = { requireFresh: true, afterSuccess: link };
@@ -761,16 +1097,12 @@ export class NotesEditorProvider {
                 }
             }
         } catch (e) {
-            await fail(e);
-            return;
+            return fail(e);
         }
-        if (linkNow) {
-            this.linkGDriveFolder(fileManager, folderPath, folder);
-            await this.postGDriveStatus(sender, fileManager);
-        }
+        if (linkNow) { opts = { ...opts, afterSuccess: linkAfter(folder) }; }
         const target = folder;
-        this.runManualNoteSync(op, GDRIVE_SYNC_TEXTS, () => this.gdriveSyncTarget(target.id, folderPath), sender, fileManager, folderPath,
-            { ...opts, onError: this.gdriveFailureToStatus(sender, fileManager) });
+        return this.runManualNoteSync(op, GDRIVE_SYNC_TEXTS, () => this.gdriveSyncTarget(target.id, folderPath), sender, fileManager, folderPath,
+            { ...opts, ...flush, onError: this.gdriveFailureToStatus(sender, fileManager) });
     }
 
     /**
@@ -802,13 +1134,14 @@ export class NotesEditorProvider {
     /**
      * note の同期先を outline.note に書く（D7 — 受け取ったノート・同じノートとして同期したノート。今と同じなら書かない）。S3 にするときは Drive の
      * フォルダを外す（1 つの note の同期先は 1 つ — D4）。開いている note はその panel の NotesFileManager で（ディスクから読み直してから）、
-     * 開いていなければ正典の NotesFileManager を作って書く。自動同期は同期先を読み直す
+     * 開いていなければ同期先の欄だけを書く（note-sync-location の writeNoteSyncLocation — ほかの欄は触らない: 2 回目のレビュー 6。前は
+     * NotesFileManager を作り、その読み込みが台帳を書き直した）。自動同期は同期先を読み直す
      */
     private saveNoteSyncLocationOf(folderPath: string, loc: NoteSyncLocation): void {
         const entry = this.openPanels.get(folderPath);
-        const fm = entry ? entry.fileManager : new NotesFileManager(folderPath);
-        try {
-            if (entry) { fm.invalidateStructureCache(); }
+        if (entry) {
+            const fm = entry.fileManager;
+            fm.invalidateStructureCache();
             if (loc.kind === 's3') {
                 if (normalizeS3BucketPath(fm.getS3BucketPath()) !== normalizeS3BucketPath(loc.bucketPath)) { fm.saveS3BucketPath(loc.bucketPath); }
                 if (fm.getGoogleDriveFolder()) { fm.saveGoogleDriveFolder(null); }
@@ -816,15 +1149,36 @@ export class NotesEditorProvider {
                 const cur = fm.getGoogleDriveFolder();
                 if (!cur || cur.id !== loc.folder.id || cur.name !== loc.folder.name) { fm.saveGoogleDriveFolder(loc.folder); }
             }
-        } finally {
-            if (!entry) { try { fm.dispose(); } catch { /* 片付けだけ */ } }
+        } else {
+            writeNoteSyncLocation(folderPath, loc);
         }
         try { this.autoSync?.refresh(folderPath); } catch { /* 状態は次の変更で出る */ }
+        // spec 20261214-1335-sync-global-defaults D5: 開いている note の Tools タブの同期の欄（S3 のパス・Drive のフォルダ・このノートの欄）を出し直す
+        this.refreshSyncPanel(folderPath);
     }
 
     /** 同期先の設定を開く（S3 = 既定のバケット・Drive = 自分のクライアント。デスクトップ版は設定の画面のその欄） */
     private openSyncSettings(kind: 's3' | 'gdrive'): void {
         void vscode.commands.executeCommand('workbench.action.openSettings', kind === 'gdrive' ? 'fractal.googleDrive.clientId' : 'fractal.s3Bucket');
+    }
+
+    /** S3 の欄の状態を画面へ（notesS3Status — 保存したパス・既定の同期先・認証・リージョン） */
+    private postS3Status(folderPath: string, sender: NotesSender, fileManager: NotesFileManager): void {
+        // 認証: 設定のキー / AWS CLI と同じ探し方（キーが空）/ 設定のまちがい（キーが片方だけ）。ADRL-0141
+        const cfg = vscode.workspace.getConfiguration('fractal');
+        const aws = readAwsSettings((k) => cfg.get(k));
+        const credentialSource = awsCredentialSource(aws);
+        sender.postMessage({
+            type: 'notesS3Status',
+            // 保存したパス（そのまま — 今のパスは動かさない: D7）
+            bucketPath: fileManager.getS3BucketPath() || '',
+            // spec 20261214-0000-gdrive-sync D7: 同期先の無い note の既定（<既定のバケット>/Fractal/<ノートのフォルダ名> — 設定 fractal.s3Bucket。
+            // 同じ名前のノートで「別のノート」を選んで最後まで同期した <名前>-N があればそれ — 2026-12-14 のレビュー）
+            defaultBucketPath: defaultS3BucketPathFor(cfg.get('s3Bucket'), folderPath, (bp) => s3SyncBaseEstablished(folderPath, bp)),
+            credentialSource,
+            hasCredentials: credentialSource !== 'invalid',
+            region: resolveAwsRegion(aws.region),
+        });
     }
 
     /** 登録したノートのうち、その同期先を持つもの（このコンピューターにもうある — D7。except は数えない） */
@@ -936,20 +1290,25 @@ export class NotesEditorProvider {
     }
 
     /**
-     * 「S3 / Google Drive にあるノートを開く」（D7 — コマンド fractal.openNoteFromRemote・Notes の一覧の見出し・Tools タブ）。既定のバケットの
-     * `Fractal/` の下・マイドライブの `Fractal/` の下のノートから選び、新しいノート（もうある中身の無いフォルダでもよい — 登録する）か、作ったばかりで
-     * 中身の無いこのノート（Tools タブから — from）に受け取り（Local Delete & Download — 同期の基準もできるので、そのまま自動同期できる）、ノートの
-     * 同期先をそこにして開く。同期先は最後まで受け取れたときだけ書く（2026-12-14 のレビュー: 前は受け取りが途中で止まっても書き、そのノートの
-     * 次の同期が、開いたときに項目の欠けた outline.note を基準の無い同期で相手へ送った）。受け取りがそろわなければ手元は何も変わらない
-     * （Local Delete & Download は一時フォルダへ受け取ってから入れ替える）— 新しいノートは同期先なしで開き、もう一度このコマンドで受け取れる。
-     * このコンピューターにもうその同期先のノートがあれば、それを開くかを聞く
+     * 「S3 / Google Drive にあるノートを開く」（D7 — コマンド fractal.openNoteFromRemote・Notes の一覧の見出し・デスクトップ版の File のメニュー）。
+     * 既定のバケットの `Fractal/` の下・マイドライブの `Fractal/` の下のノートから選び、新しいノート（もうある中身の無いフォルダでもよい — 登録する）に
+     * 受け取り（Local Delete & Download — 同期の基準もできるので、そのまま自動同期できる）、ノートの同期先をそこにして開く。同期先は最後まで
+     * 受け取れたときだけ書く（2026-12-14 のレビュー: 前は受け取りが途中で止まっても書き、そのノートの次の同期が、開いたときに項目の欠けた
+     * outline.note を基準の無い同期で相手へ送った）。受け取りがそろわなければ手元は何も変わらない（Local Delete & Download は一時フォルダへ
+     * 受け取ってから入れ替える）— そのときはノートを開かない（開くと Fractal の骨組みを書き、空のフォルダでなくなる: もう一度このコマンドで
+     * 同じ空のフォルダを選べば受け取れる — newNoteFolder の allowEmptyExisting。2026-12-14 のレビュー: 前は開いて「そのノートの同期で
+     * 同じノートを選ぶ」と案内したが、フォルダの名前を変えたノートでは同じ名前の確かめが出ない）。
+     * このコンピューターにもうその同期先のノートがあれば、それを開くかを聞く。
+     * 2026-12-14 の決定（spec 20261214-1335-sync-global-defaults の見直し）: ノートの道具ではなく Fractal の道具 — Tools タブのボタンと、Tools タブから
+     * 開いたときだけの「このノートに受け取る」は外した（新しいノートとして受け取る・もうあれば開く、だけ）。o.registry = Fractal の設定の画面から
+     * （受け取ったノートはその Fractal に足す — 無ければ今 Notes に出している Fractal）
      */
-    public async openNoteFromRemote(o: { kind?: 's3' | 'gdrive'; from?: { folderPath: string; sender: NotesSender; fileManager: NotesFileManager } } = {}): Promise<void> {
+    public async openNoteFromRemote(o: { kind?: 's3' | 'gdrive'; registry?: string } = {}): Promise<void> {
         const kind = o.kind === 's3' || o.kind === 'gdrive' ? o.kind : await this.pickRemoteKind();
         if (!kind) { return; }
         const picked = kind === 's3' ? await this.pickS3Note() : await this.pickDriveNote();
         if (!picked) { return; }
-        const here = this.findLocalNoteSyncedWith(picked.loc, o.from?.folderPath);
+        const here = this.findLocalNoteSyncedWith(picked.loc);
         if (here) {
             const openIt = t('openRemoteNoteOpenIt');
             const copy = t('openRemoteNoteCopy');
@@ -962,27 +1321,12 @@ export class NotesEditorProvider {
         }
         const texts = kind === 's3' ? S3_SYNC_TEXTS : GDRIVE_SYNC_TEXTS;
         const location = syncLocationString(picked.loc);
-        const from = o.from;
-        // 保存待ちの編集を書き出してから「作ったばかりか」を見る（F3）
-        if (from) { await this.flushNoteSaves(from.folderPath, from.fileManager); }
-        if (from && isFreshNoteFolder(from.folderPath)) {
-            const items = [
-                { label: t('openRemoteNoteIntoThis'), into: true },
-                { label: t('openRemoteNoteAsNew'), into: false },
-            ];
-            const choice = await vscode.window.showQuickPick(items, { title: t('openRemoteNoteTitle'), placeHolder: t('openRemoteNotePickPlace') });
-            if (!choice) { return; }
-            if (choice.into) {
-                // 作ったばかりのままのときだけ受け取る（消す直前にも確かめる・手元のものは OS のゴミ箱へ — requireFresh）
-                this.runManualNoteSync('localDeleteAndDownload', texts, () => this.syncTargetFor(from.folderPath, location), from.sender, from.fileManager, from.folderPath,
-                    { requireFresh: true, afterSuccess: () => this.saveNoteSyncLocationOf(from.folderPath, picked.loc) });
-                return;
-            }
-        }
         const folder = this.folderProvider?.newNoteFolder
             ? await this.folderProvider.newNoteFolder({
                 defaultName: picked.name,
                 allowEmptyExisting: true,
+                // Fractal の設定の画面から — 受け取ったノートはその Fractal に足す（2026-12-14 の改め）
+                ...(o.registry ? { registry: o.registry } : {}),
                 parentTitle: t('openRemoteNoteParent'),
                 parentLabel: t('openRemoteNoteParentButton'),
                 nameTitle: t('openRemoteNoteName'),
@@ -1013,14 +1357,14 @@ export class NotesEditorProvider {
             },
         );
         if (out.failure) {
-            // 受け取れなかった — 同期先は書かない（手元は受け取る前のまま — 空のノート。もう一度このコマンドで、この空のノートに受け取れる）
+            // 受け取れなかった — 同期先は書かない・開かない（手元は受け取る前のまま — 空のフォルダ。もう一度このコマンドで同じフォルダを選べる）
             void vscode.window.showErrorMessage(fillText(t('openRemoteNoteFailed'), { name: picked.name, reason: out.failure }));
-        } else {
-            try {
-                this.saveNoteSyncLocationOf(folder, picked.loc);
-            } catch (e) {
-                console.warn('[Notes] could not save the sync location of the opened note:', e);
-            }
+            return;
+        }
+        try {
+            this.saveNoteSyncLocationOf(folder, picked.loc);
+        } catch (e) {
+            console.warn('[Notes] could not save the sync location of the opened note:', e);
         }
         await this.openNotesFolder(folder);
     }
@@ -1063,6 +1407,305 @@ export class NotesEditorProvider {
             const deferred = this.openPanels.get(folderPath)?.syncDeferred;
             if (deferred) { for (const rel of written) { deferred.files.add(rel); } }
         }
+    }
+
+    // ────────────────────────────────────────────────
+    // spec 20261214-1335-sync-global-defaults D1・D6・D7: 全体の同期先に合わせる・すべて同期・起動したときの背景の同期
+    // ────────────────────────────────────────────────
+
+    /**
+     * 「全体の同期先に合わせる」（D1・D5 — このノートの明示の操作）: 全体の同期先（S3 = 既定のバケットの Fractal/<名前> / Drive = マイドライブの
+     * Fractal/<名前>）で、最初の同期と同じ道（同じ名前の確かめ・同期の基準）で同期し、最後まで同期できたらその同期先をノートに書く。前の同期先の
+     * ファイルは消さない。全体を使っていない・全体の同期先が使えない（バケット未設定・Drive にログインしていない）なら同期せず、わけを出す。
+     * もう全体の同期先の決まりの中なら何もしない
+     */
+    private async adoptGlobalLocation(folderPath: string, sender: NotesSender, fileManager: NotesFileManager): Promise<AutoSyncOutcome> {
+        const stop = (message: string): AutoSyncOutcome => {
+            try { sender.postMessage({ type: 'notesS3Progress', phase: 'error', message }); } catch { /* 閉じた panel */ }
+            void vscode.window.showErrorMessage(message);
+            return { status: 'failed', reason: message };
+        };
+        const global = this.globalSyncFor(folderPath);
+        if (!global.enabled || !global.target) { return stop(t('syncGlobalNone')); }
+        const loc = this.globalLocationOf(folderPath, global.target);
+        const problem = await this.globalLocationProblem(loc);
+        if (problem || !loc.usable) { return stop(problem || t('syncGlobalNoBucket')); }
+        const current = readNoteSyncLocation(folderPath);
+        if (hasNoteSyncLocation(current) && matchesGlobalLocation(current, global.target, vscode.workspace.getConfiguration('fractal').get('s3Bucket'))) {
+            try { sender.postMessage({ type: 'notesS3Progress', phase: 'cancelled', message: '' }); } catch { /* 閉じた panel */ }
+            return { status: 'cancelled' };
+        }
+        const outcome = loc.kind === 's3'
+            ? await this.startS3ManualSync(loc.bucketPath, sender, fileManager, folderPath, { adoptGlobal: true })
+            : await this.startGDriveSync(sender, fileManager, folderPath, { adoptGlobal: true });
+        // 新しい同期先へ最後まで同期でき、ノートの同期先が変わった — 前の同期先にも新しい同期先を 1 回送る（2 回目のレビュー 2: D1 の
+        // 「以後はどの PC でもそこ」— 前はこの PC だけが移り、ほかの PC は前の同期先と同期し続けてノートが 2 つに分かれた）
+        const now = readNoteSyncLocation(folderPath);
+        if (outcome.status === 'ok' && hasNoteSyncLocation(current) && hasNoteSyncLocation(now) && syncLocationString(now) !== syncLocationString(current)) {
+            await this.announceMovedLocation(folderPath, current, now);
+        }
+        return outcome;
+    }
+
+    /**
+     * 「Fractal の同期先に合わせる」のあと: 前の同期先の outline.note の同期先の欄だけを新しい同期先にする（NoteSyncTarget.updateLedger — ほかの欄・
+     * ほかの PC が足した項目はそのまま）。ほかの PC は前の同期先との次の同期でそれを受け取り、新しい同期先との最初の同期（基準が無いので同じ
+     * 名前の確かめ — 手で）に移る（自動同期は新しい同期先の基準ができるまで動かない — 今の決まりのまま）。送れなければ、わけと「ほかの
+     * コンピューターでも合わせてください」を 1 回知らせる
+     */
+    private async announceMovedLocation(folderPath: string, previous: NoteSyncLocation, next: NoteSyncLocation): Promise<void> {
+        const target = previous.kind === 's3' ? this.s3SyncTarget(previous.bucketPath, folderPath) : this.gdriveSyncTarget(previous.folder.id, folderPath);
+        const where = previous.kind === 's3' ? `s3://${normalizeS3BucketPath(previous.bucketPath)}/` : fillText(t('syncAdoptDriveFolder'), { name: previous.folder.name });
+        try {
+            const problem = target.problem();
+            if (problem) { throw new Error(problem); }
+            await target.updateLedger((ledger) => {
+                const out = { ...ledger };
+                if (next.kind === 's3') {
+                    out.s3BucketPath = next.bucketPath;
+                    if (out.googleDriveFolder) { out.googleDriveFolder = null; }
+                } else {
+                    out.googleDriveFolder = { id: next.folder.id, name: next.folder.name };
+                }
+                return out;
+            });
+        } catch (e) {
+            const reason = e instanceof RemoteLedgerMissingError ? t('syncAdoptPreviousGone') : target.errorText(e);
+            void vscode.window.showWarningMessage(fillText(t('syncAdoptNotAnnounced'), { location: where, reason }));
+        }
+    }
+
+    /** すべて同期が走っている（2 つ目は始めない） */
+    private syncAllRunning = false;
+
+    /** すべて同期が走っているか（Fractal の設定の画面のボタン） */
+    public isSyncAllRunning(): boolean {
+        return this.syncAllRunning;
+    }
+
+    /**
+     * すべて同期を始めた（true）・終えた（false）— どの入口でも（Notes の見出し・コマンド・Fractal の設定の画面）。開いている Fractal の設定の
+     * 画面がボタンを出し直す（2 回目のレビュー 8a: ほかの入口で始めたものの間に開いた画面が、終わっても押せなかった）
+     */
+    private readonly syncAllEvents = new vscode.EventEmitter<boolean>();
+    public readonly onDidChangeSyncAll = this.syncAllEvents.event;
+
+    /** ノートの名前（ノートの題 — 無ければフォルダの名前。開いていないノートは outline.note から読む） */
+    private noteLabelOf(folderPath: string): string {
+        try {
+            const entry = this.openPanels.get(folderPath);
+            if (entry) { return entry.fileManager.getNoteTitle() || path.basename(folderPath); }
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const { resolveNoteLabel } = require('./notesFolderProvider');
+            return resolveNoteLabel(folderPath);
+        } catch {
+            return path.basename(folderPath);
+        }
+    }
+
+    /** 古いフォルダの形のノート（移行の画面を出すもの — 開いても移行の前は書かない: 同期もしない）か。確かめられなければ違う（開くときと同じ） */
+    private async needsFlatMigration(folderPath: string): Promise<boolean> {
+        try {
+            const flatMigrate = await import('./shared/flat-migrate');
+            return flatMigrate.summarizePlan(flatMigrate.planMigration(folderPath)).total > 0;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * D6: すべて同期（コマンド fractal.syncAllNotes — Notes の一覧の見出しのボタン・デスクトップ版の左の一覧の見出しと File のメニュー）。渡された
+     * ノート（コマンドは Notes に出ている一覧 — アクティブの .fractal — のノート。どの一覧にするかは呼ぶ側）を 1 つずつ順に、手動の同期と同じ道
+     * （startS3ManualSync / startGDriveSync →
+     * runManualNoteSync: 保存待ちの書き出し・保存していない文書の確かめ・同じ名前の確かめ・同期の基準・削除の確かめ・失敗の後始末 —
+     * L-20261105-batch-path-invariants）で同期する。開いているノートは手動の同期と同じく画面を止め、開いていないノートは画面なしで（開かない）。
+     * 同期先の無いノートは、全体が有効なら全体の同期先で最初の同期（同じ名前があれば 1 つずつ聞く・最後まで同期できたら outline.note に書く）、
+     * 無効なら飛ばす。1 つの失敗で残りを止めない。途中でやめられる（進み具合の知らせの取り消し — 今のノートの同期は最後まで、残りは同期しない）。
+     * 最後に結果（同期した・飛ばした・失敗 — 名前つき）を知らせ、返す
+     */
+    public async syncAllNotes(targets: readonly string[], opts: { fractal?: string } = {}): Promise<SyncAllEntry[]> {
+        if (this.syncAllRunning) {
+            void vscode.window.showInformationMessage(t('syncAllAlreadyRunning'));
+            return [];
+        }
+        // 同じノートを 2 回は同期しない（同じ一覧に 2 度・別の書き方の同じフォルダ）
+        const seen = new Set<string>();
+        const notes = (targets || []).filter((n) => {
+            if (typeof n !== 'string' || !n) { return false; }
+            const key = path.resolve(n);
+            if (seen.has(key)) { return false; }
+            seen.add(key);
+            return true;
+        });
+        if (notes.length === 0) {
+            void vscode.window.showInformationMessage(t('syncAllNoNotes'));
+            return [];
+        }
+        this.syncAllRunning = true;
+        try { this.syncAllEvents.fire(true); } catch { /* 画面は次に開いたときに出る */ }
+        const results: SyncAllEntry[] = [];
+        try {
+            await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: t('syncAllTitle'), cancellable: true },
+                async (progress, token) => {
+                    for (let i = 0; i < notes.length; i++) {
+                        const note = notes[i];
+                        const name = this.noteLabelOf(note);
+                        if (token && token.isCancellationRequested) {
+                            results.push({ note, name, status: 'notRun' });
+                            continue;
+                        }
+                        progress.report({ message: fillText(t('syncAllProgress'), { index: String(i + 1), total: String(notes.length), name }) });
+                        results.push(await this.syncOneOfAll(note, name, opts.fractal));
+                        progress.report({ increment: 100 / notes.length });
+                    }
+                },
+            );
+        } finally {
+            this.syncAllRunning = false;
+            try { this.syncAllEvents.fire(false); } catch { /* 画面は次に開いたときに出る */ }
+        }
+        this.showSyncAllResult(results);
+        return results;
+    }
+
+    /**
+     * すべて同期の 1 つのノート（投げない — 失敗は結果に）。その同期の知らせはその場で出さずに集め（report — 確かめにはノートの名前を出す）、
+     * 結果に入れる（最後のまとめにノートの名前つきで — 2026-12-14 のレビュー）。消すのを止めた・確かめを閉じたノートは「止めた」（同期したに
+     * 数えない）
+     */
+    private async syncOneOfAll(note: string, name: string, fractal?: string): Promise<SyncAllEntry> {
+        const report: SyncAllReport = { name, notices: [] };
+        const entryOf = (status: SyncAllEntry['status'], reason?: string): SyncAllEntry => {
+            const details = report.notices.filter((n) => n.text && n.text !== reason);
+            return { note, name, status, ...(reason ? { reason } : {}), ...(details.length > 0 ? { details } : {}) };
+        };
+        try {
+            let isDir = false;
+            try { isDir = fs.statSync(note).isDirectory(); } catch { isDir = false; }
+            // フォルダが見つからない（外付けのディスク・NAS を外している — 消したとは読まない: L-20261109-delete-before-remote-check）
+            if (!isDir) { return entryOf('skipped', t('syncAllFolderMissing')); }
+            if (await this.needsFlatMigration(note)) { return entryOf('skipped', t('syncAllNeedsMigration')); }
+            const open = this.openPanels.get(note);
+            const sender: NotesSender = open ? { postMessage: open.postMessage } : NO_SENDER;
+            // 開いていないノートは正典の NotesFileManager で（同期先を読む・書く — 画面は無い）
+            const own = open ? null : new NotesFileManager(note);
+            const fileManager = open ? open.fileManager : own as NotesFileManager;
+            try {
+                const outcome = await this.syncNoteForAll(note, sender, fileManager, !!open, report, fractal);
+                if ('skip' in outcome) { return entryOf('skipped', outcome.skip); }
+                // 消すかどうかの確かめを閉じた（「そのまま」— 決めるまで消さずに止めた）— ほかは同期したが、まだ決めることがある
+                if (outcome.status === 'ok') { return outcome.heldDeletes ? entryOf('held', t('syncAllHeldDeletes')) : entryOf('synced'); }
+                if (outcome.status === 'failed') { return entryOf('failed', outcome.reason); }
+                if (outcome.status === 'busy') { return entryOf('failed', t('s3SyncBusy')); }
+                // 取り消した（同じ名前の確かめ・保存していない文書の確かめを閉じた・待っている間に閉じた）— 何もしていない
+                return entryOf('held', t('syncAllCancelled'));
+            } finally {
+                if (own) { try { own.dispose(); } catch { /* 片付けだけ */ } }
+            }
+        } catch (e) {
+            return entryOf('failed', e instanceof Error ? e.message : String(e));
+        }
+    }
+
+    /**
+     * すべて同期の 1 つのノートの同期（実効の同期先 — sync-settings の effectiveSyncLocation: ノートの同期先 → 全体が有効で同期先があれば全体の
+     * 同期先 → 無し: D1）。全体の同期先が使えなければ同期しない（わけ）。同期先の無いノートは飛ばす
+     */
+    private async syncNoteForAll(
+        note: string, sender: NotesSender, fileManager: NotesFileManager, isOpen: boolean, report: SyncAllReport, fractal?: string,
+    ): Promise<AutoSyncOutcome | { skip: string }> {
+        const flush: StartSyncOptions = isOpen ? { flushWebview: true, report } : { report };
+        // Fractal の設定の画面から — その Fractal の設定で（Notes に出している Fractal にも入っているノートでも: 2 回目のレビュー 7）
+        const eff = effectiveSyncLocation(readNoteSyncLocation(note), this.globalSyncFor(note, fractal), (target) => this.globalLocationOf(note, target));
+        if (eff.source === 'none') { return { skip: t('syncAllNoLocation') }; }
+        if (eff.source === 'note') {
+            const loc = eff.location;
+            if (loc.kind === 's3') { return this.startS3ManualSync(loc.bucketPath, sender, fileManager, note, flush); }
+            return this.startGDriveSync(sender, fileManager, note, flush);
+        }
+        const gl = eff.location;
+        const problem = await this.globalLocationProblem(gl);
+        if (problem || !gl.usable) { return { status: 'failed', reason: problem || t('syncGlobalNoBucket') }; }
+        if (gl.kind === 's3') { return this.startS3ManualSync(gl.bucketPath, sender, fileManager, note, { ...flush, adoptGlobal: true }); }
+        return this.startGDriveSync(sender, fileManager, note, { ...flush, adoptGlobal: true });
+    }
+
+    /**
+     * すべて同期の結果を 1 つの知らせに（同期した・止めた・飛ばした・失敗・やめた — 名前つき。そのあとにノートごとの同期の知らせ — 両方残した・
+     * 消せなかった・飛ばしたファイルなど — をノートの名前つきで: すべて同期の間はノートごとに出さない — 2026-12-14 のレビュー）。失敗・止めた・
+     * 気をつける知らせがあれば warning
+     */
+    private showSyncAllResult(results: SyncAllEntry[]): void {
+        const MAX_NAMES = 8;
+        const MAX_DETAILS = 8;
+        const by = (st: SyncAllEntry['status']) => results.filter((r) => r.status === st);
+        const names = (xs: SyncAllEntry[], withReason: boolean) => {
+            const shown = xs.slice(0, MAX_NAMES).map((r) => (withReason && r.reason ? `${r.name} (${r.reason})` : r.name)).join(', ');
+            return xs.length > MAX_NAMES ? `${shown}, … (+${xs.length - MAX_NAMES})` : shown;
+        };
+        const synced = by('synced');
+        const held = by('held');
+        const skipped = by('skipped');
+        const failed = by('failed');
+        const notRun = by('notRun');
+        const parts = [fillText(t('syncAllSummary'), {
+            synced: String(synced.length), held: String(held.length), skipped: String(skipped.length), failed: String(failed.length),
+        })];
+        if (synced.length > 0) { parts.push(fillText(t('syncAllSyncedList'), { names: names(synced, false) })); }
+        if (held.length > 0) { parts.push(fillText(t('syncAllHeldList'), { names: names(held, true) })); }
+        if (failed.length > 0) { parts.push(fillText(t('syncAllFailedList'), { names: names(failed, true) })); }
+        if (skipped.length > 0) { parts.push(fillText(t('syncAllSkippedList'), { names: names(skipped, true) })); }
+        if (notRun.length > 0) { parts.push(fillText(t('syncAllStoppedList'), { names: names(notRun, false) })); }
+        const details = results.flatMap((r) => (r.details || []).map((d) => ({ level: d.level, text: fillText(t('syncAllAboutNote'), { name: r.name, text: d.text }) })));
+        for (const d of details.slice(0, MAX_DETAILS)) { parts.push(d.text); }
+        if (details.length > MAX_DETAILS) { parts.push(`… (+${details.length - MAX_DETAILS})`); }
+        const text = parts.join(' ');
+        const warn = failed.length > 0 || held.length > 0 || details.some((d) => d.level !== 'info');
+        if (warn) { void vscode.window.showWarningMessage(text); } else { void vscode.window.showInformationMessage(text); }
+    }
+
+    /**
+     * D7: 起動したとき — 渡されたノート（extension はすべての一覧の登録したノート）のうち、実効の自動同期がオンで開いていないものを背景で 1 回ずつ
+     * 順に同期する（自動同期と同じ
+     * runBackgroundNoteSync: 画面を止めない・聞かない・ADR-0019 の削除の止め方）。この PC で一度も同期していないノート（基準なし）は飛ばし、
+     * その状態を「最初の同期はボタンで」にする（開いたときに Tools タブに出る — 閉じている間は知らせない）。開いているノートは今のまま
+     * （開いたときの同期と見張り）。フォルダが見つからない・古いフォルダの形・同期先の無いノートは何もしない。返り値は試したノートの結果。
+     * 両方残した・消せなかった・消さずに止めた・失敗は、終わってからノートの名前つきでまとめて 1 回知らせ、その状態はノートに残す（開いたときに
+     * 出す — もう一度は知らせない: 2026-12-14 のレビュー）。opts.keepGoing = ノートごとに続けてよいか（ウィンドウをまたいで 1 回の印 — extension）
+     */
+    public async syncNotesOnStartup(
+        targets: readonly string[],
+        opts: { keepGoing?: () => boolean | Promise<boolean> } = {},
+    ): Promise<Array<{ note: string; outcome: AutoSyncOutcome }>> {
+        const scheduler = this.getAutoSync();
+        const done: Array<{ note: string; outcome: AutoSyncOutcome }> = [];
+        const seen = new Set<string>();
+        for (const note of targets || []) {
+            if (typeof note !== 'string' || !note || seen.has(path.resolve(note))) { continue; }
+            seen.add(path.resolve(note));
+            try {
+                if (this.openPanels.has(note) || !this.effectiveAutoFor(note).on) { continue; }
+                // ほかのウィンドウが起動したときの同期を引き継いだ（このウィンドウの印が切れた）— 残りはしない（extension の印 — 2026-12-14 のレビュー）
+                if (opts.keepGoing && !(await opts.keepGoing())) { break; }
+                let isDir = false;
+                try { isDir = fs.statSync(note).isDirectory(); } catch { isDir = false; }
+                if (!isDir || await this.needsFlatMigration(note)) { continue; }
+                const outcome = await scheduler.runInBackground(note);
+                if (outcome) { done.push({ note, outcome }); }
+            } catch (e) {
+                console.warn('[Notes] startup sync of a note failed:', e);
+            }
+        }
+        // 閉じているノートの知らせ（両方残した・消せなかった・消さずに止めた・失敗 — ノートの名前つき）は、終わってからまとめて 1 回
+        // （ADR-0019 D4 — 2026-12-14 のレビュー: 前は閉じているノートでは知らせず、開いても出なかった）。その状態はノートに残り、開いたときに
+        // 同期のボタンのそばに出る（もう一度は知らせない）
+        let notices: AutoSyncNotice[] = [];
+        try { notices = scheduler.takeBackgroundNotices(); } catch { notices = []; }
+        if (notices.length > 0) {
+            showAutoSyncNotice({ level: notices.some((n) => n.level === 'error') ? 'error' : 'warning', text: notices.map((n) => n.text).join(' ') });
+        }
+        return done;
     }
 
     /** 使われなくなったとはっきり分かる同期の基準を消す（spec 20261207-1238-s3-sync-merge D1 — 失敗しても同期は終わっている） */
@@ -3350,28 +3993,22 @@ export class NotesEditorProvider {
             // spec 20261211-1506-s3-auto-sync D2: 手動の操作も自動同期と同時に 1 つ（待っている自動同期は取り消し、走っている同期のあとに）。
             // S3 の同期先は Tools タブの入力欄のパス（spec 20261214-0000-gdrive-sync D5: 操作の道は同期先に共通 — runManualNoteSync）。
             // 同期は、同じ名前のノートがもうある `…/Fractal/<名前>` なら先に聞く（D7 — startS3ManualSync）
-            s3Sync: (bucketPath: string) => { void this.startS3ManualSync(bucketPath, sender, fileManager, folderPath); },
-            s3RemoteDeleteAndUpload: (bucketPath: string) => { this.runManualNoteSync('remoteDeleteAndUpload', S3_SYNC_TEXTS, () => this.s3SyncTarget(bucketPath, folderPath), sender, fileManager, folderPath); },
-            s3LocalDeleteAndDownload: (bucketPath: string) => { this.runManualNoteSync('localDeleteAndDownload', S3_SYNC_TEXTS, () => this.s3SyncTarget(bucketPath, folderPath), sender, fileManager, folderPath); },
+            // spec 20261214-1335-sync-global-defaults D1: 同期先を持たないノートが全体の同期先（S3）で最初に同期したら、そのパスをノートに書く
+            s3Sync: (bucketPath: string) => {
+                void this.startS3ManualSync(bucketPath, sender, fileManager, folderPath, { adoptGlobal: this.isGlobalFirstS3Sync(folderPath, bucketPath) });
+            },
+            s3RemoteDeleteAndUpload: (bucketPath: string) => { void this.runManualNoteSync('remoteDeleteAndUpload', S3_SYNC_TEXTS, () => this.s3SyncTarget(bucketPath, folderPath), sender, fileManager, folderPath); },
+            s3LocalDeleteAndDownload: (bucketPath: string) => { void this.runManualNoteSync('localDeleteAndDownload', S3_SYNC_TEXTS, () => this.s3SyncTarget(bucketPath, folderPath), sender, fileManager, folderPath); },
             s3GetStatus: () => {
-                // 認証: 設定のキー / AWS CLI と同じ探し方（キーが空）/ 設定のまちがい（キーが片方だけ）。ADRL-0141
-                const cfg = vscode.workspace.getConfiguration('fractal');
-                const aws = readAwsSettings((k) => cfg.get(k));
-                const credentialSource = awsCredentialSource(aws);
-                sender.postMessage({
-                    type: 'notesS3Status',
-                    // 保存したパス（そのまま — 今のパスは動かさない: D7）
-                    bucketPath: fileManager.getS3BucketPath() || '',
-                    // spec 20261214-0000-gdrive-sync D7: 同期先の無い note の既定（<既定のバケット>/Fractal/<ノートのフォルダ名> — 設定 fractal.s3Bucket。
-                    // 同じ名前のノートで「別のノート」を選んで最後まで同期した <名前>-N があればそれ — 2026-12-14 のレビュー）
-                    defaultBucketPath: defaultS3BucketPathFor(cfg.get('s3Bucket'), folderPath, (bp) => s3SyncBaseEstablished(folderPath, bp)),
-                    credentialSource,
-                    hasCredentials: credentialSource !== 'invalid',
-                    region: resolveAwsRegion(aws.region),
-                });
+                this.postS3Status(folderPath, sender, fileManager);
                 // spec 20261211-1506-s3-auto-sync D6: Tools タブを開いたときにも自動同期の状態を出す
                 this.postAutoSyncStatus(folderPath, this.getAutoSync().statusOf(folderPath));
             },
+            // spec 20261214-1335-sync-global-defaults D2・D5: Tools タブの同期の欄の「このノート」（状態・このノートの自動同期の上書き — この PC だけ・
+            // 全体の同期先に合わせる）
+            syncGetSettings: () => { void this.postSyncSettings(folderPath, sender); },
+            syncSetAutoOverride: (value: unknown) => { void this.setAutoOverride(folderPath, value); },
+            syncAdoptGlobal: () => { void this.adoptGlobalLocation(folderPath, sender, fileManager); },
             // spec 20261214-0000-gdrive-sync: Google Drive（ログイン・同期先の Drive のフォルダ・手動の同期 — 画面は notesGDriveStatus を出す）
             gdriveGetStatus: () => {
                 void this.postGDriveStatus(sender, fileManager);
@@ -3395,10 +4032,8 @@ export class NotesEditorProvider {
             gdriveStart: () => { void this.startGDriveSync(sender, fileManager, folderPath); },
             gdriveRemoteDeleteAndUpload: () => { this.runGDriveManual('remoteDeleteAndUpload', sender, fileManager, folderPath); },
             gdriveLocalDeleteAndDownload: () => { this.runGDriveManual('localDeleteAndDownload', sender, fileManager, folderPath); },
-            // D7: S3 / Google Drive にあるノートを開く（Tools タブから — 作ったばかりで中身の無いこの note にも受け取れる）・同期先の設定を開く
-            openNoteFromRemote: (kind?: string) => {
-                void this.openNoteFromRemote({ kind: kind === 's3' || kind === 'gdrive' ? kind : undefined, from: { folderPath, sender, fileManager } });
-            },
+            // 同期先の設定を開く（S3 = 既定のバケット・Drive = 自分のクライアント）。「S3 / Google Drive にあるノートを開く」は Tools タブから外した
+            // （2026-12-14 の決定 — Fractal の道具: Notes の一覧の見出し・コマンド・デスクトップ版の File のメニュー）
             openSyncSettings: (kind?: string) => { this.openSyncSettings(kind === 'gdrive' ? 'gdrive' : 's3'); },
             gdriveListNotes: () => {
                 void (async () => {
@@ -4929,7 +5564,7 @@ export class NotesEditorProvider {
      * opts（ManualSyncOptions）: afterSuccess は最後まで終わったときだけ、開き直す前に呼ぶ（D7: 受け取った・同じノートとして同期した note の
      * 同期先を outline.note に書く）・sameNote・requireFresh・onError（D7 / 2026-12-14 のレビュー）
      */
-    private runManualNoteSync(
+    private async runManualNoteSync(
         op: 'sync' | 'remoteDeleteAndUpload' | 'localDeleteAndDownload',
         texts: SyncTexts,
         makeTarget: () => NoteSyncTarget,
@@ -4937,16 +5572,22 @@ export class NotesEditorProvider {
         fileManager: NotesFileManager,
         folderPath: string,
         opts: ManualSyncOptions = {},
-    ): void {
+    ): Promise<AutoSyncOutcome> {
         const requester = this.openPanels.get(folderPath);
-        void this.getAutoSync().runManual(folderPath, (ctx) => {
-            if (this.openPanels.get(folderPath) !== requester) { return Promise.resolve<AutoSyncOutcome>({ status: 'cancelled' }); }
-            return this.runNoteSyncOperation(op, makeTarget, sender, fileManager, folderPath, ctx, opts);
+        // 終わったら結果を返す（spec 20261214-1335-sync-global-defaults D6 — すべて同期が数える。待っている間に閉じた・開き直された = 走らせない）
+        const box: { outcome: AutoSyncOutcome } = { outcome: { status: 'cancelled' } };
+        await this.getAutoSync().runManual(folderPath, async (ctx) => {
+            if (this.openPanels.get(folderPath) !== requester) { return box.outcome; }
+            box.outcome = await this.runNoteSyncOperation(op, makeTarget, sender, fileManager, folderPath, ctx, opts);
+            return box.outcome;
         }, {
             onWait: () => {
                 try { sender.postMessage({ type: 'notesS3Progress', phase: 'syncing', message: t(texts.waitingForAutoSync) }); } catch { /* 閉じた panel */ }
             },
         });
+        // 同期の基準ができた・同期先が決まった — Tools タブの自動同期の様子（まだ動かないわけ）を出し直す（開いていなければ何もしない）
+        void this.postSyncSettings(folderPath);
+        return box.outcome;
     }
 
     /**
@@ -4965,19 +5606,22 @@ export class NotesEditorProvider {
         opts: ManualSyncOptions = {},
     ): Promise<AutoSyncOutcome> {
         const afterSuccess = opts.afterSuccess;
+        // すべて同期の間は、知らせを集めて最後のまとめに（report — 確かめにはノートの名前を出す。spec 20261214-1335-sync-global-defaults D6）
+        const report = opts.report;
         // 最後まで終わったときの後始末（失敗しても同期は終わっている — 知らせずに残す）
         const runAfter = () => {
             if (!afterSuccess) { return; }
             try { afterSuccess(); } catch (e) { console.warn('[Notes] after the sync:', e); }
         };
-        // D7 の作ったばかりの note に受け取る（requireFresh）ときは webview の保存待ちも書き出す（ほかの操作は今までどおり host の保存待ちだけ）
-        if (opts.requireFresh) { await this.flushNoteSaves(folderPath, fileManager); } else { fileManager.flushSave(); }
+        // D7 の作ったばかりの note に受け取る（requireFresh）・すべて同期（flushWebview — spec 20261214-1335-sync-global-defaults D6: ボタンの道は
+        // 画面が送る前に書き出すが、すべて同期は画面を通らない）ときは webview の保存待ちも書き出す（ほかの操作は今までどおり host の保存待ちだけ）
+        if (opts.requireFresh || opts.flushWebview) { await this.flushNoteSaves(folderPath, fileManager); } else { fileManager.flushSave(); }
 
         // notes folder 配下の dirty な TextDocument (.md / .out 等) を flush。
         // VSCode テキストエディタで `_notes_md/*.md` を編集中に S3 sync すると、
         // dirty buffer がディスクに反映されないまま古い内容が S3 に upload されて
         // 編集が失われるリスクがあるため、operation 前に必ず flush する。
-        const dirtyDecision = await this.flushDirtyDocsUnderFolder(folderPath);
+        const dirtyDecision = await this.flushDirtyDocsUnderFolder(folderPath, report);
         if (dirtyDecision === 'cancel') {
             sender.postMessage({ type: 'notesS3Progress', phase: 'cancelled', message: 'Sync cancelled' });
             return { status: 'cancelled' };
@@ -4986,7 +5630,7 @@ export class NotesEditorProvider {
         // （聞いている間・待っている間に書いたもの・外からの書き込みがあれば、何も消さずに止める）
         if (opts.requireFresh && op === 'localDeleteAndDownload' && !isFreshNoteFolder(folderPath)) {
             const message = t('syncReceiveNotEmpty');
-            void vscode.window.showWarningMessage(message);
+            tellSync(report, 'warning', message);
             sender.postMessage({ type: 'notesS3Progress', phase: 'error', message });
             return { status: 'failed', reason: message };
         }
@@ -4995,14 +5639,14 @@ export class NotesEditorProvider {
         const target = makeTarget();
         const problem = target.problem();
         if (problem) {
-            vscode.window.showErrorMessage(problem);
+            tellSync(report, 'error', problem);
             sender.postMessage({ type: 'notesS3Progress', phase: 'error', message: problem });
             return { status: 'failed', reason: problem };
         }
         const k = target.texts;
 
-        const entry = this.openPanels.get(folderPath);
-        const panel = entry?.panel;
+        // 始めたときの panel（画面を止める・進み具合を出す — 終わってからの読み直しは、そのときの panel で: 下）
+        const panel = this.openPanels.get(folderPath)?.panel;
 
         const postProgress = (p: { phase: string; message: string; currentFile?: string; filesProcessed?: number }) => {
             sender.postMessage({ type: 'notesS3Progress', ...p });
@@ -5028,8 +5672,9 @@ export class NotesEditorProvider {
             confirmDeletes: async ({ goneLocally, goneOnS3 }) => {
                 const del = t(k.confirmDelete);
                 const restore = t(k.confirmRestore);
+                // すべて同期の間は、どのノートの話かを前に（開いていないノートも聞く — 2026-12-14 のレビュー）
                 const pick = await vscode.window.showWarningMessage(
-                    t(k.confirmDeletes).replace('{local}', String(goneLocally)).replace('{remote}', String(goneOnS3)),
+                    aboutNote(report, t(k.confirmDeletes).replace('{local}', String(goneLocally)).replace('{remote}', String(goneOnS3))),
                     { modal: true, detail: t(k.confirmDeletesDetail) },
                     del,
                     restore,
@@ -5068,8 +5713,7 @@ export class NotesEditorProvider {
                 const skipChanged = skipKey !== '' && this.syncSkipNotice.get(folderPath) !== skipKey;
                 this.syncSkipNotice.set(folderPath, skipKey);
                 if (result.merged + result.keptBoth + result.deleted + result.deleteFailed + result.deletesDeclined > 0 || skipChanged) {
-                    if (result.keptBoth + result.deleteFailed + result.deletesDeclined > 0 || skipChanged) void vscode.window.showWarningMessage(summary);
-                    else void vscode.window.showInformationMessage(summary);
+                    tellSync(report, result.keptBoth + result.deleteFailed + result.deletesDeclined > 0 || skipChanged ? 'warning' : 'info', summary);
                 }
                 // spec 20261214-0000-gdrive-sync D7: 同じノートとして同期した同期先を outline.note に書く（掃除の前 — 掃除は outline.note の同期先を見る）
                 runAfter();
@@ -5085,7 +5729,7 @@ export class NotesEditorProvider {
                 // spec 20261214-0000-gdrive-sync D7: 受け取った note の同期先を outline.note に書く（開き直す前 — 相手の outline.note に無くても同期先が残る）
                 runAfter();
                 const skipped = syncSkippedText(ldd, t, k);
-                if (skipped.length > 0) void vscode.window.showWarningMessage(skipped.join(' '));
+                if (skipped.length > 0) tellSync(report, 'warning', skipped.join(' '));
                 sender.postMessage({ type: 'notesS3Progress', phase: 'complete', message: t('syncStepLddComplete') });   // 開き直すのは下（needsDisposeAndReopen）
                 // local が完全置換 → panel を dispose して再生成
                 needsDisposeAndReopen = true;
@@ -5093,24 +5737,27 @@ export class NotesEditorProvider {
         } catch (e: unknown) {
             const message = e instanceof NoteNoLongerFreshError ? t('syncReceiveNotEmpty') : target.errorText(e);
             sender.postMessage({ type: 'notesS3Progress', phase: 'error', message });
-            if (op === 'sync' || e instanceof NoteNoLongerFreshError) void vscode.window.showErrorMessage(message);
+            if (op === 'sync' || e instanceof NoteNoLongerFreshError) tellSync(report, 'error', message);
             outcome = { status: 'failed', reason: message };
             if (opts.onError) {
                 try { opts.onError(e); } catch (err) { console.warn('[Notes] after the failed sync:', err); }
             }
         }
 
-        // 後処理 (cache invalidation)
+        // 後処理 (cache invalidation)。開いているかは終わってから見直す（同期の間に開いた panel も読み直す・閉じた panel には送らない —
+        // 2026-12-14 のレビュー: 前は始めたときの panel で決めたので、すべて同期の間に開いたノートの画面が古いままだった）
+        const after = this.openPanels.get(folderPath);
         if (needsDisposeAndReopen) {
-            await this.disposeAndReopenNotePanel(folderPath);
+            // 開いている note だけ開き直す（すべて同期が受け取った開いていないノートは開かない — spec 20261214-1335-sync-global-defaults D6: 画面なしで）
+            if (after) { await this.disposeAndReopenNotePanel(folderPath); }
             return outcome;
         }
-        if (needsReinit && panel) {
-            await this.revertAndReinitNotePanel(folderPath, fileManager, panel);
+        if (needsReinit && after) {
+            await this.revertAndReinitNotePanel(folderPath, after.fileManager, after.panel);
         }
         // sync-applied で webview lock 解除 (revertAndReinit が send しなかった場合の保険)
-        if (panel && !needsDisposeAndReopen) {
-            panel.webview.postMessage({ type: 'sync-applied', data: null, fileChangeId: -1 });
+        if (after) {
+            after.panel.webview.postMessage({ type: 'sync-applied', data: null, fileChangeId: -1 });
         }
         return outcome;
     }
@@ -5123,8 +5770,11 @@ export class NotesEditorProvider {
      *
      * VSCode テキストエディタで開いている未保存変更が S3 sync で上書き消失するのを
      * 防ぐ。outliner-s3-sync.flushDirtyDocs と同じ user 選択 dialog。
+     * 2026-12-14 のレビュー（spec 20261214-1335-sync-global-defaults D6）: 文は i18n。すべて同期の間はノートの名前を前に（report）。
+     * 「捨てて続ける」はその文書の変更を捨てる（ディスクの中身に戻す — 開いていないノートでも。前は panel のある note だけ、同期のあとに
+     * 戻していた）
      */
-    private async flushDirtyDocsUnderFolder(folderPath: string): Promise<'continue' | 'cancel'> {
+    private async flushDirtyDocsUnderFolder(folderPath: string, report?: SyncAllReport): Promise<'continue' | 'cancel'> {
         const prefix = folderPath.endsWith(path.sep) ? folderPath : folderPath + path.sep;
         const dirtyDocs = vscode.workspace.textDocuments.filter((doc) => {
             if (!doc.isDirty) return false;
@@ -5133,25 +5783,48 @@ export class NotesEditorProvider {
         });
         if (dirtyDocs.length === 0) return 'continue';
 
+        const save = t('syncUnsavedSave');
+        const discard = t('syncUnsavedDiscard');
+        const cancel = t('syncUnsavedCancel');
         const result = await vscode.window.showWarningMessage(
-            'Unsaved changes detected',
-            {
-                modal: true,
-                detail: `${dirtyDocs.length} file(s) have unsaved changes. How do you want to proceed?`,
-            },
-            'Save and continue',
-            'Discard and continue',
-            'Cancel sync',
+            aboutNote(report, t('syncUnsavedChanges')),
+            { modal: true, detail: fillText(t('syncUnsavedChangesDetail'), { count: String(dirtyDocs.length) }) },
+            save,
+            discard,
+            cancel,
         );
 
-        if (!result || result === 'Cancel sync') return 'cancel';
-        if (result === 'Save and continue') {
+        if (!result || result === cancel) return 'cancel';
+        if (result === save) {
             for (const doc of dirtyDocs) {
                 try { await doc.save(); } catch { /* ignore */ }
             }
             return 'continue';
         }
+        await this.discardDocumentChanges(dirtyDocs);
         return 'continue';
+    }
+
+    /**
+     * 保存していない文書の変更を捨てる（その文書だけディスクの中身に戻す）。'workbench.action.files.revert' は今のエディタを戻す command
+     * （渡した文書ではない）— その文書を今のエディタにしてから、今のエディタがその文書のときだけ使う（ほかの文書の変更を捨てない）
+     */
+    private async discardDocumentChanges(docs: readonly vscode.TextDocument[]): Promise<void> {
+        for (const doc of docs) {
+            if (!doc.isDirty) { continue; }
+            try {
+                await vscode.commands.executeCommand('workbench.action.files.revertResource', doc.uri);
+                continue;
+            } catch { /* この command が無い — 下で */ }
+            try {
+                await vscode.window.showTextDocument(doc, { preview: false });
+                if (vscode.window.activeTextEditor && vscode.window.activeTextEditor.document === doc) {
+                    await vscode.commands.executeCommand('workbench.action.files.revert');
+                }
+            } catch (e) {
+                console.warn('[Notes] could not discard the unsaved changes of', doc.uri.fsPath, e);
+            }
+        }
     }
 
     /**
@@ -5203,15 +5876,14 @@ export class NotesEditorProvider {
             const fp = doc.uri.fsPath;
             return fp === folderPath || fp.startsWith(folderPath + path.sep);
         });
+        // 'workbench.action.files.revert' には戻さない — 渡した文書ではなく今のエディタを戻す command（すべて同期は Notes の一覧から走るので、
+        // 今のエディタはほかのファイルのことがある — その変更を捨ててしまう。2026-12-14 のレビュー）。保存してある文書は、ファイルが
+        // 変わると VS Code が読み直す
         for (const doc of docs) {
             try {
                 await vscode.commands.executeCommand('workbench.action.files.revertResource', doc.uri);
             } catch {
-                try {
-                    await vscode.commands.executeCommand('workbench.action.files.revert', doc.uri);
-                } catch {
-                    /* ignore */
-                }
+                /* ignore */
             }
         }
 

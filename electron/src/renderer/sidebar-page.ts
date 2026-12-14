@@ -10,6 +10,8 @@
  * - welcome content when a view is empty (one-link lines are buttons)
  * - collapse to a 28px bar with only the expand button; drag the right edge to resize (180–480px)
  * - keyboard: ↑↓ Home End move between rows, Enter / Space run, Shift+F10 / the menu key = right-click
+ * - progress cards (withProgress while the window shows no note — progress-surface.ts): a spinner, the
+ *   text, Cancel when cancellable, at the bottom right (the same card as a note's progress toast)
  *
  * Every string from the model is set with textContent / attributes (labels and tooltips come from the
  * user's notes). The page only holds handles / tokens; the main process decides what they run.
@@ -76,6 +78,8 @@
         setCollapsed(collapsed: boolean): void;
         setWidth(width: number, done: boolean): void;
         setSectionExpanded(viewId: string, expanded: boolean): void;
+        onProgress?(cb: (card: unknown) => void): void;
+        cancelProgress?(id: number): void;
     }
 
     const bridge = (window as unknown as { fractalSidebar?: Bridge }).fractalSidebar;
@@ -572,6 +576,65 @@
 
     // no browser menu anywhere in the sidebar (rows open their own native menu)
     document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // --- progress cards (outside #app: a redraw of the lists keeps them) -----------------------
+
+    const progressStack = el('div', 'progress-stack');
+    progressStack.setAttribute('aria-live', 'polite');
+    document.body.appendChild(progressStack);
+    const progressCards = new Map<number, { card: HTMLElement; text: HTMLElement; cancel: HTMLButtonElement | null }>();
+
+    function onProgress(raw: unknown): void {
+        if (!raw || typeof raw !== 'object') {
+            return;
+        }
+        const msg = raw as { id?: unknown; message?: unknown; cancel?: unknown; done?: unknown };
+        if (typeof msg.id !== 'number') {
+            return;
+        }
+        const id = msg.id;
+        const existing = progressCards.get(id);
+        if (msg.done === true) {
+            if (existing) {
+                existing.card.remove();
+                progressCards.delete(id);
+            }
+            return;
+        }
+        const text = typeof msg.message === 'string' ? msg.message : '';
+        if (existing) {
+            existing.text.textContent = text;
+            return;
+        }
+        const card = el('div', 'progress-card');
+        card.setAttribute('role', 'status');
+        card.dataset.id = String(id);
+        const line = el('div', 'progress-line');
+        line.appendChild(el('span', 'spinner'));
+        const label = el('span', 'progress-text', text);
+        line.appendChild(label);
+        card.appendChild(line);
+        let cancel: HTMLButtonElement | null = null;
+        if (typeof msg.cancel === 'string' && msg.cancel && typeof api.cancelProgress === 'function') {
+            const buttons = el('div', 'progress-buttons');
+            const b = el('button', 'button', msg.cancel);
+            b.type = 'button';
+            b.addEventListener('click', () => {
+                b.disabled = true;
+                if (api.cancelProgress) {
+                    api.cancelProgress(id);
+                }
+            });
+            buttons.appendChild(b);
+            card.appendChild(buttons);
+            cancel = b;
+        }
+        progressStack.appendChild(card);
+        progressCards.set(id, { card, text: label, cancel });
+    }
+    if (typeof api.onProgress === 'function') {
+        api.onProgress(onProgress);
+    }
 
     api.onModel((m) => {
         if (!m || typeof m !== 'object') {

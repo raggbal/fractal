@@ -124,6 +124,8 @@ const searchExtFilterScript = fs.readFileSync(path.join(__dirname, '../src/share
 const shortcutListScript = fs.readFileSync(path.join(__dirname, '../src/shared/shortcut-list.js'), 'utf-8');
 const shortcutHudScript = fs.readFileSync(path.join(__dirname, '../src/shared/shortcut-hud.js'), 'utf-8');
 const notesFilePanelScript = fs.readFileSync(notesFilePanelJsPath, 'utf-8');
+// spec 20261214-1335-sync-global-defaults（2 回目のレビュー 8b）: role="radio" の pill を ←→ で選ぶ（本番の notesWebviewContent.ts も notes-file-panel の前に入れる）
+const radioPillsScript = fs.readFileSync(path.join(__dirname, '../src/shared/radio-pills.js'), 'utf-8');
 // FR-LR-03: md メインペイン dispatcher（externalUpdate in-place）。本番 notesWebviewContent と同じ実体を inline
 // （standalone build は body/script をハードコードするため src 変更だけでは反映されない — designer_failures 2026-07-12）
 const notesMdDispatcherScript = fs.readFileSync(path.join(__dirname, '../src/shared/notes-md-dispatcher.js'), 'utf-8');
@@ -800,11 +802,18 @@ const testNotesHostBridge = `
         gdriveRelink: function() {
             window.__testApi.notesMessages.push({ type: 'notesGDriveRelink' });
         },
-        openNoteFromRemote: function(kind) {
-            window.__testApi.notesMessages.push({ type: 'notesOpenNoteFromRemote', kind: kind === 'gdrive' ? 'gdrive' : 's3' });
-        },
         openSyncSettings: function(kind) {
             window.__testApi.notesMessages.push({ type: 'notesOpenSyncSettings', kind: kind === 'gdrive' ? 'gdrive' : 's3' });
+        },
+        // spec 20261214-1335-sync-global-defaults SGD-AC-4: 同期の欄の「このノート」（本番 notes-host-bridge.js と同じ type）
+        syncGetSettings: function() {
+            window.__testApi.notesMessages.push({ type: 'notesSyncGetSettings' });
+        },
+        syncSetAutoOverride: function(value) {
+            window.__testApi.notesMessages.push({ type: 'notesSyncSetAutoOverride', value: value === 'on' || value === 'off' ? value : 'inherit' });
+        },
+        syncAdoptGlobal: function() {
+            window.__testApi.notesMessages.push({ type: 'notesSyncAdoptGlobal' });
         }
     };
     var syncHandlers = {};
@@ -1359,7 +1368,7 @@ result = safeReplace(result, '__INLINE_COLOR_PICKER_SCRIPT__', inlineColorPicker
 result = safeReplace(result, '__INAPP_LINK_UTILS_SCRIPT__', dragEnterAcceptScript + '\n' + menuPlacementScript + '\n' + batchPayloadScript + '\n' + inAppLinkUtilsScript + '\n' + wholeWordScript + '\n' + searchExtFilterScript);
 result = safeReplace(result, '__SHORTCUT_LIST_SCRIPT__', shortcutListScript);
 result = safeReplace(result, '__SHORTCUT_HUD_SCRIPT__', shortcutHudScript);
-result = safeReplace(result, '__NOTES_FILE_PANEL_SCRIPT__', notesFilePanelScript);
+result = safeReplace(result, '__NOTES_FILE_PANEL_SCRIPT__', radioPillsScript + '\n' + notesFilePanelScript);
 result = safeReplace(result, '__NOTES_MD_DISPATCHER_SCRIPT__', notesMdDispatcherScript);
 result = safeReplace(result, '__CANVAS_MODEL_SCRIPT__', canvasModelScript);
 result = safeReplace(result, '__CANVAS_RENDER_SCRIPT__', canvasRenderScript);

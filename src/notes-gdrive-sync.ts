@@ -15,6 +15,7 @@ import {
     syncNoteWithRemote,
     remoteDeleteAndUploadNote,
     localDeleteAndDownloadNote,
+    updateRemoteLedger,
     type NoteSyncTarget,
 } from './sync-operations';
 import { syncErrorText, type SyncTexts, type Translate } from './sync-notices';
@@ -119,6 +120,7 @@ export function gdriveNoteSyncTarget(o: GDriveNoteSyncTargetOptions): NoteSyncTa
         sync: async (onProgress, deps) => syncNoteWithRemote(await remote(), o.localPath, onProgress, deps),
         remoteDeleteAndUpload: async (onProgress, deps) => remoteDeleteAndUploadNote(await remote(), o.localPath, onProgress, deps),
         localDeleteAndDownload: async (onProgress, deps) => localDeleteAndDownloadNote(await remote(), o.localPath, onProgress, deps),
+        updateLedger: async (update) => updateRemoteLedger(await remote(), update),
         errorText: (err) => gdriveErrorText(err, o.t),
     };
 }

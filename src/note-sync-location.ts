@@ -9,6 +9,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { GDRIVE_LOCATION_PREFIX } from './gdrive-sync-remote';
+import { writeFileAtomicSync } from './shared/atomic-write';
 
 /** outline.note の googleDriveFolder（Drive のフォルダの id と名前 — D4。ほかの端末にも同期で伝わる） */
 export interface NoteDriveFolder {
@@ -77,4 +78,26 @@ export function readNoteSyncLocationForPrune(notePath: string): string | null {
     if (!s) { return null; }
     const loc = syncLocationOfStructure(s);
     return loc ? syncLocationString(loc) : null;
+}
+
+/**
+ * 開いていない note の同期先だけを outline.note に書く（spec 20261214-1335-sync-global-defaults の 2 回目のレビュー 6: NotesFileManager の読み込み
+ * — loadStructure → saveStructure — は、目次に無い .out を足す・移すなどで台帳を書き直す）。ほかの欄は触らない（読んだ JSON の同期先の欄だけ
+ * 変える — S3 にするときは Drive のフォルダを外す: 1 つの note の同期先は 1 つ）。書き方は NotesFileManager と同じ（2 つの空白の JSON を
+ * tmp + rename — atomic-write）。今と同じなら書かない。outline.note が無い・読めなければ書かずに throw（作り直さない）
+ */
+export function writeNoteSyncLocation(notePath: string, loc: NoteSyncLocation): void {
+    const file = path.join(notePath, 'outline.note');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { throw new Error('outline.note is not an object'); }
+    const o = raw as Record<string, unknown>;
+    let changed = false;
+    if (loc.kind === 's3') {
+        if (o.s3BucketPath !== loc.bucketPath) { o.s3BucketPath = loc.bucketPath; changed = true; }
+        if (asNoteDriveFolder(o.googleDriveFolder)) { o.googleDriveFolder = null; changed = true; }
+    } else {
+        const cur = asNoteDriveFolder(o.googleDriveFolder);
+        if (!cur || cur.id !== loc.folder.id || cur.name !== loc.folder.name) { o.googleDriveFolder = { id: loc.folder.id, name: loc.folder.name }; changed = true; }
+    }
+    if (changed) { writeFileAtomicSync(file, JSON.stringify(o, null, 2)); }
 }

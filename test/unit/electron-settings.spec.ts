@@ -23,20 +23,24 @@ const ja = readJson('package.nls.ja.json');
 
 test('TC-SET-01 カテゴリの順・日本語の文・欄の種類', () => {
     const sections = buildSettingsSchema(pkg, ja, en);
-    // spec 20261214-0000-gdrive-sync D1: Google Drive 同期のところ（自分のクライアントの設定 2 つ）が AWS のあとに入った
-    expect(sections.map((s) => s.title)).toEqual(['表示', 'ファイル', 'PDF の書き出し', 'AWS（S3 同期・翻訳）', 'Google Drive 同期', '詳細']);
+    // spec 20261214-0000-gdrive-sync D1: Google Drive 同期のところ（自分のクライアントの設定 2 つ）が AWS のあとに入った。
+    // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 「同期（S3 / Google Drive）」の見出し（自動同期までの秒数 — すべての Fractal で共通）が
+    // Google Drive 同期のあとに入った
+    expect(sections.map((s) => s.title)).toEqual(['表示', 'ファイル', 'PDF の書き出し', 'AWS（S3 同期・翻訳）', 'Google Drive 同期', '同期（S3 / Google Drive）', '詳細']);
     const keys = sections.flatMap((s) => s.fields.map((f) => f.key));
     expect(keys).toEqual([
         'theme', 'language', 'fontSize', 'imageMaxWidth', 'toolbarMode', 'showTranslateButtons', 'showOpenInTextEditor',
         'resourceRoots', 'viewerHtmlAllowScripts', 'canvas.iconLibraries',
         'pdfBrowserPath', 'pdfStyles',
-        // spec 20261211-1506-s3-auto-sync D1: S3 の自動同期の設定 2 つも AWS のところに出る。spec 20261214-0000-gdrive-sync D7: 既定の S3 バケットはそのあと
-        'awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology', 's3AutoSync', 's3AutoSyncDelay', 's3Bucket',
+        // spec 20261214-0000-gdrive-sync D7: 既定の S3 バケットは AWS のところ。spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 古い
+        // fractal.s3AutoSync は使わない（deprecated — 出さない: 同期は Fractal の設定の画面）・秒数は「同期」の見出しへ移った（キーは同じ）
+        'awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology', 's3Bucket',
         'googleDrive.clientId', 'googleDrive.clientSecret',
+        's3AutoSyncDelay',
         'enableDebugLogging',
     ]);
     // ★ 古い設定（移すために deprecated で残したもの）は出さない
-    for (const old of ['s3AccessKeyId', 'transAccessKeyId', 'translateSourceLang', 'translateTerminologyName', 'pdfIncludeDefaultStyles']) {
+    for (const old of ['s3AccessKeyId', 'transAccessKeyId', 'translateSourceLang', 'translateTerminologyName', 'pdfIncludeDefaultStyles', 's3AutoSync']) {
         expect(keys).not.toContain(old);
     }
     const theme = findField(sections, 'theme')!;
@@ -160,7 +164,7 @@ function stateWith(extra: Record<string, unknown> = {}) {
 test('TC-SET-05 ページ: 欄を出し、変えたら set、既定に戻す、壊れた settings.json', async () => {
     const { doc, calls, push } = await loadPage(stateWith());
     expect(doc.querySelector('h1')!.textContent).toBe('設定');
-    expect(Array.from(doc.querySelectorAll('h2')).map((h) => h.textContent)).toEqual(['表示', 'ファイル', 'PDF の書き出し', 'AWS（S3 同期・翻訳）', 'Google Drive 同期', '詳細']);
+    expect(Array.from(doc.querySelectorAll('h2')).map((h) => h.textContent)).toEqual(['表示', 'ファイル', 'PDF の書き出し', 'AWS（S3 同期・翻訳）', 'Google Drive 同期', '同期（S3 / Google Drive）', '詳細']);
     const row = (key: string) => doc.querySelector(`.row[data-key="${key}"]`) as HTMLElement;
 
     // 選択肢を変える → set(theme, 'dark')

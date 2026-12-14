@@ -1408,13 +1408,21 @@
             flushOutlinerSync();
             api.postMessage({ type: 'notesGDriveRelink' });
         },
-        // D7: S3 / Google Drive にあるノートを開く（kind = 's3' / 'gdrive'）・同期先の設定を開く
-        openNoteFromRemote: function(kind) {
-            flushOutlinerSync();
-            api.postMessage({ type: 'notesOpenNoteFromRemote', kind: kind === 'gdrive' ? 'gdrive' : 's3' });
-        },
+        // 同期先の設定を開く（「S3 / Google Drive にあるノートを開く」は Tools タブから外した — 2026-12-14 の決定: Fractal の道具）
         openSyncSettings: function(kind) {
             api.postMessage({ type: 'notesOpenSyncSettings', kind: kind === 'gdrive' ? 'gdrive' : 's3' });
+        },
+        // spec 20261214-1335-sync-global-defaults D2・D5: 同期の欄の「このノート」（状態は host の notesSyncSettings）・このノートの自動同期の上書き
+        // （'inherit' / 'on' / 'off' — この PC だけ）・全体の同期先に合わせる
+        syncGetSettings: function() {
+            api.postMessage({ type: 'notesSyncGetSettings' });
+        },
+        syncSetAutoOverride: function(value) {
+            api.postMessage({ type: 'notesSyncSetAutoOverride', value: value === 'on' || value === 'off' ? value : 'inherit' });
+        },
+        syncAdoptGlobal: function() {
+            flushOutlinerSync();
+            api.postMessage({ type: 'notesSyncAdoptGlobal' });
         },
 
         // ── Cleanup ──

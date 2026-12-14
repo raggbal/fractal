@@ -7,6 +7,8 @@
  *     note's view (closeNote(handle)) — by handle / token only: the main process maps them to what
  *     package.json declares and refuses anything else
  *   - the sidebar's own UI state (collapsed, width, which sections are expanded)
+ *   - progress cards while the window shows no note (onProgress) and their Cancel (cancelProgress(id) —
+ *     only the id of a card main sent)
  * Channel names duplicated from electron/src/main/ipc.ts (a sandboxed preload cannot import it).
  */
 import { contextBridge, ipcRenderer } from 'electron';
@@ -22,6 +24,8 @@ const CH = {
     setCollapsed: 'fractal-sidebar:set-collapsed',
     setWidth: 'fractal-sidebar:set-width',
     setSection: 'fractal-sidebar:set-section',
+    progress: 'fractal-sidebar:progress',
+    progressCancel: 'fractal-sidebar:progress-cancel',
 } as const;
 
 let listener: ((model: unknown) => void) | null = null;
@@ -29,6 +33,18 @@ ipcRenderer.on(CH.model, (_e, model: unknown) => {
     if (listener) {
         listener(model);
     }
+});
+
+// progress cards: the latest message of each card until the page listens (a card can come before the page's script ran)
+let progressListener: ((card: unknown) => void) | null = null;
+const pendingProgress = new Map<unknown, unknown>();
+ipcRenderer.on(CH.progress, (_e, card: unknown) => {
+    if (progressListener) {
+        progressListener(card);
+        return;
+    }
+    const id = card && typeof card === 'object' ? (card as { id?: unknown }).id : undefined;
+    pendingProgress.set(id, card);
 });
 
 contextBridge.exposeInMainWorld('fractalSidebar', {
@@ -44,4 +60,15 @@ contextBridge.exposeInMainWorld('fractalSidebar', {
     setCollapsed: (collapsed: boolean): void => ipcRenderer.send(CH.setCollapsed, collapsed === true),
     setWidth: (width: number, done: boolean): void => ipcRenderer.send(CH.setWidth, Number(width), done === true),
     setSectionExpanded: (viewId: string, expanded: boolean): void => ipcRenderer.send(CH.setSection, String(viewId), expanded === true),
+    onProgress: (cb: (card: unknown) => void): void => {
+        progressListener = typeof cb === 'function' ? cb : null;
+        if (progressListener) {
+            const waiting = Array.from(pendingProgress.values());
+            pendingProgress.clear();
+            for (const card of waiting) {
+                progressListener(card);
+            }
+        }
+    },
+    cancelProgress: (id: number): void => ipcRenderer.send(CH.progressCancel, Number(id)),
 });

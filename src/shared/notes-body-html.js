@@ -9,6 +9,9 @@
  * @returns {{ css: string, html: string }} CSS文字列とHTML文字列
  */
 
+// 同期の欄の部品の CSS（ノートの Tools タブと「Fractal の設定」の画面で同じもの — spec 20261214-1335-sync-global-defaults）
+var SYNC_SECTION_PARTS = require('./sync-section-css');
+
 /**
  * 20 色分の Notes アイコン色付け CSS を生成
  * @returns {string} CSS ルール文字列
@@ -118,31 +121,7 @@ function generateNotesFilePanelHtml(options) {
         /* クリックで rename できることを hover の面で示す（編集中は出さない） */
         .file-panel-title:not(.editing):hover { background: var(--fr-color-fill-hover); }
         .file-panel-title.editing { text-overflow: clip; cursor: text; }
-        /* 副ボタン（§7.4）: 地 bg-elevated・縁 1px border-strong・文字 text-primary。hover で fill-hover を重ねる。
-           icon だけのボタン（☰ / < >）と新規の行のボタンは下で枠のない形に上書きする */
-        .file-panel-btn {
-            background: var(--fr-color-bg-elevated, transparent);
-            border: 1px solid var(--fr-color-border-strong, var(--outliner-border, #e0e0e0));
-            border-radius: var(--fr-radius-sm, 6px);
-            cursor: pointer;
-            color: var(--fr-color-text-primary, inherit);
-            padding: 6px 8px; line-height: 1; font-size: var(--fr-text-sm, 12px); font-weight: 500;
-            font-family: inherit;
-            display: flex; align-items: center; justify-content: center; gap: 6px;
-        }
-        .file-panel-btn:hover {
-            background-image: linear-gradient(var(--fr-color-fill-hover), var(--fr-color-fill-hover));
-        }
-        .file-panel-btn:active {
-            background-image: linear-gradient(var(--fr-color-fill-active), var(--fr-color-fill-active));
-        }
-        .file-panel-btn:focus-visible {
-            outline: 2px solid var(--fr-color-focus-ring);
-            outline-offset: 1px;
-            box-shadow: none;
-        }
-        .file-panel-btn svg { stroke-width: 1.75; }
-        /* notes file panel の ≡ (collapse) ボタン: 枠線なし、アイコン 15px、hover は無彩色の薄い塗り
+` + SYNC_SECTION_PARTS.BUTTON_CSS + `        /* notes file panel の ≡ (collapse) ボタン: 枠線なし、アイコン 15px、hover は無彩色の薄い塗り
          *（D9: main pane の再表示ボタン 3 個と同じ ☰ / 同じ hover。ヘッダーの先頭で縮ませない） */
         #filePanelCollapse.file-panel-btn {
             border: none;
@@ -836,68 +815,11 @@ function generateNotesFilePanelHtml(options) {
         .file-panel-search-count { padding: 4px 11px; font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-tertiary); font-variant-numeric: tabular-nums; }
         .file-panel-search-spinner { padding: 7px 11px; font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-tertiary); }
 
-        /* ── S3 Tab ── */
-        .s3-panel-section { padding: 7px 11px; }
-        .s3-label { font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-secondary); margin-bottom: 4px; display: block; }
-        .s3-input-row { display: flex; gap: 4px; }
-        .s3-input-row .file-panel-search-input { flex: 1; }
-        .s3-status { font-size: var(--fr-text-xs, 11px); margin-top: 5px; color: var(--fr-color-text-tertiary); }
-        .s3-status.ok { color: var(--fr-color-success-text, #3a3); }
-        .s3-status.error { color: var(--fr-color-danger, #e55); }
-        .s3-actions { display: flex; flex-direction: column; gap: 5px; padding-top: 4px; }
-        .s3-action-btn {
-            width: 100%; text-align: center; padding: 7px 11px;
-            font-size: var(--fr-text-xs, 11px); border-radius: var(--fr-radius-sm, 6px);
-        }
-        /* 一覧の中の危険なボタン（§7.4）: ghost の文字 danger + hover danger-soft */
-        .s3-action-btn.s3-danger {
-            border-color: var(--fr-color-border-strong);
-            color: var(--fr-color-danger, #c44);
-        }
-        .s3-action-btn.s3-danger:hover {
-            background: var(--fr-color-danger-soft, rgba(204, 68, 68, 0.1));
-        }
-        .s3-action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-        .s3-action-btn:disabled:hover { background-image: none; }
-        /* spec 20261211-1506-s3-auto-sync D6: 自動同期の状態（同期ボタンのすぐ下の文字だけ — focus は取らない。失敗は title に理由） */
-        .s3-auto-status { font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-tertiary); margin-top: -2px; text-align: center; }
-        .s3-auto-status.failed { color: var(--fr-color-danger, #e55); cursor: help; }
-        .s3-auto-status.attention { color: var(--fr-color-warning-text, #b26b00); cursor: help; }
-        .s3-progress { padding: 7px 11px; }
-        .s3-progress-message { font-size: var(--fr-text-xs, 11px); font-weight: 500; }
-        .s3-progress-detail { font-size: 10px; color: var(--fr-color-text-tertiary); margin-top: 2px; word-break: break-all; }
-        /* spec 20261214-0000-gdrive-sync D6: note ごとの同期先（S3 / Google Drive）— タブと同じ pill の 2 択（選んだほうは bg-elevated + 影 1）。
-           Google Drive のログイン・アカウント・note の Drive のフォルダ。文字は textContent で入れる（アカウント・フォルダの名前は相手から来る） */
-        .sync-target { display: flex; gap: 2px; padding: 2px; border-radius: var(--fr-radius-sm, 6px); background: var(--fr-color-fill-subtle, rgba(128, 128, 128, 0.08)); }
-        .sync-target-btn {
-            flex: 1; min-width: 0; height: 24px; padding: 0 6px; border: none; background: transparent; cursor: pointer;
-            border-radius: var(--fr-radius-xs, 4px); font: inherit; font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-secondary);
-            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-        }
-        .sync-target-btn:hover { background: var(--fr-color-fill-hover, rgba(128, 128, 128, 0.12)); color: var(--fr-color-text-primary); }
-        .sync-target-btn[aria-checked="true"] {
-            background: var(--fr-color-bg-elevated, #fff); color: var(--fr-color-text-primary); font-weight: 500;
-            box-shadow: var(--fr-shadow-1, 0 1px 2px rgba(0, 0, 0, 0.08));
-        }
-        .sync-target-btn:focus-visible { outline: 2px solid var(--fr-color-focus-ring, #0A68E6); outline-offset: 1px; }
-        .gdrive-account { font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-secondary); margin-bottom: 5px; overflow-wrap: anywhere; }
-        .gdrive-account-row { display: flex; gap: 4px; flex-wrap: wrap; }
-        .gdrive-folder { font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-primary); overflow-wrap: anywhere; }
-        .gdrive-folder.none { color: var(--fr-color-text-tertiary); }
-        .sync-open-remote { display: block; width: 100%; text-align: center; font-size: var(--fr-text-xs, 11px); }
-        /* hidden の属性で消す（.file-panel-btn などの display より強く） */
+` + SYNC_SECTION_PARTS.SYNC_SECTION_CSS + `        /* hidden の属性で消す（.file-panel-btn などの display より強く） */
         #notesSyncSection [hidden] { display: none !important; }
 
         /* ── Tools Tab ── */
-        .file-panel-tools-section {
-            margin: 9px 0; padding: 0;
-        }
-        .file-panel-section-title {
-            font-weight: 600; font-size: var(--fr-text-sm, 12px); margin-bottom: 5px;
-            color: var(--fr-color-text-secondary);
-        }
-
-        /* ── v11: Color Palette UI ── */
+` + SYNC_SECTION_PARTS.TOOLS_SECTION_CSS + `        /* ── v11: Color Palette UI ── */
         .file-panel-color-grid {
             display: grid;
             grid-template-columns: repeat(5, 18px);
@@ -989,6 +911,9 @@ function generateNotesFilePanelHtml(options) {
                             <button type="button" class="sync-target-btn" role="radio" id="syncTargetS3" data-target="s3" aria-checked="true">S3</button>
                             <button type="button" class="sync-target-btn" role="radio" id="syncTargetGDrive" data-target="gdrive" aria-checked="false">Google Drive</button>
                         </div>
+                        <!-- spec 20261214-1335-sync-global-defaults D1・D5: 同期先が無く全体が有効なら全体の同期先で同期する・同期先が全体と違えば「全体の同期先に合わせる」 -->
+                        <div class="sync-line" id="syncNoteGlobalHint" hidden></div>
+                        <button class="file-panel-btn sync-adopt" type="button" id="syncAdoptGlobal" hidden>${m('notesSyncAdoptGlobal', 'Use the Fractal’s Sync Location')}</button>
                     </div>
                     <div class="sync-pane" id="syncPaneS3">
                         <div class="s3-panel-section">
@@ -1020,6 +945,17 @@ function generateNotesFilePanelHtml(options) {
                             </div>
                         </div>
                     </div>
+                    <!-- D2: このノートの自動同期（全体に従う / オン / オフ — この PC だけ）と実効の値 -->
+                    <div class="s3-panel-section">
+                        <label class="s3-label">${m('notesSyncNoteAutoLabel', 'Auto sync on this computer')}</label>
+                        <div class="sync-target" id="syncNoteAuto" role="radiogroup" aria-label="${m('notesSyncNoteAutoLabel', 'Auto sync on this computer')}">
+                            <button type="button" class="sync-target-btn" role="radio" id="syncNoteAutoInherit" data-value="inherit" aria-checked="true">${m('notesSyncAutoInherit', 'As the Fractal')}</button>
+                            <button type="button" class="sync-target-btn" role="radio" id="syncNoteAutoOn" data-value="on" aria-checked="false">${m('notesSyncAutoOn', 'On')}</button>
+                            <button type="button" class="sync-target-btn" role="radio" id="syncNoteAutoOff" data-value="off" aria-checked="false">${m('notesSyncAutoOff', 'Off')}</button>
+                        </div>
+                        <div class="sync-line" id="syncNoteAutoEffective" hidden></div>
+                        <div class="sync-line attention" id="syncNoteAutoBlocked" hidden></div>
+                    </div>
                     <div class="s3-panel-section s3-actions">
                         <button class="file-panel-btn s3-action-btn" id="s3BtnSync" disabled>${m('notesS3Sync', 'Sync (Backup)')}</button>
                         <div class="s3-auto-status" id="s3AutoSyncStatus" hidden></div>
@@ -1030,10 +966,8 @@ function generateNotesFilePanelHtml(options) {
                         <div class="s3-progress-message" id="s3ProgressMessage"></div>
                         <div class="s3-progress-detail" id="s3ProgressDetail"></div>
                     </div>
-                    <!-- D7: ほかの端末のノートを S3 / Google Drive の Fractal/ の下から選んで受け取る（作ったばかりで中身の無いこの note にも） -->
-                    <div class="s3-panel-section">
-                        <button class="file-panel-btn sync-open-remote" type="button" id="syncOpenRemoteNote">${m('notesOpenRemoteNote', 'Open a note from S3 / Google Drive…')}</button>
-                    </div>
+                    <!-- 「S3 / Google Drive にあるノートを開く…」は Tools タブから外した（2026-12-14 の決定 — ノートの道具ではなく Fractal の道具:
+                         Notes の一覧の見出しのボタン・コマンド・デスクトップ版の File のメニュー） -->
                 </div>
 
                 <!-- Clean Notes Section -->

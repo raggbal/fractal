@@ -5,14 +5,19 @@ import * as os from 'os';
 import {
     NotesRegistryDoc,
     RegistryExistsError,
+    RegistryReadOnlyError,
     createRegistryFile,
     defaultRegistryPath,
     ensureDefaultRegistry,
     readRegistry,
+    registrySyncOf,
     updateRegistryNotes,
+    updateRegistrySync,
     validateName,
+    type RegistrySync,
 } from './shared/notes-registry';
 import { isEmptyFolder } from './note-sync-layout';
+import { t } from './i18n/messages';
 
 /**
  * FR-NT-03: note フォルダの表示名を解決する。
@@ -88,6 +93,72 @@ export class NotesFolderProvider
             this.watch(file);
         }
         this.updateContext();
+    }
+
+    // ─── spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: その Fractal の同期の設定（.fractal の sync の欄） ───
+
+    /** その Fractal（.fractal）の同期の設定（最後に読めた中身 — sync の欄が無ければ null） */
+    getRegistrySync(file: string): RegistrySync | null {
+        return registrySyncOf(this.states.get(file)?.doc);
+    }
+
+    /**
+     * その Fractal の同期の設定を変える（無い欄は今の値 — 無ければ 無効・S3・手動）。書く直前にディスクから読み直す（notes・ほかの欄はそのまま）。
+     * 書けなければ警告して false
+     */
+    async setRegistrySync(file: string, patch: Partial<RegistrySync>): Promise<boolean> {
+        if (!this.registries.includes(file)) { return false; }
+        let doc: NotesRegistryDoc;
+        try {
+            doc = updateRegistrySync(file, (cur) => ({ ...(cur || { enabled: false, target: 's3', autoSync: false }), ...patch }));
+        } catch (e: unknown) {
+            this.warnRegistryWrite(file, e);
+            this.reload(file, true);
+            return false;
+        }
+        this.states.set(file, { doc });
+        this.updateDescription();
+        return true;
+    }
+
+    /** 登録した一覧のうち、そのノートを含むもの（Fractal List の上から）— 今 Notes に出している一覧に入っていればそれ（D: ノートの Fractal） */
+    fractalOfNote(notePath: string): string | undefined {
+        const key = path.resolve(notePath);
+        const has = (file: string) => (this.states.get(file)?.doc?.notes || []).some((p) => path.resolve(p) === key);
+        if (this.active && has(this.active)) { return this.active; }
+        return this.registries.find(has);
+    }
+
+    /**
+     * .fractal を書けなかった（Fractal の設定の画面で変えた・ノートを足した / 外した — 2 回目のレビュー: 7 つの言語の文で見える形に。前は英語の
+     * 決め打ち）。読み取り専用ならそのわけ（書かずに断った — RegistryReadOnlyError）
+     */
+    private warnRegistryWrite(file: string, err: unknown): void {
+        const reason = err instanceof RegistryReadOnlyError ? t('registryReadOnly') : String((err as { message?: string })?.message || err);
+        void vscode.window.showWarningMessage(t('registryWriteFailed').split('{file}').join(path.basename(file)).split('{reason}').join(reason));
+    }
+
+    /**
+     * 今の登録を読み直す（globalState の登録した一覧 — ほかの窓が足した・外した一覧も — と、その .fractal のファイル）。読めない一覧があれば・
+     * 一覧が 1 つも無ければ complete: false（自動同期の上書きの片付けは何もしない — 2 回目のレビュー: 窓 B が古い一覧で片付けた）。この窓の
+     * 一覧・ツリーは変えない
+     */
+    readRegistrationsFresh(): { notes: string[]; complete: boolean } {
+        const saved = this.context.globalState.get<unknown>(KEY_REGISTRIES);
+        const files = Array.isArray(saved) ? saved.filter((p): p is string => typeof p === 'string') : [];
+        if (files.length === 0) { return { notes: [], complete: false }; }
+        const notes: string[] = [];
+        let complete = true;
+        for (const file of files) {
+            const r = readRegistry(file);
+            if (r.ok) { notes.push(...r.doc.notes); } else { complete = false; }
+        }
+        return { notes, complete };
+    }
+
+    /** その一覧のノート（読めていなければ空） */
+    getNotesOf(file: string): string[] {
+        return [...(this.states.get(file)?.doc?.notes || [])];
     }
 
     /**
@@ -197,11 +268,13 @@ export class NotesFolderProvider
      * notEmpty の文）。画面の文は呼ぶ側が渡す（無ければ newNote の文）。もう登録してあるフォルダは足し直さない
      */
     async newNoteFolder(o: NewNoteFolderOptions = {}): Promise<string | undefined> {
-        if (!this.active) {
+        // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 足す一覧を決められる（Fractal の設定の画面の「S3 / Google Drive にあるノートを開く」— その Fractal）
+        const target = o.registry && this.registries.includes(o.registry) ? o.registry : undefined;
+        if (!target && !this.active) {
             const ok = await this.promptSetup();
             if (!ok || !this.active) { return undefined; }
         }
-        const notes = this.getFolders();
+        const notes = target ? this.getNotesOf(target) : this.getFolders();
         const last = notes[notes.length - 1];
         const start = last && fs.existsSync(path.dirname(last)) ? path.dirname(last) : os.homedir();
         const parentPick = await vscode.window.showOpenDialog({
@@ -247,6 +320,10 @@ export class NotesFolderProvider
         } catch (e: any) {
             vscode.window.showErrorMessage(`Could not create ${folderPath}. ${e?.message || e}`);
             return undefined;
+        }
+        if (target) {
+            await this.mutateRegistry(target, n => (n.includes(folderPath) ? n : [...n, folderPath]));
+            return this.getNotesOf(target).includes(folderPath) ? folderPath : undefined;
         }
         await this.mutateActive(n => (n.includes(folderPath) ? n : [...n, folderPath]));
         return this.getFolders().includes(folderPath) ? folderPath : undefined;
@@ -475,11 +552,16 @@ export class NotesFolderProvider
     private async mutateActive(mutate: (notes: string[]) => string[]): Promise<void> {
         const file = this.active;
         if (!file) return;
+        await this.mutateRegistry(file, mutate);
+    }
+
+    /** その一覧ファイルの notes を変える（mutateActive と同じ — アクティブでなくてもよい） */
+    private async mutateRegistry(file: string, mutate: (notes: string[]) => string[]): Promise<void> {
         let doc: NotesRegistryDoc;
         try {
             doc = updateRegistryNotes(file, mutate);
-        } catch (e: any) {
-            vscode.window.showWarningMessage(`Could not update the .fractal. ${e?.message || e}`);
+        } catch (e: unknown) {
+            this.warnRegistryWrite(file, e);
             this.reload(file, true);
             return;
         }
@@ -569,6 +651,8 @@ export interface NewNoteFolderOptions {
     nameTitle?: string;
     /** もうあって中身のあるフォルダの文 */
     notEmpty?: (name: string) => string;
+    /** 足す一覧（登録した .fractal — 無ければアクティブ） */
+    registry?: string;
 }
 
 /** Fractal List ビュー（上）: 登録した .fractal を出す。クリックで切替、行の ✕ で解除 */

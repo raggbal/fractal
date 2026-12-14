@@ -6,8 +6,8 @@
  *
  * GDS-AC-3: 既定のバケット（fractal.s3Bucket — VS Code とデスクトップ版の設定の画面に出る）から `<バケット>/Fractal/<ノート>` を、同期先の無い
  *           note にだけ出す（保存したパスは動かさない・保存は「保存」のボタン）。`Fractal/` の下の一覧（S3 = Delimiter・Drive = Fractal の印）から
- *           選んで、新しいノート（もうある中身の無いフォルダでもよい）か作ったばかりの空の note に受け取り、同期先を書いて開く（このコンピューターに
- *           もうあればそれを開く）。同期をはじめる同期先に同じ名前のノートがもうあって、この note の基準が無く、note がその同期先を持っていなければ、
+ *           選んで、新しいノート（もうある中身の無いフォルダでもよい）に受け取り、同期先を書いて開く（このコンピューターにもうあればそれを開く。
+ *           Tools タブから開いて作ったばかりの空の note に受け取る道は 2026-12-14 の決定で外した）。同期をはじめる同期先に同じ名前のノートがもうあって、この note の基準が無く、note がその同期先を持っていなければ、
  *           勝手に混ぜずに聞く — 同じノート → 同期（作ったばかりの空の note なら受け取る）/ 別のノート → `<名前>-2`。S3 と Drive で同じ
  */
 import { test, expect } from '@playwright/test';
@@ -253,7 +253,7 @@ test.describe('GDS-AC-3 置き場所の決まり（S3・Drive に共通 — note
         expect(await s3LocationHasObjects(fake.client, 'test-bucket/Fractal/none')).toBe(false);
     });
 
-    test('GDS-AC-3 既定のバケットの設定 fractal.s3Bucket は VS Code の設定（application — workspace では決めない）とデスクトップ版の設定の画面（AWS のところ・自動同期のあと）に出る', () => {
+    test('GDS-AC-3 既定のバケットの設定 fractal.s3Bucket は VS Code の設定（application — workspace では決めない）とデスクトップ版の設定の画面（AWS のところ・最後）に出る', () => {
         const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
         const aws = pkg.contributes.configuration.find((c: Msg) => c.id === 'fractal.aws');
         expect(aws.properties['fractal.s3Bucket']).toMatchObject({ type: 'string', default: '', scope: 'application', title: '%config.s3Bucket.title%' });
@@ -268,7 +268,9 @@ test.describe('GDS-AC-3 置き場所の決まり（S3・Drive に共通 — note
         const awsSection = sections.find((s) => s.fields.some((f) => f.key === 's3Bucket'))!;
         expect(awsSection.title).toBe('AWS（S3 同期・翻訳）');
         const keys = awsSection.fields.map((f) => f.key);
-        expect(keys.indexOf('s3Bucket')).toBe(keys.indexOf('s3AutoSyncDelay') + 1);
+        // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 自動同期の設定は AWS のところから外れた（古い s3AutoSync は出さない・秒数は
+        // 「同期」の見出し）— 既定のバケットは AWS のところの最後のまま
+        expect(keys.indexOf('s3Bucket')).toBe(keys.length - 1);
         expect(findField(sections, 's3Bucket')).toMatchObject({ kind: 'string', title: '既定の S3 バケット', defaultValue: '' });
     });
 });
@@ -587,28 +589,9 @@ test.describe('GDS-AC-3 provider: S3 / Google Drive にあるノートを開く�
             expect(gdriveSyncBaseEstablished(note, theirs.id)).toBe(true);
         });
     });
-
-    test('GDS-AC-3 Tools タブから: 作ったばかりで中身の無いこの note を置き場所に選べる（受け取って開き直し、同期先を書く）', async () => {
-        const fake = new FakeS3();
-        const a = makeOtherNote('open-into-a');
-        await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
-            routeS3(fake);
-            provider.setFolderProvider(fakeFolderTree(mkTmp('unused-parent')));
-            const fresh = path.join(mkTmp('open-into-b'), 'blank');
-            fs.mkdirSync(fresh, { recursive: true });
-            const fp: FakePanel = h.queuePanel();
-            const reopened: FakePanel = h.queuePanel();
-            await provider.openNotesFolder(fresh);
-            h.answers.quickPick = (items: Msg[]) => items.find((i) => i.label === 'shop') || items.find((i) => i.label === t('openRemoteNoteIntoThis'));
-            await fp.send({ type: 'notesOpenNoteFromRemote', kind: 's3' });
-            await expect.poll(() => reopened.posted.length, { timeout: 15_000 }).toBeGreaterThan(0);
-            expect(h.quickPicks.map((q: Msg) => q.items.map((i: Msg) => i.label))).toEqual([['shop'], [t('openRemoteNoteIntoThis'), t('openRemoteNoteAsNew')]]);
-            expect(fs.readFileSync(path.join(fresh, 'memo.md'), 'utf8')).toBe('# Memo\n\nfrom A\n');
-            expect(ledgerOf(fresh).s3BucketPath).toBe('test-bucket/Fractal/shop');
-            expect(s3SyncBaseEstablished(fresh, 'test-bucket/Fractal/shop')).toBe(true);
-        });
-    });
+    // 2026-12-14 の決定（spec 20261214-1335-sync-global-defaults の見直し）: Tools タブの「S3 / Google Drive にあるノートを開く…」と、そこから開いた
+    // ときだけの「このノートに受け取る」は外した（新しいノートとして受け取る・もうあれば開く、だけ）— その試験は外した（外したことの番人は
+    // test/unit/sync-global-defaults.spec.ts の SGD-AC-4）
 });
 
 test.describe('GDS-AC-3 新しいノートのフォルダ（受け取る先 — NotesFolderProvider.newNoteFolder）', () => {
@@ -846,7 +829,9 @@ test.describe('GDS-AC-3 レビュー: 同じ名前のノート・作ったばか
         });
     });
 
-    test('GDS-AC-3 S3 / Google Drive にあるノートを開く: 受け取りが途中で止まったら同期先を書かず、手元は空のまま（途中までも入れない）。そのノートの同期は、作ったばかりの note として聞いて受け取る（相手の目次を欠けさせない）', async () => {
+    // 2026-12-14（spec 20261214-1335-sync-global-defaults のレビュー 4）: 受け取れなかったノートは開かない（開くと骨組みを書き、空のフォルダで
+    // なくなる）— やり直しは、そのノートの同期（同じ名前の確かめ — フォルダの名前を変えると出ない）ではなく、このコマンドで同じ空のフォルダを選ぶ
+    test('GDS-AC-3 S3 / Google Drive にあるノートを開く: 受け取りが途中で止まったら同期先を書かず、開かず、手元は空のまま（途中までも入れない）。もう一度このコマンドで同じ空のフォルダを選ぶと受け取れる（相手の目次を欠けさせない）', async () => {
         const fake = new FakeS3();
         const a = makeOtherNote('open-fail-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
@@ -863,17 +848,11 @@ test.describe('GDS-AC-3 レビュー: 同じ名前のノート・作ったばか
             fake.beforeSend = null;
             const note = path.join(parent, 'shop');
             expect(h.messages.some((m: any) => m.level === 'error' && m.text.startsWith('Could not download “shop”'))).toBe(true);
-            expect(fs.existsSync(path.join(note, 'memo.md'))).toBe(false);
-            expect(fs.existsSync(path.join(note, 'orders.out'))).toBe(false);
-            expect(ledgerOf(note).s3BucketPath).toBeUndefined();
-            expect(isFreshNoteFolder(note)).toBe(true);
-            // 同期する（既定のパス）— 聞いて受け取る
-            answerSameName(h, 'same');
-            const reopened: FakePanel = h.queuePanel();
-            const n0 = fp.posted.length;
-            await fp.send({ type: 'notesS3Sync', bucketPath: 'test-bucket/Fractal/shop' });
-            expect((await waitDone(fp, n0)).phase).toBe('complete');
-            await expect.poll(() => reopened.posted.length, { timeout: 10_000 }).toBeGreaterThan(0);
+            expect(fs.readdirSync(note)).toEqual([]);   // 空のまま（受け取った途中のもの・骨組みも書かない）
+            expect(fp.posted.length).toBe(0);           // 開かない
+            // もう一度 — 同じ空のフォルダに受け取り、同期先を書いて開く
+            await provider.openNoteFromRemote({ kind: 's3' });
+            await expect.poll(() => fp.posted.length, { timeout: 10_000 }).toBeGreaterThan(0);
             expect(fake.text('Fractal/shop/outline.note')).toBe(remoteLedger);
             expect(ledgerOf(note).rootIds).toEqual(['orders', 'memo']);
             expect(ledgerOf(note).s3BucketPath).toBe('test-bucket/Fractal/shop');

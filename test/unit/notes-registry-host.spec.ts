@@ -267,16 +267,18 @@ test.describe('NotesFolderProvider × .fractal', () => {
         const declared = pkg.contributes.commands.map((c: any) => c.command);
         const menus = [...pkg.contributes.menus['view/title'], ...pkg.contributes.menus['view/item/context']];
         const inView = (id: string) => menus.filter((m: any) => m.when.includes(`view == ${id}`)).map((m: any) => m.command);
-        // fractal.openNoteFromRemote = S3 / Google Drive にあるノートを開く（spec 20261214-0000-gdrive-sync D7 — Note 追加と同じ notesExplorer の見出し）
-        expect(inView('notesExplorer').sort()).toEqual(['fractal.addNotesFolder', 'fractal.migrateToFlatLayout', 'fractal.newNote', 'fractal.openNoteFromRemote', 'fractal.removeNotesFolder', 'fractal.revealNotesFolder']);
-        expect(inView('notesLists').sort()).toEqual(['fractal.createNotesRegistry', 'fractal.openNotesRegistry', 'fractal.removeNotesRegistry', 'fractal.revealNotesRegistry']);
+        // fractal.openNoteFromRemote = S3 / Google Drive にあるノートを開く（spec 20261214-0000-gdrive-sync D7 — Note 追加と同じ notesExplorer の見出し）。
+        // fractal.syncAllNotes = すべて同期（spec 20261214-1335-sync-global-defaults D6 — 同じ notesExplorer の見出し）。fractal.openFractalSettings =
+        // Fractal の設定（同じ spec の 2026-12-14 の改め — Notes の見出し（今出している Fractal）と Fractal List の行）
+        expect(inView('notesExplorer').sort()).toEqual(['fractal.addNotesFolder', 'fractal.migrateToFlatLayout', 'fractal.newNote', 'fractal.openFractalSettings', 'fractal.openNoteFromRemote', 'fractal.removeNotesFolder', 'fractal.revealNotesFolder', 'fractal.syncAllNotes']);
+        expect(inView('notesLists').sort()).toEqual(['fractal.createNotesRegistry', 'fractal.openFractalSettings', 'fractal.openNotesRegistry', 'fractal.removeNotesRegistry', 'fractal.revealNotesRegistry']);
         // 解除ボタンは両ビューとも ✕、行には Reveal と解除が並ぶ
         const icon = (c: string) => pkg.contributes.commands.find((x: any) => x.command === c).icon;
         expect(icon('fractal.removeNotesFolder')).toBe('$(close)');
         expect(icon('fractal.removeNotesRegistry')).toBe('$(close)');
         const inline = (id: string) => pkg.contributes.menus['view/item/context'].filter((m: any) => m.when.includes(`view == ${id}`) && String(m.group).startsWith('inline')).map((m: any) => m.command);
         expect(inline('notesExplorer')).toEqual(['fractal.revealNotesFolder', 'fractal.removeNotesFolder']);
-        expect(inline('notesLists')).toEqual(['fractal.revealNotesRegistry', 'fractal.removeNotesRegistry']);
+        expect(inline('notesLists')).toEqual(['fractal.openFractalSettings', 'fractal.revealNotesRegistry', 'fractal.removeNotesRegistry']);
         const welcome = pkg.contributes.viewsWelcome.map((w: any) => w.contents).join('\n');
         const used = new Set<string>([...menus.map((m: any) => m.command), ...[...welcome.matchAll(/command:([\w.]+)/g)].map(m => m[1]), 'fractal.activateNotesRegistry', 'fractal.switchNotesRegistry']);
         for (const c of used) {
