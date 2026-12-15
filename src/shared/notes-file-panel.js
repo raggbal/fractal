@@ -5386,7 +5386,7 @@ var notesFilePanel = (function() {
         // Status listener (receives bucket path and credential info)
         if (bridge.onS3Status) {
             bridge.onS3Status(function(data) {
-                // 保存したパス（そのまま — D7: 今のパスは変えない）。無ければ既定の同期先（<既定のバケット>/Fractal/<ノートのフォルダ名>）を
+                // 保存したパス（そのまま — D7: 今のパスは変えない）。無ければ既定の同期先（<その Fractal の S3 の置き場所>/Fractal/<ノートのフォルダ名>）を
                 // 入力欄に出す（保存はしない — 「未保存」と出す）
                 syncState.s3.savedPath = typeof data.bucketPath === 'string' ? data.bucketPath : '';
                 var previousDefault = syncState.s3.defaultPath;
@@ -5394,7 +5394,7 @@ var notesFilePanel = (function() {
                 if (bucketInput && data.bucketPath) {
                     bucketInput.value = data.bucketPath;
                 } else if (bucketInput && (!bucketInput.value.trim() || (previousDefault && bucketInput.value === previousDefault))) {
-                    // 空の欄・前の既定のまま（手で書き換えていない）の欄は今の既定に（その Fractal の S3 の置き場所・既定のバケットを変えた —
+                    // 空の欄・前の既定のまま（手で書き換えていない）の欄は今の既定に（その Fractal の S3 の置き場所を変えた・外した —
                     // spec 20261214-1335-sync-global-defaults の 2026-12-15 の改め）
                     bucketInput.value = syncState.s3.defaultPath;
                 }

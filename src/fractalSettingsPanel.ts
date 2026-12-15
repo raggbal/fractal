@@ -6,9 +6,9 @@
  * 1 つの .fractal に 1 つの画面。同期の設定は .fractal の sync の欄（NotesFolderProvider.setRegistrySync — notes-registry の正典）に書き、
  * 自動同期の数え方と開いているノートの Tools タブを出し直す（NotesEditorProvider.onGlobalSyncChanged）。すべて同期はその Fractal のノート、
  * 「S3 / Google Drive にあるノートを開く…」は受け取ったノートをその Fractal に足す。画面の HTML は fractalSettingsHtml.ts。
- * 2026-12-15 の改め（ユーザー確認）: S3 の置き場所の入力欄（その .fractal の sync.s3Location — `バケット` か `バケット/フォルダ`・fractal.s3Bucket と
- * 同じ確かめ: note-sync-layout の normalizeS3BucketSetting。空 = 共通の設定 fractal.s3Bucket）。入れた値の例（s3://…/Fractal/<ノート>/）は host が
- * 決めて返す（fractalSettingsS3Preview — 画面に確かめの写しを持たない）。
+ * 2026-12-15 の改め（ユーザー確認）: S3 の置き場所の入力欄（その .fractal の sync.s3Location — `バケット` か `バケット/フォルダ`。確かめは
+ * note-sync-layout の normalizeS3BucketSetting。S3 の置き場所はここだけ — 共通の設定 fractal.s3Bucket は無い: 空 = 置き場所が無い）。入れた値の例
+ * （s3://…/Fractal/<ノート>/）は host が決めて返す（fractalSettingsS3Preview — 画面に確かめの写しを持たない）。
  */
 import * as vscode from 'vscode';
 import * as fs from 'fs';
@@ -25,13 +25,13 @@ import type { GoogleDriveAccount } from './gdrive-account';
 export const FRACTAL_SETTINGS_VIEW_TYPE = 'fractal.fractalSettings';
 
 /** 画面から開ける設定（それ以外のキーは開かない） */
-const OPEN_SETTING_KEYS = new Set(['s3Bucket', 's3AutoSyncDelay', 'googleDrive.clientId']);
+const OPEN_SETTING_KEYS = new Set(['s3AutoSyncDelay', 'googleDrive.clientId']);
 
 /** 画面を開いたときに focus する欄（S3 にあるノートを開く — 置き場所が無いときの案内から） */
 export type FractalSettingsFocus = 's3Location';
 
 /**
- * 入力欄の S3 の置き場所（2026-12-15 の改め — fractal.s3Bucket と同じ形・同じ確かめ: normalizeS3BucketSetting）。空 = 共通の設定に戻す（valid）。
+ * 入力欄の S3 の置き場所（2026-12-15 の改め — `バケット` か `バケット/フォルダ`・確かめは normalizeS3BucketSetting）。空 = 外す（valid — 置き場所が無い）。
  * location = .fractal に書く形（s3:// と前後の / を外したもの）・root = その Fractal/ の場所（s3://…/Fractal/ — 例に出す）
  */
 export function s3LocationInput(raw: unknown): { empty: boolean; valid: boolean; location: string; root: string } {
@@ -83,7 +83,6 @@ function texts(name: string): FractalSettingsTexts {
         s3Where: t('fractalSettingsS3Where'),
         s3Empty: t('fractalSettingsS3Empty'),
         s3Invalid: t('fractalSettingsS3Invalid'),
-        s3NoBucket: t('fractalSettingsS3NoBucket'),
         driveWhere: t('fractalSettingsDriveWhere'),
         driveSignedIn: t('fractalSettingsDriveSignedIn'),
         driveSignedOut: t('fractalSettingsDriveSignedOut'),
@@ -118,7 +117,7 @@ export class FractalSettingsPanels implements vscode.Disposable {
         try { if (d.notes.onDidChangeSyncAll) { this.subs.push(d.notes.onDidChangeSyncAll(refresh)); } } catch { /* 次に開いたときに出る */ }
         try {
             this.subs.push(vscode.workspace.onDidChangeConfiguration((e) => {
-                if (['fractal.s3Bucket', 'fractal.s3AutoSyncDelay', 'fractal.googleDrive'].some((k) => e.affectsConfiguration(k))) { refresh(); }
+                if (['fractal.s3AutoSyncDelay', 'fractal.googleDrive'].some((k) => e.affectsConfiguration(k))) { refresh(); }
             }));
         } catch { /* 設定の変更は次に開いたときに出る */ }
     }
@@ -201,11 +200,9 @@ export class FractalSettingsPanels implements vscode.Disposable {
             const s = await this.d.googleDrive().status();
             g = { available: s.available, signedIn: s.signedIn, signingIn: s.signingIn, account: (s.account && (s.account.email || s.account.name)) || '' };
         } catch { /* 使えない */ }
-        // S3 の置き場所（2026-12-15 の改め）: その Fractal の s3Location → 空なら共通の設定 fractal.s3Bucket（sync-settings の globalS3Setting — ノートの
-        // 同期先と同じ 1 か所）
-        const own = sync.s3Location || '';
-        const root = fractalS3Root(globalS3Setting({ s3Location: own }, (k) => cfg.get(k)));
-        const common = fractalS3Root(cfg.get('s3Bucket'));
+        // S3 の置き場所（2026-12-15 の改め — その Fractal の s3Location だけ。ノートの同期先の決め方 sync-settings の globalS3Setting と同じ値）
+        const own = globalS3Setting({ s3Location: sync.s3Location });
+        const root = fractalS3Root(own);
         return {
             type: 'fractalSettingsState',
             name: registryDisplayName(file),
@@ -214,7 +211,7 @@ export class FractalSettingsPanels implements vscode.Disposable {
             sync: { enabled: sync.enabled, target: sync.target, autoSync: sync.autoSync },
             delaySeconds: clampAutoSyncDelay(cfg.get('s3AutoSyncDelay')),
             s3Root: root ? root.uri : '',
-            s3: { location: own, valid: s3LocationInput(own).valid, commonRoot: common ? common.uri : '' },
+            s3: { location: own, valid: s3LocationInput(own).valid },
             gdrive: g,
             notes: this.d.folders.getNotesOf(file).length,
             syncAllRunning: this.d.notes.isSyncAllRunning(),

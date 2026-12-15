@@ -297,7 +297,7 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('fractal.googleDrive.signIn', () => googleDrive.signIn()),
         vscode.commands.registerCommand('fractal.googleDrive.signOut', () => googleDrive.signOut()),
-        // spec 20261214-0000-gdrive-sync D7: S3 / Google Drive にあるノートを開く（既定のバケット・マイドライブの Fractal/ の下から選んで受け取る）
+        // spec 20261214-0000-gdrive-sync D7: S3 / Google Drive にあるノートを開く（今 Notes に出している Fractal の S3 の置き場所・マイドライブの Fractal/ の下から選んで受け取る）
         vscode.commands.registerCommand('fractal.openNoteFromRemote', () => notesEditorProvider.openNoteFromRemote()),
         // spec 20261214-1335-sync-global-defaults D6: すべて同期（Notes に出ている一覧 — アクティブの .fractal — のノートを順に、手動の同期と
         // 同じ道で。Notes の見出しのボタン・デスクトップ版の左の一覧の見出しと File のメニュー）

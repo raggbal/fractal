@@ -55,8 +55,6 @@
   "config.s3AutoSync.title": "Synchronisation automatique (S3 / Google Drive)",
   "config.s3AutoSyncDelay.description": "Secondes entre la dernière modification et la synchronisation automatique (5–3600) — identique pour tous les Fractal. Une modification pendant l’attente relance le décompte.",
   "config.s3AutoSyncDelay.title": "Délai de la synchronisation automatique (secondes)",
-  "config.s3Bucket.description": "Par exemple my-bucket (ou my-bucket/préfixe). Une note qui commence à se synchroniser avec S3 reçoit <bucket>/Fractal/<nom du dossier de la note> comme chemin S3 proposé (cliquez sur Enregistrer dans l’onglet Tools pour le garder), et Ouvrir une note depuis S3 / Google Drive liste les notes de <bucket>/Fractal/. Les notes qui ont déjà un chemin S3 le gardent. Utilisé par les Fractals qui n’ont pas leur propre emplacement S3 (Réglages du Fractal › Emplacement S3).",
-  "config.s3Bucket.title": "Bucket S3 par défaut",
   "config.showOpenInTextEditor.description": "Le bouton qui ouvre le fichier en texte brut (VS Code : son éditeur de texte ; l'application de bureau : l'application du système pour ce fichier).",
   "config.showOpenInTextEditor.title": "Afficher « Ouvrir dans l'éditeur de texte »",
   "config.showTranslateButtons.description": "Boutons de traduction dans la barre d'outils markdown et l'en-tête du panneau latéral. Sans eux, vous pouvez traduire avec « Fractal: Translate » (⌘/).",

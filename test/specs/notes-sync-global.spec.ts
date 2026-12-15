@@ -246,12 +246,12 @@ test.describe('SGD-AC-4 2026-12-15 の改め（Tools タブ — Fractal ごと�
         // その Fractal の場所を変えた
         await send(page, { ...S3_READY, defaultBucketPath: 'team-bucket/other/Fractal/shop' });
         await expect(input).toHaveValue('team-bucket/other/Fractal/shop');
-        // 場所が無くなった（使えない形など）— 前の既定を残さない
+        // 場所を外した（空・使えない形 — 共通の設定は無い: 既定は無い）— 前の既定を残さない
         await send(page, { ...S3_READY, defaultBucketPath: '' });
         await expect(input).toHaveValue('');
-        // 空にした — 共通の設定 fractal.s3Bucket
-        await send(page, { ...S3_READY, defaultBucketPath: 'common-bucket/Fractal/shop' });
-        await expect(input).toHaveValue('common-bucket/Fractal/shop');
+        // また入れた
+        await send(page, { ...S3_READY, defaultBucketPath: 'team-bucket/back/Fractal/shop' });
+        await expect(input).toHaveValue('team-bucket/back/Fractal/shop');
         // 手で書き換えた — 残す
         await input.fill('my-bucket/own');
         await send(page, { ...S3_READY, defaultBucketPath: 'team-bucket/work/Fractal/shop' });

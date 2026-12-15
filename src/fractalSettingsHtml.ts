@@ -10,9 +10,9 @@
  * 画面 → host: fractalSettingsReady / fractalSettingsSet（patch — s3Location は入力欄の文字のまま: host が確かめる）/ fractalSettingsS3Preview（value）/
  * fractalSettingsSyncAll / fractalSettingsOpenRemote / fractalSettingsOpenSetting（key）/ fractalSettingsSignIn / fractalSettingsSignOut。
  * host から来た文字（名前・パス・アカウント・わけ）は textContent で入れる。
- * 2026-12-15 の改め（ユーザー確認）: S3 の置き場所の入力欄（保存のボタン・Enter で書く — 入れた値の例は host の答え。空なら共通の設定 fractal.s3Bucket
- * を使うと出し、その設定へのリンク）。同期がオフのときも同期先・S3 の置き場所・Google のログイン・自動同期の欄を薄く押せない形で出し、「オンに
- * すると使えます」と添える（押せないものは disabled — Tab でも入らない）。オンにしたらその場で押せる
+ * 2026-12-15 の改め（ユーザー確認）: S3 の置き場所の入力欄（保存のボタン・Enter で書く — 入れた値の例は host の答え。S3 の置き場所はここだけ —
+ * 空なら「ノートを置く S3 の場所を入れてください」）。同期がオフのときも同期先・S3 の置き場所・Google のログイン・自動同期の欄を薄く押せない形で
+ * 出し、「オンにすると使えます」と添える（押せないものは disabled — Tab でも入らない）。オンにしたらその場で押せる
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -48,9 +48,8 @@ export interface FractalSettingsTexts {
     s3Placeholder: string;
     s3Save: string;           // ボタン
     s3Where: string;          // {root}
-    s3Empty: string;          // {setting}（共通の設定へのリンクに置き換える）
+    s3Empty: string;          // 欄が空（置き場所が無い — 入れてもらう）
     s3Invalid: string;
-    s3NoBucket: string;
     driveWhere: string;
     driveSignedIn: string;     // {account}
     driveSignedOut: string;
@@ -80,10 +79,10 @@ export interface FractalSettingsState {
     error: string;
     sync: { enabled: boolean; target: 's3' | 'gdrive'; autoSync: boolean };
     delaySeconds: number;
-    /** その Fractal の S3 の置き場所の Fractal/（s3://…/Fractal/ — その Fractal の s3Location・空なら既定のバケット。無い・使えない形なら ''） */
+    /** その Fractal の S3 の置き場所の Fractal/（s3://…/Fractal/ — その Fractal の s3Location。無い・使えない形なら ''） */
     s3Root: string;
-    /** その Fractal の S3 の置き場所（.fractal の sync.s3Location — 無ければ ''）・その形が使えるか・共通の設定 fractal.s3Bucket の Fractal/（無ければ ''） */
-    s3: { location: string; valid: boolean; commonRoot: string };
+    /** その Fractal の S3 の置き場所（.fractal の sync.s3Location — 無ければ ''）・その形が使えるか */
+    s3: { location: string; valid: boolean };
     gdrive: { available: boolean; signedIn: boolean; signingIn: boolean; account: string };
     notes: number;
     syncAllRunning: boolean;
@@ -131,7 +130,7 @@ const PAGE_JS = `(function () {
   }
   /** 同期先・S3 の置き場所・Google のログイン・自動同期の欄を押せるか（同期がオン・読める .fractal） */
   function detailsOn() { return !!state && !state.error && !!state.sync.enabled; }
-  function s3() { return (state && state.s3) || { location: '', valid: true, commonRoot: (state && state.s3Root) || '' }; }
+  function s3() { return (state && state.s3) || { location: '', valid: true }; }
   function wire(id, key, map) {
     $(id).addEventListener('click', function (e) {
       var b = e.target && e.target.closest ? e.target.closest('.sync-target-btn') : null;
@@ -146,14 +145,13 @@ const PAGE_JS = `(function () {
   wire('fsEnabled', 'enabled', function (v) { return v === 'on'; });
   wire('fsTarget', 'target', function (v) { return v === 'gdrive' ? 'gdrive' : 's3'; });
   wire('fsAuto', 'autoSync', function (v) { return v === 'on'; });
-  $('fsBucket').addEventListener('click', function () { send({ type: 'fractalSettingsOpenSetting', key: 's3Bucket' }); });
   $('fsDriveSettings').addEventListener('click', function () { send({ type: 'fractalSettingsOpenSetting', key: 'googleDrive.clientId' }); });
   $('fsDelayChange').addEventListener('click', function () { send({ type: 'fractalSettingsOpenSetting', key: 's3AutoSyncDelay' }); });
   $('fsSignIn').addEventListener('click', function () { $('fsSignIn').disabled = true; send({ type: 'fractalSettingsSignIn' }); });
   $('fsSignOut').addEventListener('click', function () { send({ type: 'fractalSettingsSignOut' }); });
   $('fsSyncAll').addEventListener('click', function () { $('fsSyncAll').disabled = true; send({ type: 'fractalSettingsSyncAll' }); });
   $('fsOpenRemote').addEventListener('click', function () { send({ type: 'fractalSettingsOpenRemote' }); });
-  // S3 の置き場所: 入れたら host に確かめと例を頼む（確かめは host の 1 か所 — fractal.s3Bucket と同じ）。保存のボタン・Enter で書く・Esc で戻す
+  // S3 の置き場所: 入れたら host に確かめと例を頼む（確かめは host の 1 か所 — normalizeS3BucketSetting）。保存のボタン・Enter で書く・Esc で戻す
   input.addEventListener('input', function () {
     edited = input.value !== s3().location;
     preview = null;
@@ -171,7 +169,7 @@ const PAGE_JS = `(function () {
     $('fsS3Save').disabled = true;
     send({ type: 'fractalSettingsSet', patch: { s3Location: input.value } });
   }
-  /** 今の欄の文字の確かめ（空 = 共通の設定・host の答え・保存した値のままなら状態から。答えを待っている間は null） */
+  /** 今の欄の文字の確かめ（空 = 置き場所が無い・host の答え・保存した値のままなら状態から。答えを待っている間は null） */
   function current() {
     var v = input.value;
     if (v.trim() === '') return { empty: true, valid: true, location: '', root: '' };
@@ -185,7 +183,7 @@ const PAGE_JS = `(function () {
     var c = current();
     var where = '';
     var bad = false;
-    if (c && c.empty) { where = s3().commonRoot ? fill(T.s3Where, 'root', s3().commonRoot) : T.s3NoBucket; bad = !s3().commonRoot; }
+    if (c && c.empty) { where = T.s3Empty; bad = true; }
     else if (c && c.valid) { where = fill(T.s3Where, 'root', c.root); }
     else if (c) { where = T.s3Invalid; bad = true; }
     $('fsS3Where').textContent = where;
@@ -193,9 +191,7 @@ const PAGE_JS = `(function () {
     $('fsS3Where').classList.toggle('attention', bad);
     input.classList.toggle('invalid', !!c && !c.empty && !c.valid);
     input.setAttribute('aria-invalid', !!c && !c.empty && !c.valid ? 'true' : 'false');
-    $('fsS3Empty').hidden = !(c && c.empty);
     input.disabled = !on;
-    $('fsBucket').disabled = !on;
     $('fsS3Save').disabled = !on || saving || !c || !c.valid || c.location === s3().location;
   }
   function focusAsked() {
@@ -266,10 +262,6 @@ export function buildFractalSettingsHtml(o: { nonce: string; lang: string; theme
     const json = JSON.stringify(t).replace(/</g, '\\u003c');
     // 欄の部品は状態が来るまで押せない形（同期の欄 — 状態が来たら render が決める）
     const pill = (value: string, label: string, off = false) => `<button type="button" class="sync-target-btn" role="radio" data-value="${value}" aria-checked="false"${off ? ' disabled' : ''}>${esc(label)}</button>`;
-    // 「空なら共通の設定 {setting} を使います」— {setting} を設定を開くリンクに（無い言語の文なら後ろに足す）
-    const settingLink = '<button type="button" class="fs-link" id="fsBucket" disabled>fractal.s3Bucket</button>';
-    const emptyParts = t.s3Empty.split('{setting}');
-    const emptyLine = emptyParts.length >= 2 ? `${esc(emptyParts[0])}${settingLink}${esc(emptyParts.slice(1).join(''))}` : `${esc(t.s3Empty)} ${settingLink}`;
     return `<!DOCTYPE html>
 <html lang="${esc(o.lang)}" data-fr-theme="${theme}">
 <head>
@@ -302,7 +294,6 @@ ${SYNC_PARTS.BUTTON_CSS}${SYNC_PARTS.SYNC_SECTION_CSS}${SYNC_PARTS.TOOLS_SECTION
             <input type="text" class="file-panel-search-input" id="fsS3Location" placeholder="${esc(t.s3Placeholder)}" spellcheck="false" autocomplete="off" autocapitalize="off" disabled>
             <button type="button" class="file-panel-btn" id="fsS3Save" disabled>${esc(t.s3Save)}</button>
           </div>
-          <div class="sync-line" id="fsS3Empty">${emptyLine}</div>
           <div class="sync-line" id="fsS3Where"></div>
         </div>
         <div id="fsDrivePane" hidden>

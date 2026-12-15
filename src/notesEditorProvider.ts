@@ -438,14 +438,11 @@ export class NotesEditorProvider {
         });
         this.autoSync = scheduler;
         // D1: 設定を変えたら（オン・オフ・秒数）見張りを張る・やめ、状態を出し直す（秒数は次の数え始めから使う）。spec 20261214-1335-sync-global-defaults:
-        // 開いている Notes の Tools タブの同期の欄（実効の自動同期）も出し直す。既定のバケット（全体の同期先の場所）が変わったときも
+        // 開いている Notes の Tools タブの同期の欄（実効の自動同期）も出し直す（S3 の置き場所は Fractal の設定 — 2026-12-15 の改め: 設定には無い）
         try {
             const sub = vscode.workspace.onDidChangeConfiguration((e) => {
                 const auto = e.affectsConfiguration('fractal.s3AutoSync') || e.affectsConfiguration('fractal.s3AutoSyncDelay');
-                if (auto) { scheduler.refresh(); }
-                if (auto || e.affectsConfiguration('fractal.s3Bucket')) { this.postSyncSettingsToAll(); }
-                // 既定のバケット = その S3 の置き場所の無い Fractal のノートの既定の同期先（Tools タブの S3 のパスの欄 — 2026-12-15 の改め）
-                if (e.affectsConfiguration('fractal.s3Bucket')) { this.postS3StatusToAll(); }
+                if (auto) { scheduler.refresh(); this.postSyncSettingsToAll(); }
             });
             this.context.subscriptions.push(sub, { dispose: () => scheduler.dispose() });
         } catch (e) {
@@ -581,9 +578,17 @@ export class NotesEditorProvider {
         }
     }
 
-    /** その Fractal の S3 の置き場所の設定の値（2026-12-15 の改め — その Fractal の s3Location・空なら共通の設定 fractal.s3Bucket: sync-settings の 1 か所） */
-    private s3SettingOf(global: GlobalSyncSettings): unknown {
-        return globalS3Setting(global, (k) => vscode.workspace.getConfiguration('fractal').get(k));
+    /** その Fractal の S3 の置き場所（2026-12-15 の改め — その Fractal の s3Location だけ・空なら無い: sync-settings の 1 か所） */
+    private s3SettingOf(global: GlobalSyncSettings): string {
+        return globalS3Setting(global);
+    }
+
+    /**
+     * その Fractal の設定の画面の S3 の場所の欄を開く（2026-12-15 の改め — S3 の置き場所は Fractal の設定だけ: 置き場所が無いときの案内）。file が
+     * 無ければ今 Notes に出している Fractal（画面が決める）
+     */
+    private openFractalS3Settings(file?: string): void {
+        void vscode.commands.executeCommand('fractal.openFractalSettings', file ? { file, focus: 's3Location' } : { focus: 's3Location' });
     }
 
     /**
@@ -612,7 +617,7 @@ export class NotesEditorProvider {
     }
 
     /**
-     * その note の全体の同期先（D1 — S3 = その Fractal の S3 の置き場所の Fractal/<名前>（2026-12-15 の改め — 空なら既定のバケット）・Drive =
+     * その note の全体の同期先（D1 — S3 = その Fractal の S3 の置き場所の Fractal/<名前>（2026-12-15 の改め — 空なら無い）・Drive =
      * マイドライブの Fractal/<名前>）。global = そのノートの全体の設定（同じ読み方で引いたもの — すべて同期はその Fractal の設定）
      */
     private globalLocationOf(note: string, target: SyncTargetKind, global: GlobalSyncSettings): GlobalSyncLocation {
@@ -620,7 +625,7 @@ export class NotesEditorProvider {
     }
 
     /**
-     * 全体の同期先が今は使えないわけ（画面の文 — D1: 使えなければ同期せず、わけを出す）。S3 = 既定のバケットが無い・フォルダの名前が使えない /
+     * 全体の同期先が今は使えないわけ（画面の文 — D1: 使えなければ同期せず、わけを出す）。S3 = その Fractal の S3 の置き場所が無い・フォルダの名前が使えない /
      * Drive = この版で使えない・ログインしていない・フォルダの名前が使えない。使えるなら null
      */
     private async globalLocationProblem(loc: GlobalSyncLocation): Promise<string | null> {
@@ -712,13 +717,13 @@ export class NotesEditorProvider {
         try { to.postMessage(msg); } catch { /* 閉じた panel */ }
     }
 
-    /** 開いている全部の Notes の同期の欄を出し直す（全体の設定・既定のバケット・Drive のログインが変わった） */
+    /** 開いている全部の Notes の同期の欄を出し直す（全体の設定・Drive のログインが変わった） */
     private postSyncSettingsToAll(): void {
         for (const folderPath of Array.from(this.openPanels.keys())) { void this.postSyncSettings(folderPath); }
     }
 
     /**
-     * 開いている全部の Notes の S3 の欄（notesS3Status — 同期先の無いノートの既定の同期先は、その Fractal の S3 の置き場所・空なら既定のバケット:
+     * 開いている全部の Notes の S3 の欄（notesS3Status — 同期先の無いノートの既定の同期先は、その Fractal の S3 の置き場所・空なら無い:
      * 2026-12-15 の改め。画面は手で書き換えていない既定のパスだけを新しい既定にする）
      */
     private postS3StatusToAll(): void {
@@ -1202,9 +1207,16 @@ export class NotesEditorProvider {
         this.refreshSyncPanel(folderPath);
     }
 
-    /** 同期先の設定を開く（S3 = 既定のバケット・Drive = 自分のクライアント。デスクトップ版は設定の画面のその欄） */
-    private openSyncSettings(kind: 's3' | 'gdrive'): void {
-        void vscode.commands.executeCommand('workbench.action.openSettings', kind === 'gdrive' ? 'fractal.googleDrive.clientId' : 'fractal.s3Bucket');
+    /**
+     * 同期先の設定を開く（Drive = 自分のクライアントの設定 — デスクトップ版は設定の画面のその欄 / S3 = そのノートの Fractal の設定の画面の S3 の場所の
+     * 欄: 2026-12-15 の改め — 共通の設定 fractal.s3Bucket は無い）
+     */
+    private openSyncSettings(kind: 's3' | 'gdrive', folderPath?: string): void {
+        if (kind === 'gdrive') {
+            void vscode.commands.executeCommand('workbench.action.openSettings', 'fractal.googleDrive.clientId');
+            return;
+        }
+        this.openFractalS3Settings(folderPath ? this.globalSyncFor(folderPath).fractal?.file : undefined);
     }
 
     /** S3 の欄の状態を画面へ（notesS3Status — 保存したパス・既定の同期先・認証・リージョン） */
@@ -1218,8 +1230,8 @@ export class NotesEditorProvider {
             // 保存したパス（そのまま — 今のパスは動かさない: D7）
             bucketPath: fileManager.getS3BucketPath() || '',
             // spec 20261214-0000-gdrive-sync D7: 同期先の無い note の既定（<置き場所>/Fractal/<ノートのフォルダ名> — 置き場所はそのノートの
-            // Fractal の S3 の置き場所・空なら設定 fractal.s3Bucket: 2026-12-15 の改め。同じ名前のノートで「別のノート」を選んで最後まで同期した
-            // <名前>-N があればそれ — 2026-12-14 のレビュー）
+            // Fractal の S3 の置き場所: 2026-12-15 の改め — 無ければ・どの Fractal にも入っていなければ既定は無い（手で入れる）。同じ名前のノートで
+            // 「別のノート」を選んで最後まで同期した <名前>-N があればそれ — 2026-12-14 のレビュー）
             defaultBucketPath: defaultS3BucketPathFor(this.s3SettingOf(this.globalSyncFor(folderPath)), folderPath, (bp) => s3SyncBaseEstablished(folderPath, bp)),
             credentialSource,
             hasCredentials: credentialSource !== 'invalid',
@@ -1240,7 +1252,7 @@ export class NotesEditorProvider {
         return null;
     }
 
-    /** どこにあるノートを開くか（S3 = その Fractal の S3 の置き場所の Fractal/ — 空なら既定のバケット・Google Drive = マイドライブの Fractal/） */
+    /** どこにあるノートを開くか（S3 = その Fractal の S3 の置き場所の Fractal/・Google Drive = マイドライブの Fractal/） */
     private async pickRemoteKind(fractal: GlobalSyncSettings): Promise<'s3' | 'gdrive' | undefined> {
         const root = fractalS3Root(this.s3SettingOf(fractal));
         let drive = '';
@@ -1259,22 +1271,15 @@ export class NotesEditorProvider {
     }
 
     /**
-     * その Fractal の S3 の置き場所（2026-12-15 の改め — その Fractal の s3Location・空なら既定のバケット）の Fractal/ の下のノートから選ぶ。置き場所が
-     * 無い（使えない形も）ときは、その Fractal の設定の画面の S3 の場所の欄を開くかを聞く（Fractal が分からなければ — 単体の試験 — 共通の設定）
+     * その Fractal の S3 の置き場所（2026-12-15 の改め — その Fractal の s3Location だけ）の Fractal/ の下のノートから選ぶ。置き場所が無い（使えない
+     * 形も）ときは、その Fractal の設定の画面の S3 の場所の欄を開くかを聞く（Fractal が分からなければ今 Notes に出している Fractal の画面）
      */
     private async pickS3Note(fractal: GlobalSyncSettings): Promise<{ loc: NoteSyncLocation; name: string; where: string } | null> {
         const cfg = vscode.workspace.getConfiguration('fractal');
         const root = fractalS3Root(this.s3SettingOf(fractal));
         if (!root) {
-            const file = fractal.fractal ? fractal.fractal.file : '';
-            const open = file ? t('openRemoteNoteOpenFractalSettings') : t('openRemoteNoteOpenSettings');
-            if (await vscode.window.showWarningMessage(t('openRemoteNoteS3NoBucket'), open) === open) {
-                if (file) {
-                    void vscode.commands.executeCommand('fractal.openFractalSettings', { file, focus: 's3Location' });
-                } else {
-                    this.openSyncSettings('s3');
-                }
-            }
+            const open = t('openRemoteNoteOpenFractalSettings');
+            if (await vscode.window.showWarningMessage(t('openRemoteNoteS3NoBucket'), open) === open) { this.openFractalS3Settings(fractal.fractal?.file); }
             return null;
         }
         const aws = readAwsSettings((k) => cfg.get(k));
@@ -1347,7 +1352,7 @@ export class NotesEditorProvider {
 
     /**
      * 「S3 / Google Drive にあるノートを開く」（D7 — コマンド fractal.openNoteFromRemote・Notes の一覧の見出し・デスクトップ版の File のメニュー）。
-     * その Fractal の S3 の置き場所（空なら既定のバケット）の `Fractal/` の下・マイドライブの `Fractal/` の下のノートから選び、新しいノート（もうある中身の無いフォルダでもよい — 登録する）に
+     * その Fractal の S3 の置き場所の `Fractal/` の下・マイドライブの `Fractal/` の下のノートから選び、新しいノート（もうある中身の無いフォルダでもよい — 登録する）に
      * 受け取り（Local Delete & Download — 同期の基準もできるので、そのまま自動同期できる）、ノートの同期先をそこにして開く。同期先は最後まで
      * 受け取れたときだけ書く（2026-12-14 のレビュー: 前は受け取りが途中で止まっても書き、そのノートの次の同期が、開いたときに項目の欠けた
      * outline.note を基準の無い同期で相手へ送った）。受け取りがそろわなければ手元は何も変わらない（Local Delete & Download は一時フォルダへ
@@ -1473,22 +1478,31 @@ export class NotesEditorProvider {
     // ────────────────────────────────────────────────
 
     /**
-     * 「全体の同期先に合わせる」（D1・D5 — このノートの明示の操作）: 全体の同期先（S3 = 既定のバケットの Fractal/<名前> / Drive = マイドライブの
+     * 「全体の同期先に合わせる」（D1・D5 — このノートの明示の操作）: 全体の同期先（S3 = その Fractal の S3 の置き場所の Fractal/<名前> / Drive = マイドライブの
      * Fractal/<名前>）で、最初の同期と同じ道（同じ名前の確かめ・同期の基準）で同期し、最後まで同期できたらその同期先をノートに書く。前の同期先の
      * ファイルは消さない。全体を使っていない・全体の同期先が使えない（バケット未設定・Drive にログインしていない）なら同期せず、わけを出す。
      * もう全体の同期先の決まりの中なら何もしない
      */
     private async adoptGlobalLocation(folderPath: string, sender: NotesSender, fileManager: NotesFileManager): Promise<AutoSyncOutcome> {
-        const stop = (message: string): AutoSyncOutcome => {
+        // fix = 直す所を開く（S3 の置き場所が無い — その Fractal の設定の画面のその欄へ: 2026-12-15 の改め）
+        const stop = (message: string, fix?: () => void): AutoSyncOutcome => {
             try { sender.postMessage({ type: 'notesS3Progress', phase: 'error', message }); } catch { /* 閉じた panel */ }
-            void vscode.window.showErrorMessage(message);
+            if (fix) {
+                const open = t('openRemoteNoteOpenFractalSettings');
+                void Promise.resolve(vscode.window.showErrorMessage(message, open)).then((a) => { if (a === open) { fix(); } });
+            } else {
+                void vscode.window.showErrorMessage(message);
+            }
             return { status: 'failed', reason: message };
         };
         const global = this.globalSyncFor(folderPath);
         if (!global.enabled || !global.target) { return stop(t('syncGlobalNone')); }
         const loc = this.globalLocationOf(folderPath, global.target, global);
         const problem = await this.globalLocationProblem(loc);
-        if (problem || !loc.usable) { return stop(problem || t('syncGlobalNoBucket')); }
+        if (problem || !loc.usable) {
+            const noS3 = !loc.usable && loc.kind === 's3' && loc.problem === 'noBucket';
+            return stop(problem || t('syncGlobalNoBucket'), noS3 ? () => this.openFractalS3Settings(global.fractal?.file) : undefined);
+        }
         const current = readNoteSyncLocation(folderPath);
         if (hasNoteSyncLocation(current) && matchesGlobalLocation(current, global.target, this.s3SettingOf(global))) {
             try { sender.postMessage({ type: 'notesS3Progress', phase: 'cancelled', message: '' }); } catch { /* 閉じた panel */ }
@@ -1624,7 +1638,10 @@ export class NotesEditorProvider {
             this.syncAllRunning = false;
             try { this.syncAllEvents.fire(false); } catch { /* 画面は次に開いたときに出る */ }
         }
-        this.showSyncAllResult(results);
+        // S3 の置き場所が無くて同期できなかったノートがあれば、その Fractal の設定の画面の S3 の場所の欄へ案内する（2026-12-15 の改め）
+        const noS3 = results.find((r) => r.status === 'failed' && r.reason === t('syncGlobalNoBucket'));
+        const fixFile = noS3 ? (opts.fractal || this.globalSyncFor(noS3.note).fractal?.file) : undefined;
+        this.showSyncAllResult(results, noS3 ? () => this.openFractalS3Settings(fixFile) : undefined);
         return results;
     }
 
@@ -1696,7 +1713,7 @@ export class NotesEditorProvider {
      * 消せなかった・飛ばしたファイルなど — をノートの名前つきで: すべて同期の間はノートごとに出さない — 2026-12-14 のレビュー）。失敗・止めた・
      * 気をつける知らせがあれば warning
      */
-    private showSyncAllResult(results: SyncAllEntry[]): void {
+    private showSyncAllResult(results: SyncAllEntry[], fixS3Location?: () => void): void {
         const MAX_NAMES = 8;
         const MAX_DETAILS = 8;
         const by = (st: SyncAllEntry['status']) => results.filter((r) => r.status === st);
@@ -1722,6 +1739,12 @@ export class NotesEditorProvider {
         if (details.length > MAX_DETAILS) { parts.push(`… (+${details.length - MAX_DETAILS})`); }
         const text = parts.join(' ');
         const warn = failed.length > 0 || held.length > 0 || details.some((d) => d.level !== 'info');
+        if (fixS3Location) {
+            // S3 の置き場所が無くて同期できなかったノートがある — その Fractal の設定の画面の欄へ（2026-12-15 の改め）
+            const open = t('openRemoteNoteOpenFractalSettings');
+            void Promise.resolve(vscode.window.showWarningMessage(text, open)).then((a) => { if (a === open) { fixS3Location(); } });
+            return;
+        }
         if (warn) { void vscode.window.showWarningMessage(text); } else { void vscode.window.showInformationMessage(text); }
     }
 
@@ -4092,9 +4115,9 @@ export class NotesEditorProvider {
             gdriveStart: () => { void this.startGDriveSync(sender, fileManager, folderPath); },
             gdriveRemoteDeleteAndUpload: () => { this.runGDriveManual('remoteDeleteAndUpload', sender, fileManager, folderPath); },
             gdriveLocalDeleteAndDownload: () => { this.runGDriveManual('localDeleteAndDownload', sender, fileManager, folderPath); },
-            // 同期先の設定を開く（S3 = 既定のバケット・Drive = 自分のクライアント）。「S3 / Google Drive にあるノートを開く」は Tools タブから外した
+            // 同期先の設定を開く（S3 = そのノートの Fractal の設定の画面の S3 の場所の欄・Drive = 自分のクライアント）。「S3 / Google Drive にあるノートを開く」は Tools タブから外した
             // （2026-12-14 の決定 — Fractal の道具: Notes の一覧の見出し・コマンド・デスクトップ版の File のメニュー）
-            openSyncSettings: (kind?: string) => { this.openSyncSettings(kind === 'gdrive' ? 'gdrive' : 's3'); },
+            openSyncSettings: (kind?: string) => { this.openSyncSettings(kind === 'gdrive' ? 'gdrive' : 's3', folderPath); },
             gdriveListNotes: () => {
                 void (async () => {
                     try {

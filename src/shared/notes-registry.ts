@@ -210,7 +210,8 @@ export interface RegistrySync {
     autoSync: boolean;
     /**
      * その Fractal の S3 の置き場所（2026-12-15 の改め — `バケット` か `バケット/フォルダ`。同期先の無いノートの既定は `<これ>/Fractal/<フォルダ名>`）。
-     * 無い = 共通の設定 fractal.s3Bucket を使う。形の確かめは書く側・使う側（note-sync-layout の normalizeS3BucketSetting — ここは文字のまま持つ）
+     * 無い = S3 の置き場所が無い（共通の設定は無い — 2026-12-15 の改め）。形の確かめは書く側・使う側（note-sync-layout の normalizeS3BucketSetting
+     * — ここは文字のまま持つ）
      */
     s3Location?: string;
 }

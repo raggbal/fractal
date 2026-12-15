@@ -200,7 +200,7 @@ export async function listObjectsWithEtag(
 
 /**
  * prefix の直下の「フォルダ」（ListObjectsV2 の Delimiter '/' の CommonPrefixes — `<prefix><名前>/`。ページをたどる）。spec 20261214-0000-gdrive-sync
- * D7: 既定のバケットの `Fractal/` の下のノートの一覧（S3 にあるノートを開く・同じ名前のノート）
+ * D7: S3 の置き場所の `Fractal/` の下のノートの一覧（S3 にあるノートを開く・同じ名前のノート）
  */
 export async function listCommonPrefixes(s3: S3Client, bucket: string, prefix: string): Promise<string[]> {
     const out: string[] = [];

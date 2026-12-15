@@ -719,14 +719,6 @@
             "description": "%config.translateTerminology.description%",
             "order": 4
           },
-          "fractal.s3Bucket": {
-            "title": "%config.s3Bucket.title%",
-            "type": "string",
-            "default": "",
-            "scope": "application",
-            "description": "%config.s3Bucket.description%",
-            "order": 7
-          },
           "fractal.s3AutoSync": {
             "title": "%config.s3AutoSync.title%",
             "type": "boolean",

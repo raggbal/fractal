@@ -4,8 +4,8 @@
  * 本物の AWS・Google には出ない: S3 は test/utils/fake-s3.ts（S3Client の send を差し替える）、Drive は test/utils/fake-drive.ts（DriveApi の
  * fetch）。provider の配線は本物の NotesEditorProvider を偽の vscode で開く（test/utils/notes-provider-host.ts — ダイアログの答えを試験が決める）。
  *
- * GDS-AC-3: 既定のバケット（fractal.s3Bucket — VS Code とデスクトップ版の設定の画面に出る）から `<バケット>/Fractal/<ノート>` を、同期先の無い
- *           note にだけ出す（保存したパスは動かさない・保存は「保存」のボタン）。`Fractal/` の下の一覧（S3 = Delimiter・Drive = Fractal の印）から
+ * GDS-AC-3: そのノートの Fractal の S3 の置き場所（.fractal の sync.s3Location — spec 20261214-1335-sync-global-defaults の 2026-12-15 の改め: 前の
+ *           共通の設定 fractal.s3Bucket は無い）から `<置き場所>/Fractal/<ノート>` を、同期先の無い note にだけ出す（保存したパスは動かさない・保存は「保存」のボタン）。`Fractal/` の下の一覧（S3 = Delimiter・Drive = Fractal の印）から
  *           選んで、新しいノート（もうある中身の無いフォルダでもよい）に受け取り、同期先を書いて開く（このコンピューターにもうあればそれを開く。
  *           Tools タブから開いて作ったばかりの空の note に受け取る道は 2026-12-14 の決定で外した）。同期をはじめる同期先に同じ名前のノートがもうあって、この note の基準が無く、note がその同期先を持っていなければ、
  *           勝手に混ぜずに聞く — 同じノート → 同期（作ったばかりの空の note なら受け取る）/ 別のノート → `<名前>-2`。S3 と Drive で同じ
@@ -120,6 +120,16 @@ async function withProvider(config: Record<string, unknown>, run: (x: { h: any; 
 /** provider の S3Client を偽の S3 へ（この試験の間だけ） */
 function routeS3(fake: FakeS3): void {
     (S3Client.prototype as any).send = function (cmd: unknown) { return fake.send(cmd); };
+}
+
+/**
+ * そのノートの Fractal の S3 の置き場所（spec 20261214-1335-sync-global-defaults の 2026-12-15 の改め — ユーザーの決定: S3 の置き場所は Fractal の
+ * sync.s3Location だけ。前の共通の設定 fractal.s3Bucket は無い）。provider の差し替え口に、その Fractal の設定（同期は無効のまま）を渡す
+ */
+function useFractalS3Location(provider: any, s3Location: string): void {
+    const fractal = { enabled: false, target: 's3', autoSync: false, delaySeconds: 30, s3Location, fractal: { file: path.join(os.tmpdir(), 'work.fractal'), name: 'work' } };
+    provider.setGlobalSyncResolver(() => fractal);
+    provider.setFractalSyncResolver(() => fractal);
 }
 
 /** 偽の Notes の一覧（登録した note・新しいノートのフォルダ — 置き場所と名前のダイアログの代わり） */
@@ -253,31 +263,27 @@ test.describe('GDS-AC-3 置き場所の決まり（S3・Drive に共通 — note
         expect(await s3LocationHasObjects(fake.client, 'test-bucket/Fractal/none')).toBe(false);
     });
 
-    test('GDS-AC-3 既定のバケットの設定 fractal.s3Bucket は VS Code の設定（application — workspace では決めない）とデスクトップ版の設定の画面（AWS のところ・最後）に出る', () => {
+    test('GDS-AC-3 共通の設定 fractal.s3Bucket は無い（spec 20261214-1335-sync-global-defaults の 2026-12-15 の改め — S3 の置き場所は Fractal の設定だけ）: VS Code の設定（package.json・7 つの言語の文）にも、デスクトップ版の設定の画面（AWS のところ）にも出ない', () => {
         const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-        const aws = pkg.contributes.configuration.find((c: Msg) => c.id === 'fractal.aws');
-        expect(aws.properties['fractal.s3Bucket']).toMatchObject({ type: 'string', default: '', scope: 'application', title: '%config.s3Bucket.title%' });
+        const props = Object.assign({}, ...pkg.contributes.configuration.map((c: Msg) => c.properties));
+        expect(Object.keys(props)).not.toContain('fractal.s3Bucket');
         for (const nls of ['package.nls.json', 'package.nls.ja.json', 'package.nls.es.json', 'package.nls.fr.json', 'package.nls.ko.json', 'package.nls.zh-cn.json', 'package.nls.zh-tw.json']) {
             const o = JSON.parse(fs.readFileSync(path.join(ROOT, nls), 'utf8'));
-            expect(o['config.s3Bucket.title'], nls).toBeTruthy();
-            expect(o['config.s3Bucket.description'], nls).toContain('Fractal/');
+            expect(Object.keys(o).filter((k) => k.startsWith('config.s3Bucket.')), nls).toEqual([]);
+            expect(JSON.stringify(o), nls).not.toContain('fractal.s3Bucket');   // ほかの設定の説明でも言わない
         }
         const ja = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.nls.ja.json'), 'utf8'));
         const en = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.nls.json'), 'utf8'));
         const sections = buildSettingsSchema(pkg, ja, en);
-        const awsSection = sections.find((s) => s.fields.some((f) => f.key === 's3Bucket'))!;
-        expect(awsSection.title).toBe('AWS（S3 同期・翻訳）');
-        const keys = awsSection.fields.map((f) => f.key);
-        // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 自動同期の設定は AWS のところから外れた（古い s3AutoSync は出さない・秒数は
-        // 「同期」の見出し）— 既定のバケットは AWS のところの最後のまま
-        expect(keys.indexOf('s3Bucket')).toBe(keys.length - 1);
-        expect(findField(sections, 's3Bucket')).toMatchObject({ kind: 'string', title: '既定の S3 バケット', defaultValue: '' });
+        expect(findField(sections, 's3Bucket')).toBeUndefined();
+        expect(sections.find((x) => x.title === 'AWS（S3 同期・翻訳）')!.fields.map((f) => f.key)).toEqual(['awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology']);
     });
 });
 
 test.describe('GDS-AC-3 provider: S3 の既定の同期先・同じ名前のノート', () => {
-    test('GDS-AC-3 Tools タブの S3 の状態に既定の同期先（<既定のバケット>/Fractal/<ノートのフォルダ名>）を出す。保存したパスはそのまま（既定のバケットを決めても動かさない・書き換えない）', async () => {
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+    test('GDS-AC-3 Tools タブの S3 の状態に既定の同期先（<その Fractal の S3 の置き場所>/Fractal/<ノートのフォルダ名>）を出す。保存したパスはそのまま（置き場所を決めても動かさない・書き換えない）。その Fractal に置き場所が無い・どの Fractal にも入っていなければ既定は無い（前の共通の設定 fractal.s3Bucket を入れていても使わない — 2026-12-15 の改め）', async () => {
+        await withProvider({}, async ({ h, provider }) => {
+            useFractalS3Location(provider, 'test-bucket');
             const fresh = path.join(mkTmp('status-a'), 'shop');
             fs.mkdirSync(fresh, { recursive: true });
             const fpA: FakePanel = h.queuePanel();
@@ -292,6 +298,19 @@ test.describe('GDS-AC-3 provider: S3 の既定の同期先・同じ名前のノ�
             await fpB.send({ type: 'notesS3GetStatus' });
             expect(lastOf(fpB, 'notesS3Status')).toMatchObject({ bucketPath: 'test-bucket/notes-backup', defaultBucketPath: 'test-bucket/Fractal/shop' });
             expect(ledgerOf(old).s3BucketPath).toBe('test-bucket/notes-backup');
+            // その Fractal に置き場所が無い — 既定は無い（手で入れる）
+            useFractalS3Location(provider, '');
+            await fpA.send({ type: 'notesS3GetStatus' });
+            expect(lastOf(fpA, 'notesS3Status')).toMatchObject({ bucketPath: '', defaultBucketPath: '' });
+        });
+        // どの Fractal にも入っていないノート（差し替え口の無い provider — File > Open Note Folder で開いたものなど）: 前の共通の設定を入れていても既定は無い
+        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+            const loose = path.join(mkTmp('status-c'), 'shop');
+            fs.mkdirSync(loose, { recursive: true });
+            const fp: FakePanel = h.queuePanel();
+            await provider.openNotesFolder(loose);
+            await fp.send({ type: 'notesS3GetStatus' });
+            expect(lastOf(fp, 'notesS3Status')).toMatchObject({ bucketPath: '', defaultBucketPath: '' });
         });
     });
 
@@ -301,7 +320,7 @@ test.describe('GDS-AC-3 provider: S3 の既定の同期先・同じ名前のノ�
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
         fake.putText('Fractal/shop-2/outline.note', '{}');
         const before = s3Snapshot(fake, 'Fractal/shop/');
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const b = path.join(mkTmp('s3-b'), 'shop');
             put(path.join(b, 'mine.md'), '# Mine\n');
@@ -332,7 +351,7 @@ test.describe('GDS-AC-3 provider: S3 の既定の同期先・同じ名前のノ�
         const fake = new FakeS3();
         const a = makeOtherNote('s3-same-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const b = path.join(mkTmp('s3-same-b'), 'shop');
             put(path.join(b, 'mine.md'), '# Mine\n');
@@ -363,7 +382,7 @@ test.describe('GDS-AC-3 provider: S3 の既定の同期先・同じ名前のノ�
         const a = makeOtherNote('s3-fresh-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
         const remoteLedger = fake.text('Fractal/shop/outline.note');
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const b = path.join(mkTmp('s3-fresh-b'), 'shop');
             fs.mkdirSync(b, { recursive: true });
@@ -392,7 +411,7 @@ test.describe('GDS-AC-3 provider: S3 の既定の同期先・同じ名前のノ�
         const a = makeOtherNote('s3-noq-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a1'), now: NOW });
         await s3Sync(s3Config('test-bucket/backup', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a2'), now: NOW });
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             answerSameName(h, 'different');
             const cases: Array<{ tag: string; ledger?: Msg; bucketPath: string }> = [
@@ -526,16 +545,17 @@ test.describe('GDS-AC-3 provider: Google Drive の同期をはじめる（Fracta
 });
 
 test.describe('GDS-AC-3 provider: S3 / Google Drive にあるノートを開く（Fractal/ の下の一覧から選んで受け取る）', () => {
-    test('GDS-AC-3 S3: 既定のバケットの Fractal/ の下から選び、新しいノートに受け取って同期先を書き（基準もできる）開く。このコンピューターにもうあれば、それを開く', async () => {
+    test('GDS-AC-3 S3: その Fractal の S3 の置き場所の Fractal/ の下から選び、新しいノートに受け取って同期先を書き（基準もできる）開く。このコンピューターにもうあれば、それを開く', async () => {
         const fake = new FakeS3();
         const a = makeOtherNote('open-s3-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
         fake.putText('Fractal/cafe/outline.note', '{}');
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const parent = mkTmp('open-s3-parent');
             const tree = fakeFolderTree(parent);
             provider.setFolderProvider(tree);
+            useFractalS3Location(provider, 'test-bucket');
             h.answers.quickPick = (items: Msg[]) => items.find((i) => i.label === 'shop');
             const fp: FakePanel = h.queuePanel();
             await provider.openNoteFromRemote({ kind: 's3' });
@@ -562,12 +582,14 @@ test.describe('GDS-AC-3 provider: S3 / Google Drive にあるノートを開く�
         });
     });
 
-    test('GDS-AC-3 S3: 既定のバケットが無ければ一覧を出さず、設定を開くかを聞く（設定の fractal.s3Bucket を開く）', async () => {
-        await withProvider({}, async ({ h, provider }) => {
+    test('GDS-AC-3 S3: その Fractal に S3 の置き場所が無ければ一覧を出さず、Fractal の設定の画面（S3 の場所の欄）を開くかを聞く（2026-12-15 の改め — 前は共通の設定 fractal.s3Bucket を開いた。入れていても使わない）', async () => {
+        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
             h.answers.message = (_l: string, _text: string, _o: Msg | undefined, items: string[]) => items[0];
             await provider.openNoteFromRemote({ kind: 's3' });
-            expect(h.messages.map((m: any) => m.text)).toContain(t('openRemoteNoteS3NoBucket'));
-            expect(h.commands).toContainEqual(['workbench.action.openSettings', 'fractal.s3Bucket']);
+            const warn = h.messages.find((m: any) => m.text === t('openRemoteNoteS3NoBucket'));
+            expect(warn.items).toEqual([t('openRemoteNoteOpenFractalSettings')]);
+            expect(h.commands).toContainEqual(['fractal.openFractalSettings', { focus: 's3Location' }]);
+            expect(h.commands.some((c: unknown[]) => c[0] === 'workbench.action.openSettings')).toBe(false);
             expect(h.quickPicks).toHaveLength(0);
         });
     });
@@ -682,7 +704,7 @@ test.describe('GDS-AC-3 レビュー: 同じ名前のノート・作ったばか
         const a = makeOtherNote('claimed-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
         const remoteLedger = fake.text('Fractal/shop/outline.note');
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const b = path.join(mkTmp('claimed-b'), 'shop');
             fs.mkdirSync(b, { recursive: true });
@@ -709,7 +731,7 @@ test.describe('GDS-AC-3 レビュー: 同じ名前のノート・作ったばか
         const fake = new FakeS3();
         const a = makeOtherNote('merge-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const b = path.join(mkTmp('merge-b'), 'shop');
             put(path.join(b, 'memo.md'), '# Memo\n\nfrom B\n');
@@ -740,8 +762,9 @@ test.describe('GDS-AC-3 レビュー: 同じ名前のノート・作ったばか
         const fake = new FakeS3();
         const a = makeOtherNote('diff-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
+            useFractalS3Location(provider, 'test-bucket');
             answerSameName(h, 'different');
             const b = path.join(mkTmp('diff-b'), 'shop');
             put(path.join(b, 'mine.md'), '# Mine\n');
@@ -774,7 +797,7 @@ test.describe('GDS-AC-3 レビュー: 同じ名前のノート・作ったばか
         const fake = new FakeS3();
         const a = makeOtherNote('pending-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const b = path.join(mkTmp('pending-b'), 'shop');
             fs.mkdirSync(b, { recursive: true });
@@ -806,7 +829,7 @@ test.describe('GDS-AC-3 レビュー: 同じ名前のノート・作ったばか
         const a = makeOtherNote('late-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
         const before = s3Snapshot(fake, 'Fractal/shop/');
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const b = path.join(mkTmp('late-b'), 'shop');
             fs.mkdirSync(b, { recursive: true });
@@ -836,10 +859,11 @@ test.describe('GDS-AC-3 レビュー: 同じ名前のノート・作ったばか
         const a = makeOtherNote('open-fail-a');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
         const remoteLedger = fake.text('Fractal/shop/outline.note');
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const parent = mkTmp('open-fail-parent');
             provider.setFolderProvider(fakeFolderTree(parent));
+            useFractalS3Location(provider, 'test-bucket');
             h.answers.quickPick = (items: Msg[]) => items.find((i) => i.label === 'shop');
             let gets = 0;
             fake.beforeSend = (name: string) => { if (name === 'GetObjectCommand' && ++gets === 2) throw Object.assign(new Error('socket hang up'), { name: 'TimeoutError' }); };

@@ -32,9 +32,10 @@ test('TC-SET-01 カテゴリの順・日本語の文・欄の種類', () => {
         'theme', 'language', 'fontSize', 'imageMaxWidth', 'toolbarMode', 'showTranslateButtons', 'showOpenInTextEditor',
         'resourceRoots', 'viewerHtmlAllowScripts', 'canvas.iconLibraries',
         'pdfBrowserPath', 'pdfStyles',
-        // spec 20261214-0000-gdrive-sync D7: 既定の S3 バケットは AWS のところ。spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 古い
-        // fractal.s3AutoSync は使わない（deprecated — 出さない: 同期は Fractal の設定の画面）・秒数は「同期」の見出しへ移った（キーは同じ）
-        'awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology', 's3Bucket',
+        // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 古い fractal.s3AutoSync は使わない（deprecated — 出さない: 同期は Fractal の
+        // 設定の画面）・秒数は「同期」の見出しへ移った（キーは同じ）。2026-12-15 の改め: 既定の S3 バケット fractal.s3Bucket は無い（S3 の置き場所は
+        // Fractal の設定 — 出さない）
+        'awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology',
         'googleDrive.clientId', 'googleDrive.clientSecret',
         's3AutoSyncDelay',
         'enableDebugLogging',

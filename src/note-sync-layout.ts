@@ -2,8 +2,9 @@
  * note-sync-layout.ts — 同期先の置き場所の決まり（spec 20261214-0000-gdrive-sync D7 / ADR-0020 の 4・6）
  *
  * S3 も Google Drive も `Fractal/<ノートのフォルダ名>`:
- * - S3 = 設定 fractal.s3Bucket（既定のバケット — `バケット` か `バケット/prefix`）の下の `Fractal/<名前>`。同期先の無いノートの入力欄に既定として
- *   出すだけで、ノートに保存した s3BucketPath（outline.note）はそのまま使う・ノートごとに変えられる（今のパスを動かさない）
+ * - S3 = そのノートの Fractal の S3 の置き場所（.fractal の sync.s3Location — `バケット` か `バケット/prefix`。spec 20261214-1335-sync-global-defaults
+ *   の 2026-12-15 の改め: 前の共通の設定 fractal.s3Bucket は無い）の下の `Fractal/<名前>`。同期先の無いノートの入力欄に既定として出すだけで、
+ *   ノートに保存した s3BucketPath（outline.note）はそのまま使う・ノートごとに変えられる（今のパスを動かさない）
  * - Drive = マイドライブの `Fractal/<名前>`（Fractal の印で見分ける — gdrive-layout.ts）
  * 同期先に同じ名前のノートがもうあって（中身がある）、この note の同期の基準が無い（このコンピューターで、その同期先と一度も最後まで同期して
  * いない）ときは、勝手に混ぜずに聞く — ほかの端末の同じノートか（それと同期する）/ 別のノートか（`<名前>-2` にする）。note がその同期先を
@@ -17,7 +18,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { walkLocalDir } from './sync-engine';
 
-/** 置き場所のフォルダの名前（S3 は既定のバケットの直下・Drive はマイドライブの直下） */
+/** 置き場所のフォルダの名前（S3 は S3 の置き場所の直下・Drive はマイドライブの直下） */
 export const FRACTAL_ROOT_NAME = 'Fractal';
 
 /** ノートの名前（同期先のフォルダの 1 つの部分）として使えるか — 空・. ・.. でなく、/ \ と制御文字を含まない・200 字まで */
@@ -39,15 +40,15 @@ export function freeNoteFolderName(name: string, taken: Iterable<string>): strin
 }
 
 // ────────────────────────────────────────────────
-// S3: 既定のバケット + Fractal/<ノートのフォルダ名>
+// S3: S3 の置き場所 + Fractal/<ノートのフォルダ名>
 // ────────────────────────────────────────────────
 
 /** S3 のバケットの名前（3〜63 字の英小文字・数字・. と -） */
 const S3_BUCKET_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 
 /**
- * 設定 fractal.s3Bucket の値（`my-bucket` か `my-bucket/prefix` — s3:// と前後の / は外す）。使えない値（空白・\ を含む・空の部分・. / ..・
- * バケットの名前の形でない）は ''（既定の同期先を出さない — 一覧は設定を求める）
+ * S3 の置き場所の値（Fractal の sync.s3Location — `my-bucket` か `my-bucket/prefix`。s3:// と前後の / は外す）。使えない値（空白・\ を含む・
+ * 空の部分・. / ..・バケットの名前の形でない）は ''（既定の同期先を出さない — 一覧は Fractal の設定で決めてもらう）
  */
 export function normalizeS3BucketSetting(v: unknown): string {
     if (typeof v !== 'string') { return ''; }
@@ -63,7 +64,7 @@ export function normalizeS3BucketPath(p: unknown): string {
     return typeof p === 'string' ? p.trim().replace(/^s3:\/\//, '').replace(/\/+$/, '') : '';
 }
 
-/** 同期をはじめるノートの既定の S3 の同期先（`<既定のバケット>/Fractal/<ノートのフォルダ名>`）。既定のバケットが無い・使えない名前なら '' */
+/** 同期をはじめるノートの既定の S3 の同期先（`<S3 の置き場所>/Fractal/<ノートのフォルダ名>`）。置き場所が無い・使えない名前なら '' */
 export function defaultS3BucketPath(bucketSetting: unknown, notePath: string): string {
     const root = normalizeS3BucketSetting(bucketSetting);
     const name = path.basename(path.resolve(notePath));
@@ -74,7 +75,7 @@ export function defaultS3BucketPath(bucketSetting: unknown, notePath: string): s
 const DEFAULT_PATH_VARIANTS = 50;
 
 /**
- * Tools タブに出す既定の S3 の同期先（D7 — 保存したパスの無い note）: この note がもう最後まで同期した `<既定のバケット>/Fractal/<名前>` か
+ * Tools タブに出す既定の S3 の同期先（D7 — 保存したパスの無い note）: この note がもう最後まで同期した `<S3 の置き場所>/Fractal/<名前>` か
  * `<名前>-N`（同じ名前のノートで「別のノート」を選んだ — その同期先は保存しない: ADR-0017）があればそれ、無ければ `<名前>`。2026-12-14 の
  * レビュー: 前はいつも `<名前>` を出し、開き直すとほかの端末の別のノートの場所に戻った（そのまま同期すると `<名前>-3` を作り、「保存」してから
  * 同期すると 2 つの別のノートを混ぜた）。established = その S3 の同期先の基準が最後まで同期したものか
@@ -108,7 +109,7 @@ export function fractalS3Location(bucketPath: string): FractalS3Location | null 
     return { bucket: parts[0], rootPrefix: mid.length > 0 ? mid.join('/') + '/' : '', name };
 }
 
-/** 既定のバケットの Fractal/ の場所（一覧を見る — 設定が無い・使えなければ null） */
+/** S3 の置き場所の Fractal/ の場所（一覧を見る — 置き場所が無い・使えなければ null） */
 export function fractalS3Root(bucketSetting: unknown): { bucket: string; rootPrefix: string; uri: string } | null {
     const root = normalizeS3BucketSetting(bucketSetting);
     if (!root) { return null; }

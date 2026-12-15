@@ -1,8 +1,8 @@
 /**
  * sync-settings.ts — 全体（Fractal）の同期の設定（引数で受ける）と、ノートごとの自動同期の上書き（spec 20261214-1335-sync-global-defaults / ADR-0021）
  *
- * - D1: 同期先（どこと）はノートが持つ（outline.note の s3BucketPath / googleDriveFolder — note-sync-location.ts）。全体の同期先（S3 = 既定の
- *   バケット fractal.s3Bucket の `<バケット>/Fractal/<フォルダ名>` / Google Drive = `マイドライブ/Fractal/<フォルダ名>`）は、同期先をまだ持たない
+ * - D1: 同期先（どこと）はノートが持つ（outline.note の s3BucketPath / googleDriveFolder — note-sync-location.ts）。全体の同期先（S3 = その
+ *   Fractal の S3 の置き場所の `<置き場所>/Fractal/<フォルダ名>` / Google Drive = `マイドライブ/Fractal/<フォルダ名>`）は、同期先をまだ持たない
  *   ノートの既定（最初に同期したときにノートへ書くのは provider）。実効の同期先 = ノートの同期先 → 全体が有効で同期先があれば全体の同期先 → 無し
  * - D2: 自動か手動かは PC が持つ: 全体の自動同期と、ノートごとの上書き（全体に従う / オン / オフ — この PC の保存場所 globalState だけ。
  *   outline.note に書かない）。実効の自動同期 = ノートの上書き → 全体が有効なら全体の自動同期 → オフ。秒数は全体で共通（fractal.s3AutoSyncDelay）
@@ -10,9 +10,10 @@
  * .fractal の sync の欄（notes-registry の registrySyncOf / updateRegistrySync — この PC のファイル）。ノートの Fractal = 今 Notes に出している
  * Fractal に入っていればそれ・無ければ Fractal List の上から最初にそのノートを含む Fractal（NotesFolderProvider.fractalOfNote）。ここの関数は
  * 全体の設定を引数で受ける（どこから読むかは provider の差し替え口 — extension がノート → その Fractal の sync の読み方 fractalGlobalSync を渡す）。
- * 2026-12-15 の改め（ユーザー確認）: S3 の置き場所も Fractal ごと（.fractal の sync.s3Location — `バケット` か `バケット/フォルダ`）。同期先の無い
- * ノートの既定の S3 の同期先は `<その Fractal の s3Location>/Fractal/<フォルダ名>`・空なら共通の設定 fractal.s3Bucket（globalS3Setting — 決めるのは
- * ここだけ: Tools タブ・すべて同期・Fractal の同期先に合わせる・同じ名前の確かめ・S3 にあるノートを開く が同じ値を使う）。
+ * 2026-12-15 の改め（ユーザー確認）: S3 の置き場所は Fractal ごとだけ（.fractal の sync.s3Location — `バケット` か `バケット/フォルダ`。共通の
+ * 設定 fractal.s3Bucket は無い — 移さない）。同期先の無いノートの既定の S3 の同期先は `<その Fractal の s3Location>/Fractal/<フォルダ名>`・空なら
+ * 無い（globalS3Setting — 決めるのはここだけ: Tools タブ・すべて同期・Fractal の同期先に合わせる・同じ名前の確かめ・S3 にあるノートを開く が
+ * 同じ値を使う。どの Fractal にも入っていないノートは、Tools タブで S3 のパスを手で入れる）。
  * vscode 非依存。
  */
 import * as path from 'path';
@@ -36,20 +37,19 @@ export interface GlobalSyncSettings {
     /** どの Fractal の設定か（画面に「Fractal "<名前>"」と出す — 無ければ Fractal に入っていない） */
     fractal?: { file: string; name: string };
     /**
-     * その Fractal の S3 の置き場所（2026-12-15 の改め — .fractal の sync.s3Location そのまま。無い・空 = 共通の設定 fractal.s3Bucket）。
+     * その Fractal の S3 の置き場所（2026-12-15 の改め — .fractal の sync.s3Location そのまま。無い・空 = S3 の置き場所が無い）。
      * 使うのは globalS3Setting を通してだけ（有効・無効にかかわらず — その Fractal の場所）
      */
     s3Location?: string;
 }
 
 /**
- * 全体の S3 の置き場所の設定の値（2026-12-15 の改め）: その Fractal の s3Location → 空なら共通の設定 fractal.s3Bucket（get は 'fractal.' の下の
- * キー）。形の確かめ・Fractal/ の付け方は note-sync-layout（normalizeS3BucketSetting・defaultS3BucketPathFor・fractalS3Root）。その Fractal の値が
- * 使えない形なら共通の設定に代えない（使えない — わけを出す: 黙ってほかのバケットへ送らない）
+ * 全体の S3 の置き場所（2026-12-15 の改め — ユーザーの決定: その Fractal の s3Location だけ。共通の設定 fractal.s3Bucket は無い）。空 = 置き場所が
+ * 無い（S3 の既定の同期先は無い — 画面は Fractal の設定のその欄へ案内する）。形の確かめ・Fractal/ の付け方は note-sync-layout
+ * （normalizeS3BucketSetting・defaultS3BucketPathFor・fractalS3Root）— 使えない形も「無い」と同じく使わない（わけを出す）
  */
-export function globalS3Setting(global: Pick<GlobalSyncSettings, 's3Location'>, get: (key: string) => unknown): unknown {
-    const own = typeof global.s3Location === 'string' ? global.s3Location.trim() : '';
-    return own || get('s3Bucket');
+export function globalS3Setting(global: Pick<GlobalSyncSettings, 's3Location'>): string {
+    return typeof global.s3Location === 'string' ? global.s3Location.trim() : '';
 }
 
 /**
@@ -301,8 +301,8 @@ export async function renewStartupSync(store: MementoLike, windowId: string, now
 // ────────────────────────────────────────────────
 
 /**
- * このノートの全体の同期先。S3 = その Fractal の S3 の置き場所（s3Setting = globalS3Setting の値 — その Fractal の s3Location・空なら既定の
- * バケット）の `<置き場所>/Fractal/<フォルダ名>`（この note が「別のノート」で最後まで同期した `<名前>-N` があればそれ — Tools タブの既定と同じ
+ * このノートの全体の同期先。S3 = その Fractal の S3 の置き場所（s3Setting = globalS3Setting の値 — その Fractal の s3Location）の
+ * `<置き場所>/Fractal/<フォルダ名>`（この note が「別のノート」で最後まで同期した `<名前>-N` があればそれ — Tools タブの既定と同じ
  * defaultS3BucketPathFor）/ Drive = マイドライブの `Fractal/<フォルダ名>`（フォルダの id は最初の同期で作る・見つける）。使えない = S3 の置き場所が
  * 無い・使えない形（noBucket）・フォルダの名前が同期先の名前に使えない（badName）
  */

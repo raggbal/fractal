@@ -55,8 +55,6 @@
   "config.s3AutoSync.title": "자동 동기화(S3 / Google Drive)",
   "config.s3AutoSyncDelay.description": "마지막 변경 후 자동 동기화까지의 초(5~3600 — 모든 Fractal 에서 같음). 기다리는 동안 변경이 있으면 다시 셉니다.",
   "config.s3AutoSyncDelay.title": "자동 동기화까지의 시간(초)",
-  "config.s3Bucket.description": "예: my-bucket(my-bucket/prefix 도 가능). S3 와 동기화를 시작하는 노트에는 S3 경로로 <버킷>/Fractal/<노트 폴더 이름> 을 제안하고(Tools 탭의 「저장」으로 그 노트의 동기화 대상이 됩니다), 「S3 / Google Drive 에 있는 노트 열기」는 <버킷>/Fractal/ 아래의 노트를 목록으로 보여 줍니다. 이미 S3 경로가 있는 노트는 그대로입니다. 자신의 S3 위치(Fractal 설정의 「S3 위치」)가 없는 Fractal 이 씁니다.",
-  "config.s3Bucket.title": "기본 S3 버킷",
   "config.showOpenInTextEditor.description": "파일을 텍스트 그대로 여는 버튼(VS Code 는 텍스트 에디터, 데스크톱 앱은 그 파일을 여는 OS 의 앱).",
   "config.showOpenInTextEditor.title": "“텍스트 에디터에서 열기” 표시",
   "config.showTranslateButtons.description": "마크다운 도구 모음과 사이드 패널 머리글에 번역 버튼을 표시합니다. 표시하지 않아도 “Fractal: Translate”(⌘/)로 번역할 수 있습니다.",

@@ -121,7 +121,7 @@ export function s3SyncBaseEstablished(notePath: string, bucketPath: string, root
 }
 
 /**
- * spec 20261214-0000-gdrive-sync D7: 既定のバケットの `Fractal/` の下のノートの名前（S3 の「フォルダ」— `<rootPrefix>Fractal/<名前>/`。名前の順）。
+ * spec 20261214-0000-gdrive-sync D7: S3 の置き場所（その Fractal の sync.s3Location）の `Fractal/` の下のノートの名前（S3 の「フォルダ」— `<rootPrefix>Fractal/<名前>/`。名前の順）。
  * 「S3 にあるノートを開く」の一覧・同じ名前のノートの `<名前>-2` を選ぶのに使う
  */
 export async function listS3NoteNames(s3: S3Client, loc: { bucket: string; rootPrefix: string }): Promise<string[]> {

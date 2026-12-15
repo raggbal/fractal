@@ -1905,9 +1905,9 @@ test.describe('S3A-AC-4 設定（VS Code・デスクトップ版）と README', 
         const en = readJson(path.join(ROOT, 'package.nls.json'));
         const sections = buildSettingsSchema(pkg, ja, en);
         const awsSec = sections.find((s) => s.title === 'AWS（S3 同期・翻訳）')!;
-        // spec 20261214-0000-gdrive-sync D7: 既定の S3 バケット（s3Bucket）。spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 古い
-        // fractal.s3AutoSync は出さない（deprecated）・秒数は「同期（S3 / Google Drive）」の見出し
-        expect(awsSec.fields.map((f) => f.key)).toEqual(['awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology', 's3Bucket']);
+        // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 古い fractal.s3AutoSync は出さない（deprecated）・秒数は「同期（S3 /
+        // Google Drive）」の見出し。2026-12-15 の改め: 既定の S3 バケット fractal.s3Bucket は無い（S3 の置き場所は Fractal の設定）
+        expect(awsSec.fields.map((f) => f.key)).toEqual(['awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'translateTerminology']);
         expect(findField(sections, 's3AutoSync')).toBeUndefined();
         expect(sections.find((s) => s.title === '同期（S3 / Google Drive）')!.fields.map((f) => f.key)).toEqual(['s3AutoSyncDelay']);
         const delay = findField(sections, 's3AutoSyncDelay')!;

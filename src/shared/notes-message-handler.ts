@@ -277,7 +277,7 @@ export interface NotesPlatformActions {
     gdriveStart?(): void;
     gdriveRemoteDeleteAndUpload?(): void;
     gdriveLocalDeleteAndDownload?(): void;
-    /** 同期先の設定を開く（'s3' = 既定のバケット / 'gdrive' = 自分の Google のクライアント） */
+    /** 同期先の設定を開く（'s3' = そのノートの Fractal の設定の画面の S3 の場所の欄 / 'gdrive' = 自分の Google のクライアント） */
     openSyncSettings?(kind?: string): void;
     /**
      * spec 20261214-1335-sync-global-defaults D2・D5: Tools タブの同期の欄の「このノート」（host が notesSyncSettings で状態を返す）。このノートの

@@ -272,9 +272,10 @@ test.describe('SGD-AC-1 実効の設定（同期先 = ノート → 全体 → �
 
     test('SGD-AC-1 同期先の無いノートは全体の同期先（S3）で最初に同期し、最後まで同期できたらそのパスを outline.note に書く。以後は全体を変えても動かない（すべて同期も今の同期先と）', async () => {
         const fake = new FakeS3();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
-            let global = G({ target: 's3' });
+            // そのノートの Fractal の S3 の置き場所（2026-12-15 の改め — 前は共通の設定 fractal.s3Bucket）
+            let global = G({ target: 's3', s3Location: 'test-bucket' });
             provider.setGlobalSyncResolver(() => global);
             const note = makeNote('first', 'shop');
             const fp: FakePanel = h.queuePanel();
@@ -327,9 +328,9 @@ test.describe('SGD-AC-1 実効の設定（同期先 = ノート → 全体 → �
         const a = makeNote('adopt-a', 'shop', { memo: '# shop from A\n' });
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-a'), now: NOW });
         const theirs = s3Snapshot(fake, 'Fractal/shop/');
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
-            provider.setGlobalSyncResolver(() => G({ target: 's3' }));
+            provider.setGlobalSyncResolver(() => G({ target: 's3', s3Location: 'test-bucket' }));
             // このコンピューター（B）の shop は自分で付けたパス（backup）と同期している
             const b = makeNote('adopt-b', 'shop', { s3BucketPath: 'test-bucket/backup', memo: '# shop on B\n' });
             const fp: FakePanel = h.queuePanel();
@@ -377,7 +378,7 @@ test.describe('SGD-AC-1 実効の設定（同期先 = ノート → 全体 → �
     test('SGD-AC-1 全体の同期先が Google Drive: 合わせると Fractal/<名前> を作って（同じ名前があれば聞いて）同期し、Drive のフォルダを同期先にする（S3 のファイルは消さない）', async () => {
         const fake = new FakeS3();
         const drive = new FakeDrive();
-        await withProvider({ s3Bucket: 'test-bucket', 'googleDrive.clientId': CLIENT_ID }, async ({ h, provider }) => {
+        await withProvider({ 'googleDrive.clientId': CLIENT_ID }, async ({ h, provider }) => {
             routeS3(fake);
             await signInDrive(h, provider, drive);
             provider.setGlobalSyncResolver(() => G({ target: 'gdrive' }));
@@ -565,7 +566,7 @@ test.describe('SGD-AC-2 ノートごとの自動同期の上書き（この PC �
         const fake = new FakeS3();
         const stateA = memento();
         let shop = '';
-        await withProvider({ s3Bucket: 'test-bucket', s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
+        await withProvider({ s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
             routeS3(fake);
             shop = makeNote('ov-a', 'shop', { s3BucketPath: 'test-bucket/Fractal/shop' });
             const cafe = makeNote('ov-a2', 'cafe', { s3BucketPath: 'test-bucket/Fractal/cafe' });
@@ -611,10 +612,12 @@ test.describe('SGD-AC-2 ノートごとの自動同期の上書き（この PC �
 
         // ほかの PC（B — 別の HOME・別の globalState）: S3 から受け取ったノートは「全体に従う」（上書きは運ばれない）
         const stateB = memento();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const tree = fakeFolderTree([], mkTmp('ov-b'));
             provider.setFolderProvider(tree);
+            // その Fractal の S3 の置き場所の Fractal/ の下から受け取る（2026-12-15 の改め — 前は共通の設定 fractal.s3Bucket。同期は無効のまま）
+            provider.setFractalSyncResolver(() => G({ enabled: false, target: null, s3Location: 'test-bucket' }));
             h.answers.quickPick = (items: Msg[]) => items.find((i) => i.label === 'shop');
             const fp: FakePanel = h.queuePanel();
             await provider.openNoteFromRemote({ kind: 's3' });
@@ -631,7 +634,7 @@ test.describe('SGD-AC-2 ノートごとの自動同期の上書き（この PC �
     test('SGD-AC-2 実効の自動同期がオフの note（全体はオン・このノートはオフ）は開いても自動同期しない。オンの note（全体はオフ・このノートはオン）は開いたときに同期する', async () => {
         const fake = new FakeS3();
         const state = memento();
-        await withProvider({ s3Bucket: 'test-bucket', s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
+        await withProvider({ s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
             routeS3(fake);
             const off = makeNote('eff-off', 'shop', { s3BucketPath: 'test-bucket/Fractal/shop' });
             await s3Sync(s3Config('test-bucket/Fractal/shop', off), () => undefined, { s3: fake.client, baseRoot: defaultSyncBaseRoot(), now: NOW });
@@ -644,7 +647,7 @@ test.describe('SGD-AC-2 ノートごとの自動同期の上書き（この PC �
             expect(autoStates(fp).every((s) => s === 'off')).toBe(true);
         }, { state });
         const state2 = memento();
-        await withProvider({ s3Bucket: 'test-bucket', s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
+        await withProvider({ s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
             routeS3(fake);
             const on = makeNote('eff-on', 'cafe', { s3BucketPath: 'test-bucket/Fractal/cafe' });
             await s3Sync(s3Config('test-bucket/Fractal/cafe', on), () => undefined, { s3: fake.client, baseRoot: defaultSyncBaseRoot(), now: NOW });
@@ -668,7 +671,7 @@ test.describe('SGD-AC-3 すべて同期・起動したときの背景の同期',
         test.setTimeout(60_000);
         const fake = new FakeS3();
         const drive = new FakeDrive();
-        await withProvider({ s3Bucket: 'test-bucket', 'googleDrive.clientId': CLIENT_ID }, async ({ h, provider }) => {
+        await withProvider({ 'googleDrive.clientId': CLIENT_ID }, async ({ h, provider }) => {
             routeS3(fake);
             await signInDrive(h, provider, drive);
             // alpha: S3 と同期してある（基準あり）— ほかの端末が memo.md を変えた
@@ -776,7 +779,7 @@ test.describe('SGD-AC-3 すべて同期・起動したときの背景の同期',
 
     test('SGD-AC-3 すべて同期は途中でやめられる（進み具合の取り消し — 今のノートは最後まで、残りは同期しない）。走っている間は 2 つ目を始めない。ノートが無ければ知らせる', async () => {
         const fake = new FakeS3();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const one = makeNote('stop-1', 'one', { s3BucketPath: 'test-bucket/Fractal/one' });
             const two = makeNote('stop-2', 'two', { s3BucketPath: 'test-bucket/Fractal/two' });
@@ -807,7 +810,7 @@ test.describe('SGD-AC-3 すべて同期・起動したときの背景の同期',
     test('SGD-AC-3 起動したとき: 実効の自動同期がオンの開いていないノートを背景で 1 回ずつ同期する（画面を止めない・聞かない）。この PC で基準の無いノートは飛ばして状態を「最初の同期はボタンで」にし、オフのノート・開いているノートは同期しない', async () => {
         const fake = new FakeS3();
         const state = memento();
-        await withProvider({ s3Bucket: 'test-bucket', s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
+        await withProvider({ s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
             routeS3(fake);
             // alpha: 基準あり・全体に従う（全体の自動同期 = オン）— ほかの端末の変更がある
             const alpha = makeNote('st-a', 'alpha', { s3BucketPath: 'test-bucket/Fractal/alpha' });
@@ -902,10 +905,12 @@ test.describe('SGD-AC-4 host: Tools タブの「S3 / Google Drive にあるノ�
         const fake = new FakeS3();
         const a = makeNote('rm-a', 'shop');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-rm'), now: NOW });
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const tree = fakeFolderTree([], mkTmp('rm-parent'));
             provider.setFolderProvider(tree);
+            // 今 Notes に出している Fractal の S3 の置き場所（2026-12-15 の改め — 前は共通の設定 fractal.s3Bucket）
+            provider.setFractalSyncResolver(() => G({ enabled: false, target: null, s3Location: 'test-bucket' }));
             const fresh = path.join(mkTmp('rm-b'), 'blank');
             fs.mkdirSync(fresh, { recursive: true });
             const fp: FakePanel = h.queuePanel();
@@ -1041,7 +1046,7 @@ test.describe('SGD-AC 2026-12-14 のレビューの直し', () => {
     test('SGD-AC-3 起動したときの同期（レビュー 1）: 閉じているノートの両方残した・失敗は、終わってからノートの名前つきでまとめて 1 回（同じわけの失敗は 1 つの文に名前を並べる）。その状態はノートに残り、開いたときに出す — 開いたときの同期でもう一度は知らせない', async () => {
         test.setTimeout(60_000);
         const fake = new FakeS3();
-        await withProvider({ s3Bucket: 'test-bucket', s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
+        await withProvider({ s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
             routeS3(fake);
             // alpha: この PC とほかの端末が同じ画像を変えた（両方残す）
             const alpha = makeNote('bg-a', 'alpha', { s3BucketPath: 'test-bucket/Fractal/alpha' });
@@ -1088,7 +1093,7 @@ test.describe('SGD-AC 2026-12-14 のレビューの直し', () => {
     test('SGD-AC-3 すべて同期の確かめと結果（レビュー 2・6）: 確かめ（削除・保存していない文書 — i18n）にノートの名前を出す。消すのを止めた・確かめを閉じたノートは「止めた」（同期したに数えない）。ノートごとの知らせは出さず、まとめに名前つきで。捨てて続けるは開いていないノートの文書も戻す', async () => {
         test.setTimeout(60_000);
         const fake = new FakeS3();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             // alpha: 両方で別の行を変えた（混ぜる — ふだんは「同期しました」の知らせ）
             const alpha = await syncedS3Note(fake, 'q-a', 'alpha', { memo: 'line1\nline2\nline3\n' });
@@ -1137,7 +1142,7 @@ test.describe('SGD-AC 2026-12-14 のレビューの直し', () => {
 
     test('SGD-AC-3 保存していない文書の確かめは i18n（日本語の画面 — レビュー 2）', async () => {
         const fake = new FakeS3();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             h.load('../../src/i18n/messages').initLocale('ja', 'ja');
             // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -1155,7 +1160,7 @@ test.describe('SGD-AC 2026-12-14 のレビューの直し', () => {
 
     test('SGD-AC-3 すべて同期の間に開いたノートの画面も、同期のあとに読み直す（終わってから開いているかを見直す — レビュー 6）', async () => {
         const fake = new FakeS3();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const echo = await syncedS3Note(fake, 'mid', 'echo');
             fake.putText('Fractal/echo/memo.md', '# echo by B\n');
@@ -1181,10 +1186,11 @@ test.describe('SGD-AC 2026-12-14 のレビューの直し', () => {
         const a = makeNote('or-a', 'shop');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-or'), now: NOW });
         const remoteLedger = fake.text('Fractal/shop/outline.note');
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const parent = mkTmp('or-parent');
             provider.setFolderProvider(fakeFolderTree([], parent));
+            provider.setFractalSyncResolver(() => G({ enabled: false, target: null, s3Location: 'test-bucket' }));   // その Fractal の S3 の置き場所（2026-12-15 の改め）
             h.answers.quickPick = (items: Msg[]) => items.find((i) => i.label === 'shop');
             let panelsMade = 0;
             const make = h.vscode.window.createWebviewPanel;
@@ -1229,7 +1235,7 @@ test.describe('SGD-AC 2026-12-14 のレビューの直し', () => {
     test('SGD-AC-1 自動同期の秒数は実効の設定の 1 か所から — 数え方と Tools タブが同じ値（差し替え口の全体の設定 — レビュー 7）', async () => {
         test.setTimeout(60_000);
         const fake = new FakeS3();
-        await withProvider({ s3Bucket: 'test-bucket', s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
+        await withProvider({ s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
             routeS3(fake);
             provider.setGlobalSyncResolver(() => G({ target: null, autoSync: true, delaySeconds: 7 }));
             const kilo = await syncedS3Note(fake, 'delay', 'kilo');
@@ -1288,7 +1294,7 @@ test.describe('SGD-AC 2026-12-14 のレビューの直し', () => {
 
     test('SGD-AC-2 provider: 一覧から外したノートの上書きは消え、フォルダを動かして一覧を直したノートの上書きは新しい場所へ移る（extension が一覧の変わるたびに呼ぶ — レビュー 8）', async () => {
         const state = memento();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ provider }) => {
+        await withProvider({}, async ({ provider }) => {
             const a = makeNote('rp-a', 'alpha', { s3BucketPath: 'test-bucket/Fractal/alpha' });
             const b = makeNote('rp-b', 'bravo', { s3BucketPath: 'test-bucket/Fractal/bravo' });
             const tree = fakeFolderTree([a, b]);
@@ -1322,7 +1328,7 @@ test.describe('SGD-AC 2026-12-14 のレビューの直し', () => {
 
     test('SGD-AC-4 host: 実効の自動同期がオンでも動かないわけを Tools タブへ（同期先が無い / この PC でまだ同期していない）— 最初の同期が終わったら消える（レビュー 8）', async () => {
         const fake = new FakeS3();
-        await withProvider({ s3Bucket: 'test-bucket', s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
+        await withProvider({ s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
             routeS3(fake);
             const bare = makeNote('bl-a', 'bare');
             const fp: FakePanel = h.queuePanel();
@@ -1374,7 +1380,7 @@ test.describe('SGD-AC 2026-12-14 のレビューの直し', () => {
 
     test('SGD-AC-3 provider: 起動したときの同期はノートごとに続けてよいかを確かめる（ほかのウィンドウが引き継いだら残りはしない — レビュー 9）', async () => {
         const fake = new FakeS3();
-        await withProvider({ s3Bucket: 'test-bucket', s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ provider }) => {
+        await withProvider({ s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ provider }) => {
             routeS3(fake);
             const one = await syncedS3Note(fake, 'kg-1', 'one');
             const two = await syncedS3Note(fake, 'kg-2', 'two');
@@ -1525,7 +1531,7 @@ function fractalTexts(name: string, tr: (k: any) => string = t): FractalSettings
         title: k('fractalSettingsTitle').split('{name}').join(name), syncSection: k('fractalSettingsSync'), enabled: k('fractalSettingsEnabled'), on: k('fractalSettingsOn'),
         off: k('fractalSettingsOff'), target: k('fractalSettingsTarget'), offNote: k('fractalSettingsOffNote'), s3Location: k('fractalSettingsS3Location'),
         s3Placeholder: k('fractalSettingsS3Placeholder'), s3Save: k('fractalSettingsS3Save'), s3Where: k('fractalSettingsS3Where'), s3Empty: k('fractalSettingsS3Empty'),
-        s3Invalid: k('fractalSettingsS3Invalid'), s3NoBucket: k('fractalSettingsS3NoBucket'), driveWhere: k('fractalSettingsDriveWhere'), driveSignedIn: k('fractalSettingsDriveSignedIn'),
+        s3Invalid: k('fractalSettingsS3Invalid'), driveWhere: k('fractalSettingsDriveWhere'), driveSignedIn: k('fractalSettingsDriveSignedIn'),
         driveSignedOut: k('fractalSettingsDriveSignedOut'), driveSigningIn: k('fractalSettingsDriveSigningIn'), driveNotAvailable: k('fractalSettingsDriveNotAvailable'),
         driveSettings: k('fractalSettingsDriveSettings'), signIn: k('fractalSettingsSignIn'), signOut: k('fractalSettingsSignOut'), auto: k('fractalSettingsAuto'),
         delay: k('fractalSettingsDelay'), delayChange: k('fractalSettingsDelayChange'), hint: k('fractalSettingsHint'), notesSection: k('fractalSettingsNotes'),
@@ -1568,7 +1574,7 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
 
     test('SGD-AC-1 provider: Tools タブにどの Fractal の設定かを出し（global.fractal）、その Fractal の同期を変えると開いているノートの実効の値も変わる', async () => {
         const state = memento();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             const dir = mkTmp('fr-tools');
             const shop = makeNote('fr-tools-n', 'shop', { s3BucketPath: 'test-bucket/Fractal/shop' });
             const work = writeFractal(dir, 'work', [shop]);
@@ -1616,7 +1622,7 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
     test('SGD-AC-2 古い fractal.s3AutoSync = true の PC でも .fractal に何も書かない（移さない — 2026-12-15 のユーザーの決定）。Fractal の同期の設定の既定は無効・自動同期オフ（同期したことのあるノートも、開いて自動同期しない — Fractal の設定・ノートでオンにするまで）', async () => {
         const fake = new FakeS3();
         const state = memento();
-        await withProvider({ s3AutoSync: true, s3Bucket: 'test-bucket', s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
+        await withProvider({ s3AutoSync: true, s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
             routeS3(fake);
             const dir = mkTmp('no-mig');
             const shop = makeNote('no-mig-n', 'shop', { s3BucketPath: 'test-bucket/Fractal/shop' });
@@ -1653,7 +1659,7 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
     test('SGD-AC-3 すべて同期と起動したときの同期: 起動したときは Fractal List のすべての Fractal のノートのうち、そのノートの Fractal の実効の自動同期がオンのものだけ（ノートごとに 1 回 — 2 つの Fractal に入っているノートは Notes に出している Fractal の設定）', async () => {
         const fake = new FakeS3();
         const state = memento();
-        await withProvider({ s3Bucket: 'test-bucket', s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
+        await withProvider({ s3AutoSyncDelay: 3600 }, async ({ h, provider }) => {
             routeS3(fake);
             const dir = mkTmp('fr-start');
             const a = await syncedS3Note(fake, 'fr-a', 'alpha');
@@ -1680,11 +1686,12 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
         const a = makeNote('fr-or-a', 'shop');
         await s3Sync(s3Config('test-bucket/Fractal/shop', a), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-fr-or'), now: NOW });
         const state = memento();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const dir = mkTmp('fr-or');
             const work = writeFractal(dir, 'work', []);
-            const home = writeFractal(dir, 'home', []);
+            // その Fractal の S3 の置き場所（2026-12-15 の改め — 前は共通の設定 fractal.s3Bucket）
+            const home = writeFractal(dir, 'home', [], { sync: { enabled: false, target: 's3', autoSync: false, s3Location: 'test-bucket' } });
             const folders = folderProviderOf(h, state, [work, home], work);
             wireFractalResolver(h, provider, folders);
             const parent = mkTmp('fr-or-parent');
@@ -1702,7 +1709,7 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
 
     test('SGD-AC-5 「Fractal の設定」の画面の host（VS Code・デスクトップ版で同じ）: 開くとその Fractal の状態を出し、変えると .fractal の sync の欄に書いてノートの同期を出し直す。すべて同期はその Fractal のノート・開くはその Fractal へ・設定は決めたキーだけ開く。Fractal List から外したら閉じる', async () => {
         const state = memento();
-        await withProvider({ s3Bucket: 'my-bucket', s3AutoSyncDelay: 40 }, async ({ h, provider }) => {
+        await withProvider({ s3AutoSyncDelay: 40 }, async ({ h, provider }) => {
             const dir = mkTmp('fr-panel');
             const one = makeNote('fr-p1', 'one');
             const two = makeNote('fr-p2', 'two');
@@ -1734,7 +1741,7 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
             await fp.send({ type: 'fractalSettingsReady' });
             expect(lastOf(fp, 'fractalSettingsState')).toEqual({
                 type: 'fractalSettingsState', name: 'work', file: work, error: '', sync: { enabled: false, target: 's3', autoSync: false }, delaySeconds: 40,
-                s3Root: 's3://my-bucket/Fractal/', s3: { location: '', valid: true, commonRoot: 's3://my-bucket/Fractal/' },
+                s3Root: '', s3: { location: '', valid: true },   // S3 の置き場所はその Fractal の設定だけ（2026-12-15 の改め — まだ無い）
                 gdrive: { available: true, signedIn: true, signingIn: false, account: 'person@example.com' }, notes: 2, syncAllRunning: false,
             });
             // 変える — .fractal の sync の欄（知らない値は無視）
@@ -1752,6 +1759,7 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
             // 設定は決めたキーだけ開く
             await fp.send({ type: 'fractalSettingsOpenSetting', key: 's3AutoSyncDelay' });
             await fp.send({ type: 'fractalSettingsOpenSetting', key: 'awsSecretAccessKey' });
+            await fp.send({ type: 'fractalSettingsOpenSetting', key: 's3Bucket' });   // 前の共通の設定（2026-12-15 の改め — 無い）
             expect(h.commands.filter((c: unknown[]) => c[0] === 'workbench.action.openSettings')).toEqual([['workbench.action.openSettings', 'fractal.s3AutoSyncDelay']]);
             // 引数なし — 今 Notes に出している Fractal（home）
             const fh: FakePanel = h.queuePanel();
@@ -1776,7 +1784,7 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
         const posted = () => page.evaluate(() => (window as any).__posted.splice(0));
         const state = (o: Msg = {}) => page.evaluate((m) => window.postMessage(m, '*'), {
             type: 'fractalSettingsState', name: 'work', file: '/home/u/.fractal/work.fractal', error: '', sync: { enabled: false, target: 's3', autoSync: false },
-            delaySeconds: 30, s3Root: 's3://my-bucket/Fractal/', s3: { location: '', valid: true, commonRoot: 's3://my-bucket/Fractal/' },
+            delaySeconds: 30, s3Root: 's3://my-bucket/Fractal/', s3: { location: 'my-bucket', valid: true },
             gdrive: { available: true, signedIn: false, signingIn: false, account: '' }, notes: 2, syncAllRunning: false, ...o,
         });
         expect(await posted()).toEqual([{ type: 'fractalSettingsReady' }]);
@@ -1797,17 +1805,17 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
         await expect(page.locator('#fsS3Where')).toHaveText('Notes are placed in s3://my-bucket/Fractal/<note folder name>/');
         await expect(page.locator('#fsDrivePane')).toBeHidden();
         await expect(page.locator('#fsDelay')).toHaveText('Auto sync runs 30 s after the last change (the same for every Fractal).');
-        await page.click('#fsBucket');
+        await expect(page.locator('#fsBucket')).toHaveCount(0);   // 前の共通の設定 fractal.s3Bucket を開くボタン・リンクは無い（2026-12-15 の改め）
         await page.click('#fsDelayChange');
         await radio('fsAuto', 'on').click();
         await radio('fsTarget', 'gdrive').click();
         expect(await posted()).toEqual([
-            { type: 'fractalSettingsOpenSetting', key: 's3Bucket' }, { type: 'fractalSettingsOpenSetting', key: 's3AutoSyncDelay' },
+            { type: 'fractalSettingsOpenSetting', key: 's3AutoSyncDelay' },
             { type: 'fractalSettingsSet', patch: { autoSync: true } }, { type: 'fractalSettingsSet', patch: { target: 'gdrive' } },
         ]);
-        // その Fractal にも共通の設定にも S3 の置き場所が無い — わけ（注意の色）
-        await state({ sync: { enabled: true, target: 's3', autoSync: true }, s3Root: '', s3: { location: '', valid: true, commonRoot: '' } });
-        await expect(page.locator('#fsS3Where')).toHaveText(t('fractalSettingsS3NoBucket'));
+        // その Fractal に S3 の置き場所が無い — 入れてもらう（注意の色）
+        await state({ sync: { enabled: true, target: 's3', autoSync: true }, s3Root: '', s3: { location: '', valid: true } });
+        await expect(page.locator('#fsS3Where')).toHaveText(t('fractalSettingsS3Empty'));
         await expect(page.locator('#fsS3Where')).toHaveClass(/attention/);
         // Google Drive: ログイン / ログアウト（アカウントは文字として）
         await state({ sync: { enabled: true, target: 'gdrive', autoSync: true } });
@@ -1846,11 +1854,11 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
         const ROOT = path.resolve(__dirname, '../..');
         const LOCALES = ['en', 'ja', 'es', 'fr', 'ko', 'zh-cn', 'zh-tw'];
         const keys = Object.keys(fractalTexts('x')).length;
-        expect(keys).toBe(32);   // 2026-12-15 の改め: S3 の置き場所の欄（5）・オフのときの添え書き（1）を足し、既定のバケットのボタン（1）を外した
+        expect(keys).toBe(31);   // 2026-12-15 の改め: S3 の置き場所の欄（5）・オフのときの添え書き（1）を足し、既定のバケットのボタンと「無い」の文（2）を外した
         const holes = (x: string) => (x.match(/\{[a-z]+\}/g) || []).sort().join(',');
         const en: Record<string, string> = require('../../src/i18n/locales/en').messages;
         const fsKeys = Object.keys(en).filter((k) => k.startsWith('fractalSettings'));
-        expect(fsKeys.length).toBe(33);
+        expect(fsKeys.length).toBe(32);
         for (const loc of LOCALES.filter((l) => l !== 'en')) {
             const m: Record<string, string> = require(`../../src/i18n/locales/${loc}`).messages;
             for (const k of fsKeys) {
@@ -2028,7 +2036,7 @@ async function waitFor(fn, ms) { const end = Date.now() + ms; while (Date.now() 
 test.describe('SGD 2 回目のレビューの直し', () => {
     test('SGD-AC-2 上書きの片付け（2 回目のレビュー 1）: 一覧に足さずに開いたノート・開いているノートの上書きは消さない。ほかの窓が一覧を変えても、片付けの前に登録を globalState と .fractal から読み直す（窓 B の古い一覧で消さない）。移した鍵のノートが開いていれば Tools タブを出し直す', async () => {
         const state = memento();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             const dir = mkTmp('r2-1');
             const n3 = makeNote('r2-1-n3', 'cedar', { s3BucketPath: 'test-bucket/Fractal/cedar' });
             const loose = makeNote('r2-1-loose', 'loose', { s3BucketPath: 'test-bucket/Fractal/loose' });
@@ -2087,9 +2095,9 @@ test.describe('SGD 2 回目のレビューの直し', () => {
     test('SGD-AC-1 「Fractal の同期先に合わせる」はほかの PC にも伝わる（2 回目のレビュー 2）: 新しい同期先へ同期し終えたら、前の同期先の outline.note の同期先の欄だけを新しい同期先にする（ほかの PC が足した項目は残す）。ほかの PC は次の同期でそれを受け取って移る（新しい同期先の基準ができるまで自動同期はしない）。書けなければわけを 1 回知らせる', async () => {
         test.setTimeout(60_000);
         const fake = new FakeS3();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
-            provider.setGlobalSyncResolver(() => G({ target: 's3' }));
+            provider.setGlobalSyncResolver(() => G({ target: 's3', s3Location: 'test-bucket' }));
             // この PC（B）と PC C は backup と同期している
             const b = makeNote('r2-2-b', 'shop', { s3BucketPath: 'test-bucket/backup', memo: '# shop\n' });
             await s3Sync(s3Config('test-bucket/backup', b), () => undefined, { s3: fake.client, baseRoot: defaultSyncBaseRoot(), now: NOW });
@@ -2225,12 +2233,13 @@ test.describe('SGD 2 回目のレビューの直し', () => {
     test('SGD-AC-3 Fractal の設定の画面のすべて同期は、その Fractal の設定で（Notes に出している Fractal にも入っているノートも — 2 回目のレビュー 7）', async () => {
         const fake = new FakeS3();
         const state = memento();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const dir = mkTmp('r2-7');
             const shared = makeNote('r2-7-n', 'shared');   // 同期先が無い
             const active = writeFractal(dir, 'active', [shared], { sync: { enabled: false, target: 's3', autoSync: false } });
-            const other = writeFractal(dir, 'other', [shared], { sync: { enabled: true, target: 's3', autoSync: false } });
+            // その Fractal の S3 の置き場所（2026-12-15 の改め — 前は共通の設定 fractal.s3Bucket）
+            const other = writeFractal(dir, 'other', [shared], { sync: { enabled: true, target: 's3', autoSync: false, s3Location: 'test-bucket' } });
             const folders = folderProviderOf(h, state, [active, other], active);
             wireFractalResolver(h, provider, folders);
             const { FractalSettingsPanels } = h.load('../../src/fractalSettingsPanel');
@@ -2251,7 +2260,7 @@ test.describe('SGD 2 回目のレビューの直し', () => {
     test('SGD-AC-5 Fractal の設定の画面（2 回目のレビュー 8a・8d）: ほかの入口で始めたすべて同期の間に開いた画面も、終わったら押せる（始まり・終わりを開いている全部の画面へ）。nonce は正典の getNonce', async () => {
         const fake = new FakeS3();
         const state = memento();
-        await withProvider({ s3Bucket: 'test-bucket' }, async ({ h, provider }) => {
+        await withProvider({}, async ({ h, provider }) => {
             routeS3(fake);
             const dir = mkTmp('r2-8a');
             const slow = await syncedS3Note(fake, 'r2-8a-n', 'slow');
@@ -2324,7 +2333,7 @@ test.describe('SGD 2 回目のレビューの直し', () => {
 // ────────────────────────────────────────────────
 
 test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・オフでも欄を見せる', () => {
-    test('SGD-AC-1 その Fractal の S3 の置き場所の正典と決め方: .fractal の sync.s3Location（registrySyncOf / updateRegistrySync — 文字が来たときだけ変え、空で外す・知らない欄と知らない形は残す）。全体の S3 の置き場所は その Fractal の s3Location → 空なら共通の設定 fractal.s3Bucket（globalS3Setting — 使えない形は共通の設定に代えない）', () => {
+    test('SGD-AC-1 その Fractal の S3 の置き場所の正典と決め方: .fractal の sync.s3Location（registrySyncOf / updateRegistrySync — 文字が来たときだけ変え、空で外す・知らない欄と知らない形は残す）。全体の S3 の置き場所は その Fractal の s3Location だけ（globalS3Setting — 空なら無い・共通の設定は無い）', () => {
         const dir = mkTmp('s3loc-canon');
         const file = writeFractal(dir, 'work', ['/n/a'], { owner: 'me', sync: { enabled: true, target: 's3', autoSync: false, extra: { keep: 1 } } });
         expect(registrySyncOf(readJson(file))).toEqual({ enabled: true, target: 's3', autoSync: false });
@@ -2335,7 +2344,7 @@ test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・
         // ほかの欄を変えても残る（来なければ触らない）
         updateRegistrySync(file, (cur) => ({ ...(cur!), autoSync: true }));
         expect(readJson(file).sync.s3Location).toBe('team-bucket/work');
-        // 空 = 外す（共通の設定に戻す）
+        // 空 = 外す（置き場所が無い）
         updateRegistrySync(file, (cur) => ({ ...(cur!), s3Location: '' }));
         expect('s3Location' in readJson(file).sync).toBe(false);
         expect(readJson(file).sync.extra).toEqual({ keep: 1 });
@@ -2344,29 +2353,30 @@ test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・
         expect(registrySyncOf(readJson(file))).toEqual({ enabled: true, target: 's3', autoSync: false });
         updateRegistrySync(file, (cur) => ({ ...(cur!), enabled: false }));
         expect(readJson(file).sync.s3Location).toEqual({ bucket: 'x', v: 2 });
-        // 決め方（1 か所）
+        // 決め方（1 か所 — その Fractal の値だけ。2026-12-15 の改め: 共通の設定 fractal.s3Bucket は無い — 入れてあっても読まない）
         const get = (o: Record<string, unknown>) => (k: string) => o[k];
-        expect(globalS3Setting({ s3Location: 'team-bucket/work' }, get({ s3Bucket: 'common-bucket' }))).toBe('team-bucket/work');
-        expect(globalS3Setting({ s3Location: '' }, get({ s3Bucket: 'common-bucket' }))).toBe('common-bucket');
-        expect(globalS3Setting({}, get({ s3Bucket: 'common-bucket' }))).toBe('common-bucket');
-        expect(globalS3Setting({ s3Location: 'Bad Bucket' }, get({ s3Bucket: 'common-bucket' }))).toBe('Bad Bucket');   // 共通の設定に代えない
+        expect(globalS3Setting({ s3Location: ' team-bucket/work ' })).toBe('team-bucket/work');
+        expect(globalS3Setting({ s3Location: '' })).toBe('');
+        expect(globalS3Setting({})).toBe('');
+        expect(globalS3Setting({ s3Location: 'Bad Bucket' })).toBe('Bad Bucket');   // 使えない形は使う側が「無い」と同じに扱う
         const fr = (sync: any) => fractalGlobalSync({ file: '/w.fractal', name: 'w', sync }, get({ s3Bucket: 'common-bucket', s3AutoSyncDelay: 30 }));
+        expect(globalS3Setting(fr({ enabled: true, target: 's3', autoSync: false }))).toBe('');   // 共通の設定を入れてあっても使わない
         expect(fr({ enabled: false, target: 's3', autoSync: false, s3Location: 'team-bucket/work' }).s3Location).toBe('team-bucket/work');   // 無効でもその Fractal の場所
         expect('s3Location' in fr({ enabled: true, target: 's3', autoSync: false })).toBe(false);
         expect('s3Location' in fr(null)).toBe(false);
         expect('s3Location' in fractalGlobalSync(null, get({}))).toBe(false);
         // 全体の同期先・決まりの中か（同じ値から）
-        const own = globalS3Setting(fr({ enabled: true, target: 's3', autoSync: false, s3Location: 'team-bucket/work' }), get({ s3Bucket: 'common-bucket' }));
+        const own = globalS3Setting(fr({ enabled: true, target: 's3', autoSync: false, s3Location: 'team-bucket/work' }));
         expect(globalSyncLocationFor('s3', '/n/shop', own, () => false)).toEqual({ usable: true, kind: 's3', bucketPath: 'team-bucket/work/Fractal/shop' });
         expect(globalSyncLocationFor('s3', '/n/shop', 'Bad Bucket', () => false)).toEqual({ usable: false, kind: 's3', problem: 'noBucket' });
         expect(matchesGlobalLocation({ kind: 's3', bucketPath: 'team-bucket/work/Fractal/shop-2' }, 's3', own)).toBe(true);
         expect(matchesGlobalLocation({ kind: 's3', bucketPath: 'common-bucket/Fractal/shop' }, 's3', own)).toBe(false);
     });
 
-    test('SGD-AC-1 同期先の無いノートの既定の同期先は、その Fractal の S3 の置き場所の Fractal/<名前>: Tools タブ（同期先・S3 のパスの欄の既定）・すべて同期（最初の同期でノートに書く）・同じ名前の確かめ・Fractal の同期先に合わせるが同じ場所を使う。場所を変える・空にする（共通の設定）と開いている Tools タブを出し直す。使えない形なら共通の設定に代えず、わけを出す', async () => {
+    test('SGD-AC-1 同期先の無いノートの既定の同期先は、その Fractal の S3 の置き場所の Fractal/<名前>: Tools タブ（同期先・S3 のパスの欄の既定）・すべて同期（最初の同期でノートに書く）・同じ名前の確かめ・Fractal の同期先に合わせるが同じ場所を使う。場所を変える・空にする（既定は無い）と開いている Tools タブを出し直す。使えない形も使わず、わけを出す（前の共通の設定 fractal.s3Bucket を入れていても使わない）', async () => {
         test.setTimeout(60_000);
         const fake = new FakeS3('team-bucket');
-        // ほかの端末の shop が team-bucket/work/Fractal/shop にある（共通の設定のバケット common-bucket は偽の S3 に無い — 使えば落ちる）
+        // ほかの端末の shop が team-bucket/work/Fractal/shop にある（前の共通の設定のバケット common-bucket は偽の S3 に無い — 使えば落ちる）
         const other = makeNote('s3loc-a', 'shop', { memo: '# shop from A\n' });
         await s3Sync(s3Config('team-bucket/work/Fractal/shop', other), () => undefined, { s3: fake.client, baseRoot: mkTmp('base-s3loc-a'), now: NOW });
         const state = memento();
@@ -2421,12 +2431,17 @@ test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・
             provider.onGlobalSyncChanged();
             await expect.poll(() => lastOf(ff, 'notesS3Status')?.defaultBucketPath, { timeout: 5_000 }).toBe('team-bucket/other/Fractal/fig');
             await expect.poll(() => lastOf(ff, 'notesSyncSettings')?.note.globalLocation?.uri, { timeout: 5_000 }).toBe('s3://team-bucket/other/Fractal/fig/');
-            // 空にする — 共通の設定 fractal.s3Bucket
+            // 空にする — S3 の既定の同期先は無い（前の共通の設定 common-bucket は使わない — 2026-12-15 の改め）: わけを出す
             expect(await folders.setRegistrySync(work, { s3Location: '' })).toBe(true);
             provider.onGlobalSyncChanged();
-            await expect.poll(() => lastOf(ff, 'notesS3Status')?.defaultBucketPath, { timeout: 5_000 }).toBe('common-bucket/Fractal/fig');
+            await expect.poll(() => lastOf(ff, 'notesS3Status')?.defaultBucketPath, { timeout: 5_000 }).toBe('');
+            await expect.poll(() => lastOf(ff, 'notesSyncSettings')?.note.globalProblem, { timeout: 5_000 }).toBe(t('syncGlobalNoBucket'));
             expect(readJson(work).sync).toEqual({ enabled: true, target: 's3', autoSync: false });
-            // 使えない形（手で書き換えた）— 共通の設定に代えない（黙ってほかのバケットへ送らない）: わけを出す
+            // もう一度入れる — その場所に
+            expect(await folders.setRegistrySync(work, { s3Location: 'team-bucket/back' })).toBe(true);
+            provider.onGlobalSyncChanged();
+            await expect.poll(() => lastOf(ff, 'notesS3Status')?.defaultBucketPath, { timeout: 5_000 }).toBe('team-bucket/back/Fractal/fig');
+            // 使えない形（手で書き換えた）— 使わない（黙ってほかのバケットへ送らない）: わけを出す
             updateRegistrySync(work, (cur) => ({ ...(cur!), s3Location: 'Bad Bucket' }));
             (folders as any).reload(work, false);
             provider.onGlobalSyncChanged();
@@ -2494,7 +2509,7 @@ test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・
         }, { state: state2 });
     });
 
-    test('SGD-AC-5 「Fractal の設定」の画面の host: S3 の置き場所 — 入れた値の確かめと例を返し（fractal.s3Bucket と同じ確かめ）、保存で .fractal の sync.s3Location に書く（s3:// と前後の / を外した形・知らない欄を残す・使えない形は書かない・空で外す）。書いたらノートの同期を出し直す。「S3 の場所の欄へ」は次の状態で 1 回だけ渡す', async () => {
+    test('SGD-AC-5 「Fractal の設定」の画面の host: S3 の置き場所 — 入れた値の確かめと例を返し（normalizeS3BucketSetting）、保存で .fractal の sync.s3Location に書く（s3:// と前後の / を外した形・知らない欄を残す・使えない形は書かない・空で外す）。書いたらノートの同期を出し直す。「S3 の場所の欄へ」は次の状態で 1 回だけ渡す。前の共通の設定 fractal.s3Bucket は入れてあっても使わない', async () => {
         const state = memento();
         await withProvider({ s3Bucket: 'common-bucket' }, async ({ h, provider }) => {
             const dir = mkTmp('fr-s3loc');
@@ -2510,9 +2525,10 @@ test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・
             const fp: FakePanel = h.queuePanel();
             panels.open(work);
             await fp.send({ type: 'fractalSettingsReady' });
-            expect(lastOf(fp, 'fractalSettingsState')).toMatchObject({ s3Root: 's3://common-bucket/Fractal/', s3: { location: '', valid: true, commonRoot: 's3://common-bucket/Fractal/' } });
+            expect(lastOf(fp, 'fractalSettingsState')).toMatchObject({ s3Root: '', s3: { location: '', valid: true } });   // 共通の設定は使わない
+            expect(lastOf(fp, 'fractalSettingsState')!.s3).toEqual({ location: '', valid: true });
             expect(lastOf(fp, 'fractalSettingsState')!.focus).toBeUndefined();
-            // 確かめと例（host の 1 か所 — fractal.s3Bucket と同じ normalizeS3BucketSetting）
+            // 確かめと例（host の 1 か所 — normalizeS3BucketSetting）
             const preview = async (value: string) => { await fp.send({ type: 'fractalSettingsS3Preview', value }); return lastOf(fp, 'fractalSettingsS3Preview'); };
             expect(await preview(' s3://team-bucket/work/ ')).toEqual({ type: 'fractalSettingsS3Preview', value: ' s3://team-bucket/work/ ', valid: true, location: 'team-bucket/work', root: 's3://team-bucket/work/Fractal/' });
             expect(await preview('team-bucket')).toMatchObject({ valid: true, location: 'team-bucket', root: 's3://team-bucket/Fractal/' });
@@ -2530,11 +2546,11 @@ test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・
             await fp.send({ type: 'fractalSettingsSet', patch: { s3Location: 'Bad Bucket' } });
             expect(readJson(work).sync.s3Location).toBe('team-bucket/work');
             expect(changed.length).toBe(1);
-            // 空 = 外す（共通の設定を使う）
+            // 空 = 外す（置き場所が無い — 共通の設定は使わない）
             await fp.send({ type: 'fractalSettingsSet', patch: { s3Location: '' } });
             expect(readJson(work).sync).toEqual({ enabled: true, target: 's3', autoSync: false, extra: 'keep' });
-            expect(lastOf(fp, 'fractalSettingsState')).toMatchObject({ s3Root: 's3://common-bucket/Fractal/', s3: { location: '' } });
-            // 手で書いた使えない形 — 画面には使えないと出す（共通の設定に代えない）
+            expect(lastOf(fp, 'fractalSettingsState')).toMatchObject({ s3Root: '', s3: { location: '' } });
+            // 手で書いた使えない形 — 画面には使えないと出す
             updateRegistrySync(work, (cur) => ({ ...(cur!), s3Location: 'Bad Bucket' }));
             (folders as any).reload(work, false);
             await fp.send({ type: 'fractalSettingsReady' });
@@ -2558,14 +2574,14 @@ test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・
         }, { state });
     });
 
-    test('SGD-AC-5 「Fractal の設定」の画面（本物のブラウザ）: 同期がオフでも同期先・S3 の場所・Google のログイン・自動同期の欄を薄く押せない形で出し「オンにすると使えます」と添える（Tab でも入らない）。オンにしたらその場で押せる。S3 の場所の欄 — 入れると host に確かめを頼み、答えで例か使えないわけを出す。保存のボタン・Enter で書き、Esc で戻す。空なら共通の設定を使うとリンクで出す。書き換えている間に来た状態で欄を上書きしない。開いたときの「S3 の場所の欄へ」', async ({ page }) => {
+    test('SGD-AC-5 「Fractal の設定」の画面（本物のブラウザ）: 同期がオフでも同期先・S3 の場所・Google のログイン・自動同期の欄を薄く押せない形で出し「オンにすると使えます」と添える（Tab でも入らない）。オンにしたらその場で押せる。S3 の場所の欄 — 入れると host に確かめを頼み、答えで例か使えないわけを出す。保存のボタン・Enter で書き、Esc で戻す。空なら場所を入れるよう出す。書き換えている間に来た状態で欄を上書きしない。開いたときの「S3 の場所の欄へ」', async ({ page }) => {
         const fakeApi = `<script nonce="n0nce">window.__posted = []; window.acquireVsCodeApi = function () { return { postMessage: function (m) { window.__posted.push(m); }, getState: function () { return null; }, setState: function () {} }; };</script>`;
         const html = buildFractalSettingsHtml({ nonce: 'n0nce', lang: 'en', theme: 'light', designCss: '', texts: fractalTexts('work') });
         await page.setContent(html.replace('<script type="application/json"', `${fakeApi}<script type="application/json"`));
         const posted = () => page.evaluate(() => (window as any).__posted.splice(0));
         const base = {
             type: 'fractalSettingsState', name: 'work', file: '/home/u/.fractal/work.fractal', error: '', sync: { enabled: false, target: 's3', autoSync: false },
-            delaySeconds: 30, s3Root: 's3://team-bucket/work/Fractal/', s3: { location: 'team-bucket/work', valid: true, commonRoot: 's3://common-bucket/Fractal/' },
+            delaySeconds: 30, s3Root: 's3://team-bucket/work/Fractal/', s3: { location: 'team-bucket/work', valid: true },
             gdrive: { available: true, signedIn: false, signingIn: false, account: '' }, notes: 2, syncAllRunning: false,
         };
         const state = (o: Msg = {}) => page.evaluate((m) => window.postMessage(m, '*'), { ...base, ...o });
@@ -2623,7 +2639,7 @@ test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・
         await input.press('Enter');
         expect(await posted()).toEqual([{ type: 'fractalSettingsSet', patch: { s3Location: 's3://team-bucket/other/' } }]);
         await expect(save).toBeDisabled();
-        await state({ sync: { enabled: true, target: 's3', autoSync: false }, s3Root: 's3://team-bucket/other/Fractal/', s3: { location: 'team-bucket/other', valid: true, commonRoot: 's3://common-bucket/Fractal/' } });
+        await state({ sync: { enabled: true, target: 's3', autoSync: false }, s3Root: 's3://team-bucket/other/Fractal/', s3: { location: 'team-bucket/other', valid: true } });
         await expect(input).toHaveValue('team-bucket/other');
         await expect(where).toHaveText('Notes are placed in s3://team-bucket/other/Fractal/<note folder name>/');
         await expect(save).toBeDisabled();   // 保存した値のまま
@@ -2642,18 +2658,18 @@ test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・
         await expect(input).toHaveValue('team-bucket/other');
         await expect(input).not.toHaveClass(/invalid/);
         await expect(where).toHaveText('Notes are placed in s3://team-bucket/other/Fractal/<note folder name>/');
-        // 空 — 共通の設定 fractal.s3Bucket を使う（その設定へのリンク）・保存のボタンで外す
+        // 空 — 「ノートを置く S3 の場所を入れてください」（注意の色 — 2026-12-15 の改め: 共通の設定 fractal.s3Bucket は無い・リンクも無い）・保存のボタンで外す
         await input.fill('');
-        await expect(page.locator('#fsS3Empty')).toBeVisible();
-        await expect(page.locator('#fsS3Empty')).toHaveText('When empty, the common setting fractal.s3Bucket is used.');
-        await expect(where).toHaveText('Notes are placed in s3://common-bucket/Fractal/<note folder name>/');
+        await expect(where).toHaveText('Enter the S3 location where the notes are placed.');
+        await expect(where).toHaveClass(/attention/);
+        await expect(page.locator('#fsBucket')).toHaveCount(0);
+        expect(await page.content()).not.toContain('fractal.s3Bucket');
         await posted();
-        await page.click('#fsBucket');
         await save.click();
-        expect((await posted()).filter((m: Msg) => m.type !== 'fractalSettingsS3Preview')).toEqual([{ type: 'fractalSettingsOpenSetting', key: 's3Bucket' }, { type: 'fractalSettingsSet', patch: { s3Location: '' } }]);
-        // 共通の設定も無い — わけ
-        await state({ sync: { enabled: true, target: 's3', autoSync: false }, s3Root: '', s3: { location: '', valid: true, commonRoot: '' } });
-        await expect(where).toHaveText(t('fractalSettingsS3NoBucket'));
+        expect((await posted()).filter((m: Msg) => m.type !== 'fractalSettingsS3Preview')).toEqual([{ type: 'fractalSettingsSet', patch: { s3Location: '' } }]);
+        await state({ sync: { enabled: true, target: 's3', autoSync: false }, s3Root: '', s3: { location: '', valid: true } });
+        await expect(input).toHaveValue('');
+        await expect(where).toHaveText(t('fractalSettingsS3Empty'));
         await expect(where).toHaveClass(/attention/);
         // 「S3 の場所の欄へ」（S3 にあるノートを開く — 置き場所が無いときの案内から）: 押せれば欄・オフならオンの切り替え・Google Drive ならその S3
         await state({ sync: { enabled: true, target: 's3', autoSync: false }, focus: 's3Location' });
@@ -2664,33 +2680,129 @@ test.describe('SGD 2026-12-15 の改め: Fractal ごとの S3 の置き場所・
         await expect(radio('fsTarget', 's3')).toBeFocused();
     });
 
-    test('SGD-AC-5 7 つの言語: S3 の場所の欄・オフのときの添え書き・置き場所が無いときの案内（Fractal の設定の画面の欄へ）の文がどの言語にもある（{…} がそろう・英語のままではない・fractal.s3Bucket の名前を残す）。「空なら…」の {setting} はどの言語でも設定を開くリンク 1 つ', () => {
+    test('SGD-AC-5 7 つの言語: S3 の場所の欄・オフのときの添え書き・置き場所が無いときの案内（Fractal の設定の画面の欄へ）の文がどの言語にもある（{…} がそろう・英語のままではない）。どの文も前の共通の設定 fractal.s3Bucket を言わない（2026-12-15 の改め — 無い）', () => {
         const LOCALES = ['ja', 'es', 'fr', 'ko', 'zh-cn', 'zh-tw'];
         const KEYS = ['fractalSettingsOffNote', 'fractalSettingsS3Location', 'fractalSettingsS3Placeholder', 'fractalSettingsS3Save', 'fractalSettingsS3Where', 'fractalSettingsS3Empty',
-            'fractalSettingsS3Invalid', 'fractalSettingsS3NoBucket', 'openRemoteNoteS3NoBucket', 'openRemoteNoteS3NoBucketShort', 'openRemoteNoteOpenFractalSettings', 'syncGlobalNoBucket'];
+            'fractalSettingsS3Invalid', 'openRemoteNoteS3NoBucket', 'openRemoteNoteS3NoBucketShort', 'openRemoteNoteOpenFractalSettings', 'syncGlobalNoBucket'];
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const en: Record<string, string> = require('../../src/i18n/locales/en').messages;
         const holes = (x: string) => (x.match(/\{[a-z]+\}/g) || []).sort().join(',');
-        expect(en.fractalSettingsS3Empty).toContain('{setting}');
-        expect('fractalSettingsS3Bucket' in en).toBe(false);   // 既定のバケットのボタンは外した（空のときの案内のリンクに）
-        for (const loc of LOCALES) {
+        for (const gone of ['fractalSettingsS3Bucket', 'fractalSettingsS3NoBucket']) { expect(gone in en, gone).toBe(false); }   // 既定のバケットのボタン・「どちらも無い」の文
+        for (const loc of ['en', ...LOCALES]) {
             // eslint-disable-next-line @typescript-eslint/no-var-requires
-            const m: Record<string, string> = require(`../../src/i18n/locales/${loc}`).messages;
-            expect('fractalSettingsS3Bucket' in m, loc).toBe(false);
+            const all = require(`../../src/i18n/locales/${loc}`);
+            const m: Record<string, string> = all.messages;
+            expect(JSON.stringify(all), loc).not.toContain('fractal.s3Bucket');   // ホストの文・画面の文のどれも
+            if (loc === 'en') continue;
+            for (const gone of ['fractalSettingsS3Bucket', 'fractalSettingsS3NoBucket']) { expect(gone in m, `${loc} ${gone}`).toBe(false); }
             for (const k of KEYS) {
                 expect(m[k], `${loc} ${k}`).toBeTruthy();
                 expect(m[k], `${loc} ${k}`).not.toBe(en[k]);
                 expect(holes(m[k]), `${loc} ${k}`).toBe(holes(en[k]));
-                if (en[k].includes('fractal.s3Bucket')) { expect(m[k], `${loc} ${k}`).toContain('fractal.s3Bucket'); }
             }
         }
+        // 画面に前の共通の設定を開くリンクは無い（どの言語でも）
         for (const loc of ['en', ...LOCALES]) {
             // eslint-disable-next-line @typescript-eslint/no-var-requires
             const m: Record<string, string> = require(`../../src/i18n/locales/${loc}`).messages;
             const html = buildFractalSettingsHtml({ nonce: 'x', lang: loc, theme: 'auto', designCss: '', texts: fractalTexts('w', (k: string) => m[k]) });
-            const line = new JSDOM(html).window.document.getElementById('fsS3Empty')!;
-            expect(line.querySelectorAll('#fsBucket').length, loc).toBe(1);
-            expect(line.textContent, loc).toBe(m.fractalSettingsS3Empty.replace('{setting}', 'fractal.s3Bucket'));
+            const doc = new JSDOM(html).window.document;
+            expect(doc.getElementById('fsBucket'), loc).toBeNull();
+            expect(html, loc).not.toContain('fractal.s3Bucket');
         }
+    });
+
+    test('SGD-AC-1 共通の設定 fractal.s3Bucket は入れても何も使われない（2026-12-15 のユーザーの決定 — 移さない）: S3 の置き場所はその Fractal の s3Location だけ。空なら S3 の既定の同期先は無く（Tools タブの既定のパスも空・わけ）、すべて同期・Fractal の同期先に合わせる・S3 にあるノートを開くは「Fractal の設定で S3 の置き場所を決めてください」とその Fractal の設定の画面の S3 の場所の欄へ案内する。どの Fractal にも入っていないノートも既定は無い（手で入れれば今までどおり同期できる）', async () => {
+        test.setTimeout(60_000);
+        const fake = new FakeS3('common-bucket');   // 前の共通の設定のバケット — 使えば同期できてしまう（使わないことを見る）
+        const state = memento();
+        await withProvider({ s3Bucket: 'common-bucket' }, async ({ h, provider }) => {
+            routeS3(fake);
+            const dir = mkTmp('no-common');
+            const cafe = makeNote('no-common-c', 'cafe');                                              // 同期先が無い
+            const pine = makeNote('no-common-p', 'pine', { s3BucketPath: 'common-bucket/backup/pine' });   // 自分で付けた同期先
+            const work = writeFractal(dir, 'work', [cafe, pine], { sync: { enabled: true, target: 's3', autoSync: false } });
+            const folders = folderProviderOf(h, state, [work], work);
+            wireFractalResolver(h, provider, folders);
+            const open = t('openRemoteNoteOpenFractalSettings');
+            h.answers.message = (_l: string, _t: string, _o: Msg | undefined, items: string[]) => (items.includes(open) ? open : undefined);
+            const opened = () => h.commands.filter((c: unknown[]) => c[0] === 'fractal.openFractalSettings');
+            const toField = ['fractal.openFractalSettings', { file: work, focus: 's3Location' }];
+            // Tools タブ: 既定のパスは空・わけ
+            const fc: FakePanel = h.queuePanel();
+            await provider.openNotesFolder(cafe);
+            await fc.send({ type: 'notesS3GetStatus' });
+            expect(lastOf(fc, 'notesS3Status')).toMatchObject({ bucketPath: '', defaultBucketPath: '' });
+            await fc.send({ type: 'notesSyncGetSettings' });
+            expect((await waitFor(fc, 'notesSyncSettings')).note).toMatchObject({ hasLocation: false, globalLocation: { kind: 's3' }, globalProblem: t('syncGlobalNoBucket') });
+            // すべて同期: 同期しない（わけ）— 結果の知らせからその Fractal の設定の画面の S3 の場所の欄へ
+            const r = await provider.syncAllNotes([cafe], { fractal: work });
+            expect(r).toEqual([{ note: cafe, name: 'cafe', status: 'failed', reason: t('syncGlobalNoBucket') }]);
+            const summary = h.messages.find((m: any) => m.text.includes(t('syncGlobalNoBucket')) && m.items.length > 0);
+            expect(summary.items).toEqual([open]);
+            await expect.poll(() => opened().length).toBe(1);
+            expect(opened()[0]).toEqual(toField);
+            expect(ledgerOf(cafe).s3BucketPath).toBeUndefined();
+            // Fractal の同期先に合わせる: 同じ案内（同期先は変えない）
+            const fp: FakePanel = h.queuePanel();
+            await provider.openNotesFolder(pine);
+            const n0 = fp.posted.length;
+            await fp.send({ type: 'notesSyncAdoptGlobal' });
+            expect((await waitDone(fp, n0)).phase).toBe('error');
+            const err = h.messages.find((m: any) => m.level === 'error' && m.text === t('syncGlobalNoBucket'));
+            expect(err.items).toEqual([open]);
+            await expect.poll(() => opened().length).toBe(2);
+            expect(opened()[1]).toEqual(toField);
+            expect(ledgerOf(pine).s3BucketPath).toBe('common-bucket/backup/pine');
+            // S3 にあるノートを開く: 一覧を出さずに同じ案内
+            await provider.openNoteFromRemote({ kind: 's3', registry: work });
+            expect(h.quickPicks).toHaveLength(0);
+            await expect.poll(() => opened().length).toBe(3);
+            expect(opened()[2]).toEqual(toField);
+            // 前の共通の設定のバケットへは何も送っていない・その設定も開かない
+            expect(fake.calls.length).toBe(0);
+            expect(h.commands.some((c: unknown[]) => c[0] === 'workbench.action.openSettings')).toBe(false);
+            // どの Fractal にも入っていないノート（File > Open Note Folder で開いたもの）— 既定は無い。手で入れたパスでは今までどおり同期できる
+            const loose = makeNote('no-common-l', 'loose');
+            const fl: FakePanel = h.queuePanel();
+            await provider.openNotesFolder(loose);
+            await fl.send({ type: 'notesS3GetStatus' });
+            expect(lastOf(fl, 'notesS3Status')).toMatchObject({ bucketPath: '', defaultBucketPath: '' });
+            const n1 = fl.posted.length;
+            await fl.send({ type: 'notesS3Sync', bucketPath: 'common-bucket/own/loose' });
+            expect((await waitDone(fl, n1)).phase).toBe('complete');
+            expect(fake.text('own/loose/memo.md')).toBe('# loose\n');
+        }, { state });
+    });
+
+    test('SGD-AC-5 共通の設定 fractal.s3Bucket は設定の画面に出ない（2026-12-15 のユーザーの決定）: VS Code の設定（package.json・7 つの言語の文）・デスクトップ版の設定の画面（7 つの言語）・Fractal の設定の画面（開くリンク・host が開ける設定）のどこにも無く、読む所も無い（ノートの同期先 s3BucketPath とは別）。README は「無い — Fractal ごとに入れる」', () => {
+        const ROOT = path.resolve(__dirname, '../..');
+        const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+        const pkgText = JSON.stringify(pkg);
+        expect(pkgText).not.toContain('"fractal.s3Bucket"');
+        expect(pkgText).not.toContain('%config.s3Bucket.');
+        const enNls = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.nls.json'), 'utf8'));
+        for (const l of ['', '.ja', '.es', '.fr', '.ko', '.zh-cn', '.zh-tw']) {
+            const nls = JSON.parse(fs.readFileSync(path.join(ROOT, `package.nls${l}.json`), 'utf8'));
+            expect(Object.keys(nls).filter((k) => k.startsWith('config.s3Bucket')), l).toEqual([]);
+            expect(buildSettingsSchema(pkg, nls, enNls).flatMap((x) => x.fields.map((f) => f.key)), l).not.toContain('s3Bucket');
+        }
+        // Fractal の設定の画面: 開くリンクは無い・host も開かない（決めたキーだけ）
+        expect(buildFractalSettingsHtml({ nonce: 'x', lang: 'en', theme: 'auto', designCss: '', texts: fractalTexts('w') })).not.toContain('s3Bucket');
+        expect(fs.readFileSync(path.join(ROOT, 'src', 'fractalSettingsPanel.ts'), 'utf8')).toContain("const OPEN_SETTING_KEYS = new Set(['s3AutoSyncDelay', 'googleDrive.clientId']);");
+        // 読む所が無い — 拡張機能とデスクトップ版のコード（文の中の名前ではなく、設定のキーとしての書き方）
+        const files: string[] = [];
+        const walk = (d: string) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { walk(p); } else if (/\.(ts|js)$/.test(e.name)) { files.push(p); } } };
+        walk(path.join(ROOT, 'src'));
+        walk(path.join(ROOT, 'electron', 'src'));
+        const readers = files.filter((f) => /['"`](?:fractal\.)?s3Bucket['"`]/.test(fs.readFileSync(f, 'utf8')));
+        expect(readers.map((f) => path.relative(ROOT, f))).toEqual([]);
+        // README: 表に無い・「前の版の設定は使わない — Fractal ごとに入れる」
+        const en = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+        const ja = fs.readFileSync(path.join(ROOT, 'README.ja.md'), 'utf8');
+        expect(en).not.toMatch(/^\| `fractal\.s3Bucket` \|/m);
+        expect(ja).not.toMatch(/^\| `fractal\.s3Bucket` \|/m);
+        expect(en).toContain('the `fractal.s3Bucket` of earlier versions is not used and not moved; enter the S3 location in each Fractal');
+        expect(ja).toContain('前の版の `fractal.s3Bucket` は使わず、移しもしないので、Fractal ごとの設定で S3 の場所を入れてください');
     });
 });

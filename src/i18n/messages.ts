@@ -273,9 +273,8 @@ export interface Messages {
   fractalSettingsS3Placeholder: string;  // 〃 その欄の placeholder
   fractalSettingsS3Save: string;  // 〃 ボタン
   fractalSettingsS3Where: string;  // 〃 S3 の場所の例（root）
-  fractalSettingsS3Empty: string;  // 〃 欄が空のとき（setting — 共通の設定 fractal.s3Bucket を開くリンクに置き換える）
+  fractalSettingsS3Empty: string;  // 〃 欄が空のとき（S3 の置き場所が無い — 入れてもらう。共通の設定 fractal.s3Bucket は無い: 2026-12-15 の改め）
   fractalSettingsS3Invalid: string;  // 〃 使えない形
-  fractalSettingsS3NoBucket: string;  // 〃 その Fractal にも共通の設定にも S3 の置き場所が無い
   fractalSettingsDriveWhere: string;  // 〃 Google Drive の場所
   fractalSettingsDriveSignedIn: string;  // 〃 account
   fractalSettingsDriveSignedOut: string;  // 〃
