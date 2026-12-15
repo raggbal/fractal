@@ -40,6 +40,25 @@ export class OutlinerClipboardStore {
 
     static save(data: ClipboardData): void {
         this.data = data;
+        this.notifyChanged();
+    }
+
+    /**
+     * spec 20261216-0102-mcp-remaining-parity（見直し 3 回目 b の 1）: 中身が変わったとき（copy / cut・cut の消費）に呼ぶ。拡張機能の activate が
+     * 1 つ登録し、切り取り中のノードの参照を note の外の印（in-use-refs — ~/.fractal/in-use）に書く（MCP の fractal_cleanup・別のウィンドウの
+     * Clean Unused Files が数える）
+     */
+    static onChange(fn: () => void): { dispose(): void } {
+        this.changeListeners.add(fn);
+        return { dispose: () => { this.changeListeners.delete(fn); } };
+    }
+
+    private static changeListeners = new Set<() => void>();
+
+    private static notifyChanged(): void {
+        for (const fn of Array.from(this.changeListeners)) {
+            try { fn(); } catch (e) { console.error('[OutlinerClipboardStore] change listener failed:', e); }
+        }
     }
 
     /**
@@ -65,6 +84,7 @@ export class OutlinerClipboardStore {
         if (!this.data) { return; }
         const wasCut = this.data.isCut;
         this.data = { ...this.data, isCut: false };
+        this.notifyChanged();
         // outliner の webview も自分の cut（internalClipboard.isCut / OS clipboard の cut メタ）を持っているので知らせる。
         // 知らせないと、outliner へ戻って貼ったとき同じ page / 添付を持つ node を cut のまま復元してしまう
         if (wasCut) {

@@ -55,8 +55,9 @@ export function readOutForRewrite(fileManager: NotesFileManager, outPath: string
  * 添付の参照として数えるため、md に添付を書く経路は必ずこの関数を通す（MCP も同じ）。
  */
 export function buildFileLinkMarkdown(title: string, relPath: string): string {
-    const safeTitle = String(title || '').replace(/\]/g, '］').replace(/[\r\n]+/g, ' ');
-    return `[📎 ${safeTitle}](${relPath})`;
+    // spec 20261216-0102-mcp-remaining-parity（見直し 3 回目 b の 4）: 書式は正典 markdown-link-parser.fileLinkMarkdown（md の editor の Duplicate も同じ — 写さない）
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return (require('./markdown-link-parser') as { fileLinkMarkdown(n: string, p: string): string }).fileLinkMarkdown(String(title || ''), relPath);
 }
 
 /**

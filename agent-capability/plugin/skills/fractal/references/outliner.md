@@ -41,7 +41,7 @@
 ## fractal_outliner — .out の設定とマインドマップ（ops を並べる）
 
 `{ note: <.out の絶対パス>, expectedHash, ops: [...] }`。ops は順に全部当てるか何も書かない（`error.opIndex`）。`ref` を付けると後の op から
-`"$名前"` でそのグループ・関係線を指せる。返り値 `results`（op ごと）・`refs`・`settings`（書いた後の設定）・`contentHash`。上限: ops 1000・
+`"$名前"` でそのグループ・関係線を指せる。返り値 `results`（op ごと）・`refs`・`settings`（書いた後の設定）・`contentHash`。上限: ops 1000・op が指すノード（`nodes`）は合わせて 2 万・
 文字の欄 1000 字・ピン留めのタグ 1000 個・グループ / 関係線 1 万。
 
 | op | 欄 | 画面の操作 | 中身 |

@@ -29,6 +29,11 @@ const M: any = Model;
 
 /** 1 回に受ける op の数の上限（fractal_canvas と同じ） */
 export const MAX_OUTLINER_OPS = 1000;
+/**
+ * 1 回の呼び出しの op が指すノードの数の合計の上限（1 op の nodes は 2 万まで — ops 1000 と掛けて 2000 万を読まない。見直し 3 回目 b の 5）。
+ * 一番大きい .out のノードの数（fractal_modify の paste の上限 2 万）と同じ
+ */
+export const MAX_OUTLINER_NODE_REFS = 20_000;
 /** 文字の欄（グループの名前・ピン留めのタグ）の上限 */
 export const MAX_OUTLINER_TEXT = 1000;
 /** ピン留めのタグの数・グループと関係線の数の上限（呼び出しの後 — 前からそれより多い .out は、増やさなければ書ける） */
@@ -45,6 +50,10 @@ export async function toolOutliner(a: OutlinerArgs): Promise<Json> {
     const ops = Array.isArray(a.ops) ? a.ops : [];
     if (!ops.length) { throw new ToolError('INVALID', 'ops が空です（何を変えるかを ops に並べてください）'); }
     if (ops.length > MAX_OUTLINER_OPS) { throw new ToolError('INVALID', `ops は 1 回に ${MAX_OUTLINER_OPS} 個までです（${ops.length} 個）`); }
+    const nodeRefs = ops.reduce((n, op) => n + (Array.isArray(op.nodes) ? op.nodes.length : 0), 0);
+    if (nodeRefs > MAX_OUTLINER_NODE_REFS) {
+        throw new ToolError('INVALID', `1 回の ops が指すノード（nodes）は合わせて ${MAX_OUTLINER_NODE_REFS} 個までです（${nodeRefs} 個 — ops を分けて呼んでください）`, { max: MAX_OUTLINER_NODE_REFS });
+    }
     const refNames = new Set<string>();
     ops.forEach((op, i) => {
         if (op.ref === undefined) { return; }

@@ -11,6 +11,7 @@
  *    → disk に両方・画面にも両方（provider が disk の今と合成して書き、ツリーを描き直す）
  * 2. AI が書いて watcher が知らせる → 画面に AI の書き込み（ノートの名前・フォルダを閉じる）が出る
  * 3. 画面が先に書き、AI が古い contentHash で書く → CONFLICT（画面の編集を上書きしない）→ 読み直して書けば両方残る
+ * 4. ツリーで名前を打っている途中に AI が書いて watcher が知らせても、入力欄は消えない（描き直しは打ち終えるまで待つ — 見直し 3 回目 b の 6）
  */
 import { test, expect, Page } from '@playwright/test';
 import * as fs from 'fs';
@@ -70,10 +71,10 @@ async function ok(x: McpTestClient, name: string, args: object): Promise<any> {
     return r.json;
 }
 
-/** テスト用の bridge の名前（setItemColor・toggleFolder）を本番の notes-host-bridge.js の type に（caa-harness の pump は名前の違うものだけ直す） */
+/** テスト用の bridge の名前（setItemColor・toggleFolder・renameTitle・renameFolder）を本番の notes-host-bridge.js の type に（caa-harness の pump は名前の違うものだけ直す） */
 async function asHostTypes(page: Page): Promise<void> {
     await page.evaluate(() => {
-        const map: Record<string, string> = { setItemColor: 'notesSetItemColor', toggleFolder: 'notesToggleFolder' };
+        const map: Record<string, string> = { setItemColor: 'notesSetItemColor', toggleFolder: 'notesToggleFolder', renameTitle: 'notesRenameTitle', renameFolder: 'notesRenameFolder' };
         for (const m of (window as any).__testApi.notesMessages) { if (m && map[m.type]) { m.type = map[m.type]; } }
     });
 }
@@ -172,6 +173,58 @@ test.describe('MRP-AC-6 開いている Notes のツリーに AI が書いても
             expect(s.rootIds[0]).toBe('dailynotes');
             sc = await screenOf(page);
             expect(sc).toMatchObject({ title: 'AI のノート', favs: ['m1'], rows: { o1: 'green', m2: 'blue' }, folders: { fd: { collapsed: false, children: ['c1', 'm2'] } } });
+        } finally {
+            ai.close();
+            env.dispose();
+        }
+    });
+    test('MRP-AC-6 ツリーで名前を打っている途中に AI が台帳を書いて watcher が知らせても、入力欄は消えない（描き直しは打ち終えるまで待つ）。打ち終えると画面の名前も AI の書き込みも両方残る（disk と画面）', async ({ page }) => {
+        const env = await bootNotes(page, { noteName: 'Note', setup: (note) => setupNote(note) });
+        const ai = await aiFor(env.note);
+        try {
+            const notePath = path.join(env.note, 'outline.note');
+            const inputState = () => page.evaluate(() => {
+                const i = document.querySelector('.file-panel-rename-input') as HTMLInputElement | null;
+                return i ? { value: i.value, active: document.activeElement === i } : null;
+            });
+            // 画面: m1 の名前を変え始める（名前のダブルクリック → 入力欄）
+            await page.locator(`${row('m1')} .file-panel-item-title`).dblclick();
+            await page.keyboard.press('End');
+            await page.keyboard.type(' renamed');
+            expect(await inputState()).toEqual({ value: 'M1 renamed', active: true });
+            // AI: 打っている間に色を付ける → watcher の知らせ → provider がツリーを送り直す
+            const g = await ok(ai, 'fractal_get', { path: env.note });
+            await ok(ai, 'fractal_tree', { noteDir: env.note, op: 'set-color', item: 'O1', color: 'red', expectedHash: g.contentHash });
+            expect(env.h.fireWatcher('outline.note', 'change', notePath)).toBeGreaterThan(0);
+            await sleep(400);
+            await env.pump();
+            // 入力欄は残っていて、打った名前もそのまま・続きを打てる（描き直しは待っている — まだ色は出ない）
+            expect(await inputState()).toEqual({ value: 'M1 renamed', active: true });
+            expect((await screenOf(page)).rows.o1).toBeNull();
+            await page.keyboard.type('!');
+            await page.keyboard.press('Enter');
+            await asHostTypes(page);
+            await env.pump();
+            // disk: 両方（画面の改名 — md の H1 も — と AI の色）
+            const s = ledger(env.note);
+            expect(s.items.m1.title).toBe('M1 renamed!');
+            expect(fs.readFileSync(path.join(env.note, 'm1.md'), 'utf8').split('\n')[0]).toBe('# M1 renamed!');
+            expect(s.items.o1.color).toBe('red');
+            // 画面: 両方
+            const sc = await screenOf(page);
+            expect(sc.rows.o1).toBe('red');
+            expect((await page.locator(`${row('m1')} .file-panel-item-title`).textContent() || '').trim()).toBe('M1 renamed!');
+            expect(await inputState()).toBeNull();
+            // Esc で入力をやめたときも、待たせた描き直しを描く（m2 の名前の入力欄）
+            await page.locator(`${row('m2')} .file-panel-item-title`).dblclick();
+            const g2 = await ok(ai, 'fractal_get', { path: env.note });
+            await ok(ai, 'fractal_tree', { noteDir: env.note, op: 'set-color', item: 'm1', color: 'blue', expectedHash: g2.contentHash });
+            env.h.fireWatcher('outline.note', 'change', notePath);
+            await sleep(400);
+            await env.pump();
+            expect((await screenOf(page)).rows.m1, '入力中はまだ描かない').toBeNull();
+            await page.keyboard.press('Escape');
+            await expect.poll(async () => (await screenOf(page)).rows.m1).toBe('blue');
         } finally {
             ai.close();
             env.dispose();

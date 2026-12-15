@@ -9,7 +9,7 @@ plugin（MCP）でも同じ中身でできる。どれも画面と同じ正典�
 - **expectedHash**: 読んだときの contentHash（`fractal_get`）。違えば何も書かずに `CONFLICT` → 読み直してやり直す。
   ツリーの op は outline.note、`relink` は元の入れ物（outline.note / .out / md）に `expectedHash`・先の入れ物に `targetExpectedHash`、
   md の op（duplicate-link・drawio・canvas-title・inapp-link の targetMd）は md、`daily` は dailynotes.out（まだ無ければ outline.note）
-- **dryRun: true** で書かずに結果だけ（`daily` を除く）。**引数は strict**（綴りの違う欄・その op で使わない欄・from / to の中の知らない欄は断る）
+- **dryRun: true** で書かずに結果だけ（`daily` を除く）。**引数は strict**（綴りの違う欄・その op で使わない欄 — 下の表の引数と `noteDir`・`match`・`dryRun`・`expectedHash` のほか — ・from / to の中の知らない欄は断る）
 - **上限**: items・paths は 2000 個・名前（ノートの名前・キャンバスの題）は 1000 字・daily の text は 10 万字・cleanup の trash は 2000 個
 - 秘密の置き場（`~/.ssh`・`~/.aws`・`.env` など — symlink の先も・取り込む md の中から指したものも）は写さない・リンクしない（`INVALID`・`reason: "secret-path"`）
 
@@ -18,8 +18,8 @@ plugin（MCP）でも同じ中身でできる。どれも画面と同じ正典�
 | op | 引数 | 画面の操作 |
 |---|---|---|
 | `set-color` | `item`・`color`（red orange amber yellow lime green emerald teal cyan sky blue indigo violet purple fuchsia pink rose slate gray zinc / `null` か `"none"` = 外す） | 右クリックの Set Color |
-| `set-favorite` | `item`・`favorite: true \| false`（.out / md / キャンバス / 添付） | ☆ Add to Favorites / ★ Unfavorite |
-| `set-collapsed` | `item`（仮想フォルダ）・`collapsed: true`（閉じる）`\| false`（開く） | フォルダの ▶ / ▼ |
+| `set-favorite` | `item`・`favorite`（true = 足す / false = 外す — .out / md / キャンバス / 添付） | ☆ Add to Favorites / ★ Unfavorite |
+| `set-collapsed` | `item`（仮想フォルダ）・`collapsed`（true = 閉じる / false = 開く） | フォルダの ▶ / ▼ |
 | `set-note-title` | `title`（`""` = 外してフォルダ名に戻す） | ツリーの上のノートの名前 |
 | `move-items` | `items`（並び）・`parentFolder` / `after` / `position` | 複数選択の D&D（順を保って 1 回で。選んだフォルダの中のものはフォルダと動く。自分の中へは断る） |
 | `import` | `paths`（外のファイル・md・フォルダの絶対パス）・`parentFolder` / `after` / `position`（既定 = ルートの先頭） | ツリーへの D&D（md は画像・📎・subpage ごと、フォルダは中身ごと — 2000 ファイル・深さ 20 まで、.canvas はキャンバス、ほかは添付） |
@@ -40,7 +40,8 @@ plugin（MCP）でも同じ中身でできる。どれも画面と同じ正典�
 
 ノードの `position`: `child`（既定 = 子の末尾）/ `first`（子の先頭）/ `after` / `before`（兄弟）。ノードの添付が 2 つ以上なら `asset` で選ぶ。
 
-- `duplicate-link`（`targetMd`・`href`）: md のリンクの Duplicate — 実体ごと写し、複製のリンクを元のリンクの段落 / 項目の直後に
+- `duplicate-link`（`targetMd`・`href`）: md のリンクの Duplicate — 実体ごと写し、複製のリンクを画面の editor と同じ所に入れる（同じ正典 `MarkdownLinkParser.insertDuplicateLink`）:
+  箇条書きは同じ深さの次の項目（番号付きは次の番号にして後ろを送る・チェックボックスは付けない）・段落の行と見出しはその行の直後・引用と表の中は文書の末尾。同じ href が 2 つ以上なら最初のもの
 - `drawio`（`targetMd`・`heading` / `mdPosition`）: md の files/ に draw.io のひな形（diagram.drawio.svg — 空いた名前）を作って `![…](files/…)`
 - `canvas-title`（`targetMd`・`href`・`title`）: md のキャンバスのカード `[[名前]](x.canvas)` の名前とキャンバスの題を `title` に
 - `inapp-link`（`from: { noteDir, item }` か `{ note, node, asset?: "page" }`）: Copy In-App Link と同じ `[題](fractal://…)` を返す。`targetMd` があればその md に入れる
@@ -49,7 +50,7 @@ plugin（MCP）でも同じ中身でできる。どれも画面と同じ正典�
 
 `{ daily: true, notesDir, date?: "YYYY-MM-DD"（省略 = 今日 — この機械の時刻）, text?, position? }` — 画面の Daily Notes と同じ:
 無ければ dailynotes.out を作ってツリーの先頭に、年 → 月 → 日のノードを無いものだけ先頭に足す（同じ日はもう一度足さない）。
-`text` があれば日のノードの子に足す（#tag は tags に）。返り値 `{ absPath, date, dayNodeId, fileCreated, dayCreated, nodeId? }`。
+`text` があれば日のノードの子に足す（#tag は tags に。`position`: `child` = 子の末尾（既定）/ `first` = 子の先頭 — `after` / `before` は日のノードの兄弟になるので断る）。返り値 `{ absPath, date, dayNodeId, fileCreated, dayCreated, nodeId? }`。
 
 ## fractal_cleanup（Clean Unused Files）
 
@@ -57,9 +58,10 @@ plugin（MCP）でも同じ中身でできる。どれも画面と同じ正典�
   `danglingPairs`（DB リンクの見つからない組 — `id`・`relId`・`count`）。数え方は画面と同じ正典（ほかの登録した note からの In-App リンク・`../` のパスも使用中に数える）
 - 読めない所がある note（outline.note・.out・canvas・md が読めない・知らない種類・古い置き方）は候補を出さず `skipped` に理由（消さない）
 - **消すのはユーザーに一覧を見せて確かめてから**: `trash` に id を渡す（md・ツリーに無いキャンバスはユーザーのものかもしれない — `selectedByDefault: false`）。
-  消す直前に数え直し、今の候補に無い id が 1 つでもあれば何も消さずに `INVALID`（`unknownIds` — 見せ直す）。選ばなかった md が使う画像などは残す（`kept`）。
+  消す直前に数え直し、今の候補に無い id が 1 つでもあれば何も消さずに `INVALID`（`unknownIds` — 見せ直す。id はファイルの大きさと更新時刻も見るので、一覧の後に書き換わった・同じ名前の別のファイルができたものも INVALID）。選ばなかった md が使う画像などは残す（`kept`）。
   消すのはいつも OS のゴミ箱（完全には消さない。ゴミ箱が無ければ `TRASH_UNAVAILABLE`）。`dryRun: true` は消すはずのものだけを返す
-- `notes` を省くと登録した note の全部（画面の All Notes）。Fractal の画面で入力中の変更は数えられないので、保存が済んでから
+- 開いている Fractal の画面で切り取り / コピー中のノードの page・画像・添付と、VS Code のエディタで保存していない文書は、画面が note の外の印（`~/.fractal/in-use/<pid>.json`）に書いたものを数える（返り値 `inUse`）。保存していない文書がある note は数えない（`unsaved`）。読めない印があれば、どの note も数えない
+- `notes` を省くと登録した note の全部（画面の All Notes）。画面の保存待ち（打ってから数秒）は数えられないので、画面で保存・貼り付けが済んでから
 
 ## 読む側（fractal_get / fractal_list_notes）
 

@@ -30,6 +30,8 @@ import {
     scanNotesForCleanup, applyCleanupPicks, outlinerClipboardRefs,
 } from './shared/notes-cleanup-run';
 import type { CleanupRunDeps, NoteCleanupScanResult, CleanupPick } from './shared/notes-cleanup-run';
+import { inUseCleanupDeps } from './shared/in-use-refs';
+import type { InUseRead } from './shared/in-use-refs';
 import { t } from './i18n/messages';
 
 // Re-export for backward compatibility
@@ -47,6 +49,11 @@ export interface NotesCleanupContext {
     allNoteFolders?: string[];
     /** 開いている Fractal の画面の保存待ちの編集を disk へ書き出す（D6。数える前と消す前に呼ぶ） */
     flushPendingSaves?: () => Promise<void>;
+    /**
+     * ほかの Fractal の process（別のウィンドウ・デスクトップ版）が書いた使用中の印（~/.fractal/in-use — 切り取り中のノードの参照・保存していない文書）。
+     * 自分の分は直に数える。省略 = 数えない（spec 20261216-0102-mcp-remaining-parity 見直し 3 回目 b の 1 — MCP の fractal_cleanup と同じ正典 in-use-refs）
+     */
+    otherInUse?: () => InUseRead;
 }
 
 export interface CleanupCandidate {
@@ -103,11 +110,12 @@ function danglingSideLabel(s: DanglingRelation['a']): string {
  * note）・保存待ちの書き出し（D6）・保存していないエディタ・切り取り中の node の参照（CU-14）・ゴミ箱（useTrash）・DB リンクの変更の知らせ
  */
 function cleanupDepsOf(ctx: NotesCleanupContext): CleanupRunDeps {
+    const others = ctx.otherInUse ? inUseCleanupDeps(ctx.otherInUse) : null;
     return {
         allNoteFolders: ctx.allNoteFolders && ctx.allNoteFolders.length > 0 ? ctx.allNoteFolders : ctx.mainFolderPaths,
         flushPendingSaves: ctx.flushPendingSaves,
-        unsavedDocsUnder,
-        clipboardRefs: outlinerClipboardRefs,
+        unsavedDocsUnder: (noteDir: string) => [...unsavedDocsUnder(noteDir), ...(others ? others.unsavedDocsUnder(noteDir) : [])],
+        clipboardRefs: () => [...outlinerClipboardRefs(), ...(others ? others.clipboardRefs() : [])],
         trash: async (absPath: string) => {
             await vscode.workspace.fs.delete(vscode.Uri.file(absPath), { useTrash: true, recursive: false });
         },

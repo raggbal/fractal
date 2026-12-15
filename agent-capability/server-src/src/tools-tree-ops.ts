@@ -25,7 +25,6 @@ import {
 import type { NotesSender, FolderLinkDeps, TreeBatchItem, OutNodeAsset } from '../../../src/shared/notes-message-handler';
 import type { HtmlAssetOutcome } from '../../../src/shared/paste-asset-handler';
 import { duplicateMdLinkEntity, createPlaceholderDrawio, drawioImageMarkdown, createMdLinkFileSender } from '../../../src/shared/md-link-ops';
-import { buildFileLinkMarkdown } from '../../../src/shared/notes-ops-core';
 import { buildCanvasSubpageLink, isCanvasLinkUrl, nodeCanvasIdOf } from '../../../src/shared/canvas-attachment';
 import { FOLDER_IMPORT_MAX_FILES } from '../../../src/shared/folder-import';
 import { resolveFilesDirForMd } from '../../../src/shared/flat-layout';
@@ -78,6 +77,21 @@ export interface TreeExtArgs {
     dryRun?: boolean; expectedHash?: string; match?: MatchMode;
 }
 
+/**
+ * op ごとに使える欄（ほかの欄は INVALID — 黙って捨てない。fractal_attach の ATTACH_OP_KEYS と同じ。一番上の欄の綴りの違いは server.mjs の strictObject。
+ * references/tree.md の表と同じ）
+ */
+const TREE_EXT_OP_KEYS: Record<TreeExtOp, readonly string[]> = {
+    'set-color': ['item', 'color', 'match', 'dryRun', 'expectedHash'],
+    'set-favorite': ['item', 'favorite', 'match', 'dryRun', 'expectedHash'],
+    'set-collapsed': ['item', 'collapsed', 'match', 'dryRun', 'expectedHash'],
+    'set-note-title': ['title', 'dryRun', 'expectedHash'],
+    'move-items': ['items', 'parentFolder', 'after', 'position', 'match', 'dryRun', 'expectedHash'],
+    'import': ['paths', 'parentFolder', 'after', 'position', 'match', 'dryRun', 'expectedHash'],
+    'link-folder': ['folderPath', 'parentFolder', 'match', 'dryRun', 'expectedHash'],
+    'relink-folder': ['item', 'folderPath', 'match', 'dryRun', 'expectedHash'],
+};
+
 function refuseUnknown(it: TreeItem, op: string): void {
     if (it.type !== 'unknown') { return; }
     throw new ToolError('INVALID', `「${it.title}」（${it.id}）はこの版の Fractal が知らない種類の項目です（新しい版の Fractal で作られた）。${op} はその版の Fractal でしてください`, { itemId: it.id, op });
@@ -89,6 +103,11 @@ function needItem(a: TreeExtArgs): string {
 }
 
 export async function toolTreeExt(a: TreeExtArgs): Promise<Json> {
+    // その op で使わない欄は断る（set-color に toNoteDir・title を渡しても黙って捨てない — 何も書かない）
+    const allowed = TREE_EXT_OP_KEYS[a.op];
+    if (!allowed) { throw new ToolError('INVALID', `unknown op: ${String(a.op)}`); }
+    const extra = Object.keys(a).filter((k) => k !== 'op' && k !== 'noteDir' && (a as unknown as Record<string, unknown>)[k] !== undefined && !allowed.includes(k));
+    if (extra.length) { throw new ToolError('INVALID', `op: "${a.op}" では ${extra.join(' / ')} は使えません（使える欄: noteDir / ${allowed.join(' / ')}）`, { op: a.op, unknownKeys: extra }); }
     const noteDir = noteRootOfNotesDir(requireAbs(a.noteDir, 'noteDir'), 'noteDir');
     // 書き始める前に引数を確かめる（何も書かずに断る）
     switch (a.op) {
@@ -358,7 +377,6 @@ function folderLinkDepsFor(folderPath: string, notices: string[]): FolderLinkDep
 
 /** link-folder — 画面の New link folder（正典 folderLinkAdd — 自己参照・重複の確かめ guardFolderSelection → registerFolderLink。置き場は parentFolder の末尾） */
 async function linkFolder(fm: NotesFileManager, st: NoteStructureView, a: TreeExtArgs, folderPath: string): Promise<Json> {
-    if (a.after || a.position) { throw new ToolError('INVALID', 'link-folder の置き場は parentFolder だけです（画面と同じく、そのフォルダの末尾に足す。並べ替えは move）'); }
     let parentId: string | null = null;
     if (a.parentFolder !== undefined && a.parentFolder !== '' && a.parentFolder !== 'root') {
         parentId = resolveTreeItem(st, a.parentFolder, { match: a.match, what: 'parentFolder', types: ['folder'] }).id;
@@ -697,45 +715,6 @@ function newNodesOf(outPath: string, before: Set<string>): Json {
     return { nodeIds: ids, ...(ids.length === 1 ? { nodeId: ids[0] } : {}) };
 }
 
-/** md のリンクの複製の行（画面の editor が元のリンクの段落 / 項目の直後に入れるのと同じ: 箇条書きは次の項目・ほかは次の段落・表などは末尾） */
-function insertAfterLinkBlock(body: string, tok: LinkToken, linkMd: string): { body: string; insertedAtLine: number } {
-    const eol = body.includes('\r\n') ? '\r\n' : '\n';
-    const lines = body.split(/\r?\n/);
-    let pos = 0, at = 0;
-    for (let i = 0; i < lines.length; i++) {
-        const len = lines[i].length + (i < lines.length - 1 ? (body.includes('\r\n') ? 2 : 1) : 0);
-        if (tok.start >= pos && tok.start < pos + len) { at = i; break; }
-        pos += len;
-    }
-    const line = lines[at];
-    const li = line.match(/^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?/);
-    if (li) {
-        // 項目の下（字下げの深い行）の後ろ — 同じ深さの次の項目として
-        const indent = li[1].length;
-        let end = at + 1;
-        while (end < lines.length && lines[end].trim() !== '' && (lines[end].match(/^(\s*)/)![1].length > indent)) { end++; }
-        const num = li[2].match(/^(\d+)([.)])$/);
-        const marker = num ? `${Number(num[1]) + 1}${num[2]}` : li[2];
-        lines.splice(end, 0, `${li[1]}${marker}${li[3]}${linkMd}`);
-        return { body: lines.join(eol), insertedAtLine: end + 1 };
-    }
-    if (/^\s*\|/.test(line)) {
-        // 表の中: 画面は文書の末尾に段落で入れる
-        const r = insertBlock(body, linkMd, {});
-        return r;
-    }
-    // 見出しはその行の直後・段落はその段落の終わりの後ろに新しい段落
-    let end = at + 1;
-    if (!/^\s{0,3}#{1,6}\s/.test(line)) {
-        while (end < lines.length && lines[end].trim() !== '') { end++; }
-    }
-    const before = lines.slice(0, end);
-    const after = lines.slice(end);
-    while (after.length && after[0].trim() === '') { after.shift(); }
-    const outLines = [...before, '', linkMd, ...(after.length ? ['', ...after] : [''])];
-    return { body: outLines.join(eol), insertedAtLine: before.length + 2 };
-}
-
 /**
  * duplicate-link — md の editor のリンクの右クリックの Duplicate（正典 md-link-ops.duplicateMdLinkEntity — 実体ごと写す。キャンバスは新しい id で
  * 画像・ファイルのカードも）。複製のリンクは元のリンクの段落 / 項目の直後（画面の editor と同じ置き方）
@@ -750,7 +729,8 @@ async function duplicateLink(a: AttachOpArgs): Promise<Json> {
         const lock = checkExpectedHash(x.md, a.expectedHash);
         const body = fs.readFileSync(x.md, 'utf8');
         const href = String(a.href);
-        const tok = findMdLink(body, href);
+        // editor がリンクに描くもの（コードの中を除く）の最初の 1 つ — 画面は右クリックしたリンク
+        const tok = linkParser.findVisibleLink(body, href, 0) as (LinkToken & { line: number }) | null;
         if (!tok) { throw new ToolError('NOT_FOUND', `targetMd にリンク「${href}」がありません（fractal_get の subpages / files / canvases の href）`, { href }); }
         const isFile = /^\s*📎/.test(tok.alt);
         const kind = isCanvasLinkUrl(href) ? 'canvas' : mdLinkKindOf(href) === 'subpage' ? 'md' : isFile ? 'file' : null;
@@ -758,13 +738,15 @@ async function duplicateLink(a: AttachOpArgs): Promise<Json> {
         const html: HtmlAssetOutcome[] = [];
         const r = duplicateMdLinkEntity(x.root, x.md, href, kind, { htmlResults: html });
         if (!r) { throw new ToolError('NOT_FOUND', `リンクの先が見つからない・note の外なので複製できません: ${href}`, { href }); }
-        const label = tok.alt.replace(/^\s*📎\s*/, '');
-        const linkMd = kind === 'file' ? buildFileLinkMarkdown(r.newFileName || path.basename(r.newHref), r.newHref)
-            : kind === 'canvas' ? buildCanvasSubpageLink(label.trim() || 'Canvas', r.newHref)
-                : (tok.isSubpage ? `[[${label}]](${r.newHref})` : `[${label}](${r.newHref})`);
-        const ins = insertAfterLinkBlock(body, tok, linkMd);
+        // 複製のリンクの名前は画面と同じ（editor の右クリックの Duplicate — リンクの文字 / 📎 の名前 / キャンバスの題）
+        const label = kind === 'file' ? (r.newFileName || path.basename(r.newHref))
+            : kind === 'canvas' && tok.isSubpage ? (tok.alt.trim() || 'Canvas')
+                : String(linkParser.inlineMarkdownToText(tok.alt)).trim();
+        const linkMd: string = linkParser.duplicateLinkMarkdown(kind, r.newHref, label, !!tok.isSubpage);
+        // 入れる所は editor と同じ正典（MarkdownLinkParser.insertDuplicateLink — 項目の次・行の直後・引用 / 表の中は末尾）
+        const ins = linkParser.insertDuplicateLink(body, href, 0, linkMd) as { body: string; insertedAtLine: number; placement: string };
         atomicWriteFile(x.md, ins.body);
-        return { op: 'duplicate-link', absPath: x.md, kind, href, newHref: r.newHref, newAbsPath: r.abs, link: linkMd, insertedAtLine: ins.insertedAtLine, ...htmlField(html), ...lockNote(lock) };
+        return { op: 'duplicate-link', absPath: x.md, kind, href, newHref: r.newHref, newAbsPath: r.abs, link: linkMd, insertedAtLine: ins.insertedAtLine, placement: ins.placement, ...htmlField(html), ...lockNote(lock) };
     });
     return finish(out);
 }
@@ -926,6 +908,12 @@ function dailyDate(s: string | undefined): Date {
  */
 export async function toolAddDaily(a: DailyArgs): Promise<Json> {
     if (a.notesDir === undefined) { throw new ToolError('INVALID', 'daily には notesDir（Notes フォルダ）が必要です'); }
+    if (a.position !== undefined) {
+        if (typeof a.text !== 'string') { throw new ToolError('INVALID', 'daily の position は text と使います（text を足す所 — 日のノートの子のどこか）'); }
+        if (a.position !== 'child' && a.position !== 'first') {
+            throw new ToolError('INVALID', `daily の position は child（日のノートの子の末尾 — 既定）か first（子の先頭）です（${JSON.stringify(a.position)} — after / before は日のノートの兄弟になる）`);
+        }
+    }
     if (typeof a.text === 'string' && a.text.length > MAX_DAILY_TEXT) { throw new ToolError('INVALID', `text は ${MAX_DAILY_TEXT} 字までです（${a.text.length} 字）`, { max: MAX_DAILY_TEXT }); }
     const notesDir = noteRootOfNotesDir(requireAbs(a.notesDir, 'notesDir'), 'notesDir');
     const date = dailyDate(a.date);

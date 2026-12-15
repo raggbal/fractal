@@ -6,8 +6,12 @@
  * - 消すのは、渡した候補の id だけ（trash）。消す直前に数え直し（正典 applyCleanupPicks — 選ばなかった候補が使うものは使用中に数える）、その時点でも
  *   候補のものだけを OS のゴミ箱へ（完全には消さない — ゴミ箱が使えなければ TRASH_UNAVAILABLE で何も消さない）。DB リンクの見つからない組は
  *   一覧の組のうち今も見つからない組だけ（正典 removeDanglingPairs）
- * - id は note と場所から決まる（ファイル = note のフォルダ + note からの相対パス / DB リンク = つながりの id + そのとき出した組）。数え直して
- *   無い id・組が変わった id は何も消さずに INVALID（もう一度見せてから選び直す）
+ * - id は note と場所と中身の印から決まる（ファイル = note のフォルダ + note からの相対パス + 大きさ + 更新時刻 — 一覧の後に同じ名前の別のファイルが
+ *   できても別の id / DB リンク = つながりの id + そのとき出した組）。数え直して無い id・組が変わった id は何も消さずに INVALID（もう一度見せてから選び直す）
+ * - 開いている Fractal の画面のメモリの中にしか無い「使っているもの」（切り取り / コピー中のノードの page・画像・添付・キャンバス、VS Code の
+ *   エディタで保存していない文書）は、画面が note の外の印（~/.fractal/in-use — 正典 in-use-refs）に書いたものを数える（見直し 3 回目 b の 1）。
+ *   保存していない文書がある note は数えない（画面と同じ）。読めない印があれば、どの note も数えない（何が使われているか分からない — 消さない）。
+ *   画面の保存待ち（打ってから数秒）は印に無い — 画面で保存・貼り付けが済んでから
  * - サーバーは状態を持たない（見せた一覧を覚えない — 消すときに数え直して id を引く）
  */
 import * as crypto from 'node:crypto';
@@ -17,6 +21,8 @@ import { scanNotesForCleanup, applyCleanupPicks } from '../../../src/shared/note
 import type { CleanupRunDeps, NoteCleanupScanResult, CleanupPick } from '../../../src/shared/notes-cleanup-run';
 import type { DanglingRelation } from '../../../src/shared/outline-relations';
 import { getRegisteredNotesProvider } from '../../../src/shared/note-references';
+import { readInUseRefs, inUseCleanupDeps } from '../../../src/shared/in-use-refs';
+import type { InUseRead } from '../../../src/shared/in-use-refs';
 import { ToolError, requireAbs, serialized } from './guard';
 import { moveToOsTrash, requireTrash } from './trash';
 import { noteRootOfNotesDir } from './tools-write';
@@ -33,9 +39,26 @@ function hash16(s: string): string {
     return crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 }
 
-/** ファイルの候補の id（note のフォルダ + note からの相対パス — 数え直しても同じ） */
-export function cleanupFileId(noteDir: string, relPath: string): string {
-    return `file-${hash16(`${path.resolve(noteDir)}\u0000${relPath.split(path.sep).join('/')}`)}`;
+/**
+ * ファイルの候補の id（note のフォルダ + note からの相対パス + 大きさ + 更新時刻 — 数え直しても同じファイルなら同じ。一覧を見せた後に同じ名前の
+ * 別のファイルができた・書き換わったら別の id になり、消さずに INVALID）
+ */
+export function cleanupFileId(noteDir: string, relPath: string, stamp: string): string {
+    return `file-${hash16(`${path.resolve(noteDir)}\u0000${relPath.split(path.sep).join('/')}\u0000${stamp}`)}`;
+}
+
+/** ファイルの中身の印（大きさ + 更新時刻 ms）。読めなければ null（候補にしない — 消えた） */
+function fileStamp(absPath: string): string | null {
+    try {
+        const st = fs.statSync(absPath);
+        return `${st.size}:${Math.floor(st.mtimeMs)}`;
+    } catch { return null; }
+}
+
+/** 候補の id（中身の印も）。ファイルが読めなければ null */
+function candidateId(noteDir: string, c: { relPath: string; absPath: string }): string | null {
+    const stamp = fileStamp(c.absPath);
+    return stamp === null ? null : cleanupFileId(noteDir, c.relPath, stamp);
 }
 
 /** DB リンクの見つからない組の id（つながり + そのとき出した組 — 組が変われば id も変わる） */
@@ -74,11 +97,14 @@ function scanView(s: NoteCleanupScanResult): Json {
     return {
         noteDir: s.noteDir,
         noteTitle: noteTitleOf(s.noteDir),
-        candidates: s.candidates.map((c) => ({
-            id: cleanupFileId(s.noteDir, c.relPath), type: c.type, relPath: c.relPath, absPath: c.absPath, sizeBytes: c.sizeBytes,
+        candidates: s.candidates.flatMap((c) => {
+            const id = candidateId(s.noteDir, c);
+            return id === null ? [] : [{
+            id, type: c.type, relPath: c.relPath, absPath: c.absPath, sizeBytes: c.sizeBytes,
             // 画面の一覧の既定の選び方（CEN-11 — md・ツリーに無いキャンバスはユーザーのものかもしれないので選ばない）
             selectedByDefault: c.type !== 'orphan-md' && c.type !== 'orphan-canvas',
-        })),
+            }];
+        }),
         danglingPairs: s.dangling.map((d) => ({
             id: cleanupDanglingId(s.noteDir, d), relId: d.relId, count: d.pairs.length,
             a: { outId: d.a.outId, title: d.a.title, columnName: d.a.columnName, exists: d.a.exists },
@@ -86,6 +112,8 @@ function scanView(s: NoteCleanupScanResult): Json {
             selectedByDefault: true,
         })),
         ...(s.skipped.length ? { skipped: s.skipped.map((p) => ({ kind: p.kind, path: p.path, ...(p.detail ? { detail: p.detail } : {}) })) } : {}),
+        // 開いている画面で保存していない文書（~/.fractal/in-use の印 — その note は数えない。画面の Clean Unused Files と同じ）
+        ...(s.unsaved.length ? { unsaved: s.unsaved } : {}),
         ...(s.relationsBroken ? { relationsUnreadable: true } : {}),
         ...(s.excluded.length ? { excludedCount: s.excluded.length } : {}),
     };
@@ -107,12 +135,24 @@ export async function toolCleanup(a: CleanupArgs): Promise<Json> {
     if (!targets.length) { throw new ToolError('NOT_FOUND', '掃除する note がありません（notes に Notes フォルダを渡すか、Fractal に note を登録してください — fractal_list_folders）'); }
     const all = [...registered];
     for (const t of targets) { if (!all.some((x) => path.resolve(x) === path.resolve(t))) { all.push(t); } }
+    // 開いている Fractal の画面の印（~/.fractal/in-use — 切り取り / コピー中のノードの参照・保存していない文書）。数えるたびに読み直す（消す直前の
+    // 数え直しも — 一覧を見せた後に画面で切り取ったものも数える）。最後に読んだものを返り値に出す
+    let lastInUse: InUseRead = { clipboard: [], unsaved: [], unreadable: [], writers: 0 };
+    const inUse = inUseCleanupDeps(() => { lastInUse = readInUseRefs(); return lastInUse; });
     const deps: CleanupRunDeps = {
         allNoteFolders: all,
+        clipboardRefs: inUse.clipboardRefs,
+        unsavedDocsUnder: inUse.unsavedDocsUnder,
         // 消すのはいつも OS のゴミ箱（完全には消さない）
         trash: async (absPath: string) => { await moveToOsTrash(absPath); },
         preview: !!a.dryRun,
     };
+    const inUseView = (): Json => ({
+        inUse: {
+            windows: lastInUse.writers, clipboardRefs: lastInUse.clipboard.length, unsavedDocs: lastInUse.unsaved.length,
+            ...(lastInUse.unreadable.length ? { unreadable: lastInUse.unreadable } : {}),
+        },
+    });
 
     // ── 見せるだけ（画面の一覧と同じ候補） ──
     if (!a.trash) {
@@ -121,11 +161,13 @@ export async function toolCleanup(a: CleanupArgs): Promise<Json> {
         const files = scans.reduce((n, s) => n + s.candidates.length, 0);
         const pairs = scans.reduce((n, s) => n + s.dangling.length, 0);
         return {
-            ok: true, mode: 'preview', count: { files, danglingPairs: pairs, notes: scans.length, skippedNotes: scans.filter((s) => s.skipped.length || s.relationsBroken).length },
+            ok: true, mode: 'preview', count: { files, danglingPairs: pairs, notes: scans.length, skippedNotes: scans.filter((s) => s.skipped.length || s.relationsBroken || s.unsaved.length).length },
             totalBytes: scans.reduce((n, s) => n + s.candidates.reduce((m, c) => m + c.sizeBytes, 0), 0),
             notes: views,
+            ...inUseView(),
             hint: '何も消していません。消すなら、ユーザーに一覧を見せて確かめてから trash に id を渡す（selectedByDefault は画面の一覧の既定の選び方 — md・ツリーに無いキャンバスはユーザーのものかもしれないので既定で選ばない）。'
-                + '消す直前に数え直し、そのときも使われていないものだけを OS のゴミ箱へ移す。skipped のある note（読めない・数えきれない）は候補を出していない。Fractal の画面で入力中の変更は数えられないので、保存が済んでから。',
+                + '消す直前に数え直し、そのときも使われていないものだけを OS のゴミ箱へ移す。skipped・unsaved のある note（読めない・数えきれない・画面で保存していない文書がある）は候補を出していない。'
+                + '開いている Fractal の画面で切り取り / コピー中のノード・保存していない文書は、画面が書いた印（~/.fractal/in-use — inUse）で数える。画面の保存待ち（打ってから数秒）は数えられないので、画面で保存・貼り付けが済んでから。',
         };
     }
 
@@ -135,14 +177,17 @@ export async function toolCleanup(a: CleanupArgs): Promise<Json> {
         const { scans } = await scanNotesForCleanup(targets, deps);
         const byId = new Map<string, CleanupPick>();
         for (const s of scans) {
-            for (const c of s.candidates) { byId.set(cleanupFileId(s.noteDir, c.relPath), { noteDir: s.noteDir, candidate: c }); }
+            for (const c of s.candidates) {
+                const id = candidateId(s.noteDir, c);
+                if (id !== null) { byId.set(id, { noteDir: s.noteDir, candidate: c }); }
+            }
             for (const d of s.dangling) { byId.set(cleanupDanglingId(s.noteDir, d), { noteDir: s.noteDir, dangling: { relId: d.relId, pairs: d.pairs.map((p) => ({ a: p.a, b: p.b })) } }); }
         }
         const ids = [...new Set(a.trash!)];
         const unknown = ids.filter((id) => !byId.has(id));
         if (unknown.length) {
-            throw new ToolError('INVALID', `今の候補に無い id があります（何も消していません — もう使われている・消えた・組が変わった・note が数えきれない）。trash なしで呼び直して一覧を見てください: ${unknown.join(', ')}`,
-                { unknownIds: unknown });
+            throw new ToolError('INVALID', `今の候補に無い id があります（何も消していません — もう使われている・消えた・書き換わった・組が変わった・note が数えきれない・画面で切り取り中 / 保存していない）。trash なしで呼び直して一覧を見てください: ${unknown.join(', ')}`,
+                { unknownIds: unknown, ...inUseView() });
         }
         const picks = ids.map((id) => byId.get(id)!);
         const r = await applyCleanupPicks(picks, scans, deps);
@@ -158,7 +203,8 @@ export async function toolCleanup(a: CleanupArgs): Promise<Json> {
             pairsRemoved: r.pairsRemoved,
             ...(r.kept.length ? { kept: r.kept.map((k) => ({ ...k, ...(k.absPath ? { id: idOfFile(k.noteDir, k.absPath) } : {}) })) } : {}),
             ...(r.failed.length ? { failed: r.failed } : {}),
-            hint: r.kept.length ? 'kept は数え直したら使われていた・数えきれなかったので残したもの（消していません）。' : undefined,
+            ...inUseView(),
+            hint: r.kept.length ? 'kept は数え直したら使われていた・数えきれなかった・画面で保存していない文書があるので残したもの（消していません）。' : undefined,
         };
     });
 }

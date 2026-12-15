@@ -1830,7 +1830,7 @@ class EditorInstance {
             addCtxItem(i18n.mdDuplicateLink || 'Duplicate', function() {
                 if (typeof host.duplicateLinkEntity === 'function') {
                     // 応答（duplicateLinkEntityResult）で直下挿入する対象を one-shot 保持
-                    _pendingDuplicateLink = { el: ctxLinkEl, kind: ctxLinkInfo.kind, isSubpage: ctxLinkInfo.isSubpage };
+                    _pendingDuplicateLink = { el: ctxLinkEl, kind: ctxLinkInfo.kind, isSubpage: ctxLinkInfo.isSubpage, href: ctxLinkInfo.href };
                     host.duplicateLinkEntity(ctxLinkInfo.href, ctxLinkInfo.kind);
                 }
             });
@@ -20197,46 +20197,37 @@ class EditorInstance {
             var pendingDup = _pendingDuplicateLink;
             _pendingDuplicateLink = null;
             if (!pendingDup || !pendingDup.el || !pendingDup.el.isConnected || !message.newHref) return;
-            undoManager.saveSnapshot();
-            var dupA = document.createElement('a');
-            dupA.setAttribute('href', message.newHref);
+            // spec 20261216-0102-mcp-remaining-parity（見直し 3 回目 b の 4）: 入れる所と複製のリンクの md は正典 MarkdownLinkParser.insertDuplicateLink /
+            // duplicateLinkMarkdown（MCP の fractal_attach duplicate-link も同じ関数 — 写さない）。md に入れて描き直す（undo と同じ道 — undo 1 回で戻る）
+            if (typeof MarkdownLinkParser === 'undefined' || !MarkdownLinkParser || typeof MarkdownLinkParser.insertDuplicateLink !== 'function') return;
+            var dupLabel, dupIsSubpage;
             if (pendingDup.kind === 'canvas' && pendingDup.el.getAttribute('data-subpage') === 'true') {
                 // spec 20261208-1235（レビュー F7）: md のキャンバスの複製 = 新しいキャンバスのカード（題は元と同じ — 絵は host に頼む）
-                dupA = buildCanvasEmbedAnchor(message.newHref, (canvasEmbedTitleOf(pendingDup.el) || '').trim() || 'Canvas');
+                dupLabel = (canvasEmbedTitleOf(pendingDup.el) || '').trim() || 'Canvas';
+                dupIsSubpage = true;
             } else if (pendingDup.kind === 'file') {
-                var newLabel = '📎 ' + (message.newFileName || message.newHref.replace(/^.*\//, ''));
-                dupA.textContent = newLabel;
-                dupA.setAttribute('data-is-file-attachment', 'true');
-                dupA.setAttribute('data-markdown-path', message.newHref);
-                if (typeof MarkdownLinkParser !== 'undefined' && MarkdownLinkParser.fileIconGlyph) {
-                    var dupGlyph = MarkdownLinkParser.fileIconGlyph(message.newHref);
-                    if (dupGlyph !== '📎') { dupA.setAttribute('data-file-icon', dupGlyph); }
-                }
+                dupLabel = message.newFileName || message.newHref.replace(/^.*\//, '');
+                dupIsSubpage = false;
             } else {
-                // md/subpage: ラベルは元リンクと同一（複製 md の H1 = 元と同一）。
-                // serialize の [[]] 復元は data-subpage 属性が正（:2483 の往路フラグ）— 元リンクから引き継ぐ
-                dupA.textContent = (pendingDup.el.textContent || '').trim();
-                dupA.className = pendingDup.el.className || '';
-                if (pendingDup.el.getAttribute && pendingDup.el.getAttribute('data-subpage')) {
-                    dupA.setAttribute('data-subpage', pendingDup.el.getAttribute('data-subpage'));
-                } else if (pendingDup.isSubpage) {
-                    dupA.setAttribute('data-subpage', 'true');
-                }
+                // md/subpage: ラベルは元リンクと同一（複製 md の H1 = 元と同一）。[[]] は元リンクの data-subpage（:2483 の往路フラグ）を引き継ぐ
+                dupLabel = (pendingDup.el.textContent || '').trim();
+                dupIsSubpage = pendingDup.el.getAttribute('data-subpage') === 'true' || !!pendingDup.isSubpage;
             }
-            var blockEl = pendingDup.el.closest ? pendingDup.el.closest('li, p, h1, h2, h3, h4, h5, h6') : null;
-            if (blockEl && blockEl.tagName === 'LI') {
-                var newLi = document.createElement('li');
-                newLi.appendChild(dupA);
-                blockEl.parentNode.insertBefore(newLi, blockEl.nextSibling);
-            } else if (blockEl && blockEl.parentNode) {
-                var newP = document.createElement('p');
-                newP.appendChild(dupA);
-                blockEl.parentNode.insertBefore(newP, blockEl.nextSibling);
-            } else {
-                var tailP = document.createElement('p');
-                tailP.appendChild(dupA);
-                editor.appendChild(tailP);
+            var dupLinkMd = MarkdownLinkParser.duplicateLinkMarkdown(pendingDup.kind, message.newHref, dupLabel, dupIsSubpage);
+            // 右クリックしたリンクが、同じ href のリンクの何番目か（文書の順 = md の順）
+            var dupOcc = 0;
+            var dupAnchors = editor.querySelectorAll('a');
+            for (var dai = 0; dai < dupAnchors.length; dai++) {
+                if (dupAnchors[dai] === pendingDup.el) break;
+                var dupInfo = classifyLinkForMenu(dupAnchors[dai]);
+                if (dupInfo && dupInfo.href === pendingDup.href) dupOcc++;
             }
+            undoManager.saveSnapshot();   // markdown = 今の DOM の md
+            var dupCursor = saveCursorState();
+            var dupIns = MarkdownLinkParser.insertDuplicateLink(markdown, pendingDup.href, dupOcc, dupLinkMd);
+            markdown = dupIns.body;
+            renderFromMarkdown();
+            if (dupCursor) { try { restoreCursorState(dupCursor); } catch (e) { /* 戻せなくても入れた行はある */ } }
             markAsEdited();
             syncMarkdown();
             return;

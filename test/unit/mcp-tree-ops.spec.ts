@@ -1377,6 +1377,317 @@ test.describe('MRP-AC-2 画面と MCP が同じ正典の関数を通る（ソー
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
+// 見直し 3 回目 b（2026-12-16）— 掃除と切り取り中のノード・tree の op の欄・daily の position・duplicate-link の入れる所・cleanup の id・上限の組み合わせ
+// ═══════════════════════════════════════════════════════════════════════════
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const InUse = require('../../src/shared/in-use-refs');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const LinkParserUmd = require('../../src/shared/markdown-link-parser.js');
+
+/** 掃除の見本: o1.out（ノード a — 画像のノード x は Cmd+X で .out から外れた）・images/cut.png（x の画像 — 貼るまでどこからも指されない）・m1.md */
+function mkCutNote(parent: string, name: string): { dir: string; out: string } {
+    const dir = path.join(parent, name);
+    fs.mkdirSync(dir, { recursive: true });
+    const out = path.join(dir, 'o1.out');
+    put(out, JSON.stringify({ version: 1, title: 'O1', pageDir: './', imageDir: './images', fileDir: './files', rootIds: ['a'], nodes: { a: n('a', 'A') } }, null, 2));
+    put(path.join(dir, 'images', 'cut.png'), Buffer.concat([PNG, Buffer.from('cut')]));
+    put(path.join(dir, 'm1.md'), '# M1\n\nbody\n');
+    put(path.join(dir, 'outline.note'), JSON.stringify({
+        version: 1, rootIds: ['o1', 'm1'],
+        items: { o1: { type: 'file', id: 'o1', title: 'O1' }, m1: { type: 'file', id: 'm1', title: 'M1', ext: 'md' } },
+    }, null, 2));
+    return { dir, out };
+}
+
+test.describe('MRP-AC-3 見直し 3 回目 b: 開いている画面のメモリの中の「使っているもの」（~/.fractal/in-use）・候補の id', () => {
+    test('MRP-AC-3 開いている画面で切り取り中のノードの画像はゴミ箱へ移さない: 画面が書く印（正典 in-use-refs — 拡張機能の activate と同じ組み立て: OutlinerClipboardStore.onChange → createInUsePublisher）を MCP の fractal_cleanup が数える。貼り付けが済む（clipboard が変わる）と印も変わる。別のウィンドウの Clean Unused Files（otherInUse）も数える', async () => {
+        const home = fakeHome('inuse-cut');
+        const base = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'inuse-')));
+        const { dir, out } = mkCutNote(base, 'Cut');
+        const x = await clientAt(home);
+        const H = host();
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { OutlinerClipboardStore } = require('../../src/shared/outliner-clipboard-store');
+        const markDir = InUse.inUseRefsDir(home);
+        const pub = InUse.createInUsePublisher(() => ({ clipboard: H.cleanupRun.outlinerClipboardRefs(), unsaved: [] }), { dir: markDir, debounceMs: 0 });
+        const sub = OutlinerClipboardStore.onChange(() => pub.publish());
+        try {
+            // 切り取る前: cut.png は候補（どこからも指されていない）
+            const pv0 = await ok('fractal_cleanup', { notes: [dir] }, x);
+            const cut0 = pv0.notes[0].candidates.find((c: any) => c.relPath === 'images/cut.png');
+            expect(cut0, 'fixture: 切り取る前は候補').toBeTruthy();
+            // 画面: ノード x を Cmd+X（webview → host の saveOutlinerClipboard — 本物の受け口）
+            const h = hostFor(dir);
+            h.fm.openFile(out);
+            await h.send({ type: 'saveOutlinerClipboard', plainText: 'x', isCut: true, nodes: [{ text: 'x', level: 0, isPage: false, pageId: null, images: ['images/cut.png'] }] });
+            // 印は clipboard が変わった知らせ（OutlinerClipboardStore.onChange）で書く — 呼ばなくても書かれる
+            await new Promise((r) => setTimeout(r, 50));
+            const mark = path.join(markDir, `${process.pid}.json`);
+            expect(fs.existsSync(mark), '画面が印を書いた').toBe(true);
+            if (process.platform !== 'win32') { expect(fs.statSync(mark).mode & 0o777, '自分だけが読める（中身は note のパス）').toBe(0o600); }
+            expect(readJson(mark)).toMatchObject({ version: 1, pid: process.pid, clipboard: [{ absPath: path.join(dir, 'images', 'cut.png') }], unsaved: [] });
+            // MCP: 候補に出さない・前の一覧の id でも消さない
+            const pv = await ok('fractal_cleanup', { notes: [dir] }, x);
+            expect(pv.notes[0].candidates.map((c: any) => c.relPath)).not.toContain('images/cut.png');
+            expect(pv.inUse).toMatchObject({ windows: 1, clipboardRefs: 1, unsavedDocs: 0 });
+            const e = await fail('fractal_cleanup', { notes: [dir], trash: [cut0.id] }, x);
+            expect(e.code).toBe('INVALID');
+            expect(e.unknownIds).toEqual([cut0.id]);
+            expect(fs.existsSync(path.join(dir, 'images', 'cut.png'))).toBe(true);
+            // 別のウィンドウの Clean Unused Files も数える: この process のメモリと印は空にして、切り取り中のノードは「ほかの process（ppid）の印」に置き直す
+            const other = { dir: markDir, excludePid: -1 };
+            const u = startCleanUi(false);
+            OutlinerClipboardStore.save(null);
+            pub.dispose();   // この process の印は消える
+            expect(fs.existsSync(mark)).toBe(false);
+            fs.writeFileSync(path.join(markDir, `${process.ppid}.json`), JSON.stringify({ version: 1, pid: process.ppid, updatedAt: new Date().toISOString(), clipboard: [{ absPath: path.join(dir, 'images', 'cut.png'), from: 'outliner clipboard (cut)' }], unsaved: [] }));
+            await cleanupCommand().runNotesCleanup({ mainFolderPaths: [dir], allNoteFolders: [dir], otherInUse: () => InUse.readInUseRefs(other) });
+            const uiCands = u.picks.flatMap((q) => q.items.filter((i: any) => i.candidate).map((i: any) => i.candidate.relPath));
+            expect(uiCands, '別のウィンドウで切り取り中のノードの画像は画面の一覧にも出さない').not.toContain('images/cut.png');
+            // 印が無い（ほかのウィンドウが貼り付けを済ませた）→ また候補
+            fs.unlinkSync(path.join(markDir, `${process.ppid}.json`));
+            const u2 = startCleanUi(false);
+            await cleanupCommand().runNotesCleanup({ mainFolderPaths: [dir], allNoteFolders: [dir], otherInUse: () => InUse.readInUseRefs(other) });
+            expect(u2.picks.flatMap((q) => q.items.filter((i: any) => i.candidate).map((i: any) => i.candidate.relPath))).toContain('images/cut.png');
+            const pv2 = await ok('fractal_cleanup', { notes: [dir] }, x);
+            expect(pv2.notes[0].candidates.map((c: any) => c.relPath)).toContain('images/cut.png');
+        } finally {
+            sub.dispose();
+            pub.dispose();
+            OutlinerClipboardStore.save(null);
+            x.close();
+        }
+    });
+
+    test('MRP-AC-3 画面で保存していない文書がある note は数えない（印の unsaved — 画面の Clean Unused Files と同じ）。読めない印があればどの note も数えない（消さない）。落ちた process の印（その pid が無い）は数えない', async () => {
+        const home = fakeHome('inuse-unsaved');
+        const base = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'inuse2-')));
+        const { dir } = mkCutNote(base, 'Unsaved');
+        const x = await clientAt(home);
+        const markDir = InUse.inUseRefsDir(home);
+        try {
+            const pv0 = await ok('fractal_cleanup', { notes: [dir] }, x);
+            const id = pv0.notes[0].candidates.find((c: any) => c.relPath === 'images/cut.png').id;
+            // 画面の VS Code のエディタで m1.md を打っている途中（保存していない）
+            InUse.writeInUseRefs({ clipboard: [], unsaved: [path.join(dir, 'm1.md')] }, { dir: markDir });
+            const pv = await ok('fractal_cleanup', { notes: [dir] }, x);
+            expect(pv.notes[0].candidates).toEqual([]);
+            expect(pv.notes[0].unsaved).toEqual([path.join(dir, 'm1.md')]);
+            expect(pv.count.skippedNotes).toBe(1);
+            expect((await fail('fractal_cleanup', { notes: [dir], trash: [id] }, x)).code).toBe('INVALID');
+            // 保存した（印から外れた）→ また数える
+            InUse.writeInUseRefs({ clipboard: [], unsaved: [] }, { dir: markDir });
+            expect(fs.existsSync(path.join(markDir, `${process.pid}.json`)), '空になったら印を消す').toBe(false);
+            expect((await ok('fractal_cleanup', { notes: [dir] }, x)).notes[0].candidates.map((c: any) => c.relPath)).toContain('images/cut.png');
+            // 読めない印（生きている process の壊れた JSON）→ どの note も数えない
+            const broken = path.join(markDir, `${process.ppid}.json`);
+            fs.mkdirSync(markDir, { recursive: true });
+            fs.writeFileSync(broken, '{ "version": 1, "pid": ');
+            const pvb = await ok('fractal_cleanup', { notes: [dir] }, x);
+            expect(pvb.notes[0].candidates).toEqual([]);
+            expect(pvb.inUse.unreadable).toEqual([broken]);
+            expect((await fail('fractal_cleanup', { notes: [dir], trash: [id] }, x)).code).toBe('INVALID');
+            fs.unlinkSync(broken);
+            // 落ちた process の印（pid が無い）は数えない
+            const dead = 2 ** 22 + 12345;
+            expect(InUse.processAlive(dead), 'fixture: その pid の process は無い').toBe(false);
+            fs.writeFileSync(path.join(markDir, `${dead}.json`), JSON.stringify({ version: 1, pid: dead, updatedAt: new Date().toISOString(), clipboard: [{ absPath: path.join(dir, 'images', 'cut.png'), from: 'x' }], unsaved: [path.join(dir, 'm1.md')] }));
+            const pvd = await ok('fractal_cleanup', { notes: [dir] }, x);
+            expect(pvd.notes[0].candidates.map((c: any) => c.relPath)).toContain('images/cut.png');
+            expect(pvd.inUse).toMatchObject({ windows: 0, clipboardRefs: 0, unsavedDocs: 0 });
+            const r = await ok('fractal_cleanup', { notes: [dir], trash: [pvd.notes[0].candidates.find((c: any) => c.relPath === 'images/cut.png').id] }, x);
+            expect(r.trashed.map((t: any) => t.relPath)).toEqual(['images/cut.png']);
+            // 次に書く process が落ちた印を片付ける
+            InUse.writeInUseRefs({ clipboard: [{ absPath: path.join(dir, 'm1.md'), from: 'x' }], unsaved: [] }, { dir: markDir });
+            expect(fs.existsSync(path.join(markDir, `${dead}.json`))).toBe(false);
+            InUse.removeInUseRefs({ dir: markDir });
+        } finally { x.close(); }
+    });
+
+    test('MRP-AC-3 候補の id はファイルの大きさと更新時刻も見る: 一覧を見せた後に同じ名前の別のファイルができた・書き換わったら、その id では何も消さない（INVALID）。見せ直した id なら消せる', async () => {
+        const base = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'clean-stamp-')));
+        const a = mkCleanNote(base, 'Stamp');
+        const pv = await ok('fractal_cleanup', { notes: [a] });
+        const idOf = (v: any, rel: string) => v.notes[0].candidates.find((c: any) => c.relPath === rel).id;
+        const idPng = idOf(pv, 'images/orphan.png');
+        const idPdf = idOf(pv, 'files/orphan.pdf');
+        // 同じ名前の別のファイル（ユーザーが新しく置いた — 大きさが違う）
+        const newPng = Buffer.concat([PNG, Buffer.from('a new picture the user just saved with the same name')]);
+        fs.writeFileSync(path.join(a, 'images', 'orphan.png'), newPng);
+        // 大きさは同じで書き換わった（更新時刻だけ違う）
+        const pdf = path.join(a, 'files', 'orphan.pdf');
+        const st = fs.statSync(pdf);
+        fs.utimesSync(pdf, st.atime, new Date(st.mtimeMs + 60_000));
+        for (const id of [idPng, idPdf]) {
+            const e = await fail('fractal_cleanup', { notes: [a], trash: [id] });
+            expect(e.code, id).toBe('INVALID');
+            expect(e.unknownIds).toEqual([id]);
+        }
+        expect(fs.readFileSync(path.join(a, 'images', 'orphan.png'))).toEqual(newPng);
+        expect(fs.existsSync(pdf)).toBe(true);
+        // 見せ直した id（今の中身）なら消せる
+        const pv2 = await ok('fractal_cleanup', { notes: [a] });
+        expect(idOf(pv2, 'images/orphan.png')).not.toBe(idPng);
+        const r = await ok('fractal_cleanup', { notes: [a], trash: [idOf(pv2, 'images/orphan.png'), idOf(pv2, 'files/orphan.pdf')] });
+        expect(r.trashed.map((t: any) => t.relPath).sort()).toEqual(['files/orphan.pdf', 'images/orphan.png']);
+    });
+});
+
+test.describe('MRP-AC-2 / MRP-AC-7 見直し 3 回目 b: tree の op の欄・daily の position・duplicate-link の入れる所・上限の組み合わせ', () => {
+    test('MRP-AC-7 fractal_tree の新しい op は、その op で使わない欄を断る（set-color に toNoteDir・title・targetExpectedHash を渡しても黙って捨てない — 何も書かない）。使える欄は references/tree.md の表と同じ', async () => {
+        const f = twins('tree-keys').mcp;
+        const real = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'tree-keys-link-')));
+        const ext = path.join(tmpRoot, 'tree-keys-ext.png');
+        put(ext, PNG);
+        const snap = dirSnapshot(f.dir);
+        const cases: Array<[object, string[]]> = [
+            [{ op: 'set-color', item: 'o1', color: 'red', toNoteDir: tmpRoot, title: 'X', targetExpectedHash: '0123456789abcdef' }, ['title', 'toNoteDir', 'targetExpectedHash']],
+            [{ op: 'set-favorite', item: 'm1', favorite: true, parentFolder: 'fd' }, ['parentFolder']],
+            [{ op: 'set-collapsed', item: 'fd', collapsed: true, color: 'red' }, ['color']],
+            [{ op: 'set-note-title', title: 'X', item: 'm1', match: 'prefix' }, ['item', 'match']],
+            [{ op: 'move-items', items: ['m1'], parentFolder: 'fd', color: 'red' }, ['color']],
+            [{ op: 'import', paths: [ext], title: 'X' }, ['title']],
+            [{ op: 'link-folder', folderPath: real, after: 'm1', position: 'first' }, ['after', 'position']],
+            [{ op: 'relink-folder', item: 'x', folderPath: real, paths: [ext] }, ['paths']],
+        ];
+        for (const [args, keys] of cases) {
+            const e = await fail('fractal_tree', { noteDir: f.dir, ...args });
+            expect(e.code, JSON.stringify(args)).toBe('INVALID');
+            expect([...e.unknownKeys].sort(), JSON.stringify(args)).toEqual([...keys].sort());
+            expect(dirSnapshot(f.dir), `${JSON.stringify(args)} は何も書かない`).toEqual(snap);
+        }
+        // references/tree.md の fractal_tree の表の各行に、その op の欄が書いてある（同じ表）
+        const doc = fs.readFileSync(path.join(ROOT, 'agent-capability/plugin/skills/fractal/references/tree.md'), 'utf8');
+        const rows = Object.fromEntries(doc.split('\n').filter((l) => /^\| `[a-z-]+` \|/.test(l)).map((l) => [/^\| `([a-z-]+)`/.exec(l)![1], l]));
+        const allowed: Record<string, string[]> = {
+            'set-color': ['item', 'color'], 'set-favorite': ['item', 'favorite'], 'set-collapsed': ['item', 'collapsed'], 'set-note-title': ['title'],
+            'move-items': ['items', 'parentFolder', 'after', 'position'], 'import': ['paths', 'parentFolder', 'after', 'position'],
+            'link-folder': ['folderPath', 'parentFolder'], 'relink-folder': ['item', 'folderPath'],
+        };
+        for (const [op, keys] of Object.entries(allowed)) {
+            expect(rows[op], `tree.md に ${op} の行`).toBeTruthy();
+            for (const k of keys) { expect(rows[op], `${op} の行に ${k}`).toContain('`' + k + '`'); }
+        }
+    });
+
+    test('MRP-AC-2 daily の position は child（日のノートの子の末尾 — 既定）か first（子の先頭）。after / before は日のノートの兄弟（月の下）になるので断る・position だけ（text 無し）も断る（何も書かない）', async () => {
+        const f = twins('daily-pos').mcp;
+        const r1 = await ok('fractal_add', { daily: true, notesDir: f.dir, date: '2026-12-16', text: 'a' });
+        const r2 = await ok('fractal_add', { daily: true, notesDir: f.dir, date: '2026-12-16', text: 'b', position: 'first' });
+        const r3 = await ok('fractal_add', { daily: true, notesDir: f.dir, date: '2026-12-16', text: 'c', position: 'child' });
+        const daily = () => readJson(path.join(f.dir, 'dailynotes.out'));
+        const d = daily();
+        expect(d.nodes[r1.dayNodeId].children.map((id: string) => d.nodes[id].text)).toEqual(['b', 'a', 'c']);
+        expect([r1.nodeId, r2.nodeId, r3.nodeId].every((id: string) => d.nodes[id].parentId === r1.dayNodeId)).toBe(true);
+        const snap = dirSnapshot(f.dir);
+        for (const args of [{ text: 'x', position: 'after' }, { text: 'x', position: 'before' }, { position: 'first' }]) {
+            const e = await fail('fractal_add', { daily: true, notesDir: f.dir, date: '2026-12-16', ...args });
+            expect(e.code, JSON.stringify(args)).toBe('INVALID');
+            expect(dirSnapshot(f.dir), JSON.stringify(args)).toEqual(snap);
+        }
+        const month = Object.values<any>(daily().nodes).find((x) => x.text === '12');
+        expect(month.children.map((id: string) => daily().nodes[id].text), '月の下は日のノードだけ').toEqual(['16']);
+    });
+
+    test('MRP-AC-2 duplicate-link の複製を入れる所は、本物の md の editor の右クリックの Duplicate と同じ md（同じ正典 MarkdownLinkParser.insertDuplicateLink — 箇条書き・入れ子・番号付き・チェックボックス・段落の行・見出し・引用・引用の中の箇条書き・表・📎・キャンバス・同じ href が 2 つ・コードの中のリンク）', async ({ page }) => {
+        const CASES: Array<{ name: string; md: string; href: string; kind: 'md' | 'file' | 'canvas'; placement: string }> = [
+            { name: 'para', md: '# T\n\nbefore [a](a.md) after\nline2\n\nnext\n', href: 'a.md', kind: 'md', placement: 'line' },
+            { name: 'subpage', md: '# T\n\n[[A]](a.md)\n\nnext\n', href: 'a.md', kind: 'md', placement: 'line' },
+            { name: 'heading', md: '# T\n\n## H [a](a.md)\n\nnext\n', href: 'a.md', kind: 'md', placement: 'line' },
+            { name: 'bullet', md: '# T\n\n- one [a](a.md)\n- two\n\nnext\n', href: 'a.md', kind: 'md', placement: 'item' },
+            { name: 'bullet-nested', md: '# T\n\n- one [a](a.md)\n  - child\n- two\n', href: 'a.md', kind: 'md', placement: 'item' },
+            { name: 'bullet-child', md: '# T\n\n- one\n  - child [a](a.md)\n  - c2\n- two\n', href: 'a.md', kind: 'md', placement: 'item' },
+            { name: 'ordered', md: '# T\n\n1. one [a](a.md)\n2. two\n3. three\n', href: 'a.md', kind: 'md', placement: 'item' },
+            { name: 'task', md: '# T\n\n- [ ] task [a](a.md)\n- [x] done\n', href: 'a.md', kind: 'md', placement: 'item' },
+            { name: 'quote', md: '# T\n\n> quoted [a](a.md)\n> more\n\nnext\n', href: 'a.md', kind: 'md', placement: 'end' },
+            { name: 'quote-list', md: '# T\n\n> - item [a](a.md)\n> - item2\n\nnext\n', href: 'a.md', kind: 'md', placement: 'end' },
+            { name: 'table', md: '# T\n\n| x | y |\n| --- | --- |\n| [a](a.md) | 2 |\n\nnext\n', href: 'a.md', kind: 'md', placement: 'end' },
+            { name: 'file', md: '# T\n\ntext\n\n[📎 r.pdf](files/r.pdf)\n\nnext\n', href: 'files/r.pdf', kind: 'file', placement: 'line' },
+            { name: 'file-in-list', md: '# T\n\n- [📎 r.pdf](files/r.pdf)\n- two\n', href: 'files/r.pdf', kind: 'file', placement: 'item' },
+            { name: 'canvas', md: '# T\n\n[[Board]](b.canvas)\n\nnext\n', href: 'b.canvas', kind: 'canvas', placement: 'line' },
+            { name: 'two-same', md: '# T\n\n[x](a.md)\n\nmid\n\n[y](a.md)\n', href: 'a.md', kind: 'md', placement: 'line' },
+            { name: 'code-first', md: '# T\n\nsee `[a](a.md)` here\n\n- real [a](a.md)\n- two\n', href: 'a.md', kind: 'md', placement: 'item' },
+        ];
+        const base = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'dup-place-')));
+        for (const c of CASES) {
+            // MCP: その md の note（リンクの先の実体 — a.md・files/r.pdf・b.canvas）
+            const dir = path.join(base, c.name);
+            put(path.join(dir, 'outline.note'), JSON.stringify({ version: 1, rootIds: ['doc'], items: { doc: { type: 'file', id: 'doc', title: 'T', ext: 'md' } } }, null, 2));
+            put(path.join(dir, 'doc.md'), c.md);
+            put(path.join(dir, 'a.md'), '# A\n\nbody\n');
+            put(path.join(dir, 'files', 'r.pdf'), 'PDF');
+            put(path.join(dir, 'b.canvas'), canvasText('b', 'Board', true));
+            const r = await ok('fractal_attach', { op: 'duplicate-link', targetMd: path.join(dir, 'doc.md'), href: c.href });
+            const mcpMd = fs.readFileSync(path.join(dir, 'doc.md'), 'utf8');
+            expect(r.placement, c.name).toBe(c.placement);
+            // 画面: 本物の md の editor で同じリンク（最初の 1 つ — 画面に出ているリンク）を右クリック → Duplicate → host の返事（MCP と同じ新しい href）
+            await page.goto('/standalone-editor.html');
+            await page.waitForSelector('#editor');
+            await page.evaluate((md) => { (window as any).__testApi.setMarkdown(md); }, c.md);
+            await page.waitForTimeout(100);
+            const res = await page.evaluate(({ href, kind, newHref, newFileName }) => {
+                const w = window as any;
+                const a = Array.from(document.querySelectorAll('#editor a')).find((x: any) => (x.getAttribute('href') || x.getAttribute('data-markdown-path')) === href) as HTMLElement;
+                if (!a) { return 'NO-LINK'; }
+                a.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
+                const menu = document.querySelector('.editor-context-menu');
+                const item = menu ? Array.from(menu.querySelectorAll('*')).find((it) => ((it as HTMLElement).textContent || '').trim().startsWith('Duplicate')) as HTMLElement : null;
+                if (!item) { return 'NO-MENU'; }
+                item.click();
+                w.__hostMessageHandler({ type: 'duplicateLinkEntityResult', newHref, kind, ...(newFileName ? { newFileName } : {}) });
+                return 'ok';
+            }, { href: c.href, kind: c.kind, newHref: r.newHref, newFileName: c.kind === 'file' ? path.basename(r.newAbsPath) : null });
+            expect(res, c.name).toBe('ok');
+            await page.waitForTimeout(80);
+            const uiMd = await page.evaluate(() => (window as any).__testApi.getMarkdown());
+            expect(mcpMd, `${c.name}: MCP の md が画面の editor の md と同じ`).toBe(uiMd);
+        }
+        // 正典そのもの（webview と host で同じ関数 — 番号付きは後ろを送る・CRLF は CRLF のまま）
+        expect(LinkParserUmd.insertDuplicateLink('1. a [x](x.md)\r\n2. b\r\n', 'x.md', 0, '[x](y.md)').body).toBe('1. a [x](x.md)\r\n2. [x](y.md)\r\n3. b\r\n');
+        expect(LinkParserUmd.insertDuplicateLink('# T\n', 'nope.md', 0, '[x](y.md)')).toMatchObject({ body: '# T\n\n[x](y.md)\n', placement: 'end' });
+    });
+
+    test('MRP-AC-7 fractal_outliner の ops が指すノード（nodes）は合わせて 2 万まで（1 op の 2 万 × ops 1000 = 2000 万を読まない — 越えたら INVALID で何も書かない。ちょうどは通る）', async () => {
+        const f = twins('outliner-cap').mcp;
+        const before = hashOf(f.out);
+        const e = await fail('fractal_outliner', { note: f.out, ops: [
+            { op: 'node-style', nodes: Array(10001).fill('n1'), fill: '#ffd1d1' },
+            { op: 'node-style', nodes: Array(10000).fill('n2'), fill: '#c2e8ff' },
+        ] });
+        expect(e.code).toBe('INVALID');
+        expect(e.max).toBe(20000);
+        expect(hashOf(f.out)).toBe(before);
+        await ok('fractal_outliner', { note: f.out, ops: [
+            { op: 'node-style', nodes: Array(10000).fill('n1'), fill: '#ffd1d1' },
+            { op: 'node-style', nodes: Array(10000).fill('n2'), fill: '#c2e8ff' },
+        ] });
+    });
+
+    test('MRP-AC-2 見直し 3 回目 b のソースの番人: 拡張機能が印を書く（OutlinerClipboardStore.onChange → createInUsePublisher・Clean Unused Files は otherInUse）・md の editor の Duplicate は正典 insertDuplicateLink を使い DOM の写しを持たない・MCP も同じ正典・buildFileLinkMarkdown は fileLinkMarkdown', async () => {
+        const src = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+        const ext = src('src/extension.ts');
+        expect(ext).toContain('OutlinerClipboardStore.onChange(() => inUse.publish())');
+        expect(ext).toMatch(/createInUsePublisher\(\(\) => \(\{\s*clipboard: outlinerClipboardRefs\(\),/);
+        expect((ext.match(/otherInUse: \(\) => readInUseRefs\(\{ excludePid: process\.pid \}\)/g) || []).length, 'Clean Unused Files の 2 つの命令').toBe(2);
+        expect(src('src/shared/outliner-clipboard-store.ts')).toMatch(/static save\(data: ClipboardData\): void \{\s*this\.data = data;\s*this\.notifyChanged\(\);/);
+        const ed = src('src/webview/editor.js');
+        const at = ed.indexOf("if (message.type === 'duplicateLinkEntityResult') {");
+        const body = ed.slice(at, ed.indexOf('\n        }\n', at));
+        expect(body).toContain('MarkdownLinkParser.insertDuplicateLink(');
+        expect(body).toContain('MarkdownLinkParser.duplicateLinkMarkdown(');
+        expect(body, 'DOM で入れる所を決める写しを持たない').not.toMatch(/closest\('li, p, h1/);
+        const ops = src('agent-capability/server-src/src/tools-tree-ops.ts');
+        expect(ops).toContain('linkParser.insertDuplicateLink(');
+        expect(ops).not.toContain('insertAfterLinkBlock');
+        expect(src('src/shared/notes-ops-core.ts')).toMatch(/fileLinkMarkdown\(String\(title \|\| ''\), relPath\)/);
+        const cl = src('agent-capability/server-src/src/tools-cleanup.ts');
+        expect(cl).toContain('clipboardRefs: inUse.clipboardRefs');
+        expect(cl).toContain('unsavedDocsUnder: inUse.unsavedDocsUnder');
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
 // 変更を戻すと落ちる（2026-12-16 に 1 つずつ戻して確かめた — 戻したあとは bundle を作り直す: node agent-capability/server-src/build.mjs）
 //   - addNodeToData の images / filePath を外す → 「MRP-AC-2 daily」（画面の日のノードの欄が addNode と違う）
 //   - md-link-ops.insertLinkMessageMarkdown の subpage を [[…]] でなく […] にする → 「md のファイルへ直接書く書式」（editor の直列化と違う）
@@ -1388,4 +1699,12 @@ test.describe('MRP-AC-2 画面と MCP が同じ正典の関数を通る（ソー
 //   - tools-read のお気に入りの絞り込みを外す → 「MRP-AC-7 fractal_get / fractal_list_notes」（画面に出ない id が入る）
 //   - runtime の journal.rollback を止める → 「MRP-AC-7 どの新しい op も、失敗したら何も書かない」（import の写したものが残る）
 //   - NotesFileManager.saveStructure の 3-way の合成を止める → test/specs/mcp-tree-open-notes.spec.ts「MRP-AC-6」（AI の色が画面の書き込みで消える）
+//   見直し 3 回目 b（2026-12-16）:
+//   - toolTreeExt の使わない欄の断りを外す → 「その op で使わない欄を断る」
+//   - daily の position の確かめを外す → 「daily の position は child」
+//   - MCP の duplicate-link をいつも末尾に入れる / editor の Duplicate をいつも末尾に入れる（どちらか片方）→ 「duplicate-link の複製を入れる所」
+//   - cleanup の id から大きさ・更新時刻を外す → 「候補の id はファイルの大きさと更新時刻も見る」
+//   - fractal_outliner の nodes の合計の上限を外す → 「fractal_outliner の ops が指すノード」
+//   - fractal_cleanup の deps から印（clipboardRefs・unsavedDocsUnder）を外す / OutlinerClipboardStore.save の知らせを外す → 「切り取り中のノードの画像はゴミ箱へ移さない」
+//   - notes-file-panel の入力中に描き直しを待たせるのを外す → test/specs/mcp-tree-open-notes.spec.ts「ツリーで名前を打っている途中」（入力欄が消える）
 // ═══════════════════════════════════════════════════════════════════════════

@@ -6207,6 +6207,198 @@ function articleToMarkdown(documentClone) {
         return inlineMarkdownToText(inline).trim();
     }
 
+    // ── md のリンクの Duplicate の複製を入れる所（2026-12-16 — spec 20261216-0102-mcp-remaining-parity 見直し 3 回目 b の 4）──────────────
+    // md エディタ（editor.js の duplicateLinkEntityResult — 右クリックの Duplicate）と MCP の fractal_attach duplicate-link が同じ関数で決めて md に
+    // 入れる（写さない — editor はこの md を描き直す。undo と同じ道）。決まり（前の editor が DOM で入れていた所 — 元のリンクに一番近い li / p / 見出しの
+    // 直後 — を md で書いたもの。editor は 1 行を 1 段落に、引用はひとかたまりの文字に、表はセルに描く）:
+    //   箇条書きの項目の中 → 同じ深さの次の項目（項目の下の字下げの行の後ろ）。番号付きは次の番号にして、後ろの同じ深さの項目の番号を 1 つずつ送る。
+    //     チェックボックスは付けない
+    //   段落の行・見出し → その行の直後の行
+    //   引用・表の中など（li / p / 見出しの中ではない）→ 文書の末尾に（空行を挟んで）
+    //   コードの中のリンクは数えない（editor はリンクに描かない）。同じ href のリンクが 2 つ以上なら occurrence 番目（0 から — 画面は右クリックした所）
+
+    var DUP_LIST_ITEM_RE = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?/;
+    function dupIndentOf(line) {
+        var m = /^[ \t]*/.exec(line);
+        return m ? m[0].replace(/\t/g, '    ').length : 0;
+    }
+    /** リンクの行き先の比べる形（<…> を外す・title を外す・前後の空白） */
+    function dupLinkDest(url) {
+        var u = String(url == null ? '' : url).trim();
+        if (u.charAt(0) === '<') {
+            var close = u.indexOf('>');
+            return close > 0 ? u.slice(1, close) : u.slice(1);
+        }
+        var sp = u.search(/\s/);
+        return sp >= 0 ? u.slice(0, sp) : u;
+    }
+    /** 行ごとの文字と、その行の先頭の位置（\r\n も \n も） */
+    function dupLines(text) {
+        var lines = [];
+        var starts = [];
+        var pos = 0;
+        while (true) {
+            var nl = text.indexOf('\n', pos);
+            starts.push(pos);
+            if (nl === -1) { lines.push(text.slice(pos)); break; }
+            var end = nl > pos && text.charAt(nl - 1) === '\r' ? nl - 1 : nl;
+            lines.push(text.slice(pos, end));
+            pos = nl + 1;
+        }
+        return { lines: lines, starts: starts };
+    }
+    /** 囲みのコード（``` / ~~~）の中の行 */
+    function dupFencedLines(lines) {
+        var inFence = false, fenceChar = '', fenceLen = 0;
+        var out = [];
+        for (var i = 0; i < lines.length; i++) {
+            var m = /^\s{0,3}(`{3,}|~{3,})/.exec(lines[i]);
+            if (!inFence) {
+                if (m) { inFence = true; fenceChar = m[1].charAt(0); fenceLen = m[1].length; out.push(true); continue; }
+                out.push(false);
+                continue;
+            }
+            out.push(true);
+            if (m && m[1].charAt(0) === fenceChar && m[1].length >= fenceLen && lines[i].trim() === m[1]) { inFence = false; }
+        }
+        return out;
+    }
+    /** 行の中のインラインのコード（` の列 — replaceInlineCodeLikeEditor と同じ切り方）の [start, end) */
+    function dupInlineCodeRanges(line) {
+        var ranges = [];
+        var i = 0;
+        while (i < line.length) {
+            if (line.charAt(i) !== '`') { i++; continue; }
+            var openStart = i;
+            while (i < line.length && line.charAt(i) === '`') { i++; }
+            var openLen = i - openStart;
+            var found = false;
+            while (i < line.length) {
+                if (line.charAt(i) !== '`') { i++; continue; }
+                var closeStart = i;
+                while (i < line.length && line.charAt(i) === '`') { i++; }
+                if (i - closeStart === openLen) { ranges.push([openStart, i]); found = true; break; }
+            }
+            if (!found) { i = openStart + openLen; }
+        }
+        return ranges;
+    }
+    /** editor がリンクに描く md のリンク（コードの中・行をまたぐものを除く）。{ ...token, line } */
+    function visibleLinkTokens(md) {
+        var text = String(md == null ? '' : md);
+        var L = dupLines(text);
+        var fenced = dupFencedLines(L.lines);
+        var codeByLine = {};
+        var out = [];
+        var toks = parseMarkdownLinks(text);
+        var li = 0;
+        for (var t = 0; t < toks.length; t++) {
+            var tok = toks[t];
+            if (tok.kind !== 'link') { continue; }
+            while (li + 1 < L.starts.length && L.starts[li + 1] <= tok.start) { li++; }
+            var lineEnd = L.starts[li] + L.lines[li].length;
+            if (tok.end > lineEnd) { continue; }   // 行をまたぐ（editor は 1 行ずつ描く — リンクにならない）
+            if (fenced[li]) { continue; }
+            if (!codeByLine[li]) { codeByLine[li] = dupInlineCodeRanges(L.lines[li]); }
+            var col = tok.start - L.starts[li];
+            var inCode = false;
+            for (var r = 0; r < codeByLine[li].length; r++) {
+                if (col >= codeByLine[li][r][0] && col < codeByLine[li][r][1]) { inCode = true; break; }
+            }
+            if (inCode) { continue; }
+            out.push({ kind: tok.kind, alt: tok.alt, url: tok.url, isSubpage: tok.isSubpage, start: tok.start, end: tok.end, line: li });
+        }
+        return out;
+    }
+    /** href のリンクの occurrence 番目（0 から）。無ければ null */
+    function findVisibleLink(md, href, occurrence) {
+        var want = dupLinkDest(href);
+        var n = 0;
+        var toks = visibleLinkTokens(md);
+        for (var i = 0; i < toks.length; i++) {
+            if (dupLinkDest(toks[i].url) !== want) { continue; }
+            if (n === (occurrence || 0)) { return toks[i]; }
+            n++;
+        }
+        return null;
+    }
+    /** 📎 の添付のリンク `[📎 名前](相対パス)`（名前の ] と改行はリンクを壊すので置き換える — notes-ops-core.buildFileLinkMarkdown もこれ） */
+    function fileLinkMarkdown(name, relPath) {
+        var safe = String(name == null ? '' : name).replace(/\]/g, '］').replace(/[\r\n]+/g, ' ');
+        return '[📎 ' + safe + '](' + relPath + ')';
+    }
+    /** Duplicate の複製のリンクの md（kind: 'file' = 📎 / 'canvas'・'md' = isSubpage なら [[名前]]・でなければ [名前]） */
+    function duplicateLinkMarkdown(kind, newHref, label, isSubpage) {
+        if (kind === 'file') { return fileLinkMarkdown(label, newHref); }
+        var text = String(label == null ? '' : label).replace(/[\r\n]+/g, ' ');
+        if (kind === 'canvas' && isSubpage && !text.trim()) { text = 'Canvas'; }
+        return isSubpage ? '[[' + text + ']](' + newHref + ')' : '[' + text + '](' + newHref + ')';
+    }
+    /**
+     * md の href のリンク（occurrence 番目）の複製 linkMd を、上の決まりの所に入れた md。href が null・見つからない → 文書の末尾に。
+     * 返り値 { body, insertedAtLine（1 から — 入れた行）, placement: 'item' | 'line' | 'end' }
+     */
+    function insertDuplicateLink(md, href, occurrence, linkMd) {
+        var text = String(md == null ? '' : md);
+        var eol = text.indexOf('\r\n') !== -1 ? '\r\n' : '\n';
+        var lines = dupLines(text).lines;
+        var tok = href == null ? null : findVisibleLink(text, href, occurrence);
+        var fenced = dupFencedLines(lines);
+        var placement = 'end';
+        var at = -1;
+        if (tok) {
+            var L = tok.line;
+            var line = lines[L];
+            // 箇条書きの項目（項目の行・その下の字下げの続きの行）
+            var S = -1;
+            if (DUP_LIST_ITEM_RE.test(line)) {
+                S = L;
+            } else if (line.trim() !== '' && dupIndentOf(line) > 0) {
+                for (var k = L - 1; k >= 0; k--) {
+                    if (lines[k].trim() === '' || fenced[k]) { break; }
+                    if (DUP_LIST_ITEM_RE.test(lines[k]) && dupIndentOf(lines[k]) < dupIndentOf(line)) { S = k; break; }
+                }
+            }
+            if (S >= 0) {
+                var m = DUP_LIST_ITEM_RE.exec(lines[S]);
+                var I = dupIndentOf(lines[S]);
+                var E = S + 1;
+                while (E < lines.length && lines[E].trim() !== '' && dupIndentOf(lines[E]) > I) { E++; }
+                var num = /^(\d+)([.)])$/.exec(m[2]);
+                var next = num ? Number(num[1]) + 1 : 0;
+                lines.splice(E, 0, m[1] + (num ? next + num[2] : m[2]) + m[3] + linkMd);
+                if (num) {
+                    // 後ろの同じ深さの項目の番号を 1 つずつ送る（editor は番号を振り直して保存する）
+                    for (var j = E + 1; j < lines.length; j++) {
+                        if (lines[j].trim() === '') { break; }
+                        var ind = dupIndentOf(lines[j]);
+                        if (ind < I) { break; }
+                        if (ind > I) { continue; }
+                        var mj = /^(\s*)(\d+)([.)])(\s+)/.exec(lines[j]);
+                        if (!mj) { break; }
+                        next++;
+                        lines[j] = mj[1] + next + mj[3] + mj[4] + lines[j].slice(mj[0].length);
+                    }
+                }
+                placement = 'item';
+                at = E;
+            } else if (!/^\s{0,3}>/.test(line) && !/^\s*\|/.test(line)) {
+                // 段落の行・見出し — その行の直後
+                lines.splice(L + 1, 0, linkMd);
+                placement = 'line';
+                at = L + 1;
+            }
+        }
+        if (at < 0) {
+            while (lines.length && lines[lines.length - 1].trim() === '') { lines.pop(); }
+            if (lines.length) { lines.push(''); }
+            at = lines.length;
+            lines.push(linkMd, '');
+            placement = 'end';
+        }
+        return { body: lines.join(eol), insertedAtLine: at + 1, placement: placement };
+    }
+
     return {
         parseMarkdownLinks: parseMarkdownLinks,
         extractImagePaths: extractImagePaths,
@@ -6215,7 +6407,12 @@ function articleToMarkdown(documentClone) {
         findBalancedClose: findBalancedClose,
         fileIconGlyph: fileIconGlyph,
         inlineMarkdownToText: inlineMarkdownToText,
-        headingText: headingText
+        headingText: headingText,
+        visibleLinkTokens: visibleLinkTokens,
+        findVisibleLink: findVisibleLink,
+        fileLinkMarkdown: fileLinkMarkdown,
+        duplicateLinkMarkdown: duplicateLinkMarkdown,
+        insertDuplicateLink: insertDuplicateLink
     };
 }));
 
@@ -10852,7 +11049,7 @@ class EditorInstance {
             addCtxItem(i18n.mdDuplicateLink || 'Duplicate', function() {
                 if (typeof host.duplicateLinkEntity === 'function') {
                     // 応答（duplicateLinkEntityResult）で直下挿入する対象を one-shot 保持
-                    _pendingDuplicateLink = { el: ctxLinkEl, kind: ctxLinkInfo.kind, isSubpage: ctxLinkInfo.isSubpage };
+                    _pendingDuplicateLink = { el: ctxLinkEl, kind: ctxLinkInfo.kind, isSubpage: ctxLinkInfo.isSubpage, href: ctxLinkInfo.href };
                     host.duplicateLinkEntity(ctxLinkInfo.href, ctxLinkInfo.kind);
                 }
             });
@@ -29219,46 +29416,37 @@ class EditorInstance {
             var pendingDup = _pendingDuplicateLink;
             _pendingDuplicateLink = null;
             if (!pendingDup || !pendingDup.el || !pendingDup.el.isConnected || !message.newHref) return;
-            undoManager.saveSnapshot();
-            var dupA = document.createElement('a');
-            dupA.setAttribute('href', message.newHref);
+            // spec 20261216-0102-mcp-remaining-parity（見直し 3 回目 b の 4）: 入れる所と複製のリンクの md は正典 MarkdownLinkParser.insertDuplicateLink /
+            // duplicateLinkMarkdown（MCP の fractal_attach duplicate-link も同じ関数 — 写さない）。md に入れて描き直す（undo と同じ道 — undo 1 回で戻る）
+            if (typeof MarkdownLinkParser === 'undefined' || !MarkdownLinkParser || typeof MarkdownLinkParser.insertDuplicateLink !== 'function') return;
+            var dupLabel, dupIsSubpage;
             if (pendingDup.kind === 'canvas' && pendingDup.el.getAttribute('data-subpage') === 'true') {
                 // spec 20261208-1235（レビュー F7）: md のキャンバスの複製 = 新しいキャンバスのカード（題は元と同じ — 絵は host に頼む）
-                dupA = buildCanvasEmbedAnchor(message.newHref, (canvasEmbedTitleOf(pendingDup.el) || '').trim() || 'Canvas');
+                dupLabel = (canvasEmbedTitleOf(pendingDup.el) || '').trim() || 'Canvas';
+                dupIsSubpage = true;
             } else if (pendingDup.kind === 'file') {
-                var newLabel = '📎 ' + (message.newFileName || message.newHref.replace(/^.*\//, ''));
-                dupA.textContent = newLabel;
-                dupA.setAttribute('data-is-file-attachment', 'true');
-                dupA.setAttribute('data-markdown-path', message.newHref);
-                if (typeof MarkdownLinkParser !== 'undefined' && MarkdownLinkParser.fileIconGlyph) {
-                    var dupGlyph = MarkdownLinkParser.fileIconGlyph(message.newHref);
-                    if (dupGlyph !== '📎') { dupA.setAttribute('data-file-icon', dupGlyph); }
-                }
+                dupLabel = message.newFileName || message.newHref.replace(/^.*\//, '');
+                dupIsSubpage = false;
             } else {
-                // md/subpage: ラベルは元リンクと同一（複製 md の H1 = 元と同一）。
-                // serialize の [[]] 復元は data-subpage 属性が正（:2483 の往路フラグ）— 元リンクから引き継ぐ
-                dupA.textContent = (pendingDup.el.textContent || '').trim();
-                dupA.className = pendingDup.el.className || '';
-                if (pendingDup.el.getAttribute && pendingDup.el.getAttribute('data-subpage')) {
-                    dupA.setAttribute('data-subpage', pendingDup.el.getAttribute('data-subpage'));
-                } else if (pendingDup.isSubpage) {
-                    dupA.setAttribute('data-subpage', 'true');
-                }
+                // md/subpage: ラベルは元リンクと同一（複製 md の H1 = 元と同一）。[[]] は元リンクの data-subpage（:2483 の往路フラグ）を引き継ぐ
+                dupLabel = (pendingDup.el.textContent || '').trim();
+                dupIsSubpage = pendingDup.el.getAttribute('data-subpage') === 'true' || !!pendingDup.isSubpage;
             }
-            var blockEl = pendingDup.el.closest ? pendingDup.el.closest('li, p, h1, h2, h3, h4, h5, h6') : null;
-            if (blockEl && blockEl.tagName === 'LI') {
-                var newLi = document.createElement('li');
-                newLi.appendChild(dupA);
-                blockEl.parentNode.insertBefore(newLi, blockEl.nextSibling);
-            } else if (blockEl && blockEl.parentNode) {
-                var newP = document.createElement('p');
-                newP.appendChild(dupA);
-                blockEl.parentNode.insertBefore(newP, blockEl.nextSibling);
-            } else {
-                var tailP = document.createElement('p');
-                tailP.appendChild(dupA);
-                editor.appendChild(tailP);
+            var dupLinkMd = MarkdownLinkParser.duplicateLinkMarkdown(pendingDup.kind, message.newHref, dupLabel, dupIsSubpage);
+            // 右クリックしたリンクが、同じ href のリンクの何番目か（文書の順 = md の順）
+            var dupOcc = 0;
+            var dupAnchors = editor.querySelectorAll('a');
+            for (var dai = 0; dai < dupAnchors.length; dai++) {
+                if (dupAnchors[dai] === pendingDup.el) break;
+                var dupInfo = classifyLinkForMenu(dupAnchors[dai]);
+                if (dupInfo && dupInfo.href === pendingDup.href) dupOcc++;
             }
+            undoManager.saveSnapshot();   // markdown = 今の DOM の md
+            var dupCursor = saveCursorState();
+            var dupIns = MarkdownLinkParser.insertDuplicateLink(markdown, pendingDup.href, dupOcc, dupLinkMd);
+            markdown = dupIns.body;
+            renderFromMarkdown();
+            if (dupCursor) { try { restoreCursorState(dupCursor); } catch (e) { /* 戻せなくても入れた行はある */ } }
             markAsEdited();
             syncMarkdown();
             return;

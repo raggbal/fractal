@@ -66,6 +66,39 @@ var notesFilePanel = (function() {
     var i18n = window.__outlinerMessages || {};
     var favoritesEl = null; // v0.207.37: Notes タブ直下のお気に入り section container
 
+    // spec 20261216-0102-mcp-remaining-parity（見直し 3 回目 b の 6 / MRP-AC-6）: ツリーの名前の入力欄（改名・新しい項目・フォルダ）を出している間は、
+    // 外（AI の fractal_tree・同期・ほかのウィンドウ — host の watcher の notesFileListChanged）から届いたツリーの描き直しを待たせる。描き直すと
+    // 入力欄が消え、打っている途中の名前が確定され（blur）、続きのキーはツリーの外へ行っていた。入力が終わったら待たせた最後の 1 つを描く
+    var openTreeInputs = [];
+    var pendingTreeUpdate = null;
+    function treeInputActive() {
+        openTreeInputs = openTreeInputs.filter(function (el) { return el && el.isConnected; });
+        return openTreeInputs.length > 0;
+    }
+    /** 入力欄を出した（返す関数 = 入力が終わった — 何度呼んでも 1 回） */
+    function beginTreeInput(input) {
+        openTreeInputs.push(input);
+        var ended = false;
+        return function endTreeInput() {
+            if (ended) { return; }
+            ended = true;
+            openTreeInputs = openTreeInputs.filter(function (el) { return el !== input; });
+            if (!treeInputActive() && pendingTreeUpdate) {
+                var u = pendingTreeUpdate;
+                pendingTreeUpdate = null;
+                applyTreeUpdate(u);
+            }
+        };
+    }
+    function applyTreeUpdate(u) {
+        fileList = u.list;
+        if (u.currentFile) currentFile = u.currentFile;
+        if (u.structure) structure = u.structure;
+        if (typeof u.folderName === 'string') noteFolderName = u.folderName;
+        renderNoteTitle();  // FR-NT-01: タイトル更新
+        renderTree();
+    }
+
     // D&D state (module-scope, VSCode webview の dataTransfer 制限回避)
     var dragItemId = null;
     var dragItemType = null; // 'file' or 'folder'
@@ -989,6 +1022,7 @@ var notesFilePanel = (function() {
         titleSpan.appendChild(input);
         input.focus();
         input.select();
+        var endInput = beginTreeInput(input);
 
         var done = false;
         function finish() {
@@ -1000,11 +1034,12 @@ var notesFilePanel = (function() {
             } else {
                 titleSpan.innerHTML = originalHtml;
             }
+            endInput();
         }
         input.addEventListener('blur', finish);
         input.addEventListener('keydown', function(e) {
             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { finish(); }
-            if (e.key === 'Escape') { done = true; titleSpan.innerHTML = originalHtml; }
+            if (e.key === 'Escape') { done = true; titleSpan.innerHTML = originalHtml; endInput(); }
         });
     }
 
@@ -1017,6 +1052,7 @@ var notesFilePanel = (function() {
         itemEl.appendChild(input);
         input.focus();
         input.select();
+        var endInput = beginTreeInput(input);
         var done = false;
         function finish() {
             if (done) return;
@@ -1027,11 +1063,12 @@ var notesFilePanel = (function() {
             } else {
                 itemEl.textContent = file.title || (i18n.notesUntitled || 'Untitled');
             }
+            endInput();
         }
         input.addEventListener('blur', finish);
         input.addEventListener('keydown', function(e) {
             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { finish(); }
-            if (e.key === 'Escape') { done = true; itemEl.textContent = file.title || (i18n.notesUntitled || 'Untitled'); }
+            if (e.key === 'Escape') { done = true; itemEl.textContent = file.title || (i18n.notesUntitled || 'Untitled'); endInput(); }
         });
     }
 
@@ -1049,6 +1086,7 @@ var notesFilePanel = (function() {
         titleSpan.appendChild(input);
         input.focus();
         input.select();
+        var endInput = beginTreeInput(input);
 
         var done = false;
         function finish() {
@@ -1060,12 +1098,13 @@ var notesFilePanel = (function() {
             } else {
                 titleSpan.innerHTML = originalHtml;
             }
+            endInput();
         }
         input.addEventListener('blur', finish);
         input.addEventListener('keydown', function(e) {
             e.stopPropagation();
             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { finish(); }
-            if (e.key === 'Escape') { done = true; titleSpan.innerHTML = originalHtml; }
+            if (e.key === 'Escape') { done = true; titleSpan.innerHTML = originalHtml; endInput(); }
         });
     }
 
@@ -3278,6 +3317,7 @@ var notesFilePanel = (function() {
 
         insertPromptRow(inputRow, parentId, afterId);
         input.focus();
+        var endInput = beginTreeInput(input);
 
         var done = false;
         function finish() {
@@ -3285,6 +3325,7 @@ var notesFilePanel = (function() {
             done = true;
             var val = input.value.trim();
             if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow);
+            endInput();
             if (val) {
                 bridge.createFile(val, parentId || null, afterId || null);
             }
@@ -3292,7 +3333,7 @@ var notesFilePanel = (function() {
         input.addEventListener('blur', finish);
         input.addEventListener('keydown', function(e) {
             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { finish(); }
-            if (e.key === 'Escape') { done = true; if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow); }
+            if (e.key === 'Escape') { done = true; if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow); endInput(); }
         });
     }
 
@@ -3316,6 +3357,7 @@ var notesFilePanel = (function() {
 
         insertPromptRow(inputRow, parentId, afterId);
         input.focus();
+        var endInput = beginTreeInput(input);
 
         var done = false;
         function finish() {
@@ -3323,6 +3365,7 @@ var notesFilePanel = (function() {
             done = true;
             var val = input.value.trim();
             if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow);
+            endInput();
             if (val) {
                 bridge.createMarkdownFile(val, parentId || null, afterId || null);
             }
@@ -3330,7 +3373,7 @@ var notesFilePanel = (function() {
         input.addEventListener('blur', finish);
         input.addEventListener('keydown', function(e) {
             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { finish(); }
-            if (e.key === 'Escape') { done = true; if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow); }
+            if (e.key === 'Escape') { done = true; if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow); endInput(); }
         });
     }
 
@@ -3354,6 +3397,7 @@ var notesFilePanel = (function() {
 
         insertPromptRow(inputRow, parentId, afterId);
         input.focus();
+        var endInput = beginTreeInput(input);
 
         var done = false;
         function finish() {
@@ -3361,6 +3405,7 @@ var notesFilePanel = (function() {
             done = true;
             var val = input.value.trim();
             if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow);
+            endInput();
             if (val) {
                 bridge.createCanvasFile(val, parentId || null, afterId || null);
             }
@@ -3368,7 +3413,7 @@ var notesFilePanel = (function() {
         input.addEventListener('blur', finish);
         input.addEventListener('keydown', function(e) {
             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { finish(); }
-            if (e.key === 'Escape') { done = true; if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow); }
+            if (e.key === 'Escape') { done = true; if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow); endInput(); }
         });
     }
 
@@ -3385,6 +3430,7 @@ var notesFilePanel = (function() {
 
         insertPromptRow(inputRow, parentId, afterId);
         input.focus();
+        var endInput = beginTreeInput(input);
 
         var done = false;
         function finish() {
@@ -3392,6 +3438,7 @@ var notesFilePanel = (function() {
             done = true;
             var val = input.value.trim();
             if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow);
+            endInput();
             if (val) {
                 bridge.createFolder(val, parentId || null, afterId || null);
             }
@@ -3399,7 +3446,7 @@ var notesFilePanel = (function() {
         input.addEventListener('blur', finish);
         input.addEventListener('keydown', function(e) {
             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { finish(); }
-            if (e.key === 'Escape') { done = true; if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow); }
+            if (e.key === 'Escape') { done = true; if (inputRow.parentNode) inputRow.parentNode.removeChild(inputRow); endInput(); }
         });
     }
 
@@ -4489,12 +4536,15 @@ var notesFilePanel = (function() {
         // Listen for file list + structure updates
         if (bridge.onFileListChanged) {
             bridge.onFileListChanged(function(newList, newCurrentFile, newStructure, newNoteFolderName) {
-                fileList = newList;
-                if (newCurrentFile) currentFile = newCurrentFile;
-                if (newStructure) structure = newStructure;
-                if (typeof newNoteFolderName === 'string') noteFolderName = newNoteFolderName;
-                renderNoteTitle();  // FR-NT-01: タイトル更新
-                renderTree();
+                var u = {
+                    list: newList,
+                    currentFile: newCurrentFile || (pendingTreeUpdate && pendingTreeUpdate.currentFile) || null,
+                    structure: newStructure || (pendingTreeUpdate && pendingTreeUpdate.structure) || null,
+                    folderName: typeof newNoteFolderName === 'string' ? newNoteFolderName : (pendingTreeUpdate ? pendingTreeUpdate.folderName : undefined),
+                };
+                if (treeInputActive()) { pendingTreeUpdate = u; return; }   // 名前を打っている間は待たせる（入力が終わったら描く）
+                pendingTreeUpdate = null;
+                applyTreeUpdate(u);
             });
         }
 

@@ -16,6 +16,9 @@ import { FractalSettingsPanels } from './fractalSettingsPanel';
 import { IconLibraryPanel } from './iconLibraryPanel';
 import { registryDisplayName } from './shared/notes-registry';
 import { setRegisteredNotesProvider } from './shared/note-references';
+import { createInUsePublisher, pathsUnder, readInUseRefs } from './shared/in-use-refs';
+import { OutlinerClipboardStore } from './shared/outliner-clipboard-store';
+import { outlinerClipboardRefs } from './shared/notes-cleanup-run';
 import { importTerminology } from './shared/aws-translate';
 import { readAwsSettings, awsErrorMessage, awsCredentialSource } from './shared/aws-settings';
 import { parseTerminologySetting } from './shared/translate-terminology';
@@ -340,6 +343,28 @@ export function activate(context: vscode.ExtensionContext) {
     // spec 20261207-1323-cleanup-reference-safety D1 / D3: 削除・移動の後始末（NotesFileManager → notes-asset-mover.cleanupSources）も、
     // ほかの登録した note からの In-App リンク・パスを Clean Unused Files と同じに数える（登録したすべての一覧の note — D10 の和集合）
     setRegisteredNotesProvider(() => notesFolderProvider.getAllFolders());
+
+    // spec 20261216-0102-mcp-remaining-parity D5（見直し 3 回目 b の 1）: 切り取り / コピー中のノードの参照（貼るまで .out に無い）と、VS Code の
+    // エディタで保存していない note の文書は、この process のメモリの中にしか無い。note の外の印（~/.fractal/in-use/<pid>.json — in-use-refs）に
+    // 書き、MCP の fractal_cleanup と別のウィンドウの Clean Unused Files が数える（切り取り中のノードの画像をゴミ箱へ移さない）。終わるときに消す
+    const inUse = createInUsePublisher(() => ({
+        clipboard: outlinerClipboardRefs(),
+        unsaved: (() => {
+            const dirty = (vscode.workspace.textDocuments || []).filter((d) => d.isDirty && d.uri.scheme === 'file').map((d) => d.uri.fsPath);
+            if (!dirty.length) { return []; }
+            return notesFolderProvider.getAllFolders().flatMap((note) => pathsUnder(note, dirty));
+        })(),
+    }));
+    context.subscriptions.push(
+        OutlinerClipboardStore.onChange(() => inUse.publish()),
+        { dispose: () => inUse.dispose() },
+    );
+    // 保存していない文書の組が変わる知らせ（打つたびにも来る — publish は debounce して、組が同じなら書かない）。デスクトップ版の shim に無ければ張らない
+    for (const ev of [vscode.workspace.onDidChangeTextDocument, vscode.workspace.onDidSaveTextDocument, vscode.workspace.onDidCloseTextDocument]) {
+        if (typeof ev !== 'function') { continue; }
+        const d = ev(() => inUse.publish());
+        if (d && typeof d.dispose === 'function') { context.subscriptions.push(d); }
+    }
 
     // FR-PDF-01/05/07: md → PDF エクスポート（design/system.md §5）。
     // 3 provider の getActivePanelForPdf を thunk で deps 注入し、対象解決→HTML 回収
@@ -778,6 +803,8 @@ export function activate(context: vscode.ExtensionContext) {
                 mainFolderPaths: notesFolderProvider.getFolders(),
                 allNoteFolders: notesFolderProvider.getAllFolders(),
                 flushPendingSaves: () => notesEditorProvider.flushPendingSaves(),
+                // ほかのウィンドウ・デスクトップ版で切り取り中のノード・保存していない文書（~/.fractal/in-use）も数える
+                otherInUse: () => readInUseRefs({ excludePid: process.pid }),
             });
         })
     );
@@ -794,6 +821,7 @@ export function activate(context: vscode.ExtensionContext) {
                 mainFolderPaths: [activeMainFolderPath],
                 allNoteFolders: notesFolderProvider.getAllFolders(),
                 flushPendingSaves: () => notesEditorProvider.flushPendingSaves(),
+                otherInUse: () => readInUseRefs({ excludePid: process.pid }),
             });
         })
     );
