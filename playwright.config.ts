@@ -22,6 +22,11 @@ const electronAppE2E = defineConfig({
     projects: [{ name: 'electron-app' }],
 });
 
+// The port of the test page server. A second checkout (git worktree) running its tests at the same time sets its own
+// FRACTAL_TEST_PORT: with reuseExistingServer, two checkouts on one port would test one checkout's test/html.
+// (Older specs that write http://localhost:3000 themselves still go to 3000.)
+const TEST_PORT = Number(process.env.FRACTAL_TEST_PORT) || 3000;
+
 const specsAndUnits = defineConfig({
     testDir: './test',
     testMatch: ['specs/**/*.spec.ts', 'unit/**/*.spec.ts'],
@@ -33,7 +38,7 @@ const specsAndUnits = defineConfig({
     timeout: 30000,
     
     use: {
-        baseURL: 'http://localhost:3000',
+        baseURL: `http://localhost:${TEST_PORT}`,
         trace: 'on-first-retry',
         headless: true,
         permissions: ['clipboard-read', 'clipboard-write'],
@@ -48,8 +53,8 @@ const specsAndUnits = defineConfig({
 
     webServer: {
         // loopback only (`-l 3000` alone listens on every interface and shares test/html with the network)
-        command: 'npx serve test/html -l tcp://127.0.0.1:3000',
-        port: 3000,
+        command: `npx serve test/html -l tcp://127.0.0.1:${TEST_PORT}`,
+        port: TEST_PORT,
         timeout: 30000,
         reuseExistingServer: true,
     },
