@@ -7,7 +7,7 @@
  * TC-SDK-30: バンドルを vscode stub つきで require → activate/deactivate が export され throw しない
  * TC-SDK-31: R2 番人 — バンドル環境で initLocale('ja') → messages と webviewMessages の両方が ja 実値
  *            （英語 fallback でない。variable require のままだとバンドルで locale 解決失敗 = RED）
- * TC-SDK-32: バンドルサイズ ≤ 3.85MB（NFR-SDK-03。spec 20261119-1746 で 3MB → 3.25MB、2026-12-09 に 3.75MB、2026-12-14 に 3.85MB へ上げた）
+ * TC-SDK-32: バンドルサイズ ≤ 4.0MB（NFR-SDK-03。spec 20261119-1746 で 3MB → 3.25MB、2026-12-09 に 3.75MB、2026-12-14 に 3.85MB、2026-12-16 に 4.0MB へ上げた）
  * TC-SDK-33: バンドルに external の `require("vscode")` が残存する
  *            （@aws-sdk 同梱 assert は呼び出し側置換〔TASK-04/05〕後に効くため、
  *             本 TASK 時点では extension.ts が SDK を import しておらず存在しない。
@@ -165,7 +165,7 @@ test.describe('D. bundle-smoke (esbuild 実行後の out/extension.js)', () => {
         );
     });
 
-    test('TC-SDK-32: バンドルサイズ ≤ 3.85MB (NFR-SDK-03)', () => {
+    test('TC-SDK-32: バンドルサイズ ≤ 4.0MB (NFR-SDK-03)', () => {
         const stat = fs.statSync(BUNDLE_PATH);
         // 上限の目的は大きな依存（AWS SDK のクライアント等、数百 KB〜MB）の紛れ込みを止めること。
         // spec 20261119-1746-html-asset-import で HTML の参照先を運ぶ正典（約 17KB）が入り 3MB を超えたため 3.25MB に上げた。
@@ -175,8 +175,11 @@ test.describe('D. bundle-smoke (esbuild 実行後の out/extension.js)', () => {
         // 2026-12-14: spec 20261214-1335-sync-global-defaults（すべて同期・起動したときの同期・ノートごとの自動同期の上書き — 自前のコード約 10KB と
         // 7 つの言語の文約 14KB）で 3.73MB → 3.76MB になったため 3.85MB に上げた（esbuild の metafile で確かめた — 新しい依存は無い。残りは約 95KB:
         // 数百 KB の依存の紛れ込みは今までどおり止まる）
-        const LIMIT = 3.85 * 1024 * 1024;
-        expect(stat.size, `out/extension.js が ${(stat.size / 1024 / 1024).toFixed(2)}MB で 3.85MB 超`).toBeLessThanOrEqual(
+        // 2026-12-16: 画面と plugin が同じ正典を使う作り（ADR-0022 — キャンバスの手順・外の変更の 3-way・図形と線の形の計算を
+        // canvas-model へ切り出した・md の往復の直し）で 3.86MB になったため 4.0MB に上げた（自前のコードの増加 — 新しい依存は無い。
+        // 2 回目・3 回目でも正典が増える分の余裕。数百 KB の依存の紛れ込みは今までどおり止まる — ユーザー確認 2026-12-16）
+        const LIMIT = 4.0 * 1024 * 1024;
+        expect(stat.size, `out/extension.js が ${(stat.size / 1024 / 1024).toFixed(2)}MB で 4.0MB 超`).toBeLessThanOrEqual(
             LIMIT
         );
     });
