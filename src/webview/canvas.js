@@ -30,7 +30,7 @@
 //   host.requestCanvasIcons(requestId)                図形の一覧の「アイコン」の一覧（spec 20261207-1143-canvas-icon-libraries — 絞るのは canvas）
 //   host.requestCanvasIconThumbs(requestId, items[])  描いた見本の画像（items = [{ library, path }] — host が読んで data URL で返す）
 //   host.placeCanvasIcon(requestId, library, path)    選んだアイコンを images/ へ写す（host が集・一覧にあるかを確かめる）
-//   host.openCanvasIconSettings()                     設定 fractal.canvas.iconLibraries を開く（アイコンの一覧の「設定を開く」）
+//   host.openCanvasIconManager()                      アイコン集の画面を開く（アイコンの一覧の「アイコン集を足す…」「管理…」— spec 20261216-0347-icon-library-manager D6）
 //   host.requestCanvasExportImages(requestId, srcs[]) 選んだものの書き出しに埋め込む画像（spec 20261208-1211-canvas-selection-image D6 —
 //                                                     host が canvas のフォルダの中の実体を読んで data URL で返す）
 //   host.exportCanvasImage(requestId, { mode, png, svg?, name })  選んだもの・全体の画像（D2 / D4: mode 'copy' = PNG を OS のクリップボードへ —
@@ -66,7 +66,7 @@
 //   'canvasIconThumbs'         { requestId, thumbs:[{ library, path, url, deferred? }] }  見本の画像（url = data URL の SVG / PNG・'' = 出せない。
 //                              deferred = 返事の大きさの上限のために今回は読まなかった — 覚えずに頼み直す）
 //   'canvasIconPlaced'         { requestId, src, label, icon:{ library, path } } | { requestId, error }  写した先（label・icon つきの画像で置く）
-//   'canvasIconsChanged'       {}  設定 fractal.canvas.iconLibraries が変わった（アイコンの一覧を出していれば頼み直す）
+//   'canvasIconsChanged'       {}  アイコン集の並び（置き場 ~/.fractal/icon-libraries.json）が変わった（アイコンの一覧を出していれば頼み直す）
 //   'canvasExportImages'       { requestId, images:[{ src, dataUrl } | { src, error }] }  書き出しに埋め込む画像（読めないものは枠だけ）
 //   'canvasImageExported'      { requestId, mode, ok, error?, fileName? }  コピー・保存の結果（error 'clipboard' = 写せない → 保存を勧める・
 //                              'cancelled' = 保存の画面でやめた — 知らせない・'exists' = 拡張子を足した名前 fileName のファイルがある — 書かない・
@@ -5858,7 +5858,7 @@
     }
 
     // ── アイコン（spec 20261207-1143-canvas-icon-libraries D2〜D6）──
-    //   図形の一覧の「アイコン」のタブ。一覧は host（requestCanvasIcons → canvasIcons — 設定 fractal.canvas.iconLibraries の集を host が拾って
+    //   図形の一覧の「アイコン」のタブ。一覧は host（requestCanvasIcons → canvasIcons — 置き場 ~/.fractal/icon-libraries.json の集を host が拾って
     //   覚えたもの）。webview は文字の一致だけで絞り（数千件でも 100ms 以内 — 描くのは ICON_PANEL_MAX_TILES まで。残りは検索・集で絞る）、
     //   集・分類ごとに見本を並べる。見本を押す・ドラッグする・つなぐ候補の「図形…」から選ぶと、host が note の images/ へ写した画像を
     //   label（名前）・icon（どの集のどのファイルから来たか）つきの画像の item として置く（placeCanvasIcon → canvasIconPlaced — 1 回の undo）。
@@ -6026,8 +6026,9 @@
 
     /**
      * アイコンの一覧を描き直す（検索欄の文字・選んだ集で絞る — 語を空白で区切り、全部が名前・分類・集の名前・頭文字と略称に含まれるもの）。上に
-     * 集の知らせ（iconLibraryNotice — ほかの集は使える。設定の集が多すぎて読まなかった集の数も）、見本は集・分類ごと。ICON_PANEL_MAX_TILES を
-     * 超えた分は「ほかに N 件」。設定に集が無い・使えない集・読まなかった集があれば「設定を開く」
+     * 集の知らせ（iconLibraryNotice — ほかの集は使える。集が多すぎて読まなかった集の数も）、見本は集・分類ごと。ICON_PANEL_MAX_TILES を
+     * 超えた分は「ほかに N 件」。spec 20261216-0347-icon-library-manager D6: 集が無ければ案内と「アイコン集を足す…」、あれば一覧の上に「管理…」
+     * （どちらもアイコン集の画面を開く — host の openCanvasIconManager）
      */
     function renderIconsList() {
         var box = S.dom.iconsList;
@@ -6039,24 +6040,30 @@
             return;
         }
         var libs = data.libraries;
-        var needSettings = !libs.length || data.omitted > 0;
+        var canManage = !!(S.host && typeof S.host.openCanvasIconManager === 'function');
+        if (libs.length && canManage) {
+            var bar = el('div', 'canvas-icons-actions');
+            var mb = el('button', 'canvas-icons-manage', { type: 'button', 'data-icons-action': 'manage' });
+            mb.textContent = msg('canvasIconsManage', 'Manage…');
+            bar.appendChild(mb);
+            box.appendChild(bar);
+        }
         libs.forEach(function (l) {
             var note = iconLibraryNotice(l);
             if (!note) { return; }
-            if (note.kind === 'missing') { needSettings = true; }
             box.appendChild(iconsNote(l.name + ' — ' + note.text, note.kind, l.configured || l.key));
         });
         if (data.omitted > 0) {
-            box.appendChild(iconsNote(msg('canvasIconsLibrariesOmitted', 'Too many icon libraries in the setting — only the first {max} were read ({count} not read).')
+            box.appendChild(iconsNote(msg('canvasIconsLibrariesOmitted', 'Too many icon libraries — only the first {max} were read ({count} not read).')
                 .replace('{max}', String(libs.length)).replace('{count}', String(data.omitted)), 'omitted'));
         }
         if (!libs.length) {
-            box.appendChild(iconsNote(msg('canvasIconsNone', 'Add folders of icons (SVG / PNG) — e.g. the AWS, Azure, Google Cloud or OCI architecture icons — to the setting fractal.canvas.iconLibraries and they appear here.'), 'none'));
-        }
-        if (needSettings && S.host && typeof S.host.openCanvasIconSettings === 'function') {
-            var sb = el('button', 'canvas-icons-settings', { type: 'button', 'data-icons-action': 'settings' });
-            sb.textContent = msg('canvasIconsOpenSettings', 'Open settings');
-            box.appendChild(sb);
+            box.appendChild(iconsNote(msg('canvasIconsNone', 'No icon libraries yet. Add a folder of SVG / PNG icons, or download the AWS, Azure or Google Cloud icons.'), 'none'));
+            if (canManage) {
+                var ab = el('button', 'canvas-icons-add', { type: 'button', 'data-icons-action': 'manage' });
+                ab.textContent = msg('canvasIconsAddLibrary', 'Add Icon Library…');
+                box.appendChild(ab);
+            }
         }
         var terms = M.iconSearchTerms(S.dom.shapesSearch.value);
         var shown = [];
@@ -6400,15 +6407,15 @@
             if (e.detail !== 0) { settleFocusAfterFloatOp(); }
             return;
         }
-        // spec 20261207-1143-canvas-icon-libraries D4: 図形 / アイコンのタブ・アイコンの一覧の「設定を開く」
+        // spec 20261207-1143-canvas-icon-libraries D4: 図形 / アイコンのタブ・アイコンの一覧の「アイコン集を足す…」「管理…」（spec 20261216-0347-icon-library-manager D6）
         var tabBtn = t.closest('.canvas-palette-tab');
         if (tabBtn && S.dom.shapesPanel.contains(tabBtn)) {
             setPaletteTab(tabBtn.getAttribute('data-palette-tab'));
             if (e.detail === 0) { setPaletteHeaderStop(tabBtn); }   // キーボードで押した: 見出しの Tab の止まる所をそのタブに
             return;
         }
-        if (t.closest('[data-icons-action="settings"]')) {
-            if (S.host && typeof S.host.openCanvasIconSettings === 'function') { S.host.openCanvasIconSettings(); }
+        if (t.closest('[data-icons-action="manage"]')) {
+            if (S.host && typeof S.host.openCanvasIconManager === 'function') { S.host.openCanvasIconManager(); }
             return;
         }
         var tile = t.closest('.canvas-shape-tile, .canvas-icon-tile');

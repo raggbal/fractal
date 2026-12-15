@@ -756,7 +756,7 @@
             api.postMessage({ type: 'notesCanvasLinkCandidates', filePath: filePath, requestId: requestId });
         },
         // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」の一覧（返事は canvasIcons）・選んだアイコンを note の images/ へ写す
-        //（返事は canvasIconPlaced）・設定 fractal.canvas.iconLibraries を開く
+        //（返事は canvasIconPlaced）・アイコン集の画面を開く（spec 20261216-0347-icon-library-manager D6）
         requestCanvasIcons: function(filePath, requestId) {
             api.postMessage({ type: 'notesCanvasIcons', filePath: filePath, requestId: requestId });
         },
@@ -767,8 +767,8 @@
         placeCanvasIcon: function(filePath, requestId, library, iconPath) {
             api.postMessage({ type: 'notesPlaceCanvasIcon', filePath: filePath, requestId: requestId, library: String(library || ''), path: String(iconPath || '') });
         },
-        openCanvasIconSettings: function() {
-            api.postMessage({ type: 'notesOpenCanvasIconSettings' });
+        openCanvasIconManager: function() {
+            api.postMessage({ type: 'notesOpenCanvasIconManager' });
         },
         // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（返事は canvasExportImages）・選んだもの・全体の画像のコピー / 保存（返事は canvasImageExported）。
         // payload の mode は 'copy' | 'save' | 'pdf'（spec 20261213-2155-canvas-export-whole D4 — PDF として保存: svg だけ。error 'browser' / 'pdf-failed' /

@@ -13,6 +13,7 @@ import { runSyncBaseCleanup, runEmptySyncTrash, resolveSyncTrashBucketPath } fro
 import { readNoteS3BucketPath } from './s3-sync-base';
 import { claimStartupSync, renewStartupSync, releaseStartupSync, fractalGlobalSync } from './sync-settings';
 import { FractalSettingsPanels } from './fractalSettingsPanel';
+import { IconLibraryPanel } from './iconLibraryPanel';
 import { registryDisplayName } from './shared/notes-registry';
 import { setRegisteredNotesProvider } from './shared/note-references';
 import { importTerminology } from './shared/aws-translate';
@@ -328,6 +329,13 @@ export function activate(context: vscode.ExtensionContext) {
         // item = Fractal List の行（file）。focus: 's3Location' = S3 の場所の欄へ（S3 にあるノートを開く — 置き場所が無いときの案内: 2026-12-15 の改め）
         vscode.commands.registerCommand('fractal.openFractalSettings', (item?: { file?: string; focus?: string }) => fractalSettings.open(
             item && typeof item.file === 'string' ? item.file : undefined, item && item.focus === 's3Location' ? { focus: 's3Location' } : {})),
+    );
+    // spec 20261216-0347-icon-library-manager D6: アイコン集の画面（キャンバスのアイコンの一覧の「アイコン集を足す…」「管理…」・コマンドパレット・
+    // デスクトップ版の設定の画面の行から — 置き場 ~/.fractal/icon-libraries.json を見張り、変わったら開いているキャンバスの一覧も出し直す）
+    const iconLibraryPanel = new IconLibraryPanel(context);
+    context.subscriptions.push(
+        iconLibraryPanel,
+        vscode.commands.registerCommand('fractal.manageIconLibraries', () => iconLibraryPanel.open()),
     );
     // spec 20261207-1323-cleanup-reference-safety D1 / D3: 削除・移動の後始末（NotesFileManager → notes-asset-mover.cleanupSources）も、
     // ほかの登録した note からの In-App リンク・パスを Clean Unused Files と同じに数える（登録したすべての一覧の note — D10 の和集合）

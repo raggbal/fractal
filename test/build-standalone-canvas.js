@@ -195,7 +195,8 @@ const testCanvasHostBridge = `
             if (api.holdIconPlace) { api.pendingIconPlace = (api.pendingIconPlace || []).concat([reply]); return; }
             deliver(reply);
         },
-        openCanvasIconSettings: function() { post({ type: 'openCanvasIconSettings' }); },
+        // spec 20261216-0347-icon-library-manager D6: 「アイコン集を足す…」「管理…」（本番 canvas-host-bridge.js と同じ — host がアイコン集の画面を開く）
+        openCanvasIconManager: function() { post({ type: 'openCanvasIconManager' }); },
         // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（setExportImageStubs の src → data URL | { error }。無い src は
         // missing。opts.hold = releaseExportImages() まで返さない）・選んだものの画像のコピー / 保存（setExportReply の結果 — 既定は ok）
         requestCanvasExportImages: function(requestId, srcs) {

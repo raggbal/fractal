@@ -4,7 +4,7 @@
  * - IC-AC-2: 図形の一覧の「アイコン」のタブ（集ごと・分類ごと・検索欄）で探して、押す・ドラッグ・つなぐ候補の「図形…」から置くと、host が
  *   images/ へ写した画像（host が返した src — 同じアイコンは同じ写しを使い回す: D8）を label・icon つきの画像の item として置き（1 回の undo）、下に名前が出る。
  *   青丸で線をつなげ、名前はダブルクリック・Enter・浮くパネルの「名前を変える」で書ける。見つからない集は「フォルダが見つかりません」、
- *   集が無ければ設定の案内と「設定を開く」。数千件でも 100ms 以内に絞れる（D4）
+ *   集が無ければ案内と「アイコン集を足す…」・あれば「管理…」（spec 20261216-0347-icon-library-manager D6 — アイコン集の画面）。数千件でも 100ms 以内に絞れる（D4）
  * host の側（集を拾う・名前・まとめ・覚えた一覧・images/ への写し・Clean Unused Files）は test/unit/canvas-icon-libraries.spec.ts、
  * rc.9 との互換は test/unit/canvas-compat-rc9.spec.ts の IC-AC-2。
  *
@@ -281,7 +281,7 @@ test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-ico
         await expect.poll(async () => (await doc(page)).items.map((it: any) => it.id)).toEqual(['s3', 'pic']);
     });
 
-    test('IC-AC-1 / IC-AC-2: 使えない集は理由ごとに知らせる（無い・絶対パスでない・フォルダでない・読めない）— ほかの集は使える。空の集・その集の上限で一部だけの集・合計の上限で一部だけ / 出していない集・設定の集が多すぎて読まなかった集の数も分けて知らせる。集が無ければ設定の案内と「設定を開く」（host に頼む）。返事を待つ間は「読み込んでいます…」', async ({ page }) => {
+    test('IC-AC-1 / IC-AC-2: 使えない集は理由ごとに知らせる（無い・絶対パスでない・フォルダでない・読めない）— ほかの集は使える。空の集・その集の上限で一部だけの集・合計の上限で一部だけ / 出していない集・集が多すぎて読まなかった集の数も分けて知らせる。集が無ければ案内と「アイコン集を足す…」・あれば「管理…」（host にアイコン集の画面を頼む — spec 20261216-0347-icon-library-manager D6 で改めた）。返事を待つ間は「読み込んでいます…」', async ({ page }) => {
         const icons = {
             libraries: [
                 { key: '/icons/gone', name: 'gone', configured: '~/gone', status: 'missing', count: 0, truncated: false, capped: false },
@@ -314,7 +314,8 @@ test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-ico
             'big — ファイルが多すぎるので、このフォルダの一部だけを読みました',
             'partial — アイコンが多いので、このアイコン集は一部だけを出しています（ほかのアイコン集を外すとすべて出ます）',
             'none — アイコンが多いので、このアイコン集は出していません（ほかのアイコン集を外すと出ます）',
-            '設定のアイコン集が多いので、最初の 8 個だけを読みました（3 個は読んでいません）。',
+            // spec 20261216-0347-icon-library-manager で改めた（前: 「設定のアイコン集が多いので…」— 集は設定でなく置き場の一覧になった）
+            'アイコン集が多いので、最初の 8 個だけを読みました（3 個は読んでいません）。',
         ]);
         await expect(palette(page).locator('.canvas-icons-note--missing').first()).toHaveAttribute('title', '~/gone');
         // 一部だけ出している集も選べる（出していない集は選ぶ欄に出さない）
@@ -323,15 +324,17 @@ test.describe('キャンバスのアイコン集（spec 20261207-1143-canvas-ico
         await expect(iconTiles(page)).toHaveCount(2);
         await iconTile(page, 'Amazon EC2').click();
         await expect.poll(async () => (await doc(page)).items.length).toBe(1);
-        // 見つからない集があれば「設定を開く」（host が設定 fractal.canvas.iconLibraries を開く）
-        await palette(page).locator('[data-icons-action="settings"]').click();
-        expect(await hostMessages(page, 'openCanvasIconSettings')).toHaveLength(1);
+        // spec 20261216-0347-icon-library-manager D6 で改めた（前: 見つからない集があれば「設定を開く」— 設定 fractal.canvas.iconLibraries）:
+        // 集があれば一覧の上に「管理…」（host がアイコン集の画面を開く）
+        await palette(page).locator('[data-icons-action="manage"]').click();
+        expect(await hostMessages(page, 'openCanvasIconManager')).toHaveLength(1);
+        await expect(palette(page).locator('[data-icons-action="manage"]')).toHaveText('管理…');
 
-        // 集が 1 つも無い: 設定の案内と「設定を開く」
+        // 集が 1 つも無い: 案内と「アイコン集を足す…」（前: 設定の案内と「設定を開く」）
         await setup(page, canvasOf([]), { libraries: [], icons: [] });
         await openIcons(page);
-        await expect.poll(() => notes(page)).toEqual(['アイコン集のフォルダ（SVG・PNG。AWS・Azure・Google Cloud・OCI のアーキテクチャのアイコンなど）を設定の fractal.canvas.iconLibraries に足すと、ここに出ます。 AWS なら https://aws.amazon.com/jp/architecture/icons/ から「Asset Package」をダウンロードし、展開したフォルダを指定してください。']);
-        await expect(palette(page).locator('[data-icons-action="settings"]')).toHaveText('設定を開く');
+        await expect.poll(() => notes(page)).toEqual(['まだアイコン集がありません。SVG・PNG のアイコンのフォルダを足すか、AWS・Azure・Google Cloud のアイコンをダウンロードしてください。']);
+        await expect(palette(page).locator('[data-icons-action="manage"]')).toHaveText('アイコン集を足す…');
         await expect(iconTiles(page)).toHaveCount(0);
         // 集を選ぶ欄は集が 2 つからだけ
         await expect(palette(page).locator('.canvas-icons-library')).toBeHidden();

@@ -2,7 +2,10 @@
  * canvas-icon-libraries — キャンバスのアイコン集（spec 20261207-1143-canvas-icon-libraries D1〜D5）の host 側の正典。
  *
  * vscode 非依存（Notes の message handler・VS Code 単体の custom editor・Electron・unit テストが同じ関数を呼ぶ — L-20261027-mcp-mirror-drift）。
- * - resolveIconLibrarySetting / readIconLibrarySetting: 設定 fractal.canvas.iconLibraries（フォルダの絶対パスの並び — D1）を集の並びにする
+ * - spec 20261216-0347-icon-library-manager D1 / D7: 集の並びは PC に 1 つの置き場 ~/.fractal/icon-libraries.json（正典 icon-library-store）。
+ *   loadCanvasIconLibraries が置き場を読み（無ければ前の設定 fractal.canvas.iconLibraries から 1 回だけ移し — D2）、その行（{ id, name, path }）を
+ *   下の関数に渡す（画面のアイコンの一覧・置く・MCP の icons が同じ置き場を読む）。前の形（フォルダのパスの文字の並び）もそのまま受ける
+ * - resolveIconLibrarySetting / readIconLibrarySetting: 集の並び（置き場の行か、フォルダの絶対パスの文字 — D1）を集の並びにする
  *   （~ は展開。相対パスは使えない集・同じフォルダは 1 回・ICON_MAX_LIBRARIES まで — 超えた数は omitted で返し、画面で知らせる）
  * - listCanvasIconLibraries: 集ごとにフォルダの下までたどって .svg / .png（ICON_MAX_BYTES まで — D5）を拾い、中のフォルダを分類にし（D1）、
  *   ファイル名から名前を作り、同じ名前の大きさ違いを 1 つにまとめていちばん大きい SVG を使う（D3）。拾った一覧は覚えておき、集のフォルダと
@@ -21,6 +24,9 @@
  * スリープした NAS で拡張ホストの threadpool を埋めない — 超えた集は unreadable にして ICON_FS_BACKOFF_MS の間は確かめ直さない）。
  * 同じ集の確かめ（realpath・更新時刻・拾い直し）は 1 本にまとめる（scanIconLibrary — 一覧・見本・置くが同時に来ても）。
  */
+// spec 20261216-0347-icon-library-manager: 置き場の正典と名前の決め方（集の名前は置き場の名前 — 無い行は今の決め方）
+import { iconLibraryNameOf } from './icon-library-names';
+import { loadIconLibraries, iconLibraryDisplayName, type IconLibraryEntry, type IconLibraryStoreOptions, type IconLibraryStoreRead } from './icon-library-store';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -74,12 +80,15 @@ export const ICON_FS_BACKOFF_MS = 30000;
 /** 集の状態: ok = 読めた（count = 0 なら中に SVG / PNG が無い）・missing = 無い・not-folder = フォルダでない・unreadable = 読めない（権限・応答しない）・invalid = 絶対パスでない */
 export type IconLibraryStatus = 'ok' | 'missing' | 'not-folder' | 'unreadable' | 'invalid';
 
-/** 設定の 1 行 */
+/** 設定（置き場）の 1 行 */
 export interface IconLibraryRef {
-    /** 設定に書いた文字（前後の空白を除く — 知らせの横に出す） */
+    /** 設定に書いた文字・置き場の path（前後の空白を除く — 知らせの横に出す） */
     configured: string;
     /** ~ を展開した絶対パス（置くときの集の印 — webview が返す）。絶対パスでなければ '' */
     key: string;
+    /** 置き場の行の id・名前（spec 20261216-0347-icon-library-manager D1 — 前の形の文字の行には無い） */
+    id?: string;
+    name?: string;
 }
 
 /** webview に送る集の 1 件 */
@@ -275,7 +284,8 @@ export function _iconFsStats(reset?: boolean): { maxActive: number; calls: numbe
 // ── 設定（D1）──
 
 /**
- * 設定 fractal.canvas.iconLibraries の値を集の並びにする。文字の並び（1 つの文字も受ける）の各行: 前後の空白を除き、`~` / `~/…` はホームに
+ * 集の並び（置き場の行 { id, name, path } — spec 20261216-0347-icon-library-manager D1 — か、前の設定 fractal.canvas.iconLibraries の形の文字）を
+ * 集の並びにする。文字の並び（1 つの文字も受ける）の各行: 前後の空白を除き、`~` / `~/…` はホームに
  * 展開する。絶対パスでないものは key '' の行（使えない集 — 画面に「絶対パスか ~/ で始まるパスで」）。同じフォルダは 1 回（Windows は大文字
  * 小文字を区別しない）。文字でない値・空の行は数えない。ICON_MAX_LIBRARIES 行まで — 超えた行の数は omitted（画面で知らせる）
  */
@@ -285,21 +295,25 @@ export function readIconLibrarySetting(raw: unknown, homeDir?: string): { refs: 
     const refs: IconLibraryRef[] = [];
     const seen = new Set<string>();
     let omitted = 0;
-    for (const v of list) {
+    for (const item of list) {
+        // spec 20261216-0347-icon-library-manager D1: 置き場の行（{ id, name, path }）— 名前は置き場の名前（空なら今の決め方）
+        const entry = item && typeof item === 'object' && !Array.isArray(item) && typeof (item as IconLibraryEntry).path === 'string' ? item as IconLibraryEntry : null;
+        const v = entry ? entry.path : item;
         if (typeof v !== 'string') { continue; }
         const configured = v.trim();
         if (!configured) { continue; }
+        const extra: Pick<IconLibraryRef, 'id' | 'name'> = entry ? { ...(typeof entry.id === 'string' ? { id: entry.id } : {}), name: iconLibraryDisplayName(entry) } : {};
         let p = configured;
         if (p === '~') { p = home; } else if (/^~[\\/]/.test(p)) { p = path.join(home, p.slice(2)); }
         let ref: IconLibraryRef;
         if (!path.isAbsolute(p)) {
-            ref = { configured, key: '' };
+            ref = { configured, key: '', ...extra };
         } else {
             const key = path.resolve(p);
             const dedupe = process.platform === 'win32' ? key.toLowerCase() : key;
             if (seen.has(dedupe)) { continue; }
             seen.add(dedupe);
-            ref = { configured, key };
+            ref = { configured, key, ...extra };
         }
         if (refs.length >= ICON_MAX_LIBRARIES) { omitted++; continue; }
         refs.push(ref);
@@ -329,8 +343,6 @@ const TRAILING_SIZE_RE = new RegExp(`(?:^|${SEP})(${SIZE_TOKEN})(?:px|x${SIZE_TO
 const RETINA_RE = /@(\d+(?:\.\d+)?)x$/i;
 /** フォルダの名前の末尾の日付（Asset-Package_07312025） */
 const DATE_SUFFIX_RE = /[_\-\s]\d{6,8}$/;
-/** フォルダの名前の末尾の版の印（今の AWS の配布物 Icon-package_01302026.31b40d126ed27079… — 日付の後ろの .<16 進>） */
-const HASH_SUFFIX_RE = /\.[0-9a-f]{12,}$/i;
 /** Azure の番号（10021-icon-service-Virtual-Machine） */
 const ID_PREFIX_RE = /^\d{3,}[_\-\s]+/;
 /** よくある接頭辞（AWS の Arch_・Arch-Category_・Res_、Azure の icon-service-） */
@@ -386,27 +398,6 @@ function categorySegment(seg: string): { label: string; size: number } {
 }
 
 /**
- * よく知られた配布物のフォルダの名前（末尾の日付を外した後）→ 画面の名前（集の見出しと検索の語に AWS・Azure が入る — 「aws ec2」で探せる）。
- * 画面だけ（置いたアイコンの icon.library はフォルダの名前のまま）。自分で付けた名前のフォルダ（~/Icons/AWS）はその名前
- */
-const WELL_KNOWN_LIBRARY_NAMES: Array<[RegExp, string]> = [
-    [/^asset[-_ ]?package$/i, 'AWS'],                                            // AWS Architecture Icons の asset package（Asset-Package_07312025）
-    [/^icon[-_ ]?package$/i, 'AWS'],                                             // 今の AWS Architecture Icons の配布物（Icon-package_01302026.31b40d…）
-    [/^aws[-_ ]?architecture[-_ ]?icons?$/i, 'AWS'],
-    [/^azure[-_ ]?public[-_ ]?service[-_ ]?icons?(?:[-_ ]?v\d+)?$/i, 'Azure'],    // Azure Architecture Icons（Azure_Public_Service_Icons）
-];
-
-/** 集の画面の名前（フォルダの名前 — 末尾の日付は外す。よく知られた配布物は WELL_KNOWN_LIBRARY_NAMES） */
-function libraryNameOf(key: string): string {
-    const base = path.basename(key) || key;
-    const undated = base.replace(HASH_SUFFIX_RE, '').replace(DATE_SUFFIX_RE, '');
-    for (const [re, name] of WELL_KNOWN_LIBRARY_NAMES) {
-        if (re.test(undated)) { return name; }
-    }
-    return humanize(undated) || base;
-}
-
-/**
  * D2: 置いたアイコンの icon.library に書く値 = 設定の集のフォルダの名前そのまま（Asset-Package_07312025 — 日付も残す。設定の並び順・
  * ほかの集・別の機械の並びに依らない。絶対パスは書かない — 機械ごとに違い、同期の先にホームのパスを出さない）
  */
@@ -414,11 +405,14 @@ export function libraryFolderName(key: string): string {
     return path.basename(key) || key;
 }
 
-/** 設定の並びの集の画面の名前（同じ名前の 2 つ目からは (2)・(3) …） */
+/**
+ * 設定の並びの集の画面の名前（置き場の行はその名前 — spec 20261216-0347-icon-library-manager D1。前の形の文字はフォルダの名前から — 名前の決め方は
+ * 正典 icon-library-names。同じ名前の 2 つ目からは (2)・(3) … — 置き場は名前を重ねないので、前の形の文字が混ざったときだけ）
+ */
 function libraryNames(refs: IconLibraryRef[]): string[] {
     const used = new Map<string, number>();
     return refs.map((r) => {
-        const base = r.key ? libraryNameOf(r.key) : r.configured;
+        const base = r.name || (r.key ? iconLibraryNameOf(r.key) : r.configured);
         const k = base.toLowerCase();
         const n = (used.get(k) || 0) + 1;
         used.set(k, n);
@@ -632,7 +626,7 @@ export async function listCanvasIconLibraries(raw: unknown, opts?: { homeDir?: s
     const icons: CanvasIcon[] = [];
     for (let i = 0; i < refs.length; i++) {
         const ref = refs[i];
-        const lib: CanvasIconLibrary = { configured: ref.configured, key: ref.key, name: names[i], status: 'invalid', count: 0, truncated: false, capped: false };
+        const lib: CanvasIconLibrary = { configured: ref.configured, key: ref.key, name: names[i], status: 'invalid', count: 0, truncated: false, capped: false, ...(ref.id ? { id: ref.id } : {}) };
         libraries.push(lib);
         if (!ref.key) { continue; }
         const r = await scanIconLibrary(ref.key);
@@ -646,6 +640,17 @@ export async function listCanvasIconLibraries(raw: unknown, opts?: { homeDir?: s
         }
     }
     return { libraries, icons, omittedLibraries: omitted };
+}
+
+/**
+ * spec 20261216-0347-icon-library-manager D1 / D2 / D7: 今の集の並び = 置き場 ~/.fractal/icon-libraries.json の行（正典 icon-library-store — 無ければ
+ * 前の設定 fractal.canvas.iconLibraries から 1 回だけ移す: opts.legacy = 呼ぶ側の今の設定の値・VS Code の仲間とデスクトップ版の settings.json）。
+ * 返す libraries をそのまま listCanvasIconLibraries / readCanvasIconThumbs / placeCanvasIcon に渡す（画面のアイコンの一覧・置く・MCP の icons が
+ * 同じ並び・同じ名前）。store = 置き場の様子（壊れている・読めないときは libraries が空 — 画面・AI がわけを出す）
+ */
+export function loadCanvasIconLibraries(opts: IconLibraryStoreOptions = {}): { libraries: IconLibraryEntry[]; store: IconLibraryStoreRead } {
+    const store = loadIconLibraries(opts);
+    return { libraries: store.libraries, store };
 }
 
 // ── 探す（D4 — 画面のアイコンの一覧の検索欄と同じ探し方。spec 20261215-2337-canvas-diagram: MCP の fractal_diagram の icons・node.icon）──

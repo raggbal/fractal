@@ -53,6 +53,8 @@ export interface SettingsWindowOptions {
     /** The parse error of settings.json, if any (writes are refused then) */
     settingsError(): string | undefined;
     openSettingsFile(): void;
+    /** Runs an extension command (an 'action' row's — settings-schema ACTIONS only: the icon library screen) */
+    runCommand(command: string): Promise<unknown> | void;
 }
 
 const PAGE_HTML = `<!DOCTYPE html>
@@ -159,6 +161,7 @@ export class SettingsWindow {
         ipcMain.handle(SETTINGS_CH.set, (e, key: unknown, value: unknown) => (this.isOurs(e) ? this.set(key, value) : { ok: false, error: 'refused' }));
         ipcMain.handle(SETTINGS_CH.reset, (e, key: unknown) => (this.isOurs(e) ? this.set(key, undefined) : { ok: false, error: 'refused' }));
         ipcMain.handle(SETTINGS_CH.pick, (e, key: unknown) => (this.isOurs(e) ? this.pick(key) : null));
+        ipcMain.handle(SETTINGS_CH.run, (e, key: unknown) => (this.isOurs(e) ? this.run(key) : { ok: false, error: 'refused' }));
         ipcMain.on(SETTINGS_CH.openFile, (e: IpcMainEvent) => {
             if (this.isOurs(e)) {
                 this.o.openSettingsFile();
@@ -272,6 +275,9 @@ export class SettingsWindow {
             const cfg = ws.getConfiguration('fractal');
             for (const s of sections) {
                 for (const f of s.fields) {
+                    if (f.kind === 'action') {
+                        continue; // a button only: no value to show or reset
+                    }
                     values[f.key] = cfg.get(f.key);
                     if (cfg.inspect(f.key)?.globalValue !== undefined) {
                         modified.push(f.key);
@@ -287,10 +293,27 @@ export class SettingsWindow {
         return typeof key === 'string' ? findField(this.sections(), key) : undefined;
     }
 
+    /** An action row's button: runs its command (only the schema's — spec 20261216-0347-icon-library-manager D6: the icon library screen) */
+    private async run(key: unknown): Promise<{ ok: boolean; error?: string }> {
+        const field = this.field(key);
+        if (!field || field.kind !== 'action' || !field.command || !this.o.workspace()) {
+            return { ok: false, error: 'unknown action' };
+        }
+        try {
+            await this.o.runCommand(field.command);
+            this.o.log.info(`[settings] ran ${field.command}`);
+            return { ok: true };
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.o.log.warn(`[settings] ${field.command} failed:`, message);
+            return { ok: false, error: message };
+        }
+    }
+
     private async set(key: unknown, value: unknown): Promise<{ ok: boolean; error?: string }> {
         const ws = this.o.workspace();
         const field = this.field(key);
-        if (!ws || !field) {
+        if (!ws || !field || field.kind === 'action') {
             return { ok: false, error: 'unknown setting' };
         }
         let next: unknown = undefined;

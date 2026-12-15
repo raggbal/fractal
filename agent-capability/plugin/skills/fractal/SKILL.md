@@ -32,6 +32,7 @@ Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）�
 | .out の Database の列・セル・選択肢・ガントチャート（日付・依存関係・親・担当者・欄）・DB リンク（列を作る・つなぐ・外す） | `fractal_database`（[references/database.md](references/database.md)） |
 | Fractal の一覧（`.fractal`）にノートを足す・外す・並べ替え・一覧を作る・その Fractal の同期の設定・ノートの同期先（S3 のパス / Google Drive を外す） | `fractal_notes`（[references/notes.md](references/notes.md)） |
 | リンクしたフォルダ（ツリーの folderLink の先）の中のフォルダ / md を作る・改名・移動・複製・削除・ツリーへの取り込み | `fractal_folder`（[references/notes.md](references/notes.md)） |
+| キャンバスのアイコン集（AWS・Azure・Google Cloud など）を見る・足す・名前を変える・外す・並べ替える・各社から取り込む | `fractal_icon_libraries`（置き場 `~/.fractal/icon-libraries.json` — [references/structure.md](references/structure.md) §6b） |
 | 整合性を確かめる（読むだけ） | `fractal_doctor` |
 | **md の本文を書き換える** | **自分の Read / Edit で直接**（下の「md の本文」） |
 

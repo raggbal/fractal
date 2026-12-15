@@ -383,10 +383,13 @@ export interface NotesPlatformActions {
     getAllNoteFolders?(): string[];
     /** canvas の画像の相対パス（item.src）の基点 URL（webview から見た canvas の dir。末尾 / なし） */
     getCanvasImageBaseUri?(canvasFilePath: string): string;
-    /** spec 20261207-1143-canvas-icon-libraries D1: 設定 fractal.canvas.iconLibraries の値（中身の検査は正典 canvas-icon-libraries） */
+    /**
+     * spec 20261207-1143-canvas-icon-libraries D1: アイコン集の並び（中身の検査は正典 canvas-icon-libraries）。spec 20261216-0347-icon-library-manager D1:
+     * 置き場 ~/.fractal/icon-libraries.json の行（正典 loadCanvasIconLibraries — 無ければ今の設定から 1 回だけ移す）。前の形（フォルダのパスの文字）も受ける
+     */
     getCanvasIconLibraries?(): unknown;
-    /** アイコンの一覧の「設定を開く」（設定 fractal.canvas.iconLibraries を開く） */
-    openCanvasIconSettings?(): void;
+    /** アイコンの一覧の「アイコン集を足す…」「管理…」（アイコン集の画面を開く — spec 20261216-0347-icon-library-manager D6） */
+    openCanvasIconManager?(): void;
     // 「リンクを置く」の選択は canvas の中のポップアップ（round2 D5 — 候補は notesCanvasLinkCandidates。host の QuickPick は無い）
     /** リンク挿入ダイアログ表示 (サイドパネル editor 用) */
     requestInsertLink?(text: string, sender: NotesSender): void;
@@ -2479,8 +2482,8 @@ export async function handleNotesMessage(
             break;
         }
 
-        case 'notesOpenCanvasIconSettings':
-            platform.openCanvasIconSettings?.();
+        case 'notesOpenCanvasIconManager':
+            platform.openCanvasIconManager?.();
             break;
 
         // spec 20261208-1211-canvas-selection-image D6: 書き出しに埋め込む画像。この note の直下の canvas のときだけ、note のフォルダ・

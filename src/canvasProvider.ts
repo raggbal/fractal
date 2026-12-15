@@ -16,8 +16,11 @@ import {
 // spec 20261208-1211-canvas-selection-image: 選んだもの・全体の画像のコピー / 保存・PDF として保存（spec 20261213-2155-canvas-export-whole —
 // Notes の message handler と同じ関数）
 import { handleCanvasImageExport } from './shared/canvas-image-export-host';
-// spec 20261207-1143-canvas-icon-libraries: アイコン集の正典（Notes の message handler と同じ関数）
+// spec 20261207-1143-canvas-icon-libraries: アイコン集の正典（Notes の message handler と同じ関数）。spec 20261216-0347-icon-library-manager D1:
+// 集の並びは置き場 ~/.fractal/icon-libraries.json（loadCanvasIconLibraries — 無ければ今の設定から 1 回だけ移す）・変わったら onIconLibrariesChanged
 import { listCanvasIconLibraries, readCanvasIconThumbs, placeCanvasIcon } from './shared/canvas-icon-libraries';
+import { onIconLibrariesChanged } from './shared/icon-library-store';
+import { hostIconLibraries } from './iconLibraryPanel';
 import { canonicalPath } from './shared/linkedfd-boundary';
 
 // 正典（src/shared の手書き JS）。extension.ts の parseFractalLink と同じく require で読む
@@ -424,7 +427,7 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         const requestId = typeof message.requestId === 'string' ? message.requestId : null;
                         let reply: { libraries: unknown[]; icons: unknown[] } = { libraries: [], icons: [] };
                         try {
-                            reply = await listCanvasIconLibraries(vscode.workspace.getConfiguration('fractal').get<unknown>('canvas.iconLibraries', []));
+                            reply = await listCanvasIconLibraries(hostIconLibraries());
                         } catch (e) {
                             console.error('[Canvas] requestCanvasIcons failed:', e);
                         }
@@ -438,7 +441,7 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         const requestId = typeof message.requestId === 'string' ? message.requestId : null;
                         let thumbs: unknown[] = [];
                         try {
-                            thumbs = await readCanvasIconThumbs(vscode.workspace.getConfiguration('fractal').get<unknown>('canvas.iconLibraries', []), message.items);
+                            thumbs = await readCanvasIconThumbs(hostIconLibraries(), message.items);
                         } catch (e) {
                             console.error('[Canvas] requestCanvasIconThumbs failed:', e);
                         }
@@ -452,7 +455,7 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         const requestId = typeof message.requestId === 'string' ? message.requestId : null;
                         let r: Awaited<ReturnType<typeof placeCanvasIcon>>;
                         try {
-                            r = await placeCanvasIcon(vscode.workspace.getConfiguration('fractal').get<unknown>('canvas.iconLibraries', []),
+                            r = await placeCanvasIcon(hostIconLibraries(),
                                 { library: message.library, path: message.path },
                                 { canvasPath: document.uri.fsPath, imageDir: this.getImageDirPath(document) });
                         } catch (e) {
@@ -470,8 +473,9 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                         break;
                     }
 
-                    case 'openCanvasIconSettings':
-                        await vscode.commands.executeCommand('workbench.action.openSettings', 'fractal.canvas.iconLibraries');
+                    case 'openCanvasIconManager':
+                        // spec 20261216-0347-icon-library-manager D6: アイコンの一覧の「アイコン集を足す…」「管理…」→ アイコン集の画面
+                        await vscode.commands.executeCommand('fractal.manageIconLibraries');
                         break;
 
                     case 'requestCanvasExportImages': {
@@ -549,10 +553,13 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                     updateWebview();
                 } else if (e.affectsConfiguration('fractal.canvas.iconLibraries') && !showingBroken) {
                     // spec 20261207-1143-canvas-icon-libraries: アイコン集の設定が変わった — webview はアイコンの一覧を出していれば頼み直す
+                    // （spec 20261216-0347-icon-library-manager D2: 置き場がまだ無ければ、頼み直しで移る）
                     post({ type: 'canvasIconsChanged' });
                 }
             })
         );
+        // spec 20261216-0347-icon-library-manager D6: 置き場が変わった（アイコン集の画面・AI・ほかの窓）— アイコンの一覧を出していれば頼み直す
+        disposables.push(onIconLibrariesChanged(() => { if (!showingBroken) { post({ type: 'canvasIconsChanged' }); } }));
 
         webviewPanel.onDidDispose(() => {
             clearSelfWrites(document.uri.fsPath);

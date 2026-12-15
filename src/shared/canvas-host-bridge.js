@@ -54,7 +54,7 @@
                 post({ type: 'requestCanvasLinkCandidates', requestId: requestId });
             },
             // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」の一覧（返事は canvasIcons）・選んだアイコンを images/ へ写す
-            //（返事は canvasIconPlaced { requestId, src, label, icon } | { requestId, error }）・設定 fractal.canvas.iconLibraries を開く
+            //（返事は canvasIconPlaced { requestId, src, label, icon } | { requestId, error }）・アイコン集の画面を開く（spec 20261216-0347-icon-library-manager D6）
             requestCanvasIcons: function (requestId) {
                 post({ type: 'requestCanvasIcons', requestId: requestId });
             },
@@ -65,8 +65,8 @@
             placeCanvasIcon: function (requestId, library, iconPath) {
                 post({ type: 'placeCanvasIcon', requestId: requestId, library: String(library || ''), path: String(iconPath || '') });
             },
-            openCanvasIconSettings: function () {
-                post({ type: 'openCanvasIconSettings' });
+            openCanvasIconManager: function () {
+                post({ type: 'openCanvasIconManager' });
             },
             // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（返事は canvasExportImages）・選んだもの・全体の画像のコピー / 保存
             //（payload = { mode: 'copy' | 'save' | 'pdf', png?, svg?, name } — 返事は canvasImageExported { requestId, mode, ok, error?, fileName? }。

@@ -49,7 +49,13 @@ test.afterAll(() => {
     }
 });
 test.beforeEach(() => { _clearIconLibraryCache(); });
-test.afterEach(() => { _setIconFsForTest(null); });
+// spec 20261216-0347-icon-library-manager: 本物の CanvasProvider は置き場 ~/.fractal/icon-libraries.json を読む（無ければ設定から移して作る）—
+// openStandaloneCanvas は HOME を一時のフォルダにする（ユーザーの ~/.fractal に書かない）。ここで元に戻す
+const REAL_HOME = process.env.HOME;
+test.afterEach(() => {
+    _setIconFsForTest(null);
+    if (REAL_HOME === undefined) { delete process.env.HOME; } else { process.env.HOME = REAL_HOME; }
+});
 
 /**
  * 集を読む fs の代わり（_setIconFsForTest — ディスクに書かずに大きな集・応答しないドライブを作る）: 絶対パス → 中身。フォルダはパスから作る。
@@ -431,7 +437,8 @@ function setupNote(prefix: string, libraries: unknown) {
         showErrorMessage: (t: string) => { errors.push(t); },
         showInformationMessage: () => { /* noop */ },
         getCanvasIconLibraries: () => state.libraries,
-        openCanvasIconSettings: () => { settingsOpened++; },
+        // spec 20261216-0347-icon-library-manager D6: 「アイコン集を足す…」「管理…」（前は openCanvasIconSettings — 設定を開く）
+        openCanvasIconManager: () => { settingsOpened++; },
     };
     const send = (msg: any) => NH.mh.handleNotesMessage(msg, fm, sender, platform);
     const reply = (type: string, requestId?: string) => posted.filter((m) => m.type === type && (requestId === undefined || m.requestId === requestId)).pop();
@@ -443,6 +450,9 @@ function setupNote(prefix: string, libraries: unknown) {
  * receive = webview → host の message・posted = host → webview の message・configChanged = 設定が変わった知らせ
  */
 async function openStandaloneCanvas(prefix: string, libraries: string[]) {
+    // spec 20261216-0347-icon-library-manager: 集の並びは置き場（HOME の下 — 無ければ設定 libraries から 1 回だけ移す）。試験ごとに新しい一時の HOME
+    // （afterEach が元に戻す — ユーザーの ~/.fractal・settings.json を読み書きしない）
+    process.env.HOME = tmp('icon-home-');
     const dir = tmp(prefix);
     const canvasPath = path.join(dir, 'board.canvas');
     const v0 = CM.serializeCanvas(CM.createCanvas({ id: 'board', title: 'board' }));
@@ -581,8 +591,8 @@ test.describe('IC-AC-2 host: 選んだアイコンを images/ に写す', () => 
         // 集のフォルダは読むだけ
         expect(snapshot(aws)).toEqual(before);
         expect(e.errors).toEqual([]);
-        // 「設定を開く」は platform へ
-        await e.send({ type: 'notesOpenCanvasIconSettings' });
+        // 「アイコン集を足す…」「管理…」は platform へ（spec 20261216-0347-icon-library-manager D6 — 前は notesOpenCanvasIconSettings の「設定を開く」）
+        await e.send({ type: 'notesOpenCanvasIconManager' });
         expect(e.settingsOpened()).toBe(1);
     });
 
@@ -714,8 +724,9 @@ test.describe('IC-AC-2 host: 選んだアイコンを images/ に写す', () => 
         expect(fs.readFileSync(path.join(dir, ...String(placed.src).split('/')), 'utf8')).toBe(fs.readFileSync(path.join(aws, ...EC2.split('/')), 'utf8'));
         await receive({ type: 'placeCanvasIcon', requestId: 'p2', library: aws, path: '../outside.svg' });
         expect(posted.filter((m) => m.type === 'canvasIconPlaced').pop()).toEqual({ type: 'canvasIconPlaced', requestId: 'p2', error: 'not-found' });
-        await receive({ type: 'openCanvasIconSettings' });
-        expect(commands).toContainEqual(['workbench.action.openSettings', 'fractal.canvas.iconLibraries']);
+        // spec 20261216-0347-icon-library-manager D6（前の期待: openCanvasIconSettings → 設定 fractal.canvas.iconLibraries を開く）: アイコン集の画面
+        await receive({ type: 'openCanvasIconManager' });
+        expect(commands).toContainEqual(['fractal.manageIconLibraries']);
         expect(shownErrors).toEqual([]);
         // 書けない（images/ がファイル — 権限・空き容量と同じ write-failed）: 置かずに、理由（detail）を画像の保存と同じ文で知らせる
         const imagesDir = path.join(dir, ...String(placed.src).split('/').slice(0, -1));

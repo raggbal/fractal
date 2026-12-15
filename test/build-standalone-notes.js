@@ -765,8 +765,9 @@ const testNotesHostBridge = `
         placeCanvasIcon: function(filePath, requestId, library, iconPath) {
             window.__testApi.notesMessages.push({ type: 'notesPlaceCanvasIcon', filePath: filePath, requestId: requestId, library: String(library || ''), path: String(iconPath || '') });
         },
-        openCanvasIconSettings: function() {
-            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasIconSettings' });
+        // spec 20261216-0347-icon-library-manager D6: 「アイコン集を足す…」「管理…」（本番 notes-host-bridge.js と同じ）
+        openCanvasIconManager: function() {
+            window.__testApi.notesMessages.push({ type: 'notesOpenCanvasIconManager' });
         },
         // spec 20261208-1211-canvas-selection-image（本番 notes-host-bridge.js と同じ）
         requestCanvasExportImages: function(filePath, requestId, srcs) {

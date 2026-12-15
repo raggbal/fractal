@@ -72,6 +72,8 @@ export const SETTINGS_CH = {
     pick: 'fractal-settings:pick',
     /** renderer → main: open settings.json */
     openFile: 'fractal-settings:open-file',
+    /** invoke, renderer → main: (key) → { ok } run the command of an 'action' row (settings-schema ACTIONS — the icon library screen) */
+    run: 'fractal-settings:run',
     /** main → renderer: a new SettingsPageState */
     state: 'fractal-settings:state',
     /** main → renderer: (key) scroll to that setting */

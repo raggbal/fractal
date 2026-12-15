@@ -192,6 +192,8 @@ export class DesktopShell implements AppWindowDelegate {
             systemLanguage: () => this.systemLanguage(),
             settingsError: () => this.ext?.controller.settingsError(),
             openSettingsFile: () => void this.openSettingsFile(),
+            // spec 20261216-0347-icon-library-manager D6: the settings page's "Manage Icon Libraries…" row → the icon library screen
+            runCommand: (command) => this.command(command),
         });
     }
 

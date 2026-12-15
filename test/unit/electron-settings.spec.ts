@@ -51,8 +51,13 @@ test('TC-SET-01 カテゴリの順・日本語の文・欄の種類', () => {
     expect(findField(sections, 'fontSize')).toMatchObject({ kind: 'number', min: 8, max: 40, defaultValue: 12 });
     expect(findField(sections, 'awsSecretAccessKey')).toMatchObject({ kind: 'secret', title: 'AWS のシークレットアクセスキー' });
     expect(findField(sections, 'resourceRoots')).toMatchObject({ kind: 'list', pick: 'folder' });
-    // spec 20261207-1143-canvas-icon-libraries D1: アイコン集のフォルダ（VS Code と同じ設定 — 「追加…」でフォルダを選ぶ）
-    expect(findField(sections, 'canvas.iconLibraries')).toMatchObject({ kind: 'list', pick: 'folder', title: 'キャンバスのアイコン集', defaultValue: [] });
+    // spec 20261216-0347-icon-library-manager D6 で改めた（前: spec 20261207-1143 D1 のフォルダの一覧の欄 — 「追加…」でフォルダを選ぶ）: 設定は
+    // deprecated になり、同じ場所の行はアイコン集の画面を開くボタン（コマンド fractal.manageIconLibraries だけ）
+    expect(findField(sections, 'canvas.iconLibraries')).toMatchObject({
+        kind: 'action', command: 'fractal.manageIconLibraries', button: 'アイコン集を管理…', title: 'キャンバスのアイコン集',
+        description: 'キャンバス（図形 › アイコン）のアイコン集を足す・名前を付ける・外す・並べ替える。AWS・Azure・Google Cloud のアイコンのダウンロードもここから。',
+    });
+    expect(findField(sections, 'canvas.iconLibraries')!.pick).toBeUndefined();
     expect(findField(sections, 'pdfStyles')).toMatchObject({ kind: 'list', pick: 'css' });
     expect(findField(sections, 'translateTerminology')).toMatchObject({ kind: 'string', pick: 'terminology' });
     expect(findField(sections, 'pdfBrowserPath')).toMatchObject({ kind: 'string', pick: 'browser' });

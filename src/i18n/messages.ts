@@ -294,6 +294,73 @@ export interface Messages {
   fractalSettingsOpenRemote: string;  // 〃 ボタン（受け取ったノートはその Fractal に足す）
   fractalSettingsUnreadable: string;  // 〃 .fractal を読めない（error）
   fractalSettingsNoFractal: string;  // 〃 Fractal がまだ無い（コマンド）
+  // spec 20261216-0347-icon-library-manager D6 / D3 / D5: アイコン集の画面（iconLibraryManager.ts — host の t()。{…} は画面・host が埋める）
+  iconLibrariesTitle: string;  // アイコン集の画面の見出し（タブの名前）
+  iconLibrariesIntro: string;  // 〃 説明（file = 置き場のファイル）
+  iconLibrariesMine: string;  // 〃 一覧の見出し
+  iconLibrariesEmpty: string;  // 〃 集が無いとき
+  iconLibrariesNameAria: string;  // 〃 名前の欄の読み上げ（folder）
+  iconLibrariesMoveUp: string;  // 〃 ボタン ↑
+  iconLibrariesMoveDown: string;  // 〃 ボタン ↓
+  iconLibrariesRemove: string;  // 〃 ボタン ×（フォルダは残す）
+  iconLibrariesAddFolder: string;  // 〃 ボタン
+  iconLibrariesImportZip: string;  // 〃 ボタン
+  iconLibrariesCount: string;  // 〃 アイコンの数（count）
+  iconLibrariesStatusMissing: string;  // 〃 集の様子
+  iconLibrariesStatusNotFolder: string;  // 〃
+  iconLibrariesStatusUnreadable: string;  // 〃
+  iconLibrariesStatusInvalid: string;  // 〃
+  iconLibrariesStatusEmpty: string;  // 〃
+  iconLibrariesStatusTruncated: string;  // 〃（数の後ろに続ける）
+  iconLibrariesVendors: string;  // 〃 各社の見出し
+  iconLibrariesVendorsHint: string;  // 〃 各社の説明（押したときだけ取りに行く・利用規約）
+  iconLibrariesOpenPage: string;  // 〃 ボタン（D5 — 画面の言語のページ）
+  iconLibrariesDownload: string;  // 〃 ボタン（D3）
+  iconLibrariesTerms: string;  // 〃 ボタン（D5 — 使い方の決まり）
+  iconLibrariesImportedAt: string;  // 〃 取り込んだ版（version・date）
+  iconLibrariesNotImported: string;  // 〃
+  iconLibrariesBusyPage: string;  // 〃 進み具合
+  iconLibrariesBusyDownload: string;  // 〃（received・total — MB）
+  iconLibrariesBusyDownloadNoTotal: string;  // 〃（received）
+  iconLibrariesBusyExtract: string;  // 〃（done・total）
+  iconLibrariesMax: string;  // 〃 集の数の上限（max）
+  iconLibrariesStoreBroken: string;  // 〃 置き場が壊れている・読めない（why・file）
+  iconLibrariesStoreReadOnly: string;  // 〃 置き場が読み取り専用・新しい版（file）
+  iconLibrariesStoreWhyJson: string;  // 〃 わけ
+  iconLibrariesStoreWhyShape: string;  // 〃
+  iconLibrariesStoreWhyLarge: string;  // 〃
+  iconLibrariesStoreWhyRead: string;  // 〃
+  iconLibrariesMigrated: string;  // 〃 前の設定から移した（count — D2）
+  iconLibrariesPickFolder: string;  // 〃 フォルダを選ぶ画面のボタン
+  iconLibrariesPickFolderTitle: string;  // 〃 フォルダを選ぶ画面の見出し
+  iconLibrariesPickZipTitle: string;  // 〃 zip を選ぶ画面の見出し
+  iconLibrariesAdded: string;  // 〃 知らせ（name）
+  iconLibrariesDuplicate: string;  // 〃 同じフォルダ（name）
+  iconLibrariesDuplicateName: string;  // 〃 同じ名前（name）
+  iconLibrariesRemoved: string;  // 〃（name）
+  iconLibrariesTooMany: string;  // 〃（max）
+  iconLibrariesBadFolder: string;  // 〃 足せないフォルダ（why）
+  iconLibrariesImportedOk: string;  // 〃 取り込んだ（name・version・count）
+  iconLibrariesUpdatedOk: string;  // 〃 新しい版にした（name・version・count）
+  iconLibrariesUpToDate: string;  // 〃 最新です（name・version）
+  iconLibrariesSkipped: string;  // 〃 取り出さなかったファイル（count — D4）
+  iconLibrariesPageOpened: string;  // 〃 ページを開いた（vendor — D3）
+  iconLibrariesFailNotFound: string;  // 〃 取り込めないわけ（vendor）
+  iconLibrariesFailFetch: string;  // 〃（vendor・detail）
+  iconLibrariesFailHttp: string;  // 〃（vendor・detail）
+  iconLibrariesFailTimeout: string;  // 〃（vendor）
+  iconLibrariesFailRedirect: string;  // 〃 決まったホストの外（detail）
+  iconLibrariesFailTooLarge: string;  // 〃 100MB を超える
+  iconLibrariesFailBadZip: string;  // 〃 壊れた zip（detail）
+  iconLibrariesFailTooManyFiles: string;  // 〃
+  iconLibrariesFailTooBig: string;  // 〃
+  iconLibrariesFailNoIcons: string;  // 〃
+  iconLibrariesFailWrite: string;  // 〃（detail）
+  iconLibrariesFailStore: string;  // 〃（detail）
+  iconLibrariesFailBusy: string;  // 〃
+  iconLibrariesFailCancelled: string;  // 〃
+  iconLibrariesFailZipMissing: string;  // 〃
+  iconLibrariesProgressTitle: string;  // 〃 VS Code の進み具合の通知の見出し（vendor）
   // 〃 2 回目のレビュー: .fractal を書けない（7 つの言語 — Fractal の設定の画面で書くとき）・Fractal の同期先に合わせたことをほかの PC へ知らせる
   registryWriteFailed: string;  // .fractal を書けなかった（file・reason）
   registryReadOnly: string;  // そのわけ: 読み取り専用のファイル（書かずに断った）
@@ -783,9 +850,10 @@ export interface WebviewMessages {
   canvasIconsLibraryUnreadable: string;
   canvasIconsLibraryCapped: string;       // 送るアイコンの合計の上限で一部だけ / 1 つも出していない集
   canvasIconsLibraryCappedNone: string;
-  canvasIconsLibrariesOmitted: string;    // 設定の集の数の上限で読まなかった集（上限の数と読まなかった数を差し込む）
+  canvasIconsLibrariesOmitted: string;    // 集の数の上限で読まなかった集（上限の数と読まなかった数を差し込む）
   canvasIconsNone: string;
-  canvasIconsOpenSettings: string;
+  canvasIconsAddLibrary: string;          // spec 20261216-0347-icon-library-manager D6: 集が無いときの「アイコン集を足す…」（アイコン集の画面を開く）
+  canvasIconsManage: string;              // 〃 集があるときの「管理…」
   canvasIconsNoMatch: string;
   canvasIconTooLarge: string;
   canvasIconPlaceFailed: string;

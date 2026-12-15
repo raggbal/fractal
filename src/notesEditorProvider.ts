@@ -32,6 +32,9 @@ import {
 // spec 20261216-0102-mcp-remaining-parity D1: md のリンク → ツリー・ツリーの項目 → md の editor の正典（MCP の fractal_attach relink も同じ関数）
 import { registerSubpageFromMdCore, registerMdLinksToTreeBatch, treeItemToMdEditor as treeItemToMdEditorCore } from './shared/notes-message-handler';
 import { isCanvasLinkUrl, canvasLinkTargetForMenu, nodeCanvasIdOf } from './shared/canvas-attachment';
+// spec 20261216-0347-icon-library-manager D1: アイコン集の並びは置き場 ~/.fractal/icon-libraries.json（正典）・変わったら知らせ
+import { onIconLibrariesChanged } from './shared/icon-library-store';
+import { hostIconLibraries } from './iconLibraryPanel';
 import { getNotesWebviewContent } from './notesWebviewContent';
 import { getNotesMigrationGateContent } from './notesMigrationGate';
 import { t, getWebviewMessages, initLocale } from './i18n/messages';
@@ -2669,11 +2672,12 @@ export class NotesEditorProvider {
                 this.ensureResourceRootForFile(panel, canvasFilePath);
                 return panel.webview.asWebviewUri(vscode.Uri.file(path.dirname(canvasFilePath))).toString();
             },
-            // spec 20261207-1143-canvas-icon-libraries D1: アイコン集の設定・設定を開く（見本の画像は host が読んで data URL で渡す —
-            // 集のフォルダを localResourceRoots に足さない: options を変えると VS Code は webview を読み込み直す）
-            getCanvasIconLibraries: () => vscode.workspace.getConfiguration('fractal').get<unknown>('canvas.iconLibraries', []),
-            openCanvasIconSettings: () => {
-                vscode.commands.executeCommand('workbench.action.openSettings', 'fractal.canvas.iconLibraries');
+            // spec 20261207-1143-canvas-icon-libraries D1: アイコン集の並び（見本の画像は host が読んで data URL で渡す —
+            // 集のフォルダを localResourceRoots に足さない: options を変えると VS Code は webview を読み込み直す）。spec 20261216-0347-icon-library-manager
+            // D1 / D2: 置き場 ~/.fractal/icon-libraries.json の行（無ければ今の設定から 1 回だけ移す）・「アイコン集を足す…」「管理…」はアイコン集の画面
+            getCanvasIconLibraries: () => hostIconLibraries(),
+            openCanvasIconManager: () => {
+                vscode.commands.executeCommand('fractal.manageIconLibraries');
             },
             // 右クリック「リンクを置く」は canvas の中のポップアップ（spec 20261207-0011-canvas-round2 D5 — 候補は
             // notes-message-handler の notesCanvasLinkCandidates が正典 listCanvasLinkCandidates で返す。QuickPick は使わない）
@@ -5269,10 +5273,13 @@ export class NotesEditorProvider {
             })
         );
 
+        // spec 20261216-0347-icon-library-manager D6: 置き場が変わった（アイコン集の画面・AI・ほかの窓）— 開いている canvas はアイコンの一覧を出していれば頼み直す
+        disposables.push(onIconLibrariesChanged(() => { panel.webview.postMessage({ type: 'canvasIconsChanged' }); }));
         // テーマ変更対応 (N-50b)
         disposables.push(
             vscode.workspace.onDidChangeConfiguration((e) => {
                 // spec 20261207-1143-canvas-icon-libraries: アイコン集の設定が変わった — 開いている canvas はアイコンの一覧を出していれば頼み直す
+                // （spec 20261216-0347-icon-library-manager D2: 置き場がまだ無ければ、頼み直しで移る）
                 if (e.affectsConfiguration('fractal.canvas.iconLibraries')) { panel.webview.postMessage({ type: 'canvasIconsChanged' }); }
                 if (e.affectsConfiguration('fractal.language')) {
                     const langConfig = vscode.workspace.getConfiguration('fractal');

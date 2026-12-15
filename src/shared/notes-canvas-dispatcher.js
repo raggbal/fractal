@@ -148,7 +148,8 @@
                 requestCanvasLinkCandidates: function(requestId) {
                     if (typeof bridge.requestCanvasLinkCandidates === 'function') { bridge.requestCanvasLinkCandidates(fp, requestId); }
                 },
-                // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」の一覧・選んだアイコンを note の images/ へ写す・設定を開く
+                // spec 20261207-1143-canvas-icon-libraries: パレットの「アイコン」の一覧・選んだアイコンを note の images/ へ写す・アイコン集の画面を開く
+                //（spec 20261216-0347-icon-library-manager D6）
                 requestCanvasIcons: function(requestId) {
                     if (typeof bridge.requestCanvasIcons === 'function') { bridge.requestCanvasIcons(fp, requestId); }
                 },
@@ -158,8 +159,8 @@
                 placeCanvasIcon: function(requestId, library, iconPath) {
                     if (typeof bridge.placeCanvasIcon === 'function') { bridge.placeCanvasIcon(fp, requestId, library, iconPath); }
                 },
-                openCanvasIconSettings: function() {
-                    if (typeof bridge.openCanvasIconSettings === 'function') { bridge.openCanvasIconSettings(); }
+                openCanvasIconManager: function() {
+                    if (typeof bridge.openCanvasIconManager === 'function') { bridge.openCanvasIconManager(); }
                 },
                 // spec 20261208-1211-canvas-selection-image: 書き出しに埋め込む画像（host がこの note の canvas のフォルダの中から読む）・
                 // 選んだもの・全体の画像のコピー / 保存・PDF として保存（host の画像のクリップボードの口・保存の画面・md の PDF と同じエンジン —

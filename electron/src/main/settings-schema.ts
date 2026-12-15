@@ -3,10 +3,12 @@
  * (package.json contributes.configuration, its categories in order) as fields, their labels from
  * package.nls(.<lang>).json — the same text as VS Code's Settings editor — and the check of a value
  * before it is written. Deprecated settings (kept only so the extension can move them, ADRL-0141)
- * are not shown. Pure: no Electron, no fs.
+ * are not shown — except the ones that now have their own screen (ACTIONS): those are a row with a
+ * button that runs the extension's command (spec 20261216-0347-icon-library-manager D6: the icon
+ * library screen). Pure: no Electron, no fs.
  */
 
-export type SettingKind = 'boolean' | 'enum' | 'number' | 'string' | 'secret' | 'list';
+export type SettingKind = 'boolean' | 'enum' | 'number' | 'string' | 'secret' | 'list' | 'action';
 /** what the field's "Choose…" button picks */
 export type SettingPick = 'folder' | 'css' | 'terminology' | 'browser';
 
@@ -21,6 +23,9 @@ export interface SettingField {
     max?: number;
     pick?: SettingPick;
     defaultValue: unknown;
+    /** kind 'action': the extension command the row's button runs, and the button's text */
+    command?: string;
+    button?: string;
 }
 
 export interface SettingSection {
@@ -35,10 +40,18 @@ const SECRET_KEYS = new Set(['awsSecretAccessKey', 'googleDrive.clientSecret']);
 /** Fields with a "Choose…" button */
 const PICKS: Record<string, SettingPick> = {
     resourceRoots: 'folder',
-    'canvas.iconLibraries': 'folder', // spec 20261207-1143-canvas-icon-libraries D1: icon pack folders (AWS / Azure / Google Cloud / OCI …)
     pdfStyles: 'css',
     translateTerminology: 'terminology',
     pdfBrowserPath: 'browser',
+};
+/**
+ * Deprecated settings that now have their own screen: a row (the setting's title, this description) with
+ * a button that runs the command. spec 20261216-0347-icon-library-manager D6: the icon library folders
+ * moved from fractal.canvas.iconLibraries to the icon library screen (~/.fractal/icon-libraries.json).
+ * Only these commands can be run from the settings page.
+ */
+const ACTIONS: Record<string, { command: string; button: string; description: string }> = {
+    'canvas.iconLibraries': { command: 'fractal.manageIconLibraries', button: '%command.manageIconLibraries.title%', description: '%config.canvasIconLibraries.manage%' },
 };
 const MAX_STRING = 4096;
 const MAX_LIST = 100;
@@ -67,12 +80,22 @@ function asCategories(configuration: unknown): Json[] {
 }
 
 function fieldOf(fullKey: string, schema: Json, nls: Record<string, string>, en: Record<string, string>): SettingField | undefined {
-    if (!fullKey.startsWith('fractal.') || schema.deprecationMessage !== undefined || schema.markdownDeprecationMessage !== undefined) {
+    if (!fullKey.startsWith('fractal.')) {
         return undefined;
     }
     const key = fullKey.slice('fractal.'.length);
-    const type = schema.type;
     const title = schema.title !== undefined ? localize(schema.title, nls, en) : titleFromKey(key);
+    if (schema.deprecationMessage !== undefined || schema.markdownDeprecationMessage !== undefined) {
+        const action = ACTIONS[key];
+        if (!action) {
+            return undefined;
+        }
+        return {
+            key, title, description: localize(action.description, nls, en), kind: 'action', defaultValue: undefined,
+            command: action.command, button: localize(action.button, nls, en),
+        };
+    }
+    const type = schema.type;
     const description = localize(schema.description ?? schema.markdownDescription ?? '', nls, en);
     const base = { key, title, description, defaultValue: schema.default };
     if (type === 'boolean') {

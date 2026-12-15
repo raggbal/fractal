@@ -281,6 +281,11 @@
         "icon": "$(settings-gear)"
       },
       {
+        "command": "fractal.manageIconLibraries",
+        "title": "%command.manageIconLibraries.title%",
+        "category": "Fractal Note"
+      },
+      {
         "command": "fractal.translate",
         "title": "Translate",
         "category": "Fractal Note"
@@ -651,6 +656,7 @@
             "default": [],
             "scope": "machine",
             "description": "%config.canvasIconLibraries.description%",
+            "deprecationMessage": "%config.deprecated.canvasIconLibraries%",
             "order": 3
           }
         }
@@ -1053,6 +1059,7 @@
     "@aws-sdk/client-s3": "^3.1101.0",
     "@aws-sdk/client-translate": "^3.1101.0",
     "@aws-sdk/lib-storage": "^3.1101.0",
+    "fflate": "0.8.4",
     "google-auth-library": "^10.9.1",
     "katex": "^0.16.9",
     "mermaid": "^10.6.0",

@@ -37,6 +37,8 @@ import { diagramNodesSchema, diagramGroupsSchema, diagramEdgesSchema, diagramCoo
 // spec 20261216-0102-mcp-remaining-parity D2: Fractal の一覧・同期の設定（fractal_notes）・リンクしたフォルダの中（fractal_folder）
 import { notesToolDef, toolNotes, toolListFolders, noteSyncResolver } from './tools-notes.ts';
 import { folderToolDef, toolFolder } from './tools-folder.ts';
+// spec 20261216-0347-icon-library-manager D7: キャンバスのアイコン集の置き場（fractal_icon_libraries）
+import { toolIconLibraries, ICON_LIBRARY_OPS, ICON_LIBRARIES_TOOL_DESCRIPTION } from './tools-icon-libraries.ts';
 import { setRegisteredNotesProvider } from './runtime.ts';
 // spec 20261216-0102-mcp-remaining-parity: .out の設定とマインドマップ（fractal_outliner）
 import { toolOutliner } from './tools-outliner.ts';
@@ -170,7 +172,7 @@ async function startServer() {
             instructions: [
                 'Fractal（アウトライナー .out / outline.note / page md / キャンバス .canvas）を読み書きする tools。初めて触るときは fractal_structure を読む。',
                 '手順: (1) 対象を fractal_resolve（タイトル → 絶対パス / id）か fractal_get（中身と contentHash）で特定する。Notes フォルダが分からなければ fractal_list_folders / fractal_list_notes。候補が複数ならユーザーに選んでもらう',
-                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree / fractal_canvas / fractal_diagram / fractal_database / fractal_notes / fractal_folder / fractal_cleanup）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas / outline.relations は直接書かない。キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は fractal_canvas で書き、図（構成図・流れ図など — 座標を計算しない）は fractal_diagram で描き・絵で見る。改名・削除・複製・移動は fractal_tree。.out の Database の列・セル・選択肢・ガントチャート・DB リンクは fractal_database。Fractal の一覧（.fractal）・同期の設定・ノートの同期先は fractal_notes、リンクしたフォルダの中は fractal_folder）',
+                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree / fractal_canvas / fractal_diagram / fractal_database / fractal_notes / fractal_folder / fractal_cleanup / fractal_icon_libraries）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas / outline.relations は直接書かない。キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は fractal_canvas で書き、図（構成図・流れ図など — 座標を計算しない）は fractal_diagram で描き・絵で見る。改名・削除・複製・移動は fractal_tree。.out の Database の列・セル・選択肢・ガントチャート・DB リンクは fractal_database。Fractal の一覧（.fractal）・同期の設定・ノートの同期先は fractal_notes、リンクしたフォルダの中は fractal_folder。キャンバスのアイコン集（PC に 1 つの ~/.fractal/icon-libraries.json — 画面のアイコンの一覧と fractal_diagram の icons・place-icon が読む）を見る・足す・名前・外す・並べ替え・各社から取り込むのは fractal_icon_libraries（expectedHash は無い — 書く前に libraries で今の並びを見る））',
                 '(3) 返り値の JSON（nodeId / pageId / absPath / contentHash）で次の操作を続ける。本文で指定して AMBIGUOUS になったら candidates の id を使う',
                 '.out の表示モード・タスクモード・完了を隠す・アーカイブ・ピン留めのタグ・検索のフォーカス・マインドマップは fractal_outliner（expectedHash も同じ）。ノードのサブテキスト・折りたたみ・インデント・画像・添付を外す・複製・分割 / 結合・キャンバスを外す・md を行ごとにノードへは fractal_modify の op。',
                 '削除・移動・ページ解除の前は dryRun で確かめられる。削除は OS のゴミ箱へ移す。使われていないファイルの掃除（Clean Unused Files）は fractal_cleanup — 既定は一覧を見せるだけ、消すのはユーザーに確かめてから渡した id だけ。',
@@ -181,7 +183,7 @@ async function startServer() {
     );
     // 書く tool は一番上の引数も strict（綴りの違う欄 — dryrun・expected_hash など — を黙って捨てて本当に書く・ロック無しで書くことをしない。
     // ops の中は前から strict — canvas-schema.ts。2026-12-15 レビュー 4）
-    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas', 'fractal_diagram', 'fractal_database', 'fractal_notes', 'fractal_folder', 'fractal_cleanup']);
+    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas', 'fractal_diagram', 'fractal_database', 'fractal_notes', 'fractal_folder', 'fractal_cleanup', 'fractal_icon_libraries']);
     const reg = (name, def, handler) => server.registerTool(name,
         // 素の shape だけを strict に包む（自分で z.strictObject を作った tool — fractal_notes・fractal_folder — はそのまま）
         WRITE_TOOLS.has(name) && def.inputSchema && typeof def.inputSchema.safeParse !== 'function' ? { ...def, inputSchema: z.strictObject(def.inputSchema) } : def, wrap(handler));
@@ -581,6 +583,20 @@ async function startServer() {
     // spec 20261216-0102-mcp-remaining-parity D2: 一覧・同期の設定 / リンクしたフォルダの中（説明・引数は tools-notes.ts / tools-folder.ts — 一番上も strict）
     reg('fractal_notes', notesToolDef, async (a) => json(await toolNotes(a)));
     reg('fractal_folder', folderToolDef, async (a) => json(await toolFolder(a)));
+
+    // spec 20261216-0347-icon-library-manager D7: アイコン集の置き場（~/.fractal/icon-libraries.json）を見る・変える・各社から取り込む（画面と同じ正典 —
+    // fractal_diagram の icons・place-icon も同じ置き場を読む）。素の shape なので reg が strict に包む（WRITE_TOOLS）
+    reg('fractal_icon_libraries', {
+        description: ICON_LIBRARIES_TOOL_DESCRIPTION,
+        inputSchema: {
+            op: z.enum(ICON_LIBRARY_OPS).describe('libraries / add-library / rename-library / remove-library / reorder-libraries / import-library'),
+            path: P('add-library: アイコンのフォルダ（絶対パスか ~/…）'), name: z.string().max(1000).describe('add-library / rename-library: 名前（空 = 今の決め方）').optional(),
+            library: T('rename / remove: 集（id・名前・パス）'), order: z.array(z.string().max(4096)).max(100).describe('reorder-libraries: 集の並び').optional(),
+            vendor: z.enum(['aws', 'azure', 'google-cloud']).describe('import-library: 各社').optional(), zip: P('import-library: 手元の zip の絶対パス（vendor の代わり）'),
+            lang: z.enum(['en', 'ja', 'es', 'fr', 'ko', 'zh-cn', 'zh-tw']).describe('ページ・利用規約の URL の言語（既定 en）').optional(),
+        },
+        annotations: { destructiveHint: true, openWorldHint: true },
+    }, async (a) => json(await toolIconLibraries(a)));
 
     await server.connect(new StdioServerTransport());
 }

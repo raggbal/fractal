@@ -10,12 +10,14 @@
         key: string;
         title: string;
         description: string;
-        kind: 'boolean' | 'enum' | 'number' | 'string' | 'secret' | 'list';
+        kind: 'boolean' | 'enum' | 'number' | 'string' | 'secret' | 'list' | 'action';
         options?: Array<{ value: string; label: string }>;
         min?: number;
         max?: number;
         pick?: string;
         defaultValue: unknown;
+        /** kind 'action': the button's text (the main process runs the row's command) */
+        button?: string;
     }
     interface Section {
         title: string;
@@ -52,6 +54,7 @@
         reset(key: string): Promise<Result>;
         pick(key: string): Promise<string | null>;
         openFile(): void;
+        run(key: string): Promise<Result>;
         onState(listener: (state: State) => void): void;
         onFocus(listener: (key: string) => void): void;
     }
@@ -137,7 +140,21 @@
         const line = el('div', 'line');
         let control: { set(value: unknown): void; disable(d: boolean): void; focused(): boolean };
 
-        if (f.kind === 'boolean') {
+        if (f.kind === 'action') {
+            // a setting that now has its own screen (the icon library screen): a button that opens it. It does not
+            // write settings.json, so a broken settings.json does not disable it
+            if (f.description) {
+                row.appendChild(el('div', 'description', f.description));
+            }
+            row.appendChild(line);
+            const run = button(f.button || f.title, '', () => void apply(api.run(f.key), errEl));
+            line.appendChild(run);
+            control = {
+                set: () => undefined,
+                disable: () => { run.disabled = false; },
+                focused: () => false,
+            };
+        } else if (f.kind === 'boolean') {
             const label = el('label', 'check');
             const box = el('input');
             box.type = 'checkbox';
