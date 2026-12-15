@@ -358,6 +358,39 @@
     }
 
     /**
+     * 同じファイルへの貼り付け（Cmd+V・Duplicate — 画面の dbRelRemapPasted・MCP の fractal_modify duplicate。spec 20261216-0102 D1）で、貼った
+     * ノード（idMap = 元の id → 貼ったノードの id）の組を新しい id へ移す付け外し: 切り取り（移動）= 前の id の組を外して新しい id の組を足す /
+     * 写し = 新しい id の組を足す。見るのは outId の .out が片側のつながりの、その側のノード（自分自身とのつながりは両側）。外す組は後ろから
+     * （undo = invertOps が逆にたどって元の順に足し直す）、足す組は前から。relations = { relId: { a: { outId }, b: { outId }, pairs: [{ a, b }] } }
+     */
+    function remapPastedOps(relations, outId, idMap, isCut) {
+        if (!isPlainObject(relations) || !idMap) { return []; }
+        var changes = [];
+        for (var relId in relations) {
+            if (!hasOwn(relations, relId)) { continue; }
+            var r = relations[relId];
+            if (!r || !r.a || !r.b) { continue; }
+            var mapA = r.a.outId === outId;
+            var mapB = r.b.outId === outId;
+            if (!mapA && !mapB) { continue; }
+            var pairs = r.pairs || [];
+            for (var i = 0; i < pairs.length; i++) {
+                var p = pairs[i];
+                if (!p) { continue; }
+                var na = (mapA && hasOwn(idMap, p.a)) ? idMap[p.a] : p.a;
+                var nb = (mapB && hasOwn(idMap, p.b)) ? idMap[p.b] : p.b;
+                if (na === p.a && nb === p.b) { continue; }
+                changes.push({ rel: relId, a: p.a, b: p.b, na: na, nb: nb });
+            }
+        }
+        var ops = [];
+        var j;
+        if (isCut) { for (j = changes.length - 1; j >= 0; j--) { ops.push({ op: 'remove', rel: changes[j].rel, a: changes[j].a, b: changes[j].b }); } }
+        for (j = 0; j < changes.length; j++) { ops.push({ op: 'add', rel: changes[j].rel, a: changes[j].na, b: changes[j].nb }); }
+        return ops;
+    }
+
+    /**
      * つながりを作る（組は空 — pairs を渡せば、作ったときだけ足す）。'created' / 'exists'（同じ両側のものが既にある — 何度通しても 1 つ。
      * 組は足さない: D7 で前に移したつながりを、保存されなかった古い形の .out を開き直して移し直しても、その間に外した組を戻さない。2 つの
      * 画面で同時に移したときは先に移した側が同じ組を入れている）/ 'conflict'（同じ id で両側が違う — 作らない）
@@ -527,5 +560,6 @@
         legacyRelationIdOf: legacyRelationIdOf,
         legacyReverseColumnIdOf: legacyReverseColumnIdOf,
         legacyPairsOf: legacyPairsOf,
+        remapPastedOps: remapPastedOps,
     };
 });

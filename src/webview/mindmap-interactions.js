@@ -612,9 +612,8 @@ var MindmapInteractions = (function() {
             // Cmd+Shift+L レイアウト方向切替
             if (mod && e.shiftKey && (e.key === 'l' || e.key === 'L')) {
                 e.preventDefault();
-                var order = ['radial', 'right', 'left', 'balanced'];
-                var cur = order.indexOf(settings.layout || 'right');
-                settings.layout = order[(cur + 1) % order.length];
+                // 回す順はツールバーの選択肢の順（正典 MindmapModel.nextLayout / setLayout — MCP の fractal_outliner と同じ）
+                MindmapModel.setLayout(settings, MindmapModel.nextLayout(settings));
                 // [G] (iteration 29 / TASK-75): 形状変更後は開いた時と同じく title 中央ノードを
                 // 画面中心へ。_needsOpenCenter を立ててから rerender (open-centering が発火)。
                 _needsOpenCenter = true;
@@ -1707,7 +1706,7 @@ var MindmapInteractions = (function() {
                 var t = e.target;
                 if (t && t.getAttribute && t.getAttribute('data-mm-action') === 'layout') {
                     pushUndo();
-                    settings.layout = t.value;
+                    MindmapModel.setLayout(settings, t.value);   // 正典（MCP の fractal_outliner の mindmap-layout と同じ）
                     // [G] (iteration 29 / TASK-75): 形状変更後は title 中央ノードを画面中心へ。
                     _needsOpenCenter = true;
                     scheduleSync();
@@ -1955,8 +1954,8 @@ var MindmapInteractions = (function() {
                 }
             }
             if (nodeId) {
-                // スタイル: 色プリセット
-                var palette = ['#ffd1d1', '#ffe8c2', '#fff7b2', '#d7f5c2', '#c2e8ff', '#e0d1ff', '#ffd1f0', null];
+                // スタイル: 色プリセット（7 色 + 消す — 一覧と付け方は正典 MindmapModel.NODE_FILLS / setNodeFill。MCP の fractal_outliner と同じ）
+                var palette = MindmapModel.NODE_FILLS.concat([null]);
                 var colorRow = document.createElement('div');
                 colorRow.className = 'mindmap-ctx-colors';
                 palette.forEach(function(c) {
@@ -1967,26 +1966,18 @@ var MindmapInteractions = (function() {
                     sw.addEventListener('click', function() {
                         pushUndo();
                         var targets = selectedIds.length ? selectedIds : [nodeId];
-                        targets.forEach(function(id) {
-                            var n = model.getNode(id);
-                            if (!n) { return; }
-                            MindmapModel.ensureNodeMindmap(n).fill = c;
-                            MindmapModel.normalizeNodeMindmap(n);
-                        });
+                        MindmapModel.setNodeFill(model, targets, c);
                         scheduleSync(); rerender(); closeContextMenu();
                     });
                     colorRow.appendChild(sw);
                 });
                 menu.appendChild(colorRow);
-                // 枠形状
-                ['rounded', 'rectangle', 'capsule', 'none'].forEach(function(shape) {
+                // 枠形状（一覧と付け方は正典 MindmapModel.NODE_SHAPES / setNodeShape — MCP の fractal_outliner と同じ）
+                MindmapModel.NODE_SHAPES.forEach(function(shape) {
                     item('Shape: ' + shape, function() {
                         pushUndo();
                         var targets = selectedIds.length ? selectedIds : [nodeId];
-                        targets.forEach(function(id) {
-                            var n = model.getNode(id);
-                            if (n) { MindmapModel.ensureNodeMindmap(n).shape = shape; }
-                        });
+                        MindmapModel.setNodeShape(model, targets, shape);
                         scheduleSync(); rerender();
                     });
                 });

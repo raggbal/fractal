@@ -2008,6 +2008,13 @@ export function runMdIntoOutlinerPaste(opts: {
     destFilesDir: string;
     /** spec 20261119-1746 N9: 📎 の HTML を運んだ結果の受け皿（opt-in） */
     htmlResults?: HtmlAssetOutcome[];
+    /**
+     * spec 20261216-0102-mcp-remaining-parity: copyMdPasteAssets の SEC-1 と同じ — 渡せば、この下にある参照だけを写す（MCP の fractal_modify
+     * paste は md のフォルダ・その images / files に閉じる。画面の貼り付けは渡さない = 今までどおり）
+     */
+    restrictSourceRoots?: string[];
+    /** spec 20261216-0102: 写した参照の元の絶対パス（opt-in — copyMdPasteAssets の report。MCP が秘密の置き場のファイルを断るのに使う） */
+    report?: MdPasteAssetReport;
 }): { nodes: MdOutlinerPasteNode[] } {
     // SEC-4 (reviewer): sourceContext は OS クリップボード由来の外部入力。
     // 3 フィールドが string でなければ複製せずプレーンテキスト扱い（型ガード）。
@@ -2031,6 +2038,8 @@ export function runMdIntoOutlinerPaste(opts: {
             destFileDir: opts.destFilesDir,
             destMdDir: opts.destPagesDir,
             htmlResults: opts.htmlResults,
+            ...(opts.restrictSourceRoots ? { restrictSourceRoots: opts.restrictSourceRoots } : {}),
+            ...(opts.report ? { report: opts.report } : {}),
         });
         body = r.rewrittenMarkdown;
     }

@@ -97,6 +97,7 @@ codex plugin add fractal@fractal-local
 | `fractal_search` / `fractal_summary` | 横断検索 / 全内容を 1 本の md に |
 | `fractal_add` / `fractal_modify` / `fractal_attach` | ノード・page・.out / md・subpage の追加、ノードの変更・ページ化 / 解除・移動、画像 / 添付 |
 | `fractal_tree` | ツリーの改名・削除（ゴミ箱）・並べ替え・フォルダ・複製・別 note への移動 |
+| `fractal_outliner` | .out の表示モード・タスクモード・完了を隠す・完了を Daily Notes へアーカイブ・ピン留めのタグ・検索のフォーカス・マインドマップ（レイアウト・色と形・グループ・関係線）。ノードのサブテキスト・折りたたみ・インデント・複製・分割 / 結合・md を行ごとにノードへなどは `fractal_modify` の op。どれも画面と同じ関数を通る（`plugin/skills/fractal/references/outliner.md`） |
 | `fractal_canvas` | キャンバスの中身を書く（付箋・図形・線・フレーム・レイヤー・画像 / ファイル / リンクカード・写す・揃える・等間隔）・新しいキャンバス（ツリー・ノード・md に）。画面と同じ関数を通り、ops は全部通るか何も書かないか |
 | `fractal_diagram` | キャンバスに図を描く（構成図・流れ図・木・マインドマップ・シーケンス図・時間の流れ・カード・クラス図 / ER 図 — 並べるのは ELK・見た目の型 3 つ・8px の格子）・並べ直す（tidy）・確かめる（check）・絵（PNG）で見る（preview）・アイコン集のアイコンを探す / 置く。書き込みは `fractal_canvas` と同じ決まり（手引き: `plugin/skills/fractal/references/diagram.md`） |
 | `fractal_database` | .out の Database の列・セル・選択肢・ガントチャート（日付・依存関係・親の状態・担当者・欄の設定）・DB リンク（列を作る・つなぐ・外す — 相手の .out と outline.relations も）。画面と同じ関数を通り、ops は全部通るか何も書かないか（`plugin/skills/fractal/references/database.md`） |

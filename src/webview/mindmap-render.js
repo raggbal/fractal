@@ -1166,7 +1166,8 @@ var MindmapRender = (function() {
         var sel = document.createElement('select');
         sel.className = 'mindmap-tb-layout';
         sel.setAttribute('data-mm-action', 'layout');
-        ['radial', 'right', 'left', 'balanced'].forEach(function(v) {
+        // 選択肢の一覧は正典 MindmapModel.LAYOUTS（Cmd+Shift+L・MCP の fractal_outliner と同じ — spec 20261216-0102 D1）
+        MindmapModel.LAYOUTS.forEach(function(v) {
             var o = document.createElement('option');
             o.value = v; o.textContent = v;
             if ((settings.layout || 'right') === v) { o.selected = true; }

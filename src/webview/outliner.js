@@ -372,29 +372,10 @@ var Outliner = (function() {
                 // キャンセル: model 不変・OFF のまま。何もしない。
             });
         } else {
-            // OFF: scope 準拠で checkbox を解除 (FR-TS-03)。
+            // OFF: scope 準拠で checkbox を解除 (FR-TS-03 — 'all' は全 node・'top' は root だけ。手動で付けた子 checkbox は温存)。
+            // 手順は正典 OutlinerModel.disableTaskMode（MCP の fractal_outliner task-mode と同じ — spec 20261216-0102 D1）
             saveSnapshot();
-            model.taskMode = false;
-            if (model.taskScope === 'all') {
-                // 全 node の checkbox を削除
-                for (var nid in model.nodes) {
-                    if (!Object.prototype.hasOwnProperty.call(model.nodes, nid)) { continue; }
-                    var nn = model.nodes[nid];
-                    if (nn && (nn.checked === false || nn.checked === true)) {
-                        nn.checked = null;
-                    }
-                }
-            } else {
-                // 'top': 全 root node の checkbox のみ削除 (手動で付けた子 checkbox は温存)
-                if (model.rootIds && model.rootIds.length > 0) {
-                    for (var ri = 0; ri < model.rootIds.length; ri++) {
-                        var rn2 = model.getNode(model.rootIds[ri]);
-                        if (rn2 && (rn2.checked === false || rn2.checked === true)) {
-                            rn2.checked = null;
-                        }
-                    }
-                }
-            }
+            model.disableTaskMode();
             updateTaskModeButtons();
             renderTree();
             scheduleSyncToHost();
@@ -404,45 +385,23 @@ var Outliner = (function() {
     /**
      * scope 確定後にタスクモードを ON にする (ポップアップ confirm から呼ぶ)。
      * ここで初めて saveSnapshot する (キャンセル時に undo 汚染しない — TC-TS-01)。
-     * backfill: 'top' = root のみ / 'all' = 全 node。既に checked が bool の node は不変。
+     * backfill: 'top' = root のみ / 'all' = 全 node。既に checked が bool の node は不変。ON 時はフィルタを 'active' に（未完了のみ表示）。
+     * 手順は正典 OutlinerModel.enableTaskMode（MCP の fractal_outliner task-mode と同じ — spec 20261216-0102 D1）
      */
     function enableTaskModeWithScope(scope) {
         if (!model) return;
         saveSnapshot();
-        model.taskScope = (scope === 'all') ? 'all' : 'top';
-        model.taskMode = true;
-        if (model.taskScope === 'all') {
-            // 全 node に checkbox backfill (既に bool の node は触らない)
-            for (var nid in model.nodes) {
-                if (!Object.prototype.hasOwnProperty.call(model.nodes, nid)) { continue; }
-                var nn = model.nodes[nid];
-                if (nn && (nn.checked === null || nn.checked === undefined)) {
-                    nn.checked = false;
-                }
-            }
-        } else {
-            // 'top': root のみ backfill
-            if (model.rootIds && model.rootIds.length > 0) {
-                for (var i = 0; i < model.rootIds.length; i++) {
-                    var rn = model.getNode(model.rootIds[i]);
-                    if (rn && (rn.checked === null || rn.checked === undefined)) {
-                        rn.checked = false;
-                    }
-                }
-            }
-        }
-        // タスクモード ON 時はフィルタを 'active' に (未完了のみ表示)
-        model.taskFilter = 'active';
+        model.enableTaskMode(scope);
         updateTaskModeButtons();
         renderTree();
         scheduleSyncToHost();
     }
 
-    /** タスクフィルタを toggle (active ⇄ all)。taskMode 状態に依らず常時動作。 */
+    /** タスクフィルタを toggle (active ⇄ all)。taskMode 状態に依らず常時動作（正典 OutlinerModel.setTaskFilter — MCP の hide-completed と同じ）。 */
     function toggleTaskFilter() {
         if (!model) return;
         saveSnapshot();
-        model.taskFilter = (model.taskFilter === 'active') ? 'all' : 'active';
+        model.setTaskFilter((model.taskFilter === 'active') ? 'all' : 'active');
         updateTaskModeButtons();
         renderTree();
         scheduleSyncToHost();
@@ -463,30 +422,10 @@ var Outliner = (function() {
     function archiveCompletedTasks() {
         if (!model || !host) return;
         var i18n = window.__outlinerMessages || {};
-        // ツリー全体を root から walk し、checked=true を発見したらその nodeId を target に
-        // 追加。target に追加したらその枝の子孫は降りない (子孫は subtree として一緒に
-        // 移動するため、同じ枝で重複 target を作らない)。
-        // 結果: 「祖先がいずれも checked != true で、自身が checked === true のノード」
-        // のみが target になる。
-        var targets = [];
-        function walkArchive(nodeId) {
-            var n = model.getNode(nodeId);
-            if (!n) return;
-            if (n.checked === true) {
-                targets.push(nodeId);
-                return; // 子孫は subtree として含まれる
-            }
-            if (n.children && n.children.length > 0) {
-                for (var k = 0; k < n.children.length; k++) {
-                    walkArchive(n.children[k]);
-                }
-            }
-        }
-        if (model.rootIds && model.rootIds.length > 0) {
-            for (var i = 0; i < model.rootIds.length; i++) {
-                walkArchive(model.rootIds[i]);
-            }
-        }
+        // 運ぶノード = 「祖先がいずれも checked != true で、自身が checked === true のノード」（子孫は subtree として一緒に運ぶ）。
+        // 選び方・写し方は正典 OutlinerModel.collectArchiveTargets / serializeSubtree（MCP の fractal_outliner archive-completed と同じ —
+        // spec 20261216-0102 D1）。dailynotes.out へ書くのは host の正典 task-archive.archiveTasksToDailyNotes
+        var targets = model.collectArchiveTargets();
         if (targets.length === 0) {
             if (typeof host.showInfoMessage === 'function') {
                 host.showInfoMessage(i18n.archiveNoneFound || 'No completed tasks to archive');
@@ -495,7 +434,7 @@ var Outliner = (function() {
         }
         // 各 root + 子孫を JSON 化 (host へ送信)
         var subtrees = targets.map(function (id) {
-            return serializeSubtree(id);
+            return model.serializeSubtree(id);
         });
         // host へ送信 (Notes mode のみ実装あり)
         if (typeof host.archiveTasks === 'function') {
@@ -512,22 +451,6 @@ var Outliner = (function() {
                 host.showInfoMessage(i18n.archiveNotSupported || 'Archive is only available in Notes mode');
             }
         }
-    }
-
-    /** 指定 nodeId 配下の subtree (自分 + 子孫) を deep clone した dict 形式で返す。
-     *  Daily Notes へ送る用。 */
-    function serializeSubtree(rootId) {
-        var nodes = {};
-        function walk(id) {
-            var n = model.getNode(id);
-            if (!n) return;
-            nodes[id] = JSON.parse(JSON.stringify(n));
-            if (n.children && n.children.length > 0) {
-                for (var i = 0; i < n.children.length; i++) walk(n.children[i]);
-            }
-        }
-        walk(rootId);
-        return { rootId: rootId, nodes: nodes };
     }
 
     var pinnedTags = [];             // 固定タグ配列 (例: ['#TASK', '#TODO'])
@@ -8996,40 +8919,12 @@ var Outliner = (function() {
         return nodes;
     }
 
-    /** 右クリック node + 全子孫を OutlinerPasteNode[] で取得 (DFS 順, root=level 0)。Export bundle 用 (FR-EB-06) */
+    /**
+     * 右クリック node + 全子孫を OutlinerPasteNode[] で取得 (DFS 順, root=level 0)。Export bundle 用 (FR-EB-06)・Duplicate・mindmap の copy。
+     * 形は正典 OutlinerModel.subtreePasteNodes（MCP の fractal_modify duplicate と同じ — spec 20261216-0102 D1）
+     */
     function getSubtreeNodesData(nodeId) {
-        var expandedSet = new Set([nodeId]);
-        var desc = model.getDescendantIds(nodeId);
-        for (var i = 0; i < desc.length; i++) { expandedSet.add(desc[i]); }
-        var flat = model.getFlattenedIds(false);
-        var minDepth = Infinity;
-        var selectedFlat = [];
-        for (var j = 0; j < flat.length; j++) {
-            if (expandedSet.has(flat[j])) {
-                var d = model.getDepth(flat[j]);
-                if (d < minDepth) { minDepth = d; }
-                selectedFlat.push(flat[j]);
-            }
-        }
-        var nodes = [];
-        for (var k = 0; k < selectedFlat.length; k++) {
-            var nd = model.getNode(selectedFlat[k]);
-            if (!nd) { continue; }
-            nodes.push({
-                text: nd.text,
-                level: model.getDepth(selectedFlat[k]) - minDepth,
-                isPage: nd.isPage || false,
-                pageId: nd.pageId || null,
-                images: (nd.images && nd.images.length > 0) ? nd.images.slice() : [],
-                filePath: nd.filePath || null,
-                canvasId: OutlinerModel.canvasIdOf(nd),   // spec 20261208-1235-canvas-as-attachment D5 / D8
-                // Mindmap の copy / cut・複製もこの形: 列の値（Gantt の日付）と依存関係を getSelectedNodesData と同じく運ぶ
-                columnValues: nd.columnValues ? JSON.parse(JSON.stringify(nd.columnValues)) : null,
-                id: nd.id,
-                gantt: (nd.gantt && typeof nd.gantt === 'object') ? JSON.parse(JSON.stringify(nd.gantt)) : null
-            });
-        }
-        return nodes;
+        return model.subtreePasteNodes(nodeId);
     }
 
     /** HTMLクリップボードからcross-outlinerメタデータを抽出 */
@@ -9301,30 +9196,11 @@ var Outliner = (function() {
             return;
         }
 
-        // 複数行: インデント構造を保持して一括挿入
+        // 複数行: インデント構造を保持して一括挿入。入れる所（文字が空で子の無いノードは置き換え — 先頭なら先頭へ・ほかは直後の兄弟。
+        // 子持ちの空ノードは消さない — removeNode は子孫ごと消す）は正典 OutlinerModel.takePasteTarget（md の貼り付け・MCP の paste と同じ）
         saveSnapshot();
-        var currentText = (node.text || '').trim();
-
-        // Bug fix: 空ノードでも **children を持つ** 場合は除去せず、テキストありノードと
-        // 同じ「直後に paste」挙動にする。removeNode は cascade 削除なので子孫が全消失する。
-        var hasChildren = !!(node.children && node.children.length > 0);
-        if (currentText === '' && !hasChildren) {
-            // 空 leaf ノード: 現在ノードを削除して、全行を pasteNodesFromText で挿入
-            var parentId = node.parentId;
-            // 同じ親の兄弟リストから直前のノードを探す
-            var siblings = parentId ? (model.getNode(parentId).children || []) : model.rootIds;
-            var sibIdx = siblings.indexOf(nodeId);
-            var insertAfterForEmpty = sibIdx > 0 ? siblings[sibIdx - 1] : null;
-            // Bug 6 fix: 空ノードが兄弟リストの先頭 (sibIdx=0) の時、削除後に
-            // afterId=null で paste すると model.addNode は children 末尾に append してしまう。
-            // insertAtStart フラグで pasteNodesFromText 側で addNodeAtStart を使ってもらう。
-            var insertAtStartForEmpty = sibIdx === 0;
-            model.removeNode(nodeId);
-            pasteNodesFromText(clipText, parentId, insertAfterForEmpty, clipNodes, isCutPaste, clipSourceKey, insertAtStartForEmpty);
-        } else {
-            // テキストありノード or 子持ちノード: 現在ノードの後に全行を挿入 (兄弟として)
-            pasteNodesFromText(clipText, node.parentId, nodeId, clipNodes, isCutPaste, clipSourceKey);
-        }
+        var pasteAt = model.takePasteTarget(nodeId);
+        pasteNodesFromText(clipText, pasteAt.parentId, pasteAt.afterId, clipNodes, isCutPaste, clipSourceKey, pasteAt.insertAtStart);
     }
 
     /**
@@ -9334,209 +9210,34 @@ var Outliner = (function() {
      *   位置で paste した時、貼り付けが parent.children 末尾に飛ぶ症状の回避。
      */
     function pasteNodesFromText(text, baseParentId, afterId, clipboardNodes, isCut, clipSourceKey, insertAtStart) {
-        var parsed = [];
-        var clipNodeIndexMap = []; // parsed[n] → clipboardNodes[originalIndex] のマッピング
-
-        if (clipboardNodes && clipboardNodes.length > 0) {
-            // 内部 copy/cut: clipboardNodes が authoritative。text の行ベースパースは行わない。
-            // これにより**空ノード (text === '') も保持される** (Bug fix: empty node drop on paste)。
-            // node.text が改行を含む場合も正しく扱える。
-            for (var i = 0; i < clipboardNodes.length; i++) {
-                parsed.push({
-                    level: clipboardNodes[i].level || 0,
-                    text: clipboardNodes[i].text || ''
-                });
-                clipNodeIndexMap.push(i);
-            }
-        } else {
-            // 外部 paste (MD editor / TextEdit / 任意 source): text をパースする。
-            // 空行 = 段落区切りや末尾改行であることが多いため**スキップ**する従来挙動。
-            // 内部コピー形式はタブ区切り。外部ペースト(スペースのみ)にも対応。
-            var lines = text.split('\n');
-            if (lines.length === 0) { return; }
-            for (var i = 0; i < lines.length; i++) {
-                var line = lines[i];
-                var tabs = 0;
-                var j = 0;
-                var sawTab = false;
-                while (j < line.length) {
-                    if (line[j] === '\t') { tabs++; j++; sawTab = true; }
-                    else if (line[j] === ' ' && !sawTab) {
-                        // スペースのみの行（外部ペースト）: 2〜4スペースを1レベルとして扱う
-                        var spaceCount = 0;
-                        while (j < line.length && line[j] === ' ') { spaceCount++; j++; }
-                        tabs += Math.max(1, Math.round(spaceCount / 2));
-                    }
-                    else { break; }
-                }
-                var content = line.substring(j);
-                // 外部ペーストから来たリスト: 先頭の `- ` / `* ` / `+ ` / `1.` バレットを除去
-                content = content.replace(/^(?:[-*+]|\d+\.)[ \t]+/, '');
-                if (content === '') { continue; } // 外部 paste のみ空行スキップ
-                parsed.push({ level: tabs, text: content });
-                clipNodeIndexMap.push(i);
-            }
-        }
-        if (parsed.length === 0) { return; }
-
-        // 最小レベルを0に正規化
-        var minLevel = Infinity;
-        for (var p = 0; p < parsed.length; p++) {
-            if (parsed[p].level < minLevel) { minLevel = parsed[p].level; }
-        }
-        for (var q = 0; q < parsed.length; q++) {
-            parsed[q].level -= minLevel;
-        }
-
-        // ツリー構造の正規化: 先頭行はlevel 0、各行は前行+1以下に制約
-        // (先頭行がlevel 0でない場合、有効な親がなくツリーが壊れるため)
-        if (parsed.length > 0 && parsed[0].level > 0) {
-            var cap = 0;
-            for (var r = 0; r < parsed.length; r++) {
-                if (parsed[r].level > cap) {
-                    parsed[r].level = cap;
-                }
-                cap = parsed[r].level + 1;
-            }
-        }
-
-        // ノード作成 (レベルに応じて親子関係を設定)
-        // levelToLastId[level] = そのレベルで最後に作成されたノードID
-        var levelToLastId = {};
-        var lastId = null;
-        // spec 20261207-1301: 元の id → 貼ったノード（Gantt の依存関係を付け替える）
-        var pastedIdMap = Object.create(null);
-        var pastedGantt = [];
-
-        for (var n = 0; n < parsed.length; n++) {
-            var level = parsed[n].level;
-            var parentId = null;
-            var after = null;
-
-            if (level === 0) {
-                // ベースレベル: 指定された親の子として追加
-                parentId = baseParentId;
-                after = (n === 0) ? afterId : levelToLastId[0] || afterId;
-            } else {
-                // 子レベル: 直近の (level-1) ノードの子として追加
-                parentId = levelToLastId[level - 1] || baseParentId;
-                after = null; // 親の子リスト末尾に追加
-            }
-
-            // URLテキストをMarkdownリンク形式に変換（内部クリップボード経由でない場合のみ）
-            var nodeText = parsed[n].text;
-            if (!clipboardNodes) {
-                nodeText = convertUrlsToMarkdownLinks(nodeText);
-            }
-
-            var newNode;
-            // Bug 6 fix: 最初の level=0 ノードのみ insertAtStart で先頭に挿入。
-            // 以降の level=0 は levelToLastId[0] (= 直前に追加した自身) の後に追加される
-            // (上の after = levelToLastId[0] || afterId 経路) ため、自然に [first, second, ..., 既存兄弟] の順に挿入される。
-            if (n === 0 && level === 0 && insertAtStart && !after) {
-                newNode = model.addNodeAtStart(parentId, nodeText);
-            } else {
-                newNode = model.addNode(parentId, after, nodeText);
-            }
-
-            // ページメタデータ・画像・collapsed 状態復元
-            if (clipboardNodes && clipboardNodes[clipNodeIndexMap[n]]) {
-                var clipNode = clipboardNodes[clipNodeIndexMap[n]];
-                // Bug fix: 折りたたみ状態を維持して貼り付ける (cmd+x/cmd+c 共通)
-                if (clipNode.collapsed) {
-                    newNode.collapsed = true;
-                }
-                // 同一性判定は outFileKey (絶対パス) で確実に行う。
-                // 相対パス文字列での同一性比較は偶然一致しうるため使わない (retro 教訓①)。
-                var isCrossFile = !!clipSourceKey && clipSourceKey !== currentOutFileKey;
-                // Phase F2: 列値は同一 outliner の時のみ復元 (列定義 / option id が共有のため)。
-                // 別 outliner は列構成が違う → outline 列のみで OK
-                if (!isCrossFile && clipNode.columnValues) {
-                    newNode.columnValues = JSON.parse(JSON.stringify(clipNode.columnValues));
-                }
-                if (typeof clipNode.id === 'string' && clipNode.id) { pastedIdMap[clipNode.id] = newNode.id; }
-                if (clipNode.gantt) { pastedGantt.push({ node: newNode, gantt: clipNode.gantt }); }
-                var clipImages = clipNode.images || [];
-                // 画像配列はまず placeholder として流用。host からの updateNodeImages postback で上書きされる。
-                if (clipImages.length > 0) {
-                    newNode.images = clipImages.slice();
-                }
-                if (clipNode.isPage && clipNode.pageId) {
-                    if (isCut) {
-                        // cut: 元の pageId をそのまま使う (移動扱い)
-                        newNode.isPage = true;
-                        newNode.pageId = clipNode.pageId;
-                        if (isCrossFile) {
-                            // cross-file: .md と画像を物理移動、新 path を postback で受け取る
-                            host.handlePageAssetsCross(clipNode.pageId, null, text, newNode.id, clipImages, true);
-                        }
-                        // same-file cut: 何もしない (同じ pagesDir なので file 位置不変)
-                    } else {
-                        // copy: 新 pageId + .md と画像を新 filename で実体コピー (常に host 経由)
-                        var newPageId = model.generatePageId();
-                        newNode.isPage = true;
-                        newNode.pageId = newPageId;
-                        host.handlePageAssetsCross(clipNode.pageId, newPageId, text, newNode.id, clipImages, false);
-                    }
-                } else if (clipImages.length > 0) {
-                    // 非 isPage + images のみのケース
-                    if (isCut) {
-                        if (isCrossFile) {
-                            host.copyImagesCross(clipImages, text, newNode.id, true);
-                        }
-                        // same-file cut: no-op
-                    } else {
-                        // copy: 常に新 filename で実体コピー
-                        host.copyImagesCross(clipImages, text, newNode.id, false);
-                    }
-                }
-                // spec 20261208-1235-canvas-as-attachment D5 / D8: ノードのキャンバス（page と同じ規則 — 1 つのノードにはどちらか 1 つ）。
-                // cut = 同じ id（別のファイルなら host が運ぶ — 別の note へは写す）/ copy・Duplicate = 新しい id で写す（画像・ファイルも）。
-                // host が決めた id が違えば updateNodeCanvasId（null = 写せない — ノードから外す）。写す口の無い面（単体の outliner）の
-                // copy はキャンバスを付けない（2 つのノードが 1 つのキャンバスを持たない — 1:1）
-                var clipCanvasId = !(clipNode.isPage && clipNode.pageId) ? OutlinerModel.canvasIdOf(clipNode) : null;
-                if (clipCanvasId) {
-                    var canCarryCanvas = typeof host.handleCanvasAssetCross === 'function';
-                    if (isCut) {
-                        newNode.canvasId = clipCanvasId;
-                        if (isCrossFile && canCarryCanvas) { host.handleCanvasAssetCross(clipCanvasId, null, text, newNode.id, true); }
-                    } else if (canCarryCanvas) {
-                        var newCanvasId = OutlinerModel.generateCanvasId();
-                        newNode.canvasId = newCanvasId;
-                        host.handleCanvasAssetCross(clipCanvasId, newCanvasId, text, newNode.id, false);
-                    }
-                }
-                // filePath 処理 (isPage と filePath は相互排他的なので独立分岐)
-                if (clipNode.filePath) {
-                    // page コピーと同じパターン: まず filePath を即座に設定
-                    newNode.filePath = clipNode.filePath;
-                    if (isCut) {
-                        if (isCrossFile) {
-                            // cross-file cut: ファイルを物理移動
-                            host.handleFileAssetCross(clipNode.filePath, text, newNode.id, true);
-                        }
-                        // same-file cut: filePath はそのまま有効 (同じ fileDir)
-                    } else {
-                        // copy: ファイルを新 filename で実体コピー (常に host 経由)
-                        // host からの updateNodeFilePath postback で新パスに上書きされる
-                        host.handleFileAssetCross(clipNode.filePath, text, newNode.id, false);
-                    }
-                }
-            }
-
-            levelToLastId[level] = newNode.id;
-            lastId = newNode.id;
-            // 深いレベルをクリア (新しい親が変わったため)
-            for (var cl = level + 1; cl <= 10; cl++) {
-                delete levelToLastId[cl];
-            }
-        }
-        remapPastedGanttDeps(pastedIdMap, pastedGantt, !!isCut, !!clipSourceKey && clipSourceKey !== currentOutFileKey);
+        // 同一性判定は outFileKey (絶対パス) で確実に行う。相対パス文字列での同一性比較は偶然一致しうるため使わない (retro 教訓①)。
+        var isCrossFile = !!clipSourceKey && clipSourceKey !== currentOutFileKey;
+        // ノードの作り方（内部の写しは clipboardNodes が authoritative — 空ノードも保持 / 外の文字は行ごと・URL は [URL](URL)・段の正規化・
+        // 折りたたみ・列の値（同じ outliner だけ）・ページ / 画像 / キャンバス / 添付の写し方・Gantt の依存関係の付け替え）は正典
+        // OutlinerModel.pasteNodes（MCP の fractal_modify duplicate / paste と同じ — spec 20261216-0102 D1）。実体を写す・運ぶのは host
+        // （ここで渡す関数 — 新しいパスは updateNodeImages / updateNodeFilePath / updateNodeCanvasId で返ってくる）
+        var r = model.pasteNodes(text, baseParentId, afterId, clipboardNodes, {
+            isCut: !!isCut,
+            crossFile: isCrossFile,
+            insertAtStart: !!insertAtStart,
+            convertText: convertUrlsToMarkdownLinks,
+            canCarryCanvas: typeof host.handleCanvasAssetCross === 'function',
+            gantt: (typeof OutlinerGantt !== 'undefined' && OutlinerGantt.remapGantt) ? OutlinerGantt : null,
+            // cross-file cut: .md と画像を物理移動 / copy: 新 pageId + .md と画像を新 filename で実体コピー（新 path を postback で受け取る）
+            onPage: function (pageId, newPageId, newNodeId, images, cut) { host.handlePageAssetsCross(pageId, newPageId, text, newNodeId, images, cut); },
+            // 非 isPage + images のみ: cross-file cut は移動・copy は常に新 filename で実体コピー
+            onImages: function (images, newNodeId, cut) { host.copyImagesCross(images, text, newNodeId, cut); },
+            // ノードのキャンバス（spec 20261208-1235 D5 / D8）: host が決めた id が違えば updateNodeCanvasId（null = 写せない — ノードから外す）
+            onCanvas: function (canvasId, newCanvasId, newNodeId, cut) { host.handleCanvasAssetCross(canvasId, newCanvasId, text, newNodeId, cut); },
+            // 添付: cross-file cut は物理移動・copy は新 filename で実体コピー（updateNodeFilePath で新パスに上書き）
+            onFile: function (filePath, newNodeId, cut) { host.handleFileAssetCross(filePath, text, newNodeId, cut); }
+        });
+        if (!r) { return; }
         // spec 20261211-1033: 同じファイルへの貼り付けでは、貼ったノードの DB リンクのつながりも新しい id へ（貼り付けと同じ 1 回の undo）
-        dbRelRemapPasted(pastedIdMap, !!isCut, !!clipSourceKey && clipSourceKey !== currentOutFileKey);
+        dbRelRemapPasted(r.idMap, !!isCut, isCrossFile);
 
         renderTree();
-        if (lastId) { focusNode(lastId); }
+        if (r.lastId) { focusNode(r.lastId); }
         scheduleSyncToHost();
     }
 
@@ -9552,48 +9253,10 @@ var Outliner = (function() {
         var any = false;
         for (var k in idMap) { if (Object.prototype.hasOwnProperty.call(idMap, k)) { any = true; break; } }
         if (!any) return;
-        var changes = [];   // { rel, a, b, na, nb }（組の順）
-        for (var relId in dbRel.view) {
-            var r = dbRel.view[relId];
-            if (!r || !r.a || !r.b) continue;
-            var mapA = r.a.outId === dbRel.outId;
-            var mapB = r.b.outId === dbRel.outId;
-            if (!mapA && !mapB) continue;
-            var pairs = r.pairs || [];
-            for (var i = 0; i < pairs.length; i++) {
-                var p = pairs[i];
-                var na = (mapA && idMap[p.a] !== undefined) ? idMap[p.a] : p.a;
-                var nb = (mapB && idMap[p.b] !== undefined) ? idMap[p.b] : p.b;
-                if (na === p.a && nb === p.b) continue;
-                changes.push({ rel: relId, a: p.a, b: p.b, na: na, nb: nb });
-            }
-        }
-        // 外す組は後ろから（undo = 正典 invertOps が逆にたどって、外した組を元の順に足し直す — dbRelSetCellIds と同じ）、足す組は前から
-        var ops = [];
-        var j;
-        if (isCut) { for (j = changes.length - 1; j >= 0; j--) ops.push({ op: 'remove', rel: changes[j].rel, a: changes[j].a, b: changes[j].b }); }
-        for (j = 0; j < changes.length; j++) ops.push({ op: 'add', rel: changes[j].rel, a: changes[j].na, b: changes[j].nb });
+        // 付け外しの作り方（切り取り = 前の組を外して新しい組を足す・写し = 新しい組を足す）は正典 OutlineRelationsCore.remapPastedOps
+        // （MCP の fractal_modify duplicate と同じ — spec 20261216-0102 D1）
+        var ops = RelCore.remapPastedOps(dbRel.view, dbRel.outId, idMap, !!isCut);
         if (ops.length) dbRelEdit(ops, { joinUndo: true });
-    }
-
-    /**
-     * spec 20261207-1301: 貼ったノードの Gantt の依存関係（node.gantt.deps）を新しい id に付け替える（呼ぶ側の undo の中）。
-     *  - 貼ったノードどうし: 新しい id へ。同じファイルなら、貼った外の前のタスクもそのまま（別のファイルでは貼った中どうしだけ）
-     *  - 同じファイルの中の切り取り（移動）: 残ったノードの deps のうち、切り取ったノードを指すものも新しい id へ
-     */
-    function remapPastedGanttDeps(idMap, pasted, isCut, crossFile) {
-        if (typeof OutlinerGantt === 'undefined' || !OutlinerGantt.remapGantt) { return; }
-        for (var i = 0; i < pasted.length; i++) {
-            var g = OutlinerGantt.remapGantt(pasted[i].gantt, idMap, !crossFile);
-            if (g) { pasted[i].node.gantt = g; } else { delete pasted[i].node.gantt; }
-        }
-        if (!isCut || crossFile) { return; }
-        var newIds = Object.create(null);
-        for (var k in idMap) { if (Object.prototype.hasOwnProperty.call(idMap, k)) { newIds[idMap[k]] = true; } }
-        for (var id in model.nodes) {
-            if (!Object.prototype.hasOwnProperty.call(model.nodes, id) || newIds[id]) { continue; }
-            OutlinerGantt.renameDepsIn(model.nodes[id], idMap);
-        }
     }
 
     /**
@@ -9607,60 +9270,10 @@ var Outliner = (function() {
         var anchor = model.getNode(targetNodeId);
         if (!anchor) { return; }
         saveSnapshot();
-
-        // 挿入位置は handleNodePaste の複数行経路と同じ:
-        // 空 leaf ノード → 置換 / それ以外 → 直後に兄弟として挿入
-        var baseParentId, afterId, insertAtStart = false;
-        var anchorText = (anchor.text || '').trim();
-        var anchorHasChildren = !!(anchor.children && anchor.children.length > 0);
-        if (anchorText === '' && !anchorHasChildren) {
-            baseParentId = anchor.parentId;
-            var xpSiblings = baseParentId ? (model.getNode(baseParentId).children || []) : model.rootIds;
-            var xpIdx = xpSiblings.indexOf(targetNodeId);
-            afterId = xpIdx > 0 ? xpSiblings[xpIdx - 1] : null;
-            insertAtStart = xpIdx === 0;
-            model.removeNode(targetNodeId);
-        } else {
-            baseParentId = anchor.parentId;
-            afterId = targetNodeId;
-        }
-
-        // 最小レベルを 0 に正規化（pasteNodesFromText と同じ）
-        var minLv = Infinity;
-        for (var i = 0; i < pasteNodes.length; i++) {
-            if (pasteNodes[i].level < minLv) { minLv = pasteNodes[i].level; }
-        }
-        if (!isFinite(minLv)) { minLv = 0; }
-
-        var levelToLastId = {};
-        var lastId = null;
-        for (var n = 0; n < pasteNodes.length; n++) {
-            var pn = pasteNodes[n];
-            var level = Math.max(0, (pn.level || 0) - minLv);
-            var parentId, after;
-            if (level === 0) {
-                parentId = baseParentId;
-                after = (n === 0) ? afterId : levelToLastId[0] || afterId;
-            } else {
-                parentId = levelToLastId[level - 1] || baseParentId;
-                after = null;
-            }
-            var newNode;
-            if (n === 0 && level === 0 && insertAtStart && !after) {
-                newNode = model.addNodeAtStart(parentId, pn.text || '');
-            } else {
-                newNode = model.addNode(parentId, after, pn.text || '');
-            }
-            if (pn.images && pn.images.length > 0) { newNode.images = pn.images.slice(); }
-            if (pn.filePath) { newNode.filePath = pn.filePath; }
-            if (pn.isPage && pn.pageId) { newNode.isPage = true; newNode.pageId = pn.pageId; }
-            // spec 20261208-1235-canvas-as-attachment D8: md のキャンバスの行 → キャンバスのノード（host が写した id — note の直下）
-            else if (OutlinerModel.canvasIdOf(pn)) { newNode.canvasId = OutlinerModel.canvasIdOf(pn); }
-            levelToLastId[level] = newNode.id;
-            lastId = newNode.id;
-            for (var cl = level + 1; cl <= 10; cl++) { delete levelToLastId[cl]; }
-        }
-
+        // 入れる所（空 leaf ノード → 置換 / それ以外 → 直後に兄弟 — handleNodePaste の複数行と同じ）と段の決まり（最小レベルを 0・親は直前の
+        // 1 つ上の段）・画像 / 添付 / ページ / キャンバスの欄は正典 OutlinerModel.insertPasteNodes（MCP の fractal_modify paste と同じ —
+        // spec 20261216-0102 D1）
+        var lastId = model.insertPasteNodes(targetNodeId, pasteNodes);
         renderTree();
         if (lastId) { focusNode(lastId); }
         scheduleSyncToHost();
@@ -10570,69 +10183,16 @@ var Outliner = (function() {
     }
 
     function handleEnter(node, textEl, offset) {
-        var text = node.text;
-        var beforeText = text.slice(0, offset);
-        var afterText = text.slice(offset);
-
-        // タスクパターン検出: "- [ ] " or "- [x] "
-        if (text.match(/^[-*+] \[[ xX]\] /)) {
-            var taskText = text.replace(/^[-*+] \[[ xX]\] /, '');
-            var isChecked = /^[-*+] \[[xX]\] /.test(text);
-            model.updateText(node.id, taskText);
-            node.checked = isChecked;
-            renderTree();
-            focusNode(node.id);
-            scheduleSyncToHost();
-            return;
-        }
-
-        // Enter は常に兄弟として挿入する（子ノードが存在しても）。
-        // カーソル先頭 (offset===0) かつ現ノードに text がある場合は、
-        // 「空ノードを前に挿入し、現ノード(テキスト+子)はそのまま」の挙動にする。
-        // これにより `|a` / `- b(child)` で Enter すると
-        //   - ↵
-        //   - a
-        //     - b
-        // となり、a が子ノードに追い出される旧バグを回避。
-        var newNode;
-        if (offset === 0 && text.length > 0) {
-            // 現ノードは変更せず、前に空ノードを挿入
-            var siblings = node.parentId
-                ? (model.getNode(node.parentId) || {}).children || []
-                : model.rootIds;
-            var idxInSiblings = siblings.indexOf(node.id);
-            if (idxInSiblings <= 0) {
-                newNode = model.addNodeAtStart(node.parentId, '');
-            } else {
-                newNode = model.addNode(node.parentId, siblings[idxInSiblings - 1], '');
-            }
-        } else {
-            // 通常: 現テキストを beforeText に更新し、afterText で兄弟を後ろに作成
-            model.updateText(node.id, beforeText);
-            newNode = model.addNode(node.parentId, node.id, afterText);
-            // 現ノードが展開された子を持っていたら、その子を新兄弟へ移す。
-            // これで新ノードは「視覚的にすぐ下の行」に挿入される。
-            //   - a|           - a
-            //     - b    →     - |
-            //                    - b
-            if (node.children && node.children.length > 0 && !node.collapsed) {
-                var movingChildren = node.children.slice();
-                for (var mc = 0; mc < movingChildren.length; mc++) {
-                    var childNode = model.getNode(movingChildren[mc]);
-                    if (childNode) { childNode.parentId = newNode.id; }
-                }
-                newNode.children = movingChildren;
-                node.children = [];
-            }
-        }
-
-        // タスクノードの継承
-        if (node.checked !== null && node.checked !== undefined) {
-            newNode.checked = false;
-        }
-
+        // 分け方（タスクの印「- [ ] 」の行はタスクにする・先頭なら前に空のノード・ほかは後半で直後の兄弟 — 開いている子は新しい兄弟へ・
+        // タスクの続き）は正典 OutlinerModel.splitNode（MCP の fractal_modify split と同じ — spec 20261216-0102 D1）
+        var r = model.splitNode(node.id, offset);
+        if (!r) { return; }
         renderTree();
-        focusNodeAtStart(newNode.id);
+        if (r.kind === 'task') {
+            focusNode(node.id);
+        } else {
+            focusNodeAtStart(r.nodeId);
+        }
         scheduleSyncToHost();
     }
 
@@ -10767,94 +10327,29 @@ var Outliner = (function() {
             return;
         }
 
-        var prevId = model.getPreviousVisibleId(node.id);
-
-        if (!prevId) {
-            if ((node.text || '').length === 0 && model.rootIds.length > 1) {
-                var nextId = model.getNextVisibleId(node.id);
-                model.removeNode(node.id);
-                if (currentScope.type === 'subtree' && !model.getNode(currentScope.rootId)) {
-                    setScope({ type: 'document' });
-                }
-                renderTree();
-                if (nextId) { focusNodeAtStart(nextId); }
-                scheduleSyncToHost();
-            }
-            return;
+        // 結合の手順（前が無い・空のノード・空で子がある・文字を前へ足す）は正典 OutlinerModel.mergeWithPrevious（MCP の fractal_modify merge と
+        // 同じ — spec 20261216-0102 D1）。ここに残すのはスコープ・描画・カーソル
+        var r = model.mergeWithPrevious(node.id);
+        if (!r) { return; }
+        if (currentScope.type === 'subtree' && !model.getNode(currentScope.rootId)) {
+            setScope({ type: 'document' });
         }
-
-        var prevNode = model.getNode(prevId);
-        if (!prevNode) { return; }
-
-        if ((node.text || '').length === 0 && (!node.children || node.children.length === 0)) {
-            // 空ノード+子なし: 単純削除
-            model.removeNode(node.id);
-            if (currentScope.type === 'subtree' && !model.getNode(currentScope.rootId)) {
-                setScope({ type: 'document' });
-            }
-            renderTree();
-            focusNode(prevId);
-            scheduleSyncToHost();
-        } else if ((node.text || '').length === 0 && node.children && node.children.length > 0) {
-            // 空ノード+子あり: 子を親レベルに昇格（デインデント）して空ノード削除
-            var emptyParentId = node.parentId;
-            var parentSiblings = emptyParentId ? model.getNode(emptyParentId).children : model.rootIds;
-            var emptyIndex = parentSiblings.indexOf(node.id);
-            // 子ノードのIDをコピーし、nodeのchildrenをクリア（removeNodeの再帰削除を防ぐ）
-            var promotedIds = node.children.slice();
-            node.children = [];
-            // 親のchildren/rootIdsから空ノードを除去してノード削除
-            parentSiblings.splice(emptyIndex, 1);
-            delete model.nodes[node.id];
-            // 子ノードを元の位置に挿入（デインデント）
-            for (var ci = 0; ci < promotedIds.length; ci++) {
-                var promotedNode = model.nodes[promotedIds[ci]];
-                if (promotedNode) {
-                    promotedNode.parentId = emptyParentId;
-                    parentSiblings.splice(emptyIndex + ci, 0, promotedIds[ci]);
-                }
-            }
-            if (currentScope.type === 'subtree' && !model.getNode(currentScope.rootId)) {
-                setScope({ type: 'document' });
-            }
-            renderTree();
-            focusNode(prevId);
-            scheduleSyncToHost();
-        } else {
-            var prevText = prevNode.text || '';
-            var curText = node.text || '';
-            var cursorPos = prevText.length;
-
-            model.updateText(prevId, prevText + curText);
-
-            // 子ノードを前のノードに移動。
-            // 注意: node.children を空配列にしてから removeNode を呼ばないと、
-            // removeNode は再帰的に子も削除するため、移動済みの子が消える (bug fix)
-            if (node.children && node.children.length > 0) {
-                for (var i = 0; i < node.children.length; i++) {
-                    var childId = node.children[i];
-                    model.nodes[childId].parentId = prevId;
-                    prevNode.children.push(childId);
-                }
-                node.children = [];
-            }
-
-            model.removeNode(node.id);
-            if (currentScope.type === 'subtree' && !model.getNode(currentScope.rootId)) {
-                setScope({ type: 'document' });
-            }
-            renderTree();
-
-            var prevNodeEl = treeEl.querySelector('.outliner-node[data-id="' + prevId + '"]');
+        renderTree();
+        if (r.kind === 'merged') {
+            var prevNodeEl = treeEl.querySelector('.outliner-node[data-id="' + r.prevId + '"]');
             if (prevNodeEl) {
                 var prevTextEl = prevNodeEl.querySelector('.outliner-text');
                 if (prevTextEl) {
                     prevTextEl.focus();
-                    setCursorAtOffset(prevTextEl, cursorPos);
+                    setCursorAtOffset(prevTextEl, r.cursor);
                 }
             }
-            scheduleSyncToHost();
+        } else if (r.prevId) {
+            focusNode(r.prevId);
+        } else if (r.nextId) {
+            focusNodeAtStart(r.nextId);
         }
+        scheduleSyncToHost();
     }
 
     function handleTab(node, textEl) {
@@ -10893,9 +10388,8 @@ var Outliner = (function() {
 
     function toggleCollapse(nodeId) {
         var node = model.getNode(nodeId);
-        if (!node || !node.children || node.children.length === 0) { return; }
-
-        node.collapsed = !node.collapsed;
+        // 子の無いノードは折りたたまない（正典 OutlinerModel.setCollapsed — MCP の fractal_modify collapse / expand と同じ）
+        if (!node || !model.setCollapsed(nodeId, !node.collapsed)) { return; }
 
         // flat mode: collapsed parent の子は DOM から消える/再表示されるので renderTree で再描画
         renderTree();
@@ -11623,13 +11117,10 @@ var Outliner = (function() {
                     input.className = 'pinned-tag-input';
                     input.value = pinnedTags[idx];
                     input.addEventListener('change', function() {
-                        var val = input.value.trim();
-                        if (!val) {
-                            pinnedTags.splice(idx, 1);
+                        // 空にした = 消す・# が無ければ付ける（正典 OutlinerModel.PinnedTags.edit — MCP の fractal_outliner と同じ）
+                        var er = OutlinerModel.PinnedTags.edit(pinnedTags, idx, input.value);
+                        if (er && er.removed) {
                             renderTagList();
-                        } else {
-                            if (val.charAt(0) !== '#') { val = '#' + val; }
-                            pinnedTags[idx] = val;
                         }
                         updatePinnedTagBar();
                         syncToHostImmediate();
@@ -11638,7 +11129,7 @@ var Outliner = (function() {
                     delBtn.className = 'pinned-tag-delete';
                     delBtn.textContent = '\u00d7';
                     delBtn.addEventListener('click', function() {
-                        pinnedTags.splice(idx, 1);
+                        OutlinerModel.PinnedTags.remove(pinnedTags, idx);
                         renderTagList();
                         updatePinnedTagBar();
                         syncToHostImmediate();
@@ -11686,10 +11177,8 @@ var Outliner = (function() {
                         var rect = row.getBoundingClientRect();
                         var midY = rect.top + rect.height / 2;
                         var targetIdx = e.clientY < midY ? idx : idx + 1;
-                        // 配列を並べ替え
-                        var tag = pinnedTags.splice(dragSrcIdx, 1)[0];
-                        if (dragSrcIdx < targetIdx) { targetIdx--; }
-                        pinnedTags.splice(targetIdx, 0, tag);
+                        // 配列を並べ替え（正典 OutlinerModel.PinnedTags.move — MCP の fractal_outliner と同じ）
+                        OutlinerModel.PinnedTags.move(pinnedTags, dragSrcIdx, targetIdx);
                         dragSrcIdx = null;
                         renderTagList();
                         updatePinnedTagBar();
@@ -11717,14 +11206,9 @@ var Outliner = (function() {
         addBtn.textContent = 'Add';
 
         function addTag() {
-            var val = addInput.value.trim();
-            if (!val) { return; }
-            if (val.charAt(0) !== '#') { val = '#' + val; }
-            // 重複チェック
-            for (var j = 0; j < pinnedTags.length; j++) {
-                if (pinnedTags[j] === val) { addInput.value = ''; return; }
-            }
-            pinnedTags.push(val);
+            if (!OutlinerModel.PinnedTags.normalizeInput(addInput.value)) { return; }
+            // # が無ければ付ける・同じタグは足さない（正典 OutlinerModel.PinnedTags.add — MCP の fractal_outliner と同じ）
+            if (!OutlinerModel.PinnedTags.add(pinnedTags, addInput.value)) { addInput.value = ''; return; }
             addInput.value = '';
             renderTagList();
             updatePinnedTagBar();
@@ -12489,7 +11973,8 @@ var Outliner = (function() {
             var label = (i18n.outlinerAddToPinnedTags || 'Add to Pinned Tags') + ' (' + clickedTag + ')';
             addMenuItem(contextMenuEl, label, function() {
                 if (alreadyPinned) { hideContextMenu(); return; }
-                pinnedTags.push(clickedTag);
+                // タグの形のまま足す（正典 OutlinerModel.PinnedTags.addTag — MCP の fractal_outliner と同じ）
+                OutlinerModel.PinnedTags.addTag(pinnedTags, clickedTag);
                 updatePinnedTagBar();
                 syncToHostImmediate();
                 hideContextMenu();
@@ -12682,7 +12167,7 @@ var Outliner = (function() {
             }
             markDangerMenuItem(addMenuItem(contextMenuEl, i18n.outlinerRemoveFile || 'Remove File', function() {
                 saveSnapshot();
-                node.filePath = null;
+                model.removeFile(nodeId);   // 正典（MCP の fractal_modify remove-file と同じ — spec 20261216-0102 D1）
                 renderTree();
                 scheduleSyncToHost();
                 hideContextMenu();
@@ -14406,6 +13891,16 @@ var Outliner = (function() {
             sidePanelOutlineWidthSetting = data.sidePanelOutlineWidth || null;
         }
         pinnedTags = data.pinnedTags || [];
+        // spec 20261216-0102-mcp-remaining-parity D6: 検索のフォーカスモードもファイルの値（AI の plugin の fractal_outliner が変えた値を、画面の
+        // 次の保存 — serializeForSave がいつも書く — で黙って戻さない）。変わったら検索の結果も今のモードで出し直す
+        var prevSearchFocusMode = searchFocusMode;
+        searchFocusMode = !!data.searchFocusMode;
+        if (searchFocusMode !== prevSearchFocusMode) {
+            updateSearchModeButton();
+            if (VIEW_MODE !== 'mindmap' && searchInput && searchInput.value.trim()) {
+                currentSearchResult = searchEngine.search(OutlinerSearch.parseQuery(searchInput.value.trim()), currentScope, { focusMode: searchFocusMode });
+            }
+        }
         // isDailyNotes は変更しない（外部変更はファイル切替ではない）
         // currentScope も変更しない（スコープ保持）
 
@@ -14504,6 +13999,14 @@ var Outliner = (function() {
         applyingMergedExternal = { base: parseJsonOrNull(q.base), theirs: q.data };
         try { applyExternalUpdate(merged); } finally { applyingMergedExternal = null; }
         var after = serializeForSave();
+        // spec 20261216-0102-mcp-remaining-parity D6: 表示モードもファイルの値。混ぜた中身のモードが画面の今のモードと違う（外 — AI の plugin の
+        // fractal_outliner — だけが変えた。画面が変えたなら混ぜた中身は画面のモード）なら、画面の切り替え（setViewMode — 後始末も通る:
+        // L-20261109-view-mode-residue-on-switch）で合わせる。画面の次の保存で黙って戻さない
+        var mergedViewMode = OutlinerModel.normalizeViewMode(merged.viewMode);
+        if (mergedViewMode !== VIEW_MODE) {
+            setViewMode(mergedViewMode);
+            after = serializeForSave();
+        }
         if (hasOurs) {
             // 画面の未送信の編集が入った → 合成した内容を disk へ
             syncToHostImmediate();
@@ -16523,6 +16026,8 @@ var Outliner = (function() {
         // Phase F2/F3: view mode 切替 API (テスト + 外部から)
         getViewMode: getViewMode,
         setViewMode: setViewMode,
+        // spec 20261216-0102: タスクモードの「完了を Daily Notes へ」のボタン（.outliner-archive-btn の onclick）と同じ道（テストから）
+        archiveCompletedTasks: function () { archiveCompletedTasks(); },
         // spec 20261210-1832: データベースビューのガントチャートの欄（ヘッダーの「ガントチャートを表示」のボタンと同じ道）
         isGanttPaneShown: function () { return ganttPaneWanted(); },
         setGanttPaneShown: function (on) { setGanttPaneShown(on); },

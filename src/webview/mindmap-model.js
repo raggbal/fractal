@@ -236,6 +236,56 @@ var MindmapModel = (function() {
         return null;
     }
 
+    // --- 画面の操作の値と手順（spec 20261216-0102-mcp-remaining-parity D1 — mindmap-render.js のツールバー・mindmap-interactions.js の
+    //     右クリックのメニュー / Cmd+Shift+L と MCP の fractal_outliner が同じ一覧・同じ関数） ---
+
+    /** レイアウト（ツールバーの選択肢の順 = Cmd+Shift+L で回す順） */
+    var LAYOUTS = ['radial', 'right', 'left', 'balanced'];
+    /** ノードの色（右クリックの色の 7 つ — 「×」= null で消す） */
+    var NODE_FILLS = ['#ffd1d1', '#ffe8c2', '#fff7b2', '#d7f5c2', '#c2e8ff', '#e0d1ff', '#ffd1f0'];
+    /** ノードの枠の形（右クリックの Shape: …） */
+    var NODE_SHAPES = ['rounded', 'rectangle', 'capsule', 'none'];
+
+    /** レイアウトを変える（ツールバー・MCP）。知らない値は変えない。変えたら true */
+    function setLayout(settings, layout) {
+        if (!settings || LAYOUTS.indexOf(layout) < 0) { return false; }
+        if (settings.layout === layout) { return false; }
+        settings.layout = layout;
+        return true;
+    }
+
+    /** 次のレイアウト（Cmd+Shift+L — 今のレイアウトの次。無ければ right の次） */
+    function nextLayout(settings) {
+        var cur = LAYOUTS.indexOf((settings && settings.layout) || 'right');
+        return LAYOUTS[(cur + 1) % LAYOUTS.length];
+    }
+
+    /**
+     * ノードの色（右クリックの色 — 選んだノード全部。null = 消す）。色を消して欄が全部空になった node.mindmap は消す（normalizeNodeMindmap）。
+     * 変えたノードの id を返す
+     */
+    function setNodeFill(model, nodeIds, color) {
+        var done = [];
+        (nodeIds || []).forEach(function(id) {
+            var n = model.getNode(id);
+            if (!n) { return; }
+            ensureNodeMindmap(n).fill = color;
+            normalizeNodeMindmap(n);
+            done.push(id);
+        });
+        return done;
+    }
+
+    /** ノードの枠の形（右クリックの Shape: … — 選んだノード全部）。変えたノードの id を返す */
+    function setNodeShape(model, nodeIds, shape) {
+        var done = [];
+        (nodeIds || []).forEach(function(id) {
+            var n = model.getNode(id);
+            if (n) { ensureNodeMindmap(n).shape = shape; done.push(id); }
+        });
+        return done;
+    }
+
     // --- 端点欠損クリーンアップ (FR-021-H5, data-model.md §2) ---
 
     /**
@@ -296,7 +346,14 @@ var MindmapModel = (function() {
         createRelationship: createRelationship,
         removeRelationship: removeRelationship,
         updateRelationship: updateRelationship,
-        cleanupDanglingRefs: cleanupDanglingRefs
+        cleanupDanglingRefs: cleanupDanglingRefs,
+        LAYOUTS: LAYOUTS,
+        NODE_FILLS: NODE_FILLS,
+        NODE_SHAPES: NODE_SHAPES,
+        setLayout: setLayout,
+        nextLayout: nextLayout,
+        setNodeFill: setNodeFill,
+        setNodeShape: setNodeShape
     };
 })();
 

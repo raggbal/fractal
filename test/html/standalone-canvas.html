@@ -8671,6 +8671,8 @@ if (typeof window !== 'undefined') {
  *        （id = 元 id + '-ext' + 内容の hash。同じ衝突を何度通しても 1 つ）に残す。
  *      md の行 → UI の行のあとに外部の行を並べる（両方残す）。
  *  - 片方が消し、もう片方が変えたもの（ノード・項目）は残す（消さない側に倒す）。
+ *  - .out のマインドマップの設定（mindmap）はキーごと・その groups / relationships は id ごと、ノードの mindmap（色・形）はキーごと、
+ *    ピン留めのタグ（pinnedTags）は集合として、検索のフォーカス（searchFocusMode）は無い = false として（spec 20261216-0102-mcp-remaining-parity D6）。
  *  - 子の並び（rootIds / children / childIds）は、UI の並びを土台に、外部が消したものを消し、
  *    外部が足したものを外部での直前の要素の後ろに入れる。
  *  - .out の columns は列の id ごと・列の選択肢（options）は選択肢の id ごと（mergeColumns）。ノードの columnValues・gantt はキーごと、
@@ -8899,6 +8901,87 @@ if (typeof window !== 'undefined') {
         return (Object.keys(out).length || isPlainObject(o)) ? out : undefined;
     }
 
+    // ── マインドマップの設定・ピン留めのタグ（spec 20261216-0102-mcp-remaining-parity D6 — 画面で開いている .out に AI の plugin が
+    //    fractal_outliner で書いても、画面の編集も AI の書き込みも消えない） ──
+
+    /**
+     * id を持つ object の並び（マインドマップの groups / relationships）の 3-way。片方だけが変えた・同じに変えた → それ。両方が別に変えた →
+     * id ごと（並びは mergeIdList — UI の並びを土台に外が足した・消したもの。同じ id のものは欄ごと merge3Value — 同じ欄を両方が別の値に →
+     * ours。片方が消し、もう片方が変えたものは残す — mergeEntries）。無い = 空の並び。id の無い・重なる並びは丸ごとの 3-way
+     */
+    function mergeIdItems(b, o, t) {
+        var r = merge3Value(b, o, t);
+        if (!r.conflict) { return r.v; }
+        var asMap = function (list) {
+            var m = {};
+            var ids = [];
+            if (list === undefined || list === null) { return { m: m, ids: ids }; }
+            if (!Array.isArray(list)) { return null; }
+            for (var i = 0; i < list.length; i++) {
+                var it = list[i];
+                if (!isPlainObject(it) || typeof it.id !== 'string' || !it.id || Object.prototype.hasOwnProperty.call(m, it.id)) { return null; }
+                m[it.id] = it;
+                ids.push(it.id);
+            }
+            return { m: m, ids: ids };
+        };
+        var bm = asMap(b), om = asMap(o), tm = asMap(t);
+        if (!bm || !om || !tm) { return r.v; }
+        var entries = mergeEntries(bm.m, om.m, tm.m, function (bi, oi, ti) {
+            var item = {};
+            var keys = unionKeys([bi, oi, ti]);
+            for (var i = 0; i < keys.length; i++) {
+                var v = merge3Value(bi[keys[i]], oi[keys[i]], ti[keys[i]]).v;
+                if (v !== undefined) { item[keys[i]] = clone(v); }
+            }
+            return item;
+        });
+        var order = mergeIdList(bm.ids, om.ids, tm.ids);
+        var out = [];
+        var placed = {};
+        for (var j = 0; j < order.length; j++) {
+            if (Object.prototype.hasOwnProperty.call(entries, order[j]) && !placed[order[j]]) { out.push(entries[order[j]]); placed[order[j]] = true; }
+        }
+        // 並びから外れたが残したもの（片方が消し、もう片方が変えた）は後ろへ
+        Object.keys(entries).forEach(function (id) { if (!placed[id]) { out.push(entries[id]); } });
+        return out;
+    }
+
+    /** マインドマップの設定（top-level の mindmap）: レイアウト・線の欄はキーごと、groups / relationships は id ごと（mergeIdItems） */
+    function mergeMindmapSettings(b, o, t) {
+        return mergeObjectByKey(b, o, t, function (k, bk, ok, tk) {
+            return (k === 'groups' || k === 'relationships') ? mergeIdItems(bk, ok, tk) : merge3Value(bk, ok, tk).v;
+        });
+    }
+
+    /** ノードのマインドマップの欄（node.mindmap — fill / stroke / shape / x / y）。無い = 全部 null（画面の normalizeNodeMindmap が消す形） */
+    var NODE_MINDMAP_KEYS = ['fill', 'stroke', 'shape', 'x', 'y'];
+    function mergeNodeMindmap(b, o, t) {
+        var r = merge3Value(b, o, t);
+        if (!r.conflict) { return r.v; }
+        var objOrNone = function (x) { return x === undefined || x === null || isPlainObject(x); };
+        if (!objOrNone(b) || !objOrNone(o) || !objOrNone(t)) { return r.v; }
+        var full = function (x) {
+            var m = isPlainObject(x) ? clone(x) : {};
+            for (var i = 0; i < NODE_MINDMAP_KEYS.length; i++) { if (m[NODE_MINDMAP_KEYS[i]] === undefined) { m[NODE_MINDMAP_KEYS[i]] = null; } }
+            return m;
+        };
+        var merged = mergeObjectByKey(full(b), full(o), full(t));
+        if (!isPlainObject(merged)) { return merged; }
+        var empty = Object.keys(merged).every(function (k) { return merged[k] === null || merged[k] === undefined; });
+        return empty ? undefined : merged;
+    }
+
+    /** ピン留めのタグ（pinnedTags）: 両方が変えたら集合として（mergeSetList — 足したタグは両方残す・外したタグは外す）。空になれば欄ごと無し */
+    function mergePinnedTags(b, o, t) {
+        var r = merge3Value(b, o, t);
+        if (!r.conflict) { return r.v; }
+        var lists = [b, o, t].every(function (x) { return x === undefined || x === null || Array.isArray(x); });
+        if (!lists) { return r.v; }
+        var v = mergeSetList(b, o, t);
+        return v.length ? v : undefined;
+    }
+
     /**
      * .out データ（parse 済み object）の 3-way マージ。
      * @returns {{ data: object, conflicts: string[] }} conflicts = 本文が衝突したノード id
@@ -8930,6 +9013,19 @@ if (typeof window !== 'undefined') {
                 if (gv !== undefined) { out[k] = clone(gv); }
                 continue;
             }
+            if (k === 'mindmap' || k === 'pinnedTags') {
+                // spec 20261216-0102 D6: マインドマップの設定はキーごと（groups / relationships は id ごと）・ピン留めのタグは集合として（画面で
+                // レイアウトを変えた・タグを足した間に、AI がグループ・関係線・タグを足しても片方が黙って消えない）
+                var sv = k === 'mindmap' ? mergeMindmapSettings(base[k], ours[k], theirs[k]) : mergePinnedTags(base[k], ours[k], theirs[k]);
+                if (sv !== undefined) { out[k] = clone(sv); }
+                continue;
+            }
+            if (k === 'searchFocusMode') {
+                // spec 20261216-0102 D6: 画面の保存はいつも true / false を書く（無い = false）。無いと false を同じに見る（画面が触らずに false を
+                // 書いただけで、AI の true に勝たない）
+                out[k] = merge3Value(base[k] === true, ours[k] === true, theirs[k] === true).v;
+                continue;
+            }
             var r = merge3Value(base[k], ours[k], theirs[k]);
             if (r.v !== undefined) { out[k] = clone(r.v); }
         }
@@ -8945,7 +9041,10 @@ if (typeof window !== 'undefined') {
             for (var f = 0; f < fields.length; f++) {
                 var name = fields[f];
                 var v;
-                if (name === 'children') {
+                if (name === 'mindmap') {
+                    // spec 20261216-0102 D6: ノードのマインドマップの色・形はキーごと（画面で色を付けた間に AI が形を変えても両方残る）
+                    v = mergeNodeMindmap(b[name], o[name], t[name]);
+                } else if (name === 'children') {
                     v = mergeIdList(b.children, o.children, t.children);
                 } else if (name === 'columnValues' || name === 'gantt') {
                     v = mergeNodeObjectField(name, b[name], o[name], t[name], setKeys);

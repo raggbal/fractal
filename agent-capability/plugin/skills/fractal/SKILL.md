@@ -20,6 +20,8 @@ Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）�
 | 全体を 1 本の md で読む（要約・質問への回答用） | `fractal_summary` |
 | ノードを足す・page を取り込む・新しい .out / md・subpage | `fractal_add` |
 | ノードの本文・チェック・削除・移動・ページ化 / 解除・md との変換・別の .out / note への移動 | `fractal_modify` |
+| ノードのサブテキスト・折りたたみ・インデント / アウトデント・画像を外す / 並べ替え・添付を外す・複製・分割 / 結合・キャンバスを外す・md を行ごとにノードへ | `fractal_modify` の op（[references/outliner.md](references/outliner.md)） |
+| .out の表示モード・タスクモード・完了を隠す・完了を Daily Notes へ・ピン留めのタグ・検索のフォーカス・マインドマップ（レイアウト・色と形・グループ・関係線） | `fractal_outliner`（[references/outliner.md](references/outliner.md)） |
 | 画像・ファイルを添付する（node / md。HTML は参照する画像・ファイルごと） | `fractal_attach` |
 | ツリー（outline.note）の改名・削除・並べ替え・フォルダ・複製・別 note への移動（キャンバスも。画像ごと） | `fractal_tree` |
 | キャンバスの中身を書く（付箋・テキスト・図形・フレーム・リンクカード・画像 / ファイルのカード・線・重なり順・レイヤー・フレームの見た目・写す・揃える・等間隔）・新しいキャンバス（ツリー・ノード・md に） | `fractal_canvas` |
@@ -72,6 +74,7 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 - 「議事録を別の note に移動」: `fractal_resolve` で item（`itemId` と `noteDir`）と移動先の note を特定 → `fractal_tree {noteDir, item:itemId, op:"move-to-note", toNoteDir, dryRun:true}` → 確認 → `dryRun` を外して実行
 - 「タスクを全部チェック済みに」: `fractal_search {checked:"false"}` → 各ノードに `fractal_modify {note:<.out の path>, target:<nodeId>, op:"check", expectedHash}`（同じ .out への連続書き込みは、前の返り値の `changed[].contentHash` を次の expectedHash に）
 - 「ノートの整合性を見て」: `fractal_doctor` → findings をユーザーに説明（直すのは相談してから）
+- 「タスクモードにして終わったものは Daily Notes へ」「マインドマップで案 A・案 B を囲んで」「このノードを複製・2 つに分けて」「この箇条書きをノードに」: `fractal_get {path:<.out>}` → `fractal_outliner {note, expectedHash, ops:[…]}` / `fractal_modify {note, target, op, expectedHash}`（op と例は references/outliner.md）
 - 「キャンバスに付箋を 3 つ並べて線でつないで」: `fractal_resolve {query, kind:"item"}`（キャンバス）→ `fractal_get {path}`（今の items の位置・`contentHash`）→ `fractal_canvas {path, expectedHash, ops:[{op:"add",ref:"a",type:"sticky",x:0,y:0,text:"A"},{op:"add",ref:"b",type:"sticky",x:240,y:0,text:"B"},{op:"add",ref:"c",type:"sticky",x:480,y:0,text:"C"},{op:"connect",from:"$a",to:"$b"},{op:"connect",from:"$b",to:"$c"}]}`（座標は world px・左上。空いている所に置く）
 - 「この付箋たちをフレームで囲んで」: `fractal_get` で囲む items の `x` / `y` / `w` / `h` と `layer` を見て、外側に少し余白を足した箱を `fractal_canvas {path, expectedHash, ops:[{op:"add",type:"frame",x,y,w,h,text:"名前",layer:"<囲む items のレイヤーの id — items に layer が無ければ "" = 一番奥>"}]}`（フレームは置いたレイヤーの一番奥に置かれ、中に収まった item はフレームと一緒に動く。囲む items と同じレイヤーに置く — `layer` を省くと今のレイヤー（いちばん手前）に置かれ、ほかのレイヤーの items をフレームの中の色で隠す。レイヤーが 1 枚なら `layer` は要らない）
 - 「この md に図を描いて」: `fractal_canvas {create:"md", md, title, heading?, expectedHash: <md の contentHash>, ops:[…]}`（md に `[[題]](x.canvas)` が入り、そのキャンバスに ops を書く）

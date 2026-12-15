@@ -45,6 +45,7 @@ import { emptyCleanupReport } from '../../../src/shared/notes-asset-mover';
 // spec 20261215-1541-mcp-canvas-write D7: ノードのキャンバスの題（画面と同じ正典）
 import { nodeCanvasIdOf, setCanvasTitleAt, syncNodeTextToCanvasTitleAt } from '../../../src/shared/canvas-attachment';
 import type { SourceCleanupReport } from '../../../src/shared/notes-asset-mover';
+import { NodeOp, NodeOpArgs, isNodeOp, toolModifyNodeOp } from './tools-modify-ops';
 
 type Json = Record<string, unknown>;
 
@@ -216,7 +217,7 @@ function itemView(noteDir: string, id: string): Json {
  * 運んだ HTML 1 つぶん（正典の HtmlAssetOutcome / HtmlCarryResult と同じ形）。
  * name は attach・add・duplicate では note の中にできた HTML の名前（inNoteNames）、move では元の名前
  */
-type HtmlDone = { name: string; result: HtmlTransferResult };
+export type HtmlDone = { name: string; result: HtmlTransferResult };
 
 /** fractal_add の md 取り込みで正典の受け皿に入ったもの: html = 📎 の HTML、md = md 自身が外を指して運ばなかった参照 */
 type MdCarry = { html: HtmlDone[]; md: HtmlDone[] };
@@ -225,7 +226,7 @@ type MdCarry = { html: HtmlDone[]; md: HtmlDone[] };
  * htmlWarning の文言を選ぶ操作（運べる範囲 D2 が操作ごとに違う）。fractal_add の md 取り込みの 📎 の HTML は attach、
  * md 自身の参照は md
  */
-type HtmlOp = 'attach' | 'move' | 'duplicate' | 'md';
+export type HtmlOp = 'attach' | 'move' | 'duplicate' | 'md';
 
 /**
  * HTML を運んだ結果（spec 20261119-1746 D2 / D7）。copied = 運んだ参照先の数（画像 → images/、ほか → files/）、
@@ -236,12 +237,12 @@ function htmlOutcome(r: HtmlTransferResult): Json {
 }
 
 /** 返り値の html 欄（運んだ HTML ごとに 1 つ。1 つも無ければ欄ごと出さない） */
-function htmlList(done: HtmlDone[]): Json {
+export function htmlList(done: HtmlDone[]): Json {
     return done.length ? { html: done.map((h) => ({ name: h.name, ...htmlOutcome(h.result) })) } : {};
 }
 
 /** 正典は元の名前で積む → note の中にできた HTML の名前（衝突なら -N）にする（attach と同じ名前で知らせる） */
-function inNoteNames(done: HtmlDone[]): HtmlDone[] {
+export function inNoteNames(done: HtmlDone[]): HtmlDone[] {
     return done.map((h) => ({ name: h.result.newName || h.name, result: h.result }));
 }
 
@@ -283,7 +284,7 @@ function htmlWarning(done: HtmlDone[], op: HtmlOp): string | undefined {
     return msgs.length ? msgs.join('\n') : undefined;
 }
 
-function withHtmlWarning<T extends Json>(result: T, done: HtmlDone[], op: HtmlOp = 'attach'): T {
+export function withHtmlWarning<T extends Json>(result: T, done: HtmlDone[], op: HtmlOp = 'attach'): T {
     const w = htmlWarning(done, op);
     return w ? { ...result, htmlWarning: w } : result;
 }
@@ -426,15 +427,20 @@ export async function toolAdd(a: AddArgs): Promise<Json> {
 // fractal_modify
 // ═══════════════════════════════════════════════════════════════════════════
 
-export type ModifyOp = 'set-text' | 'check' | 'uncheck' | 'clear-check' | 'delete' | 'move' | 'make-page' | 'unpage' | 'page-to-md' | 'md-to-page';
+export type ModifyOp = 'set-text' | 'check' | 'uncheck' | 'clear-check' | 'delete' | 'move' | 'make-page' | 'unpage' | 'page-to-md' | 'md-to-page'
+    | NodeOp;   // spec 20261216-0102-mcp-remaining-parity: ノードの細かい操作（tools-modify-ops.ts）
 
 export interface ModifyArgs {
     note: string; target?: string; op: ModifyOp; text?: string; moveTo?: string; position?: Position;
     toOut?: string; mdItem?: string; parentFolder?: string; after?: string;
     dryRun?: boolean; expectedHash?: string; targetExpectedHash?: string; match?: MatchMode;
+    /** spec 20261216-0102: remove-image / move-image の画像の位置・move-image の行き先・split の位置・paste の md の元 */
+    index?: number; to?: number; offset?: number; mdSource?: string;
 }
 
 export async function toolModify(a: ModifyArgs): Promise<Json> {
+    // spec 20261216-0102-mcp-remaining-parity D2: ノードの細かい操作（subtext・折りたたみ・インデント・画像・添付・複製・分割 / 結合・キャンバス・貼り付け）
+    if (isNodeOp(a.op)) { return toolModifyNodeOp(a as NodeOpArgs); }
     const outPath = requireAbs(a.note, 'note');
     requireFile(outPath, 'note', '.out');
     const root = requireNoteRoot(outPath, 'note');

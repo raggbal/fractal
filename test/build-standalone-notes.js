@@ -293,11 +293,18 @@ const testNotesHostBridge = `
             if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }
             window.__testApi.notesMessages.push({ type: 'importOutCanvasNodeToMd', payload: payload, sidePanelFilePath: sidePanelFilePath || null });
         },
+        // spec 20261216-0102-mcp-remaining-parity: 本番 notes-host-bridge.js と同じ欄も送る（handleFileAssetCross の nodeId・copyImagesCross の
+        // targetNodeId / isCut — host の返事 updateNodeFilePath / updateNodeImages がどのノードかを決める。spec が本物の handleNotesMessage へ渡す）
         handleFileAssetCross: function(filePath, clipboardPlainText, targetNodeId, isCut) {
-            window.__testApi.messages.push({ type: 'handleFileAssetCross', filePath: filePath, clipboardPlainText: clipboardPlainText, targetNodeId: targetNodeId, isCut: isCut });
+            window.__testApi.messages.push({ type: 'handleFileAssetCross', filePath: filePath, clipboardPlainText: clipboardPlainText, targetNodeId: targetNodeId, nodeId: targetNodeId, isCut: isCut });
         },
-        copyImagesCross: function(images, clipboardPlainText) {
-            window.__testApi.messages.push({ type: 'copyImagesCross', images: images, clipboardPlainText: clipboardPlainText });
+        copyImagesCross: function(images, clipboardPlainText, targetNodeId, isCut) {
+            window.__testApi.messages.push({ type: 'copyImagesCross', images: images, clipboardPlainText: clipboardPlainText, targetNodeId: targetNodeId, isCut: !!isCut });
+        },
+        // spec 20261216-0102: タスクモードの「完了を Daily Notes へ」（本番 notes-host-bridge.js と同じ type。spec が本物の handleNotesMessage へ渡す）
+        archiveTasks: function(subtrees) {
+            if (window.Outliner && window.Outliner.flushSync) { window.Outliner.flushSync(); }
+            window.__testApi.notesMessages.push({ type: 'notesArchiveTasks', subtrees: subtrees });
         },
         // FR-XP-02 (sprint 20260808-000219): md 範囲選択 copy → outliner paste の一括解決依頼
         pasteMdIntoOutliner: function(mdText, sourceContext, targetNodeId, isCut) {

@@ -21,6 +21,8 @@ import { MatchMode, NodeView, firstLine, ganttColumnsForRead, loadOut, nodeCandi
 import { TreeItem, buildTree, findMdOwner, flattenTree, readStructure } from './notes';
 import { collectMdLinks, headingMatches, scanHeadings } from './md';
 import { runDoctor, statusOf } from './doctor';
+// spec 20261216-0102-mcp-remaining-parity D7: .out のマインドマップの設定と node.mindmap（fractal_outliner と同じ読み方）
+import { attachNodeMindmap, mindmapView } from './tools-outliner';
 
 type Json = Record<string, unknown>;
 
@@ -105,6 +107,7 @@ export async function toolGet(a: GetArgs, opts?: { registeredFolders?: () => Pro
             focus = nodeCandidate(doc.model, id);
         }
         const nodes = rootIds.map((id) => nodeView(doc, id, 0, maxDepth));
+        attachNodeMindmap(nodes, doc);   // spec 20261216-0102 D7: マインドマップのノードの色・形（node.mindmap）
         // DB リンク（双方向 — spec 20261211-1033）: 列（つながり・相手の .out・状態）と、各ノードの相手のノード（見つからない組は出さない —
         // 画面と同じ）。古い形の列（target とセルの id）はセルの id を相手から引く（Fractal で開くと新しい形へ移る。相手は登録した note の
         // 全部で解く — 画面と同じ。解けない列は unresolved）
@@ -125,6 +128,7 @@ export async function toolGet(a: GetArgs, opts?: { registeredFolders?: () => Pro
             searchFocusMode: !!doc.original.searchFocusMode,
             pagesDir: resolvePagesDir(abs, doc.noteDir, { pageDir: doc.original.pageDir, imageDir: doc.original.imageDir, fileDir: doc.original.fileDir }),
             nodeCount: Object.keys(doc.model.nodes).length,
+            mindmap: mindmapView(doc),   // spec 20261216-0102 D7: マインドマップの設定（レイアウト・線・groups・relationships — 書くのは fractal_outliner）
             ...(focus ? { focus } : {}),
             ...(columns.length ? { columns } : {}),
             gantt: ganttSettingsView(m),

@@ -36,6 +36,9 @@ import { diagramNodesSchema, diagramGroupsSchema, diagramEdgesSchema, diagramCoo
 import { notesToolDef, toolNotes, toolListFolders, noteSyncResolver } from './tools-notes.ts';
 import { folderToolDef, toolFolder } from './tools-folder.ts';
 import { setRegisteredNotesProvider } from './runtime.ts';
+// spec 20261216-0102-mcp-remaining-parity: .out の設定とマインドマップ（fractal_outliner）
+import { toolOutliner } from './tools-outliner.ts';
+import { outlinerOpsSchema } from './outliner-schema.ts';
 // データモデルの説明の原本は skill の参照 md（1 か所）。fractal_structure はこれを bundle に埋め込んで返す
 import STRUCTURE_MD from '../../plugin/skills/fractal/references/structure.md';
 // Database・ガント・DB リンクの書き方（fractal_database — spec 20261215-2351-mcp-database-gantt D7）。fractal_structure が 2 つ目の文書で返す
@@ -146,6 +149,7 @@ async function startServer() {
                 '手順: (1) 対象を fractal_resolve（タイトル → 絶対パス / id）か fractal_get（中身と contentHash）で特定する。Notes フォルダが分からなければ fractal_list_folders / fractal_list_notes。候補が複数ならユーザーに選んでもらう',
                 '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree / fractal_canvas / fractal_diagram / fractal_database / fractal_notes / fractal_folder）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas / outline.relations は直接書かない。キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は fractal_canvas で書き、図（構成図・流れ図など — 座標を計算しない）は fractal_diagram で描き・絵で見る。改名・削除・複製・移動は fractal_tree。.out の Database の列・セル・選択肢・ガントチャート・DB リンクは fractal_database。Fractal の一覧（.fractal）・同期の設定・ノートの同期先は fractal_notes、リンクしたフォルダの中は fractal_folder）',
                 '(3) 返り値の JSON（nodeId / pageId / absPath / contentHash）で次の操作を続ける。本文で指定して AMBIGUOUS になったら candidates の id を使う',
+                '.out の表示モード・タスクモード・完了を隠す・アーカイブ・ピン留めのタグ・検索のフォーカス・マインドマップは fractal_outliner（expectedHash も同じ）。ノードのサブテキスト・折りたたみ・インデント・画像・添付を外す・複製・分割 / 結合・キャンバスを外す・md を行ごとにノードへは fractal_modify の op。',
                 '削除・移動・ページ解除の前は dryRun で確かめられる。削除は OS のゴミ箱へ移す。',
                 'HTML を note に入れるときは、画像・ファイルを HTML と同じフォルダかその下に置いて相対パスで参照し、fractal_attach の files で添付する（参照先は images/ files/ へコピーされ URL が書き換わる。外を指す参照は取り込まない）。note の files/ に HTML を直接書かない。',
             ].join('\n'),
@@ -306,14 +310,20 @@ async function startServer() {
             'move（moveTo = 基準ノードか "root" と position。toOut に別の .out を渡すとそちらへ移す: 同じ note なら参照を引き継ぎ、別の note なら page md・画像・添付を移動先へ複製してから移し元の実体をゴミ箱へ。移動先での位置の既定はルートの先頭）/',
             'make-page（ノードをページにして # 本文の先頭行 の page md を作る）/ unpage（ページを解除。page md はゴミ箱へ）/',
             'page-to-md（page ノードをツリーの独立 md item にする。parentFolder / after で置き場。元のノードは空のノードとして残る＝画面と同じ）/',
-            'md-to-page（mdItem = 同じ note のツリーの md item を、この .out の page ノードにする。target / position で位置。md item はツリーから外れる）。',
+            'md-to-page（mdItem = 同じ note のツリーの md item を、この .out の page ノードにする。target / position で位置。md item はツリーから外れる）/',
+            'ノードの細かい操作（画面と同じ正典の関数を通る — references/outliner.md）: set-subtext（text — 空 "" で消す）/ collapse / expand（子のあるノードだけ）/ indent（Tab — 前の兄弟の子の末尾へ）/ outdent（Shift+Tab — 親の直後へ・後ろの兄弟を自分の子に）/ remove-image（index）/ move-image（index → to — 動かした後の位置）/ remove-file（添付を外す — 文字は残る）/ duplicate（右クリックの Duplicate — 子孫・page md・画像・添付・キャンバスを写して直後に。DB リンクの組も）/ split（offset — 文中の Enter。「- [ ] 」で始まる行は分けずにタスクになる）/ merge（行頭の Backspace — 前のノードの後ろへ文字・子を移す）/ remove-canvas（ノードから外す）/ paste（text の md を行ごとにノードへ — target の直後・空のノードは置き換え。mdSource = その md から写したときの元 — 画像・📎・サブページ・キャンバスの行はその実体を写したノード）。外す操作（remove-image / remove-file / remove-canvas / merge）は、外した実体のうち新しく孤児になったものだけをゴミ箱へ。',
             'dryRun で変更内容だけ確かめられる。返り値 JSON: { op, nodeId, absPath, changed: [{ absPath, contentHash }], created, trashed, ... }（make-page → pageId / pageMdPath、page-to-md → mdItemId / absPath、md-to-page → nodeId / pageId、move toOut → 移動先での nodeId と previousNodeId、delete → removedNodeIds）。別の note へ move して HTML の添付を運んだときは html: [{ name, copied, outside, missing, failed, truncated }]、運ばなかった参照があれば htmlWarning（ユーザーに伝える）。',
         ].join('\n'),
         inputSchema: {
             note: noDash('パス').describe('.out の絶対パス'),
             target: T('対象ノード（id か本文）。md-to-page では位置の基準ノード（省略 = ルート）'),
-            op: z.enum(['set-text', 'check', 'uncheck', 'clear-check', 'delete', 'move', 'make-page', 'unpage', 'page-to-md', 'md-to-page']).describe('操作'),
-            text: T('set-text の新しい本文'),
+            op: z.enum(['set-text', 'check', 'uncheck', 'clear-check', 'delete', 'move', 'make-page', 'unpage', 'page-to-md', 'md-to-page',
+                'set-subtext', 'collapse', 'expand', 'indent', 'outdent', 'remove-image', 'move-image', 'remove-file', 'duplicate', 'split', 'merge', 'remove-canvas', 'paste']).describe('操作'),
+            text: T('set-text の新しい本文 / set-subtext のサブテキスト / paste の md（行ごとにノード）'),
+            index: z.number().int().min(0).describe('remove-image / move-image: 画像の位置（0 = 先頭 — fractal_get の images の順）').optional(),
+            to: z.number().int().min(0).describe('move-image: 動かした後の位置（0 = 先頭）').optional(),
+            offset: z.number().int().min(0).describe('split: text の何文字目で分けるか（0 = 先頭 — 前に空のノード）').optional(),
+            mdSource: P('paste: text を写した元の md の絶対パス（その md の画像・📎・サブページ・キャンバスを写す。省略 = ほかのアプリの文字の貼り付け）'),
             moveTo: T('move の基準ノード（id か本文、ルートは "root"）。toOut があるときは移動先の .out の中のノード'),
             position: NODE_POS,
             toOut: P('move: 別の .out（同じ note でも別の note でも可）の絶対パス'),
@@ -379,6 +389,29 @@ async function startServer() {
         },
         annotations: { destructiveHint: true },
     }, async (a) => json(await toolTree(a)));
+
+    // spec 20261216-0102-mcp-remaining-parity D2: .out の設定とマインドマップ（画面と同じ正典の関数だけを通す — ADR-0022）。書く tool なので
+    // 一番上の引数も strict（WRITE_TOOLS — fractal_canvas と同じ）
+    WRITE_TOOLS.add('fractal_outliner');
+    reg('fractal_outliner', {
+        description: [
+            'Outliner（.out）の設定とマインドマップを書く: 表示モード・タスクモード・完了を隠す・完了を Daily Notes へアーカイブ・ピン留めのタグ・検索のフォーカスモード・マインドマップ（レイアウト・ノードの色と形・グループ・関係線）。画面と同じ正典の関数を通るので、画面で同じ操作をしたのと同じ中身になる。詳しくは skill の references/outliner.md。',
+            'note = .out の絶対パス。ops は順に全部当てるか何も書かない（1 つでも失敗なら何も変えず error.opIndex。archive-completed が書く dailynotes.out・台帳も戻す）。一番上の欄・op の欄も綴りの違うものは断る。expectedHash に .out の contentHash。dryRun で書かずに結果だけ（contentHash は返さない）。返り値: results（op ごと）・refs（ref → グループ / 関係線の id）・settings（書いた後の viewMode・taskMode・taskScope・taskFilter・pinnedTags・searchFocusMode・mindmap）・contentHash。上限: ops 1000・文字の欄 1000 字・ピン留めのタグ 1000 個・グループ / 関係線 1 万。',
+            'op（欄）: view-mode（mode: outliner|database|mindmap — ファイルに書くだけ。開いている画面はそのモードに切り替わる）/ task-mode（on・scope: top（ルートのノードだけ — 既定は前の範囲）|all — ON は範囲のノードに未完了の checkbox を付けて完了を隠す・OFF は範囲の checkbox を外す）/ hide-completed（on — 完了を隠す）/ archive-completed（祖先がどれも完了でない完了のノードを子孫ごと dailynotes.out の今日の 年 → 月 → 日 のノードへ・#TASK #DONE を足す・page md・画像・添付も）/ search-focus（on — 検索で当たったノードと子だけ出す）',
+            '/ pin-tag（tag — # か @ で始まるタグはその形のまま・ほかは # を付ける。もうあれば足さない）/ edit-pinned-tag（tag か index・text — 空 "" で外す）/ unpin-tag（tag か index）/ move-pinned-tag（tag か index・to — 動かした後の位置）',
+            '/ mindmap-layout（layout: radial|right|left|balanced）/ node-style（nodes: [id か本文]・fill: #ffd1d1|#ffe8c2|#fff7b2|#d7f5c2|#c2e8ff|#e0d1ff|#ffd1f0|null（消す）・shape: rounded|rectangle|capsule|none）/ add-group（nodes・label・ref）/ rename-group（id か "$ref"・label — 空 "" で名前を消す）/ remove-group（id）/ add-relation（from・to（ノード）・ref）/ remove-relation（id）。',
+            '例 — タスクモードにして完了を隠し、#TODO をピン留め: ops [{op:"task-mode",on:true,scope:"top"},{op:"pin-tag",tag:"TODO"}]。マインドマップで 2 つを囲んで線でつなぐ: ops [{op:"view-mode",mode:"mindmap"},{op:"add-group",ref:"g",nodes:["案 A","案 B"],label:"候補"},{op:"add-relation",from:"案 A",to:"結論"}]。',
+            'エラーの code: CONFLICT（読んだ後に変わった — fractal_get で読み直す）/ NOT_FOUND / AMBIGUOUS（本文で指したノードが 2 つ以上 — candidates の id で）/ INVALID / OUTSIDE_NOTES。',
+        ].join('\n'),
+        inputSchema: {
+            note: noDash('パス').describe('.out の絶対パス'),
+            ops: outlinerOpsSchema.describe('順に当てる操作（全部通るか何も書かないか）'),
+            match: MATCH,
+            expectedHash: HASH('note（.out）'),
+            dryRun: DRY,
+        },
+        annotations: { destructiveHint: true },
+    }, async (a) => json(await toolOutliner(a)));
 
     // spec 20261215-1541-mcp-canvas-write D2 / D8: キャンバスの中身を書く（画面と同じ正典の関数だけを通す — ADR-0022）
     reg('fractal_canvas', {
