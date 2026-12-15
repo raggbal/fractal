@@ -209,8 +209,9 @@
     stroke-width: 2;
 }
 .canvas-item--shape .canvas-item-text { position: relative; text-align: center; max-width: 100%; }
-/* spec 20261207-1142-canvas-shapes-uml: 形ごとの描き方（canvas-render.js の shapeGeometry）— 縁だけ・点線・塗りの path と、
-   文字の入れ物（.canvas-shape-label — 形ごとの余白は canvas-render.js が付ける） */
+/* spec 20261207-1142-canvas-shapes-uml: 形ごとの描き方（正典 canvas-model.js の shapeGeometry — AI 用の絵 canvas-svg-render.js も同じ形）— 縁だけ・
+   点線・塗りの path と、文字の入れ物（.canvas-shape-label — 形ごとの余白は canvas-render.js が shapeGeometry の text を付ける）。
+   線の太さ・点線の間隔・中の色の割合は AI 用の絵（canvas-svg-render.js の shapePaths）にも同じ値がある（変えるときは両方） */
 .canvas-shape-path--line { fill: none; }
 .canvas-shape-path--dash { fill: none; stroke-width: 1.5; stroke-dasharray: 6 5; }
 .canvas-shape-path--solid { fill: var(--canvas-item-color); }
@@ -258,7 +259,7 @@
    すると中の範囲選択・下の item に届かなくなる）。
    中の色（spec 20261212-1730-canvas-zorder-step-frame-fill の 2026-12-13 の改め — D1）: 色を選んでいない既定のフレームも不透明 — 今までの既定の
    薄い灰色（#7f7f7f の 4% — 前の rgba(127, 127, 127, 0.04) を地の色に重ねたのと同じ見た目）を canvas の地の色と混ぜた色（重ねても混ざらない・
-   テーマで変わる。値は canvas-render.js の FRAME_DEFAULT_TINT / FRAME_DEFAULT_TINT_PERCENT — ミニマップ・md の中の絵と同じ）。.canvas-root の外
+   テーマで変わる。値は正典 canvas-model.js の FRAME_DEFAULT_TINT / FRAME_DEFAULT_TINT_PERCENT — ミニマップ・md の中の絵・AI 用の絵と同じ）。.canvas-root の外
    （--canvas-bg が無い）ではテーマの canvas の地の色 */
 .canvas-item--frame {
     border: 1.5px dashed var(--fr-color-border-strong, rgba(0, 0, 0, 0.3));
@@ -535,7 +536,8 @@
 /* ロックのレイヤーの線は当たらない（spec 20261207-1141-canvas-layers D5 — 非表示のレイヤーの線は描かない: canvas-render.js） */
 .canvas-edge--locked .canvas-edge-hit { pointer-events: none; }
 .canvas-edge--selected .canvas-edge-line { stroke: var(--canvas-accent); stroke-width: 3; }
-/* 線の太さ・種類（round2 D4 — g の data-width / data-style。canvas-render.js が正典 CanvasModel.edgeStroke で付ける）。
+/* 線の太さ・種類（round2 D4 — g の data-width / data-style。canvas-render.js が正典 CanvasModel.edgeStroke で付ける）。太さと間隔の値は
+   md の中の絵・AI 用の絵が使う正典 canvas-model.js の EDGE_STROKE_PX / edgeDashArray と同じ（試験 canvas-diagram-preview.spec.ts がそろっているか見る）。
    選んだ線は 1 太く。破線・点線の間隔は太さに合わせる（点線 = 長さ 0 の線 + 丸い端） */
 .canvas-edge[data-width="thin"] .canvas-edge-line { stroke-width: 1; }
 .canvas-edge[data-width="thick"] .canvas-edge-line { stroke-width: 4; }

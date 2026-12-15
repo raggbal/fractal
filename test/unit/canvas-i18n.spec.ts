@@ -24,6 +24,9 @@ const WEBVIEW_KEYS = Array.from(new Set([
     ...keysUsed('src/webview/canvas.js', /\bmsg\('(canvas[A-Za-z]+)'/g),
     ...keysUsed('src/webview/canvas-render.js', /\bmsgs\.(canvas[A-Za-z]+)/g),
     ...keysUsed('src/webview/canvas-render.js', /ctx\.messages\.(canvas[A-Za-z]+)/g),
+    // spec 20261215-2337-canvas-diagram D2: 画面と AI 用の絵が共通に使う正典（リンクカードの種類の名前）と AI 用の絵（canvas-svg-render — 英語の表で描く）
+    ...keysUsed('src/shared/canvas-model.js', /\bmsgs\.(canvas[A-Za-z]+)/g),
+    ...keysUsed('src/shared/canvas-svg-render.js', /\bmsgs\.(canvas[A-Za-z]+)/g),
     ...keysUsed('src/shared/notes-canvas-dispatcher.js', /\btmsg\('(canvas[A-Za-z]+)'/g),
     ...keysUsed('src/shared/notes-file-panel.js', /\bi18n\.(canvas[A-Za-z]+)/g),
     ...keysUsed('src/canvasProvider.ts', /\bmsgOr\('(canvas[A-Za-z]+)'/g),

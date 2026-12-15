@@ -5660,6 +5660,476 @@
         return n;
     }
 
+    // ── 描く形と色（spec 20261215-2337-canvas-diagram D2）──
+    //   画面の描画（webview の canvas-render.js — 図形の svg・形の見本・ミニマップ・md の中の止まった絵）と plugin の AI 用の絵（src/shared/
+    //   canvas-svg-render.js → resvg の PNG）が同じ形・線・矢じり・色・文字の置き場を使うよう、DOM に頼らない計算をここに置く（写しを作らない —
+    //   L-20261027-mcp-mirror-drift）。画面の見た目はここの値で決まる（変えると画面・md の中の絵・AI 用の絵が一緒に変わる）:
+    //   - 図形の形と文字の入れ物（shapeGeometry — spec 20261207-1142-canvas-shapes-uml D1 / D3 / D4。座標は item の箱の中 w × h の world px）
+    //   - 矢じりの形（headMarker / headMarkerId — 同 D5）・線の path（edgePathD — 正典 edgeGeometries の形から）・線のラベルの位置（edgeLabelPoint）・
+    //     線の太さと破線の間隔（EDGE_STROKE_PX / edgeDashArray — canvas.css の .canvas-edge と同じ値）
+    //   - 色: パレットの名前 / #rgb / #rrggbb を検査した hex にする（paletteHex — それ以外は null: 描く値に入れない）・フレームの線と中の色（frameColorHex —
+    //     spec 20261211-1911-canvas-frame-style-icon-frame D1）・地の色と混ぜた不透明な色（mixHex / frameFillMix / frameDefaultFillMix — spec
+    //     20261212-1730-canvas-zorder-step-frame-fill D1。CSS の color-mix(in srgb) と同じ式）
+    //   - ファイルのカードの種類とアイコン（fileKindOf / fileIcon — spec 20261207-0011-canvas-round2 D1）・リンクカードの種類の名前（linkKindLabel /
+    //     linkKindOfUrl）
+    //   - SVG の文字に入れる値（xmlSafe / escXmlText / escXmlAttr / svgNum）と、埋め込む画像の href の形（isSafeImageHref — base64 の画像の data URL
+    //     だけ）・文字を書記素に分ける（graphemeSpans — 絵文字・結合文字を割らない）
+
+    /** path の d・points に書く数（小数 2 桁 — 画面の svg・見本・ミニマップ・md の中の絵・AI 用の絵で同じ丸め） */
+    function pathNum(n) { return Math.round(n * 100) / 100; }
+
+    /** 角を丸めた四角の path（r = 0 なら角のある四角） */
+    function roundRectD(x, y, w, h, r) {
+        r = Math.max(0, Math.min(r, w / 2, h / 2));
+        if (!r) { return 'M' + pathNum(x) + ',' + pathNum(y) + 'H' + pathNum(x + w) + 'V' + pathNum(y + h) + 'H' + pathNum(x) + 'Z'; }
+        var a = 'A' + pathNum(r) + ',' + pathNum(r) + ' 0 0 1 ';
+        return 'M' + pathNum(x + r) + ',' + pathNum(y) + 'H' + pathNum(x + w - r) + a + pathNum(x + w) + ',' + pathNum(y + r) +
+            'V' + pathNum(y + h - r) + a + pathNum(x + w - r) + ',' + pathNum(y + h) + 'H' + pathNum(x + r) + a + pathNum(x) + ',' + pathNum(y + h - r) +
+            'V' + pathNum(y + r) + a + pathNum(x + r) + ',' + pathNum(y) + 'Z';
+    }
+
+    function ellipseD(cx, cy, rx, ry) {
+        rx = Math.max(0.5, rx); ry = Math.max(0.5, ry);
+        var a = 'A' + pathNum(rx) + ',' + pathNum(ry) + ' 0 1 0 ';
+        return 'M' + pathNum(cx - rx) + ',' + pathNum(cy) + a + pathNum(cx + rx) + ',' + pathNum(cy) + a + pathNum(cx - rx) + ',' + pathNum(cy) + 'Z';
+    }
+
+    function polyD(pts, open) {
+        return pts.map(function (p, i) { return (i ? 'L' : 'M') + pathNum(p[0]) + ',' + pathNum(p[1]); }).join('') + (open ? '' : 'Z');
+    }
+
+    /** 閉じた多角形の形（本体の svg は polygon で描く — d はミニマップ・見本の Path2D / path 用） */
+    function polyShape(pts, kind) {
+        return { d: polyD(pts), points: pts.map(function (p) { return pathNum(p[0]) + ',' + pathNum(p[1]); }).join(' '), kind: kind || 'body' };
+    }
+
+    /** 雲の形（100 × 60 の枠の中の 3 次ベジェ — 箱に合わせて伸ばす） */
+    var CLOUD_PATH = [[25, 55], ['C', 10, 55, 4, 41, 15, 34], ['C', 7, 21, 21, 10, 33, 15], ['C', 38, 3, 58, 2, 63, 14],
+        ['C', 75, 5, 93, 14, 87, 28], ['C', 99, 32, 97, 53, 83, 55]];
+
+    function cloudD(L, T, W, H) {
+        var X = function (x) { return pathNum(L + (x - 4) / 92 * W); }, Y = function (y) { return pathNum(T + (y - 4) / 53 * H); };
+        var d = 'M' + X(CLOUD_PATH[0][0]) + ',' + Y(CLOUD_PATH[0][1]);
+        for (var i = 1; i < CLOUD_PATH.length; i++) {
+            var c = CLOUD_PATH[i];
+            d += 'C' + X(c[1]) + ',' + Y(c[2]) + ' ' + X(c[3]) + ',' + Y(c[4]) + ' ' + X(c[5]) + ',' + Y(c[6]);
+        }
+        return d + 'Z';
+    }
+
+    /**
+     * 図形の形の描き方: { paths: [{ d, kind }], text: { l, t, r, b }（文字の入れ物の箱からの余白。null の辺は auto）, label }
+     *  kind: 'body'（地の色 + 縁）/ 'line'（縁だけ）/ 'dash'（点線）/ 'solid'（item の色で塗る）
+     *  label: 'inside'（真ん中）/ 'note'（左上から）/ 'class'（3 つの区画 — 文字の入れ物は箱いっぱい）/ 'lifeline'（名前の箱）/
+     *         'below'（箱の下の外）/ 'beside'（箱の右の外）
+     * 知らない形（新しい版が足した形 — 値は残す）は四角（D1 エッジケース）。opts.icon = 見本（文字の場所を空けない）
+     */
+    function shapeGeometry(shape, w, h, opts) {
+        var icon = !!(opts && opts.icon);
+        var L = 1, T = 1, W = Math.max(1, w - 2), H = Math.max(1, h - 2), R = L + W, B = T + H, cx = w / 2, cy = h / 2;
+        var P = function (d, kind) { return { d: d, kind: kind || 'body' }; };
+        var pad = { l: 8, t: 8, r: 8, b: 8 };
+        switch (shape) {
+            case 'rounded':
+                return { paths: [P(roundRectD(L, T, W, H, Math.min(18, Math.min(W, H) / 3)))], text: { l: 10, t: 8, r: 10, b: 8 }, label: 'inside' };
+            case 'ellipse':
+                return { paths: [P(ellipseD(cx, cy, W / 2, H / 2))], text: pad, label: 'inside' };
+            case 'uml-usecase':
+                return { paths: [P(ellipseD(cx, cy, W / 2, H / 2))], text: { l: w * 0.14, t: h * 0.14, r: w * 0.14, b: h * 0.14 }, label: 'inside' };
+            case 'diamond':
+                return { paths: [polyShape([[cx, T], [R, cy], [cx, B], [L, cy]])], text: pad, label: 'inside' };
+            case 'flow-decision':
+                return { paths: [polyShape([[cx, T], [R, cy], [cx, B], [L, cy]])], text: { l: w * 0.2, t: h * 0.22, r: w * 0.2, b: h * 0.22 }, label: 'inside' };
+            case 'triangle':
+                return { paths: [polyShape([[cx, T], [R, B], [L, B]])], text: { l: w * 0.22, t: h * 0.42, r: w * 0.22, b: 6 }, label: 'inside' };
+            case 'parallelogram': case 'flow-data': {
+                var sk = Math.min(W * 0.25, H * 0.6);
+                return { paths: [polyShape([[L + sk, T], [R, T], [R - sk, B], [L, B]])], text: { l: sk + 4, t: 6, r: sk + 4, b: 6 }, label: 'inside' };
+            }
+            case 'hexagon': {
+                var k = Math.min(W * 0.25, H * 0.5);
+                return { paths: [polyShape([[L + k, T], [R - k, T], [R, cy], [R - k, B], [L + k, B], [L, cy]])], text: { l: k, t: 6, r: k, b: 6 }, label: 'inside' };
+            }
+            case 'cylinder': case 'flow-database': {
+                var ry = Math.max(1, Math.min(H * 0.15, W * 0.25, 18)), rx = W / 2, ar = 'A' + pathNum(rx) + ',' + pathNum(ry) + ' 0 0 ';
+                return {
+                    paths: [
+                        P('M' + pathNum(L) + ',' + pathNum(T + ry) + ar + '1 ' + pathNum(R) + ',' + pathNum(T + ry) + 'V' + pathNum(B - ry) + ar + '1 ' + pathNum(L) + ',' + pathNum(B - ry) + 'Z'),
+                        P('M' + pathNum(L) + ',' + pathNum(T + ry) + ar + '0 ' + pathNum(R) + ',' + pathNum(T + ry), 'line')
+                    ],
+                    text: { l: 6, t: 2 * ry + 6, r: 6, b: ry + 4 }, label: 'inside'
+                };
+            }
+            case 'cloud':
+                return { paths: [P(cloudD(L, T, W, H))], text: { l: w * 0.18, t: h * 0.3, r: w * 0.18, b: h * 0.16 }, label: 'inside' };
+            case 'callout': {
+                var bb = T + H * 0.78, cr = Math.max(0, Math.min(10, W / 6, (bb - T) / 4)), ca = 'A' + pathNum(cr) + ',' + pathNum(cr) + ' 0 0 1 ';
+                var d = 'M' + pathNum(L + cr) + ',' + pathNum(T) + 'H' + pathNum(R - cr) + ca + pathNum(R) + ',' + pathNum(T + cr) + 'V' + pathNum(bb - cr) + ca + pathNum(R - cr) + ',' + pathNum(bb) +
+                    'H' + pathNum(L + W * 0.38) + 'L' + pathNum(L + W * 0.16) + ',' + pathNum(B) + 'L' + pathNum(L + W * 0.22) + ',' + pathNum(bb) +
+                    'H' + pathNum(L + cr) + ca + pathNum(L) + ',' + pathNum(bb - cr) + 'V' + pathNum(T + cr) + ca + pathNum(L + cr) + ',' + pathNum(T) + 'Z';
+                return { paths: [P(d)], text: { l: 8, t: 6, r: 8, b: h - bb + 6 }, label: 'inside' };
+            }
+            case 'flow-process':
+                return { paths: [P(roundRectD(L, T, W, H, 0))], text: pad, label: 'inside' };
+            case 'flow-terminator':
+                return { paths: [P(roundRectD(L, T, W, H, H / 2))], text: { l: Math.min(W / 2, H * 0.4), t: 6, r: Math.min(W / 2, H * 0.4), b: 6 }, label: 'inside' };
+            case 'flow-document': {
+                var a = Math.max(1, Math.min(H * 0.12, 14));
+                var dd = 'M' + pathNum(L) + ',' + pathNum(T) + 'H' + pathNum(R) + 'V' + pathNum(B - a) +
+                    'C' + pathNum(L + W * 0.75) + ',' + pathNum(B - a * 2.4) + ' ' + pathNum(L + W * 0.25) + ',' + pathNum(B + a * 0.3) + ' ' + pathNum(L) + ',' + pathNum(B - a) + 'Z';
+                return { paths: [P(dd)], text: { l: 8, t: 8, r: 8, b: a * 2 + 4 }, label: 'inside' };
+            }
+            case 'uml-class':
+                return { paths: [P(roundRectD(L, T, W, H, 0))], text: { l: 0, t: 0, r: 0, b: 0 }, label: 'class' };
+            case 'uml-interface': {
+                var ir = icon ? Math.min(W, H) / 2 : Math.max(3, Math.min(W, H * 0.62) / 2);
+                var icy = icon ? cy : T + ir;
+                return { paths: [P(ellipseD(cx, icy, ir, ir))], text: { l: 2, t: T + 2 * ir + 4, r: 2, b: 0 }, label: 'inside' };
+            }
+            case 'uml-actor': {
+                var fh = icon ? H : Math.max(16, H - 22), s = fh / 100;
+                if (60 * s > W) { s = W / 60; fh = 100 * s; }
+                var ox = cx - 30 * s, oy = T;
+                var X = function (x) { return ox + x * s; }, Y = function (y) { return oy + y * s; };
+                return {
+                    paths: [
+                        P(ellipseD(X(30), Y(12), 10 * s, 10 * s)),
+                        P(polyD([[X(30), Y(22)], [X(30), Y(60)]], true) + polyD([[X(8), Y(36)], [X(52), Y(36)]], true) +
+                            polyD([[X(10), Y(96)], [X(30), Y(60)], [X(50), Y(96)]], true), 'line')
+                    ],
+                    text: { l: -24, t: oy + fh + 2, r: -24, b: 0 }, label: 'inside'
+                };
+            }
+            case 'uml-component': {
+                var paths = [P(roundRectD(L, T, W, H, 0))];
+                if (W >= 40 && H >= 26) {
+                    var bx = R - 24, by = T + 6;
+                    paths.push(P(roundRectD(bx, by, 16, 14, 0)), P(roundRectD(bx - 4, by + 3, 8, 3, 0)), P(roundRectD(bx - 4, by + 8, 8, 3, 0)));
+                }
+                return { paths: paths, text: { l: 10, t: 10, r: 10, b: 10 }, label: 'inside' };
+            }
+            case 'uml-package': {
+                var tw = Math.min(W * 0.4, 90), th = Math.max(1, Math.min(18, H * 0.25));
+                return {
+                    paths: [P(polyD([[L, T + th], [L, T], [L + tw, T], [L + tw, T + th]])), P(roundRectD(L, T + th, W, H - th, 0))],
+                    text: { l: 8, t: th + 8, r: 8, b: 8 }, label: 'inside'
+                };
+            }
+            case 'uml-note': {
+                var f = Math.max(1, Math.min(16, W / 4, H / 4));
+                return {
+                    paths: [polyShape([[L, T], [R - f, T], [R, T + f], [R, B], [L, B]]), P(polyD([[R - f, T], [R - f, T + f], [R, T + f]], true), 'line')],
+                    text: { l: 10, t: 8, r: f + 4, b: 8 }, label: 'note'
+                };
+            }
+            case 'uml-lifeline': {
+                var hh = Math.min(opts && opts.lifelineHead ? opts.lifelineHead : LIFELINE_HEAD, h);
+                return {
+                    paths: [P(roundRectD(L, T, W, Math.max(1, hh - 2), 2)), P('M' + pathNum(cx) + ',' + pathNum(hh) + 'V' + pathNum(B), 'dash')],
+                    // 文字の入れ物 = 名前の箱いっぱい（押す・線を落とす所 — canvas.css。文字の余白は CSS の padding）
+                    text: { l: 0, t: 0, r: 0, b: h - hh }, label: 'lifeline'
+                };
+            }
+            case 'uml-activation':
+                return { paths: [P(roundRectD(L, T, W, H, 0))], text: { l: w + 6, t: 0, r: null, b: null }, label: 'beside' };
+            case 'uml-start':
+                return { paths: [P(ellipseD(cx, cy, Math.min(W, H) / 2, Math.min(W, H) / 2), 'solid')], text: { l: -40, t: h + 4, r: -40, b: null }, label: 'below' };
+            case 'uml-end': {
+                var er = Math.min(W, H) / 2;
+                return {
+                    paths: [P(ellipseD(cx, cy, er, er)), P(ellipseD(cx, cy, er * 0.58, er * 0.58), 'solid')],
+                    text: { l: -40, t: h + 4, r: -40, b: null }, label: 'below'
+                };
+            }
+            case 'uml-fork':
+                return { paths: [P(roundRectD(L, T, W, H, Math.min(2, H / 2)), 'solid')], text: { l: -40, t: h + 4, r: -40, b: null }, label: 'below' };
+            default:
+                // rect と知らない形: 角を少し丸めた四角（今までの四角と同じ見た目）
+                return { paths: [P(roundRectD(L, T, W, H, 4))], text: pad, label: 'inside' };
+        }
+    }
+
+    /**
+     * 線の矢じり（spec 20261207-1142-canvas-shapes-uml D5 — 正典 EDGE_ENDS の 'none' のほか）の marker の形。viewBox の中の d・先の点（refX / refY —
+     * 線の端に来る点）・線の太さごとの markerWidth / markerHeight（markerUnits = strokeWidth なので、太い線は小さく・細い線は大きくして、矢じりが
+     * 太さほどには大きく / 小さくならないようにする）。hollow = 白抜き（地の色で塗って下の線を隠し、縁は線の色 1.2）・ほかは線の色で塗る。
+     * 画面の id は prefix（ふつう）/ prefix-thin / prefix-thick（矢印は今までの canvas-arrow*）
+     */
+    var HEAD_MARKERS = {
+        arrow: { prefix: 'canvas-arrow', viewBox: '0 0 10 10', refX: '9', refY: '5', d: 'M0,0 L10,5 L0,10 z', hollow: false,
+            size: { thin: ['10', '10'], normal: ['8', '8'], thick: ['5', '5'] } },
+        triangle: { prefix: 'canvas-head-triangle', viewBox: '0 0 12 12', refX: '11', refY: '6', d: 'M1,1 L11,6 L1,11 z', hollow: true,
+            size: { thin: ['13', '13'], normal: ['10', '10'], thick: ['6.5', '6.5'] } },
+        diamond: { prefix: 'canvas-head-diamond', viewBox: '0 0 20 10', refX: '19', refY: '5', d: 'M1,5 L10,1 L19,5 L10,9 z', hollow: true,
+            size: { thin: ['20', '10'], normal: ['16', '8'], thick: ['10', '5'] } },
+        'diamond-filled': { prefix: 'canvas-head-diamond-filled', viewBox: '0 0 20 10', refX: '19', refY: '5', d: 'M1,5 L10,1 L19,5 L10,9 z', hollow: false,
+            size: { thin: ['20', '10'], normal: ['16', '8'], thick: ['10', '5'] } }
+    };
+    var HEAD_MARKER_KINDS = Object.keys(HEAD_MARKERS);
+    /** 白抜きの矢じりの縁の太さ（marker の viewBox の単位 — canvas.css の .canvas-head-hollow の stroke-width） */
+    var HEAD_HOLLOW_STROKE = 1.2;
+
+    /** 矢じりの形 kind の marker の形（写し — 知らない形は矢印。正典 edgeEnds は知らない値を既定に直して渡す） */
+    function headMarker(kind) {
+        var k = hasOwn(HEAD_MARKERS, kind) ? HEAD_MARKERS[kind] : HEAD_MARKERS.arrow;
+        return { prefix: k.prefix, viewBox: k.viewBox, refX: k.refX, refY: k.refY, d: k.d, hollow: k.hollow,
+            size: { thin: k.size.thin.slice(), normal: k.size.normal.slice(), thick: k.size.thick.slice() } };
+    }
+
+    /** 画面の矢じりの marker の id（形 kind × 線の太さ width — 'thin' / 'thick' のほかは ふつう） */
+    function headMarkerId(kind, width) {
+        var k = hasOwn(HEAD_MARKERS, kind) ? HEAD_MARKERS[kind] : HEAD_MARKERS.arrow;
+        return width === 'thin' || width === 'thick' ? k.prefix + '-' + width : k.prefix;
+    }
+
+    /** SVG の path の d（直線は M … L …、束の曲線は M … Q …、曲線は M … C …、折れ線は M … L … L …、手動の曲線は C の並び）— 正典 edgeGeometries の形 */
+    function edgePathD(geo) {
+        if (geo.kind === 'poly' && geo.pts && geo.pts.length) {
+            return geo.pts.map(function (p, i) { return (i ? 'L' : 'M') + p.x + ',' + p.y; }).join(' ');
+        }
+        if (geo.kind === 'cubic') {
+            return 'M' + geo.x1 + ',' + geo.y1 + ' C' + geo.c1x + ',' + geo.c1y + ' ' + geo.c2x + ',' + geo.c2y + ' ' + geo.x2 + ',' + geo.y2;
+        }
+        // spec 20261211-1925-canvas-line-bend-points: 手動の曲線（曲がり点をなめらかに通る 3 次ベジェの並び — kind 'spline'）
+        if (geo.kind === 'spline' && geo.segs && geo.segs.length) {
+            return 'M' + geo.x1 + ',' + geo.y1 + geo.segs.map(function (s) {
+                return ' C' + s.c1x + ',' + s.c1y + ' ' + s.c2x + ',' + s.c2y + ' ' + s.x2 + ',' + s.y2;
+            }).join('');
+        }
+        return geo.curved
+            ? 'M' + geo.x1 + ',' + geo.y1 + ' Q' + geo.cx + ',' + geo.cy + ' ' + geo.x2 + ',' + geo.y2
+            : 'M' + geo.x1 + ',' + geo.y1 + ' L' + geo.x2 + ',' + geo.y2;
+    }
+
+    /** 線のラベルの基準線を線の真ん中から上げる量（world px — ラベルは線のすぐ上・真ん中寄せ） */
+    var EDGE_LABEL_LIFT = 6;
+
+    /** 線のラベルを描く点（真ん中寄せの文字の基準線の真ん中 — 線の真ん中 mx, my の EDGE_LABEL_LIFT 上。束・曲線・折れ線は線の上の真ん中） */
+    function edgeLabelPoint(geo) {
+        return geo ? { x: geo.mx, y: geo.my - EDGE_LABEL_LIFT } : null;
+    }
+
+    /** 線の太さ（world px — canvas.css の .canvas-edge[data-width] の stroke-width と同じ値） */
+    var EDGE_STROKE_PX = { thin: 1, normal: 2, thick: 4 };
+    /** 破線・点線の間隔（canvas.css の .canvas-edge[data-style][data-width] の stroke-dasharray と同じ値 — 点線は長さ 0 の線 + 丸い端） */
+    var EDGE_DASH = { dashed: { thin: '6 4', normal: '8 6', thick: '14 9' }, dotted: { thin: '0 4', normal: '0 6', thick: '0 10' } };
+
+    /** 線の種類 style・太さ width の stroke-dasharray（実線は ''） */
+    function edgeDashArray(style, width) {
+        var d = hasOwn(EDGE_DASH, style) ? EDGE_DASH[style] : null;
+        if (!d) { return ''; }
+        return hasOwn(d, width) ? d[width] : d.normal;
+    }
+
+    /** 0〜255 を 2 桁の 16 進に */
+    function hex2(n) {
+        var v = Math.max(0, Math.min(255, Math.round(n)));
+        return (v < 16 ? '0' : '') + v.toString(16);
+    }
+
+    /** #rgb / #rrggbb の成分 { r, g, b }（0〜255。形が違えば null） */
+    function hexRgb(hex) {
+        var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex || ''));
+        if (!m) { return null; }
+        var h = m[1].length === 3 ? m[1].replace(/(.)/g, '$1$1') : m[1];
+        return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16) };
+    }
+
+    /**
+     * 色の欄の値（色名 — palette の name / #rgb / #rrggbb）を描く hex にする。それ以外（パレットに無い名前・CSS の式など）は null（描く値に入れない —
+     * 呼ぶ側は既定の色で描く）。palette = [{ name, hex }]（画面の NOTES_COLOR_PALETTE — 20 色）
+     */
+    function paletteHex(color, palette) {
+        if (!color) { return null; }
+        var c = String(color);
+        if (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(c)) { return c; }
+        var p = Array.isArray(palette) ? palette : [];
+        for (var i = 0; i < p.length; i++) { if (p[i] && p[i].name === c) { return p[i].hex; } }
+        return null;
+    }
+
+    /** 色（hex）を地の色（{ r, g, b }）と pct % で混ぜた不透明な色（#rrggbb — CSS の color-mix(in srgb, 色 pct%, 地) と同じ式）。形が違えば null */
+    function mixHex(hex, bg, pct) {
+        var c = hexRgb(hex);
+        if (!c || !bg) { return null; }
+        var a = pct / 100;
+        var mix = function (x, y) { return Math.round(x * a + y * (1 - a)); };
+        return '#' + hex2(mix(c.r, bg.r)) + hex2(mix(c.g, bg.g)) + hex2(mix(c.b, bg.b));
+    }
+
+    /**
+     * spec 20261212-1730-canvas-zorder-step-frame-fill D1（20261211-1911 D3 の改め）: フレームの中の「薄くした色」= 色を地の色と 12% で混ぜた
+     * 不透明な色（重なったフレームは手前のフレームの色だけが見え、混ざらない。白とは混ぜない — 暗いテーマでも地の色と混ぜる）
+     */
+    var FRAME_TINT_PERCENT = 12;
+    /**
+     * spec 20261212-1730 の 2026-12-13 の改め（D1）: 色を選んでいない（既定の）フレームの中も不透明 — 今までの既定の薄い灰色（#7f7f7f の 4% —
+     * 地の色の上に重ねたのと同じ見た目）を地の色と混ぜた色。画面は canvas.css の .canvas-item--frame（同じ値の color-mix）
+     */
+    var FRAME_DEFAULT_TINT = '#7f7f7f';
+    var FRAME_DEFAULT_TINT_PERCENT = 4;
+
+    /** フレームの中の色: 色（hex）を地の色（{ r, g, b }）と pct %（省略 = FRAME_TINT_PERCENT）で混ぜた不透明な色（#rrggbb）。形が違えば null */
+    function frameFillMix(hex, bg, pct) {
+        return mixHex(hex, bg, typeof pct === 'number' ? pct : FRAME_TINT_PERCENT);
+    }
+
+    /** 既定のフレーム（中の色を選んでいない）の中の色 = 既定の薄い灰色を地の色（{ r, g, b }）と混ぜた不透明な色（#rrggbb） */
+    function frameDefaultFillMix(bg) {
+        return mixHex(FRAME_DEFAULT_TINT, bg, FRAME_DEFAULT_TINT_PERCENT);
+    }
+
+    /**
+     * spec 20261211-1911-canvas-frame-style-icon-frame D1: フレームの線・中の描く色（v = frameStyle の stroke / fill）。'none' は 'none'（線なし /
+     * 透明）、hex にできれば hex。色名の形でもこのパレットに無い名前（新しい版の色名）は、その欄が無いのと同じにまとめての color の色（frameStyle の
+     * 決まり — 知らない値は color へ）、それもパレットに無ければ null（= 既定の色）。palette = paletteHex と同じ
+     */
+    function frameColorHex(v, it, palette) {
+        if (v === 'none') { return 'none'; }
+        return paletteHex(v, palette) || (it ? paletteHex(frameColorValue(it.color, false), palette) : null);
+    }
+
+    /** 拡張子 → ファイルのカードのアイコンの種類（無い・知らない拡張子は 'file'） */
+    var FILE_KIND_BY_EXT = {
+        pdf: 'pdf',
+        doc: 'doc', docx: 'doc', odt: 'doc', rtf: 'doc', pages: 'doc',
+        xls: 'sheet', xlsx: 'sheet', xlsm: 'sheet', csv: 'sheet', tsv: 'sheet', ods: 'sheet', numbers: 'sheet',
+        ppt: 'slides', pptx: 'slides', odp: 'slides', key: 'slides',
+        zip: 'archive', gz: 'archive', tgz: 'archive', tar: 'archive', '7z': 'archive', rar: 'archive', bz2: 'archive', xz: 'archive',
+        mp3: 'audio', wav: 'audio', m4a: 'audio', aac: 'audio', flac: 'audio', ogg: 'audio',
+        mp4: 'video', mov: 'video', m4v: 'video', avi: 'video', mkv: 'video', webm: 'video',
+        png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', bmp: 'image', heic: 'image', tif: 'image', tiff: 'image', avif: 'image',
+        txt: 'text', md: 'text', markdown: 'text', log: 'text',
+        json: 'code', js: 'code', ts: 'code', html: 'code', htm: 'code', css: 'code', xml: 'code', yml: 'code', yaml: 'code', py: 'code', sh: 'code', sql: 'code'
+    };
+
+    /** アイコン（Lucide の outline と同じ描き方: 24 の枠・線 2・丸い端 — webview の canvas.js の ICONS と同じ形）。[tag, attrs] の並び */
+    var FILE_PAGE = [['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }], ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }]];
+    var FILE_LINES = [['path', { d: 'M10 9H8' }], ['path', { d: 'M16 13H8' }], ['path', { d: 'M16 17H8' }]];
+    var FILE_ICONS = {
+        file: FILE_PAGE,
+        pdf: FILE_PAGE.concat(FILE_LINES),
+        doc: FILE_PAGE.concat(FILE_LINES),
+        text: FILE_PAGE.concat(FILE_LINES),
+        sheet: FILE_PAGE.concat([['path', { d: 'M8 13h2' }], ['path', { d: 'M14 13h2' }], ['path', { d: 'M8 17h2' }], ['path', { d: 'M14 17h2' }]]),
+        slides: [['path', { d: 'M2 3h20' }], ['path', { d: 'M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3' }], ['path', { d: 'm7 21 5-5 5 5' }]],
+        archive: FILE_PAGE.concat([['path', { d: 'M10 7h1' }], ['path', { d: 'M10 10h1' }], ['path', { d: 'M10 13h1' }], ['rect', { x: '9', y: '16', width: '3', height: '3', rx: '1' }]]),
+        audio: [['path', { d: 'M9 18V5l12-2v13' }], ['circle', { cx: '6', cy: '18', r: '3' }], ['circle', { cx: '18', cy: '16', r: '3' }]],
+        video: [['path', { d: 'm16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5' }], ['rect', { x: '2', y: '6', width: '14', height: '12', rx: '2' }]],
+        image: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }], ['circle', { cx: '9', cy: '9', r: '2' }], ['path', { d: 'm21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21' }]],
+        code: FILE_PAGE.concat([['path', { d: 'm10 13-2 2 2 2' }], ['path', { d: 'm14 17 2-2-2-2' }]])
+    };
+
+    /** ファイル名の拡張子（小文字・点なし。無ければ ''。先頭の点だけの名前 .env は拡張子なし） */
+    function fileExtOf(name) {
+        var base = srcBaseName(name);
+        var dot = base.lastIndexOf('.');
+        return dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase() : '';
+    }
+
+    /** ファイル名 → アイコンの種類（FILE_ICONS のキー） */
+    function fileKindOf(name) {
+        var ext = fileExtOf(name);
+        return hasOwn(FILE_KIND_BY_EXT, ext) ? FILE_KIND_BY_EXT[ext] : 'file';
+    }
+
+    /** アイコンの種類 kind の形（写し — [tag, attrs] の並び。知らない種類は 'file'） */
+    function fileIcon(kind) {
+        return (hasOwn(FILE_ICONS, kind) ? FILE_ICONS[kind] : FILE_ICONS.file).map(function (p) { return [p[0], clone(p[1])]; });
+    }
+
+    /** バイト数を人の読む大きさに（1024 区切り。1 KB からは小数 1 桁）。数でなければ '' */
+    function formatFileSize(bytes) {
+        var n = typeof bytes === 'number' ? bytes : NaN;
+        if (!isFinite(n) || n < 0) { return ''; }
+        if (n < 1024) { return Math.floor(n) + ' B'; }
+        var units = ['KB', 'MB', 'GB', 'TB'], v = n / 1024, i = 0;
+        while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+        return v.toFixed(1) + ' ' + units[i];
+    }
+
+    /** リンクカードの種類の名前（msgs = webview の i18n の表 — 無いキーは英語） */
+    function linkKindLabel(kind, msgs) {
+        msgs = msgs || {};
+        if (kind === 'md') { return msgs.canvasLinkKindMd || 'Markdown'; }
+        if (kind === 'out') { return msgs.canvasLinkKindOut || 'Outliner'; }
+        if (kind === 'node') { return msgs.canvasLinkKindNode || 'Node'; }
+        if (kind === 'page') { return msgs.canvasLinkKindPage || 'Page'; }
+        if (kind === 'file') { return msgs.canvasLinkKindFile || 'File'; }
+        if (kind === 'canvas') { return msgs.canvasLinkKindCanvas || 'Canvas'; }
+        return msgs.canvasLinkKindLink || 'Link';
+    }
+
+    /** リンクカードの種類（fractal:// の形から — 題を引けないとき。解けなければ ''） */
+    function linkKindOfUrl(url) {
+        var u = str(url);
+        if (!/^fractal:\/\/note\//.test(u)) { return ''; }
+        if (/\/page\/[^/?]+$/.test(u)) { return 'page'; }
+        var m = /^fractal:\/\/note\/[^/]+\/(md|file|canvas)\/[^/?]+$/.exec(u);
+        if (m) { return m[1]; }
+        if (/^fractal:\/\/note\/[^/]+\/[^/]+\/[^/?]+$/.test(u)) { return 'node'; }
+        return /^fractal:\/\/note\/[^/]+\/[^/?]+$/.test(u) ? 'out' : '';
+    }
+
+    /** XML の文字にできないもの（制御文字・対になっていないサロゲート・U+FFFE / U+FFFF）を落とす */
+    function xmlSafe(v) {
+        var s = String(v === undefined || v === null ? '' : v);
+        if (!/[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/.test(s)) { return s; }
+        var out = '';
+        for (var i = 0; i < s.length; i++) {
+            var c = s.charCodeAt(i);
+            if (c >= 0xD800 && c <= 0xDBFF) {
+                var d = s.charCodeAt(i + 1);
+                if (d >= 0xDC00 && d <= 0xDFFF) { out += s.charAt(i) + s.charAt(i + 1); i++; }
+                continue;
+            }
+            if (c >= 0xDC00 && c <= 0xDFFF) { continue; }
+            if ((c < 0x20 && c !== 0x09 && c !== 0x0A && c !== 0x0D) || c === 0xFFFE || c === 0xFFFF) { continue; }
+            out += s.charAt(i);
+        }
+        return out;
+    }
+
+    /** SVG（XML）の文字の中身に入れる形（XML にできない文字を落として & < > をエスケープ） */
+    function escXmlText(v) { return xmlSafe(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+    /** SVG（XML）の属性の値に入れる形（" もエスケープ・タブと改行は空白に） */
+    function escXmlAttr(v) { return escXmlText(v).replace(/"/g, '&quot;').replace(/[\t\n\r]/g, ' '); }
+
+    /** 数を SVG に書く形（小数 2 桁・-0 は 0・数でなければ 0） */
+    function svgNum(n) {
+        var v = Math.round(Number(n) * 100) / 100;
+        return isFinite(v) && v !== 0 ? String(v) : '0';
+    }
+
+    /**
+     * 埋め込む画像の href の形（全体 — base64 の画像の data URL だけ。属性のまま href="…" に入れる — 引用符・< を通さない）。中身から来る値・host の
+     * 返事は描く前にこれで確かめる（保存した SVG はブラウザで開くと script が動く文書）
+     */
+    var SAFE_IMAGE_HREF = /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+\/]*={0,2}$/i;
+    function isSafeImageHref(v) { return typeof v === 'string' && SAFE_IMAGE_HREF.test(v); }
+
+    var _graphemeSegmenter = null;
+
+    /** 文字を書記素（絵文字・結合文字を割らない）ごとに: [{ i, j, s }]（Intl.Segmenter が無ければコードポイントごと） */
+    function graphemeSpans(text) {
+        var out = [];
+        var t = str(text);
+        if (_graphemeSegmenter === null) {
+            try { _graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : false; } catch (e) { _graphemeSegmenter = false; }
+        }
+        if (_graphemeSegmenter) {
+            var it = _graphemeSegmenter.segment(t)[Symbol.iterator]();
+            for (var r = it.next(); !r.done; r = it.next()) { out.push({ i: r.value.index, j: r.value.index + r.value.segment.length, s: r.value.segment }); }
+            return out;
+        }
+        for (var i = 0; i < t.length; i++) {
+            var c = t.charCodeAt(i), n = c >= 0xD800 && c <= 0xDBFF && i + 1 < t.length ? 2 : 1;
+            out.push({ i: i, j: i + n, s: t.substr(i, n) });
+            i += n - 1;
+        }
+        return out;
+    }
+
     var _api = {
         CURRENT_VERSION: CURRENT_VERSION,
         BASE_VERSION: BASE_VERSION,
@@ -5877,7 +6347,41 @@
         listUnknownSrcsLoose: listUnknownSrcsLoose,
         hashText: hashText,
         rewriteImageSrcs: rewriteImageSrcs,
-        rewriteFileSrcs: rewriteFileSrcs
+        rewriteFileSrcs: rewriteFileSrcs,
+        // spec 20261215-2337-canvas-diagram D2: 描く形と色（画面の canvas-render・md の中の絵・AI 用の絵 canvas-svg-render が同じ計算を使う — DOM に頼らない）
+        shapeGeometry: shapeGeometry,
+        HEAD_MARKER_KINDS: HEAD_MARKER_KINDS.slice(),
+        HEAD_HOLLOW_STROKE: HEAD_HOLLOW_STROKE,
+        headMarker: headMarker,
+        headMarkerId: headMarkerId,
+        edgePathD: edgePathD,
+        EDGE_LABEL_LIFT: EDGE_LABEL_LIFT,
+        edgeLabelPoint: edgeLabelPoint,
+        EDGE_STROKE_PX: { thin: EDGE_STROKE_PX.thin, normal: EDGE_STROKE_PX.normal, thick: EDGE_STROKE_PX.thick },
+        edgeDashArray: edgeDashArray,
+        hex2: hex2,
+        hexRgb: hexRgb,
+        paletteHex: paletteHex,
+        mixHex: mixHex,
+        FRAME_TINT_PERCENT: FRAME_TINT_PERCENT,
+        FRAME_DEFAULT_TINT: FRAME_DEFAULT_TINT,
+        FRAME_DEFAULT_TINT_PERCENT: FRAME_DEFAULT_TINT_PERCENT,
+        frameFillMix: frameFillMix,
+        frameDefaultFillMix: frameDefaultFillMix,
+        frameColorHex: frameColorHex,
+        srcBaseName: srcBaseName,
+        fileExtOf: fileExtOf,
+        fileKindOf: fileKindOf,
+        fileIcon: fileIcon,
+        formatFileSize: formatFileSize,
+        linkKindLabel: linkKindLabel,
+        linkKindOfUrl: linkKindOfUrl,
+        xmlSafe: xmlSafe,
+        escXmlText: escXmlText,
+        escXmlAttr: escXmlAttr,
+        svgNum: svgNum,
+        isSafeImageHref: isSafeImageHref,
+        graphemeSpans: graphemeSpans
     };
 
     // CommonJS + global 両対応（webview では window.CanvasModel として使用）

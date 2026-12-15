@@ -17,7 +17,9 @@
  *   out/shared/md-h1-utils.js（`tsc -p tsconfig.shared-emit.json`）が要る。npm run compile がその順で呼ぶ。
  *   md-h1-utils.js が require する out/shared の CJS の正典（markdown-link-parser.js 等）は、この build が
  *   scripts/copy-webview.js で写してから bundle する
- * - server-src/node_modules が無ければ server-src で npm ci する（lockfile どおり）
+ * - server-src/node_modules が無い（SDK・resvg の wasm が無い）なら server-src で npm ci する（lockfile どおり）
+ * - esbuild の設定は bundle-options.mjs（試験も同じ形で bundle する）。resvg の wasm（AI 用の絵 — spec 20261215-2337-canvas-diagram D2・
+ *   @resvg/resvg-wasm は MPL-2.0: ライセンスの写しは plugin/licenses/resvg-MPL-2.0.txt）を plugin/server/vendor/resvg.wasm へ写す
  *
  * 使い方: node agent-capability/server-src/build.mjs（npm run build:mcp）
  */
@@ -26,6 +28,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { mcpBundleOptions, RESVG_WASM } from './bundle-options.mjs';
 
 const MCP_DIR = path.dirname(fileURLToPath(import.meta.url));   // agent-capability/server-src
 const ROOT = path.resolve(MCP_DIR, '..', '..');
@@ -36,9 +39,9 @@ const require = createRequire(import.meta.url);
 
 function log(msg) { console.log(`[mcp-build] ${msg}`); }
 
-// 1. MCP の依存（SDK / zod）
-if (!fs.existsSync(path.join(MCP_DIR, 'node_modules', '@modelcontextprotocol', 'sdk'))) {
-    log('server-src/node_modules が無いので npm ci します');
+// 1. MCP の依存（SDK / zod / resvg の wasm）
+if (!fs.existsSync(path.join(MCP_DIR, 'node_modules', '@modelcontextprotocol', 'sdk')) || !fs.existsSync(RESVG_WASM.src)) {
+    log('server-src/node_modules が無い・足りない（lockfile の依存）ので npm ci します');
     execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['ci', '--no-audit', '--no-fund'], { cwd: MCP_DIR, stdio: 'inherit' });
 }
 
@@ -59,28 +62,7 @@ execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'copy-webview.js')], 
 const esbuild = require(require.resolve('esbuild', { paths: [ROOT] }));
 fs.rmSync(OUT_DIR, { recursive: true, force: true });   // 前の build の残り（消した vendor など）を持ち越さない
 fs.mkdirSync(OUT_DIR, { recursive: true });
-await esbuild.build({
-    entryPoints: [path.join(MCP_DIR, 'src', 'server.mjs')],
-    outfile: OUT,
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node18',
-    external: ['vscode', 'pdfjs-dist', 'pdfjs-dist/*'],
-    loader: { '.md': 'text' },
-    nodePaths: [path.join(MCP_DIR, 'node_modules')],
-    banner: {
-        js: [
-            '// 生成物: node agent-capability/server-src/build.mjs（npm run compile）。直接編集しない。ソースは agent-capability/server-src と src/shared。',
-            'import { createRequire as __fractalCreateRequire } from "node:module";',
-            'const require = __fractalCreateRequire(import.meta.url);',
-            'globalThis.__FRACTAL_MCP_BUNDLE__ = true;',
-        ].join('\n'),
-    },
-    legalComments: 'none',
-    logLevel: 'warning',
-    charset: 'utf8',
-});
+await esbuild.build(mcpBundleOptions(path.join(MCP_DIR, 'src', 'server.mjs'), OUT));
 
 // 5. pdfjs の vendor（PDF の中身検索）を plugin/server/vendor へ
 const vendorSrc = path.join(MCP_DIR, 'vendor', 'pdfjs-bundle.cjs');
@@ -90,6 +72,10 @@ if (fs.existsSync(vendorSrc)) {
 } else {
     log('warning: server-src/vendor/pdfjs-bundle.cjs が無いので PDF の中身検索は pdf_unavailable になります（npm run build:pdfjs-vendor）');
 }
+
+// 6. resvg の wasm（AI 用の絵の PNG — src/canvas-png.ts が bundle の隣の vendor/resvg.wasm を読む）
+fs.mkdirSync(path.join(OUT_DIR, 'vendor'), { recursive: true });
+fs.copyFileSync(RESVG_WASM.src, path.join(OUT_DIR, 'vendor', RESVG_WASM.vendorName));
 fs.chmodSync(OUT, 0o755);
 const kb = (fs.statSync(OUT).size / 1024).toFixed(0);
 log(`plugin/server/server.mjs: ${kb} KB`);
