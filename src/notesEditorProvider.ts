@@ -20,16 +20,18 @@ import {
     FolderMoveDeps, folderViewMoveIn, folderViewMoveToTree, folderViewMoveIntoMd, folderViewMoveIntoMdBatch, folderViewMoveFromMd,
     folderViewMoveToTreeBatch, folderViewMoveInBatch, runPlatformBatch, BatchOutcome, TreeBatchItem, TreeBatchKind, assertNeverKind,
     attachMdLinksToMdBatch, importMdLinksIntoOutBatch, importMdLinksIntoOutItemBatch, linkMdLinksIntoMdItemBatch,
-    folderViewMoveFromMdBatch, normalizeMdLinkBatch, outlinerCutCanMoveToMd, cutClipNodesForOut, buildExportNodesFromClipNodes,
+    folderViewMoveFromMdBatch, outlinerCutCanMoveToMd, cutClipNodesForOut, buildExportNodesFromClipNodes,
     normalizeTreeClipItems, pasteTreeClipIntoEditor, treeMdItemToMdEditor, pasteTreeClipIntoTree, pasteTreeClipIntoCanvas, pasteMdClipToTree, pasteMdClipToFolderView,
     pasteOutlinerClipToTree, folderViewCopyAcrossLinks,
     // spec 20261208-1235-canvas-as-attachment: キャンバスを md のサブページ・ノードのページと同じ道で動かす・開く
-    treeCanvasItemToMdEditor, treeCanvasLinkIntoMd, treeCanvasImportIntoOut, registerCanvasFromMdLinkCore,
+    treeCanvasLinkIntoMd, treeCanvasImportIntoOut,
     resolveCanvasOpenTarget, openCanvasTarget,
     // CAA-AC-4 mixed-drop: ツリーの項目の複数件 → 開いている outliner（D&D・clipboard）= 1 本の dropFilesResult
     importTreeItemsIntoOutBatch, pasteTreeClipIntoOut,
 } from './shared/notes-message-handler';
-import { isCanvasLinkUrl, canvasLinkTargetForMenu, duplicateCanvasLinkTarget, nodeCanvasIdOf } from './shared/canvas-attachment';
+// spec 20261216-0102-mcp-remaining-parity D1: md のリンク → ツリー・ツリーの項目 → md の editor の正典（MCP の fractal_attach relink も同じ関数）
+import { registerSubpageFromMdCore, registerMdLinksToTreeBatch, treeItemToMdEditor as treeItemToMdEditorCore } from './shared/notes-message-handler';
+import { isCanvasLinkUrl, canvasLinkTargetForMenu, nodeCanvasIdOf } from './shared/canvas-attachment';
 import { getNotesWebviewContent } from './notesWebviewContent';
 import { getNotesMigrationGateContent } from './notesMigrationGate';
 import { t, getWebviewMessages, initLocale } from './i18n/messages';
@@ -74,11 +76,10 @@ import { processDropFilesImport, processDropVscodeUrisImport, createDropImportHa
 import { DropStreamHost } from './shared/drop-stream-host';
 import { parseDataUrl, mimeToExt } from './shared/data-url-image-extractor';
 import { safeResolveUnderDir, safeResolveUnderFolderRoot } from './shared/path-safety';
-import { removeMdAnchorAndEcho } from './shared/md-anchor-remove';
 import { linkedfdRootsOf, crossesLinkedfdBoundary } from './shared/linkedfd-boundary';
 import { dbLinkUrlOf } from './shared/outliner-dblink-host';
 import { onRelationsChanged, scheduleMissingRefresh } from './shared/outline-relations-host';
-import { transferMdWithAssets, noteCoords, mdCoords, makeTransferCoords, copyMdPasteAssets, generateUniqueFileNamePreserving, copyFileEntity, HtmlAssetOutcome } from './shared/paste-asset-handler';
+import { transferMdWithAssets, mdCoords, makeTransferCoords, copyMdPasteAssets, generateUniqueFileNamePreserving, copyFileEntity, HtmlAssetOutcome } from './shared/paste-asset-handler';
 import { isHtmlFileName, htmlDestForNote } from './shared/html-asset-transfer';
 import { notifyHtmlAssetResults, notifyDropWithoutPath, queueHtmlAssetResults, queueDropWithoutPath } from './shared/html-asset-notify';
 import { htmlEmbedAllowUris } from './fileViewerContent';
@@ -99,7 +100,9 @@ import { runExportMdToPdf, PdfPanelLike } from './shared/pdf-export-host';
 import { resolveImagesDirForMd, resolveFilesDirForMd, resolvePagesDir, resolvePageFilePath, resolveImagesDir, resolveFilesDir, resolveMdFilesDir } from './shared/flat-layout';
 import { DrawioWatcherRegistry, extractDrawioReferences, createDrawioFileWatcher } from './shared/drawioWatcher';
 import { copyImageToClipboard, openImageInNewTab } from './shared/image-clipboard';
-import { buildPlaceholderDrawioSvg, buildUniqueDrawioName } from './shared/drawioTemplate';
+import { buildUniqueDrawioName } from './shared/drawioTemplate';
+// spec 20261216-0102-mcp-remaining-parity D1: md のリンクの Duplicate・draw.io のひな形の正典（MCP の fractal_attach も同じ関数）
+import { duplicateMdLinkEntity, createPlaceholderDrawio } from './shared/md-link-ops';
 import { getCurrentTheme } from './shared/vscode-settings-provider';
 import { moveSubtreeToOtherOut, OutDoc } from './shared/out-node-move';
 import { importMdItemIntoOutCore, importOutPageNodeAsMdCore, moveOutNodesIntoOtherOutCore, readOutForRewrite } from './shared/notes-ops-core';
@@ -2527,19 +2530,10 @@ export class NotesEditorProvider {
         // asBlock = 複数件のとき（subpage を 1 行 1 リンクにする）。md の実体は台帳から引く（treeMdItemToMdEditor）
         // （outliner 宛ての 1 件分は CAA-AC-4 mixed-drop から notes-message-handler の treeItemDropResultIntoOut — D&D の batch と clipboard が
         //  同じ関数を回し、結果を 1 本の dropFilesResult にまとめる: importTreeItemsIntoOutBatch / pasteTreeClipIntoOut）
-        const treeItemToMdEditor = (it: TreeBatchItem, sidePanelFilePath: string | null, senderRef: NotesSender, keepSource?: boolean, asBlock?: boolean) => {
-            switch (it.kind) {
-                case 'md': return treeMdItemToMdEditor(
-                    fileManager,
-                    { postMessage: (m: unknown) => panel.webview.postMessage(m) },
-                    it.id, sidePanelFilePath ?? fileManager.getCurrentFilePath() ?? '', keepSource, asBlock);
-                case 'file': return treeFileAttachToMdEditor(fileManager, senderRef, it.id, sidePanelFilePath, keepSource);
-                case 'folder': return { ok: false, reason: 'kind_unsupported' };
-                // spec 20261208-1235-canvas-as-attachment D8: キャンバス = md のキャンバス（同じ note = 移動 / 別の note・linkedfd = 複製してツリーは残す）
-                case 'canvas': return treeCanvasItemToMdEditor(fileManager, senderRef, it.id, sidePanelFilePath ?? fileManager.getCurrentFilePath() ?? '', keepSource, asBlock);
-                default: return assertNeverKind(it);
-            }
-        };
+        // 種類ごとの振り分けは正典 notes-message-handler.treeItemToMdEditor（MCP の fractal_attach relink も同じ関数 — spec 20261216-0102-mcp-remaining-parity）。
+        // md の subpage のリンクは panel へ直に送る（前と同じ）
+        const treeItemToMdEditor = (it: TreeBatchItem, sidePanelFilePath: string | null, senderRef: NotesSender, keepSource?: boolean, asBlock?: boolean) =>
+            treeItemToMdEditorCore(fileManager, senderRef, it, sidePanelFilePath, keepSource, asBlock, { postMessage: (m: unknown) => panel.webview.postMessage(m) });
 
         const platform: NotesPlatformActions = {
             openExternalLink: (href: string) => {
@@ -3115,44 +3109,24 @@ export class NotesEditorProvider {
             // 実体複製は DuplicationCore（duplicateMdEntity / duplicateFileEntity — ADRL-0078・uniquify 正典）。
             // clamp は copyLinkPath と同一 base。応答は destination echo back（FR-PDB と同じ規律）。
             duplicateLinkEntity: async (href: string, kind: string, mdFilePath: string, destination: string | undefined, _senderRef: NotesSender) => {
-                // eslint-disable-next-line @typescript-eslint/no-var-requires
-                const { resolveLinkTargetUnder } = require('./shared/path-safety');
-                // eslint-disable-next-line @typescript-eslint/no-var-requires
-                const { duplicateMdEntity, duplicateFileEntity } = require('./shared/paste-asset-handler');
-                const mdDir = path.dirname(mdFilePath);
                 // spec 20261119-1746 N24: 複製した HTML（📎 の HTML・subpage の 📎 の HTML）の参照先の結果を 1 回知らせる
                 const dupHtml: HtmlAssetOutcome[] = [];
                 try {
-                    // spec 20261208-1235-canvas-as-attachment（レビュー F7）: md の中のキャンバスは新しい id で写す（画像・ファイルも — md の
-                    // サブページの Duplicate と同じく Cmd+C → Cmd+V と同じ実体の写し）。webview が元のカードの直下に入れる
+                    // 実体の複製は正典 md-link-ops.duplicateMdLinkEntity（MCP の fractal_attach duplicate-link と同じ関数 — spec 20261216-0102-mcp-remaining-parity）。
+                    // キャンバスは新しい id で写す（spec 20261208-1235 レビュー F7）。webview が元のリンクの直下に入れる
+                    const r = duplicateMdLinkEntity(fileManager.getMainFolderPath(), mdFilePath, href, kind, { htmlResults: dupHtml });
+                    if (!r) { vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe')); return; }
                     if (kind === 'canvas') {
-                        const cd = duplicateCanvasLinkTarget(mdFilePath, href, fileManager.getMainFolderPath());
-                        if (!cd) { vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe')); return; }
-                        panel.webview.postMessage({ type: 'duplicateLinkEntityResult', newHref: cd.newHref, kind, destination });
+                        panel.webview.postMessage({ type: 'duplicateLinkEntityResult', newHref: r.newHref, kind, destination });
                         return;
                     }
                     if (kind === 'file') {
-                        const filesDir = resolveFilesDirForMd(mdFilePath);
-                        const abs = resolveLinkTargetUnder(filesDir, mdFilePath, href);
-                        if (!abs || !fs.existsSync(abs)) {
-                            vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe'));
-                            return;
-                        }
-                        const newName = duplicateFileEntity(path.dirname(abs), path.basename(abs), { htmlResults: dupHtml });
-                        const newHref = path.relative(mdDir, path.join(path.dirname(abs), newName)).replace(/\\/g, '/');
                         panel.webview.postMessage({
-                            type: 'duplicateLinkEntityResult', newHref, newFileName: newName, kind, destination
+                            type: 'duplicateLinkEntityResult', newHref: r.newHref, newFileName: r.newFileName, kind, destination
                         });
                     } else {
-                        const abs = resolveLinkTargetUnder(fileManager.getMainFolderPath(), mdFilePath, href);
-                        if (!abs || !fs.existsSync(abs)) {
-                            vscode.window.showWarningMessage(t('fileNotFoundOrUnsafe'));
-                            return;
-                        }
-                        const r = duplicateMdEntity(abs, fileManager.getMainFolderPath(), { htmlResults: dupHtml });
-                        const newHref = path.relative(mdDir, r.newMdPath).replace(/\\/g, '/');
                         panel.webview.postMessage({
-                            type: 'duplicateLinkEntityResult', newHref, newStem: r.newStem, kind, destination
+                            type: 'duplicateLinkEntityResult', newHref: r.newHref, newStem: r.newStem, kind, destination
                         });
                     }
                     notifyHtmlAssetResults(dupHtml);
@@ -3947,12 +3921,9 @@ export class NotesEditorProvider {
                 const filesDir = fromSidePanel
                     ? resolveFilesDirForMd(sidePanelFilePath)
                     : fileManager.getMdFilesDirPath();
-                if (!fs.existsSync(filesDir)) fs.mkdirSync(filesDir, { recursive: true });
-
-                const destFileName = buildUniqueDrawioName('diagram.drawio.svg', (n) => fs.existsSync(path.join(filesDir, n)));
-                const destPath = path.join(filesDir, destFileName);
                 try {
-                    fs.writeFileSync(destPath, buildPlaceholderDrawioSvg(), 'utf8');
+                    // ひな形の作り方は正典 md-link-ops.createPlaceholderDrawio（MCP の fractal_attach drawio と同じ関数 — spec 20261216-0102-mcp-remaining-parity）
+                    const destPath = createPlaceholderDrawio(filesDir);
                     const baseDir = fromSidePanel ? path.dirname(sidePanelFilePath) : path.dirname(cur!);
                     const relPath = path.relative(baseDir, destPath).replace(/\\/g, '/');
                     const displayUri = panel.webview.asWebviewUri(vscode.Uri.file(destPath)).toString();
@@ -6217,83 +6188,6 @@ export function linkMdAsSubpageForNotesMdCore(
     }
 }
 
-export function registerSubpageFromMdCore(
-    fileManager: NotesFileManager,
-    payload: { href: string; sourceMdPath: string; title?: string },
-    parentId: string | null,
-    index: number,
-    senderRef: NotesSender
-): boolean {
-    try {
-        if (!payload || !payload.href || !payload.sourceMdPath) return false;
-        // spec 20261208-1235-canvas-as-attachment D8: md のキャンバス（`[[題]](x.canvas)`）→ ツリーのキャンバス（同じ道 — 同じ note = 移動）
-        if (isCanvasLinkUrl(payload.href)) { return registerCanvasFromMdLinkCore(fileManager, payload, parentId, index, senderRef); }
-        if (!/\.md$/i.test(payload.href)) return false;
-        // href の解決 + clamp は兄弟正典（importMdSubpageIntoOut / linkMdSubpageToMd）と同型:
-        // source md の note フォルダ（srcMainFolder）基準の safeResolveUnderDir で note 外・
-        // 絶対パス抜けを拒否する（decode 後 containment — 別 note 境界内の copy-in は従来どおり通る）。
-        let decoded: string;
-        try { decoded = decodeURIComponent(payload.href); } catch { decoded = payload.href; }
-        const srcMainFolder = path.dirname(resolveFilesDirForMd(payload.sourceMdPath));
-        const abs = safeResolveUnderDir(
-            srcMainFolder,
-            path.relative(srcMainFolder, path.resolve(path.dirname(payload.sourceMdPath), decoded))
-        );
-        if (!abs || !fs.existsSync(abs)) return false;
-        const content = fs.readFileSync(abs, 'utf8');
-        const title = resolveSubpageTitle(content, path.basename(abs));
-        const mainFolder = fileManager.getMainFolderPath();
-        const isFlatInNote = path.resolve(path.dirname(abs)) === path.resolve(mainFolder);
-        if (isFlatInNote) {
-            fileManager.registerExistingMdFile(path.basename(abs, '.md'), title, parentId, index);
-        } else {
-            // 随伴転送（FR-ACC-03 — dest note フラット座標へ画像/📎/subpage 再帰ごと複製。
-            // 台帳登録は新 md 1 件のみ = closure md は台帳外〔liveness は md-link closure〕）
-            // spec 20261119-1746 N23: 📎 の HTML の結果は batch（registerMdLinksToTreeBatch）ぶんまとめて 1 回
-            const mdHtml: HtmlAssetOutcome[] = [];
-            const r = transferMdWithAssets(abs, makeTransferCoords(mdCoords(abs), noteCoords(mainFolder)), undefined, { htmlResults: mdHtml });
-            fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
-            queueHtmlAssetResults(mdHtml);
-        }
-        senderRef.postMessage({
-            type: 'notesFileListChanged',
-            fileList: fileManager.listFiles(),
-            structure: fileManager.getStructureForWebview(),
-            currentFile: fileManager.getCurrentFilePath(),
-        });
-        // 元 md からアンカー除去 = fs 正典 + webview エコーの 2 段（兄弟 3 経路と同型 —
-        // エコーのみだと source md の EditorInstance 非生存時にアンカーが残留する。TASK-03 集約）
-        // spec linkedfd-copy-only D1/D2: linkedfd の中の md から来たら境界をまたぐので、元 md のリンクは残す（複製）
-        if (crossesLinkedfdBoundary(linkedfdRootsOf(fileManager), payload.sourceMdPath, mainFolder)) { return true; }
-        removeMdAnchorAndEcho(payload.sourceMdPath, payload.href, senderRef, 'subpage');
-        return true;
-    } catch (e) {
-        console.error('[Notes] notesRegisterSubpageFromMd error:', e);
-        return false;
-    }
-}
-
-/**
- * W3: md の 📎 / subpage リンクの複数ドラッグ → ツリー（root / 余白 / folder 行 / file 行の前後）。
- * 1 件は registerSubpageFromMdCore / treeFileRegisterFromMdLink（同じ note = 無コピー登録、別 note = 複製、
- * linkedfd の中の md = 複製して元リンクを残す — 判定はどれも単一経路の中）。登録できた分だけ挿入位置を進めて
- * 選択順に並べる。件数ゲート + 集計通知 1 回は runPlatformBatch。
- */
-export async function registerMdLinksToTreeBatch(
-    fileManager: NotesFileManager,
-    senderRef: NotesSender,
-    batch: unknown,
-    parentId: string | null,
-    index: number,
-    deps: Parameters<typeof runPlatformBatch>[2]
-): Promise<{ verdict: BatchLimitVerdict; outcome: BatchOutcome }> {
-    const { sourceMdPath, items } = normalizeMdLinkBatch(batch);
-    let cursor = index;
-    return runPlatformBatch(items, (it) => {
-        const ok = it.kind === 'subpage'
-            ? registerSubpageFromMdCore(fileManager, { href: it.href, sourceMdPath, title: it.title }, parentId, cursor, senderRef)
-            : treeFileRegisterFromMdLink(fileManager, senderRef, { href: it.href, sourceMdPath }, parentId, cursor);
-        if (ok) { cursor += 1; }
-        return ok;
-    }, deps);
-}
+// spec 20261216-0102-mcp-remaining-parity D1: md の subpage リンク → ツリー（registerSubpageFromMdCore）と、その複数（registerMdLinksToTreeBatch）は
+// 正典 notes-message-handler へ移した（MCP の fractal_attach relink も同じ関数）。ここは前の import 先を保つための再 export
+export { registerSubpageFromMdCore, registerMdLinksToTreeBatch } from './shared/notes-message-handler';

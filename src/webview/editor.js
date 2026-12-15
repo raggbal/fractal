@@ -839,7 +839,8 @@ class EditorInstance {
         var h1 = editor ? editor.querySelector('h1') : null;
         if (h1) { displayText = (h1.textContent || '').trim(); }
         if (!displayText) { displayText = mdFileId; }
-        var mdLink = '[' + displayText.replace(/[\[\]]/g, '') + '](' + link + ')';
+        // md のリンクの形は正典 InAppLinkUtils.buildInAppLinkMarkdown（spec 20261216-0102-mcp-remaining-parity）
+        var mdLink = window.InAppLinkUtils.buildInAppLinkMarkdown(displayText, link);
         try { navigator.clipboard.writeText(mdLink); } catch (err) { /* ignore */ }
     }
 

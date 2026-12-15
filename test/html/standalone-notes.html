@@ -13096,6 +13096,14 @@ window.__createSidePanelBridgeMethods = function(postFn) {
         setItemColor: function(itemId, color) {
             window.__testApi.notesMessages.push({ type: 'setItemColor', itemId: itemId, color: color });
         },
+        // spec 20261216-0102-mcp-remaining-parity（MRP-AC-2）: ツリーの ☆ / ★ とノートの名前の欄（本番 notes-host-bridge.js と同じ type — 前は
+        // このモックに無く、押すと bridge の関数が無くて落ちた）
+        toggleFavorite: function(fileId) {
+            window.__testApi.notesMessages.push({ type: 'notesToggleFavorite', fileId: fileId });
+        },
+        setNoteTitle: function(title) {
+            window.__testApi.notesMessages.push({ type: 'notesSetNoteTitle', title: title });
+        },
         search: function() {},
         jumpToNode: function() {},
         jumpToMdPage: function() {},
@@ -14543,6 +14551,24 @@ function parseFractalLink(url) {
     return null;
 }
 
+/**
+ * Copy In-App Link が clipboard に書く md のリンク `[title](url)`（title の [] は md のリンクを壊すので除く。空なら Untitled）。
+ * spec 20261216-0102-mcp-remaining-parity D1: ツリー（notes-file-panel）・outliner のノード / ページ / .out・md の editor の Copy In-App Link と、
+ * MCP の fractal_attach inapp-link が同じ関数で組む（前は画面の 5 か所が同じ式を書いていた）
+ */
+function buildInAppLinkMarkdown(title, url) {
+    return '[' + String(title || 'Untitled').replace(/[\[\]]/g, '') + '](' + url + ')';
+}
+
+/**
+ * ノードの In-App リンクに出す文字（outliner のノードの Copy In-App Link と同じ）: 書式の印を外した本文（OutlinerCell.stripInlineMarkers）から
+ * `#tag`・`@tag` を除く。空なら Untitled
+ */
+function nodeLinkDisplayText(plainText) {
+    var t = String(plainText || '') || 'Untitled';
+    return t.replace(/\s*[#@]\S+/g, '').trim() || 'Untitled';
+}
+
 var _api = {
     buildNodeLink: buildNodeLink,
     buildPageLink: buildPageLink,
@@ -14551,6 +14577,8 @@ var _api = {
     buildFileLink: buildFileLink,
     buildCanvasLink: buildCanvasLink,
     parseFractalLink: parseFractalLink,
+    buildInAppLinkMarkdown: buildInAppLinkMarkdown,
+    nodeLinkDisplayText: nodeLinkDisplayText,
 };
 
 // CommonJS + global 両対応（webview では window.InAppLinkUtils として使用）
@@ -16108,7 +16136,8 @@ class EditorInstance {
         var h1 = editor ? editor.querySelector('h1') : null;
         if (h1) { displayText = (h1.textContent || '').trim(); }
         if (!displayText) { displayText = mdFileId; }
-        var mdLink = '[' + displayText.replace(/[\[\]]/g, '') + '](' + link + ')';
+        // md のリンクの形は正典 InAppLinkUtils.buildInAppLinkMarkdown（spec 20261216-0102-mcp-remaining-parity）
+        var mdLink = window.InAppLinkUtils.buildInAppLinkMarkdown(displayText, link);
         try { navigator.clipboard.writeText(mdLink); } catch (err) { /* ignore */ }
     }
 
@@ -64486,7 +64515,8 @@ var Outliner = (function() {
                 if (!folderName || !outFileId) { return; }
                 var title = (model && model.title ? model.title : '') || 'Untitled';
                 var link = window.InAppLinkUtils.buildOutLink(folderName, outFileId);
-                var mdLink = '[' + title.replace(/[\[\]]/g, '') + '](' + link + ')';
+                // md のリンクの形は正典 InAppLinkUtils.buildInAppLinkMarkdown（spec 20261216-0102-mcp-remaining-parity）
+                var mdLink = window.InAppLinkUtils.buildInAppLinkMarkdown(title, link);
                 navigator.clipboard.writeText(mdLink);
             });
             dropdown.appendChild(copyInAppItem);
@@ -65821,14 +65851,11 @@ var Outliner = (function() {
                     ? notesFilePanel.getCurrentOutFileId() : null;
                 if (!folderName || !outFileId) { hideContextMenu(); return; }
                 var node = model.getNode(nodeId);
-                var text = stripInlineMarkers(node ? node.text : '') || 'Untitled';
-                // Remove #tag and @tag from display text
-                text = text.replace(/\s*[#@]\S+/g, '').trim() || 'Untitled';
-                var link = 'fractal://note/' +
-                    encodeURIComponent(folderName) + '/' +
-                    encodeURIComponent(outFileId) + '/' +
-                    encodeURIComponent(nodeId);
-                var mdLink = '[' + text.replace(/[\[\]]/g, '') + '](' + link + ')';
+                // 文字（#tag・@tag を除く）・リンク・md のリンクの形は正典 InAppLinkUtils（MCP の fractal_attach inapp-link と同じ — spec 20261216-0102-mcp-remaining-parity）
+                var L = window.InAppLinkUtils;
+                var text = L.nodeLinkDisplayText(stripInlineMarkers(node ? node.text : ''));
+                var link = L.buildNodeLink(folderName, outFileId, nodeId);
+                var mdLink = L.buildInAppLinkMarkdown(text, link);
                 navigator.clipboard.writeText(mdLink);
                 hideContextMenu();
             });
@@ -66338,12 +66365,9 @@ var Outliner = (function() {
                     if (!linkDisplayText) {
                         linkDisplayText = stripInlineMarkers(originNode.text || '') || 'Untitled';
                     }
-                    // Page link: fractal://note/{folder}/{outFileId}/page/{pageId}
-                    var link = 'fractal://note/' +
-                        encodeURIComponent(folderName) + '/' +
-                        encodeURIComponent(outFileId) + '/page/' +
-                        encodeURIComponent(pageId);
-                    var mdLink = '[' + linkDisplayText.replace(/[\[\]]/g, '') + '](' + link + ')';
+                    // Page link: fractal://note/{folder}/{outFileId}/page/{pageId}（リンク・md のリンクの形は正典 InAppLinkUtils — spec 20261216-0102-mcp-remaining-parity）
+                    var link = window.InAppLinkUtils.buildPageLink(folderName, outFileId, pageId);
+                    var mdLink = window.InAppLinkUtils.buildInAppLinkMarkdown(linkDisplayText, link);
                     navigator.clipboard.writeText(mdLink).then(function() {
                         sidePanelCopyInAppLinkBtn.innerHTML = spIcons.copied || '';
                         if (sidePanelCopyInAppLinkTimer) { clearTimeout(sidePanelCopyInAppLinkTimer); }
@@ -70953,8 +70977,8 @@ var notesFilePanel = (function() {
                     : isMdFileForLink
                     ? window.InAppLinkUtils.buildMdLink(noteFolderName, linkFileId)
                     : window.InAppLinkUtils.buildOutLink(noteFolderName, linkFileId);
-                var title = (file.title || 'Untitled').replace(/[\[\]]/g, '');
-                try { navigator.clipboard.writeText('[' + title + '](' + link + ')'); } catch (err) { /* ignore */ }
+                // md のリンクの形は正典 InAppLinkUtils.buildInAppLinkMarkdown（MCP の fractal_attach inapp-link と同じ — spec 20261216-0102-mcp-remaining-parity）
+                try { navigator.clipboard.writeText(window.InAppLinkUtils.buildInAppLinkMarkdown(file.title, link)); } catch (err) { /* ignore */ }
             });
         }
         // FR-MV-01: 別 Note へ移動 (QuickPick は host 側)。file item のみ (outliner/md)。

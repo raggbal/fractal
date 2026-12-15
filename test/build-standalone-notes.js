@@ -687,6 +687,14 @@ const testNotesHostBridge = `
         setItemColor: function(itemId, color) {
             window.__testApi.notesMessages.push({ type: 'setItemColor', itemId: itemId, color: color });
         },
+        // spec 20261216-0102-mcp-remaining-parity（MRP-AC-2）: ツリーの ☆ / ★ とノートの名前の欄（本番 notes-host-bridge.js と同じ type — 前は
+        // このモックに無く、押すと bridge の関数が無くて落ちた）
+        toggleFavorite: function(fileId) {
+            window.__testApi.notesMessages.push({ type: 'notesToggleFavorite', fileId: fileId });
+        },
+        setNoteTitle: function(title) {
+            window.__testApi.notesMessages.push({ type: 'notesSetNoteTitle', title: title });
+        },
         search: function() {},
         jumpToNode: function() {},
         jumpToMdPage: function() {},

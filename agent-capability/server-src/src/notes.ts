@@ -29,6 +29,10 @@ export interface TreeItem {
     folderPath: string[];
     exists?: boolean;
     children?: TreeItem[];
+    /** spec 20261216-0102-mcp-remaining-parity D7: ツリーの色（画面のパレットの名前）・お気に入り・フォルダの開閉（画面に出るもの — 読むだけ） */
+    color?: string;
+    favorite?: true;
+    collapsed?: boolean;
 }
 
 export interface NoteStructureView {
@@ -38,6 +42,9 @@ export interface NoteStructureView {
     contentHash: string | null;
     items: Record<string, any>;
     rootIds: string[];
+    /** お気に入りの項目の id（順のまま — 画面のお気に入りの並び）と、outline.note の中身（同期先などを読む — D7） */
+    favorites: string[];
+    raw: Record<string, unknown>;
 }
 
 export function readStructure(noteDir: string): NoteStructureView {
@@ -51,6 +58,8 @@ export function readStructure(noteDir: string): NoteStructureView {
     return {
         noteDir, noteTitle, outlineNotePath: p, contentHash: hashOfFile(p),
         items: (s && s.items) || {}, rootIds: (s && s.rootIds) || [],
+        favorites: s && Array.isArray(s.favorites) ? s.favorites.filter((x: unknown) => typeof x === 'string') : [],
+        raw: s && typeof s === 'object' ? s : {},
     };
 }
 
@@ -78,6 +87,7 @@ export function canvasPathOf(noteDir: string, id: string): string | null {
 /** outline.note をツリーにする（仮想フォルダの入れ子を保つ） */
 export function buildTree(st: NoteStructureView): TreeItem[] {
     const seen = new Set<string>();
+    const favs = new Set<string>(st.favorites || []);
     const walk = (ids: string[], folderPath: string[]): TreeItem[] => {
         const out: TreeItem[] = [];
         for (const id of ids || []) {
@@ -87,6 +97,10 @@ export function buildTree(st: NoteStructureView): TreeItem[] {
             const k = itemKind(st.noteDir, it);
             const node: TreeItem = { id, type: k.type, title: String(it.title ?? ''), folderPath };
             if (k.absPath) { node.absPath = k.absPath; node.exists = fs.existsSync(k.absPath); }
+            // D7: 画面に出る色・お気に入り（★）・フォルダの開閉
+            if (typeof it.color === 'string' && it.color) { node.color = it.color; }
+            if (favs.has(id)) { node.favorite = true; }
+            if (it.type === 'folder') { node.collapsed = !!it.collapsed; }
             if (it.type === 'folder') { node.children = walk(it.childIds || [], [...folderPath, String(it.title ?? '')]); }
             out.push(node);
         }

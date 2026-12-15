@@ -21,16 +21,15 @@
 
 import * as vscode from 'vscode';
 import * as path from 'path';
-import {
-    scanNoteCleanup,
-    collectCrossNoteReferencesAsync,
-    NoteCleanupScan,
-} from './shared/cleanup-core';
-import type { CensusOptions, CrossNoteReferences } from './shared/cleanup-core';
-import { OutlinerClipboardStore } from './shared/outliner-clipboard-store';
 import { describeSkipReason } from './shared/cleanup-reasons';
-import { findDanglingPairs, removeDanglingPairs, DanglingRelation, DanglingPick } from './shared/outline-relations';
+import type { DanglingRelation, DanglingPick } from './shared/outline-relations';
 import { emitRelationsChanged } from './shared/outline-relations-host';
+// spec 20261216-0102-mcp-remaining-parity D1 / D5: 数え方・消し方は正典 notes-cleanup-run（MCP の fractal_cleanup も同じ関数）。ここは VS Code の
+// 画面（進み具合・QuickPick・知らせ）と、画面にしか無いもの（保存していないエディタ・ゴミ箱・DB リンクの変更の知らせ）だけ
+import {
+    scanNotesForCleanup, applyCleanupPicks, outlinerClipboardRefs,
+} from './shared/notes-cleanup-run';
+import type { CleanupRunDeps, NoteCleanupScanResult, CleanupPick } from './shared/notes-cleanup-run';
 import { t } from './i18n/messages';
 
 // Re-export for backward compatibility
@@ -57,18 +56,8 @@ export interface CleanupCandidate {
     sizeBytes: number;
 }
 
-/** 1 note の結果（VS Code の側の判定 — 保存していないエディタ — を足したもの） */
-interface NoteScanForUi extends NoteCleanupScan {
-    unsaved: string[];
-    /** DB リンクの見つからない組（つながりごと — spec 20261211-1033 D5） */
-    dangling: DanglingRelation[];
-    /** 中間のファイル（outline.relations）が読めない（組は出さない） */
-    relationsBroken?: boolean;
-}
-
-/** 一覧の 1 行の選んだもの（ファイル / DB リンクのつながりの見つからない組） */
-/** 選んだもの。DB リンクの見つからない組は、一覧に出した組（dangling — 消すのはその中で、消す直前にも見つからない組だけ — GEN-3） */
-interface CleanupPick { noteDir: string; candidate?: CleanupCandidate; dangling?: DanglingPick }
+/** 1 note の結果（正典 notes-cleanup-run — VS Code の側の判定 — 保存していないエディタ — を足したもの） */
+type NoteScanForUi = NoteCleanupScanResult;
 
 function fill(template: string, vars: Record<string, string | number>): string {
     let s = template;
@@ -92,30 +81,6 @@ function skipReasonsOf(s: NoteScanForUi): string[] {
     return out;
 }
 
-/** 切り取り / コピー中の node（OutlinerClipboardStore）が持つ page md・画像・添付（貼るまで disk の .out には無い — CU-14） */
-function clipboardRefs(): Array<{ absPath: string; from: string }> {
-    const d = OutlinerClipboardStore.peek();
-    if (!d || !Array.isArray(d.nodes)) { return []; }
-    const out: Array<{ absPath: string; from: string }> = [];
-    const from = d.isCut ? 'outliner clipboard (cut)' : 'outliner clipboard';
-    const abs = (base: string, rel: string) => (path.isAbsolute(rel) ? rel : path.resolve(base, rel));
-    for (const n of d.nodes) {
-        if (!n) { continue; }
-        if (n.pageId && d.sourcePagesDirPath) { out.push({ absPath: path.join(d.sourcePagesDirPath, `${n.pageId}.md`), from }); }
-        if (n.pageId && d.sourceOutDir) { out.push({ absPath: path.join(d.sourceOutDir, `${n.pageId}.md`), from }); }
-        for (const img of Array.isArray(n.images) ? n.images : []) {
-            if (typeof img === 'string' && img && d.sourceOutDir) { out.push({ absPath: abs(d.sourceOutDir, img), from }); }
-        }
-        if (typeof n.filePath === 'string' && n.filePath && d.sourceOutDir) { out.push({ absPath: abs(d.sourceOutDir, n.filePath), from }); }
-        // spec 20261208-1235-canvas-as-attachment D9: ノードのキャンバス（欄 canvasId — note の直下の <id>.canvas = 元の .out の dir）
-        const canvasId = (n as { canvasId?: unknown }).canvasId;
-        if (typeof canvasId === 'string' && canvasId && !/[/\\]/.test(canvasId) && d.sourceOutDir) {
-            out.push({ absPath: path.join(d.sourceOutDir, `${canvasId}.canvas`), from });
-        }
-    }
-    return out;
-}
-
 /** note の中の、VS Code のエディタで保存していない文書（その変更は disk に無い — 数えられない） */
 function unsavedDocsUnder(noteDir: string): string[] {
     const prefix = noteDir.endsWith(path.sep) ? noteDir : noteDir + path.sep;
@@ -128,65 +93,26 @@ function unsavedDocsUnder(noteDir: string): string[] {
     return out;
 }
 
-async function scanForUi(noteDir: string, opts: CensusOptions): Promise<NoteScanForUi> {
-    let scan: NoteCleanupScan;
-    try {
-        scan = await scanNoteCleanup(noteDir, opts);
-    } catch (e) {
-        console.warn(`[Fractal] Failed to scan ${noteDir}:`, e);
-        scan = { noteDir, candidates: [], skipped: [{ kind: 'folder-unreadable', path: noteDir, detail: String((e as Error)?.message || e) }], excluded: [] };
-    }
-    // spec 20261211-1033 D5: DB リンクの見つからない組（.out を disk で数える — 保存待ちは flush 済み）
-    let dangling: DanglingRelation[] = [];
-    let relationsBroken = false;
-    try {
-        const d = findDanglingPairs(noteDir);
-        relationsBroken = d.status === 'broken';
-        dangling = d.relations;
-    } catch (e) {
-        console.warn(`[Fractal] Failed to check DB links in ${noteDir}:`, e);
-    }
-    const unsaved = unsavedDocsUnder(noteDir);
-    // 保存していない変更がある note は数えない（D6 — 消す前に書き出せない変更。保存していない .out のノードは disk に無い）
-    return unsaved.length > 0
-        ? { ...scan, candidates: [], unsaved, dangling: [], relationsBroken }
-        : { ...scan, unsaved, dangling, relationsBroken };
-}
-
 /** つながりの 1 行の名前（「アウトライン.列」⇄「アウトライン.列」） */
 function danglingSideLabel(s: DanglingRelation['a']): string {
     return s.columnName ? `${s.title}.${s.columnName}` : s.title;
 }
 
-async function flush(ctx: NotesCleanupContext): Promise<void> {
-    if (!ctx.flushPendingSaves) { return; }
-    try { await ctx.flushPendingSaves(); } catch (e) { console.warn('[Fractal] flushing pending saves failed:', e); }
-}
-
 /**
- * ほかの登録した note からの参照（In-App リンク・md の中の ../ や絶対パス — RN-4 / CU-12）と切り取り中の node の参照。
- * 集めるのは targets（掃除する note）を指すものだけ（Current Note なら、その note 自身は読まない）。変わっていないファイルは読み直さず、
- * 変わったファイルは非同期で読む（拡張機能のホストを止めない — collectCrossNoteReferencesAsync）。集められなければ null
- * （数えきれない — 何も候補にしない。D4）
+ * 正典 notes-cleanup-run に渡す VS Code の側（spec 20261216-0102-mcp-remaining-parity D1）: ほかの登録した note（RN-4 / CU-12 — 無ければ掃除する
+ * note）・保存待ちの書き出し（D6）・保存していないエディタ・切り取り中の node の参照（CU-14）・ゴミ箱（useTrash）・DB リンクの変更の知らせ
  */
-async function censusOptionsFor(ctx: NotesCleanupContext, targets: string[]): Promise<CensusOptions | null> {
-    const all = ctx.allNoteFolders && ctx.allNoteFolders.length > 0 ? ctx.allNoteFolders : ctx.mainFolderPaths;
-    let cross: CrossNoteReferences;
-    try {
-        cross = await collectCrossNoteReferencesAsync(all, { targets });
-    } catch (e) {
-        console.warn('[Fractal] collecting references from other notes failed:', e);
-        return null;
-    }
+function cleanupDepsOf(ctx: NotesCleanupContext): CleanupRunDeps {
     return {
-        externalInAppLinks: cross.inAppLinks,
-        extraRefs: [...clipboardRefs(), ...cross.paths.map((p) => ({ absPath: p.absPath, from: `${path.basename(p.fromNote)} (other note)` }))],
+        allNoteFolders: ctx.allNoteFolders && ctx.allNoteFolders.length > 0 ? ctx.allNoteFolders : ctx.mainFolderPaths,
+        flushPendingSaves: ctx.flushPendingSaves,
+        unsavedDocsUnder,
+        clipboardRefs: outlinerClipboardRefs,
+        trash: async (absPath: string) => {
+            await vscode.workspace.fs.delete(vscode.Uri.file(absPath), { useTrash: true, recursive: false });
+        },
+        onRelationsChanged: emitRelationsChanged,
     };
-}
-
-/** ほかの note からの参照を集められなかったときの 1 note の結果（候補を出さない — D4） */
-function crossNoteFailedScan(noteDir: string): NoteScanForUi {
-    return { noteDir, candidates: [], skipped: [{ kind: 'other-notes-unreadable', path: noteDir }], excluded: [], unsaved: [], dangling: [] };
 }
 
 export async function runNotesCleanup(ctx: NotesCleanupContext): Promise<void> {
@@ -195,29 +121,23 @@ export async function runNotesCleanup(ctx: NotesCleanupContext): Promise<void> {
         return;
     }
 
+    const deps = cleanupDepsOf(ctx);
     const result = await vscode.window.withProgress(
         {
             location: vscode.ProgressLocation.Notification,
             title: t('cleanupProgressTitle'),
             cancellable: true
         },
-        async (progress, token) => {
-            const scans: NoteScanForUi[] = [];
-            // D6: 開いている画面の保存待ちの編集を書き出してから数える
-            await flush(ctx);
-            const opts = await censusOptionsFor(ctx, ctx.mainFolderPaths);
-            const total = ctx.mainFolderPaths.length;
-            for (let i = 0; i < total; i++) {
-                if (token.isCancellationRequested) { return { scans, cancelled: true }; }
-                const mainFolderPath = ctx.mainFolderPaths[i];
+        // D6: 開いている画面の保存待ちの編集を書き出してから数える（正典 scanNotesForCleanup の中）
+        async (progress, token) => scanNotesForCleanup(ctx.mainFolderPaths, deps, {
+            isCancelled: () => token.isCancellationRequested,
+            onNote: (i, total, mainFolderPath) => {
                 progress.report({
                     message: fill(t('cleanupProgressNote'), { name: path.basename(mainFolderPath), index: i + 1, total }),
                     increment: 100 / total
                 });
-                scans.push(opts ? await scanForUi(mainFolderPath, opts) : crossNoteFailedScan(mainFolderPath));
-            }
-            return { scans, cancelled: false };
-        }
+            },
+        })
     );
     if (result.cancelled) { return; }
 
@@ -238,7 +158,7 @@ export async function runNotesCleanup(ctx: NotesCleanupContext): Promise<void> {
     const selected = await showCleanupQuickPickGrouped(withCandidates, skippedNotes);
     if (!selected || selected.length === 0) { return; }
 
-    await applyCleanup(selected, result.scans, ctx);
+    await applyCleanup(selected, result.scans, deps);
 }
 
 /**
@@ -362,94 +282,22 @@ async function showCleanupQuickPickGrouped(
 }
 
 /**
- * 選んだ候補をゴミ箱へ（D6 / GEN-3）: 保存待ちの編集を書き出し、note ごとに数え直してから、その時点でも候補のものだけを移す。
- * ほかの note からの参照・切り取り中の node の参照も集め直す（一覧を出している間に、ほかの note で足された In-App リンク・パス —
- * MCP の agent・同期が書いた md — も数える。変わったファイルだけ読み直す）。
- * 選ばなかった候補は残るので、それが使う画像・添付も使用中として数え直す（残る md が指す画像を消さない）
+ * 選んだ候補をゴミ箱へ（D6 / GEN-3 — 正典 applyCleanupPicks: 保存待ちの編集を書き出し、note ごとに数え直してから、その時点でも候補のもの
+ * だけを移す。ほかの note からの参照・切り取り中の node の参照も集め直す。選ばなかった候補が使う画像・添付も使用中として数え直す）。
+ * ここは結果の知らせだけ
  */
 async function applyCleanup(
     selected: CleanupPick[],
     firstScans: NoteScanForUi[],
-    ctx: NotesCleanupContext,
+    deps: CleanupRunDeps,
 ): Promise<void> {
-    let successCount = 0;
-    let failCount = 0;
-    let keptCount = 0;
-    let totalBytes = 0;
-    let pairsRemoved = 0;
-
-    const byNote = new Map<string, CleanupCandidate[]>();
-    const danglingByNote = new Map<string, DanglingPick[]>();
-    for (const s of selected) {
-        if (s.candidate) {
-            const arr = byNote.get(s.noteDir) ?? [];
-            arr.push(s.candidate);
-            byNote.set(s.noteDir, arr);
-        } else if (s.dangling) {
-            const arr = danglingByNote.get(s.noteDir) ?? [];
-            arr.push(s.dangling);
-            danglingByNote.set(s.noteDir, arr);
-        }
-    }
-
-    await flush(ctx);
-    // spec 20261211-1033 D5: DB リンクの見つからない組（一覧に出した組のうち、消す直前に数え直しても見つからない組だけ — removeDanglingPairs）。
-    // 保存していない変更がある note は消さない（そのノードは disk に無い）
-    for (const [noteDir, picks] of danglingByNote) {
-        if (unsavedDocsUnder(noteDir).length > 0) { keptCount += picks.length; continue; }
-        try {
-            const r = removeDanglingPairs(noteDir, picks);
-            if (!r.ok) { failCount += picks.length; continue; }
-            pairsRemoved += r.removed;
-            if (r.removed > 0) { emitRelationsChanged(noteDir); }
-        } catch (e) {
-            failCount += picks.length;
-            console.error('[Fractal] Failed to remove DB links to missing rows:', noteDir, e);
-        }
-    }
-    const freshOpts = byNote.size > 0 ? await censusOptionsFor(ctx, Array.from(byNote.keys())) : null;
-
-    for (const [noteDir, picked] of byNote) {
-        if (!freshOpts) {
-            keptCount += picked.length;
-            continue;
-        }
-        const pickedSet = new Set(picked.map((c) => path.resolve(c.absPath)));
-        const first = firstScans.find((s) => s.noteDir === noteDir);
-        const staying = (first?.candidates ?? [])
-            .filter((c) => !pickedSet.has(path.resolve(c.absPath)))
-            .map((c) => ({ absPath: c.absPath, from: 'kept by you' }));
-        const fresh = await scanForUi(noteDir, { ...freshOpts, extraRefs: [...(freshOpts.extraRefs ?? []), ...staying] });
-        if (fresh.skipped.length > 0 || fresh.unsaved.length > 0) {
-            keptCount += picked.length;
-            continue;
-        }
-        const stillUnused = new Set(fresh.candidates.map((c) => path.resolve(c.absPath)));
-        for (const candidate of picked) {
-            if (!stillUnused.has(path.resolve(candidate.absPath))) {
-                keptCount++;
-                continue;
-            }
-            try {
-                await vscode.workspace.fs.delete(
-                    vscode.Uri.file(candidate.absPath),
-                    { useTrash: true, recursive: false }
-                );
-                successCount++;
-                totalBytes += candidate.sizeBytes;
-            } catch (e) {
-                failCount++;
-                console.error('[Fractal] Failed to move to trash:', candidate.absPath, e);
-            }
-        }
-    }
-
-    const parts = (byNote.size > 0 || danglingByNote.size === 0) ? [fill(t('cleanupDone'), { count: successCount, size: formatBytes(totalBytes) })] : [];
-    if (danglingByNote.size > 0) { parts.push(fill(t('cleanupDanglingPairsDone'), { count: pairsRemoved })); }
-    if (keptCount > 0) { parts.push(fill(t('cleanupKept'), { count: keptCount })); }
-    if (failCount > 0) { parts.push(fill(t('cleanupFailed'), { count: failCount })); }
+    const r = await applyCleanupPicks(selected, firstScans, deps);
+    const parts = (r.fileNotes > 0 || r.pairNotes === 0) ? [fill(t('cleanupDone'), { count: r.successCount, size: formatBytes(r.totalBytes) })] : [];
+    if (r.pairNotes > 0) { parts.push(fill(t('cleanupDanglingPairsDone'), { count: r.pairsRemoved })); }
+    if (r.keptCount > 0) { parts.push(fill(t('cleanupKept'), { count: r.keptCount })); }
+    if (r.failCount > 0) { parts.push(fill(t('cleanupFailed'), { count: r.failCount })); }
     const message = parts.join(' ');
-    if (keptCount > 0 || failCount > 0) {
+    if (r.keptCount > 0 || r.failCount > 0) {
         vscode.window.showWarningMessage(message);
     } else {
         vscode.window.showInformationMessage(message);

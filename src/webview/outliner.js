@@ -11027,7 +11027,8 @@ var Outliner = (function() {
                 if (!folderName || !outFileId) { return; }
                 var title = (model && model.title ? model.title : '') || 'Untitled';
                 var link = window.InAppLinkUtils.buildOutLink(folderName, outFileId);
-                var mdLink = '[' + title.replace(/[\[\]]/g, '') + '](' + link + ')';
+                // md のリンクの形は正典 InAppLinkUtils.buildInAppLinkMarkdown（spec 20261216-0102-mcp-remaining-parity）
+                var mdLink = window.InAppLinkUtils.buildInAppLinkMarkdown(title, link);
                 navigator.clipboard.writeText(mdLink);
             });
             dropdown.appendChild(copyInAppItem);
@@ -12362,14 +12363,11 @@ var Outliner = (function() {
                     ? notesFilePanel.getCurrentOutFileId() : null;
                 if (!folderName || !outFileId) { hideContextMenu(); return; }
                 var node = model.getNode(nodeId);
-                var text = stripInlineMarkers(node ? node.text : '') || 'Untitled';
-                // Remove #tag and @tag from display text
-                text = text.replace(/\s*[#@]\S+/g, '').trim() || 'Untitled';
-                var link = 'fractal://note/' +
-                    encodeURIComponent(folderName) + '/' +
-                    encodeURIComponent(outFileId) + '/' +
-                    encodeURIComponent(nodeId);
-                var mdLink = '[' + text.replace(/[\[\]]/g, '') + '](' + link + ')';
+                // 文字（#tag・@tag を除く）・リンク・md のリンクの形は正典 InAppLinkUtils（MCP の fractal_attach inapp-link と同じ — spec 20261216-0102-mcp-remaining-parity）
+                var L = window.InAppLinkUtils;
+                var text = L.nodeLinkDisplayText(stripInlineMarkers(node ? node.text : ''));
+                var link = L.buildNodeLink(folderName, outFileId, nodeId);
+                var mdLink = L.buildInAppLinkMarkdown(text, link);
                 navigator.clipboard.writeText(mdLink);
                 hideContextMenu();
             });
@@ -12879,12 +12877,9 @@ var Outliner = (function() {
                     if (!linkDisplayText) {
                         linkDisplayText = stripInlineMarkers(originNode.text || '') || 'Untitled';
                     }
-                    // Page link: fractal://note/{folder}/{outFileId}/page/{pageId}
-                    var link = 'fractal://note/' +
-                        encodeURIComponent(folderName) + '/' +
-                        encodeURIComponent(outFileId) + '/page/' +
-                        encodeURIComponent(pageId);
-                    var mdLink = '[' + linkDisplayText.replace(/[\[\]]/g, '') + '](' + link + ')';
+                    // Page link: fractal://note/{folder}/{outFileId}/page/{pageId}（リンク・md のリンクの形は正典 InAppLinkUtils — spec 20261216-0102-mcp-remaining-parity）
+                    var link = window.InAppLinkUtils.buildPageLink(folderName, outFileId, pageId);
+                    var mdLink = window.InAppLinkUtils.buildInAppLinkMarkdown(linkDisplayText, link);
                     navigator.clipboard.writeText(mdLink).then(function() {
                         sidePanelCopyInAppLinkBtn.innerHTML = spIcons.copied || '';
                         if (sidePanelCopyInAppLinkTimer) { clearTimeout(sidePanelCopyInAppLinkTimer); }

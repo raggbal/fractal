@@ -46,9 +46,26 @@ export function makeProviderHost(root: string, opts?: { webviewUri?: (fsPath: st
         fsPath: p, path: p, scheme: 'file', toString: () => pathToFileURL(p).href,
         with: (o: { path?: string }) => uri(o && typeof o.path === 'string' ? o.path : p),
     });
-    const watcher = () => ({ onDidChange: () => D, onDidCreate: () => D, onDidDelete: () => D, dispose: () => undefined });
+    // watcher は自分では動かない（ファイルを見張らない）。受け口だけ覚えておき、テストが h.fireWatcher で「VS Code がファイルの変更を知らせた」を起こせる
+    // （spec 20261216-0102-mcp-remaining-parity MRP-AC-6 — 開いている画面に AI が書いたときの watcher の道）
+    const watchers: Array<{ glob: string; on: Record<'change' | 'create' | 'delete', Array<(u: unknown) => unknown>> }> = [];
+    const watcher = (pattern?: unknown) => {
+        const w = { glob: typeof pattern === 'string' ? pattern : String((pattern as { pattern?: string } | undefined)?.pattern ?? ''), on: { change: [], create: [], delete: [] } as Record<'change' | 'create' | 'delete', Array<(u: unknown) => unknown>> };
+        watchers.push(w);
+        const add = (k: 'change' | 'create' | 'delete') => (cb: (u: unknown) => unknown) => { w.on[k].push(cb); return D; };
+        return { onDidChange: add('change'), onDidCreate: add('create'), onDidDelete: add('delete'), dispose: () => undefined };
+    };
     const commands = new Map<string, (...a: any[]) => any>();
     const h: any = { onMessage: null, out: [] as any[], notices: [] as string[], opened: [] as Array<{ cmd: string; args: unknown[] }> };
+    /** glob（RelativePattern の pattern — 例 'outline.note'・'*.out'）の watcher に知らせる。知らせた受け口の数を返す */
+    h.fireWatcher = (glob: string, kind: 'change' | 'create' | 'delete', fsPath: string): number => {
+        let n = 0;
+        for (const w of watchers) {
+            if (w.glob !== glob) { continue; }
+            for (const cb of w.on[kind]) { cb(uri(fsPath)); n++; }
+        }
+        return n;
+    };
     const docs = new Map<string, any>();
     const webview = {
         html: '', options: {}, cspSource: 'vscode-resource:',

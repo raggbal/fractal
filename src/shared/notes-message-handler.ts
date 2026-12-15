@@ -83,6 +83,8 @@ export {
     folderViewMove,
 };
 setFolderViewHostNotices({ notifyHtml: notifyHtmlAssetResults, cleanupWarnings: sourceCleanupWarnings });
+// spec 20261216-0102-mcp-remaining-parity D1: 日のノードの文字（MCP の fractal_add の daily と同じ関数）
+import { dailyDateParts } from './notes-file-manager';
 
 /**
  * Webview へのメッセージ送信インターフェース
@@ -751,6 +753,28 @@ function applyCanvasTitle(fileManager: NotesFileManager, sender: NotesSender, ab
     if (inNote && fileManager.isRegisteredCanvasPath(abs)) { sendFileListWithStructure(fileManager, sender); }
 }
 
+/**
+ * レビュー F5: md のキャンバスのカード（`[[題]](x.canvas)`）の名前 → そのキャンバスの題（Add Page のリンクの名前 → page の H1 と同じ）。
+ * spec 20261216-0102-mcp-remaining-parity D1: syncCanvasLinkTitle の case の中から切り出した（MCP の fractal_attach canvas-title も同じ関数）。
+ * folders = キャンバスを引く Notes フォルダ（この note と登録した note）。md の中の名前を書き換えるのは呼ぶ側（画面 = editor / MCP = md のファイル）
+ * @returns 題を変えた・同じだった（キャンバスがある）か。md・href・title が無い・キャンバスのリンクでない・キャンバスが無いは false
+ */
+export function syncCanvasLinkTitleCore(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    folders: string[],
+    mdFilePath: string,
+    href: unknown,
+    title: unknown,
+): boolean {
+    const md = String(mdFilePath || '');
+    if (!md || typeof href !== 'string' || typeof title !== 'string' || !isCanvasLinkUrl(href)) { return false; }
+    const target = resolveCanvasOpenTarget(fileManager, folders, { fromPath: md, href });
+    if (!target) { return false; }
+    applyCanvasTitle(fileManager, sender, target.abs, title);
+    return true;
+}
+
 /** D10: canvas のリンクを引く Notes フォルダ（全一覧の和集合。この note は必ず含める） */
 function canvasNoteFolders(fileManager: NotesFileManager, platform: NotesPlatformActions): string[] {
     const all = (platform.getAllNoteFolders?.() || []).slice();
@@ -1247,10 +1271,8 @@ export async function handleNotesMessage(
         // レビュー F5: md のキャンバスのカード（`[[題]](x.canvas)`）の「名前の変更」→ そのキャンバスの題（Add Page のリンクの名前 → page の
         // H1 と同じ）。md は mdFilePath（main / サイドパネル — SidePanelHostBridge が自分の md を付ける）
         case 'syncCanvasLinkTitle': {
-            const md = String(message.mdFilePath || '');
-            if (!md || typeof message.href !== 'string' || typeof message.title !== 'string' || !isCanvasLinkUrl(message.href)) { break; }
-            const target = resolveCanvasOpenTarget(fileManager, canvasNoteFolders(fileManager, platform), { fromPath: md, href: message.href });
-            if (target) { applyCanvasTitle(fileManager, sender, target.abs, message.title); }
+            // spec 20261216-0102-mcp-remaining-parity D1: 正典 syncCanvasLinkTitleCore（MCP の fractal_attach canvas-title も同じ関数）
+            syncCanvasLinkTitleCore(fileManager, sender, canvasNoteFolders(fileManager, platform), String(message.mdFilePath || ''), message.href, message.title);
             break;
         }
 
@@ -3205,25 +3227,10 @@ export async function handleNotesMessage(
         }
 
         case 'notesSetItemColor': {
-            const structure = fileManager.getStructure();
-            if (structure && structure.items && structure.items[message.itemId]) {
-                const item = structure.items[message.itemId];
-                if (message.color === null || message.color === undefined) {
-                    // color クリア: delete で undefined 化 (後方互換)
-                    delete item.color;
-                } else {
-                    // v11 セキュリティ: パレット登録済み色名のみ許可
-                    const { NOTES_COLOR_PALETTE } = require('./notes-color-palette') as { NOTES_COLOR_PALETTE: Array<{ name: string; hex: string }> };
-                    const validNames = NOTES_COLOR_PALETTE.map(c => c.name);
-                    if (!validNames.includes(message.color)) {
-                        console.warn('[notes-message-handler] Invalid color name rejected:', message.color);
-                        return;
-                    }
-                    item.color = message.color;
-                }
-                fileManager.saveStructure();
-                sendFileListWithStructure(fileManager, sender);
-            }
+            // spec 20261216-0102-mcp-remaining-parity D1: 正典 NotesFileManager.setItemColor（MCP の fractal_tree set-color も同じ関数）。
+            // パレットに無い名前・無い項目は書かない（ツリーも送り直さない — 前と同じ）
+            const r = fileManager.setItemColor(message.itemId, message.color);
+            if (r === 'set' || r === 'cleared') { sendFileListWithStructure(fileManager, sender); }
             break;
         }
 
@@ -3237,10 +3244,8 @@ export async function handleNotesMessage(
             fileManager.recordFileHistory(dailyFilePath, 'main'); // FR-HP-03
 
             const dailyData = JSON.parse(dailyContent);
-            const today = new Date();
-            const year = String(today.getFullYear());
-            const month = String(today.getMonth() + 1).padStart(2, '0');
-            const day = String(today.getDate()).padStart(2, '0');
+            // 日のノードの文字は正典 dailyDateParts（MCP の fractal_add の daily と同じ — spec 20261216-0102-mcp-remaining-parity）
+            const { year, month, day } = dailyDateParts(new Date());
 
             const { dayNodeId, modified } = fileManager.ensureDailyNode(dailyData, year, month, day);
             let dailyDidModify = modified;
@@ -3281,9 +3286,7 @@ export async function handleNotesMessage(
             }
             baseDate.setDate(baseDate.getDate() + (message.dayOffset || 0));
 
-            const navYear = String(baseDate.getFullYear());
-            const navMonth = String(baseDate.getMonth() + 1).padStart(2, '0');
-            const navDay = String(baseDate.getDate()).padStart(2, '0');
+            const { year: navYear, month: navMonth, day: navDay } = dailyDateParts(baseDate);
 
             const navResult = fileManager.ensureDailyNode(navData, navYear, navMonth, navDay);
             let navDidModify = navResult.modified;
@@ -3315,9 +3318,7 @@ export async function handleNotesMessage(
 
             const navDateData = JSON.parse(navDateContent);
             const targetDate = new Date(message.targetDate);
-            const targetYear = String(targetDate.getFullYear());
-            const targetMonth = String(targetDate.getMonth() + 1).padStart(2, '0');
-            const targetDay = String(targetDate.getDate()).padStart(2, '0');
+            const { year: targetYear, month: targetMonth, day: targetDay } = dailyDateParts(targetDate);
 
             const dateResult = fileManager.ensureDailyNode(navDateData, targetYear, targetMonth, targetDay);
             let dateDidModify = dateResult.modified;
@@ -4100,6 +4101,31 @@ export function treeMdItemToMdEditor(
 }
 
 /**
+ * W10: ツリーの項目 1 件分 → md の editor（D&D の batch と clipboard の pasteTreeClip が同じ関数を回す — 種類ごとの単一の正典へ振り分ける）。
+ * spec 20261216-0102-mcp-remaining-parity D1: notesEditorProvider のクロージャから切り出した（MCP の fractal_attach relink も同じ関数 — md のファイルへ
+ * 直接書く sender を渡す）。md = subpage のリンク（mdSender があればそちらへ — provider は panel へ直に送る）/ 添付 = 📎 / キャンバス = md の
+ * キャンバス / フォルダ = 受けない（理由付き）。keepSource = ツリーの cmd+c を別の note・linkedfd の md へ貼るとき。asBlock = 複数件
+ */
+export function treeItemToMdEditor(
+    fileManager: NotesFileManager,
+    sender: NotesSender,
+    it: TreeBatchItem,
+    sidePanelFilePath: string | null,
+    keepSource?: boolean,
+    asBlock?: boolean,
+    mdSender?: NotesSender,
+): boolean | { ok: boolean; reason?: string } {
+    switch (it.kind) {
+        case 'md': return treeMdItemToMdEditor(fileManager, mdSender || sender, it.id, sidePanelFilePath ?? fileManager.getCurrentFilePath() ?? '', keepSource, asBlock);
+        case 'file': return treeFileAttachToMdEditor(fileManager, sender, it.id, sidePanelFilePath, keepSource);
+        case 'folder': return { ok: false, reason: 'kind_unsupported' };
+        // spec 20261208-1235-canvas-as-attachment D8: キャンバス = md のキャンバス（同じ note = 移動 / 別の note・linkedfd = 複製してツリーは残す）
+        case 'canvas': return treeCanvasItemToMdEditor(fileManager, sender, it.id, sidePanelFilePath ?? fileManager.getCurrentFilePath() ?? '', keepSource, asBlock);
+        default: return assertNeverKind(it);
+    }
+}
+
+/**
  * FR-TF-19 (§4m) / W8: outliner の file 添付 1 件 → md editor へ 📎 リンクの挿入指示を送る（.out は触らない）。
  * node.filePath を outDir 基準で clamp → cross-note なら dest note へ複製（§4l）→ insertFileLink。
  * 単一経路（attachOutNodeFileToMd）と複数経路（attachOutNodeAssetsToMd）が共有する正典。
@@ -4193,27 +4219,33 @@ export function attachOutNodeFileToMd(
     fileManager: NotesFileManager,
     sender: NotesSender,
     payload: { outFileKey: string; nodeId: string },
-    sidePanelFilePath?: string | null
-): void {
+    sidePanelFilePath?: string | null,
+    // spec 20261216-0102-mcp-remaining-parity: 運んだ HTML の結果の受け皿（無ければこの 1 件で知らせる — 前と同じ）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
+): boolean {
+    // spec 20261216-0102-mcp-remaining-parity D1: 成否を返す（MCP の fractal_attach relink が、md へ入れられなかった・.out を書けなかったのを知る。
+    // 画面の呼び出しは返り値を使わない — 前と同じ）。md へ入れる所は sender（画面 = md の editor / MCP = md のファイルへ直接書く md-link-ops）
+    const html = treeHtmlSink(opts?.htmlResults);
     try {
-        if (!payload || !payload.outFileKey || !payload.nodeId) { return; }
+        if (!payload || !payload.outFileKey || !payload.nodeId) { return false; }
         const target = sidePanelFilePath ? sidePanelFilePath : fileManager.getCurrentFilePath();
-        if (!target || !target.endsWith('.md')) { return; }
+        if (!target || !target.endsWith('.md')) { return false; }
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
-        if (!outPath) { return; }
+        if (!outPath) { return false; }
         const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
         const node = outData.nodes && outData.nodes[payload.nodeId];
-        const html = treeHtmlSink();
         const fileAbs = postOutNodeFileLinkToMd(fileManager, sender, path.dirname(outPath), node, target, sidePanelFilePath, html.items);
-        if (!fileAbs) { return; }
+        if (!fileAbs) { return false; }
         html.commit();
         // 元 node の後始末（treeFileRegisterFromOutNode と同一規約）
         // spec linkedfd-copy-only D1/D2: linkedfd と Fractal の境界をまたぐなら元を残す（複製）
-        if (crossesLinkedfd(fileManager, [fileAbs, outPath], target)) { return; }
+        if (crossesLinkedfd(fileManager, [fileAbs, outPath], target)) { return true; }
         detachOutNodeFileOwnership(outData, payload.nodeId);
         writeOutAndEcho(fileManager, sender, outPath, outData);
+        return true;
     } catch (e) {
         console.error('[Notes] attachOutNodeFileToMd error:', e);
+        return false;
     }
 }
 
@@ -4227,18 +4259,21 @@ export function importOutPageNodeToMd(
     fileManager: NotesFileManager,
     sender: NotesSender,
     payload: { outFileKey: string; nodeId: string; pageId: string; title?: string },
-    sidePanelFilePath?: string | null
-): void {
+    sidePanelFilePath?: string | null,
+    // spec 20261216-0102-mcp-remaining-parity: 運んだ HTML の結果の受け皿（無ければこの 1 件で知らせる — 前と同じ）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
+): boolean {
+    // spec 20261216-0102-mcp-remaining-parity D1: 成否を返す（attachOutNodeFileToMd と同じ — 画面の呼び出しは返り値を使わない）。md へ入れる所は sender
+    const html = treeHtmlSink(opts?.htmlResults);   // spec 20261119-1746: page md の 📎 の HTML を運んだ結果
     try {
-        if (!payload || !payload.outFileKey || !payload.pageId || !payload.nodeId) { return; }
+        if (!payload || !payload.outFileKey || !payload.pageId || !payload.nodeId) { return false; }
         const target = sidePanelFilePath ? sidePanelFilePath : fileManager.getCurrentFilePath();
-        if (!target || !target.endsWith('.md')) { return; }
+        if (!target || !target.endsWith('.md')) { return false; }
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
-        if (!outPath) { return; }
+        if (!outPath) { return false; }
         const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
-        const html = treeHtmlSink();   // spec 20261119-1746: page md の 📎 の HTML を運んだ結果
         const srcMdPath = postOutPageLinkToMd(fileManager, sender, outPath, outData, payload.pageId, payload.title, target, sidePanelFilePath, false, html.items);
-        if (!srcMdPath) { return; }
+        if (!srcMdPath) { return false; }
         html.commit();
         // 元 page node の後始末（notesImportOutPageNodeAsMd と同一: page 属性クリア・node/children 温存）
         // spec linkedfd-copy-only D1/D2: linkedfd と Fractal の境界をまたぐなら元を残す（複製）
@@ -4250,8 +4285,10 @@ export function importOutPageNodeToMd(
             node.images = [];
             writeOutAndEcho(fileManager, sender, outPath, outData);
         }
+        return true;
     } catch (e) {
         console.error('[Notes] importOutPageNodeToMd error:', e);
+        return false;
     }
 }
 
@@ -5183,6 +5220,93 @@ export function registerCanvasFromMdLinkCore(
 }
 
 /**
+ * md editor 内 subpage リンク → Notes ツリー D&D の host 実処理（sprint 20260819-210558 TASK-01 で seam 化）。spec 20261216-0102-mcp-remaining-parity D1:
+ * notesEditorProvider から正典のここへ移した（provider は前の import 先を保つため再 export。MCP の fractal_attach relink も同じ関数）。
+ * 同一 note（mainFolder 直下 flat）→ 既存ファイルをそのまま登録 / 別 note → mainFolder 直下へ随伴転送して登録 / note 外・絶対パス抜け → 拒否。
+ * 登録できたら元 md のリンクを外す（removeMdAnchorAndEcho — fs 正典 + エコー）。linkedfd の中の md から来たら元のリンクは残す（複製）
+ */
+export function registerSubpageFromMdCore(
+    fileManager: NotesFileManager,
+    payload: { href: string; sourceMdPath: string; title?: string },
+    parentId: string | null,
+    index: number,
+    senderRef: NotesSender
+): boolean {
+    try {
+        if (!payload || !payload.href || !payload.sourceMdPath) return false;
+        // spec 20261208-1235-canvas-as-attachment D8: md のキャンバス（`[[題]](x.canvas)`）→ ツリーのキャンバス（同じ道 — 同じ note = 移動）
+        if (isCanvasLinkUrl(payload.href)) { return registerCanvasFromMdLinkCore(fileManager, payload, parentId, index, senderRef); }
+        if (!/\.md$/i.test(payload.href)) return false;
+        // href の解決 + clamp は兄弟正典（importMdSubpageIntoOut / linkMdSubpageToMd）と同型:
+        // source md の note フォルダ（srcMainFolder）基準の safeResolveUnderDir で note 外・
+        // 絶対パス抜けを拒否する（decode 後 containment — 別 note 境界内の copy-in は従来どおり通る）。
+        let decoded: string;
+        try { decoded = decodeURIComponent(payload.href); } catch { decoded = payload.href; }
+        const srcMainFolder = path.dirname(resolveFilesDirForMd(payload.sourceMdPath));
+        const abs = safeResolveUnderDir(
+            srcMainFolder,
+            path.relative(srcMainFolder, path.resolve(path.dirname(payload.sourceMdPath), decoded))
+        );
+        if (!abs || !fs.existsSync(abs)) return false;
+        const content = fs.readFileSync(abs, 'utf8');
+        const title = resolveSubpageTitle(content, path.basename(abs));
+        const mainFolder = fileManager.getMainFolderPath();
+        const isFlatInNote = path.resolve(path.dirname(abs)) === path.resolve(mainFolder);
+        if (isFlatInNote) {
+            fileManager.registerExistingMdFile(path.basename(abs, '.md'), title, parentId, index);
+        } else {
+            // 随伴転送（FR-ACC-03 — dest note フラット座標へ画像/📎/subpage 再帰ごと複製。
+            // 台帳登録は新 md 1 件のみ = closure md は台帳外〔liveness は md-link closure〕）
+            // spec 20261119-1746 N23: 📎 の HTML の結果は batch（registerMdLinksToTreeBatch）ぶんまとめて 1 回
+            const mdHtml: HtmlAssetOutcome[] = [];
+            const r = transferMdWithAssets(abs, makeTransferCoords(mdCoords(abs), noteCoords(mainFolder)), undefined, { htmlResults: mdHtml });
+            fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
+            queueHtmlAssetResults(mdHtml);
+        }
+        senderRef.postMessage({
+            type: 'notesFileListChanged',
+            fileList: fileManager.listFiles(),
+            structure: fileManager.getStructureForWebview(),
+            currentFile: fileManager.getCurrentFilePath(),
+        });
+        // 元 md からアンカー除去 = fs 正典 + webview エコーの 2 段（兄弟 3 経路と同型 —
+        // エコーのみだと source md の EditorInstance 非生存時にアンカーが残留する。TASK-03 集約）
+        // spec linkedfd-copy-only D1/D2: linkedfd の中の md から来たら境界をまたぐので、元 md のリンクは残す（複製）
+        if (crossesLinkedfdBoundary(linkedfdRootsOf(fileManager), payload.sourceMdPath, mainFolder)) { return true; }
+        removeMdAnchorAndEcho(payload.sourceMdPath, payload.href, senderRef, 'subpage');
+        return true;
+    } catch (e) {
+        console.error('[Notes] notesRegisterSubpageFromMd error:', e);
+        return false;
+    }
+}
+
+/**
+ * W3: md の 📎 / subpage リンクの複数ドラッグ → ツリー（root / 余白 / folder 行 / file 行の前後）。
+ * 1 件は registerSubpageFromMdCore / treeFileRegisterFromMdLink（同じ note = 無コピー登録、別 note = 複製、
+ * linkedfd の中の md = 複製して元リンクを残す — 判定はどれも単一経路の中）。登録できた分だけ挿入位置を進めて
+ * 選択順に並べる。件数ゲート + 集計通知 1 回は runPlatformBatch。
+ */
+export async function registerMdLinksToTreeBatch(
+    fileManager: NotesFileManager,
+    senderRef: NotesSender,
+    batch: unknown,
+    parentId: string | null,
+    index: number,
+    deps: Parameters<typeof runPlatformBatch>[2]
+): Promise<{ verdict: BatchLimitVerdict; outcome: BatchOutcome }> {
+    const { sourceMdPath, items } = normalizeMdLinkBatch(batch);
+    let cursor = index;
+    return runPlatformBatch(items, (it) => {
+        const ok = it.kind === 'subpage'
+            ? registerSubpageFromMdCore(fileManager, { href: it.href, sourceMdPath, title: it.title }, parentId, cursor, senderRef)
+            : treeFileRegisterFromMdLink(fileManager, senderRef, { href: it.href, sourceMdPath }, parentId, cursor);
+        if (ok) { cursor += 1; }
+        return ok;
+    }, deps);
+}
+
+/**
  * D8: md のキャンバスのリンク → 別の md editor（linkMdSubpageToMd のキャンバス版 — insertSubpageLink）。同じ note = そのキャンバスを指して
  * 元の md からリンクを外す（移動）/ 別の note = 写して（空いていれば同じ id）元のリンクを外す / linkedfd をまたぐ = 複製（元のリンクを残す）
  */
@@ -5705,22 +5829,25 @@ export function treeFileRegisterFromOutNode(
     sender: NotesSender,
     payload: { outFileKey: string; nodeId: string },
     parentId: string | null,
-    index: number
-): void {
+    index: number,
+    // spec 20261216-0102-mcp-remaining-parity: 運んだ HTML の結果の受け皿（無ければこの 1 件で知らせる — 前と同じ）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
+): boolean {
+    // spec 20261216-0102-mcp-remaining-parity D1: 成否を返す（画面の呼び出しは返り値を使わない — 前と同じ）
     try {
-        if (!payload || !payload.outFileKey || !payload.nodeId) { return; }
+        if (!payload || !payload.outFileKey || !payload.nodeId) { return false; }
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
-        if (!outPath) { return; }
+        if (!outPath) { return false; }
         const outDir = path.dirname(outPath);
         const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
         const node = outData.nodes && outData.nodes[payload.nodeId];
-        if (!node || !node.filePath) { return; }
+        if (!node || !node.filePath) { return false; }
         // node.filePath は outDir 基準の相対（or 絶対）→ traversal clamp（files/ 外 escape 防御）
         const abs = safeResolveUnderDir(outDir, node.filePath);
-        if (!abs || !fs.existsSync(abs)) { return; }
-        const html = treeHtmlSink();
+        if (!abs || !fs.existsSync(abs)) { return false; }
+        const html = treeHtmlSink(opts?.htmlResults);
         const filename = registerableTreeFileName(fileManager, abs, html.items);
-        if (!filename) { return; }   // コピーできない — 登録も node の後始末もしない
+        if (!filename) { return false; }   // コピーできない — 登録も node の後始末もしない
         html.commit();
         const title = String(node.text || filename);
         rawInsertTreeFileEntry(fileManager, filename, title, parentId, index);
@@ -5734,8 +5861,10 @@ export function treeFileRegisterFromOutNode(
             sender.postMessage({ type: 'updateData', kind: 'out', data: outData, fileChangeId: fileManager.getFileChangeId(), outFileKey: outPath });
         }
         sendFileListWithStructure(fileManager, sender);
+        return true;
     } catch (e) {
         console.error('[Notes] treeFileRegisterFromOutNode error:', e);
+        return false;
     }
 }
 
@@ -5779,18 +5908,22 @@ export function treeNodeAssetsRegister(
     sender: NotesSender,
     payload: OutNodeAssetsPayload,
     parentId: string | null,
-    index: number
-): void {
+    index: number,
+    // spec 20261216-0102-mcp-remaining-parity: 運んだ HTML の結果の受け皿（無ければ 1 回知らせる — 前と同じ）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
+): number {
+    // spec 20261216-0102-mcp-remaining-parity D1: ツリーへ移した添付の数を返す（0 = 何も移さなかった。画面の呼び出しは返り値を使わない — 前と同じ）
+    let moved = 0;
     try {
-        if (!payload || !payload.outFileKey || !payload.nodeId) { return; }
+        if (!payload || !payload.outFileKey || !payload.nodeId) { return 0; }
         // 2026-09-04: 複数選択（items）は選択集合の各 node を順に処理する。無ければ従来の 1 node
         const items: { nodeId: string; assets: OutNodeAsset[] }[] =
             (Array.isArray(payload.items) && payload.items.length > 0)
                 ? payload.items.filter((it) => it && it.nodeId && Array.isArray(it.assets) && it.assets.length > 0)
                 : (Array.isArray(payload.assets) && payload.assets.length > 0 ? [{ nodeId: payload.nodeId, assets: payload.assets }] : []);
-        if (items.length === 0) { return; }
+        if (items.length === 0) { return 0; }
         const outPath = resolveOutPathRef(fileManager, payload.outFileKey);
-        if (!outPath) { return; }
+        if (!outPath) { return 0; }
         const outDir = path.dirname(outPath);
         const outData = readOutForRewrite(fileManager, outPath);   // CAA-AC-4 flush: 保存待ちの .out を先に disk へ
         // spec 20261208-1235（レビュー F16）: 書く前の形（linkedfd の .out のキャンバスは写すだけ — 変わっていなければ書き戻さない）
@@ -5800,7 +5933,7 @@ export function treeNodeAssetsRegister(
 
         const mainFolder = fileManager.getMainFolderPath();
         const hints = { pageDir: outData.pageDir, imageDir: outData.imageDir, fileDir: outData.fileDir };
-        const htmlResults: HtmlAssetOutcome[] = [];   // spec 20261119-1746 B1: 1 回の D&D = 1 回の通知（全 node の後）
+        const htmlResults: HtmlAssetOutcome[] = opts?.htmlResults ?? [];   // spec 20261119-1746 B1: 1 回の D&D = 1 回の通知（全 node の後）
         let cursor = index;
         let touched = 0;
 
@@ -5828,6 +5961,7 @@ export function treeNodeAssetsRegister(
                 node.isPage = false;
                 node.pageId = null;
                 cursor += 1;
+                moved += 1;
                 continue;
             }
 
@@ -5841,6 +5975,7 @@ export function treeNodeAssetsRegister(
                 rawInsertTreeFileEntry(fileManager, filename, String(node.text || filename), parentId, cursor);
                 node.filePath = null;
                 cursor += 1;
+                moved += 1;
                 continue;
             }
 
@@ -5855,6 +5990,7 @@ export function treeNodeAssetsRegister(
                 // linkedfd の .out のノードは写すだけ（canvasId を外さない — L-20261027-linkedfd-dnd-deleted-source。レビュー F16）
                 if (!outCrossesLinkedfd) { delete node.canvasId; }
                 cursor += 1;
+                moved += 1;
                 continue;
             }
 
@@ -5866,8 +6002,8 @@ export function treeNodeAssetsRegister(
         detachOutNodeAssetsOwnership(outData, item.nodeId);
         }   // for items
 
-        notifyHtmlAssetResults(htmlResults);
-        if (touched === 0) { return; }
+        if (!opts?.htmlResults) { notifyHtmlAssetResults(htmlResults); }
+        if (touched === 0) { return moved; }
         // .out の保存・UI 反映・ツリー再描画は**全 node 処理後に 1 回**（N 回の updateData / 通知を作らない）
         if (JSON.stringify(outData) !== outBefore) {
             fs.writeFileSync(outPath, JSON.stringify(outData, null, 2), 'utf8');
@@ -5877,8 +6013,10 @@ export function treeNodeAssetsRegister(
             }
         }
         sendFileListWithStructure(fileManager, sender);
+        return moved;
     } catch (e) {
         console.error('[Notes] treeNodeAssetsRegister error:', e);
+        return 0;
     }
 }
 
@@ -7295,7 +7433,9 @@ function registerExternalFileIntoTree(
     fsPath: string,
     parentId: string | null,
     index: number,
-    htmlResults: HtmlAssetOutcome[]
+    htmlResults: HtmlAssetOutcome[],
+    // spec 20261216-0102-mcp-remaining-parity: md が写した参照の元（report.copied）を足す受け皿（MCP が秘密の置き場のファイルを確かめる）
+    mdCopied?: string[]
 ): boolean {
     const name = path.basename(fsPath);
     if (/\.md$/i.test(name)) {
@@ -7306,6 +7446,7 @@ function registerExternalFileIntoTree(
         // 名前は今までの registerMarkdownFile と同じ新しい id（<id>.md。元の名前だと .out の id と重なると登録できない）
         const r = transferMdWithAssets(fsPath, makeTransferCoords(mdCoords(fsPath), noteCoords(fileManager.getMainFolderPath())),
             `${NotesFileManager.generateOutlineId()}.md`, { htmlResults, report });
+        if (mdCopied) { mdCopied.push(...report.copied); }
         const outside = mdOwnOutsideOutcome(name, report, htmlResults.slice(htmlBefore));
         if (outside) { htmlResults.push(outside); }
         return fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
@@ -7417,7 +7558,9 @@ export function registerFolderIntoTree(
     parentId: string | null,
     index: number,
     out?: FolderRegisterOutcome,
-    htmlResults?: HtmlAssetOutcome[]
+    htmlResults?: HtmlAssetOutcome[],
+    // spec 20261216-0102-mcp-remaining-parity: md が写した参照の元を足す受け皿（MCP が秘密の置き場のファイルを確かめる）
+    mdCopied?: string[]
 ): number {
     const verdict = checkFolderRegisterLimits(dirAbs);
     if (verdict !== 'ok') {
@@ -7425,7 +7568,7 @@ export function registerFolderIntoTree(
         console.warn('[Notes] registerFolderIntoTree aborted (%s): %s', verdict, dirAbs);
         return 0;
     }
-    return registerFolderIntoTreeAt(fileManager, dirAbs, parentId, index, 1, out, dirAbs, treeFolderHtmlPlan(dirAbs), htmlResults);
+    return registerFolderIntoTreeAt(fileManager, dirAbs, parentId, index, 1, out, dirAbs, treeFolderHtmlPlan(dirAbs), htmlResults, mdCopied);
 }
 
 /** 裁定 R37: 上限超過の理由チャネル（i18n key は Import folder と共用 = `importFolderTooMany`） */
@@ -7468,7 +7611,9 @@ function registerFolderIntoTreeAt(
     srcRoot: string = dirAbs,
     /** spec 20261119-1746 D9: HTML の closure（別の項目にしないファイル・フォルダ） */
     plan: TreeFolderHtmlPlan = { closure: new Set(), closureOnlyDirs: new Set() },
-    htmlResults?: HtmlAssetOutcome[]
+    htmlResults?: HtmlAssetOutcome[],
+    /** spec 20261216-0102-mcp-remaining-parity: md が写した参照の元を足す受け皿 */
+    mdCopied?: string[]
 ): number {
     if (depth > FOLDER_IMPORT_MAX_DEPTH) {
         if (out) { out.limit = 'too_deep'; }
@@ -7497,7 +7642,7 @@ function registerFolderIntoTreeAt(
         const n = d.name;
         if (d.isDirectory()) {
             if (plan.closureOnlyDirs.has(path.resolve(abs))) { continue; }   // D9: 中身は全部 HTML の参照先（HTML と一緒に運ぶ）
-            const sub = registerFolderIntoTreeAt(fileManager, abs, folderId, cursor, depth + 1, out, srcRoot, plan, htmlResults);
+            const sub = registerFolderIntoTreeAt(fileManager, abs, folderId, cursor, depth + 1, out, srcRoot, plan, htmlResults, mdCopied);
             if (sub > 0) { made += sub; cursor++; }
             continue;
         }
@@ -7512,11 +7657,13 @@ function registerFolderIntoTreeAt(
                 // 探索根は**落としたフォルダ自身**（`srcRoot`）= それより外は複製せずリンク原文を温存する。
                 const content = fs.readFileSync(abs, 'utf8');
                 const title = extractFirstH1(content) || n.replace(/\.md$/i, '');
+                const mdReport: MdPasteAssetReport | undefined = mdCopied ? { copied: [], copyFailed: [], skipped: [] } : undefined;
                 const r = transferMdWithAssets(
                     abs,
                     makeTransferCoords(mdCoords(abs), noteCoords(fileManager.getMainFolderPath())),
                     undefined,
-                    { extraSourceRoots: [srcRoot], htmlResults });
+                    { extraSourceRoots: [srcRoot], htmlResults, report: mdReport });
+                if (mdCopied && mdReport) { mdCopied.push(...mdReport.copied); }
                 fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, folderId, cursor);
             } else if (isCanvasFilePath(n)) {
                 // spec 20261201-1713-canvas: md と同じく canvas の項目に（画像は note の images/ へ写して src を書き換える。
@@ -7643,7 +7790,10 @@ export function registerExternalDroppedUris(
     uris: string[],
     parentId: string | null,
     index: number,
-    sender: NotesSender
+    sender: NotesSender,
+    // spec 20261216-0102-mcp-remaining-parity: htmlResults = 運んだ HTML（と md が外を指して運ばなかった参照）の結果の受け皿（渡せば知らせない —
+    // MCP が返り値で知らせる）・mdCopied = md が写した参照の元（MCP が秘密の置き場のファイルを確かめる）。無ければ前と同じ
+    opts?: { htmlResults?: HtmlAssetOutcome[]; mdCopied?: string[] }
 ): { registered: number; failed: string[] } {
     if (!Array.isArray(uris) || uris.length === 0) { return { registered: 0, failed: [] }; }
     let registered = 0;
@@ -7655,7 +7805,7 @@ export function registerExternalDroppedUris(
         try { return decodeURIComponent(String(u).split(/[?#]/)[0].split('/').pop() || u); } catch { return u; }
     };
     // spec 20261119-1746 T2 / T3: 1 回の drop = message 1 本。運べなかった HTML の参照先はループの後に 1 回知らせる
-    const htmlResults: HtmlAssetOutcome[] = [];
+    const htmlResults: HtmlAssetOutcome[] = opts?.htmlResults ?? [];
     for (const uri of uris) {
         try {
             // URI → fs パス変換は正典 droppedUriToFsPath（file: / vscode-remote: 受理 — FR-RMT-01）
@@ -7666,7 +7816,7 @@ export function registerExternalDroppedUris(
                 // 2026-09-05 R27: フォルダ → tree フォルダ + 中身（md / file）を再帰登録
                 // 裁定 R37: 上限超過（2000 件 / 深さ 20）は 0 件中断 → 理由を failed[] に載せる（provider が表示）
                 const outcome: FolderRegisterOutcome = {};
-                const made = registerFolderIntoTree(fileManager, fsPath, parentId, index + registered, outcome, htmlResults);
+                const made = registerFolderIntoTree(fileManager, fsPath, parentId, index + registered, outcome, htmlResults, opts?.mdCopied);
                 if (made > 0) { registered++; } else if (outcome.limit === 'too_many') {
                     failed.push(`${path.basename(fsPath)} (too many files: limit ${FOLDER_IMPORT_MAX_FILES})`);
                 } else if (outcome.limit === 'too_deep') {
@@ -7676,7 +7826,7 @@ export function registerExternalDroppedUris(
             }
             if (!fs.statSync(fsPath).isFile()) { failed.push(`${path.basename(fsPath)} (unsupported entry)`); continue; }
             // spec 20261119-1746 T2: 場所が分かるので HTML は参照先ごと、md（D3）は画像・📎・subpage ごと
-            if (registerExternalFileIntoTree(fileManager, fsPath, parentId, index + registered, htmlResults)) {
+            if (registerExternalFileIntoTree(fileManager, fsPath, parentId, index + registered, htmlResults, opts?.mdCopied)) {
                 registered++;
             } else {
                 failed.push(`${path.basename(fsPath)} (read error)`);
@@ -7686,7 +7836,7 @@ export function registerExternalDroppedUris(
             failed.push(`${uriName(uri)} (read error)`);
         }
     }
-    notifyHtmlAssetResults(htmlResults);
+    if (!opts?.htmlResults) { notifyHtmlAssetResults(htmlResults); }
     if (registered > 0) {
         sendFileListWithStructure(fileManager, sender);
     }

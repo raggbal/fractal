@@ -3,11 +3,16 @@
  *
  * 1 回の操作（D&D・貼り付け・移動）で 1 回だけ出す: 呼ぶ側は操作ぶんの結果を集めてから 1 回呼ぶ。
  * 文言は host の t()（7 言語）。共有の関数（html-asset-transfer）は vscode を知らないので、通知はここだけで出す。
+ * vscode は読み込みの時に引く（spec 20261216-0102-mcp-remaining-parity D1: vscode の無い MCP の bundle でも読み込める。MCP では通知を
+ * 出さない — 運んだ結果は呼ぶ側が htmlResults で受けて返す）
  */
-import * as vscode from 'vscode';
+import { loadVscodeOptional } from './vscode-optional';
 import { t } from '../i18n/messages';
 import type { HtmlTransferResult } from './html-asset-transfer';
 import { countLocalRefsInContent } from './html-asset-transfer';
+
+/** 拡張機能・デスクトップ版・試験の stub では vscode（今までの import と同じ時に引く）。vscode の無いプロセス（MCP）では null — 通知しない */
+const vscode = loadVscodeOptional();
 
 /** 名前の並び: 1 件ならその名前、2 件以上なら「先頭 (+N)」 */
 function joinNames(names: string[]): string {
@@ -25,6 +30,7 @@ function fill(key: Parameters<typeof t>[0], name: string, count: number): string
  * @param items 運んだ HTML の表示名と transferHtmlWithAssets の結果（null は無視）
  */
 export function notifyHtmlAssetResults(items: Array<{ name: string; result: Pick<HtmlTransferResult, 'outside' | 'failed' | 'truncated'> } | null | undefined>): void {
+    if (!vscode) { return; }
     const list = items.filter((x): x is { name: string; result: Pick<HtmlTransferResult, 'outside' | 'failed' | 'truncated'> } => !!x && !!x.result);
     const outside = list.filter((x) => x.result.outside.length > 0);
     const failed = list.filter((x) => x.result.failed.length > 0);
@@ -48,6 +54,7 @@ export function notifyHtmlAssetResults(items: Array<{ name: string; result: Pick
  * @param items 届いたファイルの名前と countLocalRefsInContent の件数（0 件のものは無視）
  */
 export function notifyDropWithoutPath(items: Array<{ name: string; count: number }>): void {
+    if (!vscode) { return; }
     const hit = items.filter((x) => x && x.count > 0);
     if (hit.length === 0) { return; }
     const total = hit.reduce((s, x) => s + x.count, 0);

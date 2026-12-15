@@ -9,10 +9,13 @@
  * Open in New Tab: VS Code 標準の `vscode.open` で画像を新規タブとして開く
  *   (内蔵 image preview)
  */
-import * as vscode from 'vscode';
+// spec 20261216-0102-mcp-remaining-parity D1: vscode は読み込みの時に引く（vscode の無い MCP の bundle でも読み込める — この口は MCP からは呼ばない）
+import { loadVscodeOptional, VscodeApi } from './vscode-optional';
 import * as path from 'path';
 import * as fs from 'fs';
 import { spawn } from 'child_process';
+
+const vscode = loadVscodeOptional() as VscodeApi;
 
 /** OS の道具（osascript / PowerShell / xclip）を待つ時間の上限。超えたら止めて（kill）reject — 呼ぶ側は「写せない」と知らせる（止まった道具を待ち続けない） */
 export const CLIPBOARD_TOOL_TIMEOUT_MS = 15000;

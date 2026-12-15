@@ -6,6 +6,7 @@ Fractal は VSCode 拡張 (`imaken.fractal`) と Electron 単体アプリ (`frac
 - 探す・読む: `fractal_list_folders`（Notes フォルダ）/ `fractal_list_notes`（note とツリーの項目）/ `fractal_resolve`（タイトル → 絶対パス・id・contentHash）/ `fractal_get`（.out のノード木・md の本文と H1・見出し・subpage・キャンバスの中身・ツリー）/ `fractal_search`（全文 + tags / checked。キャンバスの文字も）/ `fractal_summary`（全内容を 1 本の md に）
 - 書く: `fractal_add`（ノード・page・新しい .out / md・subpage）/ `fractal_modify`（ノードの変更・ページ化 / 解除 / md との変換・別の .out / note への移動）/ `fractal_attach`（画像・添付）/ `fractal_tree`（ツリーの rename / delete / move / create-folder / duplicate / move-to-note。キャンバスも）/ `fractal_canvas`（キャンバスの中身 — 付箋・図形・線・フレーム・レイヤー・画像・新しいキャンバス — §6b）/ `fractal_diagram`（キャンバスに図を描く・並べ直す・確かめる・絵で見る — [diagram.md](diagram.md)）/ `fractal_database`（.out の Database の列・セル・選択肢・ガントチャート・DB リンク — [database.md](database.md)）
 - 検査: `fractal_doctor`（読むだけ。参照切れ・孤児（UI の Cleanup と同じ判定）・ツリーの整合）
+- ツリーの色・お気に入り・開閉・ノートの名前・まとめて動かす・取り込み・folderLink（`fractal_tree` の op）/ ツリー ⇄ ノード ⇄ md の付け替え・md のリンクの複製・draw.io・キャンバスの名前・In-App リンク（`fractal_attach` の op）/ 日のノート（`fractal_add` の daily）/ 使われていないファイルの掃除（`fractal_cleanup` — 既定は見せるだけ）: [references/tree.md](tree.md)
 - **md の本文は直接編集してよい**（自分の Read / Edit で。Fractal の画面は入力中の外部変更を合成して取り込む）。ただし:
   - (a) **H1（タイトル）は tool で変える**: ツリーの md item は `fractal_tree` の rename、page md は page ノードの `fractal_modify` set-text（ツリー / ノードのタイトルと H1 を一緒に変える）。tree にも page にも属さない md（subpage 等）の H1 は同期先が無いので直接編集でよい
   - (b) **画像・添付・subpage は tool で足す**: `fractal_attach`（`![](images/..)` / `[📎 名前](files/..)`。HTML は参照する画像・ファイルごと — §6「HTML の添付」）・`fractal_add` の targetMd（`[[タイトル]](xxx.md)`）。実体を images/ files/ へコピーし、Fractal が添付として扱う書式で書く（手で `[名前](files/..)` と書いても Cleanup は使用中と数えるが、Fractal の添付の表示・運び方は 📎 の書式だけ）。秘密の置き場（`~/.ssh`・`~/.aws`・`~/.gnupg`・`~/.config/gcloud`・`~/.kube`・`~/Library/Keychains`・`.env` など — symlink の先も。HTML・取り込む md の中から参照したファイルも）のファイルは `fractal_attach`・`fractal_add` の md の取り込み・`fractal_canvas` の `place` のどれも写さない（`INVALID`・`reason: "secret-path"` で何も書かない — note の同期・共有に乗せない。本当に入れるならユーザーが画面から添付する）
@@ -164,7 +165,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 - `noteTitle`（optional）= **Note 全体の表示名**。未設定ならフォルダ名で表示（本体 `resolveNoteLabel` / clipper / skills も同規約）
 - `type: "folder"` は仮想フォルダ（ディスク上のディレクトリではない）
 - `color` は Tailwind palette 名（`red`/`orange`/.../`zinc`）または undefined
-- その他の optional フィールド（**AI が outline.note を書き換えるとき消さないこと**）: `panelWidth` / `sidePanelWidth` / `sidePanelOutlineWidth` / `s3BucketPath` / `googleDriveFolder`（Google Drive の同期先 `{ id, name }`。`null` = Drive をやめた）/ `favorites`（お気に入り id 配列）/ `history`（最近開いたファイル履歴）/ `historyPanelHeight` / `historyPanelCollapsed`
+- その他の optional フィールド（outline.note は直接書かない — tool はこれらと知らない欄を残して書く）: `panelWidth` / `sidePanelWidth` / `sidePanelOutlineWidth` / `s3BucketPath` / `googleDriveFolder`（Google Drive の同期先 `{ id, name }`。`null` = Drive をやめた）/ `favorites`（お気に入り id 配列）/ `history`（最近開いたファイル履歴）/ `historyPanelHeight` / `historyPanelCollapsed`
 - 既存 `.out` が `outline.note` に登録されていない場合は自動でフラット構造に追加される
 
 ---

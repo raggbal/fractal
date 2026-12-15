@@ -664,8 +664,11 @@ test.describe('TC-MSEL-32 種別混在の結合 batch は合計で 1 回ゲー�
             { name: 'notesImportTreeItemsBatch', src: handler, anchor: 'export async function importTreeItemsIntoOutBatch(', helper: 'treeItemDropResultIntoOut', helperDecl: 'function treeItemDropResultIntoOut(', callees: ['importMdItemAsPageCore', 'treeFileImportAtPosition', 'importCanvasItemAsNodeCore'] },
             // 🔄 期待更新（multi-file-dnd-clipboard-matrix レビュー指摘）: md の 1 件分は treeMdItemToMdEditor
             // （台帳から実体を引き、複数なら asBlock を付けてから linkMdAsSubpageForSidePanelCore を呼ぶ）を通す
-            { name: 'attachTreeItemsToMdBatch', src: provider, anchor: 'attachTreeItemsToMdBatch:', helper: 'treeItemToMdEditor', helperDecl: 'const treeItemToMdEditor = ', callees: ['treeMdItemToMdEditor', 'treeFileAttachToMdEditor'] },
-        ]) {
+            // 🔄 期待更新（spec 20261216-0102-mcp-remaining-parity D1 — MCP の fractal_attach relink も同じ関数を通すため）: 1 件分の kind の振り分けは
+            // provider のクロージャから正典 notes-message-handler の treeItemToMdEditor へ移した（provider の treeItemToMdEditor はそれへ委譲する）。
+            // 分岐・委譲先・返り値の番人はその正典の本体で見る
+            { name: 'attachTreeItemsToMdBatch', src: provider, anchor: 'attachTreeItemsToMdBatch:', helper: 'treeItemToMdEditor', helperSrc: handler, helperDecl: 'export function treeItemToMdEditor(', callees: ['treeMdItemToMdEditor', 'treeFileAttachToMdEditor'] },
+        ] as Array<{ name: string; src: string; anchor: string; helper: string; helperSrc?: string; helperDecl: string; callees: string[] }>) {
             const src = h.src;
             const at = src.indexOf(h.anchor);
             expect(at, `${h.name} が無い（${h.anchor}）`).toBeGreaterThan(-1);
@@ -679,10 +682,11 @@ test.describe('TC-MSEL-32 種別混在の結合 batch は合計で 1 回ゲー�
             // 分岐・委譲先・返り値の番人はその関数の本体で見る。
             expect(new RegExp(`runPlatformBatch\\(items, (async )?\\(it\\) => (await )?${h.helper}\\(`).test(batchWin),
                 `${h.name} が 1 件分の関数（${h.helper}）の返り値を返していない`).toBe(true);
-            const hAt = src.indexOf(h.helperDecl);
+            const hSrc = h.helperSrc ?? src;
+            const hAt = hSrc.indexOf(h.helperDecl);
             expect(hAt, `${h.helper} が無い`).toBeGreaterThan(-1);
-            const hEnd = src === handler ? src.indexOf('\n}\n', hAt) : -1;
-            const win = src.slice(hAt, hEnd > hAt ? hEnd : hAt + 1200);
+            const hEnd = hSrc === handler ? hSrc.indexOf('\n}\n', hAt) : -1;
+            const win = hSrc.slice(hAt, hEnd > hAt ? hEnd : hAt + 1200);
             // 🔄 期待更新（sprint 20260910-053026 / TASK-14 / ADRL-0125 = test_update・ユーザー裁定 2026-09-15）:
             // 三項式 `it.kind === 'md' ? … : …` から **網羅 switch**（`case 'md':` + `default: assertNeverKind`）へ
             // 変えた（新しい kind の分岐漏れをコンパイル時に落とすため）。

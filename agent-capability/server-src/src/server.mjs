@@ -27,6 +27,8 @@ import { ToolError } from './guard.ts';
 import { toolGet, toolResolve, toolListNotes, toolDoctor, resolveSummaryNode } from './tools-read.ts';
 import { toolAdd, toolModify, toolAttach, toolTree } from './tools-write.ts';
 import { toolCanvas } from './tools-canvas.ts';
+// spec 20261216-0102-mcp-remaining-parity D2 / D5: Clean Unused Files（fractal_cleanup）
+import { toolCleanup } from './tools-cleanup.ts';
 import { canvasOpsSchema } from './canvas-schema.ts';
 import { toolDatabase, DATABASE_TOOL_DESCRIPTION } from './tools-database.ts';
 import { databaseOpsSchema } from './database-schema.ts';
@@ -63,6 +65,27 @@ const HASH = (what) => z.string().describe(`${what} の contentHash（fractal_ge
 const NODE_POS = z.enum(['child', 'first', 'after', 'before']).describe('位置（Fractal の画面と同じ）。child（既定）= 基準ノードの子の末尾（基準が無ければルートの末尾）/ first = 子の先頭 / after = 基準ノードの直後の兄弟 / before = 直前の兄弟').optional();
 const MD_POS = z.enum(['end', 'start']).describe('md の中の位置。end（既定）= heading の節の末尾（heading 無しなら本文の末尾）/ start = heading の直後（heading 無しなら先頭 H1 の直後）').optional();
 const DRY = B('true なら書き込まず、Notes フォルダの写しで同じ処理を走らせて「何が変わるか」（changed / created / trashed）だけを返す');
+// spec 20261216-0102-mcp-remaining-parity: fractal_attach の relink / inapp-link の元と先（中の欄も strict — 綴りの違う欄を黙って捨てない）
+const RELINK_FROM = z.strictObject({
+    noteDir: P('ツリーの項目のとき: その項目のツリーの Notes フォルダ（item と一緒に）'),
+    item: T('ツリーの項目（md / 添付 / キャンバス — inapp-link は .out も）の id / タイトル / 絶対パス'),
+    note: P('ノードの添付のとき: .out の絶対パス（node と一緒に）'),
+    node: T('ノード（id か本文）'),
+    asset: z.enum(['file', 'page', 'canvas']).describe('ノードの添付の種類（ノードが 2 つ以上持つときに選ぶ。inapp-link は "page" = ページのリンク）').optional(),
+    md: P('md のリンクのとき: リンクのある md の絶対パス（href と一緒に）'),
+    href: T('md のリンクの href（fractal_get の md の subpages / files / canvases の href そのまま）'),
+}).describe('元: { noteDir, item }（ツリーの項目）/ { note, node, asset? }（ノードの添付・inapp-link はノード / ページ）/ { md, href }（md のリンク）のどれか 1 つ');
+const RELINK_TO = z.strictObject({
+    tree: P('ツリーへ: Notes フォルダの絶対パス（parentFolder / after / position — 既定 = ルートの先頭）'),
+    parentFolder: T('tree: 仮想フォルダ（id かタイトル。"root" = ルート）'),
+    after: T('tree: この項目の直後'),
+    position: z.enum(['first', 'last', 'child', 'after', 'before']).describe('tree: first（既定）/ last。note: child（既定 = parent の子の末尾。parent 無し = ルートの末尾）/ first / after / before').optional(),
+    note: P('ノードへ: .out の絶対パス（parent / position）'),
+    parent: T('note: 基準ノード（id か本文。省略 = ルート）'),
+    md: P('md へ: md の絶対パス（heading / mdPosition — 既定 = 本文の末尾）'),
+    heading: T('md: リンクを入れる見出し（テキストか "親 > 子"）'),
+    mdPosition: MD_POS,
+}).describe('先: { tree, parentFolder?, after?, position? } / { note, parent?, position? } / { md, heading?, mdPosition? } のどれか 1 つ');
 
 // ─── 実行 ──────────────────────────────────────────
 
@@ -147,17 +170,18 @@ async function startServer() {
             instructions: [
                 'Fractal（アウトライナー .out / outline.note / page md / キャンバス .canvas）を読み書きする tools。初めて触るときは fractal_structure を読む。',
                 '手順: (1) 対象を fractal_resolve（タイトル → 絶対パス / id）か fractal_get（中身と contentHash）で特定する。Notes フォルダが分からなければ fractal_list_folders / fractal_list_notes。候補が複数ならユーザーに選んでもらう',
-                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree / fractal_canvas / fractal_diagram / fractal_database / fractal_notes / fractal_folder）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas / outline.relations は直接書かない。キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は fractal_canvas で書き、図（構成図・流れ図など — 座標を計算しない）は fractal_diagram で描き・絵で見る。改名・削除・複製・移動は fractal_tree。.out の Database の列・セル・選択肢・ガントチャート・DB リンクは fractal_database。Fractal の一覧（.fractal）・同期の設定・ノートの同期先は fractal_notes、リンクしたフォルダの中は fractal_folder）',
+                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree / fractal_canvas / fractal_diagram / fractal_database / fractal_notes / fractal_folder / fractal_cleanup）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas / outline.relations は直接書かない。キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は fractal_canvas で書き、図（構成図・流れ図など — 座標を計算しない）は fractal_diagram で描き・絵で見る。改名・削除・複製・移動は fractal_tree。.out の Database の列・セル・選択肢・ガントチャート・DB リンクは fractal_database。Fractal の一覧（.fractal）・同期の設定・ノートの同期先は fractal_notes、リンクしたフォルダの中は fractal_folder）',
                 '(3) 返り値の JSON（nodeId / pageId / absPath / contentHash）で次の操作を続ける。本文で指定して AMBIGUOUS になったら candidates の id を使う',
                 '.out の表示モード・タスクモード・完了を隠す・アーカイブ・ピン留めのタグ・検索のフォーカス・マインドマップは fractal_outliner（expectedHash も同じ）。ノードのサブテキスト・折りたたみ・インデント・画像・添付を外す・複製・分割 / 結合・キャンバスを外す・md を行ごとにノードへは fractal_modify の op。',
-                '削除・移動・ページ解除の前は dryRun で確かめられる。削除は OS のゴミ箱へ移す。',
+                '削除・移動・ページ解除の前は dryRun で確かめられる。削除は OS のゴミ箱へ移す。使われていないファイルの掃除（Clean Unused Files）は fractal_cleanup — 既定は一覧を見せるだけ、消すのはユーザーに確かめてから渡した id だけ。',
+                'ツリーの色・お気に入り・フォルダの開閉・ノートの名前・まとめて動かす・外のファイル / md / フォルダの取り込み・folderLink は fractal_tree の op（set-color / set-favorite / set-collapsed / set-note-title / move-items / import / link-folder / relink-folder）、ツリーの項目 ⇄ ノードの添付 ⇄ md のリンクの付け替え・md のリンクの複製・draw.io・キャンバスの名前・In-App リンクは fractal_attach の op（relink / duplicate-link / drawio / canvas-title / inapp-link）、日のノート（Daily Notes）は fractal_add の daily。',
                 'HTML を note に入れるときは、画像・ファイルを HTML と同じフォルダかその下に置いて相対パスで参照し、fractal_attach の files で添付する（参照先は images/ files/ へコピーされ URL が書き換わる。外を指す参照は取り込まない）。note の files/ に HTML を直接書かない。',
             ].join('\n'),
         },
     );
     // 書く tool は一番上の引数も strict（綴りの違う欄 — dryrun・expected_hash など — を黙って捨てて本当に書く・ロック無しで書くことをしない。
     // ops の中は前から strict — canvas-schema.ts。2026-12-15 レビュー 4）
-    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas', 'fractal_diagram', 'fractal_database', 'fractal_notes', 'fractal_folder']);
+    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas', 'fractal_diagram', 'fractal_database', 'fractal_notes', 'fractal_folder', 'fractal_cleanup']);
     const reg = (name, def, handler) => server.registerTool(name,
         // 素の shape だけを strict に包む（自分で z.strictObject を作った tool — fractal_notes・fractal_folder — はそのまま）
         WRITE_TOOLS.has(name) && def.inputSchema && typeof def.inputSchema.safeParse !== 'function' ? { ...def, inputSchema: z.strictObject(def.inputSchema) } : def, wrap(handler));
@@ -175,7 +199,7 @@ async function startServer() {
     }, async () => json(toolListFolders(await cliText('search', ['--list-folders', '--json']))));
 
     reg('fractal_list_notes', {
-        description: 'note（Notes フォルダ = outline.note のあるフォルダ）の一覧と、各 note のツリーの項目（.out / md / キャンバス canvas / 添付 file / 仮想 folder / folderLink）を JSON で返す。folders を渡したらそのフォルダだけを見る（自動検出しない）。返り値: { notes: [{ noteDir, noteTitle, dirName, outlineNotePath, contentHash, counts, sync: { location（ノートの同期先 — outline.note の s3BucketPath / googleDriveFolder）, established（この PC でその組をもう同期したか — 自動同期はそれからだけ）, fractals（このノートを含む Fractal の一覧と同期の設定）, effective（実効の同期先）}, items?: [{ id, type: out|md|canvas|file|folder|folderLink, title, folderPath, absPath, exists }] }] }。items は folders / noteName を指定したとき（または includeItems: true）だけ出る。同期先・Fractal の同期の設定を変えるのは fractal_notes。',
+        description: 'note（Notes フォルダ = outline.note のあるフォルダ）の一覧と、各 note のツリーの項目（.out / md / キャンバス canvas / 添付 file / 仮想 folder / folderLink）を JSON で返す。folders を渡したらそのフォルダだけを見る（自動検出しない）。返り値: { notes: [{ noteDir, noteTitle, noteTitleSet（false = 名前を付けていない — フォルダ名で出している）, dirName, outlineNotePath, contentHash, counts, favorites（お気に入りの id の並び — 画面の Favorites と同じく実体のある項目だけ）, sync: { location（ノートの同期先 — outline.note の { kind: "s3", bucketPath, uri } / { kind: "gdrive", folder: { id, name } } / null（決めていない）。読むだけ）, established（この PC でその組をもう同期したか — 自動同期はそれからだけ）, fractals（このノートを含む Fractal の一覧と同期の設定）, effective（実効の同期先）}, items?: [{ id, type: out|md|canvas|file|folder|folderLink, title, folderPath, absPath, exists, color?（ツリーの色）, favorite?, collapsed?（フォルダの開閉） }] }] }。items は folders / noteName を指定したとき（または includeItems: true）だけ出る。同期先・Fractal の同期の設定を変えるのは fractal_notes。',
         inputSchema: {
             folders: PL('Notes フォルダの絶対パス（省略時は登録済みを自動検出）'),
             noteName: TL('note 名（noteTitle かフォルダ名）の部分一致で絞る'),
@@ -198,7 +222,7 @@ async function startServer() {
     }, async (a) => json(await toolResolve(a, discoverFolders)));
 
     reg('fractal_get', {
-        description: '1 つの対象の中身を JSON で返す（読むだけ）。path に (a) Notes フォルダ → note のツリー（items: id / type / title / absPath / 入れ子）(b) .out → ノード木（各ノード: id / text / children / checked / isPage・pageId・pageMdPath / canvasId・canvasPath（ノードのキャンバス — ツリーの項目ではない）/ images / filePath・fileAbsPath / tags / columnValues（Database のセル）/ gantt（日付・親の状態・deps・auto）/ dbLinks。.out の上には viewMode・taskScope・taskFilter・pinnedTags・searchFocusMode・columns（Database の列 — 選択肢は options）・gantt（欄の設定）・dbLinkColumns。書くのは fractal_database。node で部分木、depth で深さを絞れる）(c) md → 本文 body・h1・headings（level / text / line / path）・subpages・images・files（📎 添付）・canvases（md のキャンバス: title / href / isSubpage（true = `[[題]](x.canvas)` = この md が持つキャンバス）/ absPath / exists — ツリーの項目ではないので fractal_tree では扱えない）・owner（tree の md item / page node のどちらの持ち物か）(d) .canvas → キャンバス canvas（{ version, id, title, items: [{ id, type: sticky|text|shape|frame|image|link|file, x, y, w, h, text?, color?, shape?, link?（fractal:// の In-App リンク）, src?（画像・ファイルの相対パス）, name?, size?（file = ファイルのカード） }], edges: [{ id, from, to, label?, color?, style?, width? }] }。並び順が重なり順 — 同じレイヤーの中では frame がいつもほかの item の下・フレームどうしは面積の大きい方が下（入れ子は外が下・一部だけ重なるフレームは小さい方が上 — structure.md）。知らない種類の item・欄もそのまま入る）・title・itemCount・edgeCount・images（src / absPath / exists）・files（ファイルのカード: src / name / size / absPath / exists。Fractal が開くのは note の files/ の中だけ — 外は outside・`..` や絶対パスは unsafe）・readOnly（未知の version）。キャンバスの中身を書くのは fractal_canvas（contentHash を expectedHash に）。どれも contentHash を返すので、書き込み系の expectedHash に渡す。',
+        description: '1 つの対象の中身を JSON で返す（読むだけ）。path に (a) Notes フォルダ → note のツリー（tree: id / type / title / absPath / 入れ子 / color（ツリーの色）/ favorite / collapsed（フォルダの開閉）。favorites（お気に入りの並び）・noteTitle と noteTitleSet・sync.location（同期先 — 読むだけ。fractal_list_notes と同じ形））(b) .out → ノード木（各ノード: id / text / children / checked / isPage・pageId・pageMdPath / canvasId・canvasPath（ノードのキャンバス — ツリーの項目ではない）/ images / filePath・fileAbsPath / tags / columnValues（Database のセル）/ gantt（日付・親の状態・deps・auto）/ dbLinks。.out の上には viewMode・taskScope・taskFilter・pinnedTags・searchFocusMode・columns（Database の列 — 選択肢は options）・gantt（欄の設定）・dbLinkColumns。書くのは fractal_database。node で部分木、depth で深さを絞れる）(c) md → 本文 body・h1・headings（level / text / line / path）・subpages・images・files（📎 添付）・canvases（md のキャンバス: title / href / isSubpage（true = `[[題]](x.canvas)` = この md が持つキャンバス）/ absPath / exists — ツリーの項目ではないので fractal_tree では扱えない）・owner（tree の md item / page node のどちらの持ち物か）(d) .canvas → キャンバス canvas（{ version, id, title, items: [{ id, type: sticky|text|shape|frame|image|link|file, x, y, w, h, text?, color?, shape?, link?（fractal:// の In-App リンク）, src?（画像・ファイルの相対パス）, name?, size?（file = ファイルのカード） }], edges: [{ id, from, to, label?, color?, style?, width? }] }。並び順が重なり順 — 同じレイヤーの中では frame がいつもほかの item の下・フレームどうしは面積の大きい方が下（入れ子は外が下・一部だけ重なるフレームは小さい方が上 — structure.md）。知らない種類の item・欄もそのまま入る）・title・itemCount・edgeCount・images（src / absPath / exists）・files（ファイルのカード: src / name / size / absPath / exists。Fractal が開くのは note の files/ の中だけ — 外は outside・`..` や絶対パスは unsafe）・readOnly（未知の version）。キャンバスの中身を書くのは fractal_canvas（contentHash を expectedHash に）。どれも contentHash を返すので、書き込み系の expectedHash に渡す。',
         inputSchema: {
             path: noDash('パス').describe('Notes フォルダ / outline.note / .out / .md / .canvas の絶対パス'),
             node: T('.out のとき: このノード（id か本文）の部分木だけ'),
@@ -275,11 +299,12 @@ async function startServer() {
 
     reg('fractal_add', {
         description: [
-            'Fractal に足す（追加系）。モードは 4 つで、どれか 1 つを指定する:',
+            'Fractal に足す（追加系）。モードは 5 つで、どれか 1 つを指定する:',
             '(1) note（.out の絶対パス）+ text → ノードを 1 つ足す（tags は本文の #tag から、taskMode の .out ならルートのノードに checkbox が付く。画面と同じ）。note + md（取り込む md の絶対パス。複数なら groupName の親ノードの下にまとめる。dir/*.md も可）→ md を page ノードとして取り込む（md の画像・📎 添付・ローカルファイルへのリンク・subpage は Notes フォルダへ複製して書き換える。📎 の HTML は参照する画像・ファイルごと。秘密の置き場 — ~/.ssh・~/.aws・.env など — の md・md から指したファイルは写さない: INVALID・reason: secret-path）。位置は parent（基準ノードの id か本文。省略 = ルート）と position（child = 子の末尾が既定）。',
             '(2) createOutliner（タイトル）+ notesDir → 新しい .out を作り outline.note に登録（parentFolder / after でツリーの置き場。既定 = ルートの先頭）。',
             '(3) createMd（タイトル）+ notesDir → 新しい独立 md（# タイトル）を作り登録。',
             '(4) targetMd（md の絶対パス）+ md（取り込む md）か text（新しい subpage のタイトル）→ subpage を作って [[タイトル]](xxx.md) のリンクを targetMd に入れる（heading の節の末尾 / mdPosition）。',
+            '(5) daily: true + notesDir → 日のノート（画面の Daily Notes と同じ: 無ければ dailynotes.out を作ってツリーの先頭に・年 → 月 → 日のノードを無いものだけ先頭に足す — date = YYYY-MM-DD、省略 = 今日）。text があれば日のノードの子に足す（position）。返り値 { absPath, date, dayNodeId, fileCreated, dayCreated, nodeId? }。expectedHash は dailynotes.out の contentHash（まだ無ければ outline.note）。例: { daily: true, notesDir, text: "今日のメモ #todo" }（今日の日のノートの子に 1 つ）。',
             '返り値 JSON: add-node → { nodeId, parentId, absPath, changed: [{ absPath, contentHash }] } / add-pages → { pages: [{ nodeId, pageId, pageMdPath, title }], groupNodeId? } / create-outliner・create-md → { absPath, itemId } / add-subpage → { subpages: [{ absPath, title, link }] }。md を取り込んで 📎 の HTML を運んだときは html: [{ name, copied, outside, missing, failed, truncated }]、md 自身が md のフォルダの外を指して運ばなかった参照は pages[] / subpages[] の outside。運ばなかった参照があれば htmlWarning（ユーザーに伝える）。',
         ].join('\n'),
         inputSchema: {
@@ -291,14 +316,16 @@ async function startServer() {
             groupName: T('md を複数取り込むとき、まとめる親ノードの名前'),
             createOutliner: T('新しい .out のタイトル（notesDir と一緒に）'),
             createMd: T('新しい独立 md のタイトル（notesDir と一緒に）'),
-            notesDir: P('createOutliner / createMd の作成先 Notes フォルダ（outline.note のあるフォルダ）'),
+            notesDir: P('createOutliner / createMd の作成先・daily の Notes フォルダ（outline.note のあるフォルダ）'),
             parentFolder: T('createOutliner / createMd: ツリーの仮想フォルダ（id かタイトル。省略 = ルート）'),
             after: T('createOutliner / createMd: この項目（id かタイトル）の直後に置く'),
             targetMd: P('subpage を足す md の絶対パス'),
             heading: T('targetMd: リンクを入れる見出し（テキストか "親 > 子" のパス）'),
             mdPosition: MD_POS,
             match: MATCH,
-            expectedHash: HASH('書き込む .out / targetMd / outline.note（create のとき）'),
+            expectedHash: HASH('書き込む .out / targetMd / outline.note（create のとき）/ dailynotes.out（daily のとき）'),
+            daily: B('true = 日のノート（notesDir・date・text）'),
+            date: T('daily: その日（YYYY-MM-DD。省略 = 今日 — この機械の時刻）'),
         },
     }, async (a) => json(await toolAdd(a)));
 
@@ -346,6 +373,10 @@ async function startServer() {
             '(3) targetMd（md）→ 画像は ![](images/...)、添付は [📎 名前](files/...) のリンクを heading の節の末尾（mdPosition）に入れる（Fractal の画面と同じ書式。Cleanup が添付として数える）。',
             'HTML（.html / .htm）は files で渡す: HTML が参照するローカルの画像を images/、ほかのファイル（CSS・PDF・フォント・別の HTML 等）を files/ へコピーし、HTML の URL をコピー先に書き換える（HTML は files/ に入り、画像を ../images/名前 で参照する）。コピーするのは HTML と同じフォルダかその下を指す参照だけ（../・絶対パス・file:// はコピーせず URL もそのまま）。HTML を作るときは画像・ファイルを HTML のフォルダの中に置いて相対パスで参照する（data: URL で埋め込んだ 1 ファイルの HTML でもよい）。',
             'ファイル名の [ ] ? # と対応しない括弧は _ に置き換える（リンクが壊れないように）。返り値 JSON: { op, absPath, nodeId / nodeIds, images / files / assets: [{ absPath, rel, html? }], links?, changed, created, htmlWarning? }。html（HTML のとき）= { copied（運んだ参照先の数）, outside, missing, failed, truncated }。htmlWarning があればユーザーに伝える。',
+            'op を付けると画面のほかの操作（画面と同じ正典の関数 — どれも全部通るか何も書かないか・dryRun・expectedHash / targetExpectedHash）:',
+            'relink（付け替え — 画面の D&D と同じく所有を移す）: from = { noteDir, item }（ツリーの md / 添付 / キャンバス）/ { note, node, asset? }（ノードのページ・📎 の添付・キャンバス）/ { md, href }（md の subpage・📎・キャンバスのリンク）、to = { tree, parentFolder?, after?, position? }（ツリーへ）/ { note, parent?, position? }（ノードへ — md = page のノード・添付 = 📎 のノード・キャンバス = キャンバスのノード）/ { md, heading?, mdPosition? }（md へ — `[[題]](x.md)`・`[📎 名前](files/…)`・`[[題]](x.canvas)` をその md のファイルに直接書く）。元からは外れる（ツリーの項目・ノードの添付・md のリンク — 実体は動かさない。別の note は写す）。ノードからツリーへ移すと、添付が全部外れた子の無いノードは消える（画面のバレットの D&D と同じ）。expectedHash = 元の入れ物（outline.note / .out / md）・targetExpectedHash = 先。',
+            'duplicate-link（targetMd・href — md のリンクの Duplicate: 実体ごと写して、元のリンクの段落 / 項目の直後に複製のリンク）/ drawio（targetMd・heading / mdPosition — md の files/ に draw.io のひな形 diagram.drawio.svg を作って `![…](files/…)`）/ canvas-title（targetMd・href・title — md のキャンバスのカードの名前とキャンバスの題を title に）/ inapp-link（from = { noteDir, item } か { note, node, asset?: "page" } — Copy In-App Link と同じ `[題](fractal://…)` を返す。targetMd があればその md に入れる）。',
+            '例 — ツリーの md をノードの子（page のノード）に: { op: "relink", from: { noteDir, item: "議事録" }, to: { note: "/…/work.out", parent: "<nodeId>", position: "child" } }。md の 📎 をツリーへ: { op: "relink", from: { md: "/…/a.md", href: "files/spec.pdf" }, to: { tree: "<noteDir>" } }。ノードの添付を md へ: { op: "relink", from: { note: "/…/work.out", node: "<nodeId>" }, to: { md: "/…/a.md", heading: "参考" } }。ノードの In-App リンクを md に: { op: "inapp-link", from: { note: "/…/work.out", node: "<nodeId>" }, targetMd: "/…/a.md", heading: "参考" }。',
         ].join('\n'),
         inputSchema: {
             note: P('.out の絶対パス（targetMd と排他）'),
@@ -361,7 +392,14 @@ async function startServer() {
             heading: T('targetMd: リンクを入れる見出し'),
             mdPosition: MD_POS,
             match: MATCH,
-            expectedHash: HASH('note（.out）か targetMd'),
+            expectedHash: HASH('note（.out）か targetMd（relink は from の入れ物）'),
+            op: z.enum(['attach', 'relink', 'duplicate-link', 'drawio', 'canvas-title', 'inapp-link']).describe('省略 / attach = 画像・ファイルを添付する。ほかは上の説明').optional(),
+            from: RELINK_FROM.optional(),
+            to: RELINK_TO.optional(),
+            href: T('duplicate-link / canvas-title: targetMd の中のリンクの href'),
+            title: T('canvas-title: 新しい名前（キャンバスの題にもなる）'),
+            dryRun: DRY,
+            targetExpectedHash: HASH('relink の先の入れ物（outline.note / .out / md）'),
         },
     }, async (a) => json(await toolAttach(a)));
 
@@ -372,15 +410,26 @@ async function startServer() {
             'move（parentFolder（"root" か仮想フォルダ）と after（この項目の直後）/ position（first / last・既定 last）でツリーの中を移動）/ create-folder（title の仮想フォルダを作る。既定 = 先頭）/',
             'duplicate（.out / md / canvas / 添付を資産ごと複製して直後に置く）/ move-to-note（toNoteDir の別の note へ、page md・subpage・資産ごと移す）。canvas の複製・移動は画像・ファイルのカードの実体も運び、同じ名前があれば空いた名前にして src を書き換える（リンクカードの先の文書は運ばない）。',
             '削除・移動は dryRun で確かめられる。返り値 JSON: { op, itemId, type, title, absPath, noteDir, changed: [{ absPath, contentHash }], created, trashed }（duplicate / move-to-note は新しい itemId / absPath）。duplicate / move-to-note で HTML を運んだときは html: [{ name, copied, outside, missing, failed, truncated }]。運ばなかった参照があれば htmlWarning（ユーザーに伝える）。',
+            '画面のほかのツリーの操作（画面と同じ正典の関数・全部通るか何も書かないか）: set-color（item・color = red orange amber yellow lime green emerald teal cyan sky blue indigo violet purple fuchsia pink rose slate gray zinc / null か "none" = 色を外す）/ set-favorite（item・favorite: true | false — .out / md / キャンバス / 添付）/ set-collapsed（item = 仮想フォルダ・collapsed: true = 閉じる | false = 開く）/ set-note-title（title = ノートの名前。"" = 外してフォルダ名に戻す）/',
+            'move-items（items = 項目の並び・parentFolder / after / position — 画面の複数選択の D&D と同じく順を保って 1 回で。フォルダと一緒にその中のものを選んだら中のものはフォルダと動く）/ import（paths = 外のファイル・md・フォルダの絶対パス — 画面のツリーへの D&D と同じ: md は画像・📎・subpage ごと、フォルダはツリーのフォルダと中身（2000 ファイル・深さ 20 まで）、HTML は参照先ごと、.canvas はキャンバス、ほかは添付。置き場は parentFolder / after / position（既定 = ルートの先頭）。秘密の置き場（~/.ssh・.env など）のものは写さない）/',
+            'link-folder（folderPath = note の外の実フォルダ・parentFolder — folderLink を足す。ノートのフォルダ自身・親・中・もうリンクしたフォルダ・秘密の置き場は断る）/ relink-folder（item = folderLink・folderPath — リンク先を付け替える）。上限: items・paths は 2000 個・title は 1000 字。',
+            '例 — 色: { noteDir, op: "set-color", item: "会議メモ", color: "red", expectedHash }。お気に入り: { noteDir, op: "set-favorite", item: "会議メモ", favorite: true }。まとめて動かす: { noteDir, op: "move-items", items: ["会議メモ", "議事録"], parentFolder: "資料", position: "first" }。取り込み: { noteDir, op: "import", paths: ["/Users/me/Downloads/spec.md", "/Users/me/Downloads/figures"], parentFolder: "資料" }。',
         ].join('\n'),
         inputSchema: {
             noteDir: noDash('パス').describe('Notes フォルダ（outline.note のあるフォルダ）の絶対パス'),
-            op: z.enum(['rename', 'delete', 'move', 'create-folder', 'duplicate', 'move-to-note']).describe('操作'),
+            op: z.enum(['rename', 'delete', 'move', 'create-folder', 'duplicate', 'move-to-note',
+                'set-color', 'set-favorite', 'set-collapsed', 'set-note-title', 'move-items', 'import', 'link-folder', 'relink-folder']).describe('操作'),
             item: T('対象の項目（id / タイトル / 絶対パス）'),
-            title: T('rename / create-folder の名前'),
-            parentFolder: T('move / create-folder の移動先の仮想フォルダ（id かタイトル、ルートは "root"）'),
-            after: T('move / create-folder: この項目（id かタイトル）の直後に置く'),
-            position: z.enum(['first', 'last']).describe('after が無いときの置き場（move の既定 last / create-folder の既定 first）').optional(),
+            title: T('rename / create-folder の名前・set-note-title のノートの名前（"" = 外す）'),
+            color: z.union([z.string(), z.null()]).describe('set-color: パレットの色の名前（null か "none" = 色を外す）').optional(),
+            favorite: B('set-favorite: true = お気に入りに足す / false = 外す'),
+            collapsed: B('set-collapsed: true = フォルダを閉じる / false = 開く'),
+            items: z.array(z.string().min(1)).describe('move-items: 動かす項目（id / タイトル / 絶対パス）の並び').optional(),
+            paths: PL('import: 取り込む外のファイル・md・フォルダの絶対パス'),
+            folderPath: P('link-folder / relink-folder: リンクする実フォルダの絶対パス'),
+            parentFolder: T('move / create-folder / move-items / import / link-folder の置き場の仮想フォルダ（id かタイトル、ルートは "root"）'),
+            after: T('move / create-folder / move-items / import: この項目（id かタイトル）の直後に置く'),
+            position: z.enum(['first', 'last']).describe('after が無いときの置き場（move・move-items の既定 last / create-folder・import の既定 first）').optional(),
             toNoteDir: P('move-to-note の移動先 Notes フォルダの絶対パス'),
             dryRun: DRY,
             match: MATCH,
@@ -412,6 +461,22 @@ async function startServer() {
         },
         annotations: { destructiveHint: true },
     }, async (a) => json(await toolOutliner(a)));
+    // spec 20261216-0102-mcp-remaining-parity D5: Clean Unused Files（既定は見せるだけ・消すのは渡した id だけを OS のゴミ箱へ — ADR-0022 の 4）
+    reg('fractal_cleanup', {
+        description: [
+            '使われていないファイル（どこからも指されていない md・ツリーに無いキャンバス・images/ の画像・files/ の添付）と DB リンクの見つからない組を探す・消す（画面の Clean Unused Files と同じ正典 — 数え方も、ほかの登録した note からの In-App リンク・パスを使用中に数えるのも同じ）。',
+            '既定（trash なし）は一覧を見せるだけ（何も消さない）: { notes: [{ noteDir, noteTitle, candidates: [{ id, type: orphan-md|orphan-canvas|orphan-image|orphan-file, relPath, absPath, sizeBytes, selectedByDefault }], danglingPairs: [{ id, relId, count, a, b }], skipped? }] }。skipped のある note（outline.note・.out・canvas・md が読めない・知らない種類・移行していない古い置き方など）は候補を出さない（消さない）。',
+            '消すときは、ユーザーに一覧を見せて確かめてから trash に id を渡す（md・ツリーに無いキャンバスはユーザーのものかもしれない — selectedByDefault: false）。消す直前に数え直し、そのときも使われていないものだけを OS のゴミ箱へ移す（完全には消さない。ゴミ箱が無ければ TRASH_UNAVAILABLE）。今の候補に無い id があれば何も消さずに INVALID。dryRun: true は数え直して消すはずのものだけを返す。返り値 { trashed, kept（数え直して使われていた・数えきれなかった）, failed, pairsRemoved }。',
+            'notes = 掃除する Notes フォルダ（省略 = 登録した note の全部 — 画面の All Notes）。上限: trash は 2000 個。Fractal の画面で入力中の変更は数えられないので、保存が済んでから（画面の Clean Unused Files は保存待ちを書き出してから数える）。',
+            '例 — 見せる: { notes: ["/…/MyNote"] } → 一覧をユーザーに見せて確かめる → 消す: { notes: ["/…/MyNote"], trash: ["file-…", "dblink-…"] }（先に dryRun: true で確かめられる）。',
+        ].join('\n'),
+        inputSchema: {
+            notes: PL('掃除する Notes フォルダ（outline.note のあるフォルダ）の絶対パス（省略 = 登録した note の全部）'),
+            trash: z.array(z.string()).describe('ゴミ箱へ移す候補の id（一覧の candidates[].id / danglingPairs[].id）。省略 = 一覧を見せるだけ').optional(),
+            dryRun: B('trash と一緒に: 消さずに、数え直して消すはずのものだけを返す'),
+        },
+        annotations: { destructiveHint: true },
+    }, async (a) => json(await toolCleanup(a)));
 
     // spec 20261215-1541-mcp-canvas-write D2 / D8: キャンバスの中身を書く（画面と同じ正典の関数だけを通す — ADR-0022）
     reg('fractal_canvas', {

@@ -23,6 +23,8 @@ import { collectMdLinks, headingMatches, scanHeadings } from './md';
 import { runDoctor, statusOf } from './doctor';
 // spec 20261216-0102-mcp-remaining-parity D7: .out のマインドマップの設定と node.mindmap（fractal_outliner と同じ読み方）
 import { attachNodeMindmap, mindmapView } from './tools-outliner';
+// spec 20261216-0102-mcp-remaining-parity D7: note の同期先（outline.note の S3 / Google Drive — 読むだけ。正典 note-sync-location）
+import { syncLocationOfStructure } from '../../../src/note-sync-location';
 
 type Json = Record<string, unknown>;
 
@@ -89,8 +91,9 @@ export async function toolGet(a: GetArgs, opts?: { registeredFolders?: () => Pro
         const s = readStructure(noteDir);
         return {
             ok: true, kind: 'note', noteDir, noteTitle: s.noteTitle, absPath: s.outlineNotePath, contentHash: s.contentHash,
+            ...noteExtras(s),
             tree: buildTree(s),
-            hint: '項目の absPath を fractal_get に渡すと中身を読めます。ツリーを変えるのは fractal_tree（expectedHash に contentHash）。',
+            hint: '項目の absPath を fractal_get に渡すと中身を読めます。ツリーを変えるのは fractal_tree（expectedHash に contentHash — 色・お気に入り・開閉・ノートの名前も）。sync は同期先（読むだけ）。',
         };
     }
 
@@ -387,13 +390,36 @@ export async function toolListNotes(a: ListNotesArgs, discover: Discover, syncRe
         for (const it of flat) { counts[it.type] = (counts[it.type] || 0) + 1; }
         notes.push({
             noteDir: e.path, noteTitle: s.noteTitle, dirName: path.basename(e.path), outlineNotePath: s.outlineNotePath, contentHash: s.contentHash,
-            ...(e.sources ? { sources: e.sources } : {}), counts,
+            ...(e.sources ? { sources: e.sources } : {}), counts, ...noteExtras(s),
             ...(syncOf ? { sync: syncOf(e.path) } : {}),
-            ...(includeItems ? { items: flat.map((it) => ({ id: it.id, type: it.type, title: it.title, folderPath: it.folderPath.join(' > '), ...(it.absPath ? { absPath: it.absPath, exists: it.exists } : {}) })) } : {}),
+            ...(includeItems ? { items: flat.map((it) => ({
+                id: it.id, type: it.type, title: it.title, folderPath: it.folderPath.join(' > '), ...(it.absPath ? { absPath: it.absPath, exists: it.exists } : {}),
+                ...(it.color ? { color: it.color } : {}), ...(it.favorite ? { favorite: true } : {}), ...(it.type === 'folder' ? { collapsed: !!it.collapsed } : {}),
+            })) } : {}),
         });
     }
     return { ok: true, autoDiscovered: !explicit, count: notes.length, notes, ...(skipped.length ? { skipped } : {}),
         ...(!includeItems ? { hint: 'items（.out / md / キャンバス / 添付 / フォルダ）は folders か noteName で絞るか includeItems: true で出ます' } : {}) };
+}
+
+/**
+ * spec 20261216-0102-mcp-remaining-parity D7: note の画面に出るもの — ノートの名前の生の値（noteTitleSet: false = フォルダ名で出している）・
+ * お気に入りの並び・同期先（outline.note の S3 / Google Drive — 正典 syncLocationOfStructure。読むだけ — 変えるのは fractal_notes）
+ */
+function noteExtras(s: ReturnType<typeof readStructure>): Json {
+    const raw = s.raw || {};
+    const loc = syncLocationOfStructure(raw);
+    // お気に入りは画面の Favorites と同じく、ツリーにあって実体のある項目だけ（消えた項目の id は画面も出さない）
+    const shown = new Set(flattenTree(buildTree(s))
+        .filter((it) => it.type === 'folderLink' || (it.type !== 'folder' && it.type !== 'unknown' && it.exists !== false))
+        .map((it) => it.id));
+    return {
+        noteTitleSet: typeof raw.noteTitle === 'string' && !!raw.noteTitle.trim(),
+        favorites: s.favorites.filter((id) => shown.has(id)),
+        // 同期先は fractal_list_notes と同じ形（sync.location — list_notes は established・fractals・effective も足す — tools-notes の noteSyncResolver）
+        sync: { location: loc ? (loc.kind === 'gdrive' ? { kind: 'gdrive', folder: { id: loc.folder.id, name: loc.folder.name } } : { kind: 's3', bucketPath: loc.bucketPath })
+            : (raw.googleDriveFolder === null ? { kind: 'none', googleDriveFolderCleared: true } : null) },
+    };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

@@ -1402,6 +1402,36 @@ export class NotesFileManager {
     }
 
     /**
+     * v11: ツリーの項目（ファイル・フォルダ）の色。spec 20261216-0102-mcp-remaining-parity D1: notes-message-handler の notesSetItemColor の case の中から
+     * 切り出した正典（画面の Set Color と MCP の fractal_tree set-color が同じ関数を通る）。
+     * color = パレット（notes-color-palette.js の 20 色）の名前 / null・undefined = 色を外す（欄ごと消す — 後方互換）。パレットに無い名前は書かない
+     * （v11 セキュリティ）。台帳に無い id も書かない
+     * @returns 'set' / 'cleared'（書いた）/ 'invalid'（パレットに無い名前）/ 'not-found'（項目が無い）— どちらも書かない
+     */
+    setItemColor(itemId: string, color: string | null | undefined): 'set' | 'cleared' | 'invalid' | 'not-found' {
+        const structure = this.getStructure();
+        const items = structure && structure.items;
+        if (!items || typeof itemId !== 'string' || !Object.prototype.hasOwnProperty.call(items, itemId) || !items[itemId]) { return 'not-found'; }
+        const item = items[itemId];
+        if (color === null || color === undefined) {
+            // color クリア: delete で undefined 化 (後方互換)
+            delete item.color;
+            this.saveStructure();
+            return 'cleared';
+        }
+        // v11 セキュリティ: パレット登録済み色名のみ許可
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { NOTES_COLOR_PALETTE } = require('./notes-color-palette') as { NOTES_COLOR_PALETTE: Array<{ name: string; hex: string }> };
+        if (!NOTES_COLOR_PALETTE.some((c) => c.name === color)) {
+            console.warn('[notes-message-handler] Invalid color name rejected:', color);
+            return 'invalid';
+        }
+        item.color = color;
+        this.saveStructure();
+        return 'set';
+    }
+
+    /**
      * v0.207.36: 指定 outliner が favorite かどうか
      */
     isFavorited(fileId: string): boolean {
@@ -4846,7 +4876,9 @@ export class NotesFileManager {
     }
 
     /**
-     * data JSON にノードを追加（outliner-model.js と同等のロジックをホスト側で実行）
+     * data JSON にノードを追加（outliner-model.js と同等のロジックをホスト側で実行）。
+     * spec 20261216-0102-mcp-remaining-parity（L-20261109-new-out-node-format）: ノードの欄は outliner-model.js の addNode と同じ
+     * （images・filePath も — 前は無かった。日の年 → 月 → 日のノードがこれで作られる）
      */
     addNodeToData(data: any, parentId: string | null, text: string, position: 'first' | 'last'): string {
         const nodeId = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -4862,6 +4894,8 @@ export class NotesFileManager {
             collapsed: false,
             checked: null,
             subtext: '',
+            images: [],
+            filePath: null,
         };
 
         data.nodes[nodeId] = node;
@@ -4916,4 +4950,17 @@ export class NotesFileManager {
         this.lastJsonString = null;
         this.structure = null;
     }
+}
+
+/**
+ * Daily Notes の日のノードの文字（年 = 4 桁・月 / 日 = 2 桁 — ensureDailyNode に渡す）。日付はその機械の時刻（画面の Daily Notes と同じ — new Date() の
+ * getFullYear / getMonth / getDate）。spec 20261216-0102-mcp-remaining-parity D1: 画面（notesOpenDailyNotes・notesNavigateDailyNotes・notesNavigateToDate）と
+ * MCP の fractal_add の daily が同じ関数で日のノードの文字を決める
+ */
+export function dailyDateParts(date: Date): { year: string; month: string; day: string } {
+    return {
+        year: String(date.getFullYear()),
+        month: String(date.getMonth() + 1).padStart(2, '0'),
+        day: String(date.getDate()).padStart(2, '0'),
+    };
 }

@@ -24,6 +24,9 @@ Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）�
 | .out の表示モード・タスクモード・完了を隠す・完了を Daily Notes へ・ピン留めのタグ・検索のフォーカス・マインドマップ（レイアウト・色と形・グループ・関係線） | `fractal_outliner`（[references/outliner.md](references/outliner.md)） |
 | 画像・ファイルを添付する（node / md。HTML は参照する画像・ファイルごと） | `fractal_attach` |
 | ツリー（outline.note）の改名・削除・並べ替え・フォルダ・複製・別 note への移動（キャンバスも。画像ごと） | `fractal_tree` |
+| ツリーの色・お気に入り・フォルダの開閉・ノートの名前・まとめて動かす・外のファイル / md / フォルダの取り込み・folderLink | `fractal_tree` の op（[references/tree.md](references/tree.md)） |
+| ツリーの項目 ⇄ ノードの添付 ⇄ md のリンクの付け替え・md のリンクの複製・draw.io・キャンバスの名前・In-App リンク / 日のノート | `fractal_attach` の op / `fractal_add` の `daily`（[references/tree.md](references/tree.md)） |
+| 使われていないファイルの掃除（Clean Unused Files） | `fractal_cleanup`（既定は一覧を見せるだけ — 消すのはユーザーに確かめてから渡した id だけ） |
 | キャンバスの中身を書く（付箋・テキスト・図形・フレーム・リンクカード・画像 / ファイルのカード・線・重なり順・レイヤー・フレームの見た目・写す・揃える・等間隔）・新しいキャンバス（ツリー・ノード・md に） | `fractal_canvas` |
 | キャンバスに図を描く・整える・確かめる・絵（PNG）で見る（構成図・流れ図・木・シーケンス図など — 並べ方・色・線は Fractal が決める。アイコン集のアイコンも） | `fractal_diagram`（手引き: [references/diagram.md](references/diagram.md)） |
 | .out の Database の列・セル・選択肢・ガントチャート（日付・依存関係・親・担当者・欄）・DB リンク（列を作る・つなぐ・外す） | `fractal_database`（[references/database.md](references/database.md)） |
@@ -72,6 +75,7 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 - 「このノードをページにして画像を添付」: `fractal_resolve {query, kind:"node"}`（`outPath` と `nodeId` が返る）→ `fractal_get {path:outPath}` → `fractal_modify {note:outPath, target:nodeId, op:"make-page", expectedHash}` → 返り値の `pageMdPath` に `fractal_attach {targetMd:pageMdPath, images:[...]}`
 - 「レポートを HTML にしてこの md に添付」: 作業フォルダに `report.html` と画像（同じフォルダかその下）を書く → `fractal_resolve {query, kind:"item"}` → `fractal_get {path}` → `fractal_attach {targetMd:absPath, files:["<作業フォルダ>/report.html"], expectedHash}` → `htmlWarning` があればユーザーに伝える
 - 「議事録を別の note に移動」: `fractal_resolve` で item（`itemId` と `noteDir`）と移動先の note を特定 → `fractal_tree {noteDir, item:itemId, op:"move-to-note", toNoteDir, dryRun:true}` → 確認 → `dryRun` を外して実行
+- 「使っていないファイルを消して」: `fractal_cleanup {notes:[noteDir]}` で一覧 → ユーザーに見せて確かめる → `fractal_cleanup {notes:[noteDir], trash:[選んだ id]}`（OS のゴミ箱へ。md・ツリーに無いキャンバスは既定で選ばない）
 - 「タスクを全部チェック済みに」: `fractal_search {checked:"false"}` → 各ノードに `fractal_modify {note:<.out の path>, target:<nodeId>, op:"check", expectedHash}`（同じ .out への連続書き込みは、前の返り値の `changed[].contentHash` を次の expectedHash に）
 - 「ノートの整合性を見て」: `fractal_doctor` → findings をユーザーに説明（直すのは相談してから）
 - 「タスクモードにして終わったものは Daily Notes へ」「マインドマップで案 A・案 B を囲んで」「このノードを複製・2 つに分けて」「この箇条書きをノードに」: `fractal_get {path:<.out>}` → `fractal_outliner {note, expectedHash, ops:[…]}` / `fractal_modify {note, target, op, expectedHash}`（op と例は references/outliner.md）

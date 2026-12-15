@@ -8,7 +8,8 @@
  * 仕様の正典: design/system/api.md
  */
 
-import * as vscode from 'vscode';
+// spec 20261216-0102-mcp-remaining-parity D1: vscode は読み込みの時に引く（vscode の無い MCP の bundle でも読み込める — この口は MCP からは呼ばない）
+import { loadVscodeOptional, VscodeApi } from './vscode-optional';
 import {
     prepareExport,
     FILTERS_BY_FORMAT,
@@ -17,6 +18,8 @@ import {
 } from './mindmap-export-prepare';
 
 export { MindmapExportFormat, MindmapExportMessage } from './mindmap-export-prepare';
+
+const vscode = loadVscodeOptional() as VscodeApi;
 
 export interface MindmapExportResult {
     ok: boolean;

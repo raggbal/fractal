@@ -58,8 +58,10 @@ test('TC-SRC-07 grep 番人: removeMdAnchorFromFile の裸直呼びが呼び出�
     // リンク移動（linkMdLinkIntoMdItem）と linkedfd への md リンク移動（folderViewMoveFromMd）がヘルパ経由で加わった。
     // spec 20261208-1235-canvas-as-attachment D8: 8 → 12。md のキャンバスのリンクの移動 4 経路（→ ツリー registerCanvasFromMdLinkCore・
     // → md editor linkMdCanvasToMd・→ outliner importMdCanvasIntoOut・→ ツリーの md 行 linkMdCanvasIntoMdItem）もヘルパ経由
-    expect(viaHelper(nmh)).toBe(12);
-    expect(viaHelper(nep)).toBe(1);
+    // 🔄 期待更新（spec 20261216-0102-mcp-remaining-parity D1 — 2026-12-16）: 12 / 1 → 13 / 0。md の subpage → ツリー（registerSubpageFromMdCore —
+    // provider にあった 1 つ）を正典 notes-message-handler へ移した（MCP の fractal_attach relink も同じ関数を通す。provider は re-export するだけ）
+    expect(viaHelper(nmh)).toBe(13);
+    expect(viaHelper(nep)).toBe(0);
 });
 
 test('TC-SRC-08 detachOutNodeFileOwnership: 子なし=node 削除 / 子あり=filePath null の両分岐 + 重複ブロック残存ゼロ', () => {

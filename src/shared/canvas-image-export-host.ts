@@ -19,7 +19,10 @@
  *    できなければ 'pdf-failed'。同じキャンバス（opts.key）の PDF を作っている間の 2 つ目は、保存の画面を出さずに 'busy'（D10 / D11）
  * 知らせは webview が出す（返す結果で — Notes・VS Code 単体・Electron で同じ文言）。
  */
-import * as vscode from 'vscode';
+// spec 20261216-0102-mcp-remaining-parity D1: vscode は読み込みの時に引く（vscode の無い MCP の bundle でも読み込める — この口は MCP からは呼ばない）。
+// 型は VSCode（type だけの import）
+import type * as VSCode from 'vscode';
+import { loadVscodeOptional, VscodeApi } from './vscode-optional';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -28,6 +31,8 @@ import { writeImageFileToClipboard } from './image-clipboard';
 import { buildSvgPdfHtml, SVG_PDF_MAX_SIDE_PX } from './pdf-export-core';
 import { printHtmlToPdf, nodeExecFile, PdfEngineDeps, PdfCancelToken, PdfPrintResult, PDF_PRINT_TIMEOUT_MS } from './pdf-export-host';
 import { t } from '../i18n/messages';
+
+const vscode = loadVscodeOptional() as VscodeApi;
 
 /** 受ける PNG・SVG の大きさの上限（長い辺 8192px の PNG でも収まる大きさ） */
 export const CANVAS_EXPORT_MAX_BYTES = 200 * 1024 * 1024;
@@ -131,7 +136,7 @@ export function defaultNotesExportDir(): string {
 }
 
 /** この起動の間の、最後に保存したフォルダ（次の保存の画面の既定 — D8。保存の画面が返した URI のフォルダ — scheme はそのまま） */
-let lastSaveDir: vscode.Uri | null = null;
+let lastSaveDir: VSCode.Uri | null = null;
 
 /** PNG を一時ファイル（0600・新しい名前）に書いて OS の clipboard へ。写した後（写せなくても）一時ファイルは消す */
 async function copyPngToClipboard(bytes: Buffer): Promise<boolean> {
@@ -153,10 +158,10 @@ async function copyPngToClipboard(bytes: Buffer): Promise<boolean> {
  * 出せなかったら write-failed・やめたら cancelled
  */
 async function pickSaveTarget(defaultName: string, filters: Record<string, string[]>, defaultDir: string):
-    Promise<{ target: vscode.Uri } | { error: 'write-failed' | 'cancelled' }> {
+    Promise<{ target: VSCode.Uri } | { error: 'write-failed' | 'cancelled' }> {
     const defaultUri = lastSaveDir ? vscode.Uri.joinPath(lastSaveDir, defaultName)
         : (defaultDir ? vscode.Uri.file(path.join(defaultDir, defaultName)) : undefined);
-    let target: vscode.Uri | undefined;
+    let target: VSCode.Uri | undefined;
     try {
         target = await vscode.window.showSaveDialog({ defaultUri, filters });
     } catch (e) {
@@ -222,7 +227,7 @@ function errCode(e: unknown): string | undefined {
 }
 
 /** 保存の画面で選んだ（上書きを確かめた）名前に書く。保存の画面が返した URI のまま（scheme はそのまま — remote の窓で手元を選んだときも） */
-async function writeChosenFile(dest: vscode.Uri, bytes: Buffer): Promise<'ok' | 'write-failed'> {
+async function writeChosenFile(dest: VSCode.Uri, bytes: Buffer): Promise<'ok' | 'write-failed'> {
     try {
         await vscode.workspace.fs.writeFile(dest, bytes);
         return 'ok';
@@ -237,7 +242,7 @@ async function writeChosenFile(dest: vscode.Uri, bytes: Buffer): Promise<'ok' | 
  * symlink も含めて EEXIST。symlink の先・選んだフォルダの外に作らない — L-20261207-symlink-dest-write）。ほかの scheme（remote の窓の手元など）は
  * stat で有無を見てから書く
  */
-async function writeNewFile(dest: vscode.Uri, bytes: Buffer): Promise<'ok' | 'exists' | 'write-failed'> {
+async function writeNewFile(dest: VSCode.Uri, bytes: Buffer): Promise<'ok' | 'exists' | 'write-failed'> {
     if (dest.scheme === 'file') {
         try {
             await fs.promises.writeFile(dest.fsPath, bytes, { flag: 'wx' });
@@ -293,13 +298,13 @@ async function withPdfProgress<T>(task: (token: PdfCancelToken) => Promise<T>): 
     }
     const PL = (vscode as unknown as { ProgressLocation?: { Notification: number } }).ProgressLocation;
     return win.withProgress(
-        { location: (PL ? PL.Notification : 15) as vscode.ProgressLocation, title: t('pdfExportProgress'), cancellable: true },
+        { location: (PL ? PL.Notification : 15) as VSCode.ProgressLocation, title: t('pdfExportProgress'), cancellable: true },
         (_progress, token) => task(token)
     );
 }
 
 /** dest にもう何かあるか（file は lstat — 壊れた symlink も「ある」。ほかの scheme は stat） */
-async function existsAt(dest: vscode.Uri): Promise<boolean> {
+async function existsAt(dest: VSCode.Uri): Promise<boolean> {
     try {
         if (dest.scheme === 'file') { await fs.promises.lstat(dest.fsPath); } else { await vscode.workspace.fs.stat(dest); }
         return true;

@@ -1347,8 +1347,8 @@ var notesFilePanel = (function() {
                     : isMdFileForLink
                     ? window.InAppLinkUtils.buildMdLink(noteFolderName, linkFileId)
                     : window.InAppLinkUtils.buildOutLink(noteFolderName, linkFileId);
-                var title = (file.title || 'Untitled').replace(/[\[\]]/g, '');
-                try { navigator.clipboard.writeText('[' + title + '](' + link + ')'); } catch (err) { /* ignore */ }
+                // md のリンクの形は正典 InAppLinkUtils.buildInAppLinkMarkdown（MCP の fractal_attach inapp-link と同じ — spec 20261216-0102-mcp-remaining-parity）
+                try { navigator.clipboard.writeText(window.InAppLinkUtils.buildInAppLinkMarkdown(file.title, link)); } catch (err) { /* ignore */ }
             });
         }
         // FR-MV-01: 別 Note へ移動 (QuickPick は host 側)。file item のみ (outliner/md)。

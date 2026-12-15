@@ -110,6 +110,24 @@ function parseFractalLink(url) {
     return null;
 }
 
+/**
+ * Copy In-App Link が clipboard に書く md のリンク `[title](url)`（title の [] は md のリンクを壊すので除く。空なら Untitled）。
+ * spec 20261216-0102-mcp-remaining-parity D1: ツリー（notes-file-panel）・outliner のノード / ページ / .out・md の editor の Copy In-App Link と、
+ * MCP の fractal_attach inapp-link が同じ関数で組む（前は画面の 5 か所が同じ式を書いていた）
+ */
+function buildInAppLinkMarkdown(title, url) {
+    return '[' + String(title || 'Untitled').replace(/[\[\]]/g, '') + '](' + url + ')';
+}
+
+/**
+ * ノードの In-App リンクに出す文字（outliner のノードの Copy In-App Link と同じ）: 書式の印を外した本文（OutlinerCell.stripInlineMarkers）から
+ * `#tag`・`@tag` を除く。空なら Untitled
+ */
+function nodeLinkDisplayText(plainText) {
+    var t = String(plainText || '') || 'Untitled';
+    return t.replace(/\s*[#@]\S+/g, '').trim() || 'Untitled';
+}
+
 var _api = {
     buildNodeLink: buildNodeLink,
     buildPageLink: buildPageLink,
@@ -118,6 +136,8 @@ var _api = {
     buildFileLink: buildFileLink,
     buildCanvasLink: buildCanvasLink,
     parseFractalLink: parseFractalLink,
+    buildInAppLinkMarkdown: buildInAppLinkMarkdown,
+    nodeLinkDisplayText: nodeLinkDisplayText,
 };
 
 // CommonJS + global 両対応（webview では window.InAppLinkUtils として使用）

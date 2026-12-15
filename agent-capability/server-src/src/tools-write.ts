@@ -46,6 +46,9 @@ import { emptyCleanupReport } from '../../../src/shared/notes-asset-mover';
 import { nodeCanvasIdOf, setCanvasTitleAt, syncNodeTextToCanvasTitleAt } from '../../../src/shared/canvas-attachment';
 import type { SourceCleanupReport } from '../../../src/shared/notes-asset-mover';
 import { NodeOp, NodeOpArgs, isNodeOp, toolModifyNodeOp } from './tools-modify-ops';
+// spec 20261216-0102-mcp-remaining-parity D2: ツリー・md の付け替え・daily の op（実装は tools-tree-ops.ts）
+import { TREE_EXT_OPS, ATTACH_OPS, toolTreeExt, toolAttachOp, toolAddDaily } from './tools-tree-ops';
+import type { TreeExtOp, TreeExtArgs, AttachOp, AttachOpArgs, RelinkFrom, RelinkTo } from './tools-tree-ops';
 
 type Json = Record<string, unknown>;
 
@@ -311,10 +314,20 @@ export interface AddArgs {
     note?: string; text?: string; md?: string[]; parent?: string; position?: Position; groupName?: string;
     createOutliner?: string; createMd?: string; notesDir?: string; parentFolder?: string; after?: string;
     targetMd?: string; heading?: string; mdPosition?: MdPosition; match?: MatchMode; expectedHash?: string;
+    /** spec 20261216-0102-mcp-remaining-parity: 日のノート（notesDir・date・text — tools-tree-ops.toolAddDaily） */
+    daily?: boolean; date?: string;
 }
 
 export async function toolAdd(a: AddArgs): Promise<Json> {
     const modes = (['note', 'createOutliner', 'createMd', 'targetMd'] as const).filter((k) => a[k] !== undefined);
+    if (a.daily !== undefined || a.date !== undefined) {
+        if (a.daily !== true || modes.length) { throw new ToolError('INVALID', 'daily: true は notesDir（と date・text）だけと使います（note / createOutliner / createMd / targetMd とは別）'); }
+        const extra = (['md', 'groupName', 'parent', 'parentFolder', 'after', 'heading', 'mdPosition', 'match'] as const).filter((k) => a[k] !== undefined);
+        if (extra.length) {
+            throw new ToolError('INVALID', `daily: true では ${extra.join(' / ')} は使えません（使えるのは notesDir・date・text・position・expectedHash）`);
+        }
+        return toolAddDaily(a);
+    }
     if (modes.length !== 1) { throw new ToolError('INVALID', 'note / createOutliner / createMd / targetMd のどれか 1 つを指定してください'); }
 
     // ── 新しい .out / 独立 md を作ってツリーに登録（正典 NotesFileManager.createFile / createMarkdownFile） ──
@@ -631,6 +644,8 @@ export interface AttachArgs {
     note?: string; targetMd?: string; images?: string[]; files?: string[]; parent?: string; position?: Position;
     text?: string; target?: string; append?: boolean; replace?: boolean; heading?: string; mdPosition?: MdPosition;
     match?: MatchMode; expectedHash?: string;
+    /** spec 20261216-0102-mcp-remaining-parity: 付け替え・リンクの複製・draw.io・キャンバスの題・In-App リンク（tools-tree-ops.toolAttachOp） */
+    op?: AttachOp | 'attach'; from?: RelinkFrom; to?: RelinkTo; href?: string; title?: string; dryRun?: boolean; targetExpectedHash?: string;
 }
 
 /** 添付の名前を md リンクで壊れない形にする（正典 NotesFileManager.sanitizeTreeFileName。監査 B-7） */
@@ -639,6 +654,15 @@ function safeAttachmentName(src: string): string {
 }
 
 export async function toolAttach(a: AttachArgs): Promise<Json> {
+    if (a.op !== undefined && a.op !== 'attach') {
+        if (!ATTACH_OPS.has(a.op)) { throw new ToolError('INVALID', `unknown op: ${String(a.op)}`); }
+        const onlyAttach = (['note', 'images', 'files', 'parent', 'position', 'text', 'target', 'append', 'replace'] as const).filter((k) => a[k] !== undefined);
+        if (onlyAttach.length) { throw new ToolError('INVALID', `op: "${a.op}" では ${onlyAttach.join(' / ')} は使えません（添付するときは op を付けない）`); }
+        return toolAttachOp(a as AttachOpArgs);
+    }
+    if (a.from !== undefined || a.to !== undefined || a.href !== undefined || a.title !== undefined || a.dryRun !== undefined || a.targetExpectedHash !== undefined) {
+        throw new ToolError('INVALID', 'from / to / href / title / dryRun / targetExpectedHash は op（relink / duplicate-link / drawio / canvas-title / inapp-link）と使います');
+    }
     if ((a.note === undefined) === (a.targetMd === undefined)) { throw new ToolError('INVALID', 'note か targetMd のどちらか 1 つを指定してください'); }
     // 書き始める前に全部の入力を確かめる（途中で失敗して images/ や孤児を残さない — 監査 B-12）
     const images = requireSources(a.images, 'images', 'image');
@@ -770,10 +794,12 @@ export async function toolAttach(a: AttachArgs): Promise<Json> {
 // fractal_tree
 // ═══════════════════════════════════════════════════════════════════════════
 
-export type TreeOp = 'rename' | 'delete' | 'move' | 'create-folder' | 'duplicate' | 'move-to-note';
+export type TreeOp = 'rename' | 'delete' | 'move' | 'create-folder' | 'duplicate' | 'move-to-note' | TreeExtOp;
 export interface TreeArgs {
     noteDir: string; op: TreeOp; item?: string; title?: string; parentFolder?: string; after?: string; position?: 'first' | 'last';
     toNoteDir?: string; dryRun?: boolean; expectedHash?: string; targetExpectedHash?: string; match?: MatchMode;
+    /** spec 20261216-0102-mcp-remaining-parity: 色・お気に入り・開閉・まとめて動かす・取り込み・folderLink（tools-tree-ops.toolTreeExt） */
+    color?: string | null; favorite?: boolean; collapsed?: boolean; items?: string[]; paths?: string[]; folderPath?: string;
 }
 
 /**
@@ -805,6 +831,10 @@ function isFolderDescendant(st: NoteStructureView, ancestorId: string, targetId:
 }
 
 export async function toolTree(a: TreeArgs): Promise<Json> {
+    if (TREE_EXT_OPS.has(a.op)) { return toolTreeExt(a as TreeExtArgs); }
+    if (a.color !== undefined || a.favorite !== undefined || a.collapsed !== undefined || a.items !== undefined || a.paths !== undefined || a.folderPath !== undefined) {
+        throw new ToolError('INVALID', `color / favorite / collapsed / items / paths / folderPath は ${a.op} では使えません`);
+    }
     const noteDir = noteRootOfNotesDir(requireAbs(a.noteDir, 'noteDir'), 'noteDir');
     if (a.op !== 'create-folder' && !a.item) { throw new ToolError('INVALID', `${a.op} には item（項目の id / タイトル / 絶対パス）が必要です`); }
     if ((a.op === 'rename' || a.op === 'create-folder') && !a.title) { throw new ToolError('INVALID', `${a.op} には title が必要です`); }
