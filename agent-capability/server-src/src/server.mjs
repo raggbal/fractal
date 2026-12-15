@@ -155,7 +155,8 @@ async function startServer() {
     // ops の中は前から strict — canvas-schema.ts。2026-12-15 レビュー 4）
     const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas', 'fractal_diagram', 'fractal_database', 'fractal_notes', 'fractal_folder']);
     const reg = (name, def, handler) => server.registerTool(name,
-        WRITE_TOOLS.has(name) && def.inputSchema ? { ...def, inputSchema: z.strictObject(def.inputSchema) } : def, wrap(handler));
+        // 素の shape だけを strict に包む（自分で z.strictObject を作った tool — fractal_notes・fractal_folder — はそのまま）
+        WRITE_TOOLS.has(name) && def.inputSchema && typeof def.inputSchema.safeParse !== 'function' ? { ...def, inputSchema: z.strictObject(def.inputSchema) } : def, wrap(handler));
 
     // ── 読む ──
 
