@@ -52,8 +52,13 @@ function walk(root: string, onFile: (abs: string) => void): void {
     rec(root);
 }
 
+/**
+ * 中身を持つ台帳か（changed に中身の変化を出し、dryRun の写しにも中身ごと入れる）。outline.relations（DB リンクのつながり — spec
+ * 20261215-2351-mcp-database-gantt）も: 空にすると dryRun の写しで「壊れて読めない」になり、本番と違う結果になる
+ */
 function isMeta(abs: string): boolean {
-    return META_EXT.has(path.extname(abs).toLowerCase()) || path.basename(abs) === 'outline.note';
+    const base = path.basename(abs);
+    return META_EXT.has(path.extname(abs).toLowerCase()) || base === 'outline.note' || base === 'outline.relations';
 }
 
 function snapshot(roots: string[]): Snapshot {

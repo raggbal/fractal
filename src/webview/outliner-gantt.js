@@ -654,6 +654,302 @@ var OutlinerGantt = (function () {
         return { changed: materializeColumns(model, plan), reused: reused };
     }
 
+    // ───────────────────────────── 操作（欄の操作が model を変える所 — 正典。spec 20261215-2351-mcp-database-gantt D1） ─────────────────────────────
+    //
+    // 欄のドラッグ・右クリック・「使う列」・目盛りと、MCP の fractal_database が同じ関数で model を変える（写しを作らない — L-20261027-mcp-mirror-drift）。
+    // st = stateOf(model) — 列の割り当て・自分の日付・親の状態・バー・依存関係（欄は描くたびに作り、S に持つ）。hooks = { beforeChange（変える直前に
+    // 1 回 — 画面は undo の 1 歩）, ensureOutlineColumn（列を足したら outline の列を先頭に — 画面は Database Mode の ensureColumnsForTable）}。
+    // DOM・描き直し・知らせは呼ぶ側（下の描画と操作）。
+
+    function beforeChange(hooks) { if (hooks && typeof hooks.beforeChange === 'function') { hooks.beforeChange(); } }
+
+    /**
+     * 欄が使う状態（描く render と同じ計算）: plan = 列の割り当て（planColumns — まだ無い列も）・cols・dates（自分の日付）・modes（親の状態）・
+     * spans（バー）・linkInfo（依存関係 — analyzeLinks）。opts = planColumns の opts（新しい列の名前）
+     */
+    function stateOf(model, opts) {
+        var plan = planColumns(model, opts);
+        var cols = { start: plan.start, end: plan.end, assignee: plan.assignee };
+        var dates = collectOwnDates(model, cols);
+        var modes = parentModes(model, dates, cols);
+        return { plan: plan, cols: cols, dates: dates, modes: modes, spans: computeSpans(model, dates, modes), linkInfo: analyzeLinks(model) };
+    }
+    /** 列を model に書く（新しい列を足し、model.gantt に列の id）。日付・依存関係を書く操作の中（beforeChange のすぐあと） */
+    function materializeState(model, st, hooks) {
+        if (materializeColumns(model, st.plan) && hooks && typeof hooks.ensureOutlineColumn === 'function') { hooks.ensureOutlineColumn(); }
+        st.plan.pending = {};
+        st.plan.adds = [];
+    }
+    /** バーを dd 日ずらした範囲（前のタスクの終わり lo より前へは行かない — 詰める。lo = null なら詰めない） */
+    function shiftRange(o, dd, lo) {
+        if (lo !== null && lo !== undefined && o.start + dd < lo) { dd = lo - o.start; }
+        return { start: o.start + dd, end: o.end + dd };
+    }
+    /** バー 1 本（葉の日付）を range にした下見: 後ろのタスクも押した日付。{ preview, modes } */
+    function previewDates(model, st, id, range) {
+        var preview = cloneDates(st.dates);
+        preview[id] = range;
+        pushSuccessors(model, preview, [id], st.linkInfo, st.modes);
+        return { preview: preview, modes: st.modes };
+    }
+    /** 親の枠を range にした下見（親だけ — 子は動かない。独立になる — spec 20261211-1109 D3）。{ preview, modes } */
+    function previewFrame(model, st, id, range) {
+        var modes = cloneModes(st.modes);
+        modes[id] = 'independent';
+        var preview = cloneDates(st.dates);
+        preview[id] = range;
+        pushSuccessors(model, preview, [id], st.linkInfo, modes);
+        return { preview: preview, modes: modes };
+    }
+    /**
+     * 親のバーの真ん中のドラッグ: 日付のある子孫（独立の子孫の枠も）と一緒に dd 日ずらした下見（状態は変えない）。まとまりの外の前のタスクの
+     * 終わりより前へは動かさない（dd を詰める — D4）。{ preview, modes, items（一緒に動いたもの）, delta（詰めたあとの日数）}
+     */
+    function previewGroup(model, st, id, dd) {
+        var items = groupItems(model, id, st.spans);
+        var min = groupMinDelta(model, st.spans, id, items, st.linkInfo);
+        if (min !== null && dd < min) { dd = min; }
+        var preview = cloneDates(st.dates);
+        for (var i = 0; i < items.length; i++) {
+            var d0 = st.dates[items[i]];
+            preview[items[i]] = { start: d0.start + dd, end: d0.end + dd };
+        }
+        pushSuccessors(model, preview, items.length ? items : [id], st.linkInfo, st.modes);
+        return { preview: preview, modes: st.modes, items: items, delta: dd };
+    }
+    /**
+     * 下見の日付を確定する（変わったノードだけ書く）。opts.independent = 親の枠を決めた（その親を独立に — 印を外し、枠を自分の日付に）・
+     * opts.orig = 掴んだときのバー（同じなら何もしない — 状態も変えない）。変えたら true
+     */
+    function commitPreview(model, st, preview, opts, hooks) {
+        var changed = [];
+        for (var id in preview) {
+            if (!has(preview, id)) { continue; }
+            var a = st.dates[id], b = preview[id];
+            if (!a || a.start !== b.start || a.end !== b.end) { changed.push(id); }
+        }
+        var indep = (opts && opts.independent) ? opts.independent : null;
+        if (indep) {
+            var f = preview[indep], o = opts.orig;
+            if (!f || (o && f.start === o.start && f.end === o.end)) { return false; }
+            if (changed.indexOf(indep) < 0) { changed.push(indep); }   // 自動の親の自分の値が今の枠と同じでも、枠として書く（印を外す）
+        }
+        if (!changed.length) { return false; }
+        beforeChange(hooks);
+        materializeState(model, st, hooks);
+        if (indep) { Core.setAutoMark(nodeOf(model, indep), false); }
+        for (var i = 0; i < changed.length; i++) { writeDates(model, st.cols, changed[i], preview[changed[i]]); }
+        return true;
+    }
+    /** pushSuccessors の結果を列に書く（dates = 下見の日付） */
+    function writeMovedDates(model, st, moved, dates) {
+        for (var i = 0; i < moved.length; i++) { writeDates(model, st.cols, moved[i], dates[moved[i]]); }
+    }
+    /**
+     * 独立の親を自動に戻す（子に合わせる）: 印を付け、自分の日付を捨てて子の最初〜最後（子に日付が無ければ空）。バーが伸びたら後ろを押す。
+     * 独立の親でなければ何もしない。変えたら true
+     */
+    function fitToChildrenOp(model, st, id, hooks) {
+        if (!st.cols.start || !st.cols.end) { return false; }
+        var node = nodeOf(model, id);
+        if (!node || st.modes[id] !== 'independent') { return false; }
+        var modes = cloneModes(st.modes);
+        modes[id] = 'auto';
+        var dates = cloneDates(st.dates);
+        delete dates[id];
+        var sp = computeSpans(model, dates, modes)[id];
+        var moved = pushSuccessors(model, dates, [id], st.linkInfo, modes);
+        beforeChange(hooks);
+        materializeState(model, st, hooks);
+        Core.setAutoMark(node, true);
+        if (sp) { writeDates(model, st.cols, id, sp); }
+        else {
+            if (!node.columnValues || typeof node.columnValues !== 'object') { node.columnValues = {}; }
+            node.columnValues[st.cols.start.id] = '';
+            node.columnValues[st.cols.end.id] = '';
+        }
+        writeMovedDates(model, st, moved, dates);
+        return true;
+    }
+    /** 自動の親を今の日付（子の最初〜最後）で独立させる（「この日付で独立させる」）。自動の親で子に日付があるときだけ。変えたら true */
+    function makeIndependentOp(model, st, id, hooks) {
+        if (!st.cols.start || !st.cols.end) { return false; }
+        var node = nodeOf(model, id);
+        var sp = st.spans[id];
+        if (!node || !sp || st.modes[id] !== 'auto') { return false; }
+        beforeChange(hooks);
+        materializeState(model, st, hooks);
+        Core.setAutoMark(node, false);
+        writeDates(model, st.cols, id, sp);
+        return true;
+    }
+    /**
+     * ⚠ の「枠を子に合わせて広げる」（独立のまま）: 枠 = 枠と子の範囲を合わせた範囲。前のタスクの終わりより前へは広げない（行ける所まで —
+     * clamped。今の枠の頭より後ろへは縮めない）。枠の終わりが延びたら後ろを押す。
+     * { applicable（子がはみ出した独立の親か）, changed, clamped, frame（広げた枠 — 日の番号）}
+     */
+    function widenFrameOp(model, st, id, hooks) {
+        var sp = st.spans[id];
+        if (!sp || !sp.independent || !sp.childSpan) { return { applicable: false, changed: false, clamped: false, frame: null }; }
+        var f = { start: Math.min(sp.start, sp.childSpan.start), end: Math.max(sp.end, sp.childSpan.end) };
+        var lo = earliestStart(model, st.spans, id, st.linkInfo);
+        var clamped = lo !== null && f.start < sp.start && f.start < lo;
+        if (clamped) { f.start = Math.min(lo, sp.start); }
+        if (f.start === sp.start && f.end === sp.end) { return { applicable: true, changed: false, clamped: clamped, frame: f }; }
+        var dates = cloneDates(st.dates);
+        dates[id] = f;
+        var moved = pushSuccessors(model, dates, [id], st.linkInfo, st.modes);
+        beforeChange(hooks);
+        materializeState(model, st, hooks);
+        writeDates(model, st.cols, id, f);
+        writeMovedDates(model, st, moved, dates);
+        return { applicable: true, changed: true, clamped: clamped, frame: f };
+    }
+    /**
+     * 子の「開始日を親の開始日に合わせる」（which = 'start'）・「終了日を親の終了日に合わせる」（'end'）: その端だけ動かす（逆になるときは長さを
+     * 保って動かす）。前のタスクの終わりより前へは行かない（行ける所まで — clamped）。後ろは押す。自分の日付を持つバー（葉・独立の親の枠）で、
+     * 親にバーがあるときだけ。{ applicable, changed, clamped, next（動かした先 — 日の番号）}
+     */
+    function alignToParentOp(model, st, id, which, hooks) {
+        var node = nodeOf(model, id);
+        var psp = (node && node.parentId) ? st.spans[node.parentId] : null;
+        var sp = st.spans[id];
+        if (!node || !sp || !psp || (sp.summary && !sp.independent)) { return { applicable: false, changed: false, clamped: false, next: null }; }
+        var len = sp.end - sp.start;
+        var next;
+        if (which === 'start') {
+            next = { start: psp.start, end: sp.end };
+            if (next.start > next.end) { next.end = next.start + len; }
+        } else {
+            next = { start: sp.start, end: psp.end };
+            if (next.end < next.start) { next.start = next.end - len; }
+        }
+        var lo = earliestStart(model, st.spans, id, st.linkInfo);
+        var clamped = false;
+        if (lo !== null && next.start < lo) {
+            clamped = true;
+            if (which === 'start' && lo <= next.end) { next.start = lo; }
+            else { next = { start: lo, end: lo + (next.end - next.start) }; }
+        }
+        if (next.start === sp.start && next.end === sp.end) { return { applicable: true, changed: false, clamped: clamped, next: next }; }
+        var dates = cloneDates(st.dates);
+        dates[id] = next;
+        var moved = pushSuccessors(model, dates, [id], st.linkInfo, st.modes);
+        beforeChange(hooks);
+        materializeState(model, st, hooks);
+        writeDates(model, st.cols, id, next);
+        writeMovedDates(model, st, moved, dates);
+        return { applicable: true, changed: true, clamped: clamped, next: next };
+    }
+    /**
+     * 依存関係をつなぐ（from が終わったら to を始める）。輪・親と子・自分・もうある・無いノードは断る（why — checkLink）。つないだ時点で後ろが
+     * 前と重なっていたら、重ならないようにずらす（足したつながりで読み直す）。{ ok, why（断ったわけ — ok なら null）, moved（ずらしたノード）}
+     */
+    function addLinkOp(model, st, from, to, hooks) {
+        var why = checkLink(model, from, to, st.linkInfo);
+        if (why) { return { ok: false, why: why, moved: [] }; }
+        beforeChange(hooks);
+        materializeState(model, st, hooks);
+        addDep(nodeOf(model, to), from);   // 元の並びに足す（次の版の要素・今は無いノードの id は残す）
+        var dates = cloneDates(st.dates);
+        var moved = pushSuccessors(model, dates, [from], null, st.modes);
+        writeMovedDates(model, st, moved, dates);
+        return { ok: true, why: null, moved: moved };
+    }
+    /** 依存関係を外す（使っていないもの — 親と子のあいだ・輪の上 — も同じ）。外したら true */
+    function removeLinkOp(model, from, to, hooks) {
+        var node = nodeOf(model, to);
+        if (!node || depsOf(model, to).indexOf(from) < 0) { return false; }
+        beforeChange(hooks);
+        removeDep(node, from);   // 元の並びから from だけを除く
+        return true;
+    }
+    /**
+     * バーの日付を消す（葉 — 右クリックの「日付を消す」・選んで Delete — D8）。ノードは残す。依存関係は消さない（日付の無い間は線を描かない）。
+     * ガントの開始日・終了日の列が無ければ何もしない。変えたら true
+     */
+    function clearDatesOp(model, st, id, hooks) {
+        if (!st.cols.start || !st.cols.end) { return false; }
+        var node = nodeOf(model, id);
+        if (!node) { return false; }
+        beforeChange(hooks);
+        materializeState(model, st, hooks);
+        if (!node.columnValues || typeof node.columnValues !== 'object') { node.columnValues = {}; }
+        node.columnValues[st.cols.start.id] = '';
+        node.columnValues[st.cols.end.id] = '';
+        return true;
+    }
+    /**
+     * 使う列を替える（「使う列」— D1）。開始と終了に同じ列を選んだら入れ替える。選べるのは今ある・その役に合う形の列（開始日・終了日 = Date /
+     * Date & Time、担当者 = 選択肢）と、担当者の「なし」（colId = null — 次に欄を出しても足さない）。変えたら true
+     */
+    function setColumnOp(model, st, role, colId, hooks) {
+        if (ROLE_KEYS.indexOf(role) < 0) { return false; }
+        if (role !== 'assignee' && !colId) { return false; }
+        if (colId) {
+            var c = columnById(model, colId);
+            if (!c || !roleAccepts(role, c)) { return false; }   // まだ無い列・形の合わない列（今の割り当てのまま）
+        }
+        var cur = st.cols[role] ? st.cols[role].id : null;
+        if (cur === colId && !st.plan.pending[role]) { return false; }
+        beforeChange(hooks);
+        if (!model.gantt || typeof model.gantt !== 'object' || Array.isArray(model.gantt)) { model.gantt = {}; }
+        var g = model.gantt;
+        var other = role === 'start' ? 'end' : (role === 'end' ? 'start' : null);
+        if (other && st.cols[other] && st.cols[other].id === colId) {
+            // 入れ替え: もう片方には今の列（まだ無い列だったら、もう片方は決め直し）
+            if (cur && columnById(model, cur)) { g[other] = cur; } else { delete g[other]; }
+        }
+        g[role] = colId || null;   // 担当者の「なし」は null
+        return true;
+    }
+    /** 今の目盛り（知らない目盛り — 次の版の 'quarter' 等 — は日として描く。値は残す） */
+    function scaleOf(model) {
+        return (model && model.gantt && SCALES.indexOf(model.gantt.scale) >= 0) ? model.gantt.scale : 'day';
+    }
+    /** 目盛り（日・週・月 — 日は書かない）。表示の設定（undo の対象にしない）。変えたら true */
+    function setScaleOp(model, sc) {
+        if (SCALES.indexOf(sc) < 0 || sc === scaleOf(model)) { return false; }
+        if (!model.gantt || typeof model.gantt !== 'object') { model.gantt = {}; }
+        if (sc === 'day') { delete model.gantt.scale; } else { model.gantt.scale = sc; }
+        return true;
+    }
+    /** ガントチャートの欄を出す印（model.gantt.show — 出さないときは書かない）。変えたら true。列は欄を描く前に足す（prepareColumns） */
+    function setShownOp(model, on, hooks) {
+        on = !!on;
+        var cur = !!(model.gantt && typeof model.gantt === 'object' && model.gantt.show === true);
+        if (cur === on) { return false; }
+        beforeChange(hooks);
+        if (!model.gantt || typeof model.gantt !== 'object' || Array.isArray(model.gantt)) { model.gantt = {}; }
+        if (on) { model.gantt.show = true; } else { delete model.gantt.show; }
+        return true;
+    }
+
+    /**
+     * 操作の正典の一覧（下の描画と操作 — 画面 — はこの表を通して呼ぶ。MCP の fractal_database も同じ表。試験は画面がこの表の関数を呼ぶことを
+     * 数える）
+     */
+    var OPS = {
+        stateOf: stateOf,
+        materialize: materializeState,
+        shiftRange: shiftRange,
+        previewDates: previewDates,
+        previewFrame: previewFrame,
+        previewGroup: previewGroup,
+        commitPreview: commitPreview,
+        fitToChildren: fitToChildrenOp,
+        makeIndependent: makeIndependentOp,
+        widenFrame: widenFrameOp,
+        alignToParent: alignToParentOp,
+        addLink: addLinkOp,
+        removeLink: removeLinkOp,
+        clearDates: clearDatesOp,
+        setColumn: setColumnOp,
+        scaleOf: scaleOf,
+        setScale: setScaleOp,
+        setShown: setShownOp
+    };
+
     // ───────────────────────────── 描画（データベースビューの表の右の欄 — spec 20261210-1832） ─────────────────────────────
     //
     // 表（outliner.js の treeEl = データベースビューの表の格子。列幅の D&D・列の追加・Tab のインデント・ノードの D&D はそのまま）を
@@ -1020,15 +1316,18 @@ var OutlinerGantt = (function () {
             // 線の要素（つながりごと）。paint はこれを使い回して変わった所だけ書く
             labelSrc: dict(), labels: dict(), laneEls: dict(), barEls: dict(), linkMap: null, paintedSpans: null
         };
-        S.plan = planColumns(model, { labels: columnLabels(S.i18n) });
-        S.cols = { start: S.plan.start, end: S.plan.end, assignee: S.plan.assignee };
-        S.scale = (model.gantt && SCALES.indexOf(model.gantt.scale) >= 0) ? model.gantt.scale : 'day';   // 知らない目盛りは日で描く（値は残す）
+        // 列の割り当て・自分の日付・親の状態（自動・独立 — spec 20261211-1109 D1。描くのと同じ列で）・バー・依存関係は、操作が使うのと同じ正典
+        // （stateOf — MCP の fractal_database も同じ — spec 20261215-2351-mcp-database-gantt D1）
+        var st = OPS.stateOf(model, { labels: columnLabels(S.i18n) });
+        S.plan = st.plan;
+        S.cols = st.cols;
+        S.scale = OPS.scaleOf(model);   // 知らない目盛りは日で描く（値は残す）
         S.px = PX_PER_DAY[S.scale];
-        S.dates = collectOwnDates(model, S.cols);
-        S.modes = parentModes(model, S.dates, S.cols);   // 親の状態（自動・独立 — spec 20261211-1109 D1。描くのと同じ列で）
-        S.spans = computeSpans(model, S.dates, S.modes);
+        S.dates = st.dates;
+        S.modes = st.modes;
+        S.spans = st.spans;
         S.today = todayDay();
-        S.linkInfo = analyzeLinks(model);
+        S.linkInfo = st.linkInfo;
         sh.pane.setAttribute('data-scale', S.scale);
         applyLeftWidth();
         ensureToolbar();
@@ -1838,8 +2137,7 @@ var OutlinerGantt = (function () {
         if (!S || SCALES.indexOf(sc) < 0 || sc === S.scale) { return; }
         // 左端に見えている日を左端に残す（_view.leftDay — 初めて開いたときも今日を左寄りに見せている）
         rememberScroll();
-        if (!S.model.gantt || typeof S.model.gantt !== 'object') { S.model.gantt = {}; }
-        if (sc === 'day') { delete S.model.gantt.scale; } else { S.model.gantt.scale = sc; }
+        OPS.setScale(S.model, sc);
         S.ctx.scheduleSync();   // 目盛りは表示の設定（undo の対象にしない — outliner.js の undo が今の値を保つ）
         renderPaneOnly();
     }
@@ -1955,20 +2253,8 @@ var OutlinerGantt = (function () {
     /** あとから別の列に切り替える（D1）。開始と終了に同じ列を選んだら入れ替える。選べるのは今ある列（と担当者の「なし」） */
     function setColumn(role, colId) {
         if (!S) { return; }
-        var model = S.model;
-        if (role !== 'assignee' && !colId) { return; }
-        if (colId && !columnById(model, colId)) { return; }   // まだ無い列（今の割り当てのまま）
-        var cur = S.cols[role] ? S.cols[role].id : null;
-        if (cur === colId && !S.plan.pending[role]) { return; }
-        S.ctx.pushUndo();
-        if (!model.gantt || typeof model.gantt !== 'object' || Array.isArray(model.gantt)) { model.gantt = {}; }
-        var g = model.gantt;
-        var other = role === 'start' ? 'end' : (role === 'end' ? 'start' : null);
-        if (other && S.cols[other] && S.cols[other].id === colId) {
-            // 入れ替え: もう片方には今の列（まだ無い列だったら、もう片方は決め直し）
-            if (cur && columnById(model, cur)) { g[other] = cur; } else { delete g[other]; }
-        }
-        g[role] = colId;   // 担当者の「なし」は null（次に欄を出しても足さない）
+        // model を変えるのは正典 setColumnOp（MCP の fractal_database の gantt と同じ）。まだ無い列は今の割り当てのまま
+        if (!OPS.setColumn(S.model, S, role, colId, uiHooks())) { return; }
         closeColumnsPanel(true);   // 選んだら閉じる（focus は「使う列」のボタンへ）
         S.ctx.scheduleSync();
         S.ctx.rerender();
@@ -2241,8 +2527,7 @@ var OutlinerGantt = (function () {
     function nextRange(g, o, delta, raw, lo, frame, x) {
         if (g.kind === 'move') {
             var dd = frame ? snapShift(o, raw, frame, delta) : delta;
-            if (lo !== null && o.start + dd < lo) { dd = lo - o.start; }   // 前のタスクの終わりより前へは動かさない
-            return { start: o.start + dd, end: o.end + dd };
+            return OPS.shiftRange(o, dd, lo);   // 前のタスクの終わりより前へは動かさない（正典 — MCP の set-dates の days と同じ）
         }
         if (g.kind === 'resize-start') {
             var s = o.start + delta;
@@ -2290,43 +2575,32 @@ var OutlinerGantt = (function () {
         }
         var raw = x - g.x0;
         var delta = Math.round(raw / S.px);
-        var preview = cloneDates(S.dates);
-        var modes = S.modes;
         var o = g.orig;
         // 吸い付く先: いちばん近い独立の親の枠（Option を押している間は吸い付かない）
         var frame = g.alt ? null : nearestFrame(S.model, S.spans, g.id);
-        var changed = [g.id];
         var tipText = null;
+        // 下見（後ろのタスクを押した日付）は正典の previewGroup / previewFrame / previewDates（MCP の set-dates と同じ — spec 20261215-2351 D1）。
+        // ここで決めるのは手振りの量（何日・どこへ — 吸い付き・前のタスクの終わりまで）だけ
+        var r;
         if (g.isParent && g.kind === 'move' && !g.alt) {
             // 親のバーの真ん中: 日付のある子孫（独立の子孫の枠も）と一緒に同じ日数（状態は変えない — 自動の親は子が動くので親も動く）。
             // まとまりの外の前のタスクの終わりより前へは動かさない（中のつながりは一緒に動く — D4）
             g.op = 'group';
-            var items = groupItems(S.model, g.id, S.spans);
-            var dd = frame ? snapShift(o, raw, frame, delta) : delta;
-            var min = groupMinDelta(S.model, S.spans, g.id, items, S.linkInfo);
-            if (min !== null && dd < min) { dd = min; }
-            for (var i = 0; i < items.length; i++) {
-                var d0 = S.dates[items[i]];
-                preview[items[i]] = { start: d0.start + dd, end: d0.end + dd };
-            }
-            if (items.length) { changed = items; }
-            g.items = items;
-            g.delta = dd;
-            tipText = groupTipText(dd, items.filter(function (it) { return it !== g.id; }).length);
+            r = OPS.previewGroup(S.model, S, g.id, frame ? snapShift(o, raw, frame, delta) : delta);
+            g.items = r.items;
+            g.delta = r.delta;
+            tipText = groupTipText(r.delta, r.items.filter(function (it) { return it !== g.id; }).length);
         } else if (g.isParent) {
             // 親の端・Option + ドラッグ・日付の無い親の行に引く: 親だけ（子は動かない）→ 独立（D3）
             g.op = 'frame';
-            modes = cloneModes(S.modes);
-            modes[g.id] = 'independent';
-            preview[g.id] = nextRange(g, o, delta, raw, earliestStart(S.model, S.spans, g.id, S.linkInfo), frame, x);
+            r = OPS.previewFrame(S.model, S, g.id, nextRange(g, o, delta, raw, earliestStart(S.model, S.spans, g.id, S.linkInfo), frame, x));
         } else {
             g.op = 'dates';
-            preview[g.id] = nextRange(g, o, delta, raw, earliestStart(S.model, S.spans, g.id, S.linkInfo), frame, x);
+            r = OPS.previewDates(S.model, S, g.id, nextRange(g, o, delta, raw, earliestStart(S.model, S.spans, g.id, S.linkInfo), frame, x));
         }
-        pushSuccessors(S.model, preview, changed, S.linkInfo, modes);
-        g.preview = preview;
-        g.modes = modes;
-        paint(preview, { tipId: g.id, tipText: tipText, modes: modes });
+        g.preview = r.preview;
+        g.modes = r.modes;
+        paint(r.preview, { tipId: g.id, tipText: tipText, modes: r.modes });
     }
 
     function barIdAt(clientX, clientY) {
@@ -2356,40 +2630,23 @@ var OutlinerGantt = (function () {
     }
 
     /**
-     * 列を model に書く（新しい列を足し、model.gantt に列の id）。日付・依存関係を書く操作が、その操作の pushUndo のすぐあとに
-     * 呼ぶ（欄を出している間は列はもうある — 出したときに足した。念のため同じ道を残す）
+     * 操作の hooks（正典の操作に渡す）: 変える直前に undo の 1 歩（1 回の操作 = 1 回の undo）・列を足したら outline の列も Database Mode と
+     * 同じ形に（materialize — 欄を出している間は列はもうある — 出したときに足した。念のため同じ道を残す）
      */
-    function materialize() {
-        if (!S) { return; }
-        if (materializeColumns(S.model, S.plan) && S.ctx.ensureOutlineColumn) { S.ctx.ensureOutlineColumn(); }
-        S.plan.pending = {};
-        S.plan.adds = [];
+    function uiHooks() {
+        return {
+            beforeChange: function () { S.ctx.pushUndo(); },
+            ensureOutlineColumn: S.ctx.ensureOutlineColumn ? function () { S.ctx.ensureOutlineColumn(); } : null
+        };
     }
 
     /**
-     * 下見の日付を確定する（変わったノードだけ書く）。1 回の操作 = 1 回の undo。
+     * 下見の日付を確定する（変わったノードだけ書く — 正典 commitPreview）。1 回の操作 = 1 回の undo。
      * opts.independent = 親の枠を決めた（端・Option + ドラッグ・引いた — spec 20261211-1109 D3）: その親を独立に（印を外し、枠を
      * 自分の日付に）。opts.orig = 掴んだときのバー（同じなら何もしない — 状態も変えない）
      */
     function commitDates(preview, focusId, opts) {
-        var changed = [];
-        for (var id in preview) {
-            if (!has(preview, id)) { continue; }
-            var a = S.dates[id], b = preview[id];
-            if (!a || a.start !== b.start || a.end !== b.end) { changed.push(id); }
-        }
-        var indep = (opts && opts.independent) ? opts.independent : null;
-        if (indep) {
-            var f = preview[indep], o = opts.orig;
-            if (!f || (o && f.start === o.start && f.end === o.end)) { paint(S.dates); return; }
-            if (changed.indexOf(indep) < 0) { changed.push(indep); }   // 自動の親の自分の値が今の枠と同じでも、枠として書く（印を外す）
-        }
-        if (!changed.length) { paint(S.dates); return; }
-        S.ctx.pushUndo();
-        materialize();
-        if (indep) { setAutoMark(nodeOf(S.model, indep), false); }
-        var cols = S.cols;
-        for (var i = 0; i < changed.length; i++) { writeDates(S.model, cols, changed[i], preview[changed[i]]); }
+        if (!OPS.commitPreview(S.model, S, preview, opts, uiHooks())) { paint(S.dates); return; }
         finishEdit(focusId);
     }
     /** 書いたあと: その行を選び、保存して描き直す（表の日付のセルも。欄も一緒に描き直す。欄の focus はそのまま） */
@@ -2399,76 +2656,31 @@ var OutlinerGantt = (function () {
         S.ctx.scheduleSync();
         S.ctx.rerender();
     }
-    var setAutoMark = Core.setAutoMark;
 
     // ───────────────────────────── 親の状態を変える操作（spec 20261211-1109 D3。どれも 1 回の undo） ─────────────────────────────
 
-    /** pushSuccessors の結果を列に書く（dates = 下見の日付） */
-    function writeMoved(moved, dates) {
-        for (var i = 0; i < moved.length; i++) { writeDates(S.model, S.cols, moved[i], dates[moved[i]]); }
-    }
     /**
      * 独立の親を自動に戻す（子に合わせる — 親の右クリック・⚠・子の「親を子に合わせる」・選んで Delete）: 印を付け、自分の日付を
-     * 捨てて子の最初〜最後（子に日付が無ければ空）。バーが伸びたら後ろを押す
+     * 捨てて子の最初〜最後（子に日付が無ければ空）。バーが伸びたら後ろを押す（model を変えるのは正典 fitToChildrenOp — MCP と同じ）
      */
     function fitToChildren(id) {
-        if (!S || !S.cols.start || !S.cols.end) { return; }
-        var node = nodeOf(S.model, id);
-        if (!node || S.modes[id] !== 'independent') { return; }
-        var modes = cloneModes(S.modes);
-        modes[id] = 'auto';
-        var dates = cloneDates(S.dates);
-        delete dates[id];
-        var sp = computeSpans(S.model, dates, modes)[id];
-        var moved = pushSuccessors(S.model, dates, [id], S.linkInfo, modes);
-        S.ctx.pushUndo();
-        materialize();
-        setAutoMark(node, true);
-        if (sp) { writeDates(S.model, S.cols, id, sp); }
-        else {
-            if (!node.columnValues || typeof node.columnValues !== 'object') { node.columnValues = {}; }
-            node.columnValues[S.cols.start.id] = '';
-            node.columnValues[S.cols.end.id] = '';
-        }
-        writeMoved(moved, dates);
-        finishEdit(id);
+        if (!S) { return; }
+        if (OPS.fitToChildren(S.model, S, id, uiHooks())) { finishEdit(id); }
     }
-    /** 自動の親を今の日付（子の最初〜最後）で独立させる（親の右クリック「この日付で独立させる」） */
+    /** 自動の親を今の日付（子の最初〜最後）で独立させる（親の右クリック「この日付で独立させる」— 正典 makeIndependentOp） */
     function makeIndependent(id) {
-        if (!S || !S.cols.start || !S.cols.end) { return; }
-        var node = nodeOf(S.model, id);
-        var sp = S.spans[id];
-        if (!node || !sp || S.modes[id] !== 'auto') { return; }
-        S.ctx.pushUndo();
-        materialize();
-        setAutoMark(node, false);
-        writeDates(S.model, S.cols, id, sp);
-        finishEdit(id);
+        if (!S) { return; }
+        if (OPS.makeIndependent(S.model, S, id, uiHooks())) { finishEdit(id); }
     }
-    /** ⚠ の「枠を子に合わせて広げる」（独立のまま）: 枠 = 枠と子の範囲を合わせた範囲。枠の終わりが延びたら後ろを押す */
+    /**
+     * ⚠ の「枠を子に合わせて広げる」（独立のまま）: 枠 = 枠と子の範囲を合わせた範囲。枠の終わりが延びたら後ろを押す。前のタスクの終わりより
+     * 前へは広げない（枠の端のドラッグ・子の「合わせる」と同じ — earliestStart）。行ける所まで広げて知らせる（正典 widenFrameOp）
+     */
     function widenFrame(id) {
         if (!S) { return; }
-        var sp = S.spans[id];
-        if (!sp || !sp.independent || !sp.childSpan) { return; }
-        var f = { start: Math.min(sp.start, sp.childSpan.start), end: Math.max(sp.end, sp.childSpan.end) };
-        // 前のタスクの終わりより前へは広げない（枠の端のドラッグ・子の「合わせる」と同じ — earliestStart）。行ける所まで広げて知らせる
-        // （今の枠の頭より後ろへは縮めない）
-        var lo = earliestStart(S.model, S.spans, id, S.linkInfo);
-        var clamped = lo !== null && f.start < sp.start && f.start < lo;
-        if (clamped) { f.start = Math.min(lo, sp.start); }
-        if (f.start === sp.start && f.end === sp.end) {
-            if (clamped) { showToast(widenClampedMessage(f)); }
-            return;
-        }
-        var dates = cloneDates(S.dates);
-        dates[id] = f;
-        var moved = pushSuccessors(S.model, dates, [id], S.linkInfo, S.modes);
-        S.ctx.pushUndo();
-        materialize();
-        writeDates(S.model, S.cols, id, f);
-        writeMoved(moved, dates);
-        finishEdit(id);
-        if (clamped) { showToast(widenClampedMessage(f)); }
+        var r = OPS.widenFrame(S.model, S, id, uiHooks());
+        if (r.changed) { finishEdit(id); }
+        if (r.clamped) { showToast(widenClampedMessage(r.frame)); }
     }
     function widenClampedMessage(f) {
         return t('outlinerGanttWidenClamped', 'It cannot start before its predecessor ends, so the frame was widened only back to {date}.')
@@ -2477,78 +2689,40 @@ var OutlinerGantt = (function () {
     /**
      * 子の右クリック「開始日を親の開始日に合わせる」「終了日を親の終了日に合わせる」: その端だけ動かす（開始日と終了日が逆になる
      * ときは長さを保って動かす）。前のタスクの終わりより前へは行かない — 行けないときは行ける所まで動かして知らせる。後ろは押す
+     * （正典 alignToParentOp）
      */
     function alignToParent(id, which) {
         if (!S) { return; }
-        var node = nodeOf(S.model, id);
-        var psp = (node && node.parentId) ? S.spans[node.parentId] : null;
-        var sp = S.spans[id];
-        if (!node || !sp || !psp || (sp.summary && !sp.independent)) { return; }
-        var len = sp.end - sp.start;
-        var next;
-        if (which === 'start') {
-            next = { start: psp.start, end: sp.end };
-            if (next.start > next.end) { next.end = next.start + len; }
-        } else {
-            next = { start: sp.start, end: psp.end };
-            if (next.end < next.start) { next.start = next.end - len; }
-        }
-        var lo = earliestStart(S.model, S.spans, id, S.linkInfo);
-        var clamped = false;
-        if (lo !== null && next.start < lo) {
-            clamped = true;
-            if (which === 'start' && lo <= next.end) { next.start = lo; }
-            else { next = { start: lo, end: lo + (next.end - next.start) }; }
-        }
-        if (next.start === sp.start && next.end === sp.end) {
-            if (clamped) { showToast(alignClampedMessage(next)); }
-            return;
-        }
-        var dates = cloneDates(S.dates);
-        dates[id] = next;
-        var moved = pushSuccessors(S.model, dates, [id], S.linkInfo, S.modes);
-        S.ctx.pushUndo();
-        materialize();
-        writeDates(S.model, S.cols, id, next);
-        writeMoved(moved, dates);
-        finishEdit(id);
-        if (clamped) { showToast(alignClampedMessage(next)); }
+        var r = OPS.alignToParent(S.model, S, id, which, uiHooks());
+        if (r.changed) { finishEdit(id); }
+        if (r.clamped) { showToast(alignClampedMessage(r.next)); }
     }
     function alignClampedMessage(next) {
         return t('outlinerGanttAlignClamped', 'It cannot start before its predecessor ends, so it was moved only as far as {date}.')
             .replace('{date}', formatDay(next.start));
     }
 
+    /** 依存関係をつなぐ（正典 addLinkOp — 輪・親と子は断って知らせる。つないだ時点で後ろが前と重なっていたら、同じ undo の中でずらす） */
     function addLink(from, to) {
-        var why = checkLink(S.model, from, to, S.linkInfo);
-        if (why === 'cycle' || why === 'family') {
+        var r = OPS.addLink(S.model, S, from, to, uiHooks());
+        if (!r.ok) {
             paint(S.dates);
-            showToast(why === 'cycle'
-                ? t('outlinerGanttCycle', 'These two cannot be linked: the dependencies would go round in a circle.')
-                : t('outlinerGanttFamily', 'A task and its parent or child cannot be linked.'));
-            return;
+            if (r.why === 'cycle' || r.why === 'family') {
+                showToast(r.why === 'cycle'
+                    ? t('outlinerGanttCycle', 'These two cannot be linked: the dependencies would go round in a circle.')
+                    : t('outlinerGanttFamily', 'A task and its parent or child cannot be linked.'));
+            }
+            return;   // 自分・もうある: 何もしない
         }
-        if (why) { paint(S.dates); return; }   // 自分・もうある
-        S.ctx.pushUndo();
-        materialize();
-        addDep(nodeOf(S.model, to), from);   // 元の並びに足す（次の版の要素・今は無いノードの id は残す）
-        // つないだ時点で後ろが前と重なっていたら、重ならないようにずらす（同じ undo の中。足したつながりで読み直す）
-        var dates = cloneDates(S.dates);
-        var cols = S.cols;
-        var moved = pushSuccessors(S.model, dates, [from], null, S.modes);
-        for (var i = 0; i < moved.length; i++) { writeDates(S.model, cols, moved[i], dates[moved[i]]); }
         _selectedLink = { from: from, to: to };
         S.ctx.scheduleSync();
         S.ctx.rerender();
     }
 
-    /** 依存関係を外す（使っていないもの — 親と子のあいだ・輪の上 — も同じ） */
+    /** 依存関係を外す（使っていないもの — 親と子のあいだ・輪の上 — も同じ。正典 removeLinkOp） */
     function removeLink(from, to) {
         if (!S) { return; }
-        var node = nodeOf(S.model, to);
-        if (!node || depsOf(S.model, to).indexOf(from) < 0) { return; }
-        S.ctx.pushUndo();
-        removeDep(node, from);   // 元の並びから from だけを除く
+        if (!OPS.removeLink(S.model, from, to, uiHooks())) { return; }
         _selectedLink = null;
         S.ctx.scheduleSync();
         S.ctx.rerender();
@@ -2556,17 +2730,11 @@ var OutlinerGantt = (function () {
 
     /**
      * バーの日付を消す（右クリックの「日付を消す」・バーを選んで Delete — D8）。ノードは残し、1 回の undo。依存関係（node.gantt.deps と、
-     * ほかのノードの deps のこのノード）は消さない — 日付の無い間は線を描かず、日付が戻るとまた描く
+     * ほかのノードの deps のこのノード）は消さない — 日付の無い間は線を描かず、日付が戻るとまた描く（正典 clearDatesOp）
      */
     function clearDates(id) {
-        if (!S || !S.cols.start || !S.cols.end) { return; }
-        var node = nodeOf(S.model, id);
-        if (!node) { return; }
-        S.ctx.pushUndo();
-        materialize();
-        if (!node.columnValues || typeof node.columnValues !== 'object') { node.columnValues = {}; }
-        node.columnValues[S.cols.start.id] = '';
-        node.columnValues[S.cols.end.id] = '';
+        if (!S) { return; }
+        if (!OPS.clearDates(S.model, S, id, uiHooks())) { return; }
         S.ctx.scheduleSync();
         S.ctx.rerender();
     }
@@ -2773,6 +2941,10 @@ var OutlinerGantt = (function () {
         pushAfterDateEdit: pushAfterDateEdit,
         remapGantt: remapGantt,
         renameDepsIn: renameDepsIn,
+        // 欄の操作が model を変える所の正典（画面のドラッグ・右クリック・「使う列」・目盛りと MCP の fractal_database — spec 20261215-2351 D1）
+        ops: OPS,
+        SCALES: SCALES,
+        ROLE_KEYS: ROLE_KEYS,
         // 計算（テスト用にも公開）
         parseDay: parseDay,
         formatDay: formatDay,

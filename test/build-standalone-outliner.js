@@ -101,7 +101,9 @@ const linkParserScript = fs.readFileSync(linkParserPath, 'utf-8');
 const clipSelectScript = fs.readFileSync(clipSelectPath, 'utf-8');
 const outlinerCellScript = fs.readFileSync(outlinerCellJsPath, 'utf-8');
 // spec 20261211-1033-db-relations-two-way: DB リンクのつながりの正典（window.OutlineRelationsCore）を本番 outlinerWebviewContent.ts と同じく前に
-const outlinerModelScript = fs.readFileSync(path.join(__dirname, '../src/shared/outline-relations-core.js'), 'utf-8')
+// spec 20261215-2351-mcp-database-gantt D6: 外の変更の 3-way の正典（window.ExternalMerge）も本番と同じく outliner-model の前に
+const outlinerModelScript = fs.readFileSync(path.join(__dirname, '../src/shared/external-merge.js'), 'utf-8')
+    + '\n' + fs.readFileSync(path.join(__dirname, '../src/shared/outline-relations-core.js'), 'utf-8')
     + '\n' + fs.readFileSync(outlinerModelJsPath, 'utf-8');
 const outlinerSearchScript = fs.readFileSync(outlinerSearchJsPath, 'utf-8');
 const outlinerScript = fs.readFileSync(outlinerJsPath, 'utf-8');

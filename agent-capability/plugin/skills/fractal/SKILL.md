@@ -7,7 +7,7 @@ description: Fractal（VS Code 拡張のノートアプリ。Notes フォルダ�
 
 Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）だが、ファイルをまたいだ決まりごとが多い（outline.note の登録・.out の親子と id・page md と node の 1:1・`images/` `files/` の置き場所・📎 の印・H1 とタイトルの同期・キャンバスの線の端・レイヤー・version）。**構造を変える操作は必ず fractal MCP の tool で行う（キャンバスの中身も — `fractal_canvas`）。** tool は拡張機能と同じコードを通るので、画面で操作したのと同じ結果になる。
 
-データモデルの詳細は `fractal_structure` tool か [references/structure.md](references/structure.md)。最初に一度読む。
+データモデルの詳細は `fractal_structure` tool か [references/structure.md](references/structure.md)。最初に一度読む。Database・ガントチャート・DB リンクの書き方は [references/database.md](references/database.md)。
 
 ## 何で操作するか
 
@@ -23,6 +23,7 @@ Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）�
 | 画像・ファイルを添付する（node / md。HTML は参照する画像・ファイルごと） | `fractal_attach` |
 | ツリー（outline.note）の改名・削除・並べ替え・フォルダ・複製・別 note への移動（キャンバスも。画像ごと） | `fractal_tree` |
 | キャンバスの中身を書く（付箋・テキスト・図形・フレーム・リンクカード・画像 / ファイルのカード・線・重なり順・レイヤー・フレームの見た目・写す・揃える・等間隔）・新しいキャンバス（ツリー・ノード・md に） | `fractal_canvas` |
+| .out の Database の列・セル・選択肢・ガントチャート（日付・依存関係・親・担当者・欄）・DB リンク（列を作る・つなぐ・外す） | `fractal_database`（[references/database.md](references/database.md)） |
 | 整合性を確かめる（読むだけ） | `fractal_doctor` |
 | **md の本文を書き換える** | **自分の Read / Edit で直接**（下の「md の本文」） |
 
@@ -52,7 +53,7 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 
 ## してはいけないこと
 
-- `.out` と `outline.note` を直接書く（JSON の台帳。id・親子・登録・page の持ち主関係が壊れる）
+- `.out` と `outline.note` を直接書く（JSON の台帳。id・親子・登録・page の持ち主関係が壊れる）。`outline.relations`（DB リンクの組）も直接書かない — `fractal_database`
 - `.canvas`（キャンバス）を直接書く（id・線の端・レイヤー・version・持ち物の印の決まりが壊れる）。中身は `fractal_canvas` で書く（画面と同じ関数を通る）
 - id（node / page / item）を自分で作る
 - 本文やタイトルの部分一致で勝手に対象を決める（`match: prefix | contains` を使うのは、ユーザーが曖昧な言い方を許したときだけ）
@@ -73,6 +74,7 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 - 「レイヤーを足して」: `{op:"add-layer", name:"<ユーザーの言語の名前 — 例 レイヤー 4>"}`。`name` を省くと英語の `Layer n` になる（画面は表示の言語で名前を付けるが、MCP には言語が分からない）。レイヤーの無いキャンバスでは一番奥のレイヤーも `Layer 1` になるので、合わせるなら続けて `update-layer` で `name` を渡す
 - 「このアイコンをフレームにして」: `{op:"icon-to-frame", ids:[…], color:"<アイコンの主な色 — 例 #ED7100>"}`。画面はアイコンの画像のいちばん多い色を使うが、MCP は画像を描けないので色を求めない — 同じ色にするなら `color` を渡す（渡さなければ既定の色）
 - 「この付箋たちを上で揃えて」「横に等間隔に並べて」: `fractal_get` で揃える items の id を見て `fractal_canvas {path, expectedHash, ops:[{op:"align", ids:[…], edge:"top"}]}`（`edge`: `left` / `hcenter` / `right` / `top` / `vcenter` / `bottom` — 2 つから）・`{op:"distribute", ids:[…], axis:"horizontal"}`（`horizontal` / `vertical` — 3 つから。両端の 2 つは動かさず、間の隙間を同じに）。画面で複数を選んで浮くパネルのボタンを押すのと同じ（基準は ids 全体の範囲・フレームは中身ごと動き、フレームとその中身を一緒に渡したらフレームごと 1 つ・付いた線は付いていく）。座標を自分で計算して `move` するより、こちらを使う
+- 「状態の列を足して選択肢を 未着手・進行中・完了 に」「このタスクを 12/20〜12/27 に」「A が終わったら B」「顧客の .out の A 社と DB リンクでつないで」: `fractal_get {path:<.out>}`（`columns`・各ノードの `columnValues` / `gantt` / `dbLinks`・`contentHash`）→ `fractal_database {path, expectedHash, ops:[…]}`（op と例は references/database.md）
 - 画像を `place` で置くとき、`w` / `h` を省くと画面と同じく元の大きさから決まる（長い辺が 480 より大きければ 480 に・64 より小さければ 64 に）
 
 ## エラーの code

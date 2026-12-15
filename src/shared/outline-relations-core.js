@@ -208,6 +208,67 @@
         return side === 'a' ? { a: nodeId, b: otherId } : { a: otherId, b: nodeId };
     }
 
+    // ── 画面と MCP の操作（spec 20261215-2351-mcp-database-gantt D1 — webview の outliner.js と MCP の fractal_database が同じ関数） ──
+
+    /** 新しいつながり・列の id（「列を追加」の DB リンク・MCP の link-column）: 前置き + 乱数 8 文字 + 時刻の下 4 桁 */
+    function newId(prefix) {
+        return String(prefix || '') + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+    }
+
+    /**
+     * つながりを作ったあと、頼んだ .out（A）に足す列（D3）: A の列（side 'a'）と、自分自身とつないだら逆向きの列（side 'b' — 同じ名前）。
+     * 相手の .out（B）の逆向きの列は host（outline-relations-host の createRelationReply）が足す。
+     * o = { relId, columnId, reverseColumnId, name, self, width }
+     */
+    function columnsForNewRelation(o) {
+        var cols = [{ id: o.columnId, type: 'dblink', name: o.name, width: o.width, relation: o.relId, side: 'a' }];
+        if (o.self) { cols.push({ id: o.reverseColumnId, type: 'dblink', name: o.name, width: o.width, relation: o.relId, side: 'b' }); }
+        return cols;
+    }
+
+    /**
+     * セルの相手を ids にする付け外し（その順に — 画面の貼り付け・Delete・MCP の set-cell / clear-cell）。relId / side = 列のつながりと向き、
+     * nodeId = 行のノード、all = 今のセルの相手（組の順）、hidden = 画面に出ていない組の相手（{ id: true } — 外さない・足さない。貼り付けは
+     * 見えないものを黙って外さない。Delete・切り取りは渡さない = 全部外す）。足す・外す組を返す（並びだけが違うときは、残す組を外して ids の
+     * 順に足し直す — セルの chip の順 = 組の順）。外す組は後ろの chip から積む（undo は invertOps が列を逆にたどる = 外した順の逆に足し直す —
+     * 元の chip の並びに戻る）。変わらなければ []
+     */
+    function cellEditOps(relId, side, nodeId, all, ids, hidden) {
+        hidden = hidden || Object.create(null);
+        var cur = (all || []).filter(function (id) { return !hidden[id]; });
+        var want = [];
+        var wantSet = Object.create(null);
+        var i;
+        for (i = 0; i < (ids || []).length; i++) {
+            if (typeof ids[i] === 'string' && ids[i] && !wantSet[ids[i]] && !hidden[ids[i]]) { wantSet[ids[i]] = true; want.push(ids[i]); }
+        }
+        var kept = cur.filter(function (id) { return wantSet[id]; });
+        var keptSet = Object.create(null);
+        kept.forEach(function (id) { keptSet[id] = true; });
+        // 残す組の並びが ids の並びのとおりか（足す組は後ろに付くので、ids の先頭から残す組が同じ順で並んでいればよい）
+        var inOrder = true;
+        var wantKept = want.filter(function (id) { return keptSet[id]; });
+        for (i = 0; i < wantKept.length; i++) { if (wantKept[i] !== kept[i]) { inOrder = false; break; } }
+        if (inOrder) {
+            var firstNew = -1;
+            for (i = 0; i < want.length; i++) { if (!keptSet[want[i]]) { firstNew = i; break; } }
+            if (firstNew >= 0) { for (i = firstNew; i < want.length; i++) { if (keptSet[want[i]]) { inOrder = false; break; } } }
+        }
+        var ops = [];
+        var pr;
+        for (i = cur.length - 1; i >= 0; i--) {
+            if (wantSet[cur[i]] && inOrder) { continue; }
+            pr = pairFromCell(side, nodeId, cur[i]);
+            ops.push({ op: 'remove', rel: relId, a: pr.a, b: pr.b });
+        }
+        for (i = 0; i < want.length; i++) {
+            if (inOrder && keptSet[want[i]]) { continue; }
+            pr = pairFromCell(side, nodeId, want[i]);
+            ops.push({ op: 'add', rel: relId, a: pr.a, b: pr.b });
+        }
+        return ops;
+    }
+
     // ── 書く（data を書き換える — 呼ぶ側は写しを渡す） ──
 
     /**
@@ -454,6 +515,9 @@
         columnState: columnState,
         valuesForSide: valuesForSide,
         pairFromCell: pairFromCell,
+        newId: newId,
+        columnsForNewRelation: columnsForNewRelation,
+        cellEditOps: cellEditOps,
         applyOps: applyOps,
         invertOps: invertOps,
         createRelation: createRelation,

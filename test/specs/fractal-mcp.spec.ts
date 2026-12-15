@@ -98,8 +98,9 @@ test.describe('fractal-mcp', () => {
 
     // spec 20261027-1700-mcp-full-ops D5: 既存 9 本の名前はそのまま、resolve / get / tree の 3 本を足して 12 本
     //（md 本文の編集 tool fractal_md_edit はユーザー判断 2026-10-27 で廃止 = 本文はエージェントが直接編集する）。
-    // spec 20261215-1541-mcp-canvas-write D2: キャンバスの中身を書く fractal_canvas を足して 13 本（ADR-0022 — 画面でできることは plugin でも）
-    test('AC-1 initialize → tools/list で 13 本の tool（既存 9 本 + resolve / get / tree + canvas）が inputSchema つきで返る', async () => {
+    // spec 20261215-1541-mcp-canvas-write D2: キャンバスの中身を書く fractal_canvas を足して 13 本（ADR-0022 — 画面でできることは plugin でも）。
+    // spec 20261215-2351-mcp-database-gantt D2: Database・ガント・DB リンクを書く fractal_database を足して 14 本
+    test('AC-1 initialize → tools/list で 14 本の tool（既存 9 本 + resolve / get / tree + canvas + database）が inputSchema つきで返る', async () => {
         const c2 = new Client();
         const init = await c2.init();
         expect(init.result.protocolVersion).toBe('2025-06-18');   // クライアントが求めた版で返す
@@ -108,7 +109,7 @@ test.describe('fractal-mcp', () => {
         const list = await c2.request('tools/list');
         const names = list.result.tools.map((t: any) => t.name).sort();
         expect(names).toEqual([
-            'fractal_add', 'fractal_attach', 'fractal_canvas', 'fractal_doctor', 'fractal_get', 'fractal_list_folders', 'fractal_list_notes',
+            'fractal_add', 'fractal_attach', 'fractal_canvas', 'fractal_database', 'fractal_doctor', 'fractal_get', 'fractal_list_folders', 'fractal_list_notes',
             'fractal_modify', 'fractal_resolve', 'fractal_search', 'fractal_structure', 'fractal_summary', 'fractal_tree',
         ]);
         for (const t of list.result.tools) {

@@ -86,7 +86,7 @@ codex plugin add fractal@fractal-local
 
 - Codex は plugin を `~/.codex/plugins/cache/` に写すので、MCP のコードを直したら build のあと `codex plugin add fractal@fractal-local` を流し直す（`install.sh --update`）。新しいセッションで有効
 
-## MCP の tool（12 本）
+## MCP の tool（14 本）
 
 | tool | 用途 |
 |---|---|
@@ -98,6 +98,7 @@ codex plugin add fractal@fractal-local
 | `fractal_add` / `fractal_modify` / `fractal_attach` | ノード・page・.out / md・subpage の追加、ノードの変更・ページ化 / 解除・移動、画像 / 添付 |
 | `fractal_tree` | ツリーの改名・削除（ゴミ箱）・並べ替え・フォルダ・複製・別 note への移動 |
 | `fractal_canvas` | キャンバスの中身を書く（付箋・図形・線・フレーム・レイヤー・画像 / ファイル / リンクカード・写す・揃える・等間隔）・新しいキャンバス（ツリー・ノード・md に）。画面と同じ関数を通り、ops は全部通るか何も書かないか |
+| `fractal_database` | .out の Database の列・セル・選択肢・ガントチャート（日付・依存関係・親の状態・担当者・欄の設定）・DB リンク（列を作る・つなぐ・外す — 相手の .out と outline.relations も）。画面と同じ関数を通り、ops は全部通るか何も書かないか（`plugin/skills/fractal/references/database.md`） |
 | `fractal_doctor` | 整合性チェック（読むだけ。孤児の判定は画面の Cleanup と同じ） |
 
 書き込みは `expectedHash`（読んだときの contentHash）で競合を検出し（違えば `CONFLICT`）、tmp に書いて rename する。Notes フォルダの外には書かない。削除・移動は `dryRun` で先に確かめられる。

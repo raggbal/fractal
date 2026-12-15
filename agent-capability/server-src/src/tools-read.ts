@@ -14,6 +14,10 @@ import { extractCanvasLinks, resolveCanvasLinkFromMd, canvasNoteDirForMd } from 
 import { dbLinkViewOfOut } from '../../../src/shared/outline-relations';
 // @ts-ignore — CJS の素の JS（webview・host と共用。module.exports = api）。canvas の読み方の正典（spec 20261201-1713-canvas）
 import canvasModelCjs from '../../../src/shared/canvas-model.js';
+// @ts-ignore — CJS の素の JS（webview と共用）。ガントチャートの列の割り当て・目盛りの読み方の正典（spec 20261215-2351-mcp-database-gantt D4）
+import OutlinerModelReadCjs from '../../../src/webview/outliner-model.js';
+// @ts-ignore — CJS の素の JS（webview と共用）
+import OutlinerGanttReadCjs from '../../../src/webview/outliner-gantt.js';
 import { ToolError, findNoteRoot, hashOfBuffer, hashOfFile, requireAbs } from './guard';
 import { MatchMode, NodeView, firstLine, loadOut, nodeCandidate, nodeView, resolveNodeRef, textMatches, truncate } from './outdoc';
 import { TreeItem, buildTree, findMdOwner, flattenTree, readStructure } from './notes';
@@ -41,6 +45,10 @@ const canvasModel = canvasModelCjs as {
     listFileSrcs(canvas: unknown): string[];
     isSafeFileSrc(src: unknown): boolean;
 };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const GanttCoreRead: any = (OutlinerModelReadCjs as any).GanttCore;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const GanttRead: any = OutlinerGanttReadCjs;
 
 // ═══════════════════════════════════════════════════════════════════════════
 // fractal_get
@@ -108,16 +116,27 @@ export async function toolGet(a: GetArgs, opts?: { registeredFolders?: () => Pro
             resolveLegacyTarget: await legacyTargetResolver(noteDir, doc.original, opts?.registeredFolders),
         });
         if (dbl) { attachDbLinks(nodes, dbl.values); }
+        // spec 20261215-2351-mcp-database-gantt D4: 画面に出るものを全部（表示の設定・Database の列・ガントチャートの設定。値は正典 OutlinerModel が
+        // 読んだ形 — 画面が開いたときと同じ）
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const m: any = doc.model;
+        const columns = Array.isArray(m.columns) ? m.columns.filter((c: unknown) => c && typeof c === 'object').map((c: unknown) => JSON.parse(JSON.stringify(c))) : [];
         return {
             ok: true, kind: 'out', absPath: abs, noteDir, contentHash: doc.contentHash,
             title: doc.original.title ?? '', taskMode: !!doc.original.taskMode,
+            viewMode: m.viewMode, taskScope: m.taskScope, taskFilter: m.taskFilter,
+            pinnedTags: Array.isArray(doc.original.pinnedTags) ? doc.original.pinnedTags.filter((t: unknown) => typeof t === 'string') : [],
+            searchFocusMode: !!doc.original.searchFocusMode,
             pagesDir: resolvePagesDir(abs, doc.noteDir, { pageDir: doc.original.pageDir, imageDir: doc.original.imageDir, fileDir: doc.original.fileDir }),
             nodeCount: Object.keys(doc.model.nodes).length,
             ...(focus ? { focus } : {}),
+            ...(columns.length ? { columns } : {}),
+            gantt: ganttSettingsView(m),
             ...(dbl ? { dbLinkColumns: dbl.columns, ...(dbl.relationsStatus === 'broken' ? { dbLinkRelationsUnreadable: true } : {}) } : {}),
             nodes,
-            hint: 'ノードは id で指定すると確実です。書き込み（fractal_modify / fractal_add / fractal_attach）には expectedHash に contentHash を付けてください。'
-                + (dbl ? ' DB リンクの値（各ノードの dbLinks = 列の id → 相手のノード）は outline.relations から引いたもので読むだけです（MCP では付け外しできません）。' : ''),
+            hint: 'ノードは id で指定すると確実です。書き込み（fractal_modify / fractal_add / fractal_attach / fractal_database）には expectedHash に contentHash を付けてください。'
+                + ' Database の列（columns — 選択肢の名前は columns[].options）・セル（各ノードの columnValues）・ガントチャート（gantt と各ノードの gantt）・DB リンクを書くのは fractal_database。'
+                + (dbl ? ' DB リンクの値（各ノードの dbLinks = 列の id → 相手のノード）は outline.relations から引いたもの（付け外しは fractal_database の link / unlink — outline.relations は直接書かない）。' : ''),
         };
     }
 
@@ -154,6 +173,24 @@ export async function toolGet(a: GetArgs, opts?: { registeredFolders?: () => Pro
         return getCanvas(abs);
     }
     throw new ToolError('INVALID', `fractal_get は Notes フォルダ / outline.note / .out / .md / .canvas を読みます: ${abs}`);
+}
+
+/**
+ * ガントチャートの設定（画面と同じ読み方 — spec 20261215-2351 D4）: show = データベースモードの表の右に欄を出すか・scale = 目盛り（正典 scaleOf —
+ * 知らない目盛りは画面と同じく日）・start / end / assignee = 欄が使っている今ある列の id（正典 GanttCore.resolveColumns。まだ割り当てていない・
+ * 列が無い・担当者が「なし」は null — 欄を出すと足す）
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function ganttSettingsView(m: any): Json {
+    const g = m.gantt && typeof m.gantt === 'object' && !Array.isArray(m.gantt) ? m.gantt : {};
+    const cols = GanttCoreRead.resolveColumns(m);
+    return {
+        show: g.show === true,
+        scale: GanttRead.ops.scaleOf(m),
+        start: cols.start ? cols.start.id : null,
+        end: cols.end ? cols.end.id : null,
+        assignee: cols.assignee ? cols.assignee.id : null,
+    };
 }
 
 /** ノード木（nodeView の結果）の各ノードに DB リンクの値を付ける（values = 列の id → ノードの id → 相手のノード） */

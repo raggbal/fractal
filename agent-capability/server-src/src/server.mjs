@@ -28,9 +28,13 @@ import { toolGet, toolResolve, toolListNotes, toolDoctor, resolveSummaryNode } f
 import { toolAdd, toolModify, toolAttach, toolTree } from './tools-write.ts';
 import { toolCanvas } from './tools-canvas.ts';
 import { canvasOpsSchema } from './canvas-schema.ts';
+import { toolDatabase, DATABASE_TOOL_DESCRIPTION } from './tools-database.ts';
+import { databaseOpsSchema } from './database-schema.ts';
 import { setRegisteredNotesProvider } from './runtime.ts';
 // データモデルの説明の原本は skill の参照 md（1 か所）。fractal_structure はこれを bundle に埋め込んで返す
 import STRUCTURE_MD from '../../plugin/skills/fractal/references/structure.md';
+// Database・ガント・DB リンクの書き方（fractal_database — spec 20261215-2351-mcp-database-gantt D7）。fractal_structure が 2 つ目の文書で返す
+import DATABASE_MD from '../../plugin/skills/fractal/references/database.md';
 
 const SELF = fileURLToPath(import.meta.url);
 const TIMEOUT_MS = 120_000;
@@ -135,7 +139,7 @@ async function startServer() {
             instructions: [
                 'Fractal（アウトライナー .out / outline.note / page md / キャンバス .canvas）を読み書きする tools。初めて触るときは fractal_structure を読む。',
                 '手順: (1) 対象を fractal_resolve（タイトル → 絶対パス / id）か fractal_get（中身と contentHash）で特定する。Notes フォルダが分からなければ fractal_list_folders / fractal_list_notes。候補が複数ならユーザーに選んでもらう',
-                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree / fractal_canvas）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas は直接書かない。キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は fractal_canvas で書き、改名・削除・複製・移動は fractal_tree）',
+                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree / fractal_canvas / fractal_database）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas / outline.relations は直接書かない。キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は fractal_canvas で書き、改名・削除・複製・移動は fractal_tree。.out の Database の列・セル・選択肢・ガントチャート・DB リンクは fractal_database）',
                 '(3) 返り値の JSON（nodeId / pageId / absPath / contentHash）で次の操作を続ける。本文で指定して AMBIGUOUS になったら candidates の id を使う',
                 '削除・移動・ページ解除の前は dryRun で確かめられる。削除は OS のゴミ箱へ移す。',
                 'HTML を note に入れるときは、画像・ファイルを HTML と同じフォルダかその下に置いて相対パスで参照し、fractal_attach の files で添付する（参照先は images/ files/ へコピーされ URL が書き換わる。外を指す参照は取り込まない）。note の files/ に HTML を直接書かない。',
@@ -144,16 +148,16 @@ async function startServer() {
     );
     // 書く tool は一番上の引数も strict（綴りの違う欄 — dryrun・expected_hash など — を黙って捨てて本当に書く・ロック無しで書くことをしない。
     // ops の中は前から strict — canvas-schema.ts。2026-12-15 レビュー 4）
-    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas']);
+    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas', 'fractal_database']);
     const reg = (name, def, handler) => server.registerTool(name,
         WRITE_TOOLS.has(name) && def.inputSchema ? { ...def, inputSchema: z.strictObject(def.inputSchema) } : def, wrap(handler));
 
     // ── 読む ──
 
     reg('fractal_structure', {
-        description: 'Fractal の Notes / Outliner(.out) / outline.note / Page(md) / Canvas(.canvas) / 画像・ファイルのデータモデルと、Notes フォルダの見つけ方の説明を返す（Markdown の文書）。Fractal のファイルを読む・書く前に一度読む。',
+        description: 'Fractal の Notes / Outliner(.out) / outline.note / Page(md) / Canvas(.canvas) / 画像・ファイルのデータモデルと、Notes フォルダの見つけ方の説明を返す（Markdown の文書）。2 つ目の文書は .out の Database・ガントチャート・DB リンクの書き方（fractal_database）。Fractal のファイルを読む・書く前に一度読む。',
         annotations: { readOnlyHint: true },
-    }, async () => text(STRUCTURE_MD));
+    }, async () => ({ content: [{ type: 'text', text: STRUCTURE_MD }, { type: 'text', text: DATABASE_MD }] }));
 
     reg('fractal_list_folders', {
         description: '登録済みの Fractal Notes フォルダ（VSCode / Cursor / Kiro / VSCodium / Antigravity の globalState と Notes 一覧ファイル、Electron の設定から自動検出）を JSON で返す: { folders: [{ path, name（note の表示名）, dirName, sources }] }。',
@@ -184,7 +188,7 @@ async function startServer() {
     }, async (a) => json(await toolResolve(a, discoverFolders)));
 
     reg('fractal_get', {
-        description: '1 つの対象の中身を JSON で返す（読むだけ）。path に (a) Notes フォルダ → note のツリー（items: id / type / title / absPath / 入れ子）(b) .out → ノード木（各ノード: id / text / children / checked / isPage・pageId・pageMdPath / canvasId・canvasPath（ノードのキャンバス — ツリーの項目ではない）/ images / filePath・fileAbsPath / tags。node で部分木、depth で深さを絞れる）(c) md → 本文 body・h1・headings（level / text / line / path）・subpages・images・files（📎 添付）・canvases（md のキャンバス: title / href / isSubpage（true = `[[題]](x.canvas)` = この md が持つキャンバス）/ absPath / exists — ツリーの項目ではないので fractal_tree では扱えない）・owner（tree の md item / page node のどちらの持ち物か）(d) .canvas → キャンバス canvas（{ version, id, title, items: [{ id, type: sticky|text|shape|frame|image|link|file, x, y, w, h, text?, color?, shape?, link?（fractal:// の In-App リンク）, src?（画像・ファイルの相対パス）, name?, size?（file = ファイルのカード） }], edges: [{ id, from, to, label?, color?, style?, width? }] }。並び順が重なり順 — 同じレイヤーの中では frame がいつもほかの item の下・フレームどうしは面積の大きい方が下（入れ子は外が下・一部だけ重なるフレームは小さい方が上 — structure.md）。知らない種類の item・欄もそのまま入る）・title・itemCount・edgeCount・images（src / absPath / exists）・files（ファイルのカード: src / name / size / absPath / exists。Fractal が開くのは note の files/ の中だけ — 外は outside・`..` や絶対パスは unsafe）・readOnly（未知の version）。キャンバスの中身を書くのは fractal_canvas（contentHash を expectedHash に）。どれも contentHash を返すので、書き込み系の expectedHash に渡す。',
+        description: '1 つの対象の中身を JSON で返す（読むだけ）。path に (a) Notes フォルダ → note のツリー（items: id / type / title / absPath / 入れ子）(b) .out → ノード木（各ノード: id / text / children / checked / isPage・pageId・pageMdPath / canvasId・canvasPath（ノードのキャンバス — ツリーの項目ではない）/ images / filePath・fileAbsPath / tags / columnValues（Database のセル）/ gantt（日付・親の状態・deps・auto）/ dbLinks。.out の上には viewMode・taskScope・taskFilter・pinnedTags・searchFocusMode・columns（Database の列 — 選択肢は options）・gantt（欄の設定）・dbLinkColumns。書くのは fractal_database。node で部分木、depth で深さを絞れる）(c) md → 本文 body・h1・headings（level / text / line / path）・subpages・images・files（📎 添付）・canvases（md のキャンバス: title / href / isSubpage（true = `[[題]](x.canvas)` = この md が持つキャンバス）/ absPath / exists — ツリーの項目ではないので fractal_tree では扱えない）・owner（tree の md item / page node のどちらの持ち物か）(d) .canvas → キャンバス canvas（{ version, id, title, items: [{ id, type: sticky|text|shape|frame|image|link|file, x, y, w, h, text?, color?, shape?, link?（fractal:// の In-App リンク）, src?（画像・ファイルの相対パス）, name?, size?（file = ファイルのカード） }], edges: [{ id, from, to, label?, color?, style?, width? }] }。並び順が重なり順 — 同じレイヤーの中では frame がいつもほかの item の下・フレームどうしは面積の大きい方が下（入れ子は外が下・一部だけ重なるフレームは小さい方が上 — structure.md）。知らない種類の item・欄もそのまま入る）・title・itemCount・edgeCount・images（src / absPath / exists）・files（ファイルのカード: src / name / size / absPath / exists。Fractal が開くのは note の files/ の中だけ — 外は outside・`..` や絶対パスは unsafe）・readOnly（未知の version）。キャンバスの中身を書くのは fractal_canvas（contentHash を expectedHash に）。どれも contentHash を返すので、書き込み系の expectedHash に渡す。',
         inputSchema: {
             path: noDash('パス').describe('Notes フォルダ / outline.note / .out / .md / .canvas の絶対パス'),
             node: T('.out のとき: このノード（id か本文）の部分木だけ'),
@@ -408,6 +412,19 @@ async function startServer() {
         },
         annotations: { destructiveHint: true },
     }, async (a) => json(await toolCanvas(a)));
+
+    // spec 20261215-2351-mcp-database-gantt D2 / D7: Outliner の Database・ガントチャート・DB リンクを書く（画面と同じ正典の関数だけ — ADR-0022）
+    reg('fractal_database', {
+        description: DATABASE_TOOL_DESCRIPTION,
+        inputSchema: {
+            path: noDash('パス').describe('.out の絶対パス'),
+            match: MATCH,
+            expectedHash: HASH('.out'),
+            dryRun: DRY,
+            ops: databaseOpsSchema.describe('順に当てる操作（全部通るか何も書かないか）'),
+        },
+        annotations: { destructiveHint: true },
+    }, async (a) => json(await toolDatabase(a)));
 
     await server.connect(new StdioServerTransport());
 }

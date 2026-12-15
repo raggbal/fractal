@@ -925,13 +925,17 @@ var Outliner = (function() {
      * （spec 20261207-1301 / L-20261109-view-mode-residue-on-switch）。呼ぶのは model を差し替える直前（今の model から読む）。
      * ガントチャートの欄を出すか（gantt.show）は、外の変更・S3 同期では今のまま（ほかの機械で出した・隠したのを、開いている画面に
      * 当てない）、undo / redo では snapshot のとおり（出す操作は列を足すので 1 回の undo — 列と一緒に戻す。spec 20261210-1832）
-     * = opts.fromSnapshot
+     * = opts.fromSnapshot。
+     * 基準の付いた外の変更（opts.fromMerge — host が「何に対する変更か」を付けて送り、画面の今の内容と 3-way で混ぜた中身）では、欄を出すか・
+     * 目盛りは混ぜた値（外が変えた — AI の plugin が出した・目盛りを変えた — ときだけ外の値。画面が変えた・両方が変えたら画面の値）。今の
+     * 値を当て直すと、外の変更が次の画面の保存で黙って消える（spec 20261215-2351-mcp-database-gantt D6 / AC-5）。表示モードはどれも今のまま
      */
     function keepViewSettings(next, opts) {
         var prevScale = (model && model.gantt) ? model.gantt.scale : undefined;
         var prevShow = (model && model.gantt) ? model.gantt.show : undefined;
         next.viewMode = VIEW_MODE;
         if (!next.gantt || typeof next.gantt !== 'object' || Array.isArray(next.gantt)) { next.gantt = {}; }
+        if (opts && opts.fromMerge) { return next; }
         if (prevScale) { next.gantt.scale = prevScale; } else { delete next.gantt.scale; }
         if (!(opts && opts.fromSnapshot)) {
             if (prevShow !== undefined) { next.gantt.show = prevShow; } else { delete next.gantt.show; }
@@ -2859,9 +2863,8 @@ var Outliner = (function() {
         if (!model || VIEW_MODE !== 'database' || typeof OutlinerGantt === 'undefined') { return; }
         on = !!on;
         if (isGanttShownInModel() === on) { return; }
-        saveSnapshot();
-        if (!model.gantt || typeof model.gantt !== 'object' || Array.isArray(model.gantt)) { model.gantt = {}; }
-        if (on) { model.gantt.show = true; } else { delete model.gantt.show; }
+        // 印は正典 OutlinerGantt.ops.setShown（MCP の gantt の show と同じ）。列は描くとき（ensureGanttColumns）に足す
+        OutlinerGantt.ops.setShown(model, on, { beforeChange: function () { saveSnapshot(); } });
         renderTree();
         updateGanttToggleButton();
         scheduleSyncToHost();
@@ -2917,8 +2920,16 @@ var Outliner = (function() {
      * ずらしたノードのセルの表示も描き直す（打っている欄は描き直さない — 表ごと描き直すと入力が切れる）
      */
     function pushGanttSuccessorsAfterCellEdit(nodeId, colId) {
-        if (!model || typeof OutlinerGantt === 'undefined' || !OutlinerGantt.pushAfterDateEdit) { return; }
-        var r = OutlinerGantt.pushAfterDateEdit(model, nodeId, colId);
+        var push = ganttPushAfterDateEdit();
+        if (!model || !push) { return; }
+        ganttCellsAfterPush(nodeId, colId, push(model, nodeId, colId));
+    }
+    /** 日付のセルを書いた後に後ろのタスクを押す正典（OutlinerGantt.pushAfterDateEdit — 無い画面では null）。正典 DatabaseCore.writeCell / clearCell に渡す */
+    function ganttPushAfterDateEdit() {
+        return (typeof OutlinerGantt !== 'undefined' && OutlinerGantt.pushAfterDateEdit) ? OutlinerGantt.pushAfterDateEdit : null;
+    }
+    /** 後ろのタスクを押した結果（pushAfterDateEdit の返り値 r）を表に出す: ずらしたノードの日付のセルと、祖先の親の日付のセルを描き直す */
+    function ganttCellsAfterPush(nodeId, colId, r) {
         var ids = (r && r.ids) ? r.ids : [];
         if (VIEW_MODE !== 'database') { invalidateGanttTableView(); return; }
         for (var i = 0; i < ids.length; i++) {
@@ -2945,76 +2956,17 @@ var Outliner = (function() {
         ganttTableViewCache = v;
         return v;
     }
-    /** その列が Gantt の開始日（'start'）・終了日（'end'）の列か（どちらでもなければ null） */
-    function ganttDateRole(v, col) {
-        if (!v.cols || !col) { return null; }
-        return (col.id === v.cols.start.id) ? 'start' : ((col.id === v.cols.end.id) ? 'end' : null);
-    }
     /**
      * 親の Gantt の日付のセルに出す値: 自動の親 = 子の最初〜最後（auto: true）・独立の親 = 自分の値（開始日は pin: true）。
-     * Gantt の列でない・親でない・印の無い自動の親で子に日付が無い（保存しても変えない）ときは null（自分の値をそのまま出す）
+     * Gantt の列でない・親でない・印の無い自動の親で子に日付が無い（保存しても変えない）ときは null（自分の値をそのまま出す）。
+     * 正典 DatabaseCore.ganttDateCellView（MCP の fractal_get と同じ値 — 描く間は 1 回作った view を使う）
      */
     function ganttDateCellView(nodeId, col) {
-        var v = ganttTableView();
-        var which = ganttDateRole(v, col);
-        var pd = which ? ganttCoreOrNull().parentDates(model, v, nodeId) : null;   // 正典（MCP の fractal_get と同じ値）
-        if (!pd) { return null; }
-        return { value: pd[which], auto: pd.mode === 'auto', pin: pd.mode === 'independent' && which === 'start' };
+        return dbCore().ganttDateCellView(model, ganttTableView(), nodeId, col);
     }
     /** 親の Gantt の開始日・終了日のセルか（打っている途中は書かない — 確定してから独立にする。spec 20261211-1109 D3） */
     function isGanttParentDateCell(nodeId, col) {
-        var v = ganttTableView();
-        return !!(ganttDateRole(v, col) && v.modes && Object.prototype.hasOwnProperty.call(v.modes, nodeId));
-    }
-    /**
-     * 表で親の開始日・終了日を打った・選んだ・貼った（呼ぶ側の undo の中・後ろを押す前 — D3）: その親を独立にする。印を外し、打った
-     * 日付・もう片方は今の値（自動なら子から計算した値）のまま。逆さになるときは今の長さを保ってもう片方を動かす（独立は開始 ≤ 終了の
-     * 枠 — 逆さのままだと描けない）。空にした（Delete・欄を空にして確定）: 独立の親は自動に戻す — 「子に合わせる」と同じ（印を付け、
-     * 開始日・終了日に子の最初〜最後。子に日付が無ければ空。後ろは呼ぶ側の pushGanttSuccessorsAfterCellEdit が押す）。自動の親は
-     * 子から計算した値を出しているので何もしない（自分の値を出している — 印の無い自動の親で子に日付が無い — ならその値を消す）。
-     * Gantt の列でない・親でなければ false（呼ぶ側がふつうに書く）
-     */
-    function writeGanttParentDate(node, col, value) {
-        var v = ganttTableView();
-        var C = ganttCoreOrNull();
-        var which = ganttDateRole(v, col);
-        if (!C || !which || !node || !Object.prototype.hasOwnProperty.call(v.modes, node.id)) { return false; }
-        if (!value) {
-            if (v.modes[node.id] === 'independent') {
-                var modes = Object.create(null);
-                for (var mk in v.modes) { modes[mk] = v.modes[mk]; }
-                modes[node.id] = 'auto';
-                var dates = C.collectOwnDates(model, v.cols);
-                delete dates[node.id];
-                var sp = C.computeSpans(model, dates, modes)[node.id];
-                C.setAutoMark(node, true);
-                [['start', v.cols.start], ['end', v.cols.end]].forEach(function (rc) {
-                    var old = getCellValue(node.id, rc[1].id, rc[1].type) || '';
-                    var nv = sp ? C.valueForColumn(rc[1], sp[rc[0]], old) : '';
-                    if (nv !== old) { setCellValue(node.id, rc[1].id, nv); }
-                });
-            } else if (!ganttDateCellView(node.id, col)) {
-                setCellValue(node.id, col.id, '');
-            }
-            invalidateGanttTableView();
-            return true;
-        }
-        var otherCol = (which === 'start') ? v.cols.end : v.cols.start;
-        var curView = ganttDateCellView(node.id, col);
-        var cur = curView ? curView.value : (getCellValue(node.id, col.id, col.type) || '');
-        var otherView = ganttDateCellView(node.id, otherCol);
-        var otherVal = otherView ? otherView.value : (getCellValue(node.id, otherCol.id, otherCol.type) || '');
-        var mine = C.parseDay(value), other = C.parseDay(otherVal);
-        if (mine !== null && other !== null && (which === 'start' ? mine > other : mine < other)) {
-            var a = C.parseDay(cur);
-            var len = (a !== null) ? Math.abs(other - a) : 0;
-            otherVal = C.valueForColumn(otherCol, (which === 'start') ? mine + len : mine - len, otherVal);
-        }
-        C.setAutoMark(node, false);
-        setCellValue(node.id, col.id, value);
-        if (otherVal !== (getCellValue(node.id, otherCol.id, otherCol.type) || '')) { setCellValue(node.id, otherCol.id, otherVal); }
-        invalidateGanttTableView();
-        return true;
+        return dbCore().isGanttParentDateCell(ganttTableView(), nodeId, col);
     }
     /**
      * 日付のセルを書いたあと（呼ぶ側が書いて、そのセルを描き直す）: Gantt の開始日・終了日の列なら、書いたノード（・ずらしたノード）と
@@ -3090,70 +3042,28 @@ var Outliner = (function() {
     // Phase F2: Table mode (table editor)
     // ========================================================================
 
-    // 列幅 / 列タイプ defaults
-    var DEFAULT_OUTLINER_COL_WIDTH = 320;
-    var DEFAULT_OTHER_COL_WIDTH = 200;
-    var MIN_COLUMN_WIDTH = 120;
+    // 列・セル・選択肢を変えるのは正典 OutlinerModel.DatabaseCore（MCP の fractal_database と同じ関数 — spec 20261215-2351-mcp-database-gantt D1 /
+    // L-20261027-mcp-mirror-drift）。ここに残すのは DOM（描く・選ぶ・打つ・知らせる）と undo（saveSnapshot を deps.beforeChange で渡す）
+    function dbCore() { return OutlinerModel.DatabaseCore; }
 
-    /** 列定義が空でも outliner 列だけは常に存在する。table mode 切替時に補完。 */
+    // 列幅 / 列タイプ defaults（正典 DatabaseCore と同じ値）
+    var DEFAULT_OUTLINER_COL_WIDTH = OutlinerModel.DatabaseCore.DEFAULT_OUTLINER_COL_WIDTH;
+    var DEFAULT_OTHER_COL_WIDTH = OutlinerModel.DatabaseCore.DEFAULT_OTHER_COL_WIDTH;
+    var MIN_COLUMN_WIDTH = OutlinerModel.DatabaseCore.MIN_COLUMN_WIDTH;
+
+    /** 列定義が空でも outliner 列だけは常に存在する（いつも先頭・幅の補い — 正典 ensureColumnsForTable）。table mode 切替時に補完。 */
     function ensureColumnsForTable() {
-        if (!model.columns || !Array.isArray(model.columns) || model.columns.length === 0) {
-            model.columns = [
-                {
-                    id: 'col_outliner',
-                    type: 'outliner',
-                    name: 'Outline',
-                    width: DEFAULT_OUTLINER_COL_WIDTH
-                }
-            ];
-        }
-        // outliner 列は常に存在し、必ず先頭。無ければ insert、ずれていたら sort
-        var hasOutliner = model.columns.some(function (c) { return c.type === 'outliner'; });
-        if (!hasOutliner) {
-            model.columns.unshift({
-                id: 'col_outliner',
-                type: 'outliner',
-                name: 'Outline',
-                width: DEFAULT_OUTLINER_COL_WIDTH
-            });
-        }
-        // outliner 列を強制的に先頭に
-        model.columns.sort(function (a, b) {
-            if (a.type === 'outliner' && b.type !== 'outliner') return -1;
-            if (a.type !== 'outliner' && b.type === 'outliner') return 1;
-            return 0;
-        });
-        // 各列に width 補完
-        for (var i = 0; i < model.columns.length; i++) {
-            var col = model.columns[i];
-            if (typeof col.width !== 'number' || col.width < MIN_COLUMN_WIDTH) {
-                col.width = (col.type === 'outliner')
-                    ? DEFAULT_OUTLINER_COL_WIDTH
-                    : DEFAULT_OTHER_COL_WIDTH;
-            }
-        }
+        dbCore().ensureColumnsForTable(model);
     }
 
     /** node.columnValues[colId] を読む。値が無ければ default を返す（multiselect・dblink は配列）。 */
     function getCellValue(nodeId, colId, colType) {
-        var isArr = (colType === 'multiselect' || colType === 'dblink');
-        var node = model.getNode(nodeId);
-        if (!node || !node.columnValues) {
-            return isArr ? [] : '';
-        }
-        var v = node.columnValues[colId];
-        if (v === undefined || v === null) {
-            return isArr ? [] : '';
-        }
-        return v;
+        return dbCore().getCellValue(model, nodeId, colId, colType);
     }
 
     /** node.columnValues[colId] に値を書く。 */
     function setCellValue(nodeId, colId, value) {
-        var node = model.getNode(nodeId);
-        if (!node) return;
-        if (!node.columnValues) node.columnValues = {};
-        node.columnValues[colId] = value;
+        dbCore().setCellValue(model, nodeId, colId, value);
     }
 
     /** table mode の renderTree。
@@ -3996,20 +3906,18 @@ var Outliner = (function() {
                 if (dbRelSetCellIds(node, col, [])) refreshTableCellDisplay(cellEl);
                 return;
             }
-            // spec 20261211-1109: 自動の親の Gantt の日付は子から（消すものが無い — 何もしない）
-            var gcv = (kind === 'date') ? ganttDateCellView(node.id, col) : null;
-            if (gcv && gcv.auto) return;
-            var cur = getCellValue(node.id, col.id, col.type);
-            var isArr = (kind === 'multiselect');
-            if (isArr ? !(cur && cur.length) : !cur) return;
-            saveSnapshot();
-            if (kind === 'date' && writeGanttParentDate(node, col, '')) {
-                // 独立の親の Gantt の日付を消した: 自動に戻す（子に合わせる — spec 20261211-1109 D3）。バーが変わるので後ろのタスクも
-                // 押す（同じ undo。祖先・自分の親の日付のセルも描き直す — ganttDateCellWritten）
-                pushGanttSuccessorsAfterCellEdit(node.id, col.id);
-            } else {
-                setCellValue(node.id, col.id, isArr ? [] : '');
-                if (kind === 'date') ganttDateCellWritten([node.id], col.id);   // 祖先の自動の親の日付も
+            // 文字・日付・選択肢: 正典 DatabaseCore.clearCell（MCP の clear-cell と同じ — spec 20261215-2351 D1）。空なら何もしない・
+            // 自動の親の Gantt の日付は子から（消すものが無い — 何もしない — spec 20261211-1109）・独立の親の Gantt の日付を消すと自動に戻す
+            // （子に合わせる — D3）。そのときはバーが変わるので後ろのタスクも押す（同じ undo。祖先・自分の親の日付のセルも描き直す）
+            var cr = dbCore().clearCell(model, node.id, col.id, {
+                view: ganttTableView(), pushAfterDateEdit: ganttPushAfterDateEdit(), beforeChange: function () { saveSnapshot(); }
+            });
+            if (!cr.changed) return;
+            invalidateGanttTableView();
+            if (cr.viaParent) {
+                if (cr.pushed) ganttCellsAfterPush(node.id, col.id, cr.pushed);
+            } else if (kind === 'date') {
+                ganttDateCellWritten([node.id], col.id);   // 祖先の自動の親の日付も
             }
         }
         refreshTableCellDisplay(cellEl);
@@ -4036,25 +3944,22 @@ var Outliner = (function() {
                 model.updateText(node.id, v);
                 syncPageH1FromNodeText(node.id);
             } else {
-                if (v === (getCellValue(node.id, col.id, 'text') || '')) return;
-                saveSnapshot();
-                setCellValue(node.id, col.id, v);
+                // 正典 DatabaseCore.writeCell（同じ値なら何もしない — MCP の set-cell と同じ）
+                if (!dbCore().writeCell(model, node.id, col.id, v, { beforeChange: function () { saveSnapshot(); } }).changed) return;
             }
         } else if (kind === 'date') {
             var parsed = (cellEl._tableCellApi && cellEl._tableCellApi.parse) ? cellEl._tableCellApi.parse(text) : null;
-            var gpv = ganttDateCellView(node.id, col);   // 親の Gantt の日付は今出している値と比べる（自動の親は子から — spec 20261211-1109）
-            if (parsed === null || parsed === (gpv ? gpv.value : (getCellValue(node.id, col.id, col.type) || ''))) return;
-            saveSnapshot();
-            if (!writeGanttParentDate(node, col, parsed)) setCellValue(node.id, col.id, parsed);   // 親なら独立に（D3）
-            pushGanttSuccessorsAfterCellEdit(node.id, col.id);   // Gantt の開始日・終了日なら後ろのタスクも（同じ undo）
+            // 正典 DatabaseCore.writeCell: 読めない・出している値（親の Gantt の日付は今出している値 — 自動の親は子から — spec 20261211-1109）と
+            // 同じなら何もしない・親なら独立に（D3）・Gantt の開始日・終了日なら後ろのタスクも押す（同じ undo）
+            var wr = dbCore().writeCell(model, node.id, col.id, parsed, {
+                view: ganttTableView(), pushAfterDateEdit: ganttPushAfterDateEdit(), beforeChange: function () { saveSnapshot(); }
+            });
+            if (!wr.changed) return;
+            invalidateGanttTableView();
+            if (wr.pushed) ganttCellsAfterPush(node.id, col.id, wr.pushed);
         } else if (kind === 'multiselect') {
-            var toks = String(text).split(/[\s,、，]+/);
-            var ids = [];
-            for (var i = 0; i < toks.length; i++) {
-                if (!toks[i]) continue;
-                var opt = findOptionByLabel(col, toks[i]);
-                if (opt && ids.indexOf(opt.id) < 0) ids.push(opt.id);
-            }
+            // 名前で今ある選択肢に合わせる（正典 optionIdsFromText — 合うものが無ければ何もしない）
+            var ids = dbCore().optionIdsFromText(col, text);
             if (ids.length === 0) return;
             saveSnapshot();
             setCellValue(node.id, col.id, ids);
@@ -4610,62 +4515,29 @@ var Outliner = (function() {
     // 各 option = タグ。label は "#tag" または "@tag" 形式 (prefix なしなら # を自動付与)。
     // セルのクリック → 選択、ダブルクリック → 編集（セルの中のカーソル + 打つと一覧 — 20261106-1700 D2 / D10）、
     // chip ダブルクリック → 検索ボックスに反映 (outline タグと同じ)。
-    var MULTISELECT_PALETTE = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'zinc'];
-
+    // 選択肢を作る・消す・名前で探す・タグの形にそろえる（色は作った順 — red orange yellow green blue purple pink zinc）は正典 DatabaseCore
+    // （MCP の add-option / remove-option / set-cell と同じ — spec 20261215-2351 D1）
     function ensureColumnOptions(col) {
-        if (!col.options) col.options = [];
+        dbCore().ensureColumnOptions(col);
     }
 
-    /** タグ形式に正規化:
-     *  - 先頭 # / @ がなければ # を付与
-     *  - 内部の whitespace は - に変換 (検索は whitespace で token 分割するため
-     *    "#AWS Service" だと #AWS と Service の AND query になり機能しない) */
+    /** タグ形式に正規化（頭に # / @ が無ければ # を付け、中の空白は - に — 正典 normalizeTagLabel） */
     function normalizeTagLabel(label) {
-        var s = (label || '').trim();
-        if (!s) return s;
-        // すべての空白文字 (半角・全角・タブ等) を - に変換
-        s = s.replace(/[\s　]+/g, '-');
-        var first = s.charAt(0);
-        if (first === '#' || first === '@') return s;
-        return '#' + s;
+        return dbCore().normalizeTagLabel(label);
     }
 
     /** option のラベル正規化 (case-insensitive) で重複検出 */
     function findOptionByLabel(col, label) {
-        ensureColumnOptions(col);
-        var norm = normalizeTagLabel(label).toLowerCase();
-        for (var i = 0; i < col.options.length; i++) {
-            if (normalizeTagLabel(col.options[i].label).toLowerCase() === norm) {
-                return col.options[i];
-            }
-        }
-        return null;
+        return dbCore().findOptionByLabel(col, label);
     }
 
     function createMultiselectOption(col, label) {
-        ensureColumnOptions(col);
-        var existing = findOptionByLabel(col, label);
-        if (existing) return existing;
-        var color = MULTISELECT_PALETTE[col.options.length % MULTISELECT_PALETTE.length];
-        var newOpt = {
-            id: 'opt_' + Math.random().toString(36).slice(2, 10),
-            label: normalizeTagLabel(label),
-            color: color
-        };
-        col.options.push(newOpt);
-        return newOpt;
+        return dbCore().createOption(col, label);
     }
 
     /** column からタグ option を削除し、全 node の columnValues からも該当 option id を削除 */
     function deleteMultiselectOption(col, optId) {
-        ensureColumnOptions(col);
-        col.options = col.options.filter(function (o) { return o.id !== optId; });
-        for (var nid in model.nodes) {
-            var n = model.nodes[nid];
-            if (n.columnValues && Array.isArray(n.columnValues[col.id])) {
-                n.columnValues[col.id] = n.columnValues[col.id].filter(function (id) { return id !== optId; });
-            }
-        }
+        dbCore().deleteOption(model, col, optId);
     }
 
     /** date / datetime 列セル: 値あり → text 表示、編集モード（ダブルクリック / Enter / 数字 / 編集のまま矢印で来た）→ 入力欄
@@ -4756,30 +4628,19 @@ var Outliner = (function() {
             if (!v) return '';
             return formatDigits(String(v).replace(/[^0-9]/g, ''));
         }
-        /** 欄の文字 → 保存する値。空なら ''、途中・不正なら null（保存しない） */
+        /** 欄の文字 → 保存する値。空なら ''、途中・不正なら null（保存しない）— 正典 DatabaseCore.parseDateText（MCP の set-cell と同じ読み方） */
         function textToValue(txt) {
-            var dg = String(txt || '').replace(/[^0-9]/g, '');
-            if (!dg) return '';
-            if (dg.length < 8) return null;
-            var y = +dg.slice(0, 4), mo = +dg.slice(4, 6), d = +dg.slice(6, 8);
-            if (y < 1 || mo < 1 || mo > 12 || d < 1) return null;
-            var dim = new Date(y, mo, 0).getDate();
-            if (d > dim) return null;
-            var date = dg.slice(0, 4) + '-' + dg.slice(4, 6) + '-' + dg.slice(6, 8);
-            if (!isDateTime) return date;
-            if (dg.length === 8) return date + 'T00:00';
-            if (dg.length < 12) return null;
-            var h = +dg.slice(8, 10), mi = +dg.slice(10, 12);
-            if (h > 23 || mi > 59) return null;
-            return date + 'T' + dg.slice(8, 10) + ':' + dg.slice(10, 12);
+            return dbCore().parseDateText(txt, isDateTime);
         }
         function store(v) {
-            var cur = curValue();
-            if (v === cur) return;
-            // 親の Gantt の日付を打った: その親を独立に（もう片方は今の値 — spec 20261211-1109 D3）。それ以外はふつうに書く
-            if (!writeGanttParentDate(node, col, v)) setCellValue(node.id, col.id, v);
+            // 正典 DatabaseCore.writeCell（MCP の set-cell と同じ）: 今の値（親の Gantt の日付は ganttDateCellView）と同じなら何もしない・
+            // 親の Gantt の日付を打った = その親を独立に（もう片方は今の値 — spec 20261211-1109 D3）・それ以外はふつうに書く・
+            // Gantt の開始日・終了日なら後ろのタスクも押す（同じ undo）
+            var r = dbCore().writeCell(model, node.id, col.id, v, { view: ganttTableView(), pushAfterDateEdit: ganttPushAfterDateEdit() });
+            if (!r.changed) return;
+            invalidateGanttTableView();
             refreshDisplay();
-            pushGanttSuccessorsAfterCellEdit(node.id, col.id);   // Gantt の開始日・終了日なら後ろのタスクも（同じ undo）
+            if (r.pushed) ganttCellsAfterPush(node.id, col.id, r.pushed);
             saveSnapshotDebounced();
             scheduleSyncToHost();
         }
@@ -5009,9 +4870,7 @@ var Outliner = (function() {
             },
             /** D6 の貼り付け: 日付として読めれば保存する値、読めなければ null（数字の無い文字は読まない = 消さない） */
             parse: function (txt) {
-                var s = toHalfWidthDigits(txt);
-                if (!/[0-9]/.test(s)) return null;
-                return textToValue(s);
+                return dbCore().parseDatePaste(txt, isDateTime);
             },
             refresh: refreshDisplay,
             selTools: showSelTools
@@ -5042,12 +4901,8 @@ var Outliner = (function() {
                 var opt = (col.options || []).find(function (o) { return o.id === optId; });
                 if (!opt) continue;
                 el.insertBefore(createChip(opt, function (removeOptId) {
-                    var current = (getCellValue(node.id, col.id, 'multiselect') || []).slice();
-                    var idx = current.indexOf(removeOptId);
-                    if (idx >= 0) {
-                        saveSnapshot();
-                        current.splice(idx, 1);
-                        setCellValue(node.id, col.id, current);
+                    // セルから外す（正典 removeCellOption — 外したときだけ undo の 1 歩）
+                    if (dbCore().removeCellOption(model, node.id, col.id, removeOptId, { beforeChange: function () { saveSnapshot(); } })) {
                         // このセルだけ描き直す（選択モード・編集中の入力欄を保つ）
                         renderChips();
                         if (activeDropdownCtl && activeDropdownReturnFocusEl === el) activeDropdownCtl.refresh();   // 一覧の ☑ も合わせる
@@ -5292,11 +5147,7 @@ var Outliner = (function() {
                         e.preventDefault();
                         e.stopPropagation();
                         saveSnapshot();
-                        var arr = (getCellValue(node.id, col.id, 'multiselect') || []).slice();
-                        var idx = arr.indexOf(opt.id);
-                        if (idx >= 0) arr.splice(idx, 1);
-                        else arr.push(opt.id);
-                        setCellValue(node.id, col.id, arr);
+                        dbCore().toggleCellOption(model, node.id, col.id, opt.id);   // 正典（付け外し）
                         scheduleSyncToHost();
                         refreshCell();
                         // 選択モードの一覧（▾）: 選んだら保存して閉じ、選択モードを続ける（spec 20261207-1300 D1）
@@ -5324,10 +5175,8 @@ var Outliner = (function() {
                     e.preventDefault();
                     e.stopPropagation();
                     saveSnapshot();
-                    var newOpt = createMultiselectOption(col, filterRaw);
-                    var arr = (getCellValue(node.id, col.id, 'multiselect') || []).slice();
-                    arr.push(newOpt.id);
-                    setCellValue(node.id, col.id, arr);
+                    var newOpt = createMultiselectOption(col, filterRaw);   // 正典 createOption（色は作った順）
+                    dbCore().addCellOption(model, node.id, col.id, newOpt.id);
                     scheduleSyncToHost();
                     input.value = '';
                     refreshCell();
@@ -5869,42 +5718,11 @@ var Outliner = (function() {
         if (info.state !== 'connected' || !node) return false;
         var all = dbLinkIdsOf(node.id, col.id);
         var hidden = Object.create(null);
-        var h;
         if (opts && opts.keepHidden) {
-            for (h = 0; h < all.length; h++) { if (dbLinkLabelFor(col, all[h]).missing) hidden[all[h]] = true; }
+            for (var h = 0; h < all.length; h++) { if (dbLinkLabelFor(col, all[h]).missing) hidden[all[h]] = true; }
         }
-        var cur = all.filter(function (id) { return !hidden[id]; });
-        var want = [];
-        var wantSet = Object.create(null);
-        var i;
-        for (i = 0; i < ids.length; i++) {
-            if (typeof ids[i] === 'string' && ids[i] && !wantSet[ids[i]] && !hidden[ids[i]]) { wantSet[ids[i]] = true; want.push(ids[i]); }
-        }
-        var kept = cur.filter(function (id) { return wantSet[id]; });
-        var keptSet = Object.create(null);
-        kept.forEach(function (id) { keptSet[id] = true; });
-        // 残す組の並びが ids の並びのとおりか（足す組は後ろに付くので、ids の先頭から残す組が同じ順で並んでいればよい）
-        var inOrder = true;
-        var wantKept = want.filter(function (id) { return keptSet[id]; });
-        for (i = 0; i < wantKept.length; i++) { if (wantKept[i] !== kept[i]) { inOrder = false; break; } }
-        if (inOrder) {
-            var firstNew = -1;
-            for (i = 0; i < want.length; i++) { if (!keptSet[want[i]]) { firstNew = i; break; } }
-            if (firstNew >= 0) { for (i = firstNew; i < want.length; i++) { if (keptSet[want[i]]) { inOrder = false; break; } } }
-        }
-        var ops = [];
-        var pr;
-        for (i = cur.length - 1; i >= 0; i--) {
-            if (wantSet[cur[i]] && inOrder) continue;
-            pr = RelCore.pairFromCell(info.side, node.id, cur[i]);
-            ops.push({ op: 'remove', rel: info.relId, a: pr.a, b: pr.b });
-        }
-        for (i = 0; i < want.length; i++) {
-            if (inOrder && keptSet[want[i]]) continue;
-            pr = RelCore.pairFromCell(info.side, node.id, want[i]);
-            ops.push({ op: 'add', rel: info.relId, a: pr.a, b: pr.b });
-        }
-        return dbRelEdit(ops);
+        // 足す・外す組は正典 OutlineRelationsCore.cellEditOps（MCP の set-cell / clear-cell と同じ — spec 20261215-2351 D1）
+        return dbRelEdit(RelCore.cellEditOps(info.relId, info.side, node.id, all, ids, hidden));
     }
 
     /** undo / redo の snapshot（model + つながりの通し番号）。通し番号は末尾に付く（dbRelSeqOfSnapshot が末尾だけを読む） */
@@ -5983,17 +5801,13 @@ var Outliner = (function() {
     /** undo の外で列を足す（作った列・足し直した列・ほかの画面から渡された列）。表を描き直して保存する */
     function dbRelAddColumns(cols, atIndex) {
         if (!model) return false;
-        var list = (cols || []).filter(function (c) { return c && typeof c.id === 'string' && c.id && !dbRelHasColumn(c.id); });
-        if (!list.length) return false;
-        ensureColumnsForTable();
-        model.columns = model.columns.slice();
-        var at = (typeof atIndex === 'number' && atIndex >= 0 && atIndex <= model.columns.length) ? atIndex : model.columns.length;
-        for (var i = 0; i < list.length; i++) {
-            model.columns.splice(at + i, 0, JSON.parse(JSON.stringify(list[i])));
-            dbRelAddedCols[list[i].id] = true;
-            delete dbRelRemovedCols[list[i].id];
+        // 足すのは正典 DatabaseCore.insertColumns（もうある id は足さない — MCP の link-column と同じ）
+        var added = dbCore().insertColumns(model, cols, atIndex);
+        if (!added.length) return false;
+        for (var i = 0; i < added.length; i++) {
+            dbRelAddedCols[added[i].id] = true;
+            delete dbRelRemovedCols[added[i].id];
         }
-        ensureColumnsForTable();
         dbRel.index = Object.create(null);
         if (VIEW_MODE === 'database') renderTableMode();
         scheduleSyncToHost();
@@ -6004,23 +5818,11 @@ var Outliner = (function() {
      *  DB リンク列で、つながり（と side）が合うものだけ（同じ id のほかの種類の列・別のつながりの列は残す — 前の版で種類を替えた列の値を消さない） */
     function dbRelRemoveColumns(entries) {
         if (!model || !entries || !entries.length) return false;
-        var want = Object.create(null);
-        entries.forEach(function (e) {
-            if (e && typeof e.id === 'string' && e.id && typeof e.relation === 'string' && e.relation) want[e.id] = e;
-        });
-        var rm = Object.create(null);
-        (model.columns || []).forEach(function (c) {
-            var w = c ? want[c.id] : null;
-            if (w && c.type === 'dblink' && c.relation === w.relation && (!w.side || c.side === w.side)) rm[c.id] = true;
-        });
-        var before = (model.columns || []).length;
-        model.columns = (model.columns || []).filter(function (c) { return !(c && rm[c.id]); });
-        for (var id in rm) { dbRelRemovedCols[id] = true; delete dbRelAddedCols[id]; }
-        if (model.columns.length === before) return false;
-        for (var nid in model.nodes) {
-            var cv = model.nodes[nid] && model.nodes[nid].columnValues;
-            if (cv) { for (var cid in rm) { if (Object.prototype.hasOwnProperty.call(cv, cid)) delete cv[cid]; } }
-        }
+        // 消すのは正典 DatabaseCore.removeRelationColumns（そのつながりの DB リンク列とその値だけ — MCP の remove-link-column と同じ）
+        var rm = dbCore().removeRelationColumns(model, entries);
+        var any = false;
+        for (var id in rm) { dbRelRemovedCols[id] = true; delete dbRelAddedCols[id]; any = true; }
+        if (!any) return false;
         if (activeDropdownEl && activeDropdownReturnFocusEl && rm[activeDropdownReturnFocusEl.dataset.colId]) closeMultiselectDropdown({ refocus: false });
         dbRel.index = Object.create(null);
         if (VIEW_MODE === 'database') renderTableMode();
@@ -6071,7 +5873,7 @@ var Outliner = (function() {
     /** 列を作る（「列を追加」の DB リンク — D3）: host がつながりと相手の逆向きの列を書き、答えでこの .out に列を足す（自分自身なら 2 本） */
     function dbRelCreateColumn(target, name, insertAtIndex, onDone) {
         if (!dbRelHostOk() || !currentOutFileKey) { if (onDone) onDone({ ok: false, error: 'unavailable' }); return; }
-        var rnd = function (p) { return p + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); };
+        var rnd = RelCore.newId;   // 正典（MCP の link-column と同じ形の id）
         var req = {
             requestId: 'dbrc-' + (++dbRelReqSeq), relId: rnd('rel_'), columnId: rnd('col_'), reverseColumnId: rnd('col_'),
             name: name, insertAtIndex: insertAtIndex, key: currentOutFileKey, onDone: onDone
@@ -6090,8 +5892,10 @@ var Outliner = (function() {
         var same = msg.selfPath === (currentOutFileKey || null) && req.key === msg.selfPath;
         if (msg.ok && same) {
             dbRelTakeReply(msg);
-            var cols = [{ id: req.columnId, type: 'dblink', name: req.name, width: DEFAULT_OTHER_COL_WIDTH, relation: req.relId, side: 'a' }];
-            if (msg.self) cols.push({ id: req.reverseColumnId, type: 'dblink', name: req.name, width: DEFAULT_OTHER_COL_WIDTH, relation: req.relId, side: 'b' });
+            // この .out の列（自分自身なら行きと帰りの 2 列 — 正典 OutlineRelationsCore.columnsForNewRelation。MCP の link-column と同じ）
+            var cols = RelCore.columnsForNewRelation({
+                relId: req.relId, columnId: req.columnId, reverseColumnId: req.reverseColumnId, name: req.name, self: !!msg.self, width: DEFAULT_OTHER_COL_WIDTH
+            });
             dbRelAddColumns(cols, req.insertAtIndex);
         } else if (same && msg.status) {
             dbRelAcceptReply(msg);
@@ -7425,15 +7229,8 @@ var Outliner = (function() {
             columnDragState = null;
             if (col.type === 'outliner') return;
             if (srcId === col.id) return;
-            saveSnapshot();
-            var cols = model.columns;
-            var srcIdx = cols.findIndex(function (c) { return c.id === srcId; });
-            var destIdx = cols.findIndex(function (c) { return c.id === col.id; });
-            if (srcIdx < 0 || destIdx < 0) return;
-            var moved = cols.splice(srcIdx, 1)[0];
-            cols.splice(destIdx, 0, moved);
-            // outliner 列を必ず先頭に
-            ensureColumnsForTable();
+            // 落とした列の所へ（outline の列は動かさない・先頭のまま — 正典 DatabaseCore.moveColumn。MCP の update-column の before / after と同じ）
+            if (!dbCore().moveColumn(model, srcId, col.id, { beforeChange: function () { saveSnapshot(); } })) return;
             renderTableMode();
             scheduleSyncToHost();
         });
@@ -7449,9 +7246,7 @@ var Outliner = (function() {
      * 消せる。欄を隠せばふつうの列）
      */
     function isGanttProtectedColumn(colId) {
-        if (!ganttPaneWanted() || !OutlinerGantt.resolveColumns) { return false; }
-        var r = OutlinerGantt.resolveColumns(model);
-        return !!((r.start && r.start.id === colId) || (r.end && r.end.id === colId));
+        return dbCore().isGanttProtectedColumn(model, colId, ganttPaneWanted());
     }
 
     /**
@@ -7460,35 +7255,23 @@ var Outliner = (function() {
      * にする。消したら true
      */
     function removeTableColumn(colId) {
-        var col = tableColumnById(colId);
-        if (!col || col.type === 'outliner' || isGanttProtectedColumn(colId)) { return false; }
-        saveSnapshot();
-        model.columns = model.columns.filter(function (c) { return c.id !== colId; });
-        for (var nid in model.nodes) {
-            if (model.nodes[nid].columnValues) {
-                delete model.nodes[nid].columnValues[colId];
-            }
-        }
+        // 決まりと消し方は正典 DatabaseCore（canRemoveColumn / removeColumn — MCP の remove-column と同じ）
+        if (!dbCore().canRemoveColumn(model, colId, { ganttShown: ganttPaneWanted() })) { return false; }
+        dbCore().removeColumn(model, colId, { beforeChange: function () { saveSnapshot(); } });
         renderTableMode();
         scheduleSyncToHost();
         return true;
     }
 
-    /** spec 20261211-1033 D3: 隠した列か（表に描かない）。隠せるのは DB リンク列だけ */
-    function isHiddenTableColumn(c) { return !!c && c.type === 'dblink' && !!c.hidden; }
+    /** spec 20261211-1033 D3: 隠した列か（表に描かない）。隠せるのは DB リンク列だけ（正典 DatabaseCore.isHiddenColumn） */
+    function isHiddenTableColumn(c) { return dbCore().isHiddenColumn(c); }
     /** 表に描く列（隠した列を除く — 列の並び・幅・セルの隣はこの並びで数える） */
     function visibleTableColumns() {
-        var cols = (model && model.columns) || [];
-        var out = [];
-        for (var i = 0; i < cols.length; i++) { if (!isHiddenTableColumn(cols[i])) out.push(cols[i]); }
-        return out;
+        return model ? dbCore().visibleColumns(model) : [];
     }
-    /** 列を隠す・出す（1 回の undo）。DB リンク列だけ（D3） */
+    /** 列を隠す・出す（1 回の undo）。DB リンク列だけ（D3 — 正典 DatabaseCore.setColumnHidden。MCP の update-column の hidden と同じ） */
     function setTableColumnHidden(colId, hidden) {
-        var col = tableColumnById(colId);
-        if (!col || col.type !== 'dblink' || !!col.hidden === !!hidden) return false;
-        saveSnapshot();
-        if (hidden) { col.hidden = true; } else { delete col.hidden; }
+        if (!dbCore().setColumnHidden(model, colId, hidden, { beforeChange: function () { saveSnapshot(); } })) return false;
         if (hidden && tableSel && tableSel.colId === colId) { clearTableSel(); }
         if (hidden && activeDropdownEl && activeDropdownReturnFocusEl && activeDropdownReturnFocusEl.dataset.colId === colId) { closeMultiselectDropdown({ refocus: false }); }
         renderTableMode();
@@ -7693,10 +7476,8 @@ var Outliner = (function() {
         okBtn.type = 'button';
         okBtn.textContent = 'Save';
         okBtn.addEventListener('click', function () {
-            var v = (nameInput.value || '').trim();
-            if (!v) { nameInput.focus(); return; }
-            saveSnapshot();
-            col.name = v;
+            // 前後の空白を除いた名前（空なら変えない — 正典 DatabaseCore.renameColumn。MCP の update-column の name と同じ）
+            if (!dbCore().renameColumn(model, col.id, nameInput.value, { beforeChange: function () { saveSnapshot(); } })) { nameInput.focus(); return; }
             renderTableMode();
             scheduleSyncToHost();
             dialog.remove();
@@ -7723,8 +7504,8 @@ var Outliner = (function() {
             saveSnapshot();
             function onMove(ev) {
                 var dx = ev.clientX - startX;
-                var newW = Math.max(MIN_COLUMN_WIDTH, startWidth + dx);
-                col.width = newW;
+                // 最小 120（正典 DatabaseCore.setColumnWidth — MCP の update-column の width と同じ）
+                dbCore().setColumnWidth(model, col.id, startWidth + dx);
                 // grid-template-columns を更新 (全 row が同時 reflow)
                 var spec = visibleTableColumns().map(function (c) { return c.width + 'px'; }).join(' ');
                 treeEl.style.gridTemplateColumns = spec;
@@ -7853,21 +7634,8 @@ var Outliner = (function() {
                 });
                 return;
             }
-            saveSnapshot();
-            var newCol = {
-                id: 'col_' + Math.random().toString(36).slice(2, 10),
-                type: type,
-                name: name,
-                width: DEFAULT_OTHER_COL_WIDTH
-            };
-            if (type === 'multiselect') newCol.options = [];
-            model.columns = (model.columns || []).slice();
-            if (insertAtIndex >= 0 && insertAtIndex <= model.columns.length) {
-                model.columns.splice(insertAtIndex, 0, newCol);
-            } else {
-                model.columns.push(newCol);
-            }
-            ensureColumnsForTable();
+            // 新しい列（id・幅 200・選択肢の列は options: [] — 正典 DatabaseCore.addColumn。MCP の add-column と同じ）
+            dbCore().addColumn(model, { type: type, name: name, insertAtIndex: insertAtIndex }, { beforeChange: function () { saveSnapshot(); } });
             renderTableMode();
             scheduleSyncToHost();
             dialog.remove();
@@ -14579,11 +14347,18 @@ var Outliner = (function() {
         }, EDITING_IDLE_TIMEOUT);
     }
 
+    /**
+     * applyMergedExternalUpdate が applyExternalUpdate を呼ぶ間だけ true = 画面の今の内容と 3-way で混ぜた中身（欄を出すか・目盛りは混ぜた値 —
+     * keepViewSettings の fromMerge）。applyExternalUpdate の引数は data のまま（ほかの呼び口・source の検査 — outliner-flush-sync-content-based）
+     */
+    var applyingMergedExternal = false;
     function applyExternalUpdate(data) {
         var savedFocus = focusedNodeId;
+        var fromMerge = applyingMergedExternal;
+        applyingMergedExternal = false;
 
         // 画面は今の表示モードのまま（入ってきた viewMode・目盛りは取り込まない — undo と同じ。keepViewSettings）
-        model = keepViewSettings(new OutlinerModel(data));
+        model = keepViewSettings(new OutlinerModel(data), { fromMerge: fromMerge });
         searchEngine = new OutlinerSearch.SearchEngine(model);
         // TBE-03 / TASK-A6 シナリオ C: rawDataExtras を必ず再構築する。
         // (Table editor が columns 等を変更 → external update の時点で新 snapshot に合わせる)
@@ -14617,6 +14392,8 @@ var Outliner = (function() {
         }
 
         renderTree();
+        // 混ぜた中身で欄を出す・隠すが変わったかもしれない（AI の plugin が出した — keepViewSettings の fromMerge）: ボタンの押した形も合わせる
+        if (fromMerge) { updateGanttToggleButton(); }
 
         // フォーカス復元: focusNode() は textEl.focus() を呼ぶためVSCodeが
         // このパネルをアクティブにしてしまう。外部変更時はCSSクラスのみ設定し
@@ -14697,7 +14474,8 @@ var Outliner = (function() {
         // 画面の未送信の編集が入ったかは取り込む前に決める（取り込むと model が merged のノードを共有し、保存の書き直し — 自動の親の
         // 日付・印 — spec 20261211-1109 D1 — が merged も書き換える。それを「画面の編集」と取り違えて、何も編集していないのに書き戻さない）
         var hasOurs = !em.sameOutData(merged, q.data);
-        applyExternalUpdate(merged);
+        applyingMergedExternal = true;
+        try { applyExternalUpdate(merged); } finally { applyingMergedExternal = false; }
         var after = serializeForSave();
         if (hasOurs) {
             // 画面の未送信の編集が入った → 合成した内容を disk へ

@@ -130,7 +130,10 @@ export function getOutlinerWebviewContent(
         path.join(__dirname, 'webview', 'outliner-cell.js'), 'utf8');
     // spec 20261211-1033-db-relations-two-way: DB リンク（双方向）のつながりの正典（window.OutlineRelationsCore）を outliner-model.js の前に
     //（Notes の notesWebviewContent.ts と同じ。ハーネス build-standalone-outliner.js にも登録）
+    // spec 20261215-2351-mcp-database-gantt D6: 外の変更の 3-way（window.ExternalMerge — Notes と同じく outliner-model.js の前。host が基準 externalBase を
+    // 付けて送る外の変更を、画面のまだ送っていない編集と混ぜる。ハーネス build-standalone-outliner.js と対）
     const outlinerModelScript = fs.readFileSync(
+        path.join(__dirname, 'shared', 'external-merge.js'), 'utf8') + '\n' + fs.readFileSync(
         path.join(__dirname, 'shared', 'outline-relations-core.js'), 'utf8') + '\n' + fs.readFileSync(
         path.join(__dirname, 'webview', 'outliner-model.js'), 'utf8');
     const outlinerSearchScript = fs.readFileSync(

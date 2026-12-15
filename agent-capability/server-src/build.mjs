@@ -6,7 +6,7 @@
  * ソース・node_modules・build の道具（このフォルダ）は plugin/ の外に置く。
  *
  * - 入口: server-src/src/server.mjs（ソース）。SDK（@modelcontextprotocol/sdk）・zod・src/shared の正典・
- *   src/webview/outliner-model.js・plugin/skills/fractal/references/structure.md（text として埋め込む。原本はこの 1 か所）を全部含める
+ *   src/webview/outliner-model.js・outliner-gantt.js・plugin/skills/fractal/references/structure.md と database.md（text として埋め込む。原本はこの 1 か所）を全部含める
  * - ESM / platform node / target node18。CJS の正典（markdown-link-parser 等）が require を使うので、
  *   banner で createRequire の require を用意する
  * - 外す（bundle に入れない）もの:

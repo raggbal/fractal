@@ -8,6 +8,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 // @ts-ignore — CJS の素の JS（webview と共用。module.exports = Model）
 import OutlinerModelCjs from '../../../src/webview/outliner-model.js';
+// @ts-ignore — CJS の素の JS（webview と共用。module.exports = OutlinerGantt）。依存関係の読み方の正典（fractal_get のノードの gantt.deps）
+import OutlinerGanttCjs from '../../../src/webview/outliner-gantt.js';
 import { resolvePagesDir, resolveImagesDir, resolveFilesDir } from '../../../src/shared/flat-layout';
 import { ToolError, atomicWriteFile, hashOfFile } from './guard';
 
@@ -79,8 +81,12 @@ export function loadOut(absPath: string): LoadedOut {
     return { absPath, noteDir: path.dirname(absPath), original, model, contentHash: hashOfFile(absPath) };
 }
 
-/** OutlinerModel.serialize が持たない top-level のキー（pageDir 等）を UI の serializeForSave と同じ順で引き継ぐ */
-const MODEL_OWNED = new Set(['version', 'rootIds', 'nodes', 'title', 'columns', 'taskMode', 'taskScope', 'taskFilter', 'viewMode', 'mindmap']);
+/**
+ * OutlinerModel.serialize が持たない top-level のキー（pageDir 等）を UI の serializeForSave と同じ順で引き継ぐ。model が持つキー（ここに並べる）は
+ * model の値だけ（model が落としたもの — 例 gantt の { show: false }・既定の値 — を元の中身から戻さない。画面の保存と同じ — 2026-12-15 の
+ * 洗い出し §5 / spec 20261215-2351-mcp-database-gantt）
+ */
+const MODEL_OWNED = new Set(['version', 'rootIds', 'nodes', 'title', 'columns', 'taskMode', 'taskScope', 'taskFilter', 'viewMode', 'mindmap', 'gantt']);
 const UI_ORDER = ['searchFocusMode', 'pageDir', 'imageDir', 'fileDir', 'sidePanelWidth', 'sidePanelOutlineWidth', 'pinnedTags'];
 
 export function serializeOut(model: OutlinerModel, original: Record<string, any>): string {
@@ -251,49 +257,114 @@ export interface NodeView {
     collapsed?: true;
     /** DB リンクの値（列の id → 相手のノード — spec 20261211-1033。tools-read の fractal_get が付ける） */
     dbLinks?: Record<string, Array<{ id: string; text: string }>>;
-    /** ガントチャートの開始日・終了日（spec 20261211-1109。ガントの列を割り当てた .out だけ。親は状態も） */
+    /**
+     * Database Mode のセルの値（列の id → 表に出ている値 — spec 20261215-2351-mcp-database-gantt D4）: 文字・日付（YYYY-MM-DD / YYYY-MM-DDTHH:MM —
+     * ガントの開始日・終了日の列の親は表と同じ親の日付）・選択肢の id の並び（今ある選択肢だけ — 名前は .out の columns[].options）。空のセル・
+     * outline の列（ノードの text）・DB リンク列（dbLinks）は入れない
+     */
+    columnValues?: Record<string, unknown>;
+    /** ガントチャートの開始日・終了日（spec 20261211-1109。ガントの列を割り当てた .out だけ。親は状態も）と依存関係・自動の印 */
     gantt?: NodeGanttView;
 }
 
 /**
  * ノードのガントチャートの日付（fractal_get）。値は画面の表と同じ正典（OutlinerModel.GanttCore.parentDates）: 自動の親
  * （parent: 'auto'）は子の最初〜最後（保存のときに子から書き直す値 — 古い版が残した古い値でなく、今の子から計算した値）、
- * 独立の親（parent: 'independent'）は自分の日付（子を足す・動かす・消すでは変わらない）、葉は自分の値
+ * 独立の親（parent: 'independent'）は自分の日付（子を足す・動かす・消すでは変わらない）、葉は自分の値。
+ * deps・unusedDeps・auto は画面のガントチャートに出るもの（spec 20261215-2351 D4 — 正典 OutlinerGantt.depsOf / analyzeLinks・GanttCore.isAutoMarked）
  */
 export interface NodeGanttView {
     start?: string;
     end?: string;
     parent?: 'auto' | 'independent';
+    /** 前のタスク（node.gantt.deps のうち今あるノード — 「このタスクが終わったら始める」の前。画面の矢印） */
+    deps?: string[];
+    /** 予定の計算に使っていない前のタスク（親と子のあいだ — family・輪の上 — cycle。画面では赤い破線） */
+    unusedDeps?: Array<{ id: string; reason: 'family' | 'cycle' }>;
+    /** 自動の親の印（node.gantt.auto — 保存のたびに子の最初〜最後に書き直す） */
+    auto?: true;
 }
 interface GanttCoreApi {
     viewOf(model: OutlinerModel): { cols: { start: { id: string }; end: { id: string } } | null };
     parentDates(model: OutlinerModel, view: unknown, id: string): { start: string; end: string; mode: 'auto' | 'independent' } | null;
+    isAutoMarked(node: unknown): boolean;
 }
 const GanttCore = (OutlinerModelCjs as unknown as { GanttCore: GanttCoreApi }).GanttCore;
-/** doc ごとに 1 回だけ計算する（nodeView はノードごとに呼ばれる） */
-const ganttViews = new WeakMap<LoadedOut, ReturnType<GanttCoreApi['viewOf']>>();
-function ganttOfNode(doc: LoadedOut, id: string): NodeGanttView | null {
-    let view = ganttViews.get(doc);
-    if (!view) { view = GanttCore.viewOf(doc.model); ganttViews.set(doc, view); }
-    if (!view.cols) { return null; }
-    const pd = GanttCore.parentDates(doc.model, view, id);
-    const out: NodeGanttView = {};
-    if (pd) {
-        if (pd.start) { out.start = pd.start; }
-        if (pd.end) { out.end = pd.end; }
-        out.parent = pd.mode;
-        return out;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const DatabaseCore = (OutlinerModelCjs as unknown as { DatabaseCore: any }).DatabaseCore;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const Gantt: any = OutlinerGanttCjs;
+/** doc ごとに 1 回だけ計算する（nodeView はノードごとに呼ばれる）: ガントの表の view・依存関係（使っていないつながり — to → [from, reason]） */
+interface DocViews { gantt: ReturnType<GanttCoreApi['viewOf']>; unused: Record<string, Array<{ id: string; reason: 'family' | 'cycle' }>> | null }
+const docViews = new WeakMap<LoadedOut, DocViews>();
+function viewsOf(doc: LoadedOut): DocViews {
+    let v = docViews.get(doc);
+    if (!v) {
+        v = { gantt: GanttCore.viewOf(doc.model), unused: null };
+        // 依存関係のある .out だけ、使っていないつながりを正典 analyzeLinks で数える（画面の赤い破線と同じ）
+        const anyDeps = Object.keys(doc.model.nodes).some((id) => Gantt.depsOf(doc.model, id).length > 0);
+        if (anyDeps) {
+            const unused: DocViews['unused'] = Object.create(null);
+            for (const L of Gantt.analyzeLinks(doc.model).links as Array<{ from: string; to: string; invalid: 'family' | 'cycle' | null }>) {
+                if (L.invalid) { (unused![L.to] || (unused![L.to] = [])).push({ id: L.from, reason: L.invalid }); }
+            }
+            v.unused = unused;
+        }
+        docViews.set(doc, v);
     }
-    const cv = (doc.model.nodes[id] as { columnValues?: Record<string, unknown> }).columnValues || {};
-    const s = cv[view.cols.start.id], e = cv[view.cols.end.id];
-    if (typeof s === 'string' && s) { out.start = s; }
-    if (typeof e === 'string' && e) { out.end = e; }
+    return v;
+}
+function ganttOfNode(doc: LoadedOut, id: string): NodeGanttView | null {
+    const views = viewsOf(doc);
+    const view = views.gantt;
+    const out: NodeGanttView = {};
+    if (view.cols) {
+        const pd = GanttCore.parentDates(doc.model, view, id);
+        if (pd) {
+            if (pd.start) { out.start = pd.start; }
+            if (pd.end) { out.end = pd.end; }
+            out.parent = pd.mode;
+        } else {
+            const cv = (doc.model.nodes[id] as { columnValues?: Record<string, unknown> }).columnValues || {};
+            const s = cv[view.cols.start.id], e = cv[view.cols.end.id];
+            if (typeof s === 'string' && s) { out.start = s; }
+            if (typeof e === 'string' && e) { out.end = e; }
+        }
+    }
+    const deps: string[] = Gantt.depsOf(doc.model, id);
+    if (deps.length) { out.deps = deps.slice(); }
+    const unused = views.unused && views.unused[id];
+    if (unused && unused.length) { out.unusedDeps = unused.map((u) => ({ ...u })); }
+    if (GanttCore.isAutoMarked(doc.model.nodes[id])) { out.auto = true; }
+    return Object.keys(out).length ? out : null;
+}
+/** 表に出ているセルの値（正典 DatabaseCore.shownCellValue — 画面の表と同じ。選択肢は今ある選択肢だけ） */
+function cellsOfNode(doc: LoadedOut, id: string): Record<string, unknown> | null {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const model: any = doc.model;
+    const cols: Array<Record<string, unknown>> = Array.isArray(model.columns) ? model.columns : [];
+    if (!cols.length) { return null; }
+    const view = viewsOf(doc).gantt;
+    const out: Record<string, unknown> = {};
+    for (const c of cols) {
+        if (!c || typeof c.id !== 'string' || c.type === 'outliner' || c.type === 'dblink') { continue; }
+        let v = DatabaseCore.shownCellValue(model, view, id, c);
+        if (c.type === 'multiselect') {
+            v = Array.isArray(v) ? v.filter((oid: unknown) => typeof oid === 'string' && DatabaseCore.findOptionById(c, oid)) : [];
+            if (!(v as unknown[]).length) { continue; }
+        } else if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) {
+            continue;
+        }
+        out[c.id] = JSON.parse(JSON.stringify(v));
+    }
     return Object.keys(out).length ? out : null;
 }
 
 export function nodeView(doc: LoadedOut, id: string, depth: number, maxDepth: number | null): NodeView {
     const n = doc.model.nodes[id];
     const v: NodeView = { id, text: n.text || '' };
+    const cells = cellsOfNode(doc, id);
+    if (cells) { v.columnValues = cells; }
     const g = ganttOfNode(doc, id);
     if (g) { v.gantt = g; }
     if (n.checked === true || n.checked === false) { v.checked = n.checked; }
