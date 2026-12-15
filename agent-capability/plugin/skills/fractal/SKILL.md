@@ -84,5 +84,4 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 | `OUTSIDE_NOTES` | Notes フォルダの外 | 対象を見直す |
 | `INVALID` | 引数・操作が不正（例: page ノードへの添付の append） | message に従って直す |
 | `TRASH_UNAVAILABLE` | ゴミ箱が使えず削除できない | ユーザーに伝える |
-| `LOCKED` | キャンバスの非表示・ロックのレイヤーの item・線を変えようとした（画面でも選べない） | ユーザーに確かめてから `update-layer`（`visible: true` / `locked: false`）で外す |
 | `READ_ONLY` | この版より新しい version のキャンバス（Fractal も読み取り専用） | 新しい版の Fractal で操作してもらう |

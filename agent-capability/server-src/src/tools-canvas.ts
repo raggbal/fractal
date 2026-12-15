@@ -10,7 +10,7 @@
  *   線・レイヤーに ref を付けると、後の op から "$ref" で指せる。dryRun は Notes フォルダの写しの上で同じ処理（runWrite）
  * - D3: expectedHash → CONFLICT・tmp に書いて rename（runWrite の withAtomicWrites / atomicWriteFile）・note の中だけ（requireNoteRoot）・
  *   正典の serializeCanvas（requiredVersion まで上げる・持ち物の印 attachment と知らない欄を残す）。読み取り専用（この版より新しい version）は
- *   READ_ONLY、壊れたキャンバスは INVALID。非表示・ロックのレイヤーの item・線は変えない（LOCKED — 画面でも選べない）
+ *   READ_ONLY、壊れたキャンバスは INVALID。非表示・ロックのレイヤーの item・線も変えてよい（AI は自由に変えてよい — ユーザー確認 2026-12-15。一緒に動く・消える付き物 — フレームの中身・付いた線 — の決め方は画面の手順のまま）
  * - D6: 画像・ファイルのカードは画面の貼り付けと同じ正典 resolveCanvasPastePaths で note の images/・files/ へ写す。リンクカードは
  *   fractal:// の In-App リンク（note の項目から正典 inapp-link-utils で作る / 渡された fractal:// を正典 parseFractalLink で確かめる）
  * - D7: キャンバスを作るのは画面と同じ関数（ツリー = NotesFileManager.createCanvasFile・ノード = OutlinerModel.makeCanvas +
@@ -388,34 +388,19 @@ class CanvasOps {
         return Array.isArray(this.doc.layers) ? this.doc.layers.find((l: Json) => l && l.id === id) || null : null;
     }
 
-    /** 非表示・ロックのレイヤーにあれば LOCKED（画面でも選べない・動かせない・つなげない — 正典 isPickable） */
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    private assertPickable(obj: any, what: string): void {
-        const info = CM.layerInfo(this.doc);
-        if (CM.isPickable(info, obj)) { return; }
-        const l = CM.layerOf(info, obj);
-        const name: string = CM.layerDisplayName(l, CM.layerIndexOf(info, obj));
-        const state = l.hidden && l.locked ? '非表示でロック' : l.hidden ? '非表示' : 'ロック';
-        throw new ToolError('LOCKED',
-            `${what}「${obj.id}」は${state}のレイヤー「${name}」にあるので変えません（画面でも選べません）。変えるなら先に update-layer（id: ${JSON.stringify(l.id)}）で visible: true / locked: false にしてください`,
-            { id: obj.id, layer: { id: l.id, name: l.name, hidden: l.hidden, locked: l.locked } });
-    }
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    private item(v: unknown, what = 'id', pick = true): any {
+    private item(v: unknown, what = 'id'): any {
         const id = this.resolveRef(v, 'item', what);
         const it = CM.findItem(this.doc, id);
         if (!it) { throw new ToolError('NOT_FOUND', `${what}: item「${id}」がこのキャンバスにありません（fractal_get の canvas.items の id）`, { id }); }
-        if (pick) { this.assertPickable(it, 'item'); }
         return it;
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    private edge(v: unknown, what = 'id', pick = true): any {
+    private edge(v: unknown, what = 'id'): any {
         const id = this.resolveRef(v, 'edge', what);
         const e = CM.findEdge(this.doc, id);
         if (!e) { throw new ToolError('NOT_FOUND', `${what}: 線「${id}」がこのキャンバスにありません（fractal_get の canvas.edges の id）`, { id }); }
-        if (pick) { this.assertPickable(e, '線'); }
         return e;
     }
 

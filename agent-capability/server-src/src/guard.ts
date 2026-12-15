@@ -1,7 +1,7 @@
 /**
  * guard.ts — MCP の書き込みの安全装置（spec 20261027-1700-mcp-full-ops D3 / D4 / D6）
  *
- * - ToolError: 機械可読な code（CONFLICT / AMBIGUOUS / NOT_FOUND / OUTSIDE_NOTES / INVALID / TRASH_UNAVAILABLE、キャンバスの LOCKED / READ_ONLY）付きの失敗
+ * - ToolError: 機械可読な code（CONFLICT / AMBIGUOUS / NOT_FOUND / OUTSIDE_NOTES / INVALID / TRASH_UNAVAILABLE、キャンバスの READ_ONLY）付きの失敗
  * - contentHash: get / resolve が返し、書き込み系が expectedHash で受ける楽観ロックの値
  * - 書き込みは tmp + rename（withAtomicWrites で正典 src/shared の fs.writeFileSync も同じにする）。symlink は先の実体へ書く（symlink を
  *   ふつうのファイルに置き換えない — 画面の保存と同じ。2026-12-15 レビュー 10）。'wx'（あれば失敗）の書き込みは、置き換えずに新しく作る
@@ -19,9 +19,8 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 
-// LOCKED = 非表示・ロックのレイヤーの item・線を変えようとした（画面でも選べない — spec 20261215-1541-mcp-canvas-write D3）/
 // READ_ONLY = この版より新しい version のキャンバス（Fractal も読み取り専用で開く）
-export type ErrorCode = 'CONFLICT' | 'AMBIGUOUS' | 'NOT_FOUND' | 'OUTSIDE_NOTES' | 'INVALID' | 'TRASH_UNAVAILABLE' | 'FAILED' | 'LOCKED' | 'READ_ONLY';
+export type ErrorCode = 'CONFLICT' | 'AMBIGUOUS' | 'NOT_FOUND' | 'OUTSIDE_NOTES' | 'INVALID' | 'TRASH_UNAVAILABLE' | 'FAILED' | 'READ_ONLY';
 
 export class ToolError extends Error {
     constructor(public code: ErrorCode, message: string, public details: Record<string, unknown> = {}) {

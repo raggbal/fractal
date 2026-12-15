@@ -336,26 +336,33 @@ test.describe('MCW-AC-1 fractal_canvas の op は画面で同じ操作をした�
         expect(g.canvas).toEqual(CM.parseCanvas(written).canvas);
     });
 
-    test('MCW-AC-1: 新しいもののレイヤーは画面と同じ決め方 — 省くと表示でロックの無いいちばん手前、ロックのレイヤーを選ぶと置くときにロックを外して知らせる（layerNotices）。非表示・ロックのレイヤーの item・線は LOCKED で何も書かない', async () => {
+    test('MCW-AC-1: 新しいもののレイヤーは画面と同じ決め方 — 省くと表示でロックの無いいちばん手前、ロックのレイヤーを選ぶと置くときにロックを外して知らせる（layerNotices）。非表示・ロックのレイヤーの item・線も変えられる（AI は自由に変えてよい — レイヤーの表示・ロックはそのまま）', async () => {
         const f = mkNote('layer');
         const r = await ok('fractal_canvas', { path: f.canvasPath, ops: [{ op: 'add', ref: 'a', type: 'sticky', x: 700, y: 300 }] });
         expect(readJson(f.canvasPath).items.find((x: any) => x.id === r.refs.a).layer).toBe('Ltop');   // Locked はいちばん手前だがロック
 
-        // ロックのレイヤーの item・線は変えない（画面でも選べない）— 何も書かない
-        const before = fs.readFileSync(f.canvasPath, 'utf8');
+        // ロックのレイヤーの item・線も変えられる（ユーザー確認 2026-12-15 — AI は自由に変えてよい）。レイヤーの表示・ロックはそのまま
         for (const op of [
-            { op: 'update', id: 's2', text: 'x' }, { op: 'move', ids: ['s2'], dx: 5 }, { op: 'remove', ids: ['s2'] },
+            { op: 'update', id: 's2', text: 'x' }, { op: 'move', ids: ['s2'], dx: 5 },
             { op: 'connect', from: 's2', to: 'out' }, { op: 'update-edge', id: 'eK', label: 'x' }, { op: 'order', ids: ['s2'], to: 'back' },
-            { op: 'copy', ids: ['s2'] }, { op: 'to-layer', layer: 'Ltop', ids: ['s2'] },
+            { op: 'copy', ids: ['s2'] },
         ]) {
-            const e = await fail('fractal_canvas', { path: f.canvasPath, ops: [{ op: 'add', type: 'sticky', x: 0, y: 900 }, op] });
-            expect(e, JSON.stringify(op)).toMatchObject({ code: 'LOCKED', opIndex: 1, layer: { id: 'Llock', locked: true } });
+            const h = mkNote('layer-free');
+            const rr = await ok('fractal_canvas', { path: h.canvasPath, ops: [op] });
+            expect(rr.layerNotices || [], JSON.stringify(op)).toEqual([]);
+            expect(readJson(h.canvasPath).layers.find((l: any) => l.id === 'Llock'), JSON.stringify(op)).toMatchObject({ locked: true });
         }
-        expect(fs.readFileSync(f.canvasPath, 'utf8')).toBe(before);
-
-        // レイヤーの op で外せば変えられる（同じ呼び出しの中で）
-        await ok('fractal_canvas', { path: f.canvasPath, ops: [{ op: 'update-layer', id: 'Llock', locked: false }, { op: 'update', id: 's2', text: '外した' }] });
-        expect(readJson(f.canvasPath).items.find((x: any) => x.id === 's2').text).toBe('外した');
+        const h1 = mkNote('layer-free-update');
+        await ok('fractal_canvas', { path: h1.canvasPath, ops: [{ op: 'update', id: 's2', text: '変えた' }, { op: 'move', ids: ['s2'], dx: 5 }] });
+        const d1 = readJson(h1.canvasPath);
+        expect(d1.items.find((x: any) => x.id === 's2').text).toBe('変えた');
+        expect(d1.layers.find((l: any) => l.id === 'Llock')).toMatchObject({ locked: true });
+        const h2 = mkNote('layer-free-move');
+        await ok('fractal_canvas', { path: h2.canvasPath, ops: [{ op: 'to-layer', layer: 'Ltop', ids: ['s2'] }] });
+        expect(readJson(h2.canvasPath).items.find((x: any) => x.id === 's2').layer).toBe('Ltop');
+        const h3 = mkNote('layer-free-remove');
+        await ok('fractal_canvas', { path: h3.canvasPath, ops: [{ op: 'remove', ids: ['s2'] }] });
+        expect(readJson(h3.canvasPath).items.find((x: any) => x.id === 's2')).toBeUndefined();
 
         // ロック（非表示も）のレイヤーをわざわざ選んで置く: 画面と同じく表示・ロック解除に戻して知らせる
         const g = mkNote('layer-chosen');

@@ -1,7 +1,7 @@
 /**
  * canvas-schema.ts — fractal_canvas の ops の引数の型（zod。spec 20261215-1541-mcp-canvas-write D2）。
  * op ごとに欄を決め（知らない欄は受けない — 綴りの違う欄を黙って捨てない）、値の一覧（図形の形・矢じり・線の種類など）は正典
- * canvas-model の一覧から作る（写さない）。中身の検査（id の有無・LOCKED・色の名前・リンク）は tools-canvas.ts。
+ * canvas-model の一覧から作る（写さない）。中身の検査（id の有無・色の名前・リンク）は tools-canvas.ts。
  * 欄の意味は tool の説明（server.mjs）と structure.md §6b に 1 回だけ書く（tools/list を毎回読むので、ここで説明を繰り返さない）
  */
 import { z } from 'zod';

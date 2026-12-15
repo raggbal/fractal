@@ -366,7 +366,7 @@ MCP でできること（`.canvas` を直接書かない — 中身は `fractal_
 画面と同じ正典（`canvas-model.js` — 画面の 1 歩 `applyChange`・選べるか `isPickable` と、操作ごとの手順の関数: 置く `placeItem`・動かす `moveSelection`・大きさ `beginResize` / `resizeTo`・消す `removeSelection`・写す `copyFragment`・重なり順 `applyZOrder`・レイヤーへ移す `moveSelectionToLayer`・アイコンをフレームに `iconsToFrames`・レイヤーの一覧 `addLayerOnList` など・画像の大きさ `imageItemSize`。どれも画面が呼ぶのと同じ関数）を通るので、画面で同じ操作をしたのと同じ中身になる（線の端の付け直し・フレームの中身・重なり順・レイヤー・`version`・持ち物の印・知らない欄を残す）。画面に合わせるのに渡すもの: レイヤーの名前（`add-layer` の `name` — 省くと英語の `Layer n`。言語は MCP に分からない）・アイコンのフレームの色（`icon-to-frame` の `color` — 省くと既定の色。画面は画像のいちばん多い色）
 
 - **対象**: `path`（今あるキャンバス）か `create`: `"tree"` + `noteDir`（ツリーに足す — `parentFolder` / `after`、既定はルートの先頭）/ `"node"` + `note`（.out）+ `target`（そのノードの `canvasId` のキャンバス — note の直下・持ち物の印。題はノードの文字の先頭の行）/ `"md"` + `md`（md の note の直下に作り、`heading` / `mdPosition` の所に `[[題]](<canvasId>.canvas)` を入れる）。`title` = 題（既定 `Untitled`）。作ったあとに `ops` を続けて書ける
-- **ops は全部通るか何も書かないか**: 1 つでも失敗（無い id・`LOCKED`・範囲外・形の違う値）すると何も書かず、`error.opIndex` にその番号。create のときは台帳（outline.note）・.out・md も書く前の中身に戻し、作ったキャンバス・写した画像・ファイルも残さない（同じ時に画面が貼った画像などには触らない）。`expectedHash` に `path` の `contentHash`（create は outline.note / .out / md の `contentHash`）— 違えば `CONFLICT`。`dryRun: true` で書かずに結果だけ（`contentHash` は返さない — 写しの上の中身の値は本番の `expectedHash` に使えない。本番は今の `contentHash` を付けて同じ ops を送る）。一番上の欄も綴りの違うもの（`dryrun`・`expected_hash` など）は断る（黙って捨てて本当に書かない）
+- **ops は全部通るか何も書かないか**: 1 つでも失敗（無い id・範囲外・形の違う値）すると何も書かず、`error.opIndex` にその番号。create のときは台帳（outline.note）・.out・md も書く前の中身に戻し、作ったキャンバス・写した画像・ファイルも残さない（同じ時に画面が貼った画像などには触らない）。`expectedHash` に `path` の `contentHash`（create は outline.note / .out / md の `contentHash`）— 違えば `CONFLICT`。`dryRun: true` で書かずに結果だけ（`contentHash` は返さない — 写しの上の中身の値は本番の `expectedHash` に使えない。本番は今の `contentHash` を付けて同じ ops を送る）。一番上の欄も綴りの違うもの（`dryrun`・`expected_hash` など）は断る（黙って捨てて本当に書かない）
 - **上限**（超えたら `INVALID` とわけ — 何も書かない）: 座標・ずらし（`x`・`y`・`dx`・`dy`・点）は ±1000 万 world px・`w` / `h` は 100 万・文字（`text`・`label`・`attributes` / `operations`・線の `label`）は 1 つの欄 10 万字・レイヤーの名前と `title` は 1000 字・呼び出しの後の item・線は 2 万（`copy` の繰り返しなど — 前からそれより多いキャンバスは、増やさなければ書ける）
 - **symlink のキャンバス**: note の中を指す symlink に書くと、画面の保存と同じく先の実体へ書く（symlink はそのまま）。note の外を指すものは `OUTSIDE_NOTES`
 - **ref**: 新しい item・線・レイヤーに `ref`（英数字・`_`・`-`）を付けると、後の op から `"$名前"` で指せる（`copy` は `refs: { "元の id か $ref": "名前" }`）。返り値の `refs` に名前 → 付いた id
@@ -396,12 +396,12 @@ MCP でできること（`.canvas` を直接書かない — 中身は `fractal_
 | `to-layer` | `layer`・`ids`・`edges` | レイヤーへ移す（両端とも移す item に付いた線も一緒に） |
 | `icon-to-frame` | `ids`（アイコン）・`color`? | フレームにする（直角・実線・400 × 300・角にアイコン）。色を渡さなければ既定の色 — 画面はアイコンの画像のいちばん多い色を使うが、MCP は画像を描けないので色を求めない。画面と同じ色にするならアイコンの主な色を `color` に渡す |
 
-- **レイヤー**: 新しい item・線は、`layer` を省くと画面と同じ決め方（今のレイヤー — 初めは表示でロックの無いいちばん手前。`add-layer` で足した・`layer` を付けた op の後はそのレイヤー）。`layer` に非表示・ロックのレイヤーを渡すと、画面で選んで置いたときと同じく表示・ロック解除に戻す（`layerNotices`）。非表示・ロックのレイヤーの item・線は変えない（`LOCKED` — 画面でも選べない。ユーザーに確かめてから `update-layer` で外す）
+- **レイヤー**: 新しい item・線は、`layer` を省くと画面と同じ決め方（今のレイヤー — 初めは表示でロックの無いいちばん手前。`add-layer` で足した・`layer` を付けた op の後はそのレイヤー）。`layer` に非表示・ロックのレイヤーを渡すと、画面で選んで置いたときと同じく表示・ロック解除に戻す（`layerNotices`）。非表示・ロックのレイヤーの item・線も変えてよい（AI は自由に変えてよい — レイヤーの表示・ロックはそのまま。一緒に動く・消える付き物 — フレームの中身・付いた線 — は画面の手順と同じく、非表示・ロックのレイヤーのものを入れない）
 - **リンクカード**の `link` は In-App リンク（`fractal://`）だけ（画面も `fractal://` だけを開く — web の URL・`file://` は付箋の `text` に書く）
 - **例 — 付箋を 3 つ並べて線でつなぐ**: `ops: [{op:"add",ref:"a",type:"sticky",x:0,y:0,text:"案 A"}, {op:"add",ref:"b",type:"sticky",x:240,y:0,text:"案 B"}, {op:"add",ref:"c",type:"sticky",x:480,y:0,text:"案 C"}, {op:"connect",from:"$a",to:"$b"}, {op:"connect",from:"$b",to:"$c"}]`
 - **例 — フレームで囲む**: 囲む item の箱（`x` / `y` / `w` / `h`）の外側に余白を足して `{op:"add",type:"frame",x:-40,y:-60,w:720,h:240,text:"案",layer:"<囲む item のレイヤーの id>"}`（フレームは置いたレイヤーの一番奥 = 中身の下に描かれ、中に収まった item はフレームと一緒に動く。囲む item と同じレイヤーに置く — 手前のレイヤーに置くと中の色で中身を隠す。レイヤーが 1 枚なら `layer` は要らない）
 - **例 — 図形のフローチャート**: `{op:"add",ref:"s",type:"shape",shape:"flow-terminator",x:0,y:0,text:"開始"}`・`{op:"add",ref:"d",type:"shape",shape:"flow-decision",x:0,y:140,text:"条件"}`・`{op:"add",ref:"e",type:"shape",shape:"flow-process",x:0,y:300,text:"処理"}`・`{op:"connect",from:"$s",to:"$d"}`・`{op:"connect",from:"$d",to:"$e",label:"はい",route:"elbow"}`
-- エラー: `CONFLICT`（読んだあとに変わった — 読み直す）/ `LOCKED` / `NOT_FOUND` / `READ_ONLY`（この版より新しい version — 書かない）/ `INVALID`（壊れたキャンバス・引数）/ `OUTSIDE_NOTES`
+- エラー: `CONFLICT`（読んだあとに変わった — 読み直す）/ `NOT_FOUND` / `READ_ONLY`（この版より新しい version — 書かない）/ `INVALID`（壊れたキャンバス・引数）/ `OUTSIDE_NOTES`
 ---
 
 ## 7. 検索の範囲（`NotesFileManager.searchFilesStreaming` と同じ方針）
@@ -483,7 +483,7 @@ Electron 側は `~/Library/Application Support/fractal-desktop/config.json` の�
 - `fractal_modify` の delete / unpage と `fractal_tree` の delete は、消した項目が持っていた page md・画像・添付のうち、その操作で参照されなくなったものだけを OS のゴミ箱へ移す（戻せる。数えきれない note では消さずに `autoTrashSkipped` で理由を返す）。`dryRun: true` で先に確かめられる
 - `fractal_modify` の page-to-md は画面と同じく元のノードを空のノードとして残す（要らなければ delete）。md-to-page は md item をツリーから外して page にする
 - 別の note への移動（`fractal_modify` move + toOut / `fractal_tree` move-to-note）は page md・画像・添付・subpage を移動先へ複製してから、移動元で参照されなくなった実体を片付ける
-- キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は `fractal_canvas` で書く（`ops` は全部通るか何も書かないか・`"$ref"` で前の op の item を指せる・非表示 / ロックのレイヤーのものは `LOCKED`）。読むのは `fractal_get`、探すのは `fractal_search`、改名・削除・複製・移動は `fractal_tree`（§6b）
+- キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は `fractal_canvas` で書く（`ops` は全部通るか何も書かないか・`"$ref"` で前の op の item を指せる・非表示 / ロックのレイヤーのものも変えてよい）。読むのは `fractal_get`、探すのは `fractal_search`、改名・削除・複製・移動は `fractal_tree`（§6b）
 - md を page として取り込むと、md 内の画像・📎 添付・ローカルファイルへのリンク・subpage は Notes フォルダへコピーされ相対パスに書き換わる（URL・anchor・存在しないファイル・md のフォルダより外の参照はそのまま）
 - HTML を `fractal_attach` で添付すると、HTML のフォルダの中を指す画像・ファイルも `images/` `files/` へコピーされ URL が書き換わる（外・存在しない参照はそのまま）。返り値の `html` と `htmlWarning` をユーザーへの報告に使う
 - `fractal_doctor` は書き込まない。孤児の判定は UI の Cleanup（Clean Unused Files）と同じ。修復は結果をユーザーと相談してから
