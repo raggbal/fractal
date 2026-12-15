@@ -37,7 +37,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { type FileInfo, decideSyncDirection } from './sync-newer-wins';
-import { TMP_NAME_RE as ATOMIC_TMP_NAME_RE } from './shared/atomic-write';
+import { TMP_NAME_RE as ATOMIC_TMP_NAME_RE, SYNC_TMP_NAME_RE } from './shared/atomic-write';
 import { runWithConcurrency } from './shared/run-with-concurrency';
 import { safeResolveUnderFolderRoot } from './shared/path-safety';
 import { SyncBaseSession, type BaseEntry, sha256Hex } from './sync-base';
@@ -77,7 +77,7 @@ const MACHINE_LOCAL_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
  * 同期が書きかけた一時ファイル（同じフォルダに作って rename する）。Local Delete & Download が受け取る一時フォルダ（note の直下の
  * `.fractal-sync-<16 進>.tmp/` — sync-operations.ts。受け取りがそろってから入れ替える）も同じ名前
  */
-export const SYNC_TMP_RE = /^\.fractal-sync-[0-9a-f]+\.tmp$/;
+export const SYNC_TMP_RE = SYNC_TMP_NAME_RE;   // 正典は shared/atomic-write（後始末の census・plugin のゴミ箱の保留も同じ名前）
 
 /**
  * 同期しない relPath（同期のゴミ箱・フォルダの印・OS の情報ファイル・同期の一時ファイル・Fractal が書きかけた一時ファイル —

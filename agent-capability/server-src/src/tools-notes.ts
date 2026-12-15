@@ -33,8 +33,8 @@ import type { NoteSyncLocation } from '../../../src/note-sync-location';
 import { normalizeS3BucketSetting, normalizeS3BucketPath } from '../../../src/note-sync-layout';
 import { s3SyncBaseEstablished, syncLocationEstablished } from '../../../src/sync-established';
 import {
-    ToolError, WriteJournal, checkExpectedHash, fractalHomeDir, hashOfFile, lockNote, requireAbs, requireDir, requireFractalListFile,
-    secretPathReason, serialized, withAtomicWrites,
+    ToolError, WriteJournal, checkExpectedHash, folderPlaceProblem, fractalHomeDir, hashOfFile, lockNote, nativeRealPath, placeKey, requireAbs,
+    requireDir, requireFractalListFile, serialized, withAtomicWrites,
 } from './guard';
 import { noteRootOfNotesDir } from './tools-write';
 import { dryRunNote } from './runtime';
@@ -78,7 +78,7 @@ export const notesToolDef = {
         'Fractal の一覧（Fractal List の 1 つ = `<名前>.fractal` — 中のノートの並び）と同期の設定を変える。画面と同じ正典の関数を通る（知らない欄は残る・書く直前に読み直す）。詳しくは skill の references/notes.md。',
         '書ける一覧は ~/.fractal の直下の `<名前>.fractal` だけ（ほかの場所の一覧は読むだけ — OUTSIDE_NOTES）。読み取り専用の一覧は書かない（READ_ONLY — 画面も書かない）。一覧とその同期の設定は fractal_list_folders の fractals（path・contentHash・notes・sync・writable）で読む。',
         '対象: fractal（一覧の絶対パス）か create（新しい一覧の名前 — 英数字・-・_ の 1〜64 字。~/.fractal/<名前>.fractal を作る。画面の Fractal List に出すには Fractal で「Add existing .fractal…」— 登録は VS Code・デスクトップ版の中の保存場所で、plugin からは書けない）。note-sync だけなら要らない。',
-        'ops（順に全部当てるか何も書かない）: add（note = ノートのフォルダの絶対パス — 末尾に足す。before = このノートの前に・position: first。もうあれば何もしない。ホーム・ルート・~/.fractal・秘密の置き場 — ~/.ssh など — は足さない）/ remove（note — 一覧から外すだけ。フォルダは消さない）/ move（notes: [並べ替えるノート] を before の前へ・無ければ末尾 / position: first — 画面のドラッグと同じ）/',
+        'ops（順に全部当てるか何も書かない）: add（note = ノートのフォルダの絶対パス — 末尾に足す。before = このノートの前に・position: first。実体のパス（大文字小文字・Unicode の書き方もディスクのとおり）で足す。もうあれば足さない — before / position があれば置き場だけ動かす（already: true・moved）。ホームとそれを含むフォルダ・ルート・~/.fractal・秘密の置き場 — ~/.ssh など — とそれを含むフォルダは足さない）/ remove（note — 一覧から外すだけ。フォルダは消さない）/ move（notes: [並べ替えるノート] を before の前へ・無ければ末尾 / position: first — 画面のドラッグと同じ）/',
         'sync（その Fractal の同期の設定 — enabled・target: s3|gdrive（同期先をまだ持たないノートの既定）・autoSync（この Fractal の自動同期）・s3Location（`バケット` か `バケット/フォルダ` — 同期先の無いノートの既定は `<置き場所>/Fractal/<フォルダ名>`。"" で外す。使えない形は INVALID））/',
         'note-sync（ノートの同期先 — outline.note。note = ノートのフォルダ・expectedHash = その outline.note の contentHash（fractal_list_notes / fractal_get）。s3 = S3 のパス（`バケット/…` — Google Drive からも S3 に切り替わる。Drive のファイルは消さない）か gdrive: null（Google Drive の同期先を外す — S3 のパスがあればそれに戻る））。',
         '新しい同期先・Fractal の同期先は、この PC で一度手で（画面の同期のボタン・すべて同期で）同期するまで自動では同期しない（同期の基準は「ノートと同期先の組」ごと）。返り値の note-sync の established = その組をこの PC でもう同期したか。',
@@ -113,19 +113,39 @@ function opError(i: number, op: { op?: string } | undefined, e: unknown): ToolEr
     return new ToolError('FAILED', `${label}: ${String((e as Error)?.message || e)}`, { opIndex: i, op: op && op.op });
 }
 
-/** ノートのフォルダとして一覧に足してよいか（D3: 画面で選べるフォルダのうち、ホーム・ルート・~/.fractal・秘密の置き場は plugin からは足さない） */
-function assertNoteFolderCandidate(abs: string): void {
+/**
+ * ノートのフォルダとして一覧に足してよいか（D3: 画面で選べるフォルダのうち、ホームとそれを含むフォルダ・ルート・~/.fractal の中とそれを含む
+ * フォルダ・秘密の置き場の中とそれを含むフォルダは plugin からは足さない）。2026-12-16 見直し 4: 先に実体のパス（realpath.native — 大文字小文字・
+ * Unicode の書き方もディスクのとおり）にしてから確かめ（前は書いたままのパスで比べ、`/…/HOME`・`~/.FRACTAL`・ホームの親が通った）、その実体の
+ * パスで足す（同じフォルダが書き方違いで 2 つ並ばない）。確かめは link-folder と同じ関数（guard の folderPlaceProblem — use: 'note'）
+ */
+async function canonicalNoteFolder(abs: string): Promise<string> {
     requireDir(abs, 'note');
-    const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-    const r = real(abs);
-    if (path.dirname(r) === r) { throw new ToolError('INVALID', `ルートのフォルダ（${abs}）はノートとして足しません`, { absPath: abs }); }
-    if (r === real(os.homedir())) { throw new ToolError('INVALID', `ホームのフォルダ（${abs}）はノートとして足しません（中のすべてが同期・共有に乗る）`, { absPath: abs }); }
-    const fh = real(fractalHomeDir());
-    if (r === fh || r.startsWith(fh + path.sep)) { throw new ToolError('INVALID', `${fractalHomeDir()} の中はノートとして足しません（一覧・同期の基準の置き場）`, { absPath: abs }); }
-    const secret = secretPathReason(abs);
-    if (secret) {
-        throw new ToolError('INVALID', `${abs} は秘密の置き場（${secret}）なのでノートとして足しません（足すと同期・共有に乗る）`, { absPath: abs, reason: 'secret-path', secret });
+    const real = nativeRealPath(abs) ?? path.resolve(abs);
+    const problem = await folderPlaceProblem(real, { use: 'note' });
+    if (problem) {
+        throw new ToolError(problem.code === 'NOT_FOUND' ? 'NOT_FOUND' : 'INVALID', problem.message, { absPath: abs, reason: problem.reason });
     }
+    return real;
+}
+
+/**
+ * 実体のパスで比べる鍵（1 回の呼び出しの間は覚えておく — 1 万のノートの一覧に 200 の op でも、1 つのパスの realpath は 1 回。呼び出しの
+ * 初めに忘れる — 呼び出しの間にフォルダの名前が変わることは考えない）
+ */
+const keyMemo = new Map<string, string>();
+function memoPlaceKey(p: string): string {
+    let k = keyMemo.get(p);
+    if (k === undefined) { k = placeKey(p); keyMemo.set(p, k); }
+    return k;
+}
+
+/** 一覧の中で p と同じフォルダ（書いたままの文字列か、実体のパスで比べて同じもの — 大文字小文字・NFC / NFD・symlink 違い）。無ければ null */
+function findInList(list: readonly string[], p: string): string | null {
+    const abs = path.resolve(p);
+    if (list.includes(abs)) { return abs; }
+    const key = memoPlaceKey(abs);
+    return list.find((x) => memoPlaceKey(x) === key) ?? null;
 }
 
 /** 一覧を読む（読めない・壊れている・新しい version は書かない — INVALID） */
@@ -143,9 +163,28 @@ function locationView(loc: NoteSyncLocation | null): Json | null {
     return bp ? { kind: 's3', bucketPath: loc.bucketPath, uri: `s3://${bp}/` } : { kind: 's3', bucketPath: loc.bucketPath, empty: true };
 }
 
+/**
+ * ノートの同期先の見せ方（fractal_get の note の sync.location と fractal_list_notes の sync.location で同じ形 — 2026-12-16 見直し 8）:
+ * S3 = { kind: 's3', bucketPath, uri }（パスが空なら empty: true）・Google Drive = { kind: 'gdrive', folder }・Google Drive を外して S3 のパスも
+ * 無い = { kind: 'none', googleDriveFolderCleared: true }・どれも無い = null。raw = outline.note の中身（googleDriveFolder: null を見る）
+ */
+export function syncLocationView(loc: NoteSyncLocation | null, raw: Record<string, unknown> | null | undefined): Json | null {
+    if (loc) { return locationView(loc); }
+    return raw && raw.googleDriveFolder === null ? { kind: 'none', googleDriveFolderCleared: true } : null;
+}
+
+/** outline.note の中身（読めなければ null） */
+function rawLedger(noteDir: string): Record<string, unknown> | null {
+    try {
+        const v = JSON.parse(fs.readFileSync(path.join(noteDir, 'outline.note'), 'utf8'));
+        return v && typeof v === 'object' ? v as Record<string, unknown> : null;
+    } catch { return null; }
+}
+
 const AUTO_SYNC_RULE = 'この PC でこのノートとこの同期先の組を一度手で（画面の同期のボタン・すべて同期で）同期するまで、自動同期はしません（同期の基準は組ごと）';
 
 export async function toolNotes(a: NotesArgs): Promise<Json> {
+    keyMemo.clear();
     const ops = Array.isArray(a.ops) ? a.ops : [];
     if (a.fractal !== undefined && a.create !== undefined) { throw new ToolError('INVALID', 'fractal（今ある一覧）か create（新しい一覧）のどちらか 1 つにしてください'); }
     if (ops.length > MAX_NOTES_OPS) { throw new ToolError('INVALID', `ops は 1 回に ${MAX_NOTES_OPS} 個までです（${ops.length} 個）`, { max: MAX_NOTES_OPS }); }
@@ -302,13 +341,24 @@ function countNotes(file: string): number {
 async function applyOp(op: NotesOp, list: string | null, w: (p: string) => string): Promise<Json> {
     switch (op.op) {
         case 'add': {
-            const note = path.resolve(requireAbs(op.note, 'note'));
-            assertNoteFolderCandidate(note);
+            const note = await canonicalNoteFolder(path.resolve(requireAbs(op.note, 'note')));
             const cur = readListOrThrow(list!, 'fractal').notes;
-            const target = targetOf(cur.filter((p) => p !== note), op.before, op.position);
-            if (cur.includes(note) && op.before === undefined && op.position === undefined) {
-                return { op: 'add', note, already: true, message: 'もう一覧にあります（何も変えていません — 画面も足し直さない）' };
+            const existing = findInList(cur, note);
+            if (existing !== null) {
+                if (op.before === undefined && op.position === undefined) {
+                    return { op: 'add', note: existing, already: true, message: 'もう一覧にあります（何も変えていません — 画面も足し直さない）' };
+                }
+                // もうあるノートに置き場（before / position）— 足さずに並べ替えだけ（画面のドラッグと同じ正典 reorderRegistryNotes。2026-12-16 見直し 9:
+                // 前は並べ替えたのに「足した」と返していた）
+                const target = targetOf(cur.filter((p) => p !== existing), op.before, op.position);
+                const next = reorderRegistryNotes(cur, [existing], target);
+                if (next.every((p, i) => p === cur[i])) {
+                    return { op: 'add', note: existing, already: true, moved: false, message: 'もう一覧のその位置にあります（何も変えていません）' };
+                }
+                updateRegistryNotes(list!, (n) => reorderRegistryNotes(n, [existing], target));
+                return { op: 'add', note: existing, already: true, moved: true, order: readListOrThrow(list!, 'fractal').notes, message: 'もう一覧にあったので、足さずに置き場だけ動かしました（画面のドラッグと同じ）' };
             }
+            const target = targetOf(cur, op.before, op.position);
             // 画面の Add Existing Note Folder…（正典 addRegistryNote — 末尾）と、置き場（並べ替え — 正典 reorderRegistryNotes）
             updateRegistryNotes(list!, (n) => {
                 const added = addRegistryNote(n, note);
@@ -317,19 +367,21 @@ async function applyOp(op: NotesOp, list: string | null, w: (p: string) => strin
             return { op: 'add', note, isNote: fs.existsSync(path.join(note, 'outline.note')), ...(fs.existsSync(path.join(note, 'outline.note')) ? {} : { hint: 'outline.note の無いフォルダです。Fractal で開くと新しいノートとして始まります' }) };
         }
         case 'remove': {
-            const note = path.resolve(requireAbs(op.note, 'note'));
+            const asked = path.resolve(requireAbs(op.note, 'note'));
             const cur = readListOrThrow(list!, 'fractal').notes;
-            if (!cur.includes(note)) { throw new ToolError('NOT_FOUND', `${note} はこの一覧にありません`, { note, notes: cur }); }
+            const note = findInList(cur, asked);
+            if (note === null) { throw new ToolError('NOT_FOUND', `${asked} はこの一覧にありません`, { note: asked, notes: cur }); }
             // 画面の Remove（正典 removeRegistryNote — フォルダは消さない）
             updateRegistryNotes(list!, (n) => removeRegistryNote(n, note));
             return { op: 'remove', note, folderKept: true };
         }
         case 'move': {
-            const moving = op.notes.map((p) => path.resolve(requireAbs(p, 'notes')));
+            const asked = op.notes.map((p) => path.resolve(requireAbs(p, 'notes')));
             const cur = readListOrThrow(list!, 'fractal').notes;
-            const missing = moving.filter((p) => !cur.includes(p));
+            const missing = asked.filter((p) => findInList(cur, p) === null);
             if (missing.length) { throw new ToolError('NOT_FOUND', `この一覧に無いノートがあります: ${missing.join(', ')}`, { missing, notes: cur }); }
-            if (op.before !== undefined && moving.includes(path.resolve(op.before))) { throw new ToolError('INVALID', 'before に動かすノート自身は指定できません'); }
+            const moving = [...new Set(asked.map((p) => findInList(cur, p)!))];
+            if (op.before !== undefined && moving.includes(findInList(cur, path.resolve(op.before)) ?? path.resolve(op.before))) { throw new ToolError('INVALID', 'before に動かすノート自身は指定できません'); }
             const target = targetOf(cur.filter((p) => !moving.includes(p)), op.before, op.position);
             // 画面のドラッグ & ドロップ（正典 reorderRegistryNotes — 変わらなければ書かない）
             const next = reorderRegistryNotes(cur, moving, target);
@@ -372,7 +424,7 @@ async function applyOp(op: NotesOp, list: string | null, w: (p: string) => strin
             } else {
                 // 画面の「S3 で同期する」（gdriveUnlink → googleDriveFolder: null — Drive のファイルは消さない。正典 unlinkNoteDriveFolder）
                 if (!unlinkNoteDriveFolder(note)) {
-                    return { op: 'note-sync', note: realNote, unchanged: true, message: 'Google Drive の同期先はありません（何も変えていません）', location: locationView(prevLoc), ...lockNote(lock) };
+                    return { op: 'note-sync', note: realNote, unchanged: true, message: 'Google Drive の同期先はありません（何も変えていません）', location: syncLocationView(prevLoc, rawLedger(note)), ...lockNote(lock) };
                 }
             }
             const loc = readNoteSyncLocation(note);
@@ -381,7 +433,7 @@ async function applyOp(op: NotesOp, list: string | null, w: (p: string) => strin
             const established = !!locStr && syncLocationEstablished(realNote, locStr);
             const changedLoc = !prevLoc || !loc || syncLocationString(prevLoc) !== locStr;
             return {
-                op: 'note-sync', note: realNote, previous: locationView(prevLoc), location: locationView(loc), established,
+                op: 'note-sync', note: realNote, previous: locationView(prevLoc), location: syncLocationView(loc, rawLedger(note)), established,
                 autoSync: established ? 'この PC でこの組はもう同期しているので、自動同期がオンなら自動で同期します' : AUTO_SYNC_RULE,
                 ...(changedLoc && locStr ? { firstSync: established ? undefined : '最初の同期は Fractal の画面のこのノートの同期のボタンで（同じ名前のノートが同期先にあれば、そこで聞かれます）' } : {}),
                 ...lockNote(lock),
@@ -395,8 +447,9 @@ async function applyOp(op: NotesOp, list: string | null, w: (p: string) => strin
 /** 置き場（before = このノートの前・position: first = 先頭・どちらも無ければ末尾 — reorderRegistryNotes の target） */
 function targetOf(remaining: string[], before: string | undefined, position: 'first' | 'last' | undefined): string | null {
     if (before !== undefined) {
-        const b = path.resolve(requireAbs(before, 'before'));
-        if (!remaining.includes(b)) { throw new ToolError('NOT_FOUND', `before（${b}）はこの一覧にありません`, { before: b, notes: remaining }); }
+        const asked = path.resolve(requireAbs(before, 'before'));
+        const b = findInList(remaining, asked);
+        if (b === null) { throw new ToolError('NOT_FOUND', `before（${asked}）はこの一覧にありません`, { before: asked, notes: remaining }); }
         return b;
     }
     if (position === 'first') { return remaining[0] ?? null; }
@@ -411,7 +464,25 @@ function targetOf(remaining: string[], before: string | undefined, position: 'fi
 interface FolderSource { kind?: string; editor?: string; detail?: string }
 interface FolderEntryLike { path: string; sources?: unknown[] }
 
-/** 見つけられる一覧（.fractal）: ~/.fractal の直下のもの・VS Code 系に登録した一覧（CLI の sources）。登録した所の名前も */
+/**
+ * デスクトップ版の Fractal List に登録した一覧（userData/User/globalState.json の notesRegistries — 読むだけ。VS Code 系は CLI が state.vscdb から
+ * 読む）。読めなければ空
+ */
+function desktopRegistries(): string[] {
+    const home = os.homedir();
+    const base = process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+        : process.platform === 'win32' ? (process.env.APPDATA || path.join(home, 'AppData', 'Roaming'))
+            : (process.env.XDG_CONFIG_HOME || path.join(home, '.config'));
+    try {
+        const st = JSON.parse(fs.readFileSync(path.join(base, 'Fractal', 'User', 'globalState.json'), 'utf8')) as { notesRegistries?: unknown };
+        return Array.isArray(st.notesRegistries) ? st.notesRegistries.filter((x): x is string => typeof x === 'string' && path.isAbsolute(x)) : [];
+    } catch { return []; }
+}
+
+/**
+ * 見つけられる一覧（.fractal）: ~/.fractal の直下のもの・画面の Fractal List に登録した一覧（VS Code 系 — CLI の sources・デスクトップ版 —
+ * globalState.json）。値 = 登録した所の名前（空 = どの画面にも登録していない）
+ */
 function discoverLists(entries: FolderEntryLike[]): Map<string, string[]> {
     const lists = new Map<string, string[]>();
     const add = (p: string, by?: string) => {
@@ -430,6 +501,7 @@ function discoverLists(entries: FolderEntryLike[]): Map<string, string[]> {
             if (s && s.kind === 'vscode-registry' && typeof s.detail === 'string' && s.detail) { add(s.detail, s.editor ? `vscode:${s.editor}` : 'vscode'); }
         }
     }
+    for (const f of desktopRegistries()) { add(f, 'desktop'); }
     return lists;
 }
 
@@ -466,31 +538,42 @@ export function toolListFolders(cliJson: string): Json {
 }
 
 /**
- * fractal_list_notes の各ノートの sync（spec 20261216-0102 D7 の自分の分）: ノートの同期先（outline.note）・この PC でその組をもう同期したか・
- * ノートを含む一覧とその同期の設定・実効の同期先（一覧が 1 つのときだけ — 画面は Notes に出している一覧を先に見るので、2 つ以上なら決めない）。
- * ノートごとの自動同期の上書き（この PC の保存場所）は読めないので返さない
+ * fractal_list_notes の各ノートの sync（spec 20261216-0102 D7 の自分の分）: ノートの同期先（outline.note — fractal_get と同じ形 syncLocationView）・
+ * この PC でその組をもう同期したか・ノートを含む一覧とその同期の設定（registered = 画面の Fractal List に登録した一覧か）・実効の同期先。
+ * 実効の同期先は、画面の Fractal List に登録した一覧だけから（画面はそれしか見ない — 2026-12-16 見直し 7: 前は登録していない ~/.fractal の
+ * 一覧 — plugin が作ったばかりのもの — の同期先を「実効」と返していた）。それが 1 つのときだけ決める（画面は Notes に出している一覧を先に
+ * 見るので、2 つ以上なら決めない）。ノートごとの自動同期の上書き（この PC の保存場所）は読めないので返さない
  */
 export function noteSyncResolver(entries: FolderEntryLike[]): (noteDir: string) => Json {
-    const lists = [...discoverLists(entries).keys()].map((file) => ({ file, r: readRegistry(file) }));
+    const lists = [...discoverLists(entries).entries()].map(([file, by]) => {
+        const r = readRegistry(file);
+        // 一覧のノートの実体のパスの鍵（大文字小文字・NFC / NFD 違いでも同じノート）— 一覧ごとに 1 回だけ数える
+        return { file, registered: by.length > 0, r, keys: new Set(r.ok ? r.doc.notes.map((n) => placeKey(n)) : []) };
+    });
     return (noteDir: string) => {
         const key = path.resolve(noteDir);
         const loc = readNoteSyncLocation(key);
         const locStr = loc ? syncLocationString(loc) : '';
-        const holders = lists.filter((l) => l.r.ok && l.r.doc.notes.includes(key));
+        const noteKey = placeKey(key);
+        const holders = lists.filter((l) => l.r.ok && (l.r.doc.notes.includes(key) || l.keys.has(noteKey)));
         const out: Json = {
-            location: locationView(loc),
+            location: syncLocationView(loc, rawLedger(key)),
             ...(locStr ? { established: syncLocationEstablished(key, locStr) } : {}),
-            fractals: holders.map((h) => ({ path: h.file, name: registryDisplayName(h.file), sync: h.r.ok ? registrySyncOf(h.r.doc) : null })),
+            fractals: holders.map((h) => ({ path: h.file, name: registryDisplayName(h.file), registered: h.registered, sync: h.r.ok ? registrySyncOf(h.r.doc) : null })),
         };
-        if (holders.length <= 1) {
-            const h = holders[0];
+        const shown = holders.filter((h) => h.registered);
+        if (shown.length <= 1) {
+            const h = shown[0];
             const global = fractalGlobalSync(h && h.r.ok ? { file: h.file, name: registryDisplayName(h.file), sync: registrySyncOf(h.r.doc) } : null, () => undefined);
             const eff = effectiveSyncLocation(loc, global, (target) => globalSyncLocationFor(target, key, globalS3Setting(global), (bp) => s3SyncBaseEstablished(key, bp)));
             out.effective = eff.source === 'note' ? { source: 'note', location: locationView(eff.location) }
                 : eff.source === 'global' ? { source: 'fractal', ...(eff.location.usable ? { location: eff.location.kind === 's3' ? { kind: 's3', bucketPath: eff.location.bucketPath, uri: `s3://${normalizeS3BucketPath(eff.location.bucketPath)}/` } : { kind: 'gdrive', folderName: `マイドライブ/Fractal/${eff.location.name}` } } : { problem: eff.location.problem }), firstSync: '最初の手動の同期・すべて同期でこの同期先がノートに書かれます（それまで自動同期はしません）' }
                     : { source: 'none' };
         } else {
-            out.effective = { source: 'ambiguous', hint: '2 つ以上の一覧に入っています — 画面は Notes に出している一覧の設定を使います' };
+            out.effective = { source: 'ambiguous', hint: '画面の Fractal List に登録した 2 つ以上の一覧に入っています — 画面は Notes に出している一覧の設定を使います' };
+        }
+        if (holders.length > shown.length) {
+            out.unregisteredFractalsNote = '画面の Fractal List に登録していない一覧（registered: false）の同期の設定は、実効の同期先に入れていません（画面も見ません）';
         }
         return out;
     };

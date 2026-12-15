@@ -65,6 +65,11 @@ export function finish<T extends Json>(out: WriteOutcome<T>, destructive = false
         ...(out.changes.removed.length ? { removed: out.changes.removed } : {}),
         // spec 20261207-1323 D4 / D7: 数えきれなかったので、新しい孤児をゴミ箱へ移さなかった note と理由（黙って省かない）
         ...(out.autoTrashSkipped.length ? { autoTrashSkipped: out.autoTrashSkipped } : {}),
+        // 2026-12-16 見直し 1: 全部通ったのに OS のゴミ箱へ移せなかったもの（見える所 keptAt に戻した — 黙って隠したままにしない）
+        ...(out.trashFailed.length ? {
+            trashFailed: out.trashFailed,
+            trashWarning: `${out.trashFailed.length} 件を OS のゴミ箱へ移せませんでした（ほかは書き終えています）。keptAt に残っているので、要らなければユーザーに消してもらってください。`,
+        } : {}),
         ...(out.dryRun ? dryRunNote(destructive) : {}),
     };
 }

@@ -344,7 +344,7 @@ export async function registerFolderTreeFromFs(
     parentId: string | null,
     index: number,
     deps: FolderMoveDeps,
-    opts?: { showHidden?: boolean; accompanyMd?: boolean; htmlResults?: HtmlAssetOutcome[]; copiedSources?: string[] }
+    opts?: { showHidden?: boolean; accompanyMd?: boolean; htmlResults?: HtmlAssetOutcome[] }
 ): Promise<{ ok: boolean; folders: number; files: number; skipped: number }> {
     const showHidden = opts?.showHidden === true;
     const accompanyMd = opts?.accompanyMd !== false;   // 既定で随伴（FR-FDP-05 の受け入れ条件）
@@ -418,14 +418,11 @@ export async function registerFolderTreeFromFs(
                     // 複製せず原文温存（FR-FDP-05 / NFR-ACC-02b rev2）。
                     const content = fs.readFileSync(e.abs, 'utf8');
                     const title = extractFirstH1(content) || name.replace(/\.md$/i, '');
-                    // spec 20261216-0102 D3: copiedSources（MCP の取り込み — 写した元を確かめる）を渡されたときだけ report を付ける（記録だけ — 運び方は同じ）
-                    const report: MdPasteAssetReport | undefined = opts?.copiedSources ? { copied: [], copyFailed: [], skipped: [] } : undefined;
                     const r = transferMdWithAssets(
                         e.abs,
                         makeTransferCoords(mdCoords(e.abs), noteCoords(fileManager.getMainFolderPath())),
                         undefined,
-                        { extraSourceRoots: [root], htmlResults: opts?.htmlResults, report });
-                    if (report && opts?.copiedSources) { opts.copiedSources.push(...report.copied); }
+                        { extraSourceRoots: [root], htmlResults: opts?.htmlResults });
                     fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, pid, nextIndex(parentRel));
                 } else {
                     const content = fs.readFileSync(e.abs, 'utf8');
@@ -459,7 +456,7 @@ export async function registerFolderTreeFromFs(
  * 画面の folderViewMoveToTree（notes-message-handler — この後に後始末の分岐 finalizeSourceSide('duplicate') と画面の出し直し）と MCP の
  * fractal_folder の import が同じ関数を通る。md は資産ごと（fv 隣接 → note フラット）・フォルダは registerFolderTreeFromFs・canvas は
  * 画像ごと（読めない canvas は添付）・HTML は参照先ごと（containment = linkedfd root）。失敗したら deps.showErrorMessage（台帳は書かない
- * — INV-5）。copiedSources = 一緒に写した元（md の資産 — MCP が秘密の置き場を確かめる。画面は渡さない）
+ * — INV-5）。MCP の秘密の置き場の確かめは、MCP の書く共通の口（withAtomicWrites）が写す前にする（ここは画面と同じ動き — 2026-12-16 見直し 13）
  * @returns ok（false = 何も登録していない）・root・srcAbs・isDir・mdReport（md の運んだ結果）
  */
 export async function copyLinkedEntryIntoTree(
@@ -469,8 +466,7 @@ export async function copyLinkedEntryIntoTree(
     parentId: string | null,
     index: number,
     deps: FolderMoveDeps,
-    htmlItems: HtmlAssetOutcome[],
-    copiedSources?: string[]
+    htmlItems: HtmlAssetOutcome[]
 ): Promise<{ ok: false } | { ok: true; root: string; srcAbs: string; isDir: boolean; mdReport: MdPasteAssetReport | null }> {
     const root = fileManager.resolveFolderRoot(folderLinkId);
     if (!root) {
@@ -484,7 +480,7 @@ export async function copyLinkedEntryIntoTree(
     if (fs.lstatSync(srcAbs).isDirectory()) {
         const r = await registerFolderTreeFromFs(
             fileManager, root, srcAbs, parentId, index, deps,
-            { showHidden: readFolderViewShowHidden(root), accompanyMd: true, htmlResults: htmlItems, copiedSources });
+            { showHidden: readFolderViewShowHidden(root), accompanyMd: true, htmlResults: htmlItems });
         return r.ok ? { ok: true, root, srcAbs, isDir: true, mdReport: null } : { ok: false };
     }
     const base = path.basename(srcAbs);
@@ -497,7 +493,6 @@ export async function copyLinkedEntryIntoTree(
             //（closure md は台帳外 = liveness は md-link closure）。throw は外側 catch = 従来の失敗経路
             const report: MdPasteAssetReport = { copied: [], copyFailed: [], skipped: [] };
             const r = transferMdWithAssets(srcAbs, makeTransferCoords(mdCoords(srcAbs), noteCoords(fileManager.getMainFolderPath())), undefined, { extraSourceRoots: [root], report, htmlResults: htmlItems }); // NFR-ACC-02b rev2: linkedfd root 境界
-            if (copiedSources) { copiedSources.push(...report.copied); }
             fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
             mdMoveReport = report;
         } else {

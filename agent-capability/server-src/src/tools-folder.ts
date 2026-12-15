@@ -8,9 +8,12 @@
  *   ゴミ箱）・取り込み copyLinkedEntryIntoTree（linkedfd → note のツリーへ複製 — 画面のドラッグ / Send to tree と同じ中身。元は残る）。
  *   ここに残すのは引数を確かめ、正典の関数を呼び、結果を読む所だけ
  * - D3: 書ける所はリンクしたフォルダの中だけ（guard の requireLinkedFolderRoot・resolveInLinkedFolder — 画面のフォルダビューに出るものだけ:
- *   外・`..`・symlink（途中も）・隠し（「隠しファイルを表示」でないとき）は断る）。取り込みは note の中（今までどおり）に書き、秘密の置き場
- *   （~/.ssh・.env など — 一緒に運ぶ md の資産・HTML の参照先も）のファイルは写さない
- * - D6: ops は順に全部通すか何も書かない（runWrite — 失敗したら記録から戻す。OS のゴミ箱へ移したものはゴミ箱に残る — trashed に出す）・
+ *   外・`..`・symlink（途中も）・隠し（「隠しファイルを表示」でないとき）は断る）。リンク先がリンクしてよい所でなければ（ホーム・秘密の置き場・
+ *   ~/Library・システムのフォルダ・ほかのノートなど — fractal_tree の link-folder と同じ関数 folderPlaceProblem。2026-12-16 見直し 3 / C）、
+ *   画面でリンクしてあっても書かない。取り込みは note の中（今までどおり）に書き、秘密の置き場（~/.ssh・.env など — 一緒に運ぶ md の資産・
+ *   HTML の参照先・キャンバスのファイルのカード・フォルダの中身も）のファイルは写さない（書く共通の口 withAtomicWrites が写す前に断る —
+ *   fractal_tree の import と同じ。見直し 5 / B）
+ * - D6: ops は順に全部通すか何も書かない（runWrite — 失敗したら記録から戻す。ゴミ箱へは全部通ってから移す — 途中の失敗では元の所に戻る）・
  *   expectedHash（note の outline.note — リンクの登録が読んだときのままか）→ CONFLICT・op の expectedHash（ファイルの中身）・一番上の引数も
  *   strict・上限・dryRun（リンクしたフォルダ・note の写しの上で同じ関数）
  */
@@ -23,7 +26,8 @@ import {
 } from '../../../src/shared/folder-view-ops';
 import type { FolderMoveDeps, FolderViewDeps, FolderRootResolver } from '../../../src/shared/folder-view-ops';
 import { readFolderViewShowHidden } from '../../../src/shared/folderview-state';
-import { walkFolderEntries } from '../../../src/shared/folder-copy-engine';
+import { walkFolderCount } from '../../../src/shared/folder-copy-engine';
+import { FOLDER_IMPORT_MAX_DEPTH, FOLDER_IMPORT_MAX_FILES } from '../../../src/shared/folder-import';
 import type { HtmlAssetOutcome } from '../../../src/shared/paste-asset-handler';
 import {
     ToolError, assertEntryName, assertNotSecretPath, checkExpectedHash, hashOfFile, lockNote, requireAbs, requireLinkedFolderRoot,
@@ -31,7 +35,7 @@ import {
 } from './guard';
 import { MatchMode } from './outdoc';
 import { readStructure, resolveTreeItem } from './notes';
-import { WriteCtx, runWrite } from './runtime';
+import { WriteCtx, registeredNotesProvider, runWrite } from './runtime';
 import { requireTrash } from './trash';
 import { finish, noteRootOfNotesDir, treePlacement } from './tools-write';
 
@@ -68,8 +72,8 @@ export const folderToolDef = {
     description: [
         'リンクしたフォルダ（note のツリーに登録した folderLink の先の実フォルダ）の中を変える: フォルダ / md を作る・改名・移動・複製・削除（OS のゴミ箱）・note のツリーへ取り込む（複製）。画面のフォルダビューと同じ正典の関数を通る（md・HTML は画像・添付・参照先ごと運び、移動の後始末はほかが使う資産を残す）。詳しくは skill の references/notes.md。',
         '対象: noteDir（note のフォルダ）+ link（folderLink の項目の id / タイトル / リンク先の絶対パス — fractal_get の note のツリーの type: "folderLink"）。path・to・parent はリンクしたフォルダからの相対パス（"a/b.md"。"" = フォルダそのもの）か、その中の絶対パス。',
-        '書くのはリンクしたフォルダの中だけ: 外・`..`・symlink（途中も — たどらない）・隠しファイル（画面で「隠しファイルを表示」にしていないとき）は断る（OUTSIDE_NOTES / INVALID — 画面のフォルダビューに出るものだけ）。リンク先が note 自身・その中・それを含むフォルダなら書かない。',
-        'ops（順に全部当てるか何も書かない — 失敗したら書いたものを戻す。ゴミ箱へ移したものはゴミ箱に残る）: create（name・kind: folder（既定）| md（# 名前 の md — .md を足す）・parent）/ rename（path・name — 同じ階層で。同じ名前があれば断る。大文字小文字だけの付け直しも可）/ move（path・to = 移す先のフォルダ — 同じ名前があれば -1 などの空いた名前。md・HTML は資産ごと、元の資産はほかが使っていなければゴミ箱へ）/',
+        '書くのはリンクしたフォルダの中だけ: 外・`..`・symlink（途中も — たどらない）・隠しファイル（画面で「隠しファイルを表示」にしていないとき）は断る（OUTSIDE_NOTES / INVALID — 画面のフォルダビューに出るものだけ）。リンク先がリンクしてよい所でなければ（note 自身・その中・それを含むフォルダ・ホームとそれを含むフォルダ・秘密の置き場・~/.fractal・~/Library・ホームの直下の隠しフォルダ・システムのフォルダ・ほかのノートの中・登録したノートを含むフォルダ — fractal_tree の link-folder と同じ確かめ）、画面でリンクしてあっても書かない（OUTSIDE_NOTES）。',
+        'ops（順に全部当てるか何も書かない — 失敗したら書いたものを戻す。消す・移動の元は全部通ってから OS のゴミ箱へ移す — 途中で失敗したら元の所に戻る）: create（name・kind: folder（既定）| md（# 名前 の md — .md を足す）・parent）/ rename（path・name — 同じ階層で。同じ名前があれば断る。大文字小文字だけの付け直しも可）/ move（path・to = 移す先のフォルダ — 同じ名前があれば -1 などの空いた名前。md・HTML は資産ごと、元の資産はほかが使っていなければゴミ箱へ）/',
         'copy（path・to = 写す先のフォルダ。to を省くと同じ所に複製 — 画面の Duplicate。フォルダも中身ごと）/ delete（path — OS のゴミ箱へ。フォルダは中身ごと）/ import（path を note のツリーへ複製 — md は画像・📎・subpage ごと、フォルダは中身ごと、canvas は画像ごと、HTML は参照先ごと。parentFolder（ツリーの仮想フォルダの id かタイトル・"root"）/ after / position: first|last（既定 = ルートの先頭 — 画面のドロップ先）。リンクしたフォルダの元は残る。秘密の置き場 — ~/.ssh・.env など — のファイルは写さない）。',
         `expectedHash = noteDir の outline.note の contentHash（リンクの登録が読んだときのままか — 違えば CONFLICT）。op の expectedHash = path のファイルの中身の contentHash（fractal_get の md・自分で読んだファイルの sha256 の先頭 16 桁 — 違えば CONFLICT）。dryRun で書かずに結果だけ（写しの上 — 画像・添付は空のファイル）。上限: ops ${MAX_FOLDER_OPS}・名前 255 字・フォルダの複製 / 取り込みは画面と同じ件数・深さまで。`,
         '返り値: results（op ごと — 作った・動いた先の path / absPath、取り込んだ itemIds）・changed / created / removed / trashed・html / htmlWarning（運べなかった参照）・warnings（後始末で残したもの）。',
@@ -112,7 +116,7 @@ export async function toolFolder(a: FolderArgs): Promise<Json> {
     const noteDir = noteRootOfNotesDir(requireAbs(a.noteDir, 'noteDir'), 'noteDir');
     const st = readStructure(noteDir);
     const item = resolveTreeItem(st, String(a.link), { match: a.match, what: 'link', types: ['folderLink'] });
-    const linkRoot = requireLinkedFolderRoot(noteDir, item.absPath, `link（${item.title}）`);
+    const linkRoot = await requireLinkedFolderRoot(noteDir, item.absPath, `link（${item.title}）`, registeredNotesProvider());
     const hasImport = ops.some((o) => o.op === 'import');
     // 消す・動かす（移動は動かした元をゴミ箱へ）にはゴミ箱が要る（無ければ書き始める前に断る — 完全には消さない）
     if (!a.dryRun && ops.some((o) => o.op === 'delete' || o.op === 'move')) { requireTrash(); }
@@ -222,6 +226,20 @@ class FolderEnv {
         });
     }
 
+    /**
+     * フォルダの複製・取り込みの上限（画面と同じ — 正典の複製・取り込みが数える数え方 walkFolderCount: FOLDER_IMPORT_MAX_FILES ファイル・深さ
+     * FOLDER_IMPORT_MAX_DEPTH。node_modules も数える・隠しは「隠しファイルを表示」のときだけ）を本物のフォルダで数え、超えれば書く前に断る
+     * （dryRun の写しは node_modules を写さないので、写しの上では通っていた — 見直し 12。本番は「Copy failed.」だけだった）
+     */
+    private async checkFolderLimit(rel: string, kind: 'dir' | 'file' | null, what: string): Promise<void> {
+        if (kind !== 'dir') { return; }
+        const plan = await walkFolderCount(path.join(this.realRoot, ...rel.split('/')), { showHidden: this.showHidden });
+        if (plan.ok || (plan.abort !== 'too_many_files' && plan.abort !== 'too_deep')) { return; }
+        throw new ToolError('INVALID',
+            `${rel} は${what}できる上限を超えています（${plan.abort === 'too_deep' ? `深さ ${FOLDER_IMPORT_MAX_DEPTH} まで` : `${FOLDER_IMPORT_MAX_FILES} ファイルまで`} — 画面のフォルダビューと同じ上限。node_modules も数えます${this.showHidden ? '・隠しファイルも' : ''}）。何も書いていません`,
+            { path: rel, reason: plan.abort, maxFiles: FOLDER_IMPORT_MAX_FILES, maxDepth: FOLDER_IMPORT_MAX_DEPTH, counted: plan.totalFiles });
+    }
+
     private takeWarnings(): void {
         const m = this.messages.splice(0);
         if (m.length) { this.warnings.push(...m); }
@@ -268,6 +286,7 @@ class FolderEnv {
             case 'copy': {
                 const src = this.entry(op.path, 'path');
                 this.checkEntryHash(src.rel, src.kind, op.expectedHash);
+                await this.checkFolderLimit(src.rel, src.kind, '複製');
                 if (op.to === undefined) {
                     const parentRel = src.rel.includes('/') ? src.rel.slice(0, src.rel.lastIndexOf('/')) : '';
                     const before = this.names(path.dirname(src.abs), parentRel);
@@ -292,27 +311,20 @@ class FolderEnv {
             }
             case 'import': {
                 const src = this.entry(op.path, 'path');
-                // 秘密の置き場のファイルは note に写さない（fractal_attach・fractal_add・fractal_canvas の place と同じ関数）— フォルダは中身を
-                // 画面と同じ走査（正典 walkFolderEntries — symlink はたどらない・隠しは「隠しファイルを表示」のときだけ）で確かめる
-                if (src.kind === 'dir') {
-                    const { entries } = await walkFolderEntries(src.abs, { showHidden: this.showHidden });
-                    for (const e of entries) { if (e.kind === 'file') { assertNotSecretPath(path.join(this.realRoot, ...src.rel.split('/'), e.rel), '取り込むフォルダの中のファイル'); } }
-                } else {
-                    assertNotSecretPath(path.join(this.realRoot, ...src.rel.split('/')), '取り込むファイル');
-                }
+                // 秘密の置き場のファイルは note に写さない: 取り込むもの自身はここで（書く前に断る）。一緒に写すもの（md の資産・HTML の参照先・
+                // キャンバスのファイルのカード・フォルダの中身）は、書く共通の口（withAtomicWrites）が写す前に断る — fractal_tree の import と同じ
+                assertNotSecretPath(path.join(this.realRoot, ...src.rel.split('/')), src.kind === 'dir' ? '取り込むフォルダ' : '取り込むファイル');
+                await this.checkFolderLimit(src.rel, src.kind, '取り込み');
                 const st = readStructure(this.noteDir);
                 const beforeIds = new Set(Object.keys(st.items));
                 const pl = treePlacement(st, { parentFolder: op.parentFolder, after: op.after, position: op.position ?? 'first' });
                 const fm = new LinkedFolderNote(this.noteDir, this.linkId, this.root);
                 fm.getStructure();
-                const copied: string[] = [];
                 const html: HtmlAssetOutcome[] = [];
-                // 画面のフォルダビュー → ツリーのドラッグ（正典 copyLinkedEntryIntoTree — 複製。md は資産ごと・フォルダは中身ごと・canvas は画像ごと）
-                const r = await copyLinkedEntryIntoTree(fm, this.linkId, src.rel, pl.parentId, pl.index, this.moveDeps(), html, copied);
+                // 画面のフォルダビュー → ツリーのドラッグ（正典 copyLinkedEntryIntoTree — 複製。md は資産ごと・フォルダは中身ごと・canvas は画像ごと。
+                // 画面と同じ引数 — 前は写した元を集める受け皿を渡し、md の画像を写せなかったときのリンクの書き換えが画面と違った。見直し 13）
+                const r = await copyLinkedEntryIntoTree(fm, this.linkId, src.rel, pl.parentId, pl.index, this.moveDeps(), html);
                 if (!r.ok) { throw this.refused('取り込み'); }
-                // 一緒に写した元（md の資産・HTML の参照先）も秘密の置き場なら断る（写したものは runWrite が戻す）
-                for (const p of copied) { assertNotSecretPath(this.ctx.dryRun ? toRealUnder(p, this.root, this.realRoot) : p, `${src.rel} から一緒に写すファイル`); }
-                for (const h of html) { for (const p of h.result.copied) { assertNotSecretPath(this.ctx.dryRun ? toRealUnder(p, this.root, this.realRoot) : p, `${h.name} から一緒に写すファイル`); } }
                 this.html.push(...html);
                 this.takeWarnings();
                 const after = readStructure(this.noteDir);
@@ -339,10 +351,3 @@ class FolderEnv {
 
 const noSender = { postMessage: () => undefined };
 
-/** 写しの上のパス（work 側の root の中）→ 本物のパス（秘密の置き場の確かめは本物で — 写しは別のフォルダ） */
-function toRealUnder(p: string, workRoot: string, realRoot: string): string {
-    const abs = path.resolve(p);
-    const w = path.resolve(workRoot);
-    if (abs === w || abs.startsWith(w + path.sep)) { return path.join(realRoot, path.relative(w, abs)); }
-    return abs;
-}

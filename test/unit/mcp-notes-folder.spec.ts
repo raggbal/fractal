@@ -50,10 +50,18 @@ test.afterAll(() => {
     try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
+/** MCP の子プロセスの env（HOME・デスクトップ版の userData・XDG も一時の HOME の中 — ユーザーの設定を読まない・書かない） */
+function clientEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+    return {
+        HOME: home, USERPROFILE: home, FRACTAL_TRASH_DIR: trashDir,
+        XDG_CONFIG_HOME: path.join(home, '.config'), APPDATA: path.join(home, 'AppData', 'Roaming'), ...extra,
+    };
+}
+
 let c: McpTestClient;
 test.beforeEach(async () => {
     expect(fs.existsSync(MCP_SERVER), 'plugin/server/server.mjs が無い（npm run compile か node agent-capability/server-src/build.mjs）').toBe(true);
-    c = new McpTestClient({ HOME: home, USERPROFILE: home, FRACTAL_TRASH_DIR: trashDir });
+    c = new McpTestClient(clientEnv());
     await c.init();
 });
 test.afterEach(() => c.close());
@@ -94,6 +102,22 @@ function mkList(name: string, doc: Record<string, unknown>): string {
     const f = path.join(home, '.fractal', `${name}.fractal`);
     put(f, JSON.stringify(doc, null, 2) + '\n');
     return f;
+}
+/** 一時の HOME の中の、OS ごとのアプリの設定の置き場（macOS・Linux・Windows の 3 つとも置く — どの OS でも同じ試験） */
+function appDataFiles(...rel: string[]): string[] {
+    return [path.join(home, 'Library', 'Application Support', ...rel), path.join(home, '.config', ...rel), path.join(home, 'AppData', 'Roaming', ...rel)];
+}
+/** デスクトップ版の Fractal List に一覧を登録する（一時の HOME の userData/User/globalState.json — 画面が読む所。本物の設定には書かない）。戻すと消す */
+function registerInDesktop(lists: string[]): () => void {
+    const files = appDataFiles('Fractal', 'User', 'globalState.json');
+    for (const f of files) { put(f, JSON.stringify({ notesRegistries: lists })); }
+    return () => { for (const f of files) { try { fs.rmSync(f); } catch { /* 無い */ } } };
+}
+/** fractal_list_folders の登録簿に note を載せる（一時の HOME の Electron 版の設定 notesFolders — CLI が読む所）。戻すと消す */
+function registerNotesForCli(notes: string[]): () => void {
+    const files = appDataFiles('fractal-desktop', 'config.json');
+    for (const f of files) { put(f, JSON.stringify({ notesFolders: notes })); }
+    return () => { for (const f of files) { try { fs.rmSync(f); } catch { /* 無い */ } } };
 }
 
 // ─── 画面（vscode を stub して本物の host のコードを読む — notes-registry-host.spec.ts と同じ形） ───
@@ -445,12 +469,22 @@ test.describe('MRP-AC-4 fractal_notes: 一覧（.fractal）と同期の設定', 
         expect(runs).toEqual([]);
         scheduler.dispose();
         expect(readJson(path.join(note, 'outline.note')).s3BucketPath).toBeUndefined();   // plugin はノートに同期先を書かない
-        const ln = await ok('fractal_list_notes', { folders: [note] });
-        expect(ln.notes[0].sync).toMatchObject({
-            location: null, fractals: [{ path: list, name: 'team', sync: { enabled: true, target: 's3', autoSync: true, s3Location: 'team-bucket' } }],
-            effective: { source: 'fractal', location: { kind: 's3', bucketPath: 'team-bucket/Fractal/' + path.basename(note) } },
+        // 2026-12-16 見直し 7: 実効の同期先は画面の Fractal List に登録した一覧だけから（登録していない一覧の設定は画面も使わない）
+        const ln0 = await ok('fractal_list_notes', { folders: [note] });
+        expect(ln0.notes[0].sync).toMatchObject({
+            location: null, fractals: [{ path: list, name: 'team', registered: false, sync: { enabled: true, target: 's3', autoSync: true, s3Location: 'team-bucket' } }],
+            effective: { source: 'none' },
         });
-        expect(ln.notes[0].sync.effective.firstSync).toContain('自動同期はしません');
+        // デスクトップ版の Fractal List に登録すると（一時の HOME の userData — 画面が読むのと同じ所）、その一覧の同期先が実効になる
+        const undo = registerInDesktop([list]);
+        try {
+            const ln = await ok('fractal_list_notes', { folders: [note] });
+            expect(ln.notes[0].sync).toMatchObject({
+                location: null, fractals: [{ path: list, name: 'team', registered: true, sync: { enabled: true, target: 's3', autoSync: true, s3Location: 'team-bucket' } }],
+                effective: { source: 'fractal', location: { kind: 's3', bucketPath: 'team-bucket/Fractal/' + path.basename(note) } },
+            });
+            expect(ln.notes[0].sync.effective.firstSync).toContain('自動同期はしません');
+        } finally { undo(); }
     });
 });
 
@@ -762,5 +796,470 @@ test.describe('MRP-AC-7 fractal_notes / fractal_folder: 全部通るか何も書
             expect(doc).toContain('references/notes.md');
         }
         for (const doc of [skill, structure, md, notes.description, folder.description]) { expect(doc).not.toMatch(/次回に回/); }
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 2026-12-16 の見直し（3 回目 c の指摘 1〜13 — 6 は除く — と、3 回目 a・b の見直しの A・B・C）
+// ═══════════════════════════════════════════════════════════════════════════
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const CM = require('../../src/shared/canvas-model.js');
+const IS_MAC = process.platform === 'darwin';
+/** 最後の名前を大文字にした書き方（macOS は同じフォルダ — APFS の既定は大文字小文字を区別しない） */
+const upperLast = (p: string) => path.join(path.dirname(p), path.basename(p).toUpperCase());
+const trashList = () => (fs.existsSync(trashDir) ? fs.readdirSync(trashDir).sort() : []);
+/** キャンバスのファイル（正典 createCanvas + item） */
+function putCanvas(p: string, items: object[]): void {
+    const cv = CM.createCanvas({ id: `cv${++seq}`, title: 'Board' });
+    cv.items = items;
+    put(p, CM.serializeCanvas(cv));
+}
+/** ファイルのカード（src = キャンバスのフォルダからの相対パス） */
+const fileCard = (id: string, src: string) => ({ id, type: 'file', x: 0, y: 0, w: 240, h: 64, src, name: path.basename(src), size: 10 });
+/** FRACTAL_TEST_PAUSE_BEFORE_WRITE_MS を付けた MCP（書く直前に 1 回待つ — その間にこの試験が「画面の保存」をする） */
+async function withPausedClient(fn: (cl: McpTestClient) => Promise<void>): Promise<void> {
+    const cl = new McpTestClient(clientEnv({ FRACTAL_TEST_PAUSE_BEFORE_WRITE_MS: '2500' }));
+    await cl.init();
+    try { await fn(cl); } finally { cl.close(); }
+}
+/** 呼んで、読んだ後・書く直前の待ちの間に edit（画面の保存 — 別のプロセス）をしてから結果を待つ */
+async function raceCall(cl: McpTestClient, name: string, args: object, edit: () => void) {
+    const pr = cl.call(name, args);
+    await sleep(900);
+    edit();
+    return pr;
+}
+function N(id: string, text: string, extra: Record<string, unknown> = {}) {
+    return { id, parentId: null, children: [], text, tags: [], isPage: false, pageId: null, collapsed: false, checked: null, subtext: '', images: [], filePath: null, ...extra };
+}
+/** .out の note（plan.out — ツリーに 1 つ） */
+function mkOutNote(name: string): { dir: string; out: string } {
+    const dir = mkNote(name, { rootIds: ['plan'], items: { plan: { type: 'file', id: 'plan', title: 'Plan' } } });
+    const out = path.join(dir, 'plan.out');
+    put(out, JSON.stringify({ version: 1, title: 'Plan', pageDir: '.', imageDir: './images', fileDir: './files', rootIds: ['a'], nodes: { a: N('a', 'A') } }, null, 2));
+    return { dir, out };
+}
+/** md の項目が 1 つの note */
+function mkMdNote(name: string, body = '# Doc\n\nbody\n'): { dir: string; md: string } {
+    const dir = mkNote(name, { rootIds: ['doc'], items: { doc: { type: 'file', id: 'doc', title: 'Doc', ext: 'md' } } });
+    const md = path.join(dir, 'doc.md');
+    put(md, body);
+    return { dir, md };
+}
+/** フォルダの中の .fractal-sync-*.tmp（ゴミ箱へ移す前の保留の名前 — 呼び出しの後に残ってはいけない） */
+function stagedLeft(dir: string): string[] {
+    const out: string[] = [];
+    const rec = (d: string) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.fractal-sync-')) { out.push(path.join(d, e.name)); } else if (e.isDirectory()) { rec(path.join(d, e.name)); } } };
+    rec(dir);
+    return out;
+}
+/** 編集した outline.note（画面の保存の代わり — この試験のプロセスが書く） */
+function editLedger(dir: string, f: (s: any) => void): void {
+    const p = path.join(dir, 'outline.note');
+    const s = readJson(p);
+    f(s);
+    fs.writeFileSync(p, JSON.stringify(s, null, 2));
+}
+
+test.describe('MRP-AC-7 見直し A: 読んでから書くまでの間に画面が保存したら CONFLICT（書く共通の口 — 全部の書く tool）', () => {
+    test('MRP-AC-7 .out（fractal_add — saveOut）・md（fractal_add の subpage — 作った page md も戻す）・outline.note（fractal_tree — 正典 saveStructure が失敗を握りつぶしても）は、書く直前に disk が読んだ中身から変わっていれば書かずに CONFLICT。画面の中身は残る', async () => {
+        test.setTimeout(120_000);
+        await withPausedClient(async (cl) => {
+            const o = mkOutNote('race-out');
+            const r1 = await raceCall(cl, 'fractal_add', { note: o.out, text: 'AI が足す' }, () => {
+                const d = readJson(o.out);
+                d.nodes.u = N('u', 'USER_EDIT');
+                d.rootIds.push('u');
+                fs.writeFileSync(o.out, JSON.stringify(d, null, 2));
+            });
+            expect(r1.isError, r1.text.slice(0, 400)).toBe(true);
+            expect(r1.json.error).toMatchObject({ code: 'CONFLICT', absPath: o.out });
+            expect(Object.values(readJson(o.out).nodes).map((n: any) => n.text).sort()).toEqual(['A', 'USER_EDIT']);
+
+            const m = mkMdNote('race-md');
+            const before = fs.readdirSync(m.dir).sort();
+            const r2 = await raceCall(cl, 'fractal_add', { targetMd: m.md, text: 'Sub' }, () => { fs.writeFileSync(m.md, '# Doc\n\nbody\n\nUSER_EDIT\n'); });
+            expect(r2.isError, r2.text.slice(0, 400)).toBe(true);
+            expect(r2.json.error).toMatchObject({ code: 'CONFLICT', absPath: m.md });
+            expect(fs.readFileSync(m.md, 'utf8')).toBe('# Doc\n\nbody\n\nUSER_EDIT\n');
+            expect(fs.readdirSync(m.dir).sort(), '作った page md も残さない').toEqual(before);
+
+            const t = mkMdNote('race-tree', '# Doc\n');
+            const r3 = await raceCall(cl, 'fractal_tree', { noteDir: t.dir, op: 'set-color', item: 'doc', color: 'red' }, () => { editLedger(t.dir, (s) => { s.noteTitle = 'USER_EDIT'; }); });
+            expect(r3.isError, r3.text.slice(0, 400)).toBe(true);
+            expect(r3.json.error).toMatchObject({ code: 'CONFLICT', absPath: path.join(t.dir, 'outline.note') });
+            const s3 = readJson(path.join(t.dir, 'outline.note'));
+            expect(s3.noteTitle).toBe('USER_EDIT');
+            expect(s3.items.doc.color).toBeUndefined();
+        });
+        // 対照: 間に誰も書かなければ書ける（待ちがあっても CONFLICT にしない）
+        await withPausedClient(async (cl) => {
+            const o = mkOutNote('race-out-ok');
+            const r = await cl.call('fractal_add', { note: o.out, text: 'AI が足す' });
+            expect(r.isError, r.text.slice(0, 400)).toBe(false);
+            expect(Object.values(readJson(o.out).nodes).map((n: any) => n.text).sort()).toEqual(['A', 'AI が足す']);
+        });
+    });
+});
+
+test.describe('MRP-AC-7 見直し 1: ゴミ箱は全部通ってから（2 段 — 途中の失敗では元の所に戻る）', () => {
+    test('MRP-AC-7 fractal_folder の md の移動・削除の後の op が失敗したら、動かした元・消したものは元の所に戻り、ゴミ箱に何も入らない（試験のゴミ箱も本物と同じく記録の外）。通れば元の名前でゴミ箱へ・保留の名前は残らない', async () => {
+        const m = mkLinked('tr2');
+        const lb = snapshotDir(m.linked);
+        const t0 = trashList();
+        const e = await fail('fractal_folder', { noteDir: m.note, link: 'docs', ops: [{ op: 'move', path: 'a.md', to: 'sub' }, { op: 'delete', path: 'b.txt' }, { op: 'rename', path: 'missing.txt', name: 'y.txt' }] });
+        expect(e).toMatchObject({ code: 'NOT_FOUND', opIndex: 2, trashed: [] });
+        expect(e.trashUndone).toEqual(expect.arrayContaining([path.join(m.linked, 'a.md'), path.join(m.linked, 'b.txt')]));
+        expect(snapshotDir(m.linked)).toEqual(lb);
+        expect(trashList(), 'ゴミ箱に何も入らない').toEqual(t0);
+        // 通れば元の名前でゴミ箱へ（Finder の「戻す」で元の所へ）・保留の名前は残らない
+        const r = await ok('fractal_folder', { noteDir: m.note, link: 'docs', ops: [{ op: 'move', path: 'a.md', to: 'sub' }, { op: 'delete', path: 'b.txt' }] });
+        expect(r.trashed).toEqual(expect.arrayContaining([path.join(m.linked, 'a.md'), path.join(m.linked, 'b.txt')]));
+        const added = trashList().filter((n) => !t0.includes(n));
+        expect(added.some((n) => n.endsWith('-a.md')), JSON.stringify(added)).toBe(true);
+        expect(added.some((n) => n.endsWith('-b.txt')), JSON.stringify(added)).toBe(true);
+        expect(stagedLeft(m.linked)).toEqual([]);
+        expect(r.trashFailed).toBeUndefined();
+        // 消した後に同じ名前を作った（元の所が埋まった）ときも、元の名前でゴミ箱へ
+        const t1 = trashList();
+        const r2 = await ok('fractal_folder', { noteDir: m.note, link: 'docs', ops: [{ op: 'delete', path: 'sub/inner.txt' }, { op: 'create', parent: 'sub', name: 'inner.txt' }] });
+        expect(r2.trashed).toEqual([path.join(m.linked, 'sub', 'inner.txt')]);
+        expect(fs.statSync(path.join(m.linked, 'sub', 'inner.txt')).isDirectory()).toBe(true);
+        expect(trashList().filter((n) => !t1.includes(n)).some((n) => n.endsWith('-inner.txt'))).toBe(true);
+        expect(stagedLeft(m.linked)).toEqual([]);
+    });
+
+    test('MRP-AC-7 fractal_tree delete（後始末つき）で、消した後の書き込みが CONFLICT になったら、消した md も孤児の画像も元の所に戻り、ゴミ箱に何も入らない', async () => {
+        test.setTimeout(120_000);
+        await withPausedClient(async (cl) => {
+            const t = mkMdNote('tr2-tree', '# Doc\n\n![](images/only.png)\n');
+            put(path.join(t.dir, 'images', 'only.png'), PNG);
+            const t0 = trashList();
+            const r = await raceCall(cl, 'fractal_tree', { noteDir: t.dir, op: 'delete', item: 'doc' }, () => { editLedger(t.dir, (s) => { s.noteTitle = 'USER_EDIT'; }); });
+            expect(r.isError, r.text.slice(0, 400)).toBe(true);
+            expect(r.json.error.code).toBe('CONFLICT');
+            expect(fs.readFileSync(t.md, 'utf8')).toBe('# Doc\n\n![](images/only.png)\n');
+            expect(fs.existsSync(path.join(t.dir, 'images', 'only.png'))).toBe(true);
+            const s = readJson(path.join(t.dir, 'outline.note'));
+            expect(s.noteTitle).toBe('USER_EDIT');
+            expect(s.items.doc).toBeTruthy();
+            expect(trashList()).toEqual(t0);
+            expect(stagedLeft(t.dir)).toEqual([]);
+        });
+        // 対照: 通れば md と孤児の画像は元の名前でゴミ箱へ
+        const t2 = mkMdNote('tr2-tree-ok', '# Doc\n\n![](images/only2.png)\n');
+        put(path.join(t2.dir, 'images', 'only2.png'), PNG);
+        const t0 = trashList();
+        const r2 = await ok('fractal_tree', { noteDir: t2.dir, op: 'delete', item: 'doc' });
+        expect(r2.trashed).toEqual([path.join(t2.dir, 'doc.md'), path.join(t2.dir, 'images', 'only2.png')].sort());
+        const added = trashList().filter((n) => !t0.includes(n));
+        expect(added.some((n) => n.endsWith('-doc.md'))).toBe(true);
+        expect(added.some((n) => n.endsWith('-only2.png'))).toBe(true);
+        expect(stagedLeft(t2.dir)).toEqual([]);
+    });
+});
+
+test.describe('MRP-AC-5 見直し 2 / 3 / C: リンクしてよい所だけ（link-folder・relink-folder と fractal_folder が同じ確かめ — 実体のパスで比べる）', () => {
+    test('MRP-AC-5 link-folder は、note のフォルダ自身・親・中（大文字小文字・NFC / NFD を変えた書き方も）・ホームとそれを含むフォルダ・秘密の置き場とそれを含むフォルダ・~/.fractal・~/Library・ホームの直下の隠しフォルダ・システムのフォルダ・ほかのノートの中・登録したノートを含むフォルダを断る（何も書かない）', async () => {
+        const wrap = mkdir('lk-wrap');
+        const note = path.join(wrap, 'note');
+        put(path.join(note, 'outline.note'), JSON.stringify({ version: 1, noteTitle: 'n', rootIds: [], items: {} }, null, 2));
+        fs.mkdirSync(path.join(note, 'inside'));
+        const nfcWrap = path.join(tmpRoot, `デザイン-${++seq}`.normalize('NFC'));
+        const nfcNote = path.join(nfcWrap, 'note');
+        put(path.join(nfcNote, 'outline.note'), JSON.stringify({ version: 1, rootIds: [], items: {} }));
+        const other = mkNote('lk-other');
+        fs.mkdirSync(path.join(other, 'sub'));
+        const projects = mkdir('lk-projects');
+        const regNote = path.join(projects, 'noteR');
+        put(path.join(regNote, 'outline.note'), JSON.stringify({ version: 1, rootIds: [], items: {} }));
+        for (const d of ['.ssh', '.config/gcloud', '.claude', 'Library/Mobile Documents/com~apple~CloudDocs/Docs']) { fs.mkdirSync(path.join(home, d), { recursive: true }); }
+        const undo = registerNotesForCli([note, regNote]);
+        try {
+            const cases: Array<[string, string, string]> = [
+                ['note の親', wrap, 'ancestor'],
+                ['note そのもの', note, 'self'],
+                ['note の中', path.join(note, 'inside'), 'descendant'],
+                ['ホーム', home, 'home'],
+                ['ホームを含むフォルダ', tmpRoot, 'home'],
+                ['~/.ssh', path.join(home, '.ssh'), 'secret-path'],
+                ['~/.config（~/.config/gcloud を含む）', path.join(home, '.config'), 'secret-path'],
+                ['~/.fractal', path.join(home, '.fractal'), 'fractal-home'],
+                ['~/.claude', path.join(home, '.claude'), 'home-hidden'],
+                ['ほかのノート', other, 'inside-note'],
+                ['ほかのノートの中', path.join(other, 'sub'), 'inside-note'],
+                ['登録したノートを含むフォルダ', projects, 'contains-note'],
+            ];
+            if (fs.existsSync('/usr/share')) { cases.push(['システムのフォルダ', '/usr/share', 'system']); }
+            if (IS_MAC) {
+                cases.push(['note の親（大文字）', upperLast(wrap), 'ancestor']);
+                cases.push(['note の親（NFD）', nfcWrap.normalize('NFD'), 'ancestor']);
+                cases.push(['ホーム（大文字）', upperLast(home), 'home']);
+                cases.push(['~/Library の中（iCloud Drive も）', path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs', 'Docs'), 'library']);
+                cases.push(['/Applications', '/Applications', 'system']);
+            }
+            for (const [label, folderPath, reason] of cases) {
+                const self = folderPath === nfcWrap.normalize('NFD') ? nfcNote : note;
+                const h = hashOf(path.join(self, 'outline.note'));
+                const e = await fail('fractal_tree', { noteDir: self, op: 'link-folder', folderPath });
+                expect(e.code, `${label} → ${JSON.stringify(e)}`).toBe('INVALID');
+                expect(e.reason, label).toBe(reason);
+                expect(hashOf(path.join(self, 'outline.note')), label).toBe(h);
+            }
+            // 対照: ふつうのフォルダはリンクできる・relink-folder も同じ確かめ
+            const okDir = mkdir('lk-ok');
+            const r = await ok('fractal_tree', { noteDir: note, op: 'link-folder', folderPath: okDir });
+            expect(r.folderPath).toBe(okDir);
+            const e2 = await fail('fractal_tree', { noteDir: note, op: 'relink-folder', item: r.itemId, folderPath: path.join(home, '.ssh') });
+            expect(e2).toMatchObject({ code: 'INVALID', reason: 'secret-path' });
+            expect(readJson(path.join(note, 'outline.note')).items[r.itemId].folderPath).toBe(okDir);
+            // 説明: リンクはユーザーに確かめてから
+            const list = await c.request('tools/list', {});
+            const tree = list.result.tools.find((x: any) => x.name === 'fractal_tree');
+            expect(tree.description).toContain('ユーザーに確かめてから');
+        } finally { undo(); }
+    });
+
+    test('MRP-AC-5 fractal_folder は、画面でリンクしてあっても、リンクしてよい所でない先（~/.ssh・ホーム・~/.claude・ほかのノート・大文字で書いた note の親）には書かない（OUTSIDE_NOTES — 何も変えない）', async () => {
+        const wrap = mkdir('pl-wrap');
+        const other = mkNote('pl-other');
+        const targets: Array<[string, string, string]> = [
+            ['~/.ssh', path.join(home, '.ssh'), 'secret-path'],
+            ['ホーム', home, 'home'],
+            ['~/.claude', path.join(home, '.claude'), 'home-hidden'],
+            ['ほかのノート', other, 'inside-note'],
+        ];
+        if (IS_MAC) { targets.push(['note の親（大文字）', upperLast(wrap), 'ancestor']); }
+        for (const [label, target, reason] of targets) {
+            fs.mkdirSync(target, { recursive: true });
+            const probe = path.join(target, `probe-${++seq}.txt`);
+            put(probe, 'p');
+            // 画面が書いた台帳（folderLink の先 — 画面からはどこでもリンクできる）
+            const n = path.join(wrap, `note-${seq}`);
+            put(path.join(n, 'outline.note'), JSON.stringify({ version: 1, rootIds: ['L'], items: { L: { type: 'file', id: 'L', title: 'L', ext: 'folder', folderPath: target } } }, null, 2));
+            for (const op of [{ op: 'delete', path: path.basename(probe) }, { op: 'create', name: 'x' }, { op: 'rename', path: path.basename(probe), name: 'y.txt' }]) {
+                const e = await fail('fractal_folder', { noteDir: n, link: 'L', ops: [op] });
+                expect(e.code, `${label} ${JSON.stringify(op)} → ${JSON.stringify(e)}`).toBe('OUTSIDE_NOTES');
+                expect(e.reason, label).toBe(reason);
+            }
+            expect(fs.readFileSync(probe, 'utf8'), label).toBe('p');
+            expect(fs.existsSync(path.join(target, 'x')), label).toBe(false);
+        }
+    });
+});
+
+test.describe('MRP-AC-4 見直し 4 / 9: add は実体のパスで確かめて足す・もうあれば足さずに並べ替えだけ', () => {
+    test('MRP-AC-4 add は実体のパス（realpath.native）にしてから確かめる — ホーム・その親・~/.fractal・秘密の置き場とそれを含むフォルダは、大文字小文字を変えても足さない。同じフォルダの書き方違い（NFC / NFD・大文字小文字）は 1 つ（already）・ディスクの名前で足す', async () => {
+        const list = mkList('canon', { version: 1, notes: [] });
+        fs.mkdirSync(path.join(home, '.ssh'), { recursive: true });
+        fs.mkdirSync(path.join(home, '.config', 'gcloud'), { recursive: true });
+        const h = hashOf(list);
+        const cases: Array<[string, string]> = [
+            [home, 'home'], [tmpRoot, 'home'], [path.join(home, '.fractal'), 'fractal-home'], [path.join(home, '.ssh'), 'secret-path'], [path.join(home, '.config'), 'secret-path'],
+        ];
+        if (IS_MAC) { cases.push([upperLast(home), 'home'], [path.join(home, '.FRACTAL'), 'fractal-home'], [path.join(home, '.SSH'), 'secret-path']); }
+        for (const [p, reason] of cases) {
+            const e = await fail('fractal_notes', { fractal: list, ops: [{ op: 'add', note: p }] });
+            expect(e.code, `${p} → ${JSON.stringify(e)}`).toBe('INVALID');
+            expect(e.reason, p).toBe(reason);
+            expect(hashOf(list), p).toBe(h);
+        }
+        const base = mkdir('canon-w');
+        const work = path.join(base, 'Work');
+        const nfd = path.join(base, 'デザイン'.normalize('NFD'));
+        fs.mkdirSync(work);
+        fs.mkdirSync(nfd);
+        await ok('fractal_notes', { fractal: list, ops: [{ op: 'add', note: work }, { op: 'add', note: nfd }] });
+        const notes1 = readJson(list).notes;
+        expect(notes1.length).toBe(2);
+        if (IS_MAC) {
+            const r2 = await ok('fractal_notes', { fractal: list, ops: [{ op: 'add', note: path.join(base, 'work') }, { op: 'add', note: path.join(base, 'デザイン'.normalize('NFC')) }] });
+            expect(r2.results.map((x: any) => x.already)).toEqual([true, true]);
+            expect(readJson(list).notes, '同じフォルダを 2 つ並べない').toEqual(notes1);
+            const mixed = path.join(mkdir('canon-v'), 'Mixed');
+            fs.mkdirSync(mixed);
+            await ok('fractal_notes', { fractal: list, ops: [{ op: 'add', note: upperLast(mixed) }] });
+            expect(readJson(list).notes, 'ディスクの名前で足す').toContain(mixed);
+            await ok('fractal_notes', { fractal: list, ops: [{ op: 'remove', note: path.join(path.dirname(mixed), 'mixed') }] });
+            expect(readJson(list).notes).toEqual(notes1);
+        }
+    });
+
+    test('MRP-AC-4 もうあるノートを add — 置き場が無ければ何もしない（already）・before / position があれば足さずに並べ替えだけ（already・moved — 画面のドラッグと同じ正典）', async () => {
+        const [a, b, cc] = ['ae-a', 'ae-b', 'ae-c'].map((n) => mkNote(n));
+        const list = mkList('again', { version: 1, notes: [a, b, cc] });
+        const r1 = await ok('fractal_notes', { fractal: list, ops: [{ op: 'add', note: a }] });
+        expect(r1.results[0]).toMatchObject({ op: 'add', note: a, already: true });
+        expect(r1.results[0].moved).toBeUndefined();
+        expect(readJson(list).notes).toEqual([a, b, cc]);
+        const r2 = await ok('fractal_notes', { fractal: list, ops: [{ op: 'add', note: a, position: 'last' }] });
+        expect(r2.results[0]).toMatchObject({ already: true, moved: true, order: [b, cc, a] });
+        const r3 = await ok('fractal_notes', { fractal: list, ops: [{ op: 'add', note: cc, before: b }] });
+        expect(r3.results[0]).toMatchObject({ already: true, moved: true, order: [cc, b, a] });
+        const r4 = await ok('fractal_notes', { fractal: list, ops: [{ op: 'add', note: cc, position: 'first' }] });
+        expect(r4.results[0]).toMatchObject({ already: true, moved: false });
+        expect(readJson(list).notes).toEqual([cc, b, a]);
+        // 画面のドラッグ（正典 reorderRegistryNotes）と同じ並び
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { reorderRegistryNotes } = require('../../src/shared/notes-registry');
+        expect(reorderRegistryNotes(reorderRegistryNotes([a, b, cc], [a], null), [cc], b)).toEqual([cc, b, a]);
+    });
+});
+
+test.describe('MRP-AC-7 見直し 8 / 10: 読む形・権限', () => {
+    test('MRP-AC-7 同期先の形は fractal_get と fractal_list_notes で同じ（S3 は uri・空のパスは empty・Google Drive を外したら kind: none・Drive・無ければ null）', async () => {
+        const cases: Array<[string, Record<string, unknown>, unknown]> = [
+            ['s3', { s3BucketPath: 'bkt-a/Fractal/a' }, { kind: 's3', bucketPath: 'bkt-a/Fractal/a', uri: 's3://bkt-a/Fractal/a/' }],
+            ['none', { googleDriveFolder: null }, { kind: 'none', googleDriveFolderCleared: true }],
+            ['empty', { s3BucketPath: '' }, { kind: 's3', bucketPath: '', empty: true }],
+            ['gdrive', { googleDriveFolder: { id: 'd1', name: 'D' } }, { kind: 'gdrive', folder: { id: 'd1', name: 'D' } }],
+            ['null', {}, null],
+        ];
+        for (const [name, extra, want] of cases) {
+            const n = mkNote(`shape-${name}`, extra);
+            const g = await ok('fractal_get', { path: n });
+            const ln = await ok('fractal_list_notes', { folders: [n] });
+            expect(g.sync.location, name).toEqual(want);
+            expect(ln.notes[0].sync.location, name).toEqual(want);
+        }
+    });
+
+    test('MRP-AC-7 一覧の権限（0600 など）は書いても戻してもそのまま（正典 writeFileAtomicSync と同じ）— note の outline.note も', async () => {
+        test.skip(process.platform === 'win32', 'POSIX の権限');
+        const A = mkNote('mode-a');
+        const list = mkList('mode', { version: 1, notes: [] });
+        fs.chmodSync(list, 0o600);
+        const e = await fail('fractal_notes', { fractal: list, ops: [{ op: 'add', note: A }, { op: 'remove', note: path.join(tmpRoot, 'missing') }] });
+        expect(e.code).toBe('NOT_FOUND');
+        expect(fs.statSync(list).mode & 0o777, '戻したあと').toBe(0o600);
+        await ok('fractal_notes', { fractal: list, ops: [{ op: 'add', note: A }] });
+        expect(fs.statSync(list).mode & 0o777, '書いたあと').toBe(0o600);
+        const m = mkLinked('mode-fv');
+        fs.chmodSync(path.join(m.note, 'outline.note'), 0o600);
+        await ok('fractal_folder', { noteDir: m.note, link: 'docs', ops: [{ op: 'import', path: 'b.txt' }] });
+        expect(fs.statSync(path.join(m.note, 'outline.note')).mode & 0o777).toBe(0o600);
+        const e2 = await fail('fractal_folder', { noteDir: m.note, link: 'docs', ops: [{ op: 'import', path: 'sub' }, { op: 'delete', path: 'missing.txt' }] });
+        expect(e2.code).toBe('NOT_FOUND');
+        expect(fs.statSync(path.join(m.note, 'outline.note')).mode & 0o777).toBe(0o600);
+    });
+});
+
+test.describe('MRP-AC-5 見直し 11 / 12 / 13: 大きなリンクしたフォルダ・dryRun の写し・取り込みの中身が画面と同じ', () => {
+    test('MRP-AC-5 リンクしたフォルダの隠しのフォルダ（.venv など — 画面のフォルダビューに出ない）は数えない — 5 万件を超えても、ふつうの改名ができる（dryRun も）', async () => {
+        test.setTimeout(180_000);
+        const m = mkLinked('big');
+        const venv = path.join(m.linked, '.venv', 'lib');
+        fs.mkdirSync(venv, { recursive: true });
+        for (let i = 0; i < 50_001; i++) { fs.writeFileSync(path.join(venv, `m${i}.py`), ''); }
+        try {
+            const dry = await ok('fractal_folder', { noteDir: m.note, link: 'docs', dryRun: true, ops: [{ op: 'rename', path: 'b.txt', name: 'b2.txt' }] });
+            expect(dry.dryRun).toBe(true);
+            await ok('fractal_folder', { noteDir: m.note, link: 'docs', ops: [{ op: 'rename', path: 'b.txt', name: 'b2.txt' }] });
+            expect(fs.existsSync(path.join(m.linked, 'b2.txt'))).toBe(true);
+        } finally { fs.rmSync(path.join(m.linked, '.venv'), { recursive: true, force: true }); }
+    });
+
+    test('MRP-AC-5 dryRun の写しにも空のフォルダがある（空のフォルダへの複製が本番と同じに通る）・フォルダの複製・取り込みの上限（2000 ファイル — node_modules も数える）は dryRun でも本番でも同じ INVALID とわけ', async () => {
+        const m = mkLinked('dry12');
+        put(path.join(m.linked, 'app', 'README.md'), '# app\n');
+        fs.mkdirSync(path.join(m.linked, 'backup'));
+        const dry = await ok('fractal_folder', { noteDir: m.note, link: 'docs', dryRun: true, ops: [{ op: 'copy', path: 'app', to: 'backup' }] });
+        expect(dry.results[0].copied.map((x: any) => x.path)).toEqual(['backup/app']);
+        expect(fs.readdirSync(path.join(m.linked, 'backup'))).toEqual([]);
+        const real = await ok('fractal_folder', { noteDir: m.note, link: 'docs', ops: [{ op: 'copy', path: 'app', to: 'backup' }] });
+        expect(real.results[0].copied.map((x: any) => x.path)).toEqual(['backup/app']);
+        const nm = path.join(m.linked, 'big', 'node_modules', 'pkg');
+        fs.mkdirSync(nm, { recursive: true });
+        for (let i = 0; i < 2001; i++) { fs.writeFileSync(path.join(nm, `f${i}.js`), ''); }
+        const lb = snapshotDir(m.linked);
+        const tb = treeShape(m.note);
+        for (const dryRun of [true, false]) {
+            for (const op of [{ op: 'copy', path: 'big', to: 'backup' }, { op: 'copy', path: 'big' }, { op: 'import', path: 'big' }]) {
+                const e = await fail('fractal_folder', { noteDir: m.note, link: 'docs', dryRun, ops: [op] });
+                expect(e, `${dryRun} ${JSON.stringify(op)}`).toMatchObject({ code: 'INVALID', reason: 'too_many_files', maxFiles: 2000 });
+                expect(e.message).toContain('2000');
+            }
+        }
+        expect(snapshotDir(m.linked)).toEqual(lb);
+        expect(treeShape(m.note)).toEqual(tb);
+    });
+
+    test('MRP-AC-5 フォルダの取り込みで md の画像を写せないときも、md のリンクの書き換えは画面と同じ（画面の folderViewMoveToTree と同じ中身 — 前は plugin だけ写した元を集める受け皿を渡し、書き換えなかった）', async () => {
+        test.skip(process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() === 0), '読めないファイルを作れない');
+        const m = mkLinked('img-fail');
+        const u = mkLinked('img-fail-ui');
+        const locked = [m, u].map((x) => path.join(x.linked, 'docs', 'images', 'locked.png'));
+        for (const x of [m, u]) {
+            put(path.join(x.linked, 'docs', 'doc.md'), '# Doc\n\n![](images/locked.png)\n\n![](images/ok.png)\n');
+            put(path.join(x.linked, 'docs', 'images', 'ok.png'), PNG);
+            put(path.join(x.linked, 'docs', 'images', 'locked.png'), PNG);
+        }
+        for (const p of locked) { fs.chmodSync(p, 0o000); }
+        try {
+            await ok('fractal_folder', { noteDir: m.note, link: 'docs', ops: [{ op: 'import', path: 'docs' }] });
+            const v = makeVscodeStub();
+            const MH = loadWithStub(v.stub, '../../src/shared/notes-message-handler');
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const { NotesFileManager } = require('../../src/shared/notes-file-manager');
+            const fm = new NotesFileManager(u.note);
+            fm.getStructure();
+            const d = uiFolderDeps(path.join(tmpRoot, '_ui_trash'));
+            expect(await MH.folderViewMoveToTree(fm, u.linkId, 'docs', null, 0, d.moveDeps, { postMessage: () => undefined })).toBe(true);
+            const mdOf = (n: string) => Object.entries(snapshotDir(n)).filter(([k]) => /\.md$/.test(k)).map(([, v2]) => v2).sort();
+            expect(mdOf(m.note).join('\n')).toContain('ok.png');
+            expect(mdOf(m.note)).toEqual(mdOf(u.note));
+            expect(treeShape(m.note)).toEqual(treeShape(u.note));
+        } finally { for (const p of locked) { fs.chmodSync(p, 0o644); } }
+    });
+});
+
+test.describe('MRP-AC-5 見直し 5 / B: 秘密の置き場のファイルは、どの道でも note に入れない（書く共通の口 — fractal_tree の import と fractal_folder の import が同じ）', () => {
+    test('MRP-AC-5 キャンバスのファイルのカード（鍵・.env）・フォルダの中身（.git が 1 万件を超えても）・md の添付が秘密の置き場のファイルなら、取り込まない（INVALID・何も書かない — dryRun でも）', async () => {
+        test.setTimeout(120_000);
+        const n = mkNote('sec-tree');
+        const nb = snapshotDir(n);
+        const src = mkdir('sec-src');
+        put(path.join(src, 'keys', 'id_rsa'), '-----BEGIN KEY-----');
+        put(path.join(src, '.env'), 'TOKEN=dummy');
+        putCanvas(path.join(src, 'board.canvas'), [fileCard('f1', 'keys/id_rsa')]);
+        putCanvas(path.join(src, 'board2.canvas'), [fileCard('f2', '.env')]);
+        const proj = path.join(src, 'proj');
+        fs.mkdirSync(path.join(proj, '.git', 'objects'), { recursive: true });
+        for (let i = 0; i < 10_050; i++) { fs.writeFileSync(path.join(proj, '.git', 'objects', `o${i}`), 'x'); }
+        put(path.join(proj, 'readme.md'), '# Readme\n');
+        put(path.join(proj, 'id_rsa'), '-----BEGIN KEY-----');
+        const proj2 = path.join(src, 'proj2');
+        put(path.join(proj2, '.env'), 'TOKEN=dummy');
+        putCanvas(path.join(proj2, 'board.canvas'), [fileCard('f3', '.env')]);
+        put(path.join(src, 'leak.md'), '# Leak\n\n[📎 id_rsa](keys/id_rsa)\n');
+        for (const p of ['board.canvas', 'board2.canvas', 'proj', 'proj2', 'leak.md'].map((x) => path.join(src, x))) {
+            for (const dryRun of [true, false]) {
+                const e = await fail('fractal_tree', { noteDir: n, op: 'import', paths: [p], dryRun });
+                expect(e.code, `${p} ${dryRun} → ${JSON.stringify(e).slice(0, 300)}`).toBe('INVALID');
+                expect(e.reason, p).toBe('secret-path');
+                expect(snapshotDir(n), p).toEqual(nb);
+            }
+        }
+        // 対照: 秘密の置き場を指さないキャンバス・フォルダは取り込める
+        putCanvas(path.join(src, 'ok.canvas'), [{ id: 's1', type: 'sticky', x: 0, y: 0, w: 120, h: 80, text: 'hi' }]);
+        put(path.join(src, 'okdir', 'a.md'), '# A\n');
+        await ok('fractal_tree', { noteDir: n, op: 'import', paths: [path.join(src, 'ok.canvas'), path.join(src, 'okdir')] });
+        // fractal_folder の import も同じ（リンクしたフォルダのキャンバスのカード・フォルダの中のキャンバス）
+        const m = mkLinked('sec-fv');
+        put(path.join(m.linked, 'keys', 'id_rsa'), '-----BEGIN KEY-----');
+        putCanvas(path.join(m.linked, 'board.canvas'), [fileCard('f4', 'keys/id_rsa')]);
+        put(path.join(m.linked, 'kit', '.env'), 'TOKEN=dummy');
+        putCanvas(path.join(m.linked, 'kit', 'board.canvas'), [fileCard('f5', '.env')]);
+        const mb = snapshotDir(m.note);
+        for (const p of ['board.canvas', 'kit']) {
+            for (const dryRun of [true, false]) {
+                const e = await fail('fractal_folder', { noteDir: m.note, link: 'docs', dryRun, ops: [{ op: 'import', path: p }] });
+                expect(e.code, `${p} ${dryRun} → ${JSON.stringify(e).slice(0, 300)}`).toBe('INVALID');
+                expect(e.reason, p).toBe('secret-path');
+                expect(snapshotDir(m.note), p).toEqual(mb);
+            }
+        }
     });
 });

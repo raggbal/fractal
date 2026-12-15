@@ -37,12 +37,13 @@ import inAppLinkCjs from '../../../src/shared/inapp-link-utils.js';
 // @ts-ignore — UMD（webview と共用）。ノードの文字の書式の印を外す（outliner の Copy In-App Link と同じ）
 import outlinerCellCjs from '../../../src/webview/outliner-cell.js';
 import {
-    ToolError, assertInside, atomicWriteFile, checkExpectedHash, lockNote, requireAbs, requireDir, requireFile, requireNoteRoot, secretPathReason,
+    ToolError, assertInside, assertNotSecretPath, atomicWriteFile, checkExpectedHash, folderPlaceProblem, lockNote, requireAbs, requireDir, requireFile,
+    requireNoteRoot,
 } from './guard';
 import { MatchMode, Position, addNodeAt, firstLine, loadOut, pagePathOf, resolveNodeRef, saveOut } from './outdoc';
 import { NoteStructureView, TreeItem, buildTree, flattenTree, readStructure, resolveTreeItem } from './notes';
 import { MdPosition, insertBlock, resolveHeading } from './md';
-import { runWrite } from './runtime';
+import { registeredNotesProvider, runWrite } from './runtime';
 import { finish, noteRootOfNotesDir, openFm, treePlacement } from './tools-write';
 
 type Json = Record<string, unknown>;
@@ -147,7 +148,7 @@ export async function toolTreeExt(a: TreeExtArgs): Promise<Json> {
             throw new ToolError('INVALID', `unknown op: ${String(a.op)}`);
     }
     const sources = a.op === 'import' ? a.paths!.map((p) => checkImportSource(requireAbs(p, 'paths'))) : [];
-    const folderPath = a.op === 'link-folder' || a.op === 'relink-folder' ? checkLinkFolder(requireAbs(a.folderPath, 'folderPath')) : undefined;
+    const folderPath = a.op === 'link-folder' || a.op === 'relink-folder' ? await checkLinkFolder(noteDir, requireAbs(a.folderPath, 'folderPath')) : undefined;
 
     const out = await runWrite({ roots: [noteDir], dryRun: a.dryRun }, { noteDir }, async (x) => {
         const lock = checkExpectedHash(path.join(x.noteDir, 'outline.note'), a.expectedHash);
@@ -260,50 +261,17 @@ function moveItems(fm: NotesFileManager, st: NoteStructureView, a: TreeExtArgs):
 }
 
 /**
- * import の 1 つの元を確かめる（書き始める前）: あるか・秘密の置き場（~/.ssh・.env など — symlink の先も）のものでないか。フォルダは中身も
- * （画面のフォルダの取り込みと同じ上限 — 2000 ファイル・深さ 20 — の中で、隠しファイル・symlink の先も見る）。取り込みで md・HTML が写した
- * 参照の元は、写した後に確かめる（assertNoSecretSources）
+ * import の 1 つの元を確かめる（書き始める前）: あるか・秘密の置き場（~/.ssh・.env など — symlink の先も）のものでないか。一緒に写すもの
+ * （フォルダの中身・md の画像と添付・HTML の参照先・キャンバスの画像とファイルのカード）は、書く共通の口（guard の withAtomicWrites）が写す前に
+ * 1 つずつ確かめて断る（2026-12-16 見直し B — 前はここでフォルダを 1 万件まで .git も数えて歩き、その先・キャンバスのカードを見ていなかった。
+ * fractal_folder の import と同じ関数）
  */
 function checkImportSource(abs: string): string {
     let st: fs.Stats;
     try { st = fs.statSync(abs); } catch { throw new ToolError('NOT_FOUND', `paths: 見つかりません: ${abs}`, { path: abs }); }
     if (!st.isFile() && !st.isDirectory()) { throw new ToolError('INVALID', `paths: ふつうのファイルかフォルダにしてください: ${abs}`, { path: abs }); }
-    const secret = (p: string) => {
-        const r = secretPathReason(p);
-        if (r) {
-            throw new ToolError('INVALID', `paths（${p}）は秘密の置き場（${r} — 鍵・クラウドの認証・.env など）のファイルなので note に写しません。写すと note の同期・共有に乗ります。本当に入れるなら、ユーザーが Fractal の画面から自分で入れてください`,
-                { path: p, reason: 'secret-path', secret: r });
-        }
-    };
-    secret(abs);
-    if (st.isDirectory()) {
-        let count = 0;
-        const walk = (dir: string, depth: number) => {
-            if (depth > 21) { return; }   // 正典の上限（深さ 20）を越えた所は取り込まれない（registerFolderIntoTree が断る）
-            let ents: fs.Dirent[] = [];
-            try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-            for (const e of ents) {
-                if (++count > MAX_TREE_BATCH * 5) { return; }   // 数えるのは上限の内だけ（それより多いフォルダは正典が too many で断る）
-                const p = path.join(dir, e.name);
-                secret(p);
-                if (e.isDirectory()) { walk(p, depth + 1); }
-            }
-        };
-        walk(abs, 1);
-    }
+    assertNotSecretPath(abs, 'paths');
     return abs;
-}
-
-/** 正典が md・HTML の中の参照から写した元（copied）に秘密の置き場のファイルがあれば断る（写したものは runWrite が記録から消す） */
-function assertNoSecretSources(copied: readonly string[], html: HtmlAssetOutcome[]): void {
-    const all = [...copied, ...html.flatMap((h) => (h.result && Array.isArray(h.result.copied) ? h.result.copied : []))];
-    for (const p of all) {
-        const r = secretPathReason(p);
-        if (r) {
-            throw new ToolError('INVALID', `取り込んだ md・HTML の中から参照したファイル（${p}）は秘密の置き場（${r}）のものなので note に写しません（何も取り込んでいません）`,
-                { path: p, reason: 'secret-path', secret: r });
-        }
-    }
 }
 
 /** 運んだ HTML の結果（fractal_attach と同じ形） */
@@ -329,9 +297,7 @@ function importPaths(fm: NotesFileManager, st: NoteStructureView, a: TreeExtArgs
     const pl = treePlacement(st, { parentFolder: a.parentFolder, after: a.after, position: a.position ?? 'first', match: a.match });
     const before = new Set(Object.keys(fm.getStructure().items));
     const html: HtmlAssetOutcome[] = [];
-    const mdCopied: string[] = [];
-    const r = registerExternalDroppedUris(fm, sources.map((p) => pathToFileURL(p).href), pl.parentId, pl.index, QUIET, { htmlResults: html, mdCopied });
-    assertNoSecretSources(mdCopied, html);
+    const r = registerExternalDroppedUris(fm, sources.map((p) => pathToFileURL(p).href), pl.parentId, pl.index, QUIET, { htmlResults: html });
     if (r.failed.length > 0 || r.registered !== sources.length) {
         throw new ToolError('INVALID', `取り込めないものがありました（何も取り込んでいません）: ${r.failed.join(' / ') || '(理由不明)'}`, { failed: r.failed });
     }
@@ -341,13 +307,17 @@ function importPaths(fm: NotesFileManager, st: NoteStructureView, a: TreeExtArgs
     return { registered: r.registered, itemIds: tops, items: added, parentFolderId: pl.parentId, ...htmlField(html) };
 }
 
-/** link-folder / relink-folder の実フォルダを確かめる（書き始める前）: フォルダか・秘密の置き場でないか（fractal_folder が中に書けるようになる） */
-function checkLinkFolder(abs: string): string {
+/**
+ * link-folder / relink-folder の実フォルダを確かめる（書き始める前 — リンクすると fractal_folder が中に書けるようになる）: フォルダか・リンクして
+ * よい所か（guard の folderPlaceProblem — fractal_folder が中に書く前と同じ関数。実体のパスで比べる: note のフォルダ自身・祖先・子孫・ホームと
+ * それを含むフォルダ・秘密の置き場・~/.fractal・~/Library・ホームの直下の隠しフォルダ・システムのフォルダ・ほかのノートの中と登録したノートを
+ * 含むフォルダは断る — 2026-12-16 見直し 2 / 3 / C。画面からのリンクは今までどおり）
+ */
+async function checkLinkFolder(noteDir: string, abs: string): Promise<string> {
     requireDir(abs, 'folderPath');
-    const r = secretPathReason(abs);
-    if (r) {
-        throw new ToolError('INVALID', `folderPath（${abs}）は秘密の置き場（${r} — 鍵・クラウドの認証など）なのでリンクしません（リンクすると中のファイルを Fractal から読み書きできるようになります）。本当にリンクするなら、ユーザーが Fractal の画面から自分でしてください`,
-            { path: abs, reason: 'secret-path', secret: r });
+    const problem = await folderPlaceProblem(abs, { use: 'link', noteDir, registeredNotes: registeredNotesProvider() });
+    if (problem) {
+        throw new ToolError(problem.code === 'NOT_FOUND' ? 'NOT_FOUND' : 'INVALID', `folderPath: ${problem.message}`, { path: abs, reason: problem.reason });
     }
     return abs;
 }

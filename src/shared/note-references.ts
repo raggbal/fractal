@@ -38,6 +38,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { SYNC_TMP_NAME_RE } from './atomic-write';
 import { resolvePagesDir, resolveMdFilePath, resolveMdFilesDir, LEGACY_MD_DIR } from './flat-layout';
 import { collectHtmlAssetClosure, createHtmlWalkCache, isHtmlFileName, isCssFileName } from './html-asset-transfer';
 import type { HtmlWalkCache } from './html-asset-transfer';
@@ -739,8 +740,9 @@ class Census implements NoteReferenceCensus {
                     this.walkManaged(abs, folded === 'images' ? 'images' : 'files', 0);
                 } else if (e.name.startsWith('.')) {
                     this.excluded.push({ kind: 'hidden', absPath: abs });
-                    // 候補にはしないが、そこの文書が note の画像・添付を指していれば数える（下のユーザーのフォルダと同じ。.git の中は文書ではない）
-                    if (e.name !== '.git') { this.findDocsIn(abs, 1); }
+                    // 候補にはしないが、そこの文書が note の画像・添付を指していれば数える（下のユーザーのフォルダと同じ。.git の中は文書ではない。
+                    // 同期・plugin の一時の名前 .fractal-sync-<16 進>.tmp — 受け取りの途中・ゴミ箱へ移す前の保留 — も文書の置き場ではない）
+                    if (e.name !== '.git' && !SYNC_TMP_NAME_RE.test(e.name)) { this.findDocsIn(abs, 1); }
                 } else if (e.name === 'node_modules') {
                     this.excluded.push({ kind: 'not-managed', absPath: abs });
                 } else if (fs.existsSync(path.join(abs, 'outline.note')) || fs.existsSync(path.join(abs, '.note'))) {

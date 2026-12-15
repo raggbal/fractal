@@ -15,13 +15,13 @@
 
 | op | 欄 | 画面で同じこと |
 |---|---|---|
-| `add` | `note`（ノートのフォルダの絶対パス）・`before`（このノートの前に）・`position: first` | Notes の一覧の Add Existing Note Folder…（末尾）。もうあれば何もしない（`already: true`）。outline.note の無いフォルダは Fractal で開くと新しいノートとして始まる |
+| `add` | `note`（ノートのフォルダの絶対パス）・`before`（このノートの前に）・`position: first` | Notes の一覧の Add Existing Note Folder…（末尾）。実体のパス（大文字小文字・Unicode の書き方もディスクのとおり）で足す。もうあれば足さない（`already: true` — `before` / `position` があれば置き場だけ動かす: `moved`）。outline.note の無いフォルダは Fractal で開くと新しいノートとして始まる |
 | `remove` | `note` | Remove（一覧から外すだけ。フォルダは消さない） |
 | `move` | `notes`（並べ替えるノート — 1 つ以上）・`before` / `position: first`（無ければ末尾） | 一覧のドラッグ & ドロップ |
 | `sync` | `enabled`・`target`（`s3` / `gdrive` — 同期先をまだ持たないノートの既定）・`autoSync`・`s3Location`（`バケット` か `バケット/フォルダ` — `""` で外す） | Fractal の設定の画面（同期）。使えない S3 の置き場所は `INVALID`（画面は書かずに捨てる） |
 | `note-sync` | `note`（ノートのフォルダ）・`s3`（S3 のパス `バケット/…`）か `gdrive: null`・`expectedHash`（その outline.note の `contentHash`） | ノートの Tools タブ: S3 のパスの「保存」（Google Drive のノートは「S3 で同期する」で Drive を外してから — `s3` を渡すと Drive は外れる。Drive のファイルは消さない）/ `gdrive: null` = Google Drive の同期先を外す（S3 のパスがあればそれに戻る） |
 
-- 足さないフォルダ: ホーム・ルート・`~/.fractal` の中・秘密の置き場（`~/.ssh` など — 中のすべてが同期・共有に乗るため。足すならユーザーが画面で）
+- 足さないフォルダ（実体のパスで確かめる — 大文字小文字・NFC / NFD を変えた書き方でも同じ）: ルート・ホームとそれを含むフォルダ・`~/.fractal` の中とそれを含むフォルダ・秘密の置き場（`~/.ssh` など）の中とそれを含むフォルダ（中のすべてが同期・共有に乗るため。足すならユーザーが画面で）
 - 返り値: `results`（op ごと）・`fractal`（`path`・`notes`・`sync`・`contentHash`）・`changed` / `created`・`registerHint`（作った一覧を画面の Fractal List に出すには Fractal で「Add existing .fractal…」— 登録は VS Code・デスクトップ版の中の保存場所で、plugin からは書けない）
 - **新しい同期先は、この PC で一度手で同期するまで自動では同期しない**: 同期の基準は「ノートと同期先の組」ごと（`~/.fractal/sync-base` — plugin は触らない）。`note-sync` で新しいパスを書いたノート・Fractal の同期先（`sync`）で同期するノートは、画面の同期のボタン・すべて同期で一度同期してから自動同期が走る（それまで「最初の同期はボタンで」）。`note-sync` の返り値の `established` = その組をこの PC でもう同期したか
 - しないこと（わけ）: 同期そのものの実行と Google Drive のフォルダにつなぐ（S3 / Google Drive のログインの情報は VS Code・デスクトップ版の中にあり、plugin から触れない）・ノートごとの自動同期の上書き（全体に従う / オン / オフ）と Fractal List への登録（その PC の保存場所 — VS Code の globalState・デスクトップ版の userData — は動いている間に外から書けない）。ユーザーに画面で頼む
@@ -40,14 +40,15 @@
 { "ops": [ { "op": "note-sync", "note": "/Users/me/notes/work", "s3": "my-bucket/Fractal/work", "expectedHash": "<outline.note の contentHash>" } ] }
 ```
 
-`fractal_list_notes` の各ノートの `sync`: `location`（ノートの同期先 — outline.note の `s3BucketPath` / `googleDriveFolder`）・`established`・`fractals`（このノートを含む一覧とその `sync`）・`effective`（実効の同期先: `note` = ノートの同期先 / `fractal` = 一覧の同期先 — 最初の手動の同期でノートに書かれる / `none` / `ambiguous` = 2 つ以上の一覧に入っている — 画面は Notes に出している一覧の設定を使う）。
+`fractal_list_notes` の各ノートの `sync`: `location`（ノートの同期先 — outline.note の `s3BucketPath` / `googleDriveFolder`。`fractal_get` の `sync.location` と同じ形: `{ kind: "s3", bucketPath, uri }`（空のパスは `empty: true`）/ `{ kind: "gdrive", folder }` / `{ kind: "none", googleDriveFolderCleared: true }`（Google Drive を外した）/ `null`）・`established`・`fractals`（このノートを含む一覧とその `sync`・`registered` = 画面の Fractal List に登録した一覧か）・`effective`（実効の同期先 — 画面の Fractal List に登録した一覧だけから決める。登録していない一覧の設定は画面も使わない: `note` = ノートの同期先 / `fractal` = 一覧の同期先 — 最初の手動の同期でノートに書かれる / `none` / `ambiguous` = 登録した 2 つ以上の一覧に入っている — 画面は Notes に出している一覧の設定を使う）。
 
 ## リンクしたフォルダ（folderLink の先）と fractal_folder
 
 - リンクしたフォルダ = note のツリーに登録した folderLink（`fractal_get` の note のツリーの `type: "folderLink"`・`absPath` = リンク先）。画面ではフォルダビューで開く実フォルダ
 - 対象は `noteDir`（note のフォルダ）+ `link`（folderLink の項目の id / タイトル / リンク先の絶対パス）。`expectedHash` = `noteDir` の outline.note の `contentHash`（リンクの登録が読んだときのままか）。`path`・`to`・`parent` はリンクしたフォルダからの相対パス（`a/b.md`。`""` = フォルダそのもの）か、その中の絶対パス
-- **書くのはリンクしたフォルダの中だけ**。画面のフォルダビューに出るものだけを扱う: 外・`..`・symlink（途中も — たどらない）は `OUTSIDE_NOTES`、隠しファイル（`.` で始まる — 画面で「隠しファイルを表示」にしていないとき）は `INVALID`。リンク先が note 自身・その中・それを含むフォルダなら書かない
-- 消すのはいつも OS のゴミ箱（完全には消さない）。途中で失敗したら書いたものを戻す（ゴミ箱へ移したものはゴミ箱に残る — `trashed`）
+- **書くのはリンクしたフォルダの中だけ**。画面のフォルダビューに出るものだけを扱う: 外・`..`・symlink（途中も — たどらない）は `OUTSIDE_NOTES`、隠しファイル（`.` で始まる — 画面で「隠しファイルを表示」にしていないとき）は `INVALID`
+- リンク先がリンクしてよい所でなければ、画面でリンクしてあっても書かない（`OUTSIDE_NOTES`）: note 自身・その中・それを含むフォルダ・ホームとそれを含むフォルダ・秘密の置き場（`~/.ssh` など）の中とそれを含むフォルダ・`~/.fractal`・`~/Library`・ホームの直下の隠しフォルダ（`~/.config`・`~/.claude` など）・システムのフォルダ（`/System`・`/usr` など）・ほかのノートの中・登録したノートを含むフォルダ。`fractal_tree` の `link-folder` / `relink-folder` も同じ確かめ（実体のパスで比べる — 大文字小文字・NFC / NFD を変えても抜けない）。**リンクを足すのは、どのフォルダかをユーザーに確かめてから**（リンクすると plugin がその中を書けるようになる）
+- 消すのはいつも OS のゴミ箱（完全には消さない）。ゴミ箱へは全部通ってから移す — 途中で失敗したら書いたもの・消すもの・動かす元は元の所に戻る（error の `trashed: []`・`trashUndone`）。全部通ったのに OS のゴミ箱へ移せなかったものは見える所に戻して `trashFailed`（`keptAt`）で知らせる
 
 | op | 欄 | 画面で同じこと |
 |---|---|---|
@@ -56,11 +57,11 @@
 | `move` | `path`・`to`（移す先のフォルダ） | フォルダビューの中のドラッグ。同じ名前があれば `-1` などの空いた名前。md・HTML は画像・添付・参照先ごと運び、元の資産はほかが使っていなければゴミ箱へ |
 | `copy` | `path`・`to`（省くと同じ所に複製） | Duplicate / Cmd+C → Cmd+V（フォルダも中身ごと。md は資産ごと） |
 | `delete` | `path`（フォルダは中身ごと） | Delete（OS のゴミ箱） |
-| `import` | `path`・`parentFolder`（ツリーの仮想フォルダの id かタイトル・`"root"`）・`after`・`position: first \| last`（既定 = ルートの先頭） | フォルダビュー → ツリーのドラッグ（複製 — リンクしたフォルダの元は残る）。md は画像・📎・subpage ごと、フォルダは中身ごと、canvas は画像ごと、HTML は参照先ごと note の images/・files/ へ。秘密の置き場（鍵の名前・`.env`・`~/.ssh` など — md から一緒に写すものも）のファイルは写さない（`INVALID`・`reason: "secret-path"`） |
+| `import` | `path`・`parentFolder`（ツリーの仮想フォルダの id かタイトル・`"root"`）・`after`・`position: first \| last`（既定 = ルートの先頭） | フォルダビュー → ツリーのドラッグ（複製 — リンクしたフォルダの元は残る）。md は画像・📎・subpage ごと、フォルダは中身ごと、canvas は画像ごと、HTML は参照先ごと note の images/・files/ へ。秘密の置き場（鍵の名前・`.env`・`~/.ssh` など）のファイルは写さない — md・HTML・キャンバスが一緒に写すもの（画像・📎・参照先・ファイルのカード）・フォルダの中身も（書く共通の口が写す前に断る — `fractal_tree` の `import` と同じ。`INVALID`・`reason: "secret-path"`） |
 
 - op の `expectedHash` = `path` のファイルの中身の `contentHash`（sha256 の先頭 16 桁 — 読んだ後に変わっていれば `CONFLICT`。フォルダには付けられない）
 - 返り値: `results`（`created` / `moved` / `copied` = できた所の `path`・`absPath`、`import` は `itemIds`・outline.note の `contentHash`）・`changed` / `created` / `removed` / `trashed`・`html` / `htmlWarning`（運べなかった参照 — ユーザーに伝える）・`warnings`（後始末で残したもの）
-- `dryRun: true` は写しの上（画像・添付は空のファイル）で同じ処理をした結果だけ。大きなフォルダ（5 万件を超える — `.git`・`node_modules` は数えない）は書けない
+- `dryRun: true` は写しの上（画像・添付は空のファイル・空のフォルダも）で同じ処理をした結果だけ。大きなフォルダ（5 万件を超える — `.git`・`node_modules`・隠しのフォルダ（「隠しファイルを表示」でないとき）は数えない）は書けない。フォルダの複製・取り込みの上限（2000 ファイル・深さ 20 — `node_modules` も数える）を超えれば dryRun でも本番でも `INVALID`（`reason: "too_many_files"` / `"too_deep"`）
 - 上限: ops 100・名前 255 字・フォルダの複製 / 取り込みは画面と同じ件数・深さまで
 
 例:
@@ -74,4 +75,4 @@
 
 ## エラーの code
 
-`CONFLICT`（読んだ後に変わった — 読み直す）/ `NOT_FOUND`（無い一覧・ノート・項目）/ `OUTSIDE_NOTES`（書けない所 — `~/.fractal` の外の一覧・リンクしたフォルダの外・symlink）/ `READ_ONLY`（読み取り専用の一覧）/ `INVALID`（引数・壊れた一覧・使えない S3 のパス・隠しファイル・秘密の置き場）/ `TRASH_UNAVAILABLE`（ゴミ箱が使えない — 消さない）。どれも `error.opIndex` にどの op か。
+`CONFLICT`（読んだ後に変わった — `expectedHash` が違う・この呼び出しが読んでから書くまでの間に画面・同期が書いた。読み直す）/ `NOT_FOUND`（無い一覧・ノート・項目）/ `OUTSIDE_NOTES`（書けない所 — `~/.fractal` の外の一覧・リンクしたフォルダの外・symlink）/ `READ_ONLY`（読み取り専用の一覧）/ `INVALID`（引数・壊れた一覧・使えない S3 のパス・隠しファイル・秘密の置き場）/ `TRASH_UNAVAILABLE`（ゴミ箱が使えない — 消さない）。どれも `error.opIndex` にどの op か。

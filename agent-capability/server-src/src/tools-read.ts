@@ -25,6 +25,7 @@ import { runDoctor, statusOf } from './doctor';
 import { attachNodeMindmap, mindmapView } from './tools-outliner';
 // spec 20261216-0102-mcp-remaining-parity D7: note の同期先（outline.note の S3 / Google Drive — 読むだけ。正典 note-sync-location）
 import { syncLocationOfStructure } from '../../../src/note-sync-location';
+import { syncLocationView } from './tools-notes';
 
 type Json = Record<string, unknown>;
 
@@ -416,9 +417,9 @@ function noteExtras(s: ReturnType<typeof readStructure>): Json {
     return {
         noteTitleSet: typeof raw.noteTitle === 'string' && !!raw.noteTitle.trim(),
         favorites: s.favorites.filter((id) => shown.has(id)),
-        // 同期先は fractal_list_notes と同じ形（sync.location — list_notes は established・fractals・effective も足す — tools-notes の noteSyncResolver）
-        sync: { location: loc ? (loc.kind === 'gdrive' ? { kind: 'gdrive', folder: { id: loc.folder.id, name: loc.folder.name } } : { kind: 's3', bucketPath: loc.bucketPath })
-            : (raw.googleDriveFolder === null ? { kind: 'none', googleDriveFolderCleared: true } : null) },
+        // 同期先は fractal_list_notes と同じ形（同じ関数 syncLocationView — S3 は uri・空のパスは empty・Drive を外したら kind: 'none'。
+        // list_notes は established・fractals・effective も足す — tools-notes の noteSyncResolver。2026-12-16 見直し 8）
+        sync: { location: syncLocationView(loc, raw) },
     };
 }
 

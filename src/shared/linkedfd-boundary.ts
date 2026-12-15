@@ -70,20 +70,26 @@ export function linkedfdRootOf(roots: string[], absPath: string): string | null 
  * 断る（symlink 経由も realpath で捕まえる）。フォルダでない・読めないは 'invalid'。できれば null。
  * spec 20261216-0102-mcp-remaining-parity D3: NotesFileManager.guardFolderSelection（画面の追加・付け替え）と MCP の fractal_folder
  * （登録してあるリンクの先を書ける所にする前の確かめ）が同じ関数を使う。既存の folder link との重複は guardFolderSelection が見る（台帳が要る）
+ * 2026-12-16 見直し 2: 実体のパスは realpath.native（JS の realpathSync は大文字小文字・Unicode の書き方を渡したままにする — macOS で
+ * `/…/NOTES` と書けば note のフォルダの祖先でないことになっていた）。比べるのも大文字小文字・NFC / NFD を畳んで（macOS・Windows）。ルート
+ * （`/`）は全部の祖先
  */
 export function folderLinkPlacementProblem(mainFolderPath: string, selectedPath: string): 'invalid' | 'self' | 'ancestor' | 'descendant' | null {
     let real: string;
     let mainReal: string;
     try {
-        real = fs.realpathSync(selectedPath);
+        real = fs.realpathSync.native(selectedPath);
         if (!fs.statSync(real).isDirectory()) { return 'invalid'; }
-        mainReal = fs.realpathSync(mainFolderPath);
+        mainReal = fs.realpathSync.native(mainFolderPath);
     } catch {
         return 'invalid';
     }
-    if (real === mainReal) { return 'self'; }
-    if (mainReal.startsWith(real + path.sep)) { return 'ancestor'; }
-    if (real.startsWith(mainReal + path.sep)) { return 'descendant'; }
+    const fold = (p: string) => (process.platform === 'darwin' || process.platform === 'win32' ? p.normalize('NFC').toLowerCase() : p);
+    const a = fold(real), m = fold(mainReal);
+    const under = (root: string, p: string) => p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+    if (a === m) { return 'self'; }
+    if (under(a, m)) { return 'ancestor'; }
+    if (under(m, a)) { return 'descendant'; }
     return null;
 }
 

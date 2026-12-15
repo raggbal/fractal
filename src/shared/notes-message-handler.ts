@@ -7436,9 +7436,7 @@ function registerExternalFileIntoTree(
     fsPath: string,
     parentId: string | null,
     index: number,
-    htmlResults: HtmlAssetOutcome[],
-    // spec 20261216-0102-mcp-remaining-parity: md が写した参照の元（report.copied）を足す受け皿（MCP が秘密の置き場のファイルを確かめる）
-    mdCopied?: string[]
+    htmlResults: HtmlAssetOutcome[]
 ): boolean {
     const name = path.basename(fsPath);
     if (/\.md$/i.test(name)) {
@@ -7449,7 +7447,6 @@ function registerExternalFileIntoTree(
         // 名前は今までの registerMarkdownFile と同じ新しい id（<id>.md。元の名前だと .out の id と重なると登録できない）
         const r = transferMdWithAssets(fsPath, makeTransferCoords(mdCoords(fsPath), noteCoords(fileManager.getMainFolderPath())),
             `${NotesFileManager.generateOutlineId()}.md`, { htmlResults, report });
-        if (mdCopied) { mdCopied.push(...report.copied); }
         const outside = mdOwnOutsideOutcome(name, report, htmlResults.slice(htmlBefore));
         if (outside) { htmlResults.push(outside); }
         return fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, parentId, index);
@@ -7561,9 +7558,7 @@ export function registerFolderIntoTree(
     parentId: string | null,
     index: number,
     out?: FolderRegisterOutcome,
-    htmlResults?: HtmlAssetOutcome[],
-    // spec 20261216-0102-mcp-remaining-parity: md が写した参照の元を足す受け皿（MCP が秘密の置き場のファイルを確かめる）
-    mdCopied?: string[]
+    htmlResults?: HtmlAssetOutcome[]
 ): number {
     const verdict = checkFolderRegisterLimits(dirAbs);
     if (verdict !== 'ok') {
@@ -7571,7 +7566,7 @@ export function registerFolderIntoTree(
         console.warn('[Notes] registerFolderIntoTree aborted (%s): %s', verdict, dirAbs);
         return 0;
     }
-    return registerFolderIntoTreeAt(fileManager, dirAbs, parentId, index, 1, out, dirAbs, treeFolderHtmlPlan(dirAbs), htmlResults, mdCopied);
+    return registerFolderIntoTreeAt(fileManager, dirAbs, parentId, index, 1, out, dirAbs, treeFolderHtmlPlan(dirAbs), htmlResults);
 }
 
 /** 裁定 R37: 上限超過の理由チャネル（i18n key は Import folder と共用 = `importFolderTooMany`） */
@@ -7614,9 +7609,7 @@ function registerFolderIntoTreeAt(
     srcRoot: string = dirAbs,
     /** spec 20261119-1746 D9: HTML の closure（別の項目にしないファイル・フォルダ） */
     plan: TreeFolderHtmlPlan = { closure: new Set(), closureOnlyDirs: new Set() },
-    htmlResults?: HtmlAssetOutcome[],
-    /** spec 20261216-0102-mcp-remaining-parity: md が写した参照の元を足す受け皿 */
-    mdCopied?: string[]
+    htmlResults?: HtmlAssetOutcome[]
 ): number {
     if (depth > FOLDER_IMPORT_MAX_DEPTH) {
         if (out) { out.limit = 'too_deep'; }
@@ -7645,7 +7638,7 @@ function registerFolderIntoTreeAt(
         const n = d.name;
         if (d.isDirectory()) {
             if (plan.closureOnlyDirs.has(path.resolve(abs))) { continue; }   // D9: 中身は全部 HTML の参照先（HTML と一緒に運ぶ）
-            const sub = registerFolderIntoTreeAt(fileManager, abs, folderId, cursor, depth + 1, out, srcRoot, plan, htmlResults, mdCopied);
+            const sub = registerFolderIntoTreeAt(fileManager, abs, folderId, cursor, depth + 1, out, srcRoot, plan, htmlResults);
             if (sub > 0) { made += sub; cursor++; }
             continue;
         }
@@ -7660,13 +7653,11 @@ function registerFolderIntoTreeAt(
                 // 探索根は**落としたフォルダ自身**（`srcRoot`）= それより外は複製せずリンク原文を温存する。
                 const content = fs.readFileSync(abs, 'utf8');
                 const title = extractFirstH1(content) || n.replace(/\.md$/i, '');
-                const mdReport: MdPasteAssetReport | undefined = mdCopied ? { copied: [], copyFailed: [], skipped: [] } : undefined;
                 const r = transferMdWithAssets(
                     abs,
                     makeTransferCoords(mdCoords(abs), noteCoords(fileManager.getMainFolderPath())),
                     undefined,
-                    { extraSourceRoots: [srcRoot], htmlResults, report: mdReport });
-                if (mdCopied && mdReport) { mdCopied.push(...mdReport.copied); }
+                    { extraSourceRoots: [srcRoot], htmlResults });
                 fileManager.registerExistingMdFile(path.basename(r.newName, '.md'), title, folderId, cursor);
             } else if (isCanvasFilePath(n)) {
                 // spec 20261201-1713-canvas: md と同じく canvas の項目に（画像は note の images/ へ写して src を書き換える。
@@ -7795,8 +7786,9 @@ export function registerExternalDroppedUris(
     index: number,
     sender: NotesSender,
     // spec 20261216-0102-mcp-remaining-parity: htmlResults = 運んだ HTML（と md が外を指して運ばなかった参照）の結果の受け皿（渡せば知らせない —
-    // MCP が返り値で知らせる）・mdCopied = md が写した参照の元（MCP が秘密の置き場のファイルを確かめる）。無ければ前と同じ
-    opts?: { htmlResults?: HtmlAssetOutcome[]; mdCopied?: string[] }
+    // MCP が返り値で知らせる）。無ければ前と同じ。秘密の置き場のファイルは MCP の書く共通の口が写す前に断る（ここは画面と同じ動き —
+    // 前は MCP だけ md の report を付け、画像を写せなかったときのリンクの書き換えが画面と違った。2026-12-16 見直し 13 / B）
+    opts?: { htmlResults?: HtmlAssetOutcome[] }
 ): { registered: number; failed: string[] } {
     if (!Array.isArray(uris) || uris.length === 0) { return { registered: 0, failed: [] }; }
     let registered = 0;
@@ -7819,7 +7811,7 @@ export function registerExternalDroppedUris(
                 // 2026-09-05 R27: フォルダ → tree フォルダ + 中身（md / file）を再帰登録
                 // 裁定 R37: 上限超過（2000 件 / 深さ 20）は 0 件中断 → 理由を failed[] に載せる（provider が表示）
                 const outcome: FolderRegisterOutcome = {};
-                const made = registerFolderIntoTree(fileManager, fsPath, parentId, index + registered, outcome, htmlResults, opts?.mdCopied);
+                const made = registerFolderIntoTree(fileManager, fsPath, parentId, index + registered, outcome, htmlResults);
                 if (made > 0) { registered++; } else if (outcome.limit === 'too_many') {
                     failed.push(`${path.basename(fsPath)} (too many files: limit ${FOLDER_IMPORT_MAX_FILES})`);
                 } else if (outcome.limit === 'too_deep') {
@@ -7829,7 +7821,7 @@ export function registerExternalDroppedUris(
             }
             if (!fs.statSync(fsPath).isFile()) { failed.push(`${path.basename(fsPath)} (unsupported entry)`); continue; }
             // spec 20261119-1746 T2: 場所が分かるので HTML は参照先ごと、md（D3）は画像・📎・subpage ごと
-            if (registerExternalFileIntoTree(fileManager, fsPath, parentId, index + registered, htmlResults, opts?.mdCopied)) {
+            if (registerExternalFileIntoTree(fileManager, fsPath, parentId, index + registered, htmlResults)) {
                 registered++;
             } else {
                 failed.push(`${path.basename(fsPath)} (read error)`);

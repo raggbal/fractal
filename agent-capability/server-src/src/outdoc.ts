@@ -11,7 +11,7 @@ import OutlinerModelCjs from '../../../src/webview/outliner-model.js';
 // @ts-ignore — CJS の素の JS（webview と共用。module.exports = OutlinerGantt）。依存関係の読み方の正典（fractal_get のノードの gantt.deps）
 import OutlinerGanttCjs from '../../../src/webview/outliner-gantt.js';
 import { resolvePagesDir, resolveImagesDir, resolveFilesDir } from '../../../src/shared/flat-layout';
-import { ToolError, atomicWriteFile, hashOfFile } from './guard';
+import { ToolError, atomicWriteFile, hashOfBuffer } from './guard';
 
 export interface OutNode {
     id: string;
@@ -64,11 +64,17 @@ export interface LoadedOut {
     original: Record<string, any>;
     model: OutlinerModel;
     contentHash: string | null;
+    /**
+     * 読み込んだときの中身の hash（saveOut が書く直前に disk と比べる — 違えば CONFLICT。2026-12-16 見直し A: 読んでから書くまでの間に
+     * 画面が保存した .out を上書きしない。その間にこの呼び出しが自分で書いた中身なら通す）
+     */
+    baseHash?: string;
 }
 
 export function loadOut(absPath: string): LoadedOut {
-    let raw: string;
-    try { raw = fs.readFileSync(absPath, 'utf8'); } catch { throw new ToolError('NOT_FOUND', `.out が見つかりません: ${absPath}`, { absPath }); }
+    let buf: Buffer;
+    try { buf = fs.readFileSync(absPath); } catch { throw new ToolError('NOT_FOUND', `.out が見つかりません: ${absPath}`, { absPath }); }
+    const raw = buf.toString('utf8');
     let original: Record<string, any>;
     try { original = JSON.parse(raw); } catch (e: any) {
         throw new ToolError('INVALID', `.out が JSON として読めません（${e?.message}）。手で直すか Fractal で開き直してください: ${absPath}`, { absPath });
@@ -78,7 +84,8 @@ export function loadOut(absPath: string): LoadedOut {
     original.rootIds = original.rootIds || [];
     // Model は渡した data を共有するので、元を残すため複製してから渡す
     const model = new Model(JSON.parse(JSON.stringify(original)));
-    return { absPath, noteDir: path.dirname(absPath), original, model, contentHash: hashOfFile(absPath) };
+    const h = hashOfBuffer(buf);
+    return { absPath, noteDir: path.dirname(absPath), original, model, contentHash: h, baseHash: h };
 }
 
 /**
@@ -101,7 +108,7 @@ export function serializeOut(model: OutlinerModel, original: Record<string, any>
 }
 
 export function saveOut(doc: LoadedOut): void {
-    atomicWriteFile(doc.absPath, serializeOut(doc.model, doc.original));
+    atomicWriteFile(doc.absPath, serializeOut(doc.model, doc.original), 'utf8', { baseHash: doc.baseHash });
 }
 
 // ─── dir 解決（正典 flat-layout） ──────────────────────

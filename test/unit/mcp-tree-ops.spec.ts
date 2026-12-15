@@ -1275,11 +1275,13 @@ test.describe('MRP-AC-7 新しい op の書き込みの決まり（fractal_canva
         expect(g.favorites).toEqual(screen.favs);
         expect(g.noteTitle).toBe(screen.title);
         expect(g.noteTitleSet).toBe(true);
-        expect(g.sync).toEqual({ location: { kind: 's3', bucketPath: 'my-bucket/notes' } });
+        // 2026-12-16 見直し 8: fractal_get の sync.location は fractal_list_notes と同じ形（S3 は uri も — 同じ関数 syncLocationView）
+        expect(g.sync).toEqual({ location: { kind: 's3', bucketPath: 'my-bucket/notes', uri: 's3://my-bucket/notes/' } });
 
         const ln = await ok('fractal_list_notes', { folders: [f.dir] });
         const note = ln.notes[0];
-        expect(note).toMatchObject({ noteTitle: '仕事ノート', noteTitleSet: true, favorites: ['c1', 'm1'], sync: { location: { kind: 's3', bucketPath: 'my-bucket/notes' } } });
+        expect(note).toMatchObject({ noteTitle: '仕事ノート', noteTitleSet: true, favorites: ['c1', 'm1'], sync: { location: { kind: 's3', bucketPath: 'my-bucket/notes', uri: 's3://my-bucket/notes/' } } });
+        expect(note.sync.location, 'fractal_get と fractal_list_notes の同期先は同じ形').toEqual(g.sync.location);
         const lRows: Record<string, string | null> = {};
         const lFolders: Record<string, { color: string | null; collapsed: boolean }> = {};
         for (const it of note.items) {

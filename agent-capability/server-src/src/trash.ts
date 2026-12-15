@@ -13,7 +13,18 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { ToolError } from './guard';
+
+/**
+ * 試験のゴミ箱（FRACTAL_TRASH_DIR）が使う fs は、読み込んだときのもの（書き込みの記録 — guard の withAtomicWrites が差し替える前）。本物の
+ * OS のゴミ箱（別のプロセス）と同じく、ゴミ箱へ移したことは記録に載らない・失敗しても戻らない（2026-12-16 見直し 1: 前は試験のゴミ箱だけ
+ * 記録に載り、途中で失敗すると戻っていた — 本物では戻らないのに試験が通っていた）
+ */
+const rawFs = (() => {
+    const m = createRequire(import.meta.url)('fs') as typeof fs;
+    return { renameSync: m.renameSync, cpSync: m.cpSync, rmSync: m.rmSync, mkdirSync: m.mkdirSync };
+})();
 
 const TIMEOUT_MS = 30_000;
 
@@ -40,15 +51,15 @@ function moveIntoDir(dir: string): Backend {
     return {
         name: `dir:${dir}`,
         trash: async (absPath: string) => {
-            fs.mkdirSync(dir, { recursive: true });
+            rawFs.mkdirSync(dir, { recursive: true });
             let dest = path.join(dir, `${Date.now().toString(36)}-${path.basename(absPath)}`);
             for (let i = 1; fs.existsSync(dest); i++) { dest = path.join(dir, `${Date.now().toString(36)}-${i}-${path.basename(absPath)}`); }
             try {
-                fs.renameSync(absPath, dest);
+                rawFs.renameSync(absPath, dest);
             } catch (e: any) {
                 if (e && e.code === 'EXDEV') {
-                    fs.cpSync(absPath, dest, { recursive: true });
-                    fs.rmSync(absPath, { recursive: true, force: true });
+                    rawFs.cpSync(absPath, dest, { recursive: true });
+                    rawFs.rmSync(absPath, { recursive: true, force: true });
                 } else { throw e; }
             }
         },

@@ -16,6 +16,13 @@ import * as path from 'path';
 /** writeFileAtomicSync が作る tmp の名前（同期・後始末で飛ばす） */
 export const TMP_NAME_RE = /^\..+\.tmp-\d+-[0-9a-z]+$/;
 
+/**
+ * 同期・plugin の一時の名前（隠しの `.fractal-sync-<16 進>.tmp`）: 同期が書きかけたファイル・Local Delete & Download の受け取りのフォルダ
+ * （sync-engine の SYNC_TMP_RE — 中身ごと同期しない）と、plugin（MCP）がゴミ箱へ移す前に置く保留の名前（2026-12-16 見直し 1 — 全部通ってから
+ * OS のゴミ箱へ）。後始末の数え方（note-references の census）も、note の直下のこの名前のフォルダは文書の置き場として読まない
+ */
+export const SYNC_TMP_NAME_RE = /^\.fractal-sync-[0-9a-f]+\.tmp$/;
+
 function fsyncPath(p: string, flags: string): void {
     let fd: number | null = null;
     try {
