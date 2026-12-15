@@ -812,6 +812,10 @@
     user-select: none;
     -webkit-user-select: none;
 }
+/* 浮くパネルは狭い面（Notes の側のパネルなど）では折り返す（ヘッダーの toolbar と同じ — 右のボタンが切れない。2026-12-15: 揃える・等間隔で
+   複数を選んだときのボタンが増えた）。幅は中身の幅（置く所に関わらない — positionFloatPanel が測ってから置く）で、上限は viewport の幅
+   （positionFloatPanel の max-width） */
+.canvas-float-panel { flex-wrap: wrap; width: max-content; }
 /* 横のメニューはメニュー（右クリックの縦のメニュー — .canvas-context-menu — と同じ高さ・横に並べる。縦のメニューの幅・高さの決まりは外す） */
 .canvas-context-menu.canvas-context-menu--bar {
     z-index: var(--fr-z-popup, 400);

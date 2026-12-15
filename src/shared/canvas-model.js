@@ -4777,14 +4777,15 @@
     /**
      * 動かす線（canvas.js の movingEdgeIds の中身 — spec 20261207-1140-canvas-lines）: edgeIds（選んだ線）のうち点の端を持つもの + 選んだ
      * フレーム（itemIds のうちのフレーム）の中に全体が収まっている自由な線（画面に描く形 — edgeGeometries の visibleOnly。非表示・ロックの
-     * レイヤーの線は入れない）。動くのは点の端だけ（付いた端は item に付いたまま — item と一緒に動く）
+     * レイヤーの線は入れない）。動くのは点の端だけ（付いた端は item に付いたまま — item と一緒に動く）。geoms = 今の中身の edgeGeometries
+     * （visibleOnly — 揃える・等間隔でまとまりごとに呼ぶとき、1 回だけ求めて渡す。省けばここで求める）
      */
-    function movingEdgeIds(canvas, itemIds, edgeIds) {
+    function movingEdgeIds(canvas, itemIds, edgeIds, geoms) {
         var set = {}, es = toSet(edgeIds || []), is = toSet(itemIds || []);
         canvas.edges.filter(function (e) { return es[e.id]; }).filter(function (e) { return edgeHasFreeEnd(e); }).forEach(function (e) { set[e.id] = true; });
         var frames = canvas.items.filter(function (f) { return is[f.id] && f.type === 'frame'; });
         if (frames.length) {
-            var geoms = edgeGeometries(canvas, { visibleOnly: true });
+            geoms = geoms || edgeGeometries(canvas, { visibleOnly: true });
             frames.forEach(function (f) {
                 pickableIds(canvas, freeEdgesInRect(canvas, { x: f.x, y: f.y, w: f.w, h: f.h }, geoms), true).forEach(function (id) { set[id] = true; });
             });
@@ -4794,7 +4795,7 @@
 
     // ── 画面の操作の手順（spec 20261215-1541-mcp-canvas-write D1 / ADR-0022 — 2026-12-15 の 2 回目の切り出し）──
     //   canvas.js の操作（置く・矢印キー / ドラッグで動かす・大きさを変える・消す・写す・重なり順・レイヤーへ移す・レイヤーの一覧・アイコンを
-    //   フレームに・画像の大きさ）のうち doc を変える部分。画面（canvas.js — DOM・選択・知らせ・undo・保存は画面に残す）も MCP の fractal_canvas
+    //   フレームに・画像の大きさ・揃える・等間隔）のうち doc を変える部分。画面（canvas.js — DOM・選択・知らせ・undo・保存は画面に残す）も MCP の fractal_canvas
     //   （引数を読んでここを呼ぶだけ）も同じ関数を通す（写さない — L-20261027-mcp-mirror-drift。前は fractal_canvas が正典の関数の呼び出しの
     //   並びを自分で持っていた）。1 歩にまとめるもの（置く・消す・写す・重なり順・レイヤー・アイコン）は呼ぶ側が applyChange（画面は change）の
     //   中で呼ぶ。動かす・大きさを変えるは、画面ではドラッグ・押し続けの途中に何度も呼ぶ（begin* が始めた所を持ち、そこから決め直す）。
@@ -5127,6 +5128,164 @@
             return !!iconToFrame(canvas, id, hex ? { color: hex } : null);
         });
         return (ids || []).filter(function (id) { return done.indexOf(id) >= 0; });
+    }
+
+    // 揃える・等間隔（2026-12-15 ユーザー依頼 — 複数を選んだときの浮くパネル: canvas.js の alignSelection / distributeSelection、MCP の align /
+    // distribute の 1 歩の中身。呼ぶ側の applyChange の中で呼ぶ）: 基準は選んだもの全体の範囲（PowerPoint・draw.io と同じ）。揃えるまとまり
+    // （arrangeUnits）ごとに同じだけ動かす — フレームは中に収まっているものごと・生存線は点線の上の実行中の箱ごと（今の「動かす」と同じ
+    // movingItemIds / movingEdgeIds — 選んでいない中身は選べるものだけ）、フレームとその中身を一緒に選んだらフレームごと 1 つ。線に付いた端・曲がり点は
+    // 動かすのと同じく決め直す（settleLineEnds — 線は付いていく）。動く分は整数（画面のドラッグ・矢印キーと同じ — 真ん中にそろえたずれは 0.5px まで・
+    // 等間隔の隙間の違いは 1px まで）。画面は今の選択（選べるものだけ）、MCP は渡された ids（非表示・ロックのレイヤーのものも — ユーザー確認 2026-12-15）
+
+    /** 揃える辺（左・左右中央・右・上・上下中央・下 — 浮くパネルの並び。MCP の align の edge） */
+    var ALIGN_EDGES = ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'];
+    /** 等間隔にする向き（左右・上下 — MCP の distribute の axis） */
+    var DISTRIBUTE_AXES = ['horizontal', 'vertical'];
+    /** 揃えるのに要るまとまりの数（2 つから）と、等間隔に要る数（3 つから — 両端の 2 つは動かさない） */
+    var ALIGN_MIN_UNITS = 2;
+    var DISTRIBUTE_MIN_UNITS = 3;
+
+    /**
+     * 揃える・等間隔にするまとまり: ids（在るもの — 同じ id は 1 つ）を、ほかの選んだ item が一緒に動かすもの（選んだフレームの中に収まっている item —
+     * 入れ子のフレームの中も・選んだ生存線の点線の上の実行中の箱）はそのまとまりに入れて分ける。先頭（揃える箱 — 入れ子なら外のフレーム）は運ぶもの
+     * から選ぶ: フレームは面積の大きい方から → 生存線 → ほか（同じなら canvas.items の並び — ids の並びによらない）。選んだ item が 2 つの
+     * まとまりのどちらにも入る（一部だけ重なる 2 つのフレームの重なりの中）ときは先のまとまりへ。
+     * [{ id: 先頭の id, index: 先頭の canvas.items の位置, box: { x, y, w, h }（先頭の箱 — 揃える基準）, members: まとまりの選んだ item の id }]
+     * （一緒に動かす選んでいない中身・フレームの中の自由な線は arrangeMoving）。canvas は変えない（読み取り専用の中身でも投げない — 画面はボタンを
+     * 出すかをこれで決める）
+     */
+    function arrangeUnits(canvas, ids) {
+        var items = (canvas && canvas.items) || [], pos = Object.create(null), sel = Object.create(null), list = [];
+        items.forEach(function (it, i) { if (it && pos[it.id] === undefined) { pos[it.id] = i; } });
+        (ids || []).forEach(function (id) {
+            if (pos[id] === undefined || sel[id]) { return; }
+            sel[id] = true;
+            list.push(items[pos[id]]);
+        });
+        var rank = function (it) { return it.type === 'frame' ? 0 : (isLifeline(it) ? 1 : 2); };
+        var area = function (it) { return Math.max(0, num(it.w, 0)) * Math.max(0, num(it.h, 0)); };
+        list.sort(function (a, b) { return (rank(a) - rank(b)) || (rank(a) === 0 ? area(b) - area(a) : 0) || (pos[a.id] - pos[b.id]); });
+        var taken = Object.create(null), units = [];
+        list.forEach(function (head) {
+            if (taken[head.id]) { return; }
+            var members = [head.id];
+            taken[head.id] = true;
+            for (var k = 0; k < members.length; k++) {
+                // 選んだものは非表示・ロックのレイヤーのものも入れる（MCP の ids — 画面は選べるものだけを選ぶ）。選んでいない中身は arrangeMoving
+                var m = items[pos[members[k]]];
+                var carried = m.type === 'frame' ? itemsInRect(canvas, { x: m.x, y: m.y, w: m.w, h: m.h }, true) : (isLifeline(m) ? lifelineActivationIds(canvas, m.id) : []);
+                carried.forEach(function (cid) { if (sel[cid] && !taken[cid]) { taken[cid] = true; members.push(cid); } });
+            }
+            units.push({ id: head.id, index: pos[head.id], box: { x: num(head.x, 0), y: num(head.y, 0), w: Math.max(0, num(head.w, 0)), h: Math.max(0, num(head.h, 0)) }, members: members });
+        });
+        return units;
+    }
+
+    /**
+     * まとまり（arrangeUnits）ごとに一緒に動かすもの（今の「動かす」と同じ: items = movingItemIds（まとまりの選んだもの + 選んだフレームの中に
+     * 収まっている選べるもの・生存線の点線の上の選べる実行中の箱）、edges = movingEdgeIds（選んだフレームの中に収まっている自由な線））を u.items /
+     * u.edges に入れる。前のまとまりに入ったものは入れない（同じものを 2 回動かさない）。どれも動かす前の中身で決める（線の形は 1 回だけ求める）
+     */
+    function arrangeMoving(canvas, units) {
+        var takenItems = Object.create(null), takenEdges = Object.create(null), frames = Object.create(null), geoms = null;
+        canvas.items.forEach(function (it) { if (it && it.type === 'frame') { frames[it.id] = true; } });
+        var fresh = function (taken) { return function (id) { if (taken[id]) { return false; } taken[id] = true; return true; }; };
+        units.forEach(function (u) {
+            u.items = movingItemIds(canvas, u.members).filter(fresh(takenItems));
+            var framed = u.members.some(function (id) { return frames[id]; });
+            if (framed && !geoms) { geoms = edgeGeometries(canvas, { visibleOnly: true }); }
+            u.edges = framed ? movingEdgeIds(canvas, u.members, [], geoms).filter(fresh(takenEdges)) : [];
+        });
+        return units;
+    }
+
+    /** まとまりの箱の全体の範囲 { x1, y1, x2, y2 }（無ければ null） */
+    function unitsRange(units) {
+        var r = null;
+        units.forEach(function (u) {
+            var b = u.box;
+            if (!r) { r = { x1: b.x, y1: b.y, x2: b.x + b.w, y2: b.y + b.h }; return; }
+            r.x1 = Math.min(r.x1, b.x); r.y1 = Math.min(r.y1, b.y);
+            r.x2 = Math.max(r.x2, b.x + b.w); r.y2 = Math.max(r.y2, b.y + b.h);
+        });
+        return r;
+    }
+
+    /** 動く分（world px）を整数に（画面のドラッグ・矢印キーと同じく整数の動き。-0・数でないものは 0） */
+    function arrangeStep(v) {
+        var n = Math.round(v);
+        return isFinite(n) && n !== 0 ? n : 0;
+    }
+
+    /**
+     * 揃える・等間隔の 1 歩の中身: plan（[{ unit, dx, dy }]）の動くまとまりを、一緒に動かすものごと（arrangeMoving）動かし（moveItems / moveEdges）、
+     * 線に付いた端・曲がり点を動かす前から決め直す（矢印キーで動かすのと同じ settleLineEnds — 一緒に動かした自由な線の線に付いた端は相手の線に沿って
+     * 滑る）。{ units: まとまりの数, changed, moved: [{ id: 先頭, dx, dy, items, edges }]（動いたまとまり） } を返す
+     */
+    function applyArrangePlan(canvas, units, plan) {
+        var moving = plan.filter(function (p) { return p.dx !== 0 || p.dy !== 0; });
+        if (moving.length) {
+            arrangeMoving(canvas, units);
+            var base = captureLineEnds(canvas), slide = null;
+            moving.forEach(function (p) {
+                moveItems(canvas, p.unit.items, p.dx, p.dy);
+                if (!p.unit.edges.length) { return; }
+                moveEdges(canvas, p.unit.edges, p.dx, p.dy);
+                slide = slide || {};
+                p.unit.edges.forEach(function (id) { slide[id] = { dx: p.dx, dy: p.dy }; });
+            });
+            if (base) { settleLineEnds(canvas, base, { restart: true, points: true, slide: slide }); }
+        }
+        return {
+            units: units.length, changed: moving.length > 0,
+            moved: moving.map(function (p) { return { id: p.unit.id, dx: p.dx, dy: p.dy, items: p.unit.items.slice(), edges: p.unit.edges.slice() }; })
+        };
+    }
+
+    /**
+     * 揃える（浮くパネルの左揃え・左右中央揃え・右揃え・上揃え・上下中央揃え・下揃え、MCP の align）: まとまり（arrangeUnits — 2 つから）の箱を、
+     * 全部のまとまりの範囲の左端・真ん中・右端（edge = left / hcenter / right）か上端・真ん中・下端（top / vcenter / bottom）にそろえる。まとまりが
+     * 1 つ・知らない edge なら何も変えない。applyArrangePlan の返り値
+     */
+    function alignItems(canvas, ids, edge) {
+        assertWritable(canvas);
+        var units = arrangeUnits(canvas, ids);
+        if (ALIGN_EDGES.indexOf(edge) < 0 || units.length < ALIGN_MIN_UNITS) { return applyArrangePlan(canvas, units, []); }
+        var r = unitsRange(units);
+        return applyArrangePlan(canvas, units, units.map(function (u) {
+            var b = u.box, dx = 0, dy = 0;
+            if (edge === 'left') { dx = r.x1 - b.x; }
+            else if (edge === 'hcenter') { dx = (r.x1 + r.x2) / 2 - (b.x + b.w / 2); }
+            else if (edge === 'right') { dx = r.x2 - (b.x + b.w); }
+            else if (edge === 'top') { dy = r.y1 - b.y; }
+            else if (edge === 'vcenter') { dy = (r.y1 + r.y2) / 2 - (b.y + b.h / 2); }
+            else { dy = r.y2 - (b.y + b.h); }
+            return { unit: u, dx: arrangeStep(dx), dy: arrangeStep(dy) };
+        }));
+    }
+
+    /**
+     * 等間隔（浮くパネルの左右に等間隔・上下に等間隔、MCP の distribute）: まとまり（3 つから）を axis（horizontal / vertical）の位置の順（左端 / 上端
+     * — 同じなら右端 / 下端・canvas.items の並び）に並べ、両端の 2 つは動かさず、間の隙間（箱と箱のあいだ — 重なっていれば負）を同じにする。
+     * まとまりが 2 つまで・知らない axis なら何も変えない。applyArrangePlan の返り値
+     */
+    function distributeItems(canvas, ids, axis) {
+        assertWritable(canvas);
+        var units = arrangeUnits(canvas, ids);
+        if (DISTRIBUTE_AXES.indexOf(axis) < 0 || units.length < DISTRIBUTE_MIN_UNITS) { return applyArrangePlan(canvas, units, []); }
+        var hz = axis === 'horizontal';
+        var at = function (u) { return hz ? u.box.x : u.box.y; }, len = function (u) { return hz ? u.box.w : u.box.h; };
+        var order = units.slice().sort(function (a, b) { return (at(a) - at(b)) || (at(a) + len(a) - at(b) - len(b)) || (a.index - b.index); });
+        var first = order[0], last = order[order.length - 1], inner = 0, k;
+        for (k = 1; k < order.length - 1; k++) { inner += len(order[k]); }
+        var gap = (at(last) - (at(first) + len(first)) - inner) / (order.length - 1);
+        var cur = at(first) + len(first), plan = [];
+        for (k = 1; k < order.length - 1; k++) {
+            var u = order[k], d = arrangeStep(cur + gap - at(u));
+            plan.push({ unit: u, dx: hz ? d : 0, dy: hz ? 0 : d });
+            cur += gap + len(u);
+        }
+        return applyArrangePlan(canvas, units, plan);
     }
 
     // レイヤーの一覧（画面の右の一覧 — canvas.js の layerOp・addLayerFromPanel・toggleLayerVisible / Locked・deleteLayer・並べ替え・名前の変更、
@@ -5632,6 +5791,14 @@
         applyZOrder: applyZOrder,
         moveSelectionToLayer: moveSelectionToLayer,
         iconsToFrames: iconsToFrames,
+        // 揃える・等間隔（2026-12-15 — 浮くパネル・MCP の align / distribute）
+        ALIGN_EDGES: ALIGN_EDGES.slice(),
+        DISTRIBUTE_AXES: DISTRIBUTE_AXES.slice(),
+        ALIGN_MIN_UNITS: ALIGN_MIN_UNITS,
+        DISTRIBUTE_MIN_UNITS: DISTRIBUTE_MIN_UNITS,
+        arrangeUnits: arrangeUnits,
+        alignItems: alignItems,
+        distributeItems: distributeItems,
         defaultLayerName: defaultLayerName,
         layerDisplayName: layerDisplayName,
         nextLayerName: nextLayerName,

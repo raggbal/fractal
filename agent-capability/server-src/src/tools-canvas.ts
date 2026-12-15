@@ -4,8 +4,8 @@
  * - D1 / D2: 書く道は画面と同じ正典の関数だけ（src/shared/canvas-model.js — 画面の 1 歩 applyChange・選べるか isPickable と、操作の手順の
  *   doc を変える部分: 置く placeItem・動かす moveSelection・大きさ beginResize / resizeTo・消す removeSelection・写す copyFragment → pasteFragment・
  *   重なり順 zOrderTargetIds / zOrderChanges / applyZOrder・レイヤーへ移す moveSelectionToLayer・アイコンをフレームに iconsToFrames・レイヤーの一覧
- *   addLayerOnList…・今のレイヤー chooseActiveLayer・画像の大きさ imageItemSize。どれも canvas.js から切り出して画面も呼ぶ）。ここに残すのは引数を
- *   読んで確かめ、正典の関数を呼ぶ所だけ（関数の呼び出しの並びを写さない — L-20261027-mcp-mirror-drift）
+ *   addLayerOnList…・今のレイヤー chooseActiveLayer・画像の大きさ imageItemSize・揃える alignItems・等間隔 distributeItems。どれも canvas.js から
+ *   切り出して画面も呼ぶ）。ここに残すのは引数を読んで確かめ、正典の関数を呼ぶ所だけ（関数の呼び出しの並びを写さない — L-20261027-mcp-mirror-drift）
  * - D2: ops は順に全部通すか何も書かない（どれかが失敗したら、写した画像・ファイル・作ったキャンバスも runWrite が片付ける）。新しい item・
  *   線・レイヤーに ref を付けると、後の op から "$ref" で指せる。dryRun は Notes フォルダの写しの上で同じ処理（runWrite）
  * - D3: expectedHash → CONFLICT・tmp に書いて rename（runWrite の withAtomicWrites / atomicWriteFile）・note の中だけ（requireNoteRoot）・
@@ -341,6 +341,8 @@ class CanvasOps {
             case 'remove-layer': return this.removeLayer(op, i);
             case 'to-layer': return this.toLayer(op, i);
             case 'icon-to-frame': return this.iconToFrame(op, i);
+            case 'align': return this.align(op, i);
+            case 'distribute': return this.distribute(op, i);
         }
         throw new ToolError('INVALID', `知らない op です: ${String(op.op)}`);
     }
@@ -989,6 +991,52 @@ class CanvasOps {
         const done: string[] = this.step(() => CM.iconsToFrames(this.doc, ids, () => color), i);
         this.results.push({ op: 'icon-to-frame', index: i, items: done });
     }
+
+    // ── 揃える・等間隔（2026-12-15 — 画面の複数を選んだときの浮くパネルと同じ正典 alignItems / distributeItems。1 回の 1 歩 — 画面の change と同じ
+    //    applyChange）。基準は渡した ids 全体の範囲。フレームは中に収まっているものごと・フレームとその中身を一緒に渡したらフレームごと 1 つ（正典
+    //    arrangeUnits）・線は付いていく。非表示・ロックのレイヤーのものも渡せば揃える（ユーザー確認 2026-12-15 — 一緒に動く中身は画面の手順のまま）
+
+    /**
+     * align — 画面の左揃え・左右中央揃え・右揃え・上揃え・上下中央揃え・下揃え（canvas.js alignSelection）と同じ正典 alignItems: ids（2 つから —
+     * 画面も 2 つから出す）を edge（left / hcenter / right / top / vcenter / bottom）にそろえる。揃えるまとまりが 1 つ（フレームとその中身だけ）なら
+     * 何も変えない（note）
+     */
+    private async align(op: CanvasOp, i: number): Promise<void> {
+        const ids = this.itemIds(op.ids, 'ids');
+        const edge = String(op.edge);
+        if (CM.ALIGN_EDGES.indexOf(edge) < 0) { throw new ToolError('INVALID', `edge は ${CM.ALIGN_EDGES.join(' / ')} です: ${JSON.stringify(op.edge)}`); }
+        if (ids.length < CM.ALIGN_MIN_UNITS) { throw new ToolError('INVALID', `align には ids を ${CM.ALIGN_MIN_UNITS} つ以上（選んだもの全体の範囲に揃える — 画面も ${CM.ALIGN_MIN_UNITS} つから）`); }
+        const r: ArrangeResult = this.step(() => CM.alignItems(this.doc, ids, edge), i);
+        this.results.push({ op: 'align', index: i, edge, ...arrangeResult(r, CM.ALIGN_MIN_UNITS) });
+    }
+
+    /**
+     * distribute — 画面の左右に等間隔・上下に等間隔（canvas.js distributeSelection）と同じ正典 distributeItems: ids（3 つから）を axis（horizontal /
+     * vertical）の位置の順に並べ、両端の 2 つは動かさず、間の隙間（箱と箱のあいだ）を同じにする。まとまりが 3 つに満たなければ何も変えない（note）
+     */
+    private async distribute(op: CanvasOp, i: number): Promise<void> {
+        const ids = this.itemIds(op.ids, 'ids');
+        const axis = String(op.axis);
+        if (CM.DISTRIBUTE_AXES.indexOf(axis) < 0) { throw new ToolError('INVALID', `axis は ${CM.DISTRIBUTE_AXES.join(' / ')} です: ${JSON.stringify(op.axis)}`); }
+        if (ids.length < CM.DISTRIBUTE_MIN_UNITS) { throw new ToolError('INVALID', `distribute には ids を ${CM.DISTRIBUTE_MIN_UNITS} つ以上（両端の 2 つは動かさない — 画面も ${CM.DISTRIBUTE_MIN_UNITS} つから）`); }
+        const r: ArrangeResult = this.step(() => CM.distributeItems(this.doc, ids, axis), i);
+        this.results.push({ op: 'distribute', index: i, axis, ...arrangeResult(r, CM.DISTRIBUTE_MIN_UNITS) });
+    }
+}
+
+/** 正典 alignItems / distributeItems の返り値 */
+interface ArrangeResult { units: number; changed: boolean; moved: Array<{ id: string; dx: number; dy: number; items: string[]; edges: string[] }> }
+
+/** align / distribute の結果（揃えたまとまりの数・動いた item・線・まとまりの動き。まとまりが足りなければ何も変えないわけ） */
+function arrangeResult(r: ArrangeResult, min: number): Json {
+    const items: string[] = [], edges: string[] = [];
+    for (const m of r.moved) { items.push(...m.items); edges.push(...m.edges); }
+    return {
+        units: r.units, changed: r.changed, items, edges,
+        moved: r.moved.map((m) => ({ id: m.id, dx: m.dx, dy: m.dy })),
+        ...(r.units < min ? { note: `揃えるまとまりが ${r.units} つなので何も変えません（${min} つから。フレームとその中に収まった item は 1 つとして揃える）` } : {}),
+        ...(r.units >= min && !r.changed ? { note: 'もう揃っています（何も変えません）' } : {}),
+    };
 }
 
 /** 画像のファイルの元の大きさ [幅, 高さ]（正典 imageNaturalSize — 読めない形・読めないファイルは [0, 0] = imageItemSize の既定の大きさ） */

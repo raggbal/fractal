@@ -840,6 +840,15 @@ export interface WebviewMessages {
   canvasFrameColorMenu: string;       // 右クリックのメニューの「色…」
   canvasFrameRemoveIcon: string;
   canvasIconToFrame: string;
+  // 2026-12-15: 複数を選んだときの浮くパネルの揃える（左・左右中央・右・上・上下中央・下）と等間隔（左右・上下）
+  canvasAlignLeft: string;
+  canvasAlignHCenter: string;
+  canvasAlignRight: string;
+  canvasAlignTop: string;
+  canvasAlignVCenter: string;
+  canvasAlignBottom: string;
+  canvasDistributeHorizontal: string;
+  canvasDistributeVertical: string;
   notesFavorite: string;
   notesUnfavorite: string;
   notesFavorites: string;

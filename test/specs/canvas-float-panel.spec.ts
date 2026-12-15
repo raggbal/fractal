@@ -127,6 +127,9 @@ const EDGE_OPS = ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-ro
 // 自動。前の期待: フレームにも出す・付箋 + フレームにも出す — D2）
 const Z_OPS = ['front', 'forward', 'backward', 'back'];
 const Z_LABELS = ['最前面へ', '1 つ前へ', '1 つ後ろへ', '最背面へ'];
+// 揃え 6 つ（左揃え・左右中央揃え・右揃え・上揃え・上下中央揃え・下揃え）は揃えるまとまりが 2 つから出る（2026-12-15 — 揃える・等間隔。等間隔は 3 つから・
+// 中身は test/specs/canvas-align.spec.ts の ALN-7 / ALN-8。前の期待: 2 つを選んでも出さない）
+const ALIGN_OPS = ['align-left', 'align-hcenter', 'align-right', 'align-top', 'align-vcenter', 'align-bottom'];
 
 test.describe('浮くパネル（round2 D14）', () => {
     test('R2-AC-10: 選ぶと選んだものの上に浮くパネルが出て、付箋・図形・テキスト・画像・フレーム・リンクカード・ファイルのカード・線・混ざった複数でそれぞれできる操作だけが並ぶ（名前は aria-label と tooltip）', async ({ page }) => {
@@ -149,11 +152,11 @@ test.describe('浮くパネル（round2 D14）', () => {
             ['ファイルのカード', () => clickItem(page, 'd'), ['open', 'open-tab', ...Z_OPS, 'delete', 'more']],
             ['線', () => clickEdge(page, 'e1'), EDGE_OPS],
             ['線 2 本（ラベルは 1 本のときだけ）', async () => { await clickEdge(page, 'e1'); await clickEdge(page, 'e2', true); }, EDGE_OPS.filter((o) => o !== 'edge-label')],
-            ['付箋 + 図形', async () => { await clickItem(page, 's'); await clickItem(page, 'p', true); }, ['color', ...Z_OPS, 'delete', 'more']],
-            ['付箋 + テキスト', async () => { await clickItem(page, 's'); await clickItem(page, 't', true); }, [...Z_OPS, 'delete', 'more']],
-            ['テキスト + 画像', async () => { await clickItem(page, 't'); await clickItem(page, 'i', true); }, [...Z_OPS, 'delete', 'more']],
-            ['付箋 + フレーム', async () => { await clickItem(page, 's'); await clickFrame(page, 'f', true); }, ['delete', 'more']],
-            ['リンクカード 2 枚分（リンクカード + ファイルのカード — 開くは 1 つのときだけ）', async () => { await clickItem(page, 'l'); await clickItem(page, 'd', true); }, [...Z_OPS, 'delete', 'more']],
+            ['付箋 + 図形', async () => { await clickItem(page, 's'); await clickItem(page, 'p', true); }, ['color', ...ALIGN_OPS, ...Z_OPS, 'delete', 'more']],
+            ['付箋 + テキスト', async () => { await clickItem(page, 's'); await clickItem(page, 't', true); }, [...ALIGN_OPS, ...Z_OPS, 'delete', 'more']],
+            ['テキスト + 画像', async () => { await clickItem(page, 't'); await clickItem(page, 'i', true); }, [...ALIGN_OPS, ...Z_OPS, 'delete', 'more']],
+            ['付箋 + フレーム', async () => { await clickItem(page, 's'); await clickFrame(page, 'f', true); }, [...ALIGN_OPS, 'delete', 'more']],
+            ['リンクカード 2 枚分（リンクカード + ファイルのカード — 開くは 1 つのときだけ）', async () => { await clickItem(page, 'l'); await clickItem(page, 'd', true); }, [...ALIGN_OPS, ...Z_OPS, 'delete', 'more']],
             ['付箋 + 線', async () => { await clickItem(page, 's'); await clickEdge(page, 'e1', true); }, ['delete', 'more']],
         ];
         for (const [name, select, ops] of cases) {
@@ -428,7 +431,7 @@ test.describe('浮くパネル（round2 D14）', () => {
         await page.mouse.up();
         await expect(p).toBeVisible();
         expect((await selection(page)).items.sort()).toEqual(['p', 's']);
-        expect(await panelOps(page)).toEqual(['color', ...Z_OPS, 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['color', ...ALIGN_OPS, ...Z_OPS, 'delete', 'more']);
 
         // 矢印を引く（下の青丸から何も無い所へ）: 押しただけでは隠さない・引いている間は隠す・候補が出ている間も隠す・Esc で戻る
         await page.keyboard.press('Escape');   // 範囲選択の複数を外して付箋だけを選ぶ（青丸は 1 つを選んだときだけ）

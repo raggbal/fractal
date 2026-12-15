@@ -273,6 +273,16 @@
 
     // 浮くパネル（round2 D14）
     /**
+     * 揃える・等間隔（2026-12-15 ユーザー依頼 — 複数を選んだとき）: 浮くパネルの操作 id → 正典 CanvasModel.alignItems の edge（左揃え・左右中央揃え・
+     * 右揃え・上揃え・上下中央揃え・下揃え）/ distributeItems の axis（左右に等間隔・上下に等間隔）。一覧は正典の ALIGN_EDGES / DISTRIBUTE_AXES
+     * （MCP の align / distribute も同じ）。item のどの種類にも出す（線には無い — 線も選んでいれば出さない — FLOAT_OPS_BY_KIND の後で足す）。
+     * 揃えるまとまり（正典 arrangeUnits — フレームとその中身は 1 つ）が 2 つから・等間隔は 3 つから（floatPanelOpIds）
+     */
+    var ALIGN_FLOAT_OPS = {};
+    M.ALIGN_EDGES.forEach(function (edge) { ALIGN_FLOAT_OPS['align-' + edge] = edge; });
+    var DISTRIBUTE_FLOAT_OPS = {};
+    M.DISTRIBUTE_AXES.forEach(function (axis) { DISTRIBUTE_FLOAT_OPS['distribute-' + axis] = axis; });
+    /**
      * 種類ごとにパネルに出す操作（spec D14 の一覧）。知らない種類（新しい版が足したもの）は重なり順と削除だけ
      * （round2 D2: 中身は変えない）。複数を選んだら、選んだもの全部にできる操作だけ（floatPanelOpIds）
      */
@@ -301,9 +311,13 @@
         // spec 20261207-1140-canvas-lines D6: 線の形（直線・折れ線・曲線）も。spec 20261211-1925-canvas-line-bend-points D2: 形の決め方（自動 / 手動）も
         edge: ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-bend', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'layer', 'delete', 'more']
     };
+    // 揃える・等間隔は item のどの種類にも（線 edge には無い）
+    ['sticky', 'shape', 'text', 'image', 'icon', 'frame', 'link', 'file', 'unknown'].forEach(function (kind) {
+        FLOAT_OPS_BY_KIND[kind] = FLOAT_OPS_BY_KIND[kind].concat(Object.keys(ALIGN_FLOAT_OPS), Object.keys(DISTRIBUTE_FLOAT_OPS));
+    });
     /**
      * パネルの並び（群の間に区切り）。選んだものでできる操作だけをこの順に出す。'layer' = レイヤーへ移す（spec 20261207-1141-canvas-layers
-     * D3 — どの種類にも。レイヤーが 2 枚からだけ出す — floatPanelOpIds）
+     * D3 — どの種類にも。レイヤーが 2 枚からだけ出す — floatPanelOpIds）。揃える・等間隔（2026-12-15）は重なり順の前
      */
     var FLOAT_GROUPS = [
         ['shape'],
@@ -314,6 +328,8 @@
         ['edge-label'],
         ['rename', 'to-frame', 'frame-unicon'],            // D4 フレームにする・D5 アイコンを外す
         ['open', 'open-tab', 'open-side'],
+        Object.keys(ALIGN_FLOAT_OPS),                      // 2026-12-15: 左揃え・左右中央揃え・右揃え・上揃え・上下中央揃え・下揃え
+        Object.keys(DISTRIBUTE_FLOAT_OPS),                 // 2026-12-15: 左右に等間隔・上下に等間隔
         ['front', 'forward', 'backward', 'back', 'layer'], // spec 20261212-1730 D3: 1 つ前へ / 1 つ後ろへは最前面 / 最背面の間
         ['delete'],
         ['more']
@@ -531,6 +547,19 @@
             ['path', { d: 'M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.05-.22 1.41-.59' }], ['path', { d: 'M21 15V5a2 2 0 0 0-2-2H9' }]],
         toFrame: [['path', { d: 'M3 3h18v18H3z' }], ['path', { d: 'M3 3h7v7H3z', 'class': 'canvas-icon-fill' }]],
         colorReset: [['path', { d: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' }], ['path', { d: 'M3 3v5h5' }]],
+        // 2026-12-15: 揃える（浮くパネル — Lucide align-start-vertical / align-center-vertical / align-end-vertical / align-start-horizontal /
+        // align-center-horizontal / align-end-horizontal: そろえる辺・真ん中の線と、長さの違う 2 つの箱）・等間隔（Lucide align-horizontal-space-around /
+        // align-vertical-space-around: 両側の線と、間の箱）
+        alignLeft: [['rect', { x: '6', y: '14', width: '9', height: '6', rx: '2' }], ['rect', { x: '6', y: '4', width: '16', height: '6', rx: '2' }], ['path', { d: 'M2 2v20' }]],
+        alignHCenter: [['path', { d: 'M12 2v20' }], ['path', { d: 'M8 10H4a2 2 0 0 1-2-2V6c0-1.1.9-2 2-2h4' }], ['path', { d: 'M16 10h4a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-4' }],
+            ['path', { d: 'M8 20H7a2 2 0 0 1-2-2v-2c0-1.1.9-2 2-2h1' }], ['path', { d: 'M16 14h1a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-1' }]],
+        alignRight: [['rect', { x: '2', y: '4', width: '16', height: '6', rx: '2' }], ['rect', { x: '9', y: '14', width: '9', height: '6', rx: '2' }], ['path', { d: 'M22 22V2' }]],
+        alignTop: [['rect', { x: '4', y: '6', width: '6', height: '16', rx: '2' }], ['rect', { x: '14', y: '6', width: '6', height: '9', rx: '2' }], ['path', { d: 'M22 2H2' }]],
+        alignVCenter: [['path', { d: 'M2 12h20' }], ['path', { d: 'M10 16v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4' }], ['path', { d: 'M10 8V4a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v4' }],
+            ['path', { d: 'M20 16v1a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-1' }], ['path', { d: 'M14 8V7c0-1.1.9-2 2-2h2a2 2 0 0 1 2 2v1' }]],
+        alignBottom: [['rect', { x: '4', y: '2', width: '6', height: '16', rx: '2' }], ['rect', { x: '14', y: '9', width: '6', height: '9', rx: '2' }], ['path', { d: 'M22 22H2' }]],
+        distributeH: [['rect', { x: '9', y: '7', width: '6', height: '10', rx: '2' }], ['path', { d: 'M4 22V2' }], ['path', { d: 'M20 22V2' }]],
+        distributeV: [['rect', { x: '7', y: '9', width: '10', height: '6', rx: '2' }], ['path', { d: 'M22 20H2' }], ['path', { d: 'M22 4H2' }]],
         // 右クリックの「色…」（Lucide palette）
         palette: [['circle', { cx: '13.5', cy: '6.5', r: '.5' }], ['circle', { cx: '17.5', cy: '10.5', r: '.5' }], ['circle', { cx: '8.5', cy: '7.5', r: '.5' }],
             ['circle', { cx: '6.5', cy: '12.5', r: '.5' }],
@@ -2195,6 +2224,29 @@
         var ids = zOrderTargetIds();
         if (!ids.length || !zOrderChanges(op, ids)) { return; }
         change(function () { M.applyZOrder(S.doc, op, ids); });
+    }
+
+    // ── 揃える・等間隔（2026-12-15 ユーザー依頼 — 複数を選んだときの浮くパネル）──
+    //   左揃え・左右中央揃え・右揃え・上揃え・上下中央揃え・下揃え（正典 CanvasModel.alignItems）と左右に等間隔・上下に等間隔（distributeItems）。
+    //   基準は選んだもの全体の範囲（PowerPoint・draw.io と同じ）。選んだ item（選べるものだけ — 非表示・ロックのレイヤーのものは選べない）を揃える
+    //   まとまり（正典 arrangeUnits — フレームは中身ごと・フレームとその中身を一緒に選んだらフレームごと 1 つ）ごとに動かし、線は付いていく（動かすのと
+    //   同じ決め直し）。等間隔は両端の 2 つを動かさず、間の隙間を同じに（並びは位置の順）。どれも 1 回の undo（change — 何も変わらなければ積まない）。
+    //   MCP の fractal_canvas の align / distribute も同じ関数。選んだものはそのまま（浮くパネルは動いた範囲の上へ）
+
+    /** 選んだものを edge（正典 ALIGN_EDGES）に揃える（浮くパネル — まとまりが 2 つから） */
+    function alignSelection(edge) {
+        if (!S || S.readOnly || M.ALIGN_EDGES.indexOf(edge) < 0) { return; }
+        var ids = selectedIds();
+        if (ids.length < M.ALIGN_MIN_UNITS) { return; }
+        change(function () { return M.alignItems(S.doc, ids, edge); });
+    }
+
+    /** 選んだものを axis（正典 DISTRIBUTE_AXES）の向きに等間隔にする（浮くパネル — まとまりが 3 つから） */
+    function distributeSelection(axis) {
+        if (!S || S.readOnly || M.DISTRIBUTE_AXES.indexOf(axis) < 0) { return; }
+        var ids = selectedIds();
+        if (ids.length < M.DISTRIBUTE_MIN_UNITS) { return; }
+        change(function () { return M.distributeItems(S.doc, ids, axis); });
     }
 
     /** item を動かしている（押してから離すまで）・大きさを変えている途中か（離したときに動かす前の中身を 1 回の undo に積む — finishDirectChange） */
@@ -4605,12 +4657,22 @@
         if (!kinds.length) { return []; }
         var single = items.length + edges.length === 1;
         var layered = M.layerInfo(S.doc).list.length > 1;
+        // 揃える・等間隔（2026-12-15）: 揃えるまとまりの数（正典 arrangeUnits — フレームとその中身は 1 つ。線も選んでいれば出さないので数えない）。
+        // その操作を見るときに 1 回だけ数える
+        var units = -1;
+        var unitCount = function () {
+            if (units < 0) { units = edges.length || items.length < M.ALIGN_MIN_UNITS ? 0 : M.arrangeUnits(S.doc, items.map(function (it) { return it.id; })).length; }
+            return units;
+        };
         var out = [];
         FLOAT_GROUPS.forEach(function (g) {
             g.forEach(function (id) {
                 if (FLOAT_SINGLE_OPS[id] && !single) { return; }
                 if (S.readOnly && !FLOAT_READONLY_OPS[id]) { return; }
                 if (id === 'layer' && !layered) { return; }   // レイヤーへ移す = レイヤーが 2 枚から（spec 20261207-1141-canvas-layers D3）
+                // 揃えるのはまとまりが 2 つから・等間隔は 3 つから（選んでいるのが 1 つ — フレームとその中身だけ — なら出さない）
+                if (ALIGN_FLOAT_OPS[id] && unitCount() < M.ALIGN_MIN_UNITS) { return; }
+                if (DISTRIBUTE_FLOAT_OPS[id] && unitCount() < M.DISTRIBUTE_MIN_UNITS) { return; }
                 if (id === 'more' && !canExportImage()) { return; }   // 画像に（spec 20261208-1211-canvas-selection-image D9）
                 // spec 20261211-0047-canvas-sidepanel-open D1: 新しいタブ（ファイルのカードは host に口があるときだけ）・サイドパネル（開けるカード
                 // だけ — Notes の md・page・ビューアで見られる添付）。どちらも 1 つだけ選んでいるとき（FLOAT_SINGLE_OPS）
@@ -4707,6 +4769,15 @@
             case 'layer': v.icon = 'layers'; v.label = msg('canvasMoveToLayer', 'Move to layer'); v.popover = true; break;
             // spec 20261208-1211-canvas-selection-image D1: 「…」（押すと 画像としてコピー・画像として保存…）
             case 'more': v.icon = 'more'; v.label = msg('canvasMoreActions', 'More actions'); v.popover = true; break;
+            // 2026-12-15: 揃える・等間隔（正典 alignItems / distributeItems — alignSelection / distributeSelection）
+            case 'align-left': v.icon = 'alignLeft'; v.label = msg('canvasAlignLeft', 'Align left'); break;
+            case 'align-hcenter': v.icon = 'alignHCenter'; v.label = msg('canvasAlignHCenter', 'Align center'); break;
+            case 'align-right': v.icon = 'alignRight'; v.label = msg('canvasAlignRight', 'Align right'); break;
+            case 'align-top': v.icon = 'alignTop'; v.label = msg('canvasAlignTop', 'Align top'); break;
+            case 'align-vcenter': v.icon = 'alignVCenter'; v.label = msg('canvasAlignVCenter', 'Align middle'); break;
+            case 'align-bottom': v.icon = 'alignBottom'; v.label = msg('canvasAlignBottom', 'Align bottom'); break;
+            case 'distribute-horizontal': v.icon = 'distributeH'; v.label = msg('canvasDistributeHorizontal', 'Distribute horizontally'); break;
+            case 'distribute-vertical': v.icon = 'distributeV'; v.label = msg('canvasDistributeVertical', 'Distribute vertically'); break;
         }
         return v;
     }
@@ -4880,7 +4951,11 @@
         var vr = viewportRect();
         if (!r || !vr.width || !vr.height || r.right < vr.left || r.left > vr.right || r.bottom < vr.top || r.top > vr.bottom) { return false; }
         var rr = S.dom.root.getBoundingClientRect();
-        var pw = panel.offsetWidth, ph = panel.offsetHeight, m = FLOAT_PANEL_MARGIN;
+        var m = FLOAT_PANEL_MARGIN;
+        // 狭い面（Notes の側のパネルなど）では viewport の幅で折り返す（ヘッダーの toolbar と同じ — 右のボタンが切れない。canvas.css の flex-wrap。
+        // 2026-12-15: 揃える・等間隔で複数を選んだときのボタンが増えた）
+        panel.style.maxWidth = Math.max(0, Math.floor(vr.width - 2 * m)) + 'px';
+        var pw = panel.offsetWidth, ph = panel.offsetHeight;
         var gap = items.length === 1 && !S.readOnly ? FLOAT_PANEL_GAP_HANDLES : FLOAT_PANEL_GAP;
         var side = 'above', top = r.top - gap - ph;
         if (top < vr.top + m) {
@@ -4944,6 +5019,10 @@
             case 'edge-label': startEdgeEdit(edges[0].id); break;
             case 'frame-unicon': setSelectedFrameStyle({ icon: null }); break;   // spec 20261211-1911-canvas-frame-style-icon-frame D5
             case 'to-frame': convertIconsToFrames(items.map(function (it) { return it.id; })); break;   // D4
+            default:
+                // 2026-12-15: 揃える・等間隔（1 回の undo）
+                if (ALIGN_FLOAT_OPS[id]) { alignSelection(ALIGN_FLOAT_OPS[id]); }
+                else if (DISTRIBUTE_FLOAT_OPS[id]) { distributeSelection(DISTRIBUTE_FLOAT_OPS[id]); }
         }
     }
 

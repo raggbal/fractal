@@ -72,7 +72,11 @@ const updateLayer = z.strictObject({
 const removeLayer = z.strictObject({ op: z.literal('remove-layer'), id: z.string() });
 const toLayer = z.strictObject({ op: z.literal('to-layer'), layer: z.string(), ids: IDS, edges: IDS });
 const iconToFrame = z.strictObject({ op: z.literal('icon-to-frame'), ids: IDS1, color: STR });
+// 揃える・等間隔（2026-12-15）: 辺・向きの一覧は正典 ALIGN_EDGES / DISTRIBUTE_AXES。ids の数（2 つから / 3 つから）は tools-canvas.ts が確かめる
+const align = z.strictObject({ op: z.literal('align'), ids: IDS1, edge: z.enum(list(CM.ALIGN_EDGES)) });
+const distribute = z.strictObject({ op: z.literal('distribute'), ids: IDS1, axis: z.enum(list(CM.DISTRIBUTE_AXES)) });
 
 export const canvasOpsSchema = z.array(z.discriminatedUnion('op', [
     add, place, update, move, resize, remove, order, copy, connect, updateEdge, setEnd, bend, reverse, addLayer, updateLayer, removeLayer, toLayer, iconToFrame,
+    align, distribute,
 ])).max(MAX_CANVAS_OPS);

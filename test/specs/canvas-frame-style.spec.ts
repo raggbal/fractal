@@ -180,10 +180,11 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         // spec 20261212-1730 2026-12-13 の改め 2: フレームには重なり順（最前面へ・1 つ前へ・1 つ後ろへ・最背面へ）を出さない（前の期待: D2 / D3 で出す）
         expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'rename', 'delete', 'more']);
         expect(await panelLabels(page)).toEqual(['角', '色', '線の種類', '名前を変える', '削除', 'ほかの操作']);
-        // 2 つ（Shift で g を足す）: 角・色・線の種類は全部に（名前は 1 つのときだけ）
+        // 2 つ（Shift で g を足す）: 角・色・線の種類は全部に（名前は 1 つのときだけ）。2 つなので揃え 6 つも出る（2026-12-15 — 揃える・等間隔:
+        // test/specs/canvas-align.spec.ts の ALN-7）
         await labelEl(page, 'g').click({ modifiers: ['Shift'] });
         expect((await selection(page)).items).toEqual(['f', 'g']);
-        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['frame-corner', 'frame-color', 'frame-line', 'align-left', 'align-hcenter', 'align-right', 'align-top', 'align-vcenter', 'align-bottom', 'delete', 'more']);
 
         // 角: 角丸（今 — 印）/ 直角 → 直角
         await opBtn(page, 'frame-corner').click();
@@ -600,7 +601,8 @@ test.describe('キャンバスのフレームの見た目とアイコン＋フ�
         expect(await panelOps(page)).toEqual(['rename', 'to-frame', ...Z, 'delete', 'more']);   // spec 20261212-1730 D3: 1 つ前へ / 1 つ後ろへも
         expect(await panelLabels(page)).toContain('フレームにする');
         await itemEl(page, 'noname').click({ position: { x: 10, y: 10 }, modifiers: ['Shift'] });
-        expect(await panelOps(page)).toEqual(['to-frame', ...Z, 'delete', 'more']);
+        // 2 つなので揃え 6 つも出る（2026-12-15 — 揃える・等間隔: test/specs/canvas-align.spec.ts の ALN-7）
+        expect(await panelOps(page)).toEqual(['to-frame', 'align-left', 'align-hcenter', 'align-right', 'align-top', 'align-vcenter', 'align-bottom', ...Z, 'delete', 'more']);
         await opBtn(page, 'to-frame').click();
         await expect.poll(async () => (await doc(page)).items.map((it: any) => it.type)).toEqual(['frame', 'frame']);
         const d = await doc(page);

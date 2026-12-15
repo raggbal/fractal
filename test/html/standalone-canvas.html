@@ -1441,6 +1441,10 @@
     user-select: none;
     -webkit-user-select: none;
 }
+/* 浮くパネルは狭い面（Notes の側のパネルなど）では折り返す（ヘッダーの toolbar と同じ — 右のボタンが切れない。2026-12-15: 揃える・等間隔で
+   複数を選んだときのボタンが増えた）。幅は中身の幅（置く所に関わらない — positionFloatPanel が測ってから置く）で、上限は viewport の幅
+   （positionFloatPanel の max-width） */
+.canvas-float-panel { flex-wrap: wrap; width: max-content; }
 /* 横のメニューはメニュー（右クリックの縦のメニュー — .canvas-context-menu — と同じ高さ・横に並べる。縦のメニューの幅・高さの決まりは外す） */
 .canvas-context-menu.canvas-context-menu--bar {
     z-index: var(--fr-z-popup, 400);
@@ -6931,14 +6935,15 @@ if (typeof window !== 'undefined') {
     /**
      * 動かす線（canvas.js の movingEdgeIds の中身 — spec 20261207-1140-canvas-lines）: edgeIds（選んだ線）のうち点の端を持つもの + 選んだ
      * フレーム（itemIds のうちのフレーム）の中に全体が収まっている自由な線（画面に描く形 — edgeGeometries の visibleOnly。非表示・ロックの
-     * レイヤーの線は入れない）。動くのは点の端だけ（付いた端は item に付いたまま — item と一緒に動く）
+     * レイヤーの線は入れない）。動くのは点の端だけ（付いた端は item に付いたまま — item と一緒に動く）。geoms = 今の中身の edgeGeometries
+     * （visibleOnly — 揃える・等間隔でまとまりごとに呼ぶとき、1 回だけ求めて渡す。省けばここで求める）
      */
-    function movingEdgeIds(canvas, itemIds, edgeIds) {
+    function movingEdgeIds(canvas, itemIds, edgeIds, geoms) {
         var set = {}, es = toSet(edgeIds || []), is = toSet(itemIds || []);
         canvas.edges.filter(function (e) { return es[e.id]; }).filter(function (e) { return edgeHasFreeEnd(e); }).forEach(function (e) { set[e.id] = true; });
         var frames = canvas.items.filter(function (f) { return is[f.id] && f.type === 'frame'; });
         if (frames.length) {
-            var geoms = edgeGeometries(canvas, { visibleOnly: true });
+            geoms = geoms || edgeGeometries(canvas, { visibleOnly: true });
             frames.forEach(function (f) {
                 pickableIds(canvas, freeEdgesInRect(canvas, { x: f.x, y: f.y, w: f.w, h: f.h }, geoms), true).forEach(function (id) { set[id] = true; });
             });
@@ -6948,7 +6953,7 @@ if (typeof window !== 'undefined') {
 
     // ── 画面の操作の手順（spec 20261215-1541-mcp-canvas-write D1 / ADR-0022 — 2026-12-15 の 2 回目の切り出し）──
     //   canvas.js の操作（置く・矢印キー / ドラッグで動かす・大きさを変える・消す・写す・重なり順・レイヤーへ移す・レイヤーの一覧・アイコンを
-    //   フレームに・画像の大きさ）のうち doc を変える部分。画面（canvas.js — DOM・選択・知らせ・undo・保存は画面に残す）も MCP の fractal_canvas
+    //   フレームに・画像の大きさ・揃える・等間隔）のうち doc を変える部分。画面（canvas.js — DOM・選択・知らせ・undo・保存は画面に残す）も MCP の fractal_canvas
     //   （引数を読んでここを呼ぶだけ）も同じ関数を通す（写さない — L-20261027-mcp-mirror-drift。前は fractal_canvas が正典の関数の呼び出しの
     //   並びを自分で持っていた）。1 歩にまとめるもの（置く・消す・写す・重なり順・レイヤー・アイコン）は呼ぶ側が applyChange（画面は change）の
     //   中で呼ぶ。動かす・大きさを変えるは、画面ではドラッグ・押し続けの途中に何度も呼ぶ（begin* が始めた所を持ち、そこから決め直す）。
@@ -7281,6 +7286,164 @@ if (typeof window !== 'undefined') {
             return !!iconToFrame(canvas, id, hex ? { color: hex } : null);
         });
         return (ids || []).filter(function (id) { return done.indexOf(id) >= 0; });
+    }
+
+    // 揃える・等間隔（2026-12-15 ユーザー依頼 — 複数を選んだときの浮くパネル: canvas.js の alignSelection / distributeSelection、MCP の align /
+    // distribute の 1 歩の中身。呼ぶ側の applyChange の中で呼ぶ）: 基準は選んだもの全体の範囲（PowerPoint・draw.io と同じ）。揃えるまとまり
+    // （arrangeUnits）ごとに同じだけ動かす — フレームは中に収まっているものごと・生存線は点線の上の実行中の箱ごと（今の「動かす」と同じ
+    // movingItemIds / movingEdgeIds — 選んでいない中身は選べるものだけ）、フレームとその中身を一緒に選んだらフレームごと 1 つ。線に付いた端・曲がり点は
+    // 動かすのと同じく決め直す（settleLineEnds — 線は付いていく）。動く分は整数（画面のドラッグ・矢印キーと同じ — 真ん中にそろえたずれは 0.5px まで・
+    // 等間隔の隙間の違いは 1px まで）。画面は今の選択（選べるものだけ）、MCP は渡された ids（非表示・ロックのレイヤーのものも — ユーザー確認 2026-12-15）
+
+    /** 揃える辺（左・左右中央・右・上・上下中央・下 — 浮くパネルの並び。MCP の align の edge） */
+    var ALIGN_EDGES = ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'];
+    /** 等間隔にする向き（左右・上下 — MCP の distribute の axis） */
+    var DISTRIBUTE_AXES = ['horizontal', 'vertical'];
+    /** 揃えるのに要るまとまりの数（2 つから）と、等間隔に要る数（3 つから — 両端の 2 つは動かさない） */
+    var ALIGN_MIN_UNITS = 2;
+    var DISTRIBUTE_MIN_UNITS = 3;
+
+    /**
+     * 揃える・等間隔にするまとまり: ids（在るもの — 同じ id は 1 つ）を、ほかの選んだ item が一緒に動かすもの（選んだフレームの中に収まっている item —
+     * 入れ子のフレームの中も・選んだ生存線の点線の上の実行中の箱）はそのまとまりに入れて分ける。先頭（揃える箱 — 入れ子なら外のフレーム）は運ぶもの
+     * から選ぶ: フレームは面積の大きい方から → 生存線 → ほか（同じなら canvas.items の並び — ids の並びによらない）。選んだ item が 2 つの
+     * まとまりのどちらにも入る（一部だけ重なる 2 つのフレームの重なりの中）ときは先のまとまりへ。
+     * [{ id: 先頭の id, index: 先頭の canvas.items の位置, box: { x, y, w, h }（先頭の箱 — 揃える基準）, members: まとまりの選んだ item の id }]
+     * （一緒に動かす選んでいない中身・フレームの中の自由な線は arrangeMoving）。canvas は変えない（読み取り専用の中身でも投げない — 画面はボタンを
+     * 出すかをこれで決める）
+     */
+    function arrangeUnits(canvas, ids) {
+        var items = (canvas && canvas.items) || [], pos = Object.create(null), sel = Object.create(null), list = [];
+        items.forEach(function (it, i) { if (it && pos[it.id] === undefined) { pos[it.id] = i; } });
+        (ids || []).forEach(function (id) {
+            if (pos[id] === undefined || sel[id]) { return; }
+            sel[id] = true;
+            list.push(items[pos[id]]);
+        });
+        var rank = function (it) { return it.type === 'frame' ? 0 : (isLifeline(it) ? 1 : 2); };
+        var area = function (it) { return Math.max(0, num(it.w, 0)) * Math.max(0, num(it.h, 0)); };
+        list.sort(function (a, b) { return (rank(a) - rank(b)) || (rank(a) === 0 ? area(b) - area(a) : 0) || (pos[a.id] - pos[b.id]); });
+        var taken = Object.create(null), units = [];
+        list.forEach(function (head) {
+            if (taken[head.id]) { return; }
+            var members = [head.id];
+            taken[head.id] = true;
+            for (var k = 0; k < members.length; k++) {
+                // 選んだものは非表示・ロックのレイヤーのものも入れる（MCP の ids — 画面は選べるものだけを選ぶ）。選んでいない中身は arrangeMoving
+                var m = items[pos[members[k]]];
+                var carried = m.type === 'frame' ? itemsInRect(canvas, { x: m.x, y: m.y, w: m.w, h: m.h }, true) : (isLifeline(m) ? lifelineActivationIds(canvas, m.id) : []);
+                carried.forEach(function (cid) { if (sel[cid] && !taken[cid]) { taken[cid] = true; members.push(cid); } });
+            }
+            units.push({ id: head.id, index: pos[head.id], box: { x: num(head.x, 0), y: num(head.y, 0), w: Math.max(0, num(head.w, 0)), h: Math.max(0, num(head.h, 0)) }, members: members });
+        });
+        return units;
+    }
+
+    /**
+     * まとまり（arrangeUnits）ごとに一緒に動かすもの（今の「動かす」と同じ: items = movingItemIds（まとまりの選んだもの + 選んだフレームの中に
+     * 収まっている選べるもの・生存線の点線の上の選べる実行中の箱）、edges = movingEdgeIds（選んだフレームの中に収まっている自由な線））を u.items /
+     * u.edges に入れる。前のまとまりに入ったものは入れない（同じものを 2 回動かさない）。どれも動かす前の中身で決める（線の形は 1 回だけ求める）
+     */
+    function arrangeMoving(canvas, units) {
+        var takenItems = Object.create(null), takenEdges = Object.create(null), frames = Object.create(null), geoms = null;
+        canvas.items.forEach(function (it) { if (it && it.type === 'frame') { frames[it.id] = true; } });
+        var fresh = function (taken) { return function (id) { if (taken[id]) { return false; } taken[id] = true; return true; }; };
+        units.forEach(function (u) {
+            u.items = movingItemIds(canvas, u.members).filter(fresh(takenItems));
+            var framed = u.members.some(function (id) { return frames[id]; });
+            if (framed && !geoms) { geoms = edgeGeometries(canvas, { visibleOnly: true }); }
+            u.edges = framed ? movingEdgeIds(canvas, u.members, [], geoms).filter(fresh(takenEdges)) : [];
+        });
+        return units;
+    }
+
+    /** まとまりの箱の全体の範囲 { x1, y1, x2, y2 }（無ければ null） */
+    function unitsRange(units) {
+        var r = null;
+        units.forEach(function (u) {
+            var b = u.box;
+            if (!r) { r = { x1: b.x, y1: b.y, x2: b.x + b.w, y2: b.y + b.h }; return; }
+            r.x1 = Math.min(r.x1, b.x); r.y1 = Math.min(r.y1, b.y);
+            r.x2 = Math.max(r.x2, b.x + b.w); r.y2 = Math.max(r.y2, b.y + b.h);
+        });
+        return r;
+    }
+
+    /** 動く分（world px）を整数に（画面のドラッグ・矢印キーと同じく整数の動き。-0・数でないものは 0） */
+    function arrangeStep(v) {
+        var n = Math.round(v);
+        return isFinite(n) && n !== 0 ? n : 0;
+    }
+
+    /**
+     * 揃える・等間隔の 1 歩の中身: plan（[{ unit, dx, dy }]）の動くまとまりを、一緒に動かすものごと（arrangeMoving）動かし（moveItems / moveEdges）、
+     * 線に付いた端・曲がり点を動かす前から決め直す（矢印キーで動かすのと同じ settleLineEnds — 一緒に動かした自由な線の線に付いた端は相手の線に沿って
+     * 滑る）。{ units: まとまりの数, changed, moved: [{ id: 先頭, dx, dy, items, edges }]（動いたまとまり） } を返す
+     */
+    function applyArrangePlan(canvas, units, plan) {
+        var moving = plan.filter(function (p) { return p.dx !== 0 || p.dy !== 0; });
+        if (moving.length) {
+            arrangeMoving(canvas, units);
+            var base = captureLineEnds(canvas), slide = null;
+            moving.forEach(function (p) {
+                moveItems(canvas, p.unit.items, p.dx, p.dy);
+                if (!p.unit.edges.length) { return; }
+                moveEdges(canvas, p.unit.edges, p.dx, p.dy);
+                slide = slide || {};
+                p.unit.edges.forEach(function (id) { slide[id] = { dx: p.dx, dy: p.dy }; });
+            });
+            if (base) { settleLineEnds(canvas, base, { restart: true, points: true, slide: slide }); }
+        }
+        return {
+            units: units.length, changed: moving.length > 0,
+            moved: moving.map(function (p) { return { id: p.unit.id, dx: p.dx, dy: p.dy, items: p.unit.items.slice(), edges: p.unit.edges.slice() }; })
+        };
+    }
+
+    /**
+     * 揃える（浮くパネルの左揃え・左右中央揃え・右揃え・上揃え・上下中央揃え・下揃え、MCP の align）: まとまり（arrangeUnits — 2 つから）の箱を、
+     * 全部のまとまりの範囲の左端・真ん中・右端（edge = left / hcenter / right）か上端・真ん中・下端（top / vcenter / bottom）にそろえる。まとまりが
+     * 1 つ・知らない edge なら何も変えない。applyArrangePlan の返り値
+     */
+    function alignItems(canvas, ids, edge) {
+        assertWritable(canvas);
+        var units = arrangeUnits(canvas, ids);
+        if (ALIGN_EDGES.indexOf(edge) < 0 || units.length < ALIGN_MIN_UNITS) { return applyArrangePlan(canvas, units, []); }
+        var r = unitsRange(units);
+        return applyArrangePlan(canvas, units, units.map(function (u) {
+            var b = u.box, dx = 0, dy = 0;
+            if (edge === 'left') { dx = r.x1 - b.x; }
+            else if (edge === 'hcenter') { dx = (r.x1 + r.x2) / 2 - (b.x + b.w / 2); }
+            else if (edge === 'right') { dx = r.x2 - (b.x + b.w); }
+            else if (edge === 'top') { dy = r.y1 - b.y; }
+            else if (edge === 'vcenter') { dy = (r.y1 + r.y2) / 2 - (b.y + b.h / 2); }
+            else { dy = r.y2 - (b.y + b.h); }
+            return { unit: u, dx: arrangeStep(dx), dy: arrangeStep(dy) };
+        }));
+    }
+
+    /**
+     * 等間隔（浮くパネルの左右に等間隔・上下に等間隔、MCP の distribute）: まとまり（3 つから）を axis（horizontal / vertical）の位置の順（左端 / 上端
+     * — 同じなら右端 / 下端・canvas.items の並び）に並べ、両端の 2 つは動かさず、間の隙間（箱と箱のあいだ — 重なっていれば負）を同じにする。
+     * まとまりが 2 つまで・知らない axis なら何も変えない。applyArrangePlan の返り値
+     */
+    function distributeItems(canvas, ids, axis) {
+        assertWritable(canvas);
+        var units = arrangeUnits(canvas, ids);
+        if (DISTRIBUTE_AXES.indexOf(axis) < 0 || units.length < DISTRIBUTE_MIN_UNITS) { return applyArrangePlan(canvas, units, []); }
+        var hz = axis === 'horizontal';
+        var at = function (u) { return hz ? u.box.x : u.box.y; }, len = function (u) { return hz ? u.box.w : u.box.h; };
+        var order = units.slice().sort(function (a, b) { return (at(a) - at(b)) || (at(a) + len(a) - at(b) - len(b)) || (a.index - b.index); });
+        var first = order[0], last = order[order.length - 1], inner = 0, k;
+        for (k = 1; k < order.length - 1; k++) { inner += len(order[k]); }
+        var gap = (at(last) - (at(first) + len(first)) - inner) / (order.length - 1);
+        var cur = at(first) + len(first), plan = [];
+        for (k = 1; k < order.length - 1; k++) {
+            var u = order[k], d = arrangeStep(cur + gap - at(u));
+            plan.push({ unit: u, dx: hz ? d : 0, dy: hz ? 0 : d });
+            cur += gap + len(u);
+        }
+        return applyArrangePlan(canvas, units, plan);
     }
 
     // レイヤーの一覧（画面の右の一覧 — canvas.js の layerOp・addLayerFromPanel・toggleLayerVisible / Locked・deleteLayer・並べ替え・名前の変更、
@@ -7786,6 +7949,14 @@ if (typeof window !== 'undefined') {
         applyZOrder: applyZOrder,
         moveSelectionToLayer: moveSelectionToLayer,
         iconsToFrames: iconsToFrames,
+        // 揃える・等間隔（2026-12-15 — 浮くパネル・MCP の align / distribute）
+        ALIGN_EDGES: ALIGN_EDGES.slice(),
+        DISTRIBUTE_AXES: DISTRIBUTE_AXES.slice(),
+        ALIGN_MIN_UNITS: ALIGN_MIN_UNITS,
+        DISTRIBUTE_MIN_UNITS: DISTRIBUTE_MIN_UNITS,
+        arrangeUnits: arrangeUnits,
+        alignItems: alignItems,
+        distributeItems: distributeItems,
         defaultLayerName: defaultLayerName,
         layerDisplayName: layerDisplayName,
         nextLayerName: nextLayerName,
@@ -11940,6 +12111,16 @@ if (typeof window !== 'undefined') {
 
     // 浮くパネル（round2 D14）
     /**
+     * 揃える・等間隔（2026-12-15 ユーザー依頼 — 複数を選んだとき）: 浮くパネルの操作 id → 正典 CanvasModel.alignItems の edge（左揃え・左右中央揃え・
+     * 右揃え・上揃え・上下中央揃え・下揃え）/ distributeItems の axis（左右に等間隔・上下に等間隔）。一覧は正典の ALIGN_EDGES / DISTRIBUTE_AXES
+     * （MCP の align / distribute も同じ）。item のどの種類にも出す（線には無い — 線も選んでいれば出さない — FLOAT_OPS_BY_KIND の後で足す）。
+     * 揃えるまとまり（正典 arrangeUnits — フレームとその中身は 1 つ）が 2 つから・等間隔は 3 つから（floatPanelOpIds）
+     */
+    var ALIGN_FLOAT_OPS = {};
+    M.ALIGN_EDGES.forEach(function (edge) { ALIGN_FLOAT_OPS['align-' + edge] = edge; });
+    var DISTRIBUTE_FLOAT_OPS = {};
+    M.DISTRIBUTE_AXES.forEach(function (axis) { DISTRIBUTE_FLOAT_OPS['distribute-' + axis] = axis; });
+    /**
      * 種類ごとにパネルに出す操作（spec D14 の一覧）。知らない種類（新しい版が足したもの）は重なり順と削除だけ
      * （round2 D2: 中身は変えない）。複数を選んだら、選んだもの全部にできる操作だけ（floatPanelOpIds）
      */
@@ -11968,9 +12149,13 @@ if (typeof window !== 'undefined') {
         // spec 20261207-1140-canvas-lines D6: 線の形（直線・折れ線・曲線）も。spec 20261211-1925-canvas-line-bend-points D2: 形の決め方（自動 / 手動）も
         edge: ['edge-start-arrow', 'edge-end-arrow', 'edge-reverse', 'edge-route', 'edge-bend', 'edge-style', 'edge-width', 'edge-color', 'edge-label', 'layer', 'delete', 'more']
     };
+    // 揃える・等間隔は item のどの種類にも（線 edge には無い）
+    ['sticky', 'shape', 'text', 'image', 'icon', 'frame', 'link', 'file', 'unknown'].forEach(function (kind) {
+        FLOAT_OPS_BY_KIND[kind] = FLOAT_OPS_BY_KIND[kind].concat(Object.keys(ALIGN_FLOAT_OPS), Object.keys(DISTRIBUTE_FLOAT_OPS));
+    });
     /**
      * パネルの並び（群の間に区切り）。選んだものでできる操作だけをこの順に出す。'layer' = レイヤーへ移す（spec 20261207-1141-canvas-layers
-     * D3 — どの種類にも。レイヤーが 2 枚からだけ出す — floatPanelOpIds）
+     * D3 — どの種類にも。レイヤーが 2 枚からだけ出す — floatPanelOpIds）。揃える・等間隔（2026-12-15）は重なり順の前
      */
     var FLOAT_GROUPS = [
         ['shape'],
@@ -11981,6 +12166,8 @@ if (typeof window !== 'undefined') {
         ['edge-label'],
         ['rename', 'to-frame', 'frame-unicon'],            // D4 フレームにする・D5 アイコンを外す
         ['open', 'open-tab', 'open-side'],
+        Object.keys(ALIGN_FLOAT_OPS),                      // 2026-12-15: 左揃え・左右中央揃え・右揃え・上揃え・上下中央揃え・下揃え
+        Object.keys(DISTRIBUTE_FLOAT_OPS),                 // 2026-12-15: 左右に等間隔・上下に等間隔
         ['front', 'forward', 'backward', 'back', 'layer'], // spec 20261212-1730 D3: 1 つ前へ / 1 つ後ろへは最前面 / 最背面の間
         ['delete'],
         ['more']
@@ -12198,6 +12385,19 @@ if (typeof window !== 'undefined') {
             ['path', { d: 'M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.05-.22 1.41-.59' }], ['path', { d: 'M21 15V5a2 2 0 0 0-2-2H9' }]],
         toFrame: [['path', { d: 'M3 3h18v18H3z' }], ['path', { d: 'M3 3h7v7H3z', 'class': 'canvas-icon-fill' }]],
         colorReset: [['path', { d: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' }], ['path', { d: 'M3 3v5h5' }]],
+        // 2026-12-15: 揃える（浮くパネル — Lucide align-start-vertical / align-center-vertical / align-end-vertical / align-start-horizontal /
+        // align-center-horizontal / align-end-horizontal: そろえる辺・真ん中の線と、長さの違う 2 つの箱）・等間隔（Lucide align-horizontal-space-around /
+        // align-vertical-space-around: 両側の線と、間の箱）
+        alignLeft: [['rect', { x: '6', y: '14', width: '9', height: '6', rx: '2' }], ['rect', { x: '6', y: '4', width: '16', height: '6', rx: '2' }], ['path', { d: 'M2 2v20' }]],
+        alignHCenter: [['path', { d: 'M12 2v20' }], ['path', { d: 'M8 10H4a2 2 0 0 1-2-2V6c0-1.1.9-2 2-2h4' }], ['path', { d: 'M16 10h4a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-4' }],
+            ['path', { d: 'M8 20H7a2 2 0 0 1-2-2v-2c0-1.1.9-2 2-2h1' }], ['path', { d: 'M16 14h1a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-1' }]],
+        alignRight: [['rect', { x: '2', y: '4', width: '16', height: '6', rx: '2' }], ['rect', { x: '9', y: '14', width: '9', height: '6', rx: '2' }], ['path', { d: 'M22 22V2' }]],
+        alignTop: [['rect', { x: '4', y: '6', width: '6', height: '16', rx: '2' }], ['rect', { x: '14', y: '6', width: '6', height: '9', rx: '2' }], ['path', { d: 'M22 2H2' }]],
+        alignVCenter: [['path', { d: 'M2 12h20' }], ['path', { d: 'M10 16v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4' }], ['path', { d: 'M10 8V4a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v4' }],
+            ['path', { d: 'M20 16v1a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-1' }], ['path', { d: 'M14 8V7c0-1.1.9-2 2-2h2a2 2 0 0 1 2 2v1' }]],
+        alignBottom: [['rect', { x: '4', y: '2', width: '6', height: '16', rx: '2' }], ['rect', { x: '14', y: '9', width: '6', height: '9', rx: '2' }], ['path', { d: 'M22 22H2' }]],
+        distributeH: [['rect', { x: '9', y: '7', width: '6', height: '10', rx: '2' }], ['path', { d: 'M4 22V2' }], ['path', { d: 'M20 22V2' }]],
+        distributeV: [['rect', { x: '7', y: '9', width: '10', height: '6', rx: '2' }], ['path', { d: 'M22 20H2' }], ['path', { d: 'M22 4H2' }]],
         // 右クリックの「色…」（Lucide palette）
         palette: [['circle', { cx: '13.5', cy: '6.5', r: '.5' }], ['circle', { cx: '17.5', cy: '10.5', r: '.5' }], ['circle', { cx: '8.5', cy: '7.5', r: '.5' }],
             ['circle', { cx: '6.5', cy: '12.5', r: '.5' }],
@@ -13862,6 +14062,29 @@ if (typeof window !== 'undefined') {
         var ids = zOrderTargetIds();
         if (!ids.length || !zOrderChanges(op, ids)) { return; }
         change(function () { M.applyZOrder(S.doc, op, ids); });
+    }
+
+    // ── 揃える・等間隔（2026-12-15 ユーザー依頼 — 複数を選んだときの浮くパネル）──
+    //   左揃え・左右中央揃え・右揃え・上揃え・上下中央揃え・下揃え（正典 CanvasModel.alignItems）と左右に等間隔・上下に等間隔（distributeItems）。
+    //   基準は選んだもの全体の範囲（PowerPoint・draw.io と同じ）。選んだ item（選べるものだけ — 非表示・ロックのレイヤーのものは選べない）を揃える
+    //   まとまり（正典 arrangeUnits — フレームは中身ごと・フレームとその中身を一緒に選んだらフレームごと 1 つ）ごとに動かし、線は付いていく（動かすのと
+    //   同じ決め直し）。等間隔は両端の 2 つを動かさず、間の隙間を同じに（並びは位置の順）。どれも 1 回の undo（change — 何も変わらなければ積まない）。
+    //   MCP の fractal_canvas の align / distribute も同じ関数。選んだものはそのまま（浮くパネルは動いた範囲の上へ）
+
+    /** 選んだものを edge（正典 ALIGN_EDGES）に揃える（浮くパネル — まとまりが 2 つから） */
+    function alignSelection(edge) {
+        if (!S || S.readOnly || M.ALIGN_EDGES.indexOf(edge) < 0) { return; }
+        var ids = selectedIds();
+        if (ids.length < M.ALIGN_MIN_UNITS) { return; }
+        change(function () { return M.alignItems(S.doc, ids, edge); });
+    }
+
+    /** 選んだものを axis（正典 DISTRIBUTE_AXES）の向きに等間隔にする（浮くパネル — まとまりが 3 つから） */
+    function distributeSelection(axis) {
+        if (!S || S.readOnly || M.DISTRIBUTE_AXES.indexOf(axis) < 0) { return; }
+        var ids = selectedIds();
+        if (ids.length < M.DISTRIBUTE_MIN_UNITS) { return; }
+        change(function () { return M.distributeItems(S.doc, ids, axis); });
     }
 
     /** item を動かしている（押してから離すまで）・大きさを変えている途中か（離したときに動かす前の中身を 1 回の undo に積む — finishDirectChange） */
@@ -16272,12 +16495,22 @@ if (typeof window !== 'undefined') {
         if (!kinds.length) { return []; }
         var single = items.length + edges.length === 1;
         var layered = M.layerInfo(S.doc).list.length > 1;
+        // 揃える・等間隔（2026-12-15）: 揃えるまとまりの数（正典 arrangeUnits — フレームとその中身は 1 つ。線も選んでいれば出さないので数えない）。
+        // その操作を見るときに 1 回だけ数える
+        var units = -1;
+        var unitCount = function () {
+            if (units < 0) { units = edges.length || items.length < M.ALIGN_MIN_UNITS ? 0 : M.arrangeUnits(S.doc, items.map(function (it) { return it.id; })).length; }
+            return units;
+        };
         var out = [];
         FLOAT_GROUPS.forEach(function (g) {
             g.forEach(function (id) {
                 if (FLOAT_SINGLE_OPS[id] && !single) { return; }
                 if (S.readOnly && !FLOAT_READONLY_OPS[id]) { return; }
                 if (id === 'layer' && !layered) { return; }   // レイヤーへ移す = レイヤーが 2 枚から（spec 20261207-1141-canvas-layers D3）
+                // 揃えるのはまとまりが 2 つから・等間隔は 3 つから（選んでいるのが 1 つ — フレームとその中身だけ — なら出さない）
+                if (ALIGN_FLOAT_OPS[id] && unitCount() < M.ALIGN_MIN_UNITS) { return; }
+                if (DISTRIBUTE_FLOAT_OPS[id] && unitCount() < M.DISTRIBUTE_MIN_UNITS) { return; }
                 if (id === 'more' && !canExportImage()) { return; }   // 画像に（spec 20261208-1211-canvas-selection-image D9）
                 // spec 20261211-0047-canvas-sidepanel-open D1: 新しいタブ（ファイルのカードは host に口があるときだけ）・サイドパネル（開けるカード
                 // だけ — Notes の md・page・ビューアで見られる添付）。どちらも 1 つだけ選んでいるとき（FLOAT_SINGLE_OPS）
@@ -16374,6 +16607,15 @@ if (typeof window !== 'undefined') {
             case 'layer': v.icon = 'layers'; v.label = msg('canvasMoveToLayer', 'Move to layer'); v.popover = true; break;
             // spec 20261208-1211-canvas-selection-image D1: 「…」（押すと 画像としてコピー・画像として保存…）
             case 'more': v.icon = 'more'; v.label = msg('canvasMoreActions', 'More actions'); v.popover = true; break;
+            // 2026-12-15: 揃える・等間隔（正典 alignItems / distributeItems — alignSelection / distributeSelection）
+            case 'align-left': v.icon = 'alignLeft'; v.label = msg('canvasAlignLeft', 'Align left'); break;
+            case 'align-hcenter': v.icon = 'alignHCenter'; v.label = msg('canvasAlignHCenter', 'Align center'); break;
+            case 'align-right': v.icon = 'alignRight'; v.label = msg('canvasAlignRight', 'Align right'); break;
+            case 'align-top': v.icon = 'alignTop'; v.label = msg('canvasAlignTop', 'Align top'); break;
+            case 'align-vcenter': v.icon = 'alignVCenter'; v.label = msg('canvasAlignVCenter', 'Align middle'); break;
+            case 'align-bottom': v.icon = 'alignBottom'; v.label = msg('canvasAlignBottom', 'Align bottom'); break;
+            case 'distribute-horizontal': v.icon = 'distributeH'; v.label = msg('canvasDistributeHorizontal', 'Distribute horizontally'); break;
+            case 'distribute-vertical': v.icon = 'distributeV'; v.label = msg('canvasDistributeVertical', 'Distribute vertically'); break;
         }
         return v;
     }
@@ -16547,7 +16789,11 @@ if (typeof window !== 'undefined') {
         var vr = viewportRect();
         if (!r || !vr.width || !vr.height || r.right < vr.left || r.left > vr.right || r.bottom < vr.top || r.top > vr.bottom) { return false; }
         var rr = S.dom.root.getBoundingClientRect();
-        var pw = panel.offsetWidth, ph = panel.offsetHeight, m = FLOAT_PANEL_MARGIN;
+        var m = FLOAT_PANEL_MARGIN;
+        // 狭い面（Notes の側のパネルなど）では viewport の幅で折り返す（ヘッダーの toolbar と同じ — 右のボタンが切れない。canvas.css の flex-wrap。
+        // 2026-12-15: 揃える・等間隔で複数を選んだときのボタンが増えた）
+        panel.style.maxWidth = Math.max(0, Math.floor(vr.width - 2 * m)) + 'px';
+        var pw = panel.offsetWidth, ph = panel.offsetHeight;
         var gap = items.length === 1 && !S.readOnly ? FLOAT_PANEL_GAP_HANDLES : FLOAT_PANEL_GAP;
         var side = 'above', top = r.top - gap - ph;
         if (top < vr.top + m) {
@@ -16611,6 +16857,10 @@ if (typeof window !== 'undefined') {
             case 'edge-label': startEdgeEdit(edges[0].id); break;
             case 'frame-unicon': setSelectedFrameStyle({ icon: null }); break;   // spec 20261211-1911-canvas-frame-style-icon-frame D5
             case 'to-frame': convertIconsToFrames(items.map(function (it) { return it.id; })); break;   // D4
+            default:
+                // 2026-12-15: 揃える・等間隔（1 回の undo）
+                if (ALIGN_FLOAT_OPS[id]) { alignSelection(ALIGN_FLOAT_OPS[id]); }
+                else if (DISTRIBUTE_FLOAT_OPS[id]) { distributeSelection(DISTRIBUTE_FLOAT_OPS[id]); }
         }
     }
 
@@ -20481,7 +20731,7 @@ if (typeof window !== 'undefined') {
             container: document.getElementById('canvasHost'),
             host: window.hostBridge,
             content: data === undefined ? '' : data,
-            messages: opts.messages || {"folderLinkAdd":"フォルダをリンク","folderLinkRelink":"リンク先を再指定","folderLinkRemove":"リンクを解除","folderLinkBroken":"リンク先フォルダが見つかりません。再指定してください。","folderViewOpenFailed":"フォルダを読み取れません。","folderViewSearchPlaceholder":"名前で絞り込み...","folderViewRefresh":"再読み込み","notesShowHiddenFiles":"隠しファイルを表示","folderViewTruncated":"結果が多すぎます — クエリを絞ってください。","folderViewNoMatch":"一致するものがありません。","folderViewEmpty":"（空のフォルダ）","importFolderMenu":"フォルダを取り込む...","exportFolderMenu":"フォルダを書き出す...","importMdFilesMenu":".md ファイルを取り込む...","importFilesMenu":"ファイルを取り込む...","folderViewNewMarkdown":"新規 Markdown","folderViewNewFolder":"新規フォルダ","folderViewNoFolderDrop":"フォルダはここにドロップできません。","folderViewMoveInUnsupported":"ここへ移動できるのは md / file アイテムのみです。","sendToOutlinerMenu":"Outliner に送る","sendToLinkedfdMenu":"linkedfd に送る","sendToLinkedfdNoLinks":"リンクフォルダがありません。先にノートツリーから追加してください。","sendToOutlinerNoOutlines":"このノートにアウトライン（.out）がありません。先に作成してください。","batchDndFoldersSkipped":"{count} 件のフォルダをスキップしました — フォルダは「Outliner に送る」を使ってください。","batchDndOutSkipped":"{count} 件のアウトライン（.out）をスキップしました — .out はここへドロップできません。","batchDndCanvasSkipped":"{count} 件のキャンバス（.canvas）をスキップしました — キャンバスはここへドロップできません。","batchDndTreeFoldersSkipped":"{count} 件のフォルダをスキップしました — フォルダとフォルダリンクはここへドロップできません。","closeOutline":"アウトラインを閉じる","openOutline":"アウトラインを開く","openInTextEditor":"テキストエディタで開く","toggleSourceMode":"ソースモード切替","copyPath":"パスをコピー","bold":"太字 (Ctrl+B)","italic":"斜体 (Ctrl+I)","strikethrough":"取り消し線 (Ctrl+Shift+S)","heading1":"見出し1 (Ctrl+1)","heading2":"見出し2 (Ctrl+2)","heading3":"見出し3 (Ctrl+3)","heading4":"見出し4 (Ctrl+4)","heading5":"見出し5 (Ctrl+5)","heading6":"見出し6 (Ctrl+6)","unorderedList":"箇条書き (Ctrl+Shift+U)","orderedList":"番号付きリスト (Ctrl+Shift+O)","taskList":"タスクリスト (Ctrl+Shift+X)","blockquote":"引用 (Ctrl+Shift+Q)","inlineCode":"インラインコード (Ctrl+`)","textColor":"文字色","textColorNone":"なし","codeBlock":"コードブロック (Ctrl+Shift+K)","codeBlockWrap":"折り返し","insertLink":"リンク挿入","insertImage":"画像挿入 (Ctrl+Shift+I)","setImageDir":"画像ディレクトリ設定","setFileDir":"ファイルディレクトリ設定","insertTable":"テーブル挿入 (Ctrl+T)","horizontalRule":"水平線 (Ctrl+Shift+-)","mermaidBlock":"Mermaidダイアグラム","mathBlock":"数式ブロック","searchPlaceholder":"検索...","replacePlaceholder":"置換...","searchPrev":"前へ (Shift+Enter)","searchNext":"次へ (Enter)","toggleReplace":"置換を表示","closeSearch":"閉じる (Esc)","replace":"置換","replaceAll":"全置換","caseSensitive":"大文字小文字を区別","wholeWord":"単語単位","regex":"正規表現","addColLeft":"左に列を追加","addColRight":"右に列を追加","deleteCol":"列を削除","addRowAbove":"上に行を追加","addRowBelow":"下に行を追加","deleteRow":"行を削除","alignLeft":"左寄せ","alignCenter":"中央寄せ","alignRight":"右寄せ","tableToggleHeader":"ヘッダー行の表示/非表示","tableMergeCells":"セルを結合","tableUnmergeCells":"結合を解除","tableFilterRows":"行を絞り込み","words":"単語数","characters":"文字数","lines":"行数","linesCount":"行","livePreviewMode":"ライブプレビューモード","sourceMode":"ソースモード","relativePath":"相対パス","externalChangeToast":"ファイルが外部で変更されました。編集中は反映されません。エディタ外をクリックしてフォーカスを外すと反映されます。","undo":"元に戻す (Ctrl+Z)","redo":"やり直す (Ctrl+Shift+Z)","imageDirLabel":"画像保存先:","saveDirChoose":"フォルダを選ぶ…","saveDirReset":"デフォルトに戻す（images/ · files/）","recentFilesLabel":"最近開いたファイル","toggleRecent":"履歴パネルの開閉","notesHistoryBack":"戻る","notesHistoryForward":"進む","imageDirSourceFile":"by ファイル個別設定","imageDirSourceSettings":"by 設定","imageDirSourceDefault":"by デフォルト","fileDirLabel":"ファイル保存先:","fileDirSourceFile":"by ファイル個別設定","fileDirSourceSettings":"by 設定","fileDirSourceDefault":"by デフォルト","resourceAccessOutOfRange":"許可フォルダ外の画像があり表示できません。","resourceAccessOutOfRangeCount":"許可フォルダ外で表示できない画像が {count} 件あります（例: {sample}）。","resourceAccessOpenSettings":"許可フォルダを変更","commandPaletteFilter":"入力して絞り込み...","commandPalettePage":"ページ","commandPaletteCanvas":"キャンバス","commandPaletteInline":"インライン","commandPaletteHeadings":"見出し","commandPaletteLists":"リスト","commandPaletteBlocks":"ブロック","commandPaletteInsert":"挿入","addPage":"サブページ挿入 (Ctrl+N)","addCanvas":"キャンバスを足す","canvasEmbedNewTitle":"新しいキャンバス","canvasEmbedEmpty":"空のキャンバス","canvasEmbedCannotOpen":"開けません","canvasEmbedTooLarge":"大きすぎて絵を出せません","canvasEmbedLoading":"読み込み中…","canvasEmbedOpen":"開く","canvasEmbedHint":"ダブルクリックで開きます。Cmd/Ctrl+Shift+クリック・中ボタンのクリックで新しいタブに開きます。","canvasEmbedNoPreview":"開くとキャンバスが見られます","addPageAuto":"サブページ追加","addPageAtPath":"パス指定でサブページ追加","addPageAtPathTitle":"パスを入力 (.md)","confirmLinkName":"リンク名","actionPanelConfirm":"確定","actionPanelCancel":"キャンセル","outlinerNoItems":"アイテムがありません","outlinerAddHint":"Enterキーでアイテムを追加","outlinerFocusMode":"フォーカスモード: マッチノード＋子のみ","outlinerTreeMode":"ツリーモード: ルートまで表示","outlinerScope":"スコープ","outlinerSearchInScope":"スコープ内を検索","outlinerClearScope":"スコープ解除","outlinerTop":"TOP","outlinerRemovePage":"ページ解除","outlinerDeletePage":"ページ削除","outlinerOpenPage":"ページを開く","outlinerCopyPagePath":"md パスをコピー","outlinerCopyPath":"パスをコピー","outlinerDuplicate":"複製","mdCopyLinkPath":"パスをコピー","mdCopyFullPath":"コピー（ファイルリンクをフルパスで）","mdDuplicateLink":"複製","notesNewLinkFolder":"新規リンクフォルダ","notesAddFile":"ファイルを追加","notesDuplicateItem":"複製","outlinerMakePage":"ページ化","outlinerMakeCanvas":"キャンバスにする","outlinerRemoveCanvas":"キャンバスを外す","outlinerOpenCanvas":"キャンバスを開く","outlinerOpenCanvasInNewTab":"キャンバスを新しいタブで開く","outlinerOpenFile":"ファイルを開く","outlinerRemoveFile":"ファイル添付を解除","outlinerCopyFilePath":"ファイルパスをコピー","outlinerCopyLlmsTxtMd":"llms.txt 風に配下の MD 構成をコピー","outlinerCopyLlmsTxtFile":"llms.txt 風に配下のファイル構成をコピー","outlinerCopyLlmsTxtBoth":"llms.txt 風に配下の MD + ファイル構成をコピー","outlinerExportBundle":"バンドルをエクスポート","outlinerAddToPinnedTags":"固定タグに追加","outlinerAddSibling":"兄弟ノードを追加","outlinerAddChild":"子ノードを追加","outlinerIndent":"インデント","outlinerDedent":"デインデント","outlinerRemoveCheckbox":"チェックボックス解除","outlinerAddCheckbox":"チェックボックス追加","taskModeOn":"タスクモードを有効化","taskModeOff":"タスクモードを無効化","taskFilterAllShown":"すべてのタスクを表示中 (クリックで処理中のみ表示)","taskFilterActiveShown":"処理中のみ表示中 (クリックで全て表示)","archiveCompleted":"完了タスクを Daily Notes へアーカイブ","archiveNoneFound":"アーカイブする完了タスクはありません","archiveNotSupported":"アーカイブは Notes モードでのみ利用可能です","taskScopePopupTitle":"タスク化する範囲","taskScopeTopOnly":"トップレベルのみ","taskScopeAll":"全てのノード","shortcutHudTitleMd":"Markdown ショートカット","shortcutHudTitleOutliner":"アウトライナー ショートカット","shortcutHudTitleMindmap":"マインドマップ ショートカット","shortcutHudTitleTable":"データベース ショートカット","shortcutHudTitleGantt":"ガントチャート ショートカット","shortcutCatEditing":"編集","shortcutCatNavigation":"ナビゲーション","shortcutCatSearch":"検索","shortcutCatTask":"タスク","shortcutCatOther":"その他","outlinerEditSubtext":"サブテキスト編集","outlinerAddSubtext":"サブテキスト追加","outlinerMoveUp":"上へ移動","outlinerMoveDown":"下へ移動","outlinerDelete":"削除","outlinerDeleteNode":"ノードを削除","copyInAppLink":"アプリ内リンクをコピー","overflowMenuTitle":"その他の操作","contextCut":"切り取り","contextCopy":"コピー","contextPaste":"貼り付け","contextRenameLink":"リンク名変更","promptRenameLink":"新しいリンク名を入力してください","outlineEmpty":"見出しがありません","notesTabNotes":"ノート","notesTabSearch":"検索","notesTabTools":"ツール","notesTabResults":"検索結果","notesNewFolder":"新規フォルダ","notesOpenInNewTab":"新しいタブで開く","outlinerOpenPageInNewTab":"ページを新しいタブで開く","outlinerOpenFileInNewTab":"ファイルを新しいタブで開く","tabOpenInStandalone":"スタンドアロンで開く","tabOpenInOsDefaultApp":"OS の既定アプリで開く","tabDuplicate":"タブを複製","tabCloseOthers":"他のタブを閉じる","tabCloseAria":"タブを閉じる","tabNewAria":"新しいタブ（現在のタブを複製）","tabUntitled":"無題","notesNewOutline":"新規アウトライン","notesNewMarkdownHere":"新規マークダウン","notesNewCanvas":"新規キャンバス","notesNewCanvasHere":"新規キャンバス","notesCanvasTitlePlaceholder":"キャンバスの名前...","canvasPlaceLink":"リンクを置く…","canvasAddSticky":"付箋","canvasAddText":"テキスト","canvasAddRect":"四角","canvasAddEllipse":"丸","canvasAddDiamond":"ひし形","canvasAddFrame":"フレーム","canvasAddImage":"画像","canvasColor":"色","canvasBringToFront":"最前面へ","canvasSendToBack":"最背面へ","canvasBringForward":"1 つ前へ","canvasSendBackward":"1 つ後ろへ","canvasDelete":"削除","canvasUndo":"元に戻す","canvasRedo":"やり直す","canvasZoomOut":"縮小","canvasZoomReset":"100% に戻す","canvasZoomIn":"拡大","canvasFit":"画面に合わせる","canvasCannotOpen":"このキャンバスは開けません。","canvasReadOnlyVersion":"このキャンバスは新しい版で作られています。読み取り専用で開きました。","canvasImageTooLarge":"画像が大きすぎます（最大 20MB）。","canvasImageSaveFailed":"画像を保存できませんでした。","canvasFrameDefaultName":"フレーム","canvasLinkNotFound":"見つかりません","canvasLinkKindMd":"Markdown","canvasLinkKindOut":"アウトライン","canvasLinkKindNode":"ノード","canvasLinkKindPage":"ページ","canvasLinkKindFile":"ファイル","canvasLinkKindCanvas":"キャンバス","canvasLinkKindLink":"リンク","canvasImageMissing":"画像を表示できません","canvasAddFile":"ファイル","canvasFileTooLarge":"ファイルが大きすぎます（最大 50MB）。","canvasFileSaveFailed":"ファイルを保存できませんでした。","canvasFileMissing":"ファイルが見つかりません","canvasItemUnsupported":"この版では表示できません","canvasConnectHint":"ドラッグでつなぐ・クリックで作ってつなぐ","canvasConnectMenuLabel":"ここに作ってつなぐ","canvasEdgeStartArrow":"始点の矢印","canvasEdgeEndArrow":"終点の矢印","canvasEdgeReverse":"矢印の向きを反対にする","canvasEdgeLineStyle":"線の種類","canvasEdgeStyleSolid":"実線","canvasEdgeStyleDashed":"破線","canvasEdgeStyleDotted":"点線","canvasEdgeWidth":"太さ","canvasEdgeWidthThin":"細い","canvasEdgeWidthNormal":"ふつう","canvasEdgeWidthThick":"太い","canvasEdgeColorDefault":"既定の色","canvasEdgeEditLabel":"ラベルを編集","canvasEdgeMenuLabel":"矢印","canvasMenuLabel":"キャンバス","canvasInsertMenuLabel":"ここに置く","canvasLinkPickerLabel":"リンクを置く","canvasLinkPickerSearch":"名前で探す","canvasLinkPickerIncludeSub":"サブページも含める","canvasLinkPickerEmpty":"このノートには置けるものがありません。","canvasLinkPickerNoMatch":"一致するものがありません","canvasLinkPickerLoading":"読み込んでいます…","canvasLinkPickerMore":"ほかに {count} 件あります。名前で絞り込んでください。","canvasLinkKindSubpage":"サブページ","canvasDropSkipped":"{count} 件をスキップしました — フォルダはキャンバスに置けません。","canvasReloadedExternal":"キャンバスが外で書き換えられたので読み直しました。直前の変更は保存していません。","canvasFloatPanelLabel":"選んだものの操作","canvasTypeToEdit":"文字を打つと、選んだものに書き足します","canvasRenameFrame":"名前を変える","canvasOpen":"開く","canvasOpenInNewTab":"新しいタブで開く","canvasOpenInSidePanel":"サイドパネルで開く","canvasLineTool":"線（L）","canvasLineOnly":"線だけ","canvasEdgeRoute":"線の形","canvasEdgeRouteStraight":"直線","canvasEdgeRouteElbow":"折れ線","canvasEdgeRouteCurve":"曲線","canvasEdgeEndHint":"ドラッグして、ものや線の上で離すと付け直す・何も無い所で離すと外す（Option（Alt）を押していると線には付けない）","canvasEdgeBendMode":"形（自動 / 手動）","canvasEdgeBendAuto":"自動","canvasEdgeBendManual":"手動","canvasEdgeBendReset":"形を元に戻す","canvasEdgeBendDelete":"点を消す","canvasEdgeBendMenuLabel":"曲がり点","canvasEdgeBendPointHint":"ドラッグで曲がり点を動かす（Shift で 0°・45°・90° にそろえる）・ダブルクリックで消す","canvasEdgeBendAddHint":"ドラッグで曲がり点を足す","canvasEdgeSegmentHint":"ドラッグで区間を平行に動かす","canvasLayers":"レイヤー","canvasLayersClose":"レイヤーの一覧を閉じる","canvasLayerAdd":"レイヤーを足す","canvasLayerHide":"非表示","canvasLayerLock":"ロック","canvasLayerDelete":"レイヤーを消す","canvasLayerName":"レイヤーの名前","canvasLayerRowHint":"クリックで選ぶ（新しく置くものはここへ）・ダブルクリックで名前を変える・ドラッグで並べ替える","canvasLayerDefaultName":"レイヤー {n}","canvasMoveToLayer":"レイヤーへ移す","canvasLayerShownForNew":"置いたものが見えるように、レイヤー「{name}」を表示してロックを外しました","canvasLayerShownOnlyForNew":"置いたものが見えるように、レイヤー「{name}」を表示しました","canvasLayerUnlockedForNew":"置いたものを選べるように、レイヤー「{name}」のロックを外しました","canvasLayerEdgesKept":"非表示・ロックのレイヤーの線 {count} 本は、消したものから切り離して残しました","canvasShapes":"図形","canvasShapesClose":"図形の一覧を閉じる","canvasShapesSearch":"図形を探す","canvasShapesNoMatch":"当てはまる図形はありません","canvasShapesPickHint":"つなぐ図形を選んでください（Esc でやめる）","canvasShapesPickPlaceHint":"置く図形を選んでください（Esc でやめる）","canvasShapeMore":"図形…","canvasShapeKind":"形","canvasShapeGroupBasic":"基本","canvasShapeGroupFlowchart":"フローチャート","canvasShapeGroupUml":"UML","canvasShapeRounded":"角丸の四角","canvasShapeTriangle":"三角","canvasShapeParallelogram":"平行四辺形","canvasShapeHexagon":"六角形","canvasShapeCylinder":"円柱","canvasShapeCloud":"雲","canvasShapeCallout":"吹き出し","canvasShapeFlowProcess":"処理","canvasShapeFlowDecision":"判断","canvasShapeFlowTerminator":"端子","canvasShapeFlowData":"データ","canvasShapeFlowDocument":"書類","canvasShapeFlowDatabase":"データベース","canvasShapeUmlClass":"クラス","canvasShapeUmlInterface":"インターフェース","canvasShapeUmlActor":"アクター","canvasShapeUmlUsecase":"ユースケース","canvasShapeUmlComponent":"コンポーネント","canvasShapeUmlPackage":"パッケージ","canvasShapeUmlNote":"ノート","canvasShapeUmlLifeline":"生存線","canvasShapeUmlActivation":"実行中の箱","canvasShapeUmlStart":"開始","canvasShapeUmlEnd":"終了","canvasShapeUmlFork":"同期バー","canvasIcons":"アイコン","canvasIconsSearch":"アイコンを探す","canvasIconsLibrary":"アイコン集","canvasIconsAllLibraries":"すべてのアイコン集","canvasIconsLibraryMissing":"フォルダが見つかりません","canvasIconsLibraryEmpty":"このフォルダには SVG・PNG のアイコンがありません","canvasIconsLibraryTruncated":"ファイルが多すぎるので、このフォルダの一部だけを読みました","canvasIconsLibraryInvalid":"絶対パスか ~/ で始まるパスで書いてください","canvasIconsLibraryNotFolder":"フォルダではありません","canvasIconsLibraryUnreadable":"フォルダを読めません（権限が無い・ドライブが応答しないなど）","canvasIconsLibraryCapped":"アイコンが多いので、このアイコン集は一部だけを出しています（ほかのアイコン集を外すとすべて出ます）","canvasIconsLibraryCappedNone":"アイコンが多いので、このアイコン集は出していません（ほかのアイコン集を外すと出ます）","canvasIconsLibrariesOmitted":"設定のアイコン集が多いので、最初の {max} 個だけを読みました（{count} 個は読んでいません）。","canvasIconsNone":"アイコン集のフォルダ（SVG・PNG。AWS・Azure・Google Cloud・OCI のアーキテクチャのアイコンなど）を設定の fractal.canvas.iconLibraries に足すと、ここに出ます。 AWS なら https://aws.amazon.com/jp/architecture/icons/ から「Asset Package」をダウンロードし、展開したフォルダを指定してください。","canvasIconsOpenSettings":"設定を開く","canvasIconsNoMatch":"当てはまるアイコンはありません","canvasIconTooLarge":"アイコンが大きすぎます（最大 2MB）。","canvasIconPlaceFailed":"アイコンを置けませんでした。","canvasEdgeHeadNone":"なし","canvasEdgeHeadArrow":"矢印","canvasEdgeHeadTriangle":"白抜きの三角（汎化）","canvasEdgeHeadDiamond":"白抜きのひし形（集約）","canvasEdgeHeadDiamondFilled":"塗りのひし形（コンポジション）","canvasEdgeStartHead":"始点の矢じりの形…","canvasEdgeEndHead":"終点の矢じりの形…","canvasClassName":"クラス名","canvasClassAttributes":"属性","canvasClassOperations":"操作","canvasLifelineLengthHint":"上下にドラッグで生存線の長さを変える","canvasCopyAsImage":"画像としてコピー","canvasSaveAsImage":"画像として保存…","canvasMoreActions":"ほかの操作","canvasImageExporting":"画像を作っています…","canvasImageCopied":"画像としてコピーしました。","canvasImageSavedAs":"画像を保存しました（{name}）。","canvasImageCopyFailed":"クリップボードに画像を書き込めませんでした。「画像として保存…」で保存できます。","canvasImageExportFailed":"画像を作れませんでした。","canvasImageScaledDown":"大きいので {scale} 倍に縮めて書き出しました（長い辺は 8192px まで）。","canvasImageSomeMissing":"読めなかった画像 {count} 枚は枠だけにしました。","canvasImageSaveExists":"同じ名前のファイル（{name}）がすでにあるため、保存しませんでした。別の名前で保存してください。","canvasExport":"書き出し","canvasSaveAsPdf":"PDF として保存…","canvasWholeScaledDown":"キャンバスが大きいので {scale} 倍に縮めて書き出しました（長い辺は 8192px まで）。","canvasPdfExporting":"PDF を作っています…","canvasPdfSavedAs":"PDF を保存しました（{name}）。","canvasPdfScaledDown":"キャンバスが大きいので、PDF のページを {scale} 倍の大きさにしました（長い辺は 200 インチまで）。拡大しても粗くなりません。","canvasPdfBrowserNotFound":"PDF として保存するには Google Chrome か Microsoft Edge が必要です。インストールするか、設定 \"fractal.pdfBrowserPath\" で実行ファイルを指定してください。","canvasPdfSaveExists":"同じ名前のファイル（{name}）がすでにあるため、保存しませんでした。別の名前で保存してください。","canvasPdfSaveFailed":"PDF を保存できませんでした。","canvasPdfExportFailed":"PDF を作れませんでした。","canvasPdfTimedOut":"キャンバスが大きすぎて、時間内に PDF を作れませんでした。「画像として保存…」をお使いください。","canvasPdfBusy":"このキャンバスの PDF をまだ作っています。できあがってから、もう一度お試しください。","canvasFrameCorner":"角","canvasFrameCornerRound":"角丸","canvasFrameCornerSquare":"直角","canvasFrameColorAll":"まとめて","canvasFrameColorStroke":"線","canvasFrameColorFill":"中","canvasFrameColorNone":"透明","canvasFrameColorOther":"ほかの色…","canvasFrameColorReset":"元に戻す","canvasFrameColorMenu":"色…","canvasFrameRemoveIcon":"アイコンを外す","canvasIconToFrame":"フレームにする","notesFavorite":"☆ お気に入りに追加","notesUnfavorite":"★ お気に入りから外す","notesFavorites":"お気に入り","notesMoveOtherNote":"別のノートへ移動…","outlinerModeOutliner":"アウトライナーモード","outlinerModeDatabase":"データベースモード","outlinerModeMindmap":"マインドマップモード","outlinerGanttColStart":"開始日","outlinerGanttColEnd":"終了日","outlinerGanttColAssignee":"担当者","outlinerGanttScaleDay":"日","outlinerGanttScaleWeek":"週","outlinerGanttScaleMonth":"月","outlinerGanttToday":"今日","outlinerGanttColumns":"使う列","outlinerGanttNone":"（なし）","outlinerGanttCycle":"つなぐと依存関係が輪になるため、つなげません","outlinerGanttFamily":"親と子のあいだはつなげません","outlinerGanttClearDates":"日付を消す","outlinerGanttRemoveLink":"依存関係を外す","outlinerGanttSummaryHint":"子の日付から自動","outlinerGanttLinkHint":"ほかのバーへドラッグ: これが終わったら、そのタスクを始める","outlinerGanttMonthNames":"1月,2月,3月,4月,5月,6月,7月,8月,9月,10月,11月,12月","outlinerGanttMonthYear":"{year}年{month}","outlinerGanttWeekLabel":"{m}/{d}","outlinerGanttLinkFamilyUnused":"親と子のあいだの依存関係なので、予定の計算に使っていません（右クリックで外せます）","outlinerGanttLinkCycleUnused":"依存関係が輪になっているので、予定の計算に使っていません（右クリックで外せます）","outlinerGanttUsingColumns":"既にある列（{columns}）を使います。「使う列」で変えられます","outlinerGanttToggle":"ガントチャートを表示","outlinerGanttShow":"ガントチャートを表示","outlinerGanttHide":"ガントチャートを隠す","outlinerGanttIndependentHint":"自分の日付・子に合わせない","outlinerGanttParentDragHint":"ドラッグで子と一緒に動かす・端のドラッグで自分の日付にする・Option（Alt）+ ドラッグで親だけ動かす","outlinerGanttOverflow":"子が枠から {days} 日はみ出しています（子: {start} – {end}）。押すと直し方を選べます","outlinerGanttGroupMoveTip":"{days} 日・{count} 件","outlinerGanttFitToChildren":"子に合わせる","outlinerGanttMakeIndependent":"この日付で独立させる","outlinerGanttWidenFrame":"枠を子に合わせて広げる（独立のまま）","outlinerGanttAlignStart":"開始日を親の開始日に合わせる","outlinerGanttAlignEnd":"終了日を親の終了日に合わせる","outlinerGanttFitParent":"親を子に合わせる","outlinerGanttAlignClamped":"前のタスクが終わる前には始められないので、{date} まで動かしました","outlinerGanttWidenClamped":"前のタスクが終わる前には始められないので、枠は {date} まで広げました","outlinerGanttAutoCellHint":"子から自動","outlinerGanttIndependentCellHint":"自分の日付（子に合わせない）","outlinerSwitchMode":"{mode}に切り替え","outlinerPickDate":"日付を選ぶ","outlinerPickTime":"時刻を選ぶ","outlinerShowOptions":"候補をすべて表示","outlinerNoOptions":"候補はまだありません（打つと作れます）","outlinerDbLinkType":"DB リンク（試験中）","outlinerDbLinkTarget":"リンクするアウトライン","outlinerDbLinkTargetSearch":"アウトラインを名前で探す","outlinerDbLinkLoading":"読み込んでいます…","outlinerDbLinkNotInNote":"note の中のアウトラインでだけ使えます","outlinerDbLinkNoTargets":"この note に選べるアウトラインがありません","outlinerDbLinkNoMatch":"一致するものがありません","outlinerDbLinkPickTarget":"リンクするアウトラインを選んでください","outlinerDbLinkSelf":"（このアウトライン）","outlinerDbLinkMissing":"見つかりません","outlinerDbLinkEmptyNode":"（空のノード）","outlinerDbLinkShowNodes":"ノードをすべて表示","outlinerDbLinkMore":"ほかに {count} 件（打つと絞り込めます）","outlinerDbLinkTargetMissing":"リンク先のアウトラインが見つかりません","outlinerDbLinkNoNodes":"ノードがありません","outlinerDbLinkRemove":"このセルから外す","outlinerDbLinkUnavailable":"読み込めませんでした","outlinerDbLinkTooLarge":"リンク先のアウトラインが大きすぎて読み込めません","outlinerDbLinkTimeout":"拡張機能から返事がありませんでした。しばらくしてから読み込み直します","outlinerDbLinkTruncated":"リンク先のノードが多すぎるため、このノードは読み込めませんでした","outlinerColumnHide":"表示しない","outlinerColumnShow":"「{name}」を表示する","outlinerDbRelDeleteTitle":"この DB リンク列を消しますか？","outlinerDbRelDeleteBody":"つながっている「{target}」の列と、つながり（{count} 件）もすべて消えます。","outlinerDbRelDeleteSelfBody":"このアウトラインの行きと帰りの 2 列と、つながり（{count} 件）がすべて消えます。","outlinerDbRelDeleteConfirm":"消す","outlinerDbRelUnreadable":"読めません","outlinerDbRelUnreadableTitle":"DB リンクのつながりのファイル（outline.relations）が読めません。ほかの列はそのままです。","outlinerDbRelDisconnected":"つながりの切れた列です（写した・移した列。つながりは写しません）","outlinerDbRelLegacy":"前の形の DB リンク列です。リンク先がこの note の中に無いため、移せませんでした。","outlinerDbRelTargetNotInNote":"つなげるのは同じ note の中のアウトラインだけです","outlinerDbRelCreateFailed":"DB リンク列を作れませんでした","outlinerDbRelSaveFailed":"DB リンクを保存できませんでした。変更は元に戻しました。","outlinerDbLinkJumpHint":"クリック: 相手の行へ ／ Cmd か Ctrl を押してクリック: 新しいタブで開く","outlinerDbRelTargetMissing":"つながっているアウトラインがこの note にありません（別の note へ移した・ゴミ箱へ入れた・まだ同期されていない）。列のメニューの「Remove column」で、つながりごと消せます。","outlinerDbRelCannotDelete":"DB リンクのつながりのファイル（outline.relations）が読めないため、この DB リンク列は消せません。ファイルを直してから、もう一度試してください。","outlinerDbRelLegacyMissing":"前の形の DB リンク列です。リンク先のアウトラインが見つからない（読めない）ため、移せませんでした。","outlinerDbRelLegacyFailed":"前の形の DB リンク列です。今回は移せませんでした。アウトラインを開き直すと、もう一度試します。","tableColumnTypeDate":"日付","tableColumnTypeDateTime":"日付と時刻","tableAddColumnCancel":"キャンセル","tableAddColumnSubmit":"追加","outlinerSearchPlaceholder":"検索...（例: #タグ・キーワード・is:page）","outlinerClearSearch":"検索をクリア","copy":"コピー","copied":"コピーしました","expandCodeBlock":"全画面","imageDirLockedTitle":"画像ディレクトリは固定です（アウトライナーのページの規約）","fileDirLockedTitle":"ファイルディレクトリは固定です（アウトライナーのページの規約）","outlinerSetPageDir":"ページディレクトリ設定...","outlinerSetImageDir":"画像ディレクトリ設定...","outlinerSetFileDir":"ファイルディレクトリ設定...","outlinerPinnedTags":"ピン留めしたタグ","outlinerRevealInFinder":"Finder で表示","folderTransferExcluded":"{count} 件は移動先で扱えない種別のため除外しました。","notesAddOutliner":"アウトライナを追加 (.out)","notesToday":"今日","notesCollapsePanel":"パネルを折りたたむ","notesSearchPlaceholder":"検索...","notesMatchCase":"大文字小文字を区別","notesWholeWord":"単語単位","notesUseRegex":"正規表現","notesSearching":"検索中...","notesResults":"件","notesSearchExploreResults":"Notes Exploreの検索結果","notesSearchOutlinerResults":"Outlinerの検索結果","notesSearchMarkdownResults":"Markdownの検索結果","notesSearchFilesResults":"ファイルの検索結果","notesSearchCanvasResults":"キャンバスの検索結果","notesSearchCopyLink":"リンクをコピー","notesSearchCopyFile":"ファイルをコピー","notesSearchReferencedBy":"参照元","notesRename":"名前変更","notesOpen":"開く","notesRevealInFinder":"Finder で表示","notesAttachTooLarge":"ファイルが大きすぎます（スキップ、最大 50MB） — VS Code エクスプローラから Shift+ドラッグ、または +file ボタンならサイズ上限なしで追加できます: ","notesDelete":"削除","notesDeleteFolder":"フォルダを削除","notesUntitled":"無題","notesS3Save":"保存","notesS3Sync":"S3 同期","notesS3RemoteDeleteUpload":"リモート削除＆アップロード","notesS3LocalDeleteDownload":"ローカル削除＆ダウンロード","notesS3Cancel":"キャンセル","notesS3Continue":"続行","notesS3CredSettings":"設定のアクセスキーを使います（{region}）","notesS3CredAwsCli":"AWS CLI の認証を使います（{region}）","notesS3CredInvalid":"設定のアクセスキー ID とシークレットアクセスキーは両方入れてください（両方空なら AWS CLI の認証を使います）。","notesS3RemoteDeleteUploadConfirm":"s3://{path} のデータをすべて消してから、このコンピューターの内容を送ります。ほかのコンピューターでは、次の同期で、そのコンピューターにしか無いファイルがゴミ箱へ移ります。","notesS3LocalDeleteDownloadConfirm":"このコンピューターの note のファイルをすべて消してから、s3://{path} の内容を受け取ります。","notesS3AutoSyncPending":"あと {seconds} 秒で自動同期","notesS3AutoSyncSyncing":"同期中…","notesS3AutoSyncSynced":"{time} に同期しました","notesS3AutoSyncFailed":"同期に失敗しました","notesS3AutoSyncHeld":"消すかどうかの確かめが要ります","notesS3AutoSyncNeedsFirstSync":"最初の同期は「S3 同期」のボタンで","notesS3PathNotSaved":"未保存 — 「保存」でこの note の同期先になります（自動同期とほかのコンピューターは保存したパスを使います）","notesSyncSection":"同期","notesSyncTargetLabel":"同期先","notesGDriveSync":"Google Drive 同期","notesGDriveSignIn":"Google でログイン","notesGDriveSigningIn":"ブラウザでログインを済ませてください…","notesGDriveSignOut":"ログアウト","notesGDriveSignedInAs":"{account} でログインしています","notesGDriveSignedIn":"Google Drive にログインしています","notesGDriveNotSignedIn":"Google Drive にログインしていません","notesGDriveNotAvailable":"この版では Google Drive 同期は使えません。使うときは、設定に自分の Google の OAuth クライアントを入れてください。","notesGDriveOpenSettings":"設定を開く","notesGDriveFolderLabel":"Google Drive のフォルダ","notesGDriveFolderPath":"マイドライブ › Fractal › {name}","notesGDriveFolderNone":"まだ同期していません — 「Google Drive 同期」でマイドライブ › Fractal › {name} を作ります","notesGDriveRelink":"つなぎ直す","notesGDriveSwitchToS3":"S3 と同期する","notesGDriveSwitchToS3Confirm":"この note は Google Drive（マイドライブ › Fractal › {name}）と同期しなくなります。Google Drive のファイルは消しません。","notesGDriveSwitch":"S3 にする","notesGDriveRemoteDeleteUploadConfirm":"マイドライブ › Fractal › {name} のファイルをすべて消してから（Google Drive のゴミ箱へ入ります）、このコンピューターの内容を送ります。ほかのコンピューターでは、次の同期で、そのコンピューターにしか無いファイルがゴミ箱へ移ります。","notesGDriveLocalDeleteDownloadConfirm":"このコンピューターの note のファイルをすべて消してから、マイドライブ › Fractal › {name} の内容を受け取ります。","notesGDriveAutoSyncHeld":"消すかどうかの確かめが要ります","notesGDriveAutoSyncNeedsFirstSync":"最初の同期は「Google Drive 同期」のボタンで","notesSyncAutoOn":"オン","notesSyncAutoOff":"オフ","notesSyncNoteAutoLabel":"このコンピューターでの自動同期","notesSyncAutoInherit":"Fractal に従う","notesSyncAutoEffectiveOnNote":"今はオン（このノート — このコンピューターだけ）","notesSyncAutoEffectiveOffNote":"今はオフ（このノート — このコンピューターだけ）","notesSyncAutoEffectiveOnGlobal":"今はオン（Fractal「{fractal}」の設定）","notesSyncAutoEffectiveOffGlobal":"今はオフ（Fractal「{fractal}」の設定）","notesSyncAutoEffectiveOffFractalOff":"今はオフ（Fractal「{fractal}」は同期しない設定）","notesSyncAutoEffectiveOffNoFractal":"今はオフ（このノートはどの Fractal にも入っていません）","notesSyncUsesGlobal":"このノートはまだ同期先がありません。Fractal「{fractal}」の同期先（{location}）で同期します。","notesSyncGlobalUnavailable":"Fractal「{fractal}」の同期先は今は使えません: {reason}","notesSyncAdoptGlobal":"Fractal の同期先に合わせる","notesSyncAdoptGlobalConfirm":"このノートは {current} の代わりに {location} と同期します。{current} のファイルは消しません。そこに同じ名前のノートがあれば先に聞きます。 ほかのコンピューターも移ります: 同期が終わったら前の同期先のノートにも新しい同期先を書き、ほかのコンピューターは次に {current} と同期したときに移ります（{location} との最初の同期では、最初の同期と同じく聞きます）。","notesSyncAdopt":"合わせる","notesSyncAutoNotRunning":"まだ動いていません: {reason}","notesSyncAutoNoLocation":"このノートにはまだ同期先がありません — 同期のボタンで 1 回同期してください。","notesSyncAutoNeedsFirstSync":"このコンピューターではまだ一度も同期していません — 同期のボタンで 1 回同期してください。","notesCleanNotes":"ノート整理","notesCleanUnusedAllNotes":"全ノートの未参照ファイルをクリーンアップ","notesCleanUnusedAllNotesTooltip":"登録された全ノートをスキャンして未参照ファイルを検出","notesCleanUnusedCurrentNote":"自ノートの未参照ファイルをクリーンアップ","notesCleanUnusedCurrentNoteTooltip":"現在開いているノートをスキャンして未参照ファイルを検出","notesSetColor":"色を設定","notesColorNone":"なし","insertDrawioDiagram":"Drawio ダイアグラムを挿入","tableAddColumn":"列を追加","tableRemoveColumn":"列を削除","tableConfirmRemoveColumn":"列「{name}」を削除しますか?","tableSearchOrCreate":"検索 または 新規作成...","tableCreateOption":"+「{label}」を作成","tableColumnNameLabel":"列名","tableColumnTypeLabel":"列タイプ","tableColumnTypeText":"テキスト","tableColumnTypeMultiselect":"マルチセレクト","tableColumnTypeOutliner":"アウトライン","tableSearchPlaceholder":"検索...","themeMigrationNotice":"テーマ設定 '{old}' → '{new}' に自動移行しました。","viewerOpenInNewTab":"新しいタブで開く","viewerCopyPath":"パスをコピー","viewerCopyInAppLink":"アプリ内リンクをコピー","viewerExportFile":"エクスポート","viewerCopyInAppLinkFailed":"このファイルは note に属していないため、アプリ内リンクを作成できません。","viewerAllowScripts":"スクリプトを許可（このファイルのみ）","viewerOpenExternal":"OS で開く","viewerFind":"検索","viewerOpenInStandalone":"Open in Standalone","viewerZoomIn":"拡大","viewerZoomReset":"ズームをリセット","viewerZoomOut":"縮小","viewerFit":"フィット","viewerActualSize":"等倍","viewerProtectedFile":"パスワード保護されたファイルは表示できません","viewerTooLargeToRender":"ファイルが大きすぎて表示できません","viewerBinaryFile":"テキストとして表示できません","viewerLayoutApprox":"レイアウトは近似表示です","viewerUnsupportedChart":"グラフ（未対応）","viewerUnsupportedSmartArt":"SmartArt（未対応）","viewerUnsupportedImageFmt":"未対応の画像形式","viewerUnsupportedMath":"[数式]","viewerSheetHidden":"非表示シート","viewerVerticalTextApprox":"縦書き文書のため表示が原本と異なります","viewerDrawioPage":"ページ","viewerDrawioLayers":"レイヤー","viewerDrawioLoading":"図を準備中…","viewerDrawioRenderFailed":"この図を表示できませんでした","drawioOpenInViewer":"ビューアで開く","viewerExpand":"最大化","viewerClose":"閉じる"},
+            messages: opts.messages || {"folderLinkAdd":"フォルダをリンク","folderLinkRelink":"リンク先を再指定","folderLinkRemove":"リンクを解除","folderLinkBroken":"リンク先フォルダが見つかりません。再指定してください。","folderViewOpenFailed":"フォルダを読み取れません。","folderViewSearchPlaceholder":"名前で絞り込み...","folderViewRefresh":"再読み込み","notesShowHiddenFiles":"隠しファイルを表示","folderViewTruncated":"結果が多すぎます — クエリを絞ってください。","folderViewNoMatch":"一致するものがありません。","folderViewEmpty":"（空のフォルダ）","importFolderMenu":"フォルダを取り込む...","exportFolderMenu":"フォルダを書き出す...","importMdFilesMenu":".md ファイルを取り込む...","importFilesMenu":"ファイルを取り込む...","folderViewNewMarkdown":"新規 Markdown","folderViewNewFolder":"新規フォルダ","folderViewNoFolderDrop":"フォルダはここにドロップできません。","folderViewMoveInUnsupported":"ここへ移動できるのは md / file アイテムのみです。","sendToOutlinerMenu":"Outliner に送る","sendToLinkedfdMenu":"linkedfd に送る","sendToLinkedfdNoLinks":"リンクフォルダがありません。先にノートツリーから追加してください。","sendToOutlinerNoOutlines":"このノートにアウトライン（.out）がありません。先に作成してください。","batchDndFoldersSkipped":"{count} 件のフォルダをスキップしました — フォルダは「Outliner に送る」を使ってください。","batchDndOutSkipped":"{count} 件のアウトライン（.out）をスキップしました — .out はここへドロップできません。","batchDndCanvasSkipped":"{count} 件のキャンバス（.canvas）をスキップしました — キャンバスはここへドロップできません。","batchDndTreeFoldersSkipped":"{count} 件のフォルダをスキップしました — フォルダとフォルダリンクはここへドロップできません。","closeOutline":"アウトラインを閉じる","openOutline":"アウトラインを開く","openInTextEditor":"テキストエディタで開く","toggleSourceMode":"ソースモード切替","copyPath":"パスをコピー","bold":"太字 (Ctrl+B)","italic":"斜体 (Ctrl+I)","strikethrough":"取り消し線 (Ctrl+Shift+S)","heading1":"見出し1 (Ctrl+1)","heading2":"見出し2 (Ctrl+2)","heading3":"見出し3 (Ctrl+3)","heading4":"見出し4 (Ctrl+4)","heading5":"見出し5 (Ctrl+5)","heading6":"見出し6 (Ctrl+6)","unorderedList":"箇条書き (Ctrl+Shift+U)","orderedList":"番号付きリスト (Ctrl+Shift+O)","taskList":"タスクリスト (Ctrl+Shift+X)","blockquote":"引用 (Ctrl+Shift+Q)","inlineCode":"インラインコード (Ctrl+`)","textColor":"文字色","textColorNone":"なし","codeBlock":"コードブロック (Ctrl+Shift+K)","codeBlockWrap":"折り返し","insertLink":"リンク挿入","insertImage":"画像挿入 (Ctrl+Shift+I)","setImageDir":"画像ディレクトリ設定","setFileDir":"ファイルディレクトリ設定","insertTable":"テーブル挿入 (Ctrl+T)","horizontalRule":"水平線 (Ctrl+Shift+-)","mermaidBlock":"Mermaidダイアグラム","mathBlock":"数式ブロック","searchPlaceholder":"検索...","replacePlaceholder":"置換...","searchPrev":"前へ (Shift+Enter)","searchNext":"次へ (Enter)","toggleReplace":"置換を表示","closeSearch":"閉じる (Esc)","replace":"置換","replaceAll":"全置換","caseSensitive":"大文字小文字を区別","wholeWord":"単語単位","regex":"正規表現","addColLeft":"左に列を追加","addColRight":"右に列を追加","deleteCol":"列を削除","addRowAbove":"上に行を追加","addRowBelow":"下に行を追加","deleteRow":"行を削除","alignLeft":"左寄せ","alignCenter":"中央寄せ","alignRight":"右寄せ","tableToggleHeader":"ヘッダー行の表示/非表示","tableMergeCells":"セルを結合","tableUnmergeCells":"結合を解除","tableFilterRows":"行を絞り込み","words":"単語数","characters":"文字数","lines":"行数","linesCount":"行","livePreviewMode":"ライブプレビューモード","sourceMode":"ソースモード","relativePath":"相対パス","externalChangeToast":"ファイルが外部で変更されました。編集中は反映されません。エディタ外をクリックしてフォーカスを外すと反映されます。","undo":"元に戻す (Ctrl+Z)","redo":"やり直す (Ctrl+Shift+Z)","imageDirLabel":"画像保存先:","saveDirChoose":"フォルダを選ぶ…","saveDirReset":"デフォルトに戻す（images/ · files/）","recentFilesLabel":"最近開いたファイル","toggleRecent":"履歴パネルの開閉","notesHistoryBack":"戻る","notesHistoryForward":"進む","imageDirSourceFile":"by ファイル個別設定","imageDirSourceSettings":"by 設定","imageDirSourceDefault":"by デフォルト","fileDirLabel":"ファイル保存先:","fileDirSourceFile":"by ファイル個別設定","fileDirSourceSettings":"by 設定","fileDirSourceDefault":"by デフォルト","resourceAccessOutOfRange":"許可フォルダ外の画像があり表示できません。","resourceAccessOutOfRangeCount":"許可フォルダ外で表示できない画像が {count} 件あります（例: {sample}）。","resourceAccessOpenSettings":"許可フォルダを変更","commandPaletteFilter":"入力して絞り込み...","commandPalettePage":"ページ","commandPaletteCanvas":"キャンバス","commandPaletteInline":"インライン","commandPaletteHeadings":"見出し","commandPaletteLists":"リスト","commandPaletteBlocks":"ブロック","commandPaletteInsert":"挿入","addPage":"サブページ挿入 (Ctrl+N)","addCanvas":"キャンバスを足す","canvasEmbedNewTitle":"新しいキャンバス","canvasEmbedEmpty":"空のキャンバス","canvasEmbedCannotOpen":"開けません","canvasEmbedTooLarge":"大きすぎて絵を出せません","canvasEmbedLoading":"読み込み中…","canvasEmbedOpen":"開く","canvasEmbedHint":"ダブルクリックで開きます。Cmd/Ctrl+Shift+クリック・中ボタンのクリックで新しいタブに開きます。","canvasEmbedNoPreview":"開くとキャンバスが見られます","addPageAuto":"サブページ追加","addPageAtPath":"パス指定でサブページ追加","addPageAtPathTitle":"パスを入力 (.md)","confirmLinkName":"リンク名","actionPanelConfirm":"確定","actionPanelCancel":"キャンセル","outlinerNoItems":"アイテムがありません","outlinerAddHint":"Enterキーでアイテムを追加","outlinerFocusMode":"フォーカスモード: マッチノード＋子のみ","outlinerTreeMode":"ツリーモード: ルートまで表示","outlinerScope":"スコープ","outlinerSearchInScope":"スコープ内を検索","outlinerClearScope":"スコープ解除","outlinerTop":"TOP","outlinerRemovePage":"ページ解除","outlinerDeletePage":"ページ削除","outlinerOpenPage":"ページを開く","outlinerCopyPagePath":"md パスをコピー","outlinerCopyPath":"パスをコピー","outlinerDuplicate":"複製","mdCopyLinkPath":"パスをコピー","mdCopyFullPath":"コピー（ファイルリンクをフルパスで）","mdDuplicateLink":"複製","notesNewLinkFolder":"新規リンクフォルダ","notesAddFile":"ファイルを追加","notesDuplicateItem":"複製","outlinerMakePage":"ページ化","outlinerMakeCanvas":"キャンバスにする","outlinerRemoveCanvas":"キャンバスを外す","outlinerOpenCanvas":"キャンバスを開く","outlinerOpenCanvasInNewTab":"キャンバスを新しいタブで開く","outlinerOpenFile":"ファイルを開く","outlinerRemoveFile":"ファイル添付を解除","outlinerCopyFilePath":"ファイルパスをコピー","outlinerCopyLlmsTxtMd":"llms.txt 風に配下の MD 構成をコピー","outlinerCopyLlmsTxtFile":"llms.txt 風に配下のファイル構成をコピー","outlinerCopyLlmsTxtBoth":"llms.txt 風に配下の MD + ファイル構成をコピー","outlinerExportBundle":"バンドルをエクスポート","outlinerAddToPinnedTags":"固定タグに追加","outlinerAddSibling":"兄弟ノードを追加","outlinerAddChild":"子ノードを追加","outlinerIndent":"インデント","outlinerDedent":"デインデント","outlinerRemoveCheckbox":"チェックボックス解除","outlinerAddCheckbox":"チェックボックス追加","taskModeOn":"タスクモードを有効化","taskModeOff":"タスクモードを無効化","taskFilterAllShown":"すべてのタスクを表示中 (クリックで処理中のみ表示)","taskFilterActiveShown":"処理中のみ表示中 (クリックで全て表示)","archiveCompleted":"完了タスクを Daily Notes へアーカイブ","archiveNoneFound":"アーカイブする完了タスクはありません","archiveNotSupported":"アーカイブは Notes モードでのみ利用可能です","taskScopePopupTitle":"タスク化する範囲","taskScopeTopOnly":"トップレベルのみ","taskScopeAll":"全てのノード","shortcutHudTitleMd":"Markdown ショートカット","shortcutHudTitleOutliner":"アウトライナー ショートカット","shortcutHudTitleMindmap":"マインドマップ ショートカット","shortcutHudTitleTable":"データベース ショートカット","shortcutHudTitleGantt":"ガントチャート ショートカット","shortcutCatEditing":"編集","shortcutCatNavigation":"ナビゲーション","shortcutCatSearch":"検索","shortcutCatTask":"タスク","shortcutCatOther":"その他","outlinerEditSubtext":"サブテキスト編集","outlinerAddSubtext":"サブテキスト追加","outlinerMoveUp":"上へ移動","outlinerMoveDown":"下へ移動","outlinerDelete":"削除","outlinerDeleteNode":"ノードを削除","copyInAppLink":"アプリ内リンクをコピー","overflowMenuTitle":"その他の操作","contextCut":"切り取り","contextCopy":"コピー","contextPaste":"貼り付け","contextRenameLink":"リンク名変更","promptRenameLink":"新しいリンク名を入力してください","outlineEmpty":"見出しがありません","notesTabNotes":"ノート","notesTabSearch":"検索","notesTabTools":"ツール","notesTabResults":"検索結果","notesNewFolder":"新規フォルダ","notesOpenInNewTab":"新しいタブで開く","outlinerOpenPageInNewTab":"ページを新しいタブで開く","outlinerOpenFileInNewTab":"ファイルを新しいタブで開く","tabOpenInStandalone":"スタンドアロンで開く","tabOpenInOsDefaultApp":"OS の既定アプリで開く","tabDuplicate":"タブを複製","tabCloseOthers":"他のタブを閉じる","tabCloseAria":"タブを閉じる","tabNewAria":"新しいタブ（現在のタブを複製）","tabUntitled":"無題","notesNewOutline":"新規アウトライン","notesNewMarkdownHere":"新規マークダウン","notesNewCanvas":"新規キャンバス","notesNewCanvasHere":"新規キャンバス","notesCanvasTitlePlaceholder":"キャンバスの名前...","canvasPlaceLink":"リンクを置く…","canvasAddSticky":"付箋","canvasAddText":"テキスト","canvasAddRect":"四角","canvasAddEllipse":"丸","canvasAddDiamond":"ひし形","canvasAddFrame":"フレーム","canvasAddImage":"画像","canvasColor":"色","canvasBringToFront":"最前面へ","canvasSendToBack":"最背面へ","canvasBringForward":"1 つ前へ","canvasSendBackward":"1 つ後ろへ","canvasDelete":"削除","canvasUndo":"元に戻す","canvasRedo":"やり直す","canvasZoomOut":"縮小","canvasZoomReset":"100% に戻す","canvasZoomIn":"拡大","canvasFit":"画面に合わせる","canvasCannotOpen":"このキャンバスは開けません。","canvasReadOnlyVersion":"このキャンバスは新しい版で作られています。読み取り専用で開きました。","canvasImageTooLarge":"画像が大きすぎます（最大 20MB）。","canvasImageSaveFailed":"画像を保存できませんでした。","canvasFrameDefaultName":"フレーム","canvasLinkNotFound":"見つかりません","canvasLinkKindMd":"Markdown","canvasLinkKindOut":"アウトライン","canvasLinkKindNode":"ノード","canvasLinkKindPage":"ページ","canvasLinkKindFile":"ファイル","canvasLinkKindCanvas":"キャンバス","canvasLinkKindLink":"リンク","canvasImageMissing":"画像を表示できません","canvasAddFile":"ファイル","canvasFileTooLarge":"ファイルが大きすぎます（最大 50MB）。","canvasFileSaveFailed":"ファイルを保存できませんでした。","canvasFileMissing":"ファイルが見つかりません","canvasItemUnsupported":"この版では表示できません","canvasConnectHint":"ドラッグでつなぐ・クリックで作ってつなぐ","canvasConnectMenuLabel":"ここに作ってつなぐ","canvasEdgeStartArrow":"始点の矢印","canvasEdgeEndArrow":"終点の矢印","canvasEdgeReverse":"矢印の向きを反対にする","canvasEdgeLineStyle":"線の種類","canvasEdgeStyleSolid":"実線","canvasEdgeStyleDashed":"破線","canvasEdgeStyleDotted":"点線","canvasEdgeWidth":"太さ","canvasEdgeWidthThin":"細い","canvasEdgeWidthNormal":"ふつう","canvasEdgeWidthThick":"太い","canvasEdgeColorDefault":"既定の色","canvasEdgeEditLabel":"ラベルを編集","canvasEdgeMenuLabel":"矢印","canvasMenuLabel":"キャンバス","canvasInsertMenuLabel":"ここに置く","canvasLinkPickerLabel":"リンクを置く","canvasLinkPickerSearch":"名前で探す","canvasLinkPickerIncludeSub":"サブページも含める","canvasLinkPickerEmpty":"このノートには置けるものがありません。","canvasLinkPickerNoMatch":"一致するものがありません","canvasLinkPickerLoading":"読み込んでいます…","canvasLinkPickerMore":"ほかに {count} 件あります。名前で絞り込んでください。","canvasLinkKindSubpage":"サブページ","canvasDropSkipped":"{count} 件をスキップしました — フォルダはキャンバスに置けません。","canvasReloadedExternal":"キャンバスが外で書き換えられたので読み直しました。直前の変更は保存していません。","canvasFloatPanelLabel":"選んだものの操作","canvasTypeToEdit":"文字を打つと、選んだものに書き足します","canvasRenameFrame":"名前を変える","canvasOpen":"開く","canvasOpenInNewTab":"新しいタブで開く","canvasOpenInSidePanel":"サイドパネルで開く","canvasLineTool":"線（L）","canvasLineOnly":"線だけ","canvasEdgeRoute":"線の形","canvasEdgeRouteStraight":"直線","canvasEdgeRouteElbow":"折れ線","canvasEdgeRouteCurve":"曲線","canvasEdgeEndHint":"ドラッグして、ものや線の上で離すと付け直す・何も無い所で離すと外す（Option（Alt）を押していると線には付けない）","canvasEdgeBendMode":"形（自動 / 手動）","canvasEdgeBendAuto":"自動","canvasEdgeBendManual":"手動","canvasEdgeBendReset":"形を元に戻す","canvasEdgeBendDelete":"点を消す","canvasEdgeBendMenuLabel":"曲がり点","canvasEdgeBendPointHint":"ドラッグで曲がり点を動かす（Shift で 0°・45°・90° にそろえる）・ダブルクリックで消す","canvasEdgeBendAddHint":"ドラッグで曲がり点を足す","canvasEdgeSegmentHint":"ドラッグで区間を平行に動かす","canvasLayers":"レイヤー","canvasLayersClose":"レイヤーの一覧を閉じる","canvasLayerAdd":"レイヤーを足す","canvasLayerHide":"非表示","canvasLayerLock":"ロック","canvasLayerDelete":"レイヤーを消す","canvasLayerName":"レイヤーの名前","canvasLayerRowHint":"クリックで選ぶ（新しく置くものはここへ）・ダブルクリックで名前を変える・ドラッグで並べ替える","canvasLayerDefaultName":"レイヤー {n}","canvasMoveToLayer":"レイヤーへ移す","canvasLayerShownForNew":"置いたものが見えるように、レイヤー「{name}」を表示してロックを外しました","canvasLayerShownOnlyForNew":"置いたものが見えるように、レイヤー「{name}」を表示しました","canvasLayerUnlockedForNew":"置いたものを選べるように、レイヤー「{name}」のロックを外しました","canvasLayerEdgesKept":"非表示・ロックのレイヤーの線 {count} 本は、消したものから切り離して残しました","canvasShapes":"図形","canvasShapesClose":"図形の一覧を閉じる","canvasShapesSearch":"図形を探す","canvasShapesNoMatch":"当てはまる図形はありません","canvasShapesPickHint":"つなぐ図形を選んでください（Esc でやめる）","canvasShapesPickPlaceHint":"置く図形を選んでください（Esc でやめる）","canvasShapeMore":"図形…","canvasShapeKind":"形","canvasShapeGroupBasic":"基本","canvasShapeGroupFlowchart":"フローチャート","canvasShapeGroupUml":"UML","canvasShapeRounded":"角丸の四角","canvasShapeTriangle":"三角","canvasShapeParallelogram":"平行四辺形","canvasShapeHexagon":"六角形","canvasShapeCylinder":"円柱","canvasShapeCloud":"雲","canvasShapeCallout":"吹き出し","canvasShapeFlowProcess":"処理","canvasShapeFlowDecision":"判断","canvasShapeFlowTerminator":"端子","canvasShapeFlowData":"データ","canvasShapeFlowDocument":"書類","canvasShapeFlowDatabase":"データベース","canvasShapeUmlClass":"クラス","canvasShapeUmlInterface":"インターフェース","canvasShapeUmlActor":"アクター","canvasShapeUmlUsecase":"ユースケース","canvasShapeUmlComponent":"コンポーネント","canvasShapeUmlPackage":"パッケージ","canvasShapeUmlNote":"ノート","canvasShapeUmlLifeline":"生存線","canvasShapeUmlActivation":"実行中の箱","canvasShapeUmlStart":"開始","canvasShapeUmlEnd":"終了","canvasShapeUmlFork":"同期バー","canvasIcons":"アイコン","canvasIconsSearch":"アイコンを探す","canvasIconsLibrary":"アイコン集","canvasIconsAllLibraries":"すべてのアイコン集","canvasIconsLibraryMissing":"フォルダが見つかりません","canvasIconsLibraryEmpty":"このフォルダには SVG・PNG のアイコンがありません","canvasIconsLibraryTruncated":"ファイルが多すぎるので、このフォルダの一部だけを読みました","canvasIconsLibraryInvalid":"絶対パスか ~/ で始まるパスで書いてください","canvasIconsLibraryNotFolder":"フォルダではありません","canvasIconsLibraryUnreadable":"フォルダを読めません（権限が無い・ドライブが応答しないなど）","canvasIconsLibraryCapped":"アイコンが多いので、このアイコン集は一部だけを出しています（ほかのアイコン集を外すとすべて出ます）","canvasIconsLibraryCappedNone":"アイコンが多いので、このアイコン集は出していません（ほかのアイコン集を外すと出ます）","canvasIconsLibrariesOmitted":"設定のアイコン集が多いので、最初の {max} 個だけを読みました（{count} 個は読んでいません）。","canvasIconsNone":"アイコン集のフォルダ（SVG・PNG。AWS・Azure・Google Cloud・OCI のアーキテクチャのアイコンなど）を設定の fractal.canvas.iconLibraries に足すと、ここに出ます。 AWS なら https://aws.amazon.com/jp/architecture/icons/ から「Asset Package」をダウンロードし、展開したフォルダを指定してください。","canvasIconsOpenSettings":"設定を開く","canvasIconsNoMatch":"当てはまるアイコンはありません","canvasIconTooLarge":"アイコンが大きすぎます（最大 2MB）。","canvasIconPlaceFailed":"アイコンを置けませんでした。","canvasEdgeHeadNone":"なし","canvasEdgeHeadArrow":"矢印","canvasEdgeHeadTriangle":"白抜きの三角（汎化）","canvasEdgeHeadDiamond":"白抜きのひし形（集約）","canvasEdgeHeadDiamondFilled":"塗りのひし形（コンポジション）","canvasEdgeStartHead":"始点の矢じりの形…","canvasEdgeEndHead":"終点の矢じりの形…","canvasClassName":"クラス名","canvasClassAttributes":"属性","canvasClassOperations":"操作","canvasLifelineLengthHint":"上下にドラッグで生存線の長さを変える","canvasCopyAsImage":"画像としてコピー","canvasSaveAsImage":"画像として保存…","canvasMoreActions":"ほかの操作","canvasImageExporting":"画像を作っています…","canvasImageCopied":"画像としてコピーしました。","canvasImageSavedAs":"画像を保存しました（{name}）。","canvasImageCopyFailed":"クリップボードに画像を書き込めませんでした。「画像として保存…」で保存できます。","canvasImageExportFailed":"画像を作れませんでした。","canvasImageScaledDown":"大きいので {scale} 倍に縮めて書き出しました（長い辺は 8192px まで）。","canvasImageSomeMissing":"読めなかった画像 {count} 枚は枠だけにしました。","canvasImageSaveExists":"同じ名前のファイル（{name}）がすでにあるため、保存しませんでした。別の名前で保存してください。","canvasExport":"書き出し","canvasSaveAsPdf":"PDF として保存…","canvasWholeScaledDown":"キャンバスが大きいので {scale} 倍に縮めて書き出しました（長い辺は 8192px まで）。","canvasPdfExporting":"PDF を作っています…","canvasPdfSavedAs":"PDF を保存しました（{name}）。","canvasPdfScaledDown":"キャンバスが大きいので、PDF のページを {scale} 倍の大きさにしました（長い辺は 200 インチまで）。拡大しても粗くなりません。","canvasPdfBrowserNotFound":"PDF として保存するには Google Chrome か Microsoft Edge が必要です。インストールするか、設定 \"fractal.pdfBrowserPath\" で実行ファイルを指定してください。","canvasPdfSaveExists":"同じ名前のファイル（{name}）がすでにあるため、保存しませんでした。別の名前で保存してください。","canvasPdfSaveFailed":"PDF を保存できませんでした。","canvasPdfExportFailed":"PDF を作れませんでした。","canvasPdfTimedOut":"キャンバスが大きすぎて、時間内に PDF を作れませんでした。「画像として保存…」をお使いください。","canvasPdfBusy":"このキャンバスの PDF をまだ作っています。できあがってから、もう一度お試しください。","canvasFrameCorner":"角","canvasFrameCornerRound":"角丸","canvasFrameCornerSquare":"直角","canvasFrameColorAll":"まとめて","canvasFrameColorStroke":"線","canvasFrameColorFill":"中","canvasFrameColorNone":"透明","canvasFrameColorOther":"ほかの色…","canvasFrameColorReset":"元に戻す","canvasFrameColorMenu":"色…","canvasFrameRemoveIcon":"アイコンを外す","canvasIconToFrame":"フレームにする","canvasAlignLeft":"左揃え","canvasAlignHCenter":"左右中央揃え","canvasAlignRight":"右揃え","canvasAlignTop":"上揃え","canvasAlignVCenter":"上下中央揃え","canvasAlignBottom":"下揃え","canvasDistributeHorizontal":"左右に等間隔","canvasDistributeVertical":"上下に等間隔","notesFavorite":"☆ お気に入りに追加","notesUnfavorite":"★ お気に入りから外す","notesFavorites":"お気に入り","notesMoveOtherNote":"別のノートへ移動…","outlinerModeOutliner":"アウトライナーモード","outlinerModeDatabase":"データベースモード","outlinerModeMindmap":"マインドマップモード","outlinerGanttColStart":"開始日","outlinerGanttColEnd":"終了日","outlinerGanttColAssignee":"担当者","outlinerGanttScaleDay":"日","outlinerGanttScaleWeek":"週","outlinerGanttScaleMonth":"月","outlinerGanttToday":"今日","outlinerGanttColumns":"使う列","outlinerGanttNone":"（なし）","outlinerGanttCycle":"つなぐと依存関係が輪になるため、つなげません","outlinerGanttFamily":"親と子のあいだはつなげません","outlinerGanttClearDates":"日付を消す","outlinerGanttRemoveLink":"依存関係を外す","outlinerGanttSummaryHint":"子の日付から自動","outlinerGanttLinkHint":"ほかのバーへドラッグ: これが終わったら、そのタスクを始める","outlinerGanttMonthNames":"1月,2月,3月,4月,5月,6月,7月,8月,9月,10月,11月,12月","outlinerGanttMonthYear":"{year}年{month}","outlinerGanttWeekLabel":"{m}/{d}","outlinerGanttLinkFamilyUnused":"親と子のあいだの依存関係なので、予定の計算に使っていません（右クリックで外せます）","outlinerGanttLinkCycleUnused":"依存関係が輪になっているので、予定の計算に使っていません（右クリックで外せます）","outlinerGanttUsingColumns":"既にある列（{columns}）を使います。「使う列」で変えられます","outlinerGanttToggle":"ガントチャートを表示","outlinerGanttShow":"ガントチャートを表示","outlinerGanttHide":"ガントチャートを隠す","outlinerGanttIndependentHint":"自分の日付・子に合わせない","outlinerGanttParentDragHint":"ドラッグで子と一緒に動かす・端のドラッグで自分の日付にする・Option（Alt）+ ドラッグで親だけ動かす","outlinerGanttOverflow":"子が枠から {days} 日はみ出しています（子: {start} – {end}）。押すと直し方を選べます","outlinerGanttGroupMoveTip":"{days} 日・{count} 件","outlinerGanttFitToChildren":"子に合わせる","outlinerGanttMakeIndependent":"この日付で独立させる","outlinerGanttWidenFrame":"枠を子に合わせて広げる（独立のまま）","outlinerGanttAlignStart":"開始日を親の開始日に合わせる","outlinerGanttAlignEnd":"終了日を親の終了日に合わせる","outlinerGanttFitParent":"親を子に合わせる","outlinerGanttAlignClamped":"前のタスクが終わる前には始められないので、{date} まで動かしました","outlinerGanttWidenClamped":"前のタスクが終わる前には始められないので、枠は {date} まで広げました","outlinerGanttAutoCellHint":"子から自動","outlinerGanttIndependentCellHint":"自分の日付（子に合わせない）","outlinerSwitchMode":"{mode}に切り替え","outlinerPickDate":"日付を選ぶ","outlinerPickTime":"時刻を選ぶ","outlinerShowOptions":"候補をすべて表示","outlinerNoOptions":"候補はまだありません（打つと作れます）","outlinerDbLinkType":"DB リンク（試験中）","outlinerDbLinkTarget":"リンクするアウトライン","outlinerDbLinkTargetSearch":"アウトラインを名前で探す","outlinerDbLinkLoading":"読み込んでいます…","outlinerDbLinkNotInNote":"note の中のアウトラインでだけ使えます","outlinerDbLinkNoTargets":"この note に選べるアウトラインがありません","outlinerDbLinkNoMatch":"一致するものがありません","outlinerDbLinkPickTarget":"リンクするアウトラインを選んでください","outlinerDbLinkSelf":"（このアウトライン）","outlinerDbLinkMissing":"見つかりません","outlinerDbLinkEmptyNode":"（空のノード）","outlinerDbLinkShowNodes":"ノードをすべて表示","outlinerDbLinkMore":"ほかに {count} 件（打つと絞り込めます）","outlinerDbLinkTargetMissing":"リンク先のアウトラインが見つかりません","outlinerDbLinkNoNodes":"ノードがありません","outlinerDbLinkRemove":"このセルから外す","outlinerDbLinkUnavailable":"読み込めませんでした","outlinerDbLinkTooLarge":"リンク先のアウトラインが大きすぎて読み込めません","outlinerDbLinkTimeout":"拡張機能から返事がありませんでした。しばらくしてから読み込み直します","outlinerDbLinkTruncated":"リンク先のノードが多すぎるため、このノードは読み込めませんでした","outlinerColumnHide":"表示しない","outlinerColumnShow":"「{name}」を表示する","outlinerDbRelDeleteTitle":"この DB リンク列を消しますか？","outlinerDbRelDeleteBody":"つながっている「{target}」の列と、つながり（{count} 件）もすべて消えます。","outlinerDbRelDeleteSelfBody":"このアウトラインの行きと帰りの 2 列と、つながり（{count} 件）がすべて消えます。","outlinerDbRelDeleteConfirm":"消す","outlinerDbRelUnreadable":"読めません","outlinerDbRelUnreadableTitle":"DB リンクのつながりのファイル（outline.relations）が読めません。ほかの列はそのままです。","outlinerDbRelDisconnected":"つながりの切れた列です（写した・移した列。つながりは写しません）","outlinerDbRelLegacy":"前の形の DB リンク列です。リンク先がこの note の中に無いため、移せませんでした。","outlinerDbRelTargetNotInNote":"つなげるのは同じ note の中のアウトラインだけです","outlinerDbRelCreateFailed":"DB リンク列を作れませんでした","outlinerDbRelSaveFailed":"DB リンクを保存できませんでした。変更は元に戻しました。","outlinerDbLinkJumpHint":"クリック: 相手の行へ ／ Cmd か Ctrl を押してクリック: 新しいタブで開く","outlinerDbRelTargetMissing":"つながっているアウトラインがこの note にありません（別の note へ移した・ゴミ箱へ入れた・まだ同期されていない）。列のメニューの「Remove column」で、つながりごと消せます。","outlinerDbRelCannotDelete":"DB リンクのつながりのファイル（outline.relations）が読めないため、この DB リンク列は消せません。ファイルを直してから、もう一度試してください。","outlinerDbRelLegacyMissing":"前の形の DB リンク列です。リンク先のアウトラインが見つからない（読めない）ため、移せませんでした。","outlinerDbRelLegacyFailed":"前の形の DB リンク列です。今回は移せませんでした。アウトラインを開き直すと、もう一度試します。","tableColumnTypeDate":"日付","tableColumnTypeDateTime":"日付と時刻","tableAddColumnCancel":"キャンセル","tableAddColumnSubmit":"追加","outlinerSearchPlaceholder":"検索...（例: #タグ・キーワード・is:page）","outlinerClearSearch":"検索をクリア","copy":"コピー","copied":"コピーしました","expandCodeBlock":"全画面","imageDirLockedTitle":"画像ディレクトリは固定です（アウトライナーのページの規約）","fileDirLockedTitle":"ファイルディレクトリは固定です（アウトライナーのページの規約）","outlinerSetPageDir":"ページディレクトリ設定...","outlinerSetImageDir":"画像ディレクトリ設定...","outlinerSetFileDir":"ファイルディレクトリ設定...","outlinerPinnedTags":"ピン留めしたタグ","outlinerRevealInFinder":"Finder で表示","folderTransferExcluded":"{count} 件は移動先で扱えない種別のため除外しました。","notesAddOutliner":"アウトライナを追加 (.out)","notesToday":"今日","notesCollapsePanel":"パネルを折りたたむ","notesSearchPlaceholder":"検索...","notesMatchCase":"大文字小文字を区別","notesWholeWord":"単語単位","notesUseRegex":"正規表現","notesSearching":"検索中...","notesResults":"件","notesSearchExploreResults":"Notes Exploreの検索結果","notesSearchOutlinerResults":"Outlinerの検索結果","notesSearchMarkdownResults":"Markdownの検索結果","notesSearchFilesResults":"ファイルの検索結果","notesSearchCanvasResults":"キャンバスの検索結果","notesSearchCopyLink":"リンクをコピー","notesSearchCopyFile":"ファイルをコピー","notesSearchReferencedBy":"参照元","notesRename":"名前変更","notesOpen":"開く","notesRevealInFinder":"Finder で表示","notesAttachTooLarge":"ファイルが大きすぎます（スキップ、最大 50MB） — VS Code エクスプローラから Shift+ドラッグ、または +file ボタンならサイズ上限なしで追加できます: ","notesDelete":"削除","notesDeleteFolder":"フォルダを削除","notesUntitled":"無題","notesS3Save":"保存","notesS3Sync":"S3 同期","notesS3RemoteDeleteUpload":"リモート削除＆アップロード","notesS3LocalDeleteDownload":"ローカル削除＆ダウンロード","notesS3Cancel":"キャンセル","notesS3Continue":"続行","notesS3CredSettings":"設定のアクセスキーを使います（{region}）","notesS3CredAwsCli":"AWS CLI の認証を使います（{region}）","notesS3CredInvalid":"設定のアクセスキー ID とシークレットアクセスキーは両方入れてください（両方空なら AWS CLI の認証を使います）。","notesS3RemoteDeleteUploadConfirm":"s3://{path} のデータをすべて消してから、このコンピューターの内容を送ります。ほかのコンピューターでは、次の同期で、そのコンピューターにしか無いファイルがゴミ箱へ移ります。","notesS3LocalDeleteDownloadConfirm":"このコンピューターの note のファイルをすべて消してから、s3://{path} の内容を受け取ります。","notesS3AutoSyncPending":"あと {seconds} 秒で自動同期","notesS3AutoSyncSyncing":"同期中…","notesS3AutoSyncSynced":"{time} に同期しました","notesS3AutoSyncFailed":"同期に失敗しました","notesS3AutoSyncHeld":"消すかどうかの確かめが要ります","notesS3AutoSyncNeedsFirstSync":"最初の同期は「S3 同期」のボタンで","notesS3PathNotSaved":"未保存 — 「保存」でこの note の同期先になります（自動同期とほかのコンピューターは保存したパスを使います）","notesSyncSection":"同期","notesSyncTargetLabel":"同期先","notesGDriveSync":"Google Drive 同期","notesGDriveSignIn":"Google でログイン","notesGDriveSigningIn":"ブラウザでログインを済ませてください…","notesGDriveSignOut":"ログアウト","notesGDriveSignedInAs":"{account} でログインしています","notesGDriveSignedIn":"Google Drive にログインしています","notesGDriveNotSignedIn":"Google Drive にログインしていません","notesGDriveNotAvailable":"この版では Google Drive 同期は使えません。使うときは、設定に自分の Google の OAuth クライアントを入れてください。","notesGDriveOpenSettings":"設定を開く","notesGDriveFolderLabel":"Google Drive のフォルダ","notesGDriveFolderPath":"マイドライブ › Fractal › {name}","notesGDriveFolderNone":"まだ同期していません — 「Google Drive 同期」でマイドライブ › Fractal › {name} を作ります","notesGDriveRelink":"つなぎ直す","notesGDriveSwitchToS3":"S3 と同期する","notesGDriveSwitchToS3Confirm":"この note は Google Drive（マイドライブ › Fractal › {name}）と同期しなくなります。Google Drive のファイルは消しません。","notesGDriveSwitch":"S3 にする","notesGDriveRemoteDeleteUploadConfirm":"マイドライブ › Fractal › {name} のファイルをすべて消してから（Google Drive のゴミ箱へ入ります）、このコンピューターの内容を送ります。ほかのコンピューターでは、次の同期で、そのコンピューターにしか無いファイルがゴミ箱へ移ります。","notesGDriveLocalDeleteDownloadConfirm":"このコンピューターの note のファイルをすべて消してから、マイドライブ › Fractal › {name} の内容を受け取ります。","notesGDriveAutoSyncHeld":"消すかどうかの確かめが要ります","notesGDriveAutoSyncNeedsFirstSync":"最初の同期は「Google Drive 同期」のボタンで","notesSyncAutoOn":"オン","notesSyncAutoOff":"オフ","notesSyncNoteAutoLabel":"このコンピューターでの自動同期","notesSyncAutoInherit":"Fractal に従う","notesSyncAutoEffectiveOnNote":"今はオン（このノート — このコンピューターだけ）","notesSyncAutoEffectiveOffNote":"今はオフ（このノート — このコンピューターだけ）","notesSyncAutoEffectiveOnGlobal":"今はオン（Fractal「{fractal}」の設定）","notesSyncAutoEffectiveOffGlobal":"今はオフ（Fractal「{fractal}」の設定）","notesSyncAutoEffectiveOffFractalOff":"今はオフ（Fractal「{fractal}」は同期しない設定）","notesSyncAutoEffectiveOffNoFractal":"今はオフ（このノートはどの Fractal にも入っていません）","notesSyncUsesGlobal":"このノートはまだ同期先がありません。Fractal「{fractal}」の同期先（{location}）で同期します。","notesSyncGlobalUnavailable":"Fractal「{fractal}」の同期先は今は使えません: {reason}","notesSyncAdoptGlobal":"Fractal の同期先に合わせる","notesSyncAdoptGlobalConfirm":"このノートは {current} の代わりに {location} と同期します。{current} のファイルは消しません。そこに同じ名前のノートがあれば先に聞きます。 ほかのコンピューターも移ります: 同期が終わったら前の同期先のノートにも新しい同期先を書き、ほかのコンピューターは次に {current} と同期したときに移ります（{location} との最初の同期では、最初の同期と同じく聞きます）。","notesSyncAdopt":"合わせる","notesSyncAutoNotRunning":"まだ動いていません: {reason}","notesSyncAutoNoLocation":"このノートにはまだ同期先がありません — 同期のボタンで 1 回同期してください。","notesSyncAutoNeedsFirstSync":"このコンピューターではまだ一度も同期していません — 同期のボタンで 1 回同期してください。","notesCleanNotes":"ノート整理","notesCleanUnusedAllNotes":"全ノートの未参照ファイルをクリーンアップ","notesCleanUnusedAllNotesTooltip":"登録された全ノートをスキャンして未参照ファイルを検出","notesCleanUnusedCurrentNote":"自ノートの未参照ファイルをクリーンアップ","notesCleanUnusedCurrentNoteTooltip":"現在開いているノートをスキャンして未参照ファイルを検出","notesSetColor":"色を設定","notesColorNone":"なし","insertDrawioDiagram":"Drawio ダイアグラムを挿入","tableAddColumn":"列を追加","tableRemoveColumn":"列を削除","tableConfirmRemoveColumn":"列「{name}」を削除しますか?","tableSearchOrCreate":"検索 または 新規作成...","tableCreateOption":"+「{label}」を作成","tableColumnNameLabel":"列名","tableColumnTypeLabel":"列タイプ","tableColumnTypeText":"テキスト","tableColumnTypeMultiselect":"マルチセレクト","tableColumnTypeOutliner":"アウトライン","tableSearchPlaceholder":"検索...","themeMigrationNotice":"テーマ設定 '{old}' → '{new}' に自動移行しました。","viewerOpenInNewTab":"新しいタブで開く","viewerCopyPath":"パスをコピー","viewerCopyInAppLink":"アプリ内リンクをコピー","viewerExportFile":"エクスポート","viewerCopyInAppLinkFailed":"このファイルは note に属していないため、アプリ内リンクを作成できません。","viewerAllowScripts":"スクリプトを許可（このファイルのみ）","viewerOpenExternal":"OS で開く","viewerFind":"検索","viewerOpenInStandalone":"Open in Standalone","viewerZoomIn":"拡大","viewerZoomReset":"ズームをリセット","viewerZoomOut":"縮小","viewerFit":"フィット","viewerActualSize":"等倍","viewerProtectedFile":"パスワード保護されたファイルは表示できません","viewerTooLargeToRender":"ファイルが大きすぎて表示できません","viewerBinaryFile":"テキストとして表示できません","viewerLayoutApprox":"レイアウトは近似表示です","viewerUnsupportedChart":"グラフ（未対応）","viewerUnsupportedSmartArt":"SmartArt（未対応）","viewerUnsupportedImageFmt":"未対応の画像形式","viewerUnsupportedMath":"[数式]","viewerSheetHidden":"非表示シート","viewerVerticalTextApprox":"縦書き文書のため表示が原本と異なります","viewerDrawioPage":"ページ","viewerDrawioLayers":"レイヤー","viewerDrawioLoading":"図を準備中…","viewerDrawioRenderFailed":"この図を表示できませんでした","drawioOpenInViewer":"ビューアで開く","viewerExpand":"最大化","viewerClose":"閉じる"},
             imageBaseUri: opts.imageBaseUri || 'https://canvas.test/base',
             initialView: opts.initialView || { x: 0, y: 0, scale: 1 },
             newCanvasDefaults: opts.newCanvasDefaults || null

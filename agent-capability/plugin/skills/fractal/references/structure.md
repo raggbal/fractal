@@ -363,7 +363,7 @@ MCP でできること（`.canvas` を直接書かない — 中身は `fractal_
 
 ### キャンバスを書く（`fractal_canvas` — spec 20261215-1541-mcp-canvas-write / ADR-0022）
 
-画面と同じ正典（`canvas-model.js` — 画面の 1 歩 `applyChange`・選べるか `isPickable` と、操作ごとの手順の関数: 置く `placeItem`・動かす `moveSelection`・大きさ `beginResize` / `resizeTo`・消す `removeSelection`・写す `copyFragment`・重なり順 `applyZOrder`・レイヤーへ移す `moveSelectionToLayer`・アイコンをフレームに `iconsToFrames`・レイヤーの一覧 `addLayerOnList` など・画像の大きさ `imageItemSize`。どれも画面が呼ぶのと同じ関数）を通るので、画面で同じ操作をしたのと同じ中身になる（線の端の付け直し・フレームの中身・重なり順・レイヤー・`version`・持ち物の印・知らない欄を残す）。画面に合わせるのに渡すもの: レイヤーの名前（`add-layer` の `name` — 省くと英語の `Layer n`。言語は MCP に分からない）・アイコンのフレームの色（`icon-to-frame` の `color` — 省くと既定の色。画面は画像のいちばん多い色）
+画面と同じ正典（`canvas-model.js` — 画面の 1 歩 `applyChange`・選べるか `isPickable` と、操作ごとの手順の関数: 置く `placeItem`・動かす `moveSelection`・大きさ `beginResize` / `resizeTo`・消す `removeSelection`・写す `copyFragment`・重なり順 `applyZOrder`・レイヤーへ移す `moveSelectionToLayer`・アイコンをフレームに `iconsToFrames`・レイヤーの一覧 `addLayerOnList` など・画像の大きさ `imageItemSize`・揃える `alignItems`・等間隔 `distributeItems`。どれも画面が呼ぶのと同じ関数）を通るので、画面で同じ操作をしたのと同じ中身になる（線の端の付け直し・フレームの中身・重なり順・レイヤー・`version`・持ち物の印・知らない欄を残す）。画面に合わせるのに渡すもの: レイヤーの名前（`add-layer` の `name` — 省くと英語の `Layer n`。言語は MCP に分からない）・アイコンのフレームの色（`icon-to-frame` の `color` — 省くと既定の色。画面は画像のいちばん多い色）
 
 - **対象**: `path`（今あるキャンバス）か `create`: `"tree"` + `noteDir`（ツリーに足す — `parentFolder` / `after`、既定はルートの先頭）/ `"node"` + `note`（.out）+ `target`（そのノードの `canvasId` のキャンバス — note の直下・持ち物の印。題はノードの文字の先頭の行）/ `"md"` + `md`（md の note の直下に作り、`heading` / `mdPosition` の所に `[[題]](<canvasId>.canvas)` を入れる）。`title` = 題（既定 `Untitled`）。作ったあとに `ops` を続けて書ける
 - **ops は全部通るか何も書かないか**: 1 つでも失敗（無い id・範囲外・形の違う値）すると何も書かず、`error.opIndex` にその番号。create のときは台帳（outline.note）・.out・md も書く前の中身に戻し、作ったキャンバス・写した画像・ファイルも残さない（同じ時に画面が貼った画像などには触らない）。`expectedHash` に `path` の `contentHash`（create は outline.note / .out / md の `contentHash`）— 違えば `CONFLICT`。`dryRun: true` で書かずに結果だけ（`contentHash` は返さない — 写しの上の中身の値は本番の `expectedHash` に使えない。本番は今の `contentHash` を付けて同じ ops を送る）。一番上の欄も綴りの違うもの（`dryrun`・`expected_hash` など）は断る（黙って捨てて本当に書かない）
@@ -395,6 +395,8 @@ MCP でできること（`.canvas` を直接書かない — 中身は `fractal_
 | `remove-layer` | `id` | レイヤーを消す（中身は 1 つ奥へ。1 枚だけなら消せない） |
 | `to-layer` | `layer`・`ids`・`edges` | レイヤーへ移す（両端とも移す item に付いた線も一緒に） |
 | `icon-to-frame` | `ids`（アイコン）・`color`? | フレームにする（直角・実線・400 × 300・角にアイコン）。色を渡さなければ既定の色 — 画面はアイコンの画像のいちばん多い色を使うが、MCP は画像を描けないので色を求めない。画面と同じ色にするならアイコンの主な色を `color` に渡す |
+| `align` | `ids`（2 つ以上）・`edge`（`left` / `hcenter` / `right` / `top` / `vcenter` / `bottom`） | 複数を選んだときの浮くパネルの左揃え・左右中央揃え・右揃え・上揃え・上下中央揃え・下揃え。基準は `ids` 全体の範囲（左揃え = 各 item の左端を範囲の左端に — PowerPoint・draw.io と同じ）。フレームは中に収まっているものごと動き、フレームとその中身を一緒に渡したらフレームごと 1 つとして揃える（揃えるまとまりが 1 つなら何も変えない — `note`）。付いた線は付いていく。動く分は整数に丸める（真ん中にそろえたずれは 0.5px まで） |
+| `distribute` | `ids`（3 つ以上）・`axis`（`horizontal` / `vertical`） | 浮くパネルの左右に等間隔・上下に等間隔。まとまり（`align` と同じ決め方）を位置の順（左端 / 上端）に並べ、両端の 2 つは動かさず、間の隙間（箱と箱のあいだ）を同じにする（整数に丸めるので隙間の違いは 1px まで）。返り値の `moved` = 動いたまとまりの先頭の id と `dx` / `dy` |
 
 - **レイヤー**: 新しい item・線は、`layer` を省くと画面と同じ決め方（今のレイヤー — 初めは表示でロックの無いいちばん手前。`add-layer` で足した・`layer` を付けた op の後はそのレイヤー）。`layer` に非表示・ロックのレイヤーを渡すと、画面で選んで置いたときと同じく表示・ロック解除に戻す（`layerNotices`）。非表示・ロックのレイヤーの item・線も変えてよい（AI は自由に変えてよい — レイヤーの表示・ロックはそのまま。一緒に動く・消える付き物 — フレームの中身・付いた線 — は画面の手順と同じく、非表示・ロックのレイヤーのものを入れない）
 - **リンクカード**の `link` は In-App リンク（`fractal://`）だけ（画面も `fractal://` だけを開く — web の URL・`file://` は付箋の `text` に書く）

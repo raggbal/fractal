@@ -248,10 +248,11 @@ test.describe('キャンバスの重なり順（spec 20261212-1730-canvas-zorder
             const labels = await panelLabels(page);
             expect(labels.slice(ops.indexOf('front'), ops.indexOf('front') + 4), name).toEqual(Z_LABELS);
         }
-        // 2 つの種類を混ぜても（付箋 + リンクカード）重なり順は出る
+        // 2 つの種類を混ぜても（付箋 + リンクカード）重なり順は出る。2 つなので揃え 6 つも出る（2026-12-15 — 揃える・等間隔。等間隔は 3 つから:
+        // test/specs/canvas-align.spec.ts の ALN-7）
         await page.locator('.canvas-item[data-id="s"]').click({ position: { x: 6, y: 6 } });
         await page.locator('.canvas-item[data-id="l"]').click({ position: { x: 6, y: 6 }, modifiers: ['Shift'] });
-        expect(await panelOps(page)).toEqual([...z, 'delete', 'more']);
+        expect(await panelOps(page)).toEqual(['align-left', 'align-hcenter', 'align-right', 'align-top', 'align-vcenter', 'align-bottom', ...z, 'delete', 'more']);
 
         // フレーム（2026-12-13 の改め 2）: 浮くパネルに重なり順は無い。f と一部だけ重なる g は f より小さいので上・中の付箋 fs はいつもその上（D5 — 自動）
         await page.keyboard.press('Escape');
