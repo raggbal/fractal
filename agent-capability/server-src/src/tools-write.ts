@@ -42,11 +42,13 @@ import { NoteStructureView, TreeItem, buildTree, flattenTree, itemKind, parentFo
 import { MdPosition, insertBlock } from './md';
 import { WriteOutcome, dryRunNote, runWrite } from './runtime';
 import { emptyCleanupReport } from '../../../src/shared/notes-asset-mover';
+// spec 20261215-1541-mcp-canvas-write D7: ノードのキャンバスの題（画面と同じ正典）
+import { nodeCanvasIdOf, setCanvasTitleAt, syncNodeTextToCanvasTitleAt } from '../../../src/shared/canvas-attachment';
 import type { SourceCleanupReport } from '../../../src/shared/notes-asset-mover';
 
 type Json = Record<string, unknown>;
 
-function finish<T extends Json>(out: WriteOutcome<T>, destructive = false): Json {
+export function finish<T extends Json>(out: WriteOutcome<T>, destructive = false): Json {
     const result: Json = { ...out.result };
     if (out.dryRun) { delete result.lockWarning; } // dryRun は書いていない
     return {
@@ -90,13 +92,13 @@ function cleanupView(report: SourceCleanupReport): Json {
  * 読み込み前に createFile すると、書いたばかりの .out を loadStructure の disk 同期が「未登録の .out」として
  * 末尾に足し、続けて createFile も先頭に足すので 2 回並ぶ（拡張機能では起きない順序）。
  */
-function openFm(noteDir: string): NotesFileManager {
+export function openFm(noteDir: string): NotesFileManager {
     const fm = new NotesFileManager(noteDir);
     fm.getStructure();
     return fm;
 }
 
-function noteRootOfNotesDir(dir: string, what: string): string {
+export function noteRootOfNotesDir(dir: string, what: string): string {
     requireDir(dir, what);
     if (!fs.existsSync(path.join(dir, 'outline.note'))) {
         throw new ToolError('OUTSIDE_NOTES', `${what}（${dir}）に outline.note がありません。Fractal の Notes フォルダを指定してください（fractal_list_folders）。`, { absPath: dir });
@@ -166,7 +168,7 @@ function resolveFolderRef(st: NoteStructureView, ref: string | undefined, match:
 }
 
 /** ツリーでの置き場（parentFolder / after）→ { parentId, afterId, index }（after があれば after の親フォルダ） */
-function treePlacement(st: NoteStructureView, a: { parentFolder?: string; after?: string; position?: 'first' | 'last'; match?: MatchMode }, movingId?: string) {
+export function treePlacement(st: NoteStructureView, a: { parentFolder?: string; after?: string; position?: 'first' | 'last'; match?: MatchMode }, movingId?: string) {
     let parentId = resolveFolderRef(st, a.parentFolder, a.match);
     let afterId: string | null = null;
     if (a.after) {
@@ -451,13 +453,30 @@ export async function toolModify(a: ModifyArgs): Promise<Json> {
                 model.updateText(tid!, String(a.text));
                 saveOut(doc);
                 let pageMdSynced: string | undefined;
+                let canvasTitleSynced: string | undefined;
                 if (node!.isPage && node!.pageId) {
                     // UI と同じ: page ノードの本文の先頭行を page md の H1 に同期（正典 notes-ops-core.syncPageH1FromNodeText）
                     const h1 = pageH1TextFromNodeText(String(a.text));
                     const pagePath = pagePathOf(doc, node!.pageId);
                     if (h1 && syncPageH1FromNodeText(pagePath, h1)) { pageMdSynced = pagePath; }
+                } else if (nodeCanvasIdOf(node)) {
+                    // spec 20261215-1541-mcp-canvas-write D7: キャンバスのノードは、そのキャンバスの題も先頭の行に（画面の文字の確定 → host の
+                    // syncNodeTextToCanvasTitle と同じ正典 syncNodeTextToCanvasTitleAt。台帳にもあるキャンバスは NotesFileManager.setCanvasTitle で
+                    // 台帳の題も — 画面の applyCanvasTitle と同じ選び方）
+                    const r = syncNodeTextToCanvasTitleAt(path.dirname(x.outPath), nodeCanvasIdOf(node), String(a.text), (abs, title) => {
+                        let inTree = false;
+                        try {
+                            const it = readStructure(x.root).items[path.basename(abs, '.canvas')];
+                            inTree = path.resolve(path.dirname(abs)) === path.resolve(x.root) && !!it && it.type === 'file' && it.ext === 'canvas';
+                        } catch { inTree = false; }   // 台帳が読めない — 中身の題だけ（.out はもう書いた — ここで止めない）
+                        return inTree ? openFm(x.root).setCanvasTitle(abs, title) : setCanvasTitleAt(abs, title);
+                    });
+                    if (r && r.changed) { canvasTitleSynced = r.abs; }
                 }
-                return { ...base, before, after: model.nodes[tid!].text, tags: model.nodes[tid!].tags, ...(pageMdSynced ? { pageMdSynced } : {}) };
+                return {
+                    ...base, before, after: model.nodes[tid!].text, tags: model.nodes[tid!].tags, ...(pageMdSynced ? { pageMdSynced } : {}),
+                    ...(canvasTitleSynced ? { canvasTitleSynced } : {}),
+                };
             }
             case 'check': case 'uncheck': case 'clear-check': {
                 node!.checked = a.op === 'check' ? true : a.op === 'uncheck' ? false : null;

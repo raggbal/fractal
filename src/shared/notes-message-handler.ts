@@ -36,6 +36,10 @@ import {
 } from './canvas-attachment';
 // spec 20261027-1700-mcp-full-ops D1: 正典は notes-ops-core（MCP も同じ関数を呼ぶ）。既存の import 先を保つため re-export する
 export { buildFileLinkMarkdown, insertNodeAtDropPosition };
+// spec 20261215-1541-mcp-canvas-write D7: md のキャンバスを作る・ノードのキャンバスの題の正典は canvas-attachment（MCP の fractal_canvas /
+// fractal_modify も同じ関数を通す）。createCanvasForMd は前の import 先も保つ
+import { createCanvasForMd, nodeCanvasFileAt } from './canvas-attachment';
+export { createCanvasForMd };
 import { removeMdAnchorAndEcho } from './md-anchor-remove';
 import { linkedfdRootsOf, linkedfdRootOf, crossesLinkedfdBoundary } from './linkedfd-boundary';
 import { ExportOptions } from './md-export-core';
@@ -1210,8 +1214,11 @@ export async function handleNotesMessage(
         // syncPageH1FromNodeText が page かキャンバスかで送り分ける）。キャンバスは開いている .out の note の直下（webview のパスは使わない）
         case 'syncNodeTextToCanvasTitle': {
             if (!isCanvasIdSegment(message.canvasId) || typeof message.text !== 'string') { break; }
-            const target = resolveCanvasOpenTarget(fileManager, [], { canvasId: message.canvasId });
-            if (target) { applyCanvasTitle(fileManager, sender, target.abs, message.text); }
+            // spec 20261215-1541-mcp-canvas-write D7: ノードのキャンバスの実体は正典 nodeCanvasFileAt（.out と同じフォルダ — MCP の fractal_modify
+            // set-text も同じ）。開いている .out の dir（webview のパスは使わない）
+            const cvOut = fileManager.getCurrentFilePath();
+            const cvAbs = nodeCanvasFileAt(cvOut && cvOut.endsWith('.out') ? path.dirname(path.resolve(cvOut)) : fileManager.getMainFolderPath(), message.canvasId);
+            if (cvAbs) { applyCanvasTitle(fileManager, sender, cvAbs, message.text); }
             break;
         }
 
@@ -4907,30 +4914,6 @@ function postCanvasSubpageLink(sender: NotesSender, targetMd: string, canvasAbs:
     if (sidePanelFilePath) { msg.sidePanelFilePath = sidePanelFilePath; }
     if (asBlock) { msg.asBlock = true; }
     sender.postMessage(msg);
-}
-
-/**
- * D6: md（メイン・サイドパネル）の Cmd+/ の「キャンバスを足す」— md の note の直下に新しいキャンバスを作る（台帳には入れない — D1）。
- * 返す relativePath = md の場所からの相対（webview がカーソルの所に `[[題]](relativePath)` を入れる）。md でない・無い・書けなければ null
- */
-export function createCanvasForMd(
-    fileManager: NotesFileManager,
-    mdPath: string,
-    title: string,
-): { relativePath: string; canvasId: string; title: string; filePath: string } | null {
-    if (!mdPath || !/\.(md|markdown)$/i.test(mdPath) || !isPlainFile(mdPath)) { return null; }
-    const main = fileManager.getMainFolderPath();
-    const noteDir = canvasNoteDirForMd(mdPath, main);
-    const label = canvasSubpageLabel(title, '');
-    let created: { id: string; filePath: string } | null;
-    if (sameDirAbs(noteDir, main)) {
-        created = fileManager.createAttachedCanvasFile(label || 'Untitled');
-    } else {
-        const r = createAttachedCanvasFileAt(noteDir, label || 'Untitled');
-        created = r ? { id: r.id, filePath: r.abs } : null;
-    }
-    if (!created) { return null; }
-    return { relativePath: relCanvasUrl(path.dirname(mdPath), created.filePath), canvasId: created.id, title: label || 'Untitled', filePath: created.filePath };
 }
 
 /**

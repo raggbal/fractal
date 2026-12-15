@@ -23,7 +23,7 @@ import { notifyHtmlAssetResults, notifyDropWithoutPath, queueHtmlAssetResults, q
 import { setFirstH1, writeFileIfChanged } from './shared/md-h1-utils';
 import { safeResolveUnderDir } from './shared/path-safety';
 import {
-    nodeCanvasIdOf, resolvePastedNodeCanvas, isCanvasIdSegment, setCanvasTitleAt, resolveCanvasLinkFromMd, isCanvasLinkUrl, canvasLinkTargetForMenu,
+    nodeCanvasIdOf, resolvePastedNodeCanvas, isCanvasIdSegment, setCanvasTitleAt, syncNodeTextToCanvasTitleAt, resolveCanvasLinkFromMd, isCanvasLinkUrl, canvasLinkTargetForMenu,
     duplicateCanvasLinkTarget,
 } from './shared/canvas-attachment';
 import * as flatLayout from './shared/flat-layout';
@@ -892,9 +892,9 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                     // spec 20261208-1235-canvas-as-attachment（レビュー F5）: キャンバスのノードの文字の確定 → そのキャンバスの題（page の H1 と同じ —
                     // キャンバスは .out と同じフォルダの <canvasId>.canvas）/ サイドパネルの md のキャンバスのカードの名前の変更 → そのキャンバスの題
                     case 'syncNodeTextToCanvasTitle': {
+                        // spec 20261215-1541-mcp-canvas-write D7: 正典 syncNodeTextToCanvasTitleAt（Notes・MCP の fractal_modify set-text と同じ決まり）
                         if (typeof message.text === 'string' && isCanvasIdSegment(message.canvasId)) {
-                            const ctAbs = safeResolveUnderDir(path.dirname(document.uri.fsPath), `${message.canvasId}.canvas`);
-                            if (ctAbs) { setCanvasTitleAt(ctAbs, message.text); }
+                            syncNodeTextToCanvasTitleAt(path.dirname(document.uri.fsPath), message.canvasId, message.text);
                         }
                         break;
                     }

@@ -4,12 +4,12 @@ Fractal は VSCode 拡張 (`imaken.fractal`) と Electron 単体アプリ (`frac
 
 関連 tools（fractal MCP。返り値はどれも JSON。`fractal_structure` / `fractal_summary` だけ Markdown）:
 - 探す・読む: `fractal_list_folders`（Notes フォルダ）/ `fractal_list_notes`（note とツリーの項目）/ `fractal_resolve`（タイトル → 絶対パス・id・contentHash）/ `fractal_get`（.out のノード木・md の本文と H1・見出し・subpage・キャンバスの中身・ツリー）/ `fractal_search`（全文 + tags / checked。キャンバスの文字も）/ `fractal_summary`（全内容を 1 本の md に）
-- 書く: `fractal_add`（ノード・page・新しい .out / md・subpage）/ `fractal_modify`（ノードの変更・ページ化 / 解除 / md との変換・別の .out / note への移動）/ `fractal_attach`（画像・添付）/ `fractal_tree`（ツリーの rename / delete / move / create-folder / duplicate / move-to-note。キャンバスも）
+- 書く: `fractal_add`（ノード・page・新しい .out / md・subpage）/ `fractal_modify`（ノードの変更・ページ化 / 解除 / md との変換・別の .out / note への移動）/ `fractal_attach`（画像・添付）/ `fractal_tree`（ツリーの rename / delete / move / create-folder / duplicate / move-to-note。キャンバスも）/ `fractal_canvas`（キャンバスの中身 — 付箋・図形・線・フレーム・レイヤー・画像・新しいキャンバス — §6b）
 - 検査: `fractal_doctor`（読むだけ。参照切れ・孤児（UI の Cleanup と同じ判定）・ツリーの整合）
 - **md の本文は直接編集してよい**（自分の Read / Edit で。Fractal の画面は入力中の外部変更を合成して取り込む）。ただし:
   - (a) **H1（タイトル）は tool で変える**: ツリーの md item は `fractal_tree` の rename、page md は page ノードの `fractal_modify` set-text（ツリー / ノードのタイトルと H1 を一緒に変える）。tree にも page にも属さない md（subpage 等）の H1 は同期先が無いので直接編集でよい
   - (b) **画像・添付・subpage は tool で足す**: `fractal_attach`（`![](images/..)` / `[📎 名前](files/..)`。HTML は参照する画像・ファイルごと — §6「HTML の添付」）・`fractal_add` の targetMd（`[[タイトル]](xxx.md)`）。実体を images/ files/ へコピーし、Fractal が添付として扱う書式で書く（手で `[名前](files/..)` と書いても Cleanup は使用中と数えるが、Fractal の添付の表示・運び方は 📎 の書式だけ）
-  - (c) **`.out` / `outline.note` / `.canvas` は直接書かない**（ノード・ツリーの操作は必ず tool。キャンバスは MCP からは読むだけ — §6b）
+  - (c) **`.out` / `outline.note` / `.canvas` は直接書かない**（ノード・ツリー・キャンバスの中身の操作は必ず tool。キャンバスの中身は `fractal_canvas` — §6b）
 
 ### MCP で書くときの決まり（spec 20261027-1700-mcp-full-ops）
 
@@ -323,7 +323,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
   - 点の端: `from` / `to` を持たず `fromPoint` / `toPoint` = world 座標の `{ "x", "y" }`（先の空いた線・どこにも付かない自由な線）
   - 線に付く端（spec 20261211-1333-canvas-line-to-line）: `from` / `to` を持たず `fromOn` / `toOn` = `{ "edge": "<相手の線の id>", "t": 0〜1 }`（相手の線の形に沿った長さの割合）と、今の位置の点 `fromPoint` / `toPoint`（いつも一緒に書く — 古い版は点の端として読む）。位置は相手の線から決まる（相手の線が無い・自分・輪になるつながりは点として描く）。相手の線を消すとその場の点になる。ファイルのつながりには書いたときの点 `"x"` / `"y"`（`fromPoint` / `toPoint` と同じ値）も入る — 古い版が点だけを動かしたかを見分ける値（fractal_get の canvas には出ない）。version 3
   - item を消すと付いていた矢印も消える。ただし片方だけ付いていた線（もう片方が点）は、消した側の端をその場の点にして残す。同じ item を両端に持つ線は無い
-  - 曲がり点（spec 20261211-1925-canvas-line-bend-points）: `points`（任意）= `[{ "x", "y" }, …]`（始点の側からの world 座標 — 直角の線なら手で決めた角）と `manual: true`（任意 — 手動）。手動の線は点を通る（直線 = 折れ線・曲線 = なめらかに通る・直角の線 = 直角に折れる）、`manual` が無ければ自動の形（`points` は覚えておくだけ）。線の端（始点・終点）に付けた線の端は `fromOn` / `toOn` に `"end": true`（相手の線のその端が動くと一緒に動く）。ファイルの `pointsEnds`（書いたときの両端と点の指紋 `hash`）は古い版での変更を読むときに見分ける値（fractal_get の canvas には出ない）。`.canvas` を外で書き換えて `points` も直すときは、その線の `pointsEnds` を消す（点が書いたときと違えば読むときに直さない — `hash` — が、消すのが確か）。version 2（点の端があれば 3）
+  - 曲がり点（spec 20261211-1925-canvas-line-bend-points）: `points`（任意）= `[{ "x", "y" }, …]`（始点の側からの world 座標 — 直角の線なら手で決めた角）と `manual: true`（任意 — 手動）。手動の線は点を通る（直線 = 折れ線・曲線 = なめらかに通る・直角の線 = 直角に折れる）、`manual` が無ければ自動の形（`points` は覚えておくだけ）。線の端（始点・終点）に付けた線の端は `fromOn` / `toOn` に `"end": true`（相手の線のその端が動くと一緒に動く）。ファイルの `pointsEnds`（書いたときの両端と点の指紋 `hash`）は古い版での変更を読むときに見分ける値（fractal_get の canvas には出ない — Fractal と `fractal_canvas` が書く。手で書かない）。曲がり点を変えるのは `fractal_canvas` の `bend`。version 2（点の端があれば 3）
   - `route`（任意）= 線の形: `"elbow"`（自動で直角に折れる）/ `"curve"`（なめらかな曲線）。無い = 直線。`label` 任意。`fromEnd` / `toEnd`（任意・`"none"` / `"arrow"` / `"triangle"`（白抜きの三角 — 汎化）/ `"diamond"`（白抜きのひし形 — 集約）/ `"diamond-filled"`（塗りのひし形 — コンポジション））は始点・終点の矢じり — 無ければ始点なし・終点に矢じり
   - 知っている欄の知らない値（新しい版が足した値）は Fractal が消さずに残し、描くときは既定（直線・実線・中心など）で描く
   - version: 点の端・付く位置を持つ線・rc.9 が既定に直す値（図形の `shape`・線の `fromEnd` / `toEnd` / `style` / `width` で、rc.9 が知らない値 — 上の新しい形・矢じりの三角 / ひし形も）がある canvas は `"version": 3`（1.4.3-rc.9 以前は読み取り専用で開く）。`route`・クラスの区画 `sections` だけなら 2
@@ -335,13 +335,13 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 - **フレームの見た目**（spec 20261211-1911-canvas-frame-style-icon-frame）: frame の `corner: "square"`（無い = 角丸）・`color`（線と中をまとめて — 色名か `#rrggbb`。中はその色を地の色と 12% で混ぜた不透明な色 — 重なったフレームは手前の色だけが見える。spec 20261212-1730-canvas-zorder-step-frame-fill）・`stroke` / `fill`（線だけ / 中だけ — `"none"` = 線なし / 透明。`color` より先）・`lineStyle: "solid"`（無い = 破線）・`icon`（左上の角の小さなアイコン `{ "src": "images/…", "library", "path" }` — アイコンの `icon` と同じ形 + canvas からの相対パスの `src`。`images` にも出て、Clean Unused Files は使用中に数える）。無ければ今の見た目（既定と同じ値は書かない）。`corner`・`stroke`・`fill`・`lineStyle`・`icon` を持つ canvas は `"version": 2`（`color` だけなら 1。1.4.3-rc.9 は知らない欄として残す）。アイコンの右クリックの「フレームにする」は、その画像を角のアイコンにした直角・実線の 400 × 300 のフレーム（同じ id — 線は付いたまま。レイヤーはアイコンのまま、そのレイヤーの一番奥に置く）
 - **アイコン**（spec 20261207-1143-canvas-icon-libraries）= アイコン集から置いた画像 `{ "type": "image", "src": "images/Arch_Amazon-EC2_64.svg", "label": "Amazon EC2", "icon": { "library": "<集のフォルダの名前 — 例 Asset-Package_07312025>", "path": "<集のフォルダからの相対パス>" } }`。`label` は絵の下に出す名前（検索に当たる）、`icon` はどの集のどのファイルから来たか（記録だけ — `library` は設定のフォルダの名前そのまま。画面の名前（AWS・Azure・同じ名前の 2 つ目の (2)）や集のフォルダの絶対パスは書かない）。実体は note の `images/` の写し（同じアイコンをもう一度置くと、同じ名前（とその空いた名前 `-1`・`-2` …）で中身が同じ写しを使い回す — 複数の item が同じ `src` を指すことがある。Clean Unused Files・削除の後始末は、最後の item が消えるまで使用中に数える）。`label`・`icon` を持つ canvas は `"version": 2`（1.4.3-rc.9 は知らない欄として残し、画像として見える）
   - アイコン集は設定 `fractal.canvas.iconLibraries`（フォルダの絶対パス / `~/…` の並び。VS Code の設定・デスクトップ版の 設定 → ファイル）。Fractal はアイコンを同梱しない — 配布元から落として展開したフォルダを足す: AWS Architecture Icons（https://aws.amazon.com/architecture/icons/ の asset package）・Azure Architecture Icons（https://learn.microsoft.com/azure/architecture/icons/ の SVG の zip）・Google Cloud（https://cloud.google.com/icons の SVG と PNG の zip）・OCI（https://docs.oracle.com/en-us/iaas/Content/General/Reference/graphicsfordiagrams.htm — PowerPoint / draw.io / Visio だけなので、使うアイコンを SVG / PNG でフォルダに保存してから。draw.io のライブラリは読まない）
-  - 拾うのは下までたどった `.svg` / `.png`（1 つ 2MB まで。隠しファイル・`__MACOSX`・symlink は飛ばす）。中のフォルダが分類（`16`・`64`・`SVG`・`PNG` だけのフォルダは除く）、名前はファイル名から（`_`・`-` を空白に、末尾の大きさ `_48`・よくある接頭辞 `Arch_`・`Res_`・Azure の番号と `icon-service-` を外す）、同じ名前の大きさ違いは 1 つにまとめていちばん大きい SVG。集の見出しと検索の語はフォルダの名前（AWS の asset package・Azure のフォルダは AWS・Azure — ほかはフォルダの名前を変えて付ける）。集のフォルダは読むだけ。MCP からアイコンを置く口は無い（キャンバスは読むだけ）
+  - 拾うのは下までたどった `.svg` / `.png`（1 つ 2MB まで。隠しファイル・`__MACOSX`・symlink は飛ばす）。中のフォルダが分類（`16`・`64`・`SVG`・`PNG` だけのフォルダは除く）、名前はファイル名から（`_`・`-` を空白に、末尾の大きさ `_48`・よくある接頭辞 `Arch_`・`Res_`・Azure の番号と `icon-service-` を外す）、同じ名前の大きさ違いは 1 つにまとめていちばん大きい SVG。集の見出しと検索の語はフォルダの名前（AWS の asset package・Azure のフォルダは AWS・Azure — ほかはフォルダの名前を変えて付ける）。集のフォルダは読むだけ。アイコン集からアイコンを置く口は MCP に無い（アイコン集の設定は VS Code・デスクトップ版の中 — 画像は `fractal_canvas` の `place` で置ける。置いたアイコンの名前の変更・フレームにするは `fractal_canvas` の `update`（`label`）・`icon-to-frame`）
 - **ファイルのカード** `{ "type": "file", "src": "files/<名前>", "name": "<元の名前>", "size": <バイト数> }`（実体は note の共有 `files/`。ツリーの項目ではない）。線の `style`（`dashed` / `dotted`）・`width`（`thin` / `thick`）は任意（無ければ実線・ふつう）。これらを使った canvas は `"version": 2`（使っていなければ 1 — 点の端の線は 3。知らない種類の item・欄は Fractal が消さずに残す）。`fractal_get` の `files` にファイルのカードの `src` / `name` / `size` / `absPath` / `exists`（Fractal が開くのは note の `files/` の中の実体だけ — `files/` の外を指すものは `outside: true`、`..`・絶対パスは `unsafe: true`）
 - **未知の version** は読み取り専用で開き、上書きしない。**壊れた JSON** は「開けません」と出して上書きしない
 - 正典は `src/shared/canvas-model.js`（作る・読む・書き出す・検索する文字）。拡張機能・webview・MCP がこれを使う
 - **md の中のキャンバス**（spec 20261208-1235-canvas-as-attachment）: md の本文の `[[題]](<canvasId>.canvas)`（md のサブページ `[[題]](x.md)` と同じ形 — その md が持つキャンバス。実体は note の直下の `<canvasId>.canvas` で、ツリー（台帳）には入らない。md と一緒に動く・写る）。ふつうのリンク `[題](x.canvas)` は持たない参照。`fractal_get` は md の本文をそのまま返し、`canvases` に一覧（title / href / isSubpage / absPath / exists）。ツリーの項目ではないので `fractal_tree` では扱えない（NOT_FOUND — 中身は absPath を `fractal_get` で読む）
 - **ノードのキャンバス**（同じ spec）: `.out` のノードの欄 `"canvasId": "<canvasId>"`（実体は note の直下の `<canvasId>.canvas`。ページ `isPage` / `pageId` とは別の欄で、1 つのノードにはどちらか 1 つ。ツリーには入らない）。`fractal_get` はノードの欄をそのまま返す（canvasId・canvasPath）。どこからも指されていない note の直下のキャンバスは Clean Unused Files の候補（既定では選ばない）。md・ノードも持っているのにツリーにも出ているキャンバス（古い版の足し直しなど）を `fractal_tree` で delete・move-to-note すると、本体は残してツリーからだけ外す（sourceKeptOwned）
-- **持ち物の印**（同じ spec・2026-12-13 の改め）: md・ノードが持つキャンバスのファイルは top-level に `"attachment": true`（`edges` の後ろ。md・ノードのために作った・写した・ツリーから md / ノードへ移したときに Fractal が付け、ツリーへ戻す・移すときに外す）。印のあるキャンバスは、どこからも指されていなくても Fractal がツリーへ自動で足さない（md のリンクを消した・ノードから外したあとは Clean Unused Files の候補）。ツリーにあるものはそのまま（古い版が足し直した）。`fractal_doctor` は印のあるキャンバスを「台帳に無い」と言わない。`.canvas` を外で書くときはこの欄を消さない（1.4.3-rc.9〜rc.17 は知らない欄として残す。rc.7・rc.8 は version 1 のキャンバスを直して書くときに捨てる — その版で直したあとはツリーに出ることがある。rc.6 以前はキャンバスを読み書きしない）
+- **持ち物の印**（同じ spec・2026-12-13 の改め）: md・ノードが持つキャンバスのファイルは top-level に `"attachment": true`（`edges` の後ろ。md・ノードのために作った・写した・ツリーから md / ノードへ移したときに Fractal が付け、ツリーへ戻す・移すときに外す）。印のあるキャンバスは、どこからも指されていなくても Fractal がツリーへ自動で足さない（md のリンクを消した・ノードから外したあとは Clean Unused Files の候補）。ツリーにあるものはそのまま（古い版が足し直した）。`fractal_doctor` は印のあるキャンバスを「台帳に無い」と言わない。`fractal_canvas` はこの欄（と知らない欄）を残したまま書く（1.4.3-rc.9〜rc.17 は知らない欄として残す。rc.7・rc.8 は version 1 のキャンバスを直して書くときに捨てる — その版で直したあとはツリーに出ることがある。rc.6 以前はキャンバスを読み書きしない）
 
 In-App リンク（`fractal://`）の形:
 
@@ -354,11 +354,52 @@ In-App リンク（`fractal://`）の形:
 | page | `fractal://note/{folder}/{outId}/page/{pageId}` |
 | ツリーの添付 | `fractal://note/{folder}/file/{fileId}` |
 
-MCP でできること（MCP からはカード・矢印の追加や変更はしない。`.canvas` を直接書かない）:
+MCP でできること（`.canvas` を直接書かない — 中身は `fractal_canvas` で書く）:
 - **読む**: `fractal_get`（path に `.canvas`）→ `canvas`（正典で読んだ上の形）・`title`・`itemCount` / `edgeCount`・`images`（`src` / `absPath` / `exists`）・`readOnly`・`contentHash`。壊れた JSON は `INVALID`
 - **探す**: `fractal_search` がタイトル・付箋 / テキスト / 図形の文字・フレームの名前・アイコンの名前（`label`）・矢印のラベルに当たる（`kind: "canvas"`・`canvasPath`・`matches[].itemId` = 当たった item / 矢印の id — `fractal_get` の `canvas.items` / `edges` の id。`scope: ["canvas"]` か `ext:canvas` で絞れる）。リンクカードのタイトルは当たらない
+- **書く**: `fractal_canvas`（下の「キャンバスを書く」）
 - **ツリー操作**: `fractal_tree` の rename（中身の `title` も変わる）/ delete（ほかの項目が使っていない画像・ファイルのカードの実体もゴミ箱へ）/ move / duplicate・move-to-note（画像・ファイルのカードの実体も運び、同じ名前があれば空いた名前にして `src` を書き換える。リンクカードの先の文書は運ばない）
+- **ノードのキャンバスの題**: `fractal_modify` の set-text でキャンバスのノードの文字を変えると、そのキャンバスの `title` も先頭の行に変わる（画面と同じ — page の H1 と同じ）
 
+### キャンバスを書く（`fractal_canvas` — spec 20261215-1541-mcp-canvas-write / ADR-0022）
+
+画面と同じ正典（`canvas-model.js` — 画面の 1 歩 `applyChange`・動かすもの `movingItemIds` / `movingEdgeIds`・選べるか `isPickable` も画面と共用）を通るので、画面で同じ操作をしたのと同じ中身になる（線の端の付け直し・フレームの中身・重なり順・レイヤー・`version`・持ち物の印・知らない欄を残す）。
+
+- **対象**: `path`（今あるキャンバス）か `create`: `"tree"` + `noteDir`（ツリーに足す — `parentFolder` / `after`、既定はルートの先頭）/ `"node"` + `note`（.out）+ `target`（そのノードの `canvasId` のキャンバス — note の直下・持ち物の印。題はノードの文字の先頭の行）/ `"md"` + `md`（md の note の直下に作り、`heading` / `mdPosition` の所に `[[題]](<canvasId>.canvas)` を入れる）。`title` = 題（既定 `Untitled`）。作ったあとに `ops` を続けて書ける
+- **ops は全部通るか何も書かないか**: 1 つでも失敗（無い id・`LOCKED`・範囲外・形の違う値）すると何も書かず、`error.opIndex` にその番号。写した画像・ファイル・作ったキャンバスも残さない。`expectedHash` に `path` の `contentHash`（create は outline.note / .out / md の `contentHash`）— 違えば `CONFLICT`。`dryRun: true` で書かずに結果だけ
+- **ref**: 新しい item・線・レイヤーに `ref`（英数字・`_`・`-`）を付けると、後の op から `"$名前"` で指せる（`copy` は `refs: { "元の id か $ref": "名前" }`）。返り値の `refs` に名前 → 付いた id
+- **返り値**: `contentHash`（次の `expectedHash`）・`refs`・`items` / `edges` / `layers`（`added` / `changed` / `removed` の id。並びが変われば `items.reordered`）・`results`（op ごと）・`layerNotices`（非表示・ロックのレイヤーへ置いたので戻したとき）・`canvasCreated`（create のとき）
+- **座標**: world px（x は右・y は下が +。`x` / `y` は item の左上 — `fractal_get` の `canvas.items` と同じ）。既定の大きさ: 付箋 160 × 120・テキスト 200 × 40・図形 160 × 100（形ごとに違う — 生存線 120 × 340 など）・フレーム 480 × 320・リンクカード 260 × 104・画像 240 × 180・ファイルのカード 240 × 64
+- **色**: `red` `orange` `amber` `yellow` `lime` `green` `emerald` `teal` `cyan` `sky` `blue` `indigo` `violet` `purple` `fuchsia` `pink` `rose` `slate` `gray` `zinc`（画面のパレット）か `#rrggbb`。フレームの `stroke` / `fill` は `"none"`（線なし / 透明）も。付箋の既定は `yellow`、図形は `blue`
+- **形**（`shape`）: 上の図形の一覧（`rect` … `uml-fork`）
+
+| op | 欄 | 画面の操作 |
+|---|---|---|
+| `add` | `type`（`sticky` / `text` / `shape` / `frame` / `link`）・`x`・`y`・`w`?・`h`?・`text`・`color`・`shape`・`attributes` / `operations`（`uml-class` の区画）・`link`（`fractal://`）か `target`（この note の項目 — ツリーの md・.out・キャンバス・添付の id / 題 / 絶対パス、page md・md のサブページの絶対パス）・`corner` / `stroke` / `fill` / `lineStyle`（frame）・`layer`・`ref` | 置く（フレームはそのレイヤーの一番奥・実行中の箱は近くの生存線に吸い付く） |
+| `place` | `path`（ローカルのファイルの絶対パス）・`x`・`y`・`w`?・`h`?・`layer`・`ref` | ファイルのパスを貼る・落とす（画像 → note の `images/`・20MB まで、ほか → `files/`・50MB まで、登録した note の md・.out → リンクカード。フォルダ・FIFO・名前と違う種類の実体の symlink は置かない） |
+| `update` | `id`・`text`・`color`・`shape`・`attributes`・`operations`・`label`（アイコンの名前）・`link` / `target`・`corner`・`stroke`・`fill`・`lineStyle`・`icon: null`（角のアイコンを外す） | 文字の編集・色・形・浮くパネル |
+| `move` | `ids`・`edges`（点の端を持つ線）・`dx` / `dy` か `x` / `y`（`ids` の 1 つめの左上） | 矢印キーで動かす（選んだフレームの中に収まっているもの・生存線の実行中の箱も一緒） |
+| `resize` | `id`・`x`・`y`・`w`・`h` | 四隅のハンドル（生存線は付いた線の端・実行中の箱が付いたまま） |
+| `remove` | `ids`・`edges` | Delete（付いていた線も消える。片方が点の線・非表示 / ロックのレイヤーの線は点の端にして残す。画像・ファイルの実体は消さない — Clean Unused Files に任せる） |
+| `order` | `ids`・`to`（`front` / `back` / `forward` / `backward`） | 重なり順（フレームは自動で下 — 動かない） |
+| `copy` | `ids`・`edges`・`dx` / `dy`（既定 20）・`layer`・`refs` | コピー・貼り付け |
+| `connect` | `from`（item）か `fromPoint` `{x, y}` か `fromOn` `{edge, t}`・`to`（同じ）・`fromAnchor` / `toAnchor` `{x, y}`（箱の中の割合 0〜1）・`label`・`color`・`fromEnd` / `toEnd`（`none` / `arrow` / `triangle` / `diamond` / `diamond-filled`）・`style`（`solid` / `dashed` / `dotted`）・`width`（`thin` / `normal` / `thick`）・`route`（`straight` / `elbow` / `curve`）・`layer`・`ref` | 線を引く・青丸でつなぐ |
+| `update-edge` | `id`・`label`・`color`・`fromEnd`・`toEnd`・`style`・`width`・`route`（`null` = 既定に戻す） | 線の浮くパネル・右クリック |
+| `set-end` | `id`・`which`（`from` / `to`）・`item`（+ `anchor`）か `point` か `on` | 線の端の丸のドラッグ |
+| `bend` | `id`・`manual`・`points`（曲がり点 — 渡すと手動にする。`[]` = 点の無い形） | 線の形（自動 / 手動）・曲がり点 |
+| `reverse` | `edges` | 向きを反対に |
+| `add-layer` | `name`・`above`・`ref` | 一覧の「+」（足したレイヤーがその後の op の既定のレイヤー） |
+| `update-layer` | `id`（`""` = 一番奥）・`name`・`visible`・`locked`・`index`（0 = 一番奥） | 名前の変更・目・鍵・並べ替え |
+| `remove-layer` | `id` | レイヤーを消す（中身は 1 つ奥へ。1 枚だけなら消せない） |
+| `to-layer` | `layer`・`ids`・`edges` | レイヤーへ移す（両端とも移す item に付いた線も一緒に） |
+| `icon-to-frame` | `ids`（アイコン）・`color`? | フレームにする（直角・実線・400 × 300・角にアイコン。色を渡さなければ既定の色 — 画面は画像のいちばん多い色） |
+
+- **レイヤー**: 新しい item・線は、`layer` を省くと画面と同じ決め方（今のレイヤー — 初めは表示でロックの無いいちばん手前。`add-layer` で足した・`layer` を付けた op の後はそのレイヤー）。`layer` に非表示・ロックのレイヤーを渡すと、画面で選んで置いたときと同じく表示・ロック解除に戻す（`layerNotices`）。非表示・ロックのレイヤーの item・線は変えない（`LOCKED` — 画面でも選べない。ユーザーに確かめてから `update-layer` で外す）
+- **リンクカード**の `link` は In-App リンク（`fractal://`）だけ（画面も `fractal://` だけを開く — web の URL・`file://` は付箋の `text` に書く）
+- **例 — 付箋を 3 つ並べて線でつなぐ**: `ops: [{op:"add",ref:"a",type:"sticky",x:0,y:0,text:"案 A"}, {op:"add",ref:"b",type:"sticky",x:240,y:0,text:"案 B"}, {op:"add",ref:"c",type:"sticky",x:480,y:0,text:"案 C"}, {op:"connect",from:"$a",to:"$b"}, {op:"connect",from:"$b",to:"$c"}]`
+- **例 — フレームで囲む**: 囲む item の箱（`x` / `y` / `w` / `h`）の外側に余白を足して `{op:"add",type:"frame",x:-40,y:-60,w:720,h:240,text:"案"}`（フレームは中身の下に描かれ、中に収まった item はフレームと一緒に動く）
+- **例 — 図形のフローチャート**: `{op:"add",ref:"s",type:"shape",shape:"flow-terminator",x:0,y:0,text:"開始"}`・`{op:"add",ref:"d",type:"shape",shape:"flow-decision",x:0,y:140,text:"条件"}`・`{op:"add",ref:"e",type:"shape",shape:"flow-process",x:0,y:300,text:"処理"}`・`{op:"connect",from:"$s",to:"$d"}`・`{op:"connect",from:"$d",to:"$e",label:"はい",route:"elbow"}`
+- エラー: `CONFLICT`（読んだあとに変わった — 読み直す）/ `LOCKED` / `NOT_FOUND` / `READ_ONLY`（この版より新しい version — 書かない）/ `INVALID`（壊れたキャンバス・引数）/ `OUTSIDE_NOTES`
 ---
 
 ## 7. 検索の範囲（`NotesFileManager.searchFilesStreaming` と同じ方針）
@@ -405,14 +446,14 @@ Electron 側は `~/Library/Application Support/fractal-desktop/config.json` の�
   - Page MD 内 `![]()` / `[]()` → md ファイルの場所基準 (フラットでは同じく `images/foo.png`)
   - 混同すると画像表示されない/リンク切れになる（legacy note では基準 dir が異なるので注意）
 - **ファイル名ユニーク化**: 画像は `image_<Date.now()>_<rand>.<ext>`、ファイル添付は元ファイル名 + 衝突時 `-1`/`-2` サフィックス
-- **`.out` / md を VSCode/Electron で開いた状態で外部から書くとき**: MCP の書き込みは `expectedHash` で「読んでから変わっていないか」を確かめる（変わっていれば CONFLICT）。開いている画面は外部の変更を取り込むが、念のため大きな変更の前はユーザーに保存してもらう
+- **`.out` / md / キャンバスを VSCode/Electron で開いた状態で外部から書くとき**: MCP の書き込みは `expectedHash` で「読んでから変わっていないか」を確かめる（変わっていれば CONFLICT）。開いている画面は外部の変更を取り込むが、念のため大きな変更の前はユーザーに保存してもらう
 
 ---
 
 ## 10. Claude Code がファイル操作する時のチェックリスト
 
 1. 対象 Notes フォルダを確定（§1 の順で解決、曖昧ならユーザーに確認）。`fractal_resolve` / `fractal_list_notes` で絶対パスを得る
-2. **書き込みは JSON 手編集より fractal MCP の tool を使う**（`fractal_add` / `fractal_attach` / `fractal_modify` / `fractal_tree` が相互排他・ID 採番・パス規約・タイトル同期・ゴミ箱を守ってくれる）。`.out` / `outline.note` は手編集しない。md の本文は直接編集してよい（H1・画像・添付・subpage は上の規約どおり tool で）
+2. **書き込みは JSON 手編集より fractal MCP の tool を使う**（`fractal_add` / `fractal_attach` / `fractal_modify` / `fractal_tree` / `fractal_canvas` が相互排他・ID 採番・パス規約・タイトル同期・ゴミ箱・キャンバスの線の端とレイヤーを守ってくれる）。`.out` / `outline.note` / `.canvas` は手編集しない。md の本文は直接編集してよい（H1・画像・添付・subpage は上の規約どおり tool で）
 3. 書く前に `fractal_get` で contentHash を取り、`expectedHash` に付ける（CONFLICT なら読み直す）
 4. 未移行の可能性がある note は先に `fractal_doctor` でプリフライト（layout WARN が出たら本体の移行ゲートでフラット化してもらう）
 5. 削除・移動・ページ解除は `dryRun: true` で何が変わるか（trashed）を確かめてから
@@ -440,7 +481,7 @@ Electron 側は `~/Library/Application Support/fractal-desktop/config.json` の�
 - `fractal_modify` の delete / unpage と `fractal_tree` の delete は、消した項目が持っていた page md・画像・添付のうち、その操作で参照されなくなったものだけを OS のゴミ箱へ移す（戻せる。数えきれない note では消さずに `autoTrashSkipped` で理由を返す）。`dryRun: true` で先に確かめられる
 - `fractal_modify` の page-to-md は画面と同じく元のノードを空のノードとして残す（要らなければ delete）。md-to-page は md item をツリーから外して page にする
 - 別の note への移動（`fractal_modify` move + toOut / `fractal_tree` move-to-note）は page md・画像・添付・subpage を移動先へ複製してから、移動元で参照されなくなった実体を片付ける
-- キャンバスは読む（`fractal_get`）・探す（`fractal_search`）・ツリー操作（`fractal_tree`）だけ。カード・矢印を足す・変える tool は無いので、`.canvas` を書き換えたいときはユーザーに Fractal の画面で操作してもらう（§6b）
+- キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は `fractal_canvas` で書く（`ops` は全部通るか何も書かないか・`"$ref"` で前の op の item を指せる・非表示 / ロックのレイヤーのものは `LOCKED`）。読むのは `fractal_get`、探すのは `fractal_search`、改名・削除・複製・移動は `fractal_tree`（§6b）
 - md を page として取り込むと、md 内の画像・📎 添付・ローカルファイルへのリンク・subpage は Notes フォルダへコピーされ相対パスに書き換わる（URL・anchor・存在しないファイル・md のフォルダより外の参照はそのまま）
 - HTML を `fractal_attach` で添付すると、HTML のフォルダの中を指す画像・ファイルも `images/` `files/` へコピーされ URL が書き換わる（外・存在しない参照はそのまま）。返り値の `html` と `htmlWarning` をユーザーへの報告に使う
 - `fractal_doctor` は書き込まない。孤児の判定は UI の Cleanup（Clean Unused Files）と同じ。修復は結果をユーザーと相談してから

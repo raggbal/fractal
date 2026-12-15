@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
  * fractal-mcp — Fractal（Notes / Outliner .out / outline.note / page md / Canvas .canvas）を読み書きする MCP サーバー（stdio）。
+ * キャンバスの中身は fractal_canvas が画面と同じ正典の関数で書く（spec 20261215-1541-mcp-canvas-write / ADR-0022）。
  *
  * spec 20261027-1700-mcp-full-ops / ADR-0012:
  * - このファイルは「ソースの入口」。実行するのは esbuild で 1 ファイルにした agent-capability/plugin/server/server.mjs
@@ -25,6 +26,8 @@ import { main as summaryMain } from '../cli/fractal-summary.mjs';
 import { ToolError } from './guard.ts';
 import { toolGet, toolResolve, toolListNotes, toolDoctor, resolveSummaryNode } from './tools-read.ts';
 import { toolAdd, toolModify, toolAttach, toolTree } from './tools-write.ts';
+import { toolCanvas } from './tools-canvas.ts';
+import { canvasOpsSchema } from './canvas-schema.ts';
 import { setRegisteredNotesProvider } from './runtime.ts';
 // データモデルの説明の原本は skill の参照 md（1 か所）。fractal_structure はこれを bundle に埋め込んで返す
 import STRUCTURE_MD from '../../plugin/skills/fractal/references/structure.md';
@@ -132,7 +135,7 @@ async function startServer() {
             instructions: [
                 'Fractal（アウトライナー .out / outline.note / page md / キャンバス .canvas）を読み書きする tools。初めて触るときは fractal_structure を読む。',
                 '手順: (1) 対象を fractal_resolve（タイトル → 絶対パス / id）か fractal_get（中身と contentHash）で特定する。Notes フォルダが分からなければ fractal_list_folders / fractal_list_notes。候補が複数ならユーザーに選んでもらう',
-                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas は直接書かない。キャンバスは fractal_get で読むのと fractal_tree の改名・削除・複製・移動だけ）',
+                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree / fractal_canvas）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas は直接書かない。キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は fractal_canvas で書き、改名・削除・複製・移動は fractal_tree）',
                 '(3) 返り値の JSON（nodeId / pageId / absPath / contentHash）で次の操作を続ける。本文で指定して AMBIGUOUS になったら candidates の id を使う',
                 '削除・移動・ページ解除の前は dryRun で確かめられる。削除は OS のゴミ箱へ移す。',
                 'HTML を note に入れるときは、画像・ファイルを HTML と同じフォルダかその下に置いて相対パスで参照し、fractal_attach の files で添付する（参照先は images/ files/ へコピーされ URL が書き換わる。外を指す参照は取り込まない）。note の files/ に HTML を直接書かない。',
@@ -177,7 +180,7 @@ async function startServer() {
     }, async (a) => json(await toolResolve(a, discoverFolders)));
 
     reg('fractal_get', {
-        description: '1 つの対象の中身を JSON で返す（読むだけ）。path に (a) Notes フォルダ → note のツリー（items: id / type / title / absPath / 入れ子）(b) .out → ノード木（各ノード: id / text / children / checked / isPage・pageId・pageMdPath / canvasId・canvasPath（ノードのキャンバス — ツリーの項目ではない）/ images / filePath・fileAbsPath / tags。node で部分木、depth で深さを絞れる）(c) md → 本文 body・h1・headings（level / text / line / path）・subpages・images・files（📎 添付）・canvases（md のキャンバス: title / href / isSubpage（true = `[[題]](x.canvas)` = この md が持つキャンバス）/ absPath / exists — ツリーの項目ではないので fractal_tree では扱えない）・owner（tree の md item / page node のどちらの持ち物か）(d) .canvas → キャンバス canvas（{ version, id, title, items: [{ id, type: sticky|text|shape|frame|image|link|file, x, y, w, h, text?, color?, shape?, link?（fractal:// の In-App リンク）, src?（画像・ファイルの相対パス）, name?, size?（file = ファイルのカード） }], edges: [{ id, from, to, label?, color?, style?, width? }] }。並び順が重なり順 — 同じレイヤーの中では frame がいつもほかの item の下・フレームどうしは面積の大きい方が下（入れ子は外が下・一部だけ重なるフレームは小さい方が上 — structure.md）。知らない種類の item・欄もそのまま入る）・title・itemCount・edgeCount・images（src / absPath / exists）・files（ファイルのカード: src / name / size / absPath / exists。Fractal が開くのは note の files/ の中だけ — 外は outside・`..` や絶対パスは unsafe）・readOnly（未知の version）。キャンバスは読むだけ（カードの追加・変更の tool は無い）。どれも contentHash を返すので、書き込み系の expectedHash に渡す。',
+        description: '1 つの対象の中身を JSON で返す（読むだけ）。path に (a) Notes フォルダ → note のツリー（items: id / type / title / absPath / 入れ子）(b) .out → ノード木（各ノード: id / text / children / checked / isPage・pageId・pageMdPath / canvasId・canvasPath（ノードのキャンバス — ツリーの項目ではない）/ images / filePath・fileAbsPath / tags。node で部分木、depth で深さを絞れる）(c) md → 本文 body・h1・headings（level / text / line / path）・subpages・images・files（📎 添付）・canvases（md のキャンバス: title / href / isSubpage（true = `[[題]](x.canvas)` = この md が持つキャンバス）/ absPath / exists — ツリーの項目ではないので fractal_tree では扱えない）・owner（tree の md item / page node のどちらの持ち物か）(d) .canvas → キャンバス canvas（{ version, id, title, items: [{ id, type: sticky|text|shape|frame|image|link|file, x, y, w, h, text?, color?, shape?, link?（fractal:// の In-App リンク）, src?（画像・ファイルの相対パス）, name?, size?（file = ファイルのカード） }], edges: [{ id, from, to, label?, color?, style?, width? }] }。並び順が重なり順 — 同じレイヤーの中では frame がいつもほかの item の下・フレームどうしは面積の大きい方が下（入れ子は外が下・一部だけ重なるフレームは小さい方が上 — structure.md）。知らない種類の item・欄もそのまま入る）・title・itemCount・edgeCount・images（src / absPath / exists）・files（ファイルのカード: src / name / size / absPath / exists。Fractal が開くのは note の files/ の中だけ — 外は outside・`..` や絶対パスは unsafe）・readOnly（未知の version）。キャンバスの中身を書くのは fractal_canvas（contentHash を expectedHash に）。どれも contentHash を返すので、書き込み系の expectedHash に渡す。',
         inputSchema: {
             path: noDash('パス').describe('Notes フォルダ / outline.note / .out / .md / .canvas の絶対パス'),
             node: T('.out のとき: このノード（id か本文）の部分木だけ'),
@@ -362,6 +365,44 @@ async function startServer() {
         },
         annotations: { destructiveHint: true },
     }, async (a) => json(await toolTree(a)));
+
+    // spec 20261215-1541-mcp-canvas-write D2 / D8: キャンバスの中身を書く（画面と同じ正典の関数だけを通す — ADR-0022）
+    reg('fractal_canvas', {
+        description: [
+            'キャンバス（.canvas）の中身を書く: 付箋・テキスト・図形・フレーム・リンクカード・画像 / ファイルのカード・線（矢印）・重なり順・レイヤー・フレームの見た目・アイコンをフレームに・写す。画面と同じ正典の関数を通るので、画面で同じ操作をしたのと同じ中身になる（線の端・フレームの中身・version）。詳しくは fractal_structure の §6b。',
+            '対象: path（今あるキャンバスの絶対パス — fractal_get / fractal_resolve の absPath）か create: "tree" + noteDir（ツリーに足す。parentFolder / after — 既定 = ルートの先頭）/ "node" + note（.out）+ target（そのノードのキャンバス — 題はノードの文字）/ "md" + md（md の heading / mdPosition の所に `[[題]](x.canvas)` を入れる）。title = 題（既定 Untitled）。create のあとに ops を続けて書ける。',
+            'ops は順に全部当てるか何も書かない（1 つでも失敗 — 無い id・LOCKED・範囲外 — なら何も変えず、error.opIndex にその番号）。expectedHash に path の contentHash（create は outline.note / .out / md の contentHash）。dryRun で書かずに結果だけ。返り値: refs（ref → 付いた id）・contentHash（次の expectedHash）・items / edges / layers（added / changed / removed の id）・results（op ごと）・layerNotices。',
+            '座標は world px（x は右・y は下が +。x, y は item の左上 — fractal_get の canvas.items と同じ。w, h を省くと既定 — 付箋 160×120・テキスト 200×40・図形 160×100・フレーム 480×320・リンクカード 260×104・画像 240×180・ファイル 240×64）。id の欄には前の op の ref を "$名前" で書ける（ref は英数字・_・-）。layer = レイヤーの id（"" = 一番奥）。',
+            'op（欄）: add（type: sticky|text|shape|frame|link・x・y・w・h・text・color・shape・attributes / operations（shape: uml-class の区画）・link（fractal:// の In-App リンク）か target（この note の項目の id / 題 / 絶対パス・page md の絶対パス）・corner（round|square）/ stroke / fill（"none" も）/ lineStyle（dashed|solid）— frame・layer・ref。frame はそのレイヤーの一番奥に置く）',
+            '/ place（path = ローカルのファイルの絶対パス・x・y・w・h・layer・ref — 画面に貼るのと同じ: 画像は note の images/（20MB まで）、ほかは files/（50MB まで）へ写して画像 / ファイルのカード、登録した note の md・.out はリンクカード）',
+            '/ update（id・text・color・shape・attributes・operations・label（アイコンの名前）・link / target・corner・stroke・fill・lineStyle（null で既定）・icon: null（フレームの角のアイコンを外す））/ move（ids・edges（点の端を持つ線）・dx・dy か x・y（ids の 1 つめの左上）— 選んだフレームの中に収まっているもの・生存線の実行中の箱も一緒に動く）/ resize（id・x・y・w・h）',
+            '/ remove（ids・edges — 付いていた線も消える。画像・ファイルの実体は消さない）/ order（ids・to: front|back|forward|backward — フレームは自動で下）/ copy（ids・edges・dx・dy（既定 20）・layer・refs: { "元の id か $ref": "写しの ref" }）',
+            '/ connect（from（item の id）か fromPoint {x,y} か fromOn {edge,t,end?}・to / toPoint / toOn も同じ・fromAnchor / toAnchor {x,y}（箱の中の割合 0〜1）・label・color・fromEnd / toEnd（none|arrow|triangle|diamond|diamond-filled — 既定 始点 none・終点 arrow）・style（solid|dashed|dotted）・width（thin|normal|thick）・route（straight|elbow|curve）・layer・ref）/ update-edge（id・label・color・fromEnd・toEnd・style・width・route — null で既定）/ set-end（id・which: from|to・item（+ anchor）か point か on）/ bend（id・manual・points [{x,y}] — 渡すと手動の線）/ reverse（edges）',
+            '/ add-layer（name・above・ref）/ update-layer（id・name・visible・locked・index（0 = 一番奥））/ remove-layer（id — 中身は 1 つ奥へ）/ to-layer（layer・ids・edges）/ icon-to-frame（ids（アイコン）・color — 直角・実線・400×300 のフレームにして角にアイコン）。',
+            '新しいもののレイヤーは layer を省くと画面と同じ（今のレイヤー — 初めは表示でロックの無いいちばん手前。add-layer で足した・layer を付けた op の後はそれ）。非表示・ロックのレイヤーの item・線は変えない（LOCKED — 先に update-layer で visible: true / locked: false）。リンクカードの link は fractal:// だけ（web の URL は付箋の text に）。',
+            '色: red orange amber yellow lime green emerald teal cyan sky blue indigo violet purple fuchsia pink rose slate gray zinc か #rrggbb。shape: rect rounded ellipse diamond triangle parallelogram hexagon cylinder cloud callout / flow-process flow-decision flow-terminator flow-data flow-document flow-database / uml-class uml-interface uml-actor uml-usecase uml-component uml-package uml-note uml-lifeline uml-activation uml-start uml-end uml-fork。',
+            '例 — 付箋を 3 つ並べて線でつなぐ: ops [{op:"add",ref:"a",type:"sticky",x:0,y:0,text:"案 A"},{op:"add",ref:"b",type:"sticky",x:240,y:0,text:"案 B"},{op:"add",ref:"c",type:"sticky",x:480,y:0,text:"案 C"},{op:"connect",from:"$a",to:"$b"},{op:"connect",from:"$b",to:"$c"}]。フレームで囲む: {op:"add",type:"frame",x:-40,y:-60,w:720,h:240,text:"案"}（囲む item の外側の箱 — 中に収まった item はフレームと一緒に動く）。',
+            'エラーの code: CONFLICT（読んだ後に変わった — fractal_get で読み直す）/ LOCKED / NOT_FOUND / READ_ONLY（この版より新しい version）/ INVALID（壊れたキャンバス・引数）/ OUTSIDE_NOTES。',
+        ].join('\n'),
+        inputSchema: {
+            path: P('今あるキャンバス（.canvas）の絶対パス（create と排他）'),
+            create: z.enum(['tree', 'node', 'md']).describe('新しいキャンバスを作る: tree = ツリーに足す（noteDir）/ node = ノードのキャンバス（note + target）/ md = md のキャンバス（md）').optional(),
+            noteDir: P('create: "tree" — Notes フォルダ（outline.note のあるフォルダ）'),
+            parentFolder: T('create: "tree" — ツリーの仮想フォルダ（id かタイトル。省略 = ルート）'),
+            after: T('create: "tree" — この項目（id かタイトル）の直後に置く'),
+            note: P('create: "node" — .out の絶対パス'),
+            target: T('create: "node" — キャンバスを付けるノード（id か本文）'),
+            md: P('create: "md" — キャンバスを持たせる md の絶対パス'),
+            heading: T('create: "md" — リンクを入れる見出し（テキストか "親 > 子" のパス）'),
+            mdPosition: MD_POS,
+            title: T('create: "tree" / "md" — キャンバスの題（既定 Untitled。ノードのキャンバスの題はノードの文字）'),
+            match: MATCH,
+            expectedHash: HASH('path のキャンバス（create のときは outline.note / .out / md）'),
+            dryRun: DRY,
+            ops: canvasOpsSchema.describe('順に当てる操作（全部通るか何も書かないか）').optional(),
+        },
+        annotations: { destructiveHint: true },
+    }, async (a) => json(await toolCanvas(a)));
 
     await server.connect(new StdioServerTransport());
 }

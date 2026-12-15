@@ -5,7 +5,7 @@ description: Fractal（VS Code 拡張のノートアプリ。Notes フォルダ�
 
 # Fractal を操作する
 
-Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）だが、ファイルをまたいだ決まりごとが多い（outline.note の登録・.out の親子と id・page md と node の 1:1・`images/` `files/` の置き場所・📎 の印・H1 とタイトルの同期）。**構造を変える操作は必ず fractal MCP の tool で行う。** tool は拡張機能と同じコードを通るので、画面で操作したのと同じ結果になる。
+Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）だが、ファイルをまたいだ決まりごとが多い（outline.note の登録・.out の親子と id・page md と node の 1:1・`images/` `files/` の置き場所・📎 の印・H1 とタイトルの同期・キャンバスの線の端・レイヤー・version）。**構造を変える操作は必ず fractal MCP の tool で行う（キャンバスの中身も — `fractal_canvas`）。** tool は拡張機能と同じコードを通るので、画面で操作したのと同じ結果になる。
 
 データモデルの詳細は `fractal_structure` tool か [references/structure.md](references/structure.md)。最初に一度読む。
 
@@ -22,6 +22,7 @@ Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）�
 | ノードの本文・チェック・削除・移動・ページ化 / 解除・md との変換・別の .out / note への移動 | `fractal_modify` |
 | 画像・ファイルを添付する（node / md。HTML は参照する画像・ファイルごと） | `fractal_attach` |
 | ツリー（outline.note）の改名・削除・並べ替え・フォルダ・複製・別 note への移動（キャンバスも。画像ごと） | `fractal_tree` |
+| キャンバスの中身を書く（付箋・テキスト・図形・フレーム・リンクカード・画像 / ファイルのカード・線・重なり順・レイヤー・フレームの見た目・写す）・新しいキャンバス（ツリー・ノード・md に） | `fractal_canvas` |
 | 整合性を確かめる（読むだけ） | `fractal_doctor` |
 | **md の本文を書き換える** | **自分の Read / Edit で直接**（下の「md の本文」） |
 
@@ -52,7 +53,7 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 ## してはいけないこと
 
 - `.out` と `outline.note` を直接書く（JSON の台帳。id・親子・登録・page の持ち主関係が壊れる）
-- `.canvas`（キャンバス）を直接書く。MCP からはキャンバスを読む・探す・ツリー操作（改名・削除・複製・移動）だけで、付箋・矢印・カードを足す・変える tool は無い。変えたいときはユーザーに Fractal の画面で操作してもらう
+- `.canvas`（キャンバス）を直接書く（id・線の端・レイヤー・version・持ち物の印の決まりが壊れる）。中身は `fractal_canvas` で書く（画面と同じ関数を通る）
 - id（node / page / item）を自分で作る
 - 本文やタイトルの部分一致で勝手に対象を決める（`match: prefix | contains` を使うのは、ユーザーが曖昧な言い方を許したときだけ）
 - `images/` `files/` にファイルを直接置く・消す（HTML も。`fractal_attach` で添付する）
@@ -66,6 +67,9 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 - 「議事録を別の note に移動」: `fractal_resolve` で item（`itemId` と `noteDir`）と移動先の note を特定 → `fractal_tree {noteDir, item:itemId, op:"move-to-note", toNoteDir, dryRun:true}` → 確認 → `dryRun` を外して実行
 - 「タスクを全部チェック済みに」: `fractal_search {checked:"false"}` → 各ノードに `fractal_modify {note:<.out の path>, target:<nodeId>, op:"check", expectedHash}`（同じ .out への連続書き込みは、前の返り値の `changed[].contentHash` を次の expectedHash に）
 - 「ノートの整合性を見て」: `fractal_doctor` → findings をユーザーに説明（直すのは相談してから）
+- 「キャンバスに付箋を 3 つ並べて線でつないで」: `fractal_resolve {query, kind:"item"}`（キャンバス）→ `fractal_get {path}`（今の items の位置・`contentHash`）→ `fractal_canvas {path, expectedHash, ops:[{op:"add",ref:"a",type:"sticky",x:0,y:0,text:"A"},{op:"add",ref:"b",type:"sticky",x:240,y:0,text:"B"},{op:"add",ref:"c",type:"sticky",x:480,y:0,text:"C"},{op:"connect",from:"$a",to:"$b"},{op:"connect",from:"$b",to:"$c"}]}`（座標は world px・左上。空いている所に置く）
+- 「この付箋たちをフレームで囲んで」: `fractal_get` で囲む items の `x` / `y` / `w` / `h` を見て、外側に少し余白を足した箱を `fractal_canvas {path, expectedHash, ops:[{op:"add",type:"frame",x,y,w,h,text:"名前"}]}`（フレームはそのレイヤーの一番奥に置かれ、中に収まった item はフレームと一緒に動く）
+- 「この md に図を描いて」: `fractal_canvas {create:"md", md, title, heading?, expectedHash: <md の contentHash>, ops:[…]}`（md に `[[題]](x.canvas)` が入り、そのキャンバスに ops を書く）
 
 ## エラーの code
 
@@ -77,3 +81,5 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 | `OUTSIDE_NOTES` | Notes フォルダの外 | 対象を見直す |
 | `INVALID` | 引数・操作が不正（例: page ノードへの添付の append） | message に従って直す |
 | `TRASH_UNAVAILABLE` | ゴミ箱が使えず削除できない | ユーザーに伝える |
+| `LOCKED` | キャンバスの非表示・ロックのレイヤーの item・線を変えようとした（画面でも選べない） | ユーザーに確かめてから `update-layer`（`visible: true` / `locked: false`）で外す |
+| `READ_ONLY` | この版より新しい version のキャンバス（Fractal も読み取り専用） | 新しい版の Fractal で操作してもらう |

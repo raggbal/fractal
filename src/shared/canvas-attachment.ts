@@ -271,6 +271,35 @@ export function setCanvasTitleAt(abs: string, title: string): { text: string; ch
     }
 }
 
+/**
+ * ノードのキャンバスの実体（.out と同じフォルダの `<canvasId>.canvas` — 普通のファイルだけ。id の形が違う・無いものは null）。
+ * 画面（Notes の syncNodeTextToCanvasTitle・VS Code 単体の outliner）と MCP（fractal_modify set-text）が同じ決まりで引く
+ */
+export function nodeCanvasFileAt(outDir: string, canvasId: unknown): string | null {
+    if (!isCanvasIdSegment(canvasId)) { return null; }
+    const abs = path.join(path.resolve(outDir), `${canvasId}.canvas`);
+    return isFile(abs) ? abs : null;
+}
+
+/**
+ * spec 20261215-1541-mcp-canvas-write D7（spec 20261208-1235 レビュー F5 の正典）: ノードの文字の確定 → そのノードのキャンバスの題（page の H1 の
+ * 同期と同じ — 文字の先頭の行。空なら変えない）。キャンバスは nodeCanvasFileAt。書き方は setTitle（Notes の note の直下のキャンバス =
+ * NotesFileManager.setCanvasTitle — 台帳の題も / 渡さなければ setCanvasTitleAt）。画面（host の syncNodeTextToCanvasTitle）と MCP の
+ * fractal_modify set-text が同じ関数を通す
+ * @returns { abs, text: 今の中身, changed } / null（キャンバスが無い・読めない・知らない版・題が空）
+ */
+export function syncNodeTextToCanvasTitleAt(
+    outDir: string,
+    canvasId: unknown,
+    text: string,
+    setTitle?: (abs: string, title: string) => { text: string; changed: boolean } | null,
+): { abs: string; text: string; changed: boolean } | null {
+    const abs = nodeCanvasFileAt(outDir, canvasId);
+    if (!abs || !canvasTitleFromText(text)) { return null; }
+    const r = setTitle ? setTitle(abs, text) : setCanvasTitleAt(abs, text);
+    return r ? { abs, text: r.text, changed: r.changed } : null;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 持ち物の印（D1 — ツリーへ自動で足さない）
 // ─────────────────────────────────────────────────────────────────────────────
@@ -331,6 +360,38 @@ export function createAttachedCanvasFileAt(noteDir: string, title: string, id?: 
         console.error('[canvas-attachment] createAttachedCanvasFileAt failed:', noteDir, e);
         return null;
     }
+}
+
+/** 2 つのフォルダが同じか（字面が違っても実体が同じなら同じ） */
+function sameDir(a: string, b: string): boolean {
+    if (path.resolve(a) === path.resolve(b)) { return true; }
+    try { return fs.realpathSync.native(a) === fs.realpathSync.native(b); } catch { return false; }
+}
+
+/**
+ * D6: md（メイン・サイドパネル）の Cmd+/ の「キャンバスを足す」— md の note の直下に新しいキャンバスを作る（台帳には入れない — D1）。
+ * 返す relativePath = md の場所からの相対（webview がカーソルの所に `[[題]](relativePath)` を入れる — MCP の fractal_canvas の create md は
+ * heading / mdPosition の所に buildCanvasSubpageLink で入れる）。md でない・無い・書けなければ null。
+ * spec 20261215-1541-mcp-canvas-write D7: notes-message-handler から移した（MCP も同じ関数で作る — 画面の重い handler を bundle に入れない）
+ */
+export function createCanvasForMd(
+    fileManager: { getMainFolderPath(): string; createAttachedCanvasFile(title: string, id?: string | null): { id: string; filePath: string } | null },
+    mdPath: string,
+    title: string,
+): { relativePath: string; canvasId: string; title: string; filePath: string } | null {
+    if (!mdPath || !/\.(md|markdown)$/i.test(mdPath) || !isFile(mdPath)) { return null; }
+    const main = fileManager.getMainFolderPath();
+    const noteDir = canvasNoteDirForMd(mdPath, main);
+    const label = canvasSubpageLabel(title, '');
+    let created: { id: string; filePath: string } | null;
+    if (sameDir(noteDir, main)) {
+        created = fileManager.createAttachedCanvasFile(label || 'Untitled');
+    } else {
+        const r = createAttachedCanvasFileAt(noteDir, label || 'Untitled');
+        created = r ? { id: r.id, filePath: r.abs } : null;
+    }
+    if (!created) { return null; }
+    return { relativePath: relCanvasUrl(path.dirname(mdPath), created.filePath), canvasId: created.id, title: label || 'Untitled', filePath: created.filePath };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

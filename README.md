@@ -377,7 +377,7 @@ Translate a selection or the whole document with **Amazon Translate**, including
 
 Fractal Note ships everything AI agents need in [`agent-capability/`](agent-capability/README.md): an **MCP server** whose tools search, read, and edit notes / outliners / markdown with the same code as the extension, and a **skill** that teaches agents how to use them.
 
-- **Tools**: `fractal_resolve` / `fractal_get` (identify and read notes, outliners, md) / `fractal_search` / `fractal_summary` / `fractal_add` / `fractal_modify` / `fractal_attach` / `fractal_tree` (nodes, pages, attachments, tree operations, moves) / `fractal_doctor` (integrity checks)
+- **Tools**: `fractal_resolve` / `fractal_get` (identify and read notes, outliners, md) / `fractal_search` / `fractal_summary` / `fractal_add` / `fractal_modify` / `fractal_attach` / `fractal_tree` (nodes, pages, attachments, tree operations, moves) / `fractal_canvas` (write canvases — sticky notes, shapes, lines, frames, layers, images — through the same code as the canvas editor) / `fractal_doctor` (integrity checks)
 - **Claude Code** and **Codex** install it as a plugin; **Kiro** installs the same plugin folder as a Power
 
 ```bash

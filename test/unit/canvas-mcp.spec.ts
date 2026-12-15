@@ -1,5 +1,6 @@
 /**
- * canvas-mcp.spec.ts — MCP のキャンバス（spec 20261201-1713-canvas。スコープ「MCP は読む（fractal_get）とツリー操作」）
+ * canvas-mcp.spec.ts — MCP のキャンバスを読む・ツリー操作（spec 20261201-1713-canvas。中身を書く fractal_canvas は canvas-mcp-write.spec.ts —
+ * spec 20261215-1541-mcp-canvas-write が「MCP は読む（fractal_get）とツリー操作だけ」のスコープを改めた）
  *
  * AC-9: MCP の fractal_get で canvas の中身と contentHash が返る。
  * あわせて: ツリー・一覧・resolve・検索に canvas が出る / fractal_tree の rename・duplicate・move-to-note・delete が
@@ -393,7 +394,7 @@ test.describe('R2-AC-7 MCP: ファイルのカード', () => {
     });
 });
 
-test.describe('CLL MCP: 線に付いた端を読む（spec 20261211-1333-canvas-line-to-line — 読むのは正典 canvas-model。MCP は canvas を書かない）', () => {
+test.describe('CLL MCP: 線に付いた端を読む（spec 20261211-1333-canvas-line-to-line — 読むのは正典 canvas-model。fractal_get は書かない）', () => {
     test('CLL-AC-1: fractal_get で線に付いた端のつながり（fromOn / toOn）と今の位置の点が返る（正典 parseCanvas と同じ — 古い点はつながりの位置に読み直す）。ファイルは書き換えない', async () => {
         const dir = mkEmptyNote('cll');
         const p = path.join(dir, 'seq.canvas');
@@ -411,7 +412,7 @@ test.describe('CLL MCP: 線に付いた端を読む（spec 20261211-1333-canvas-
     });
 });
 
-test.describe('CBP MCP: 線の曲がり点を読む（spec 20261211-1925-canvas-line-bend-points D5 — 読むのは正典 canvas-model。MCP は canvas を書かない）', () => {
+test.describe('CBP MCP: 線の曲がり点を読む（spec 20261211-1925-canvas-line-bend-points D5 — 読むのは正典 canvas-model。fractal_get は書かない）', () => {
     test('CBP-AC-1: fractal_get で線の曲がり点（points）・手動（manual）・線の端に付けた端の印（end）がそのまま返り、ファイルの中だけの値（pointsEnds・つながりの x / y）は出ない。ファイルは書き換えない', async () => {
         const dir = mkEmptyNote('cbp');
         const p = path.join(dir, 'bend.canvas');

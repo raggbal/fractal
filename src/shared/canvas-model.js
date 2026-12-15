@@ -4658,6 +4658,140 @@
         return it;
     }
 
+    // ── 画面の 1 歩（spec 20261215-1541-mcp-canvas-write D1 / ADR-0022）──
+    //   webview（canvas.js）の change（今のレイヤーへ入れる・線の端の決め直し）・movingIds（フレームの中身・生存線の実行中の箱）・
+    //   pickableIds（非表示・ロックのレイヤー）・activeLayerIndex（新しく置くものの行き先）の中身。画面も MCP の fractal_canvas もここを通す
+    //   （写さない — L-20261027-mcp-mirror-drift）。選んでいるもの・今のレイヤーの状態（state = { activeLayer, activeLayerChosen } — 画面は S、
+    //   MCP は 1 回の呼び出しの間の状態）は呼ぶ側が持って渡す（ファイルには入れない）
+
+    /**
+     * obj（item / 線）を選べる・動かせる・つなげるか: そのレイヤーが表示でロックなし（spec 20261207-1141-canvas-layers D4 / D5。
+     * info = layerInfo(canvas)）。layer の無いもの・知らない id のものは一番奥のレイヤー（layerOf）
+     */
+    function isPickable(info, obj) {
+        var l = layerOf(info, obj);
+        return !l.hidden && !l.locked;
+    }
+
+    /**
+     * ids（item の id / isEdge なら線の id）のうち、在って選べるもの（isPickable — 範囲選択・フレームと一緒に動かすもの・生存線と一緒に
+     * 動く実行中の箱）。並びは ids のまま。空なら ids をそのまま返す
+     */
+    function pickableIds(canvas, ids, isEdge) {
+        if (!ids || !ids.length) { return ids; }
+        var info = layerInfo(canvas), map = Object.create(null);
+        ((isEdge ? canvas.edges : canvas.items) || []).forEach(function (o) { if (o) { map[o.id] = o; } });
+        return ids.filter(function (id) { var o = map[id]; return !!o && isPickable(info, o); });
+    }
+
+    /**
+     * 今選んでいるレイヤーの info.list の位置（新しく置くものの行き先 — spec 20261207-1141-canvas-layers D3）。state.activeLayer が無い
+     * （初め・消した・undo で無くなった・外の変更）とき、また選んだ後に非表示・ロックになったときは、表示でロックの無いいちばん手前の
+     * レイヤー（無ければいちばん手前）にして state に覚える — 隠した・ロックしたレイヤーへ、関係の無い置き方で置いて表示・ロック解除に
+     * 戻さない。非表示・ロックのレイヤーをわざわざ選んだとき（state.activeLayerChosen）だけは、そのレイヤーのまま（置くときに表示・
+     * ロック解除に戻す — adoptNewIntoLayer）。state は書き換える（activeLayer・activeLayerChosen）。無ければ覚えない
+     */
+    function activeLayerIndex(info, state) {
+        var st = state || {};
+        var i = st.activeLayer === null || st.activeLayer === undefined ? undefined : (st.activeLayer === '' ? (info.list[0].implicit ? 0 : undefined) : info.index[st.activeLayer]);
+        if (i !== undefined) {
+            var cur = info.list[i];
+            if (!cur.hidden && !cur.locked) { st.activeLayerChosen = false; }   // 使えるレイヤー（わざわざ選んだ印は要らない）
+            else if (!st.activeLayerChosen) { i = undefined; }
+        }
+        if (i === undefined) {
+            i = info.list.length - 1;
+            for (var k = info.list.length - 1; k >= 0; k--) { if (!info.list[k].hidden && !info.list[k].locked) { i = k; break; } }
+            st.activeLayer = info.list[i].id;
+            st.activeLayerChosen = false;
+        }
+        return i;
+    }
+
+    /** 今の item・線の id（1 歩の前 — 増えたものを見分ける: adoptNewIntoLayer） */
+    function itemEdgeIdSet(canvas) {
+        var s = Object.create(null);
+        canvas.items.forEach(function (it) { if (it) { s[it.id] = true; } });
+        canvas.edges.forEach(function (e) { if (e) { s[e.id] = true; } });
+        return s;
+    }
+
+    /**
+     * known（itemEdgeIdSet — 1 歩の前）に無い item・線（この 1 歩で増えたもの — 置く・貼る・つなぐ・線を引く）を今選んでいるレイヤー
+     * （activeLayerIndex）へ入れる（並びはそのまま — 足した所。spec 20261207-1141-canvas-layers D3）。そのレイヤーが非表示・ロック（わざわざ
+     * 選んだとき・表示でロックの無いレイヤーが 1 枚も無いとき）なら表示・ロック解除に戻す（置いたものが見えない・選べないままにしない）。
+     * レイヤーが 1 枚（暗黙の既定のレイヤーも）なら、貼ったものが持ってきた layer を消すだけ（今までの形のまま — version も上げない）。
+     * 増えたものが無ければ null。ほかは { layer（info.list の 1 枚 — 戻す前の hidden・locked）, index, ids, edgeIds, shown, unlocked }
+     * （shown / unlocked = 表示・ロック解除に戻した — 画面は知らせる）
+     */
+    function adoptNewIntoLayer(canvas, known, state) {
+        var ids = [], eids = [];
+        canvas.items.forEach(function (it) { if (it && !known[it.id]) { ids.push(it.id); } });
+        canvas.edges.forEach(function (e) { if (e && !known[e.id]) { eids.push(e.id); } });
+        if (!ids.length && !eids.length) { return null; }
+        var info = layerInfo(canvas), ai = activeLayerIndex(info, state), ly = info.list[ai];
+        var out = { layer: ly, index: ai, ids: ids, edgeIds: eids, shown: false, unlocked: false };
+        if (!ly.implicit && (ly.hidden || ly.locked)) {
+            setLayerVisible(canvas, ly.id, true);
+            setLayerLocked(canvas, ly.id, false);
+            // 使えるレイヤーになった（undo でまた非表示・ロックに戻ったら、行き先は選び直す — activeLayerIndex）
+            if (state) { state.activeLayerChosen = false; }
+            out.shown = ly.hidden;
+            out.unlocked = ly.locked;
+        }
+        moveToLayer(canvas, ids, eids, ly.id, { keepOrder: true });
+        return out;
+    }
+
+    /**
+     * 画面の 1 歩（canvas.js の change の中身 — undo・描き直し・保存は呼ぶ側）: fn で canvas を変え、この 1 歩で増えた item・線を今選んでいる
+     * レイヤーへ入れ（adoptNewIntoLayer — state は activeLayerIndex の状態）、線に付いた端をこの 1 歩の前と後の相手の線の両端で決め直す
+     * （settleLineEnds — spec 20261211-1333-canvas-line-to-line D3。この 1 歩が決めた端はそのまま）。
+     * @returns {{ value: *, adopted: object|null }} value = fn の返り値・adopted = adoptNewIntoLayer の返り値
+     */
+    function applyChange(canvas, fn, state) {
+        var known = itemEdgeIdSet(canvas);
+        var lineBase = captureLineEnds(canvas);
+        var value = fn();
+        var adopted = adoptNewIntoLayer(canvas, known, state);
+        settleLineEnds(canvas, lineBase);
+        return { value: value, adopted: adopted };
+    }
+
+    /**
+     * 動かす item（canvas.js の movingIds の中身 — ポインタ・矢印キーで動かす）: ids（選んだ item）+ 選んだフレームの中に収まっているもの
+     * + 選んだ生存線の点線の上の実行中の箱（spec 20261207-1142-canvas-shapes-uml D4 — 線の端は付く位置のまま付いていく）。非表示・ロックの
+     * レイヤーのものはフレーム・生存線と一緒にも動かさない（pickableIds — spec 20261207-1141-canvas-layers D4 / D5）。並びは ids が先
+     */
+    function movingItemIds(canvas, ids) {
+        var set = {}, picked = Object.create(null);
+        (ids || []).forEach(function (id) { set[id] = true; picked[id] = true; });
+        canvas.items.filter(function (it) { return picked[it.id]; }).forEach(function (f) {
+            if (isLifeline(f)) { pickableIds(canvas, lifelineActivationIds(canvas, f.id), false).forEach(function (id) { set[id] = true; }); }
+            if (f.type !== 'frame') { return; }
+            pickableIds(canvas, itemsInRect(canvas, { x: f.x, y: f.y, w: f.w, h: f.h }, true), false).forEach(function (id) { set[id] = true; });
+        });
+        return Object.keys(set);
+    }
+
+    /**
+     * 動かす線（canvas.js の movingEdgeIds の中身 — spec 20261207-1140-canvas-lines）: edgeIds（選んだ線）のうち点の端を持つもの + 選んだ
+     * フレーム（itemIds のうちのフレーム）の中に全体が収まっている自由な線（画面に描く形 — edgeGeometries の visibleOnly。非表示・ロックの
+     * レイヤーの線は入れない）。動くのは点の端だけ（付いた端は item に付いたまま — item と一緒に動く）
+     */
+    function movingEdgeIds(canvas, itemIds, edgeIds) {
+        var set = {}, es = toSet(edgeIds || []), is = toSet(itemIds || []);
+        canvas.edges.filter(function (e) { return es[e.id]; }).filter(function (e) { return edgeHasFreeEnd(e); }).forEach(function (e) { set[e.id] = true; });
+        var frames = canvas.items.filter(function (f) { return is[f.id] && f.type === 'frame'; });
+        if (frames.length) {
+            var geoms = edgeGeometries(canvas, { visibleOnly: true });
+            frames.forEach(function (f) {
+                pickableIds(canvas, freeEdgesInRect(canvas, { x: f.x, y: f.y, w: f.w, h: f.h }, geoms), true).forEach(function (id) { set[id] = true; });
+            });
+        }
+        return Object.keys(set);
+    }
+
     // ── 書き出し ──
 
     /** keys の順に欄を並べ、その後ろにこの版が知らない欄を元の順で（D2: 捨てない。__proto__ は書かない） */
@@ -4999,6 +5133,15 @@
         moveLayer: moveLayer,
         removeLayer: removeLayer,
         moveToLayer: moveToLayer,
+        // spec 20261215-1541-mcp-canvas-write D1: 画面の 1 歩（canvas.js の change・movingIds・pickableIds・activeLayerIndex の中身 — MCP の
+        // fractal_canvas も同じ関数を通す）
+        isPickable: isPickable,
+        pickableIds: pickableIds,
+        activeLayerIndex: activeLayerIndex,
+        adoptNewIntoLayer: adoptNewIntoLayer,
+        applyChange: applyChange,
+        movingItemIds: movingItemIds,
+        movingEdgeIds: movingEdgeIds,
         EDGE_ENDS: EDGE_ENDS.slice(),
         EDGE_END_DEFAULTS: { fromEnd: EDGE_END_DEFAULTS.fromEnd, toEnd: EDGE_END_DEFAULTS.toEnd },
         edgeEnds: edgeEnds,

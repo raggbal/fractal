@@ -145,11 +145,11 @@ export async function toolGet(a: GetArgs, opts?: { registeredFolders?: () => Pro
             body: body.length > max ? body.slice(0, max) : body,
             ...(body.length > max ? { truncated: true } : {}),
             hint: '本文は直接編集してよい。H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。添付・画像・subpage は fractal_attach / fractal_add（expectedHash に contentHash）。'
-                + (canvases.length ? ' canvases は md のキャンバス（isSubpage: true の `[[題]](x.canvas)` = この md が持つキャンバス — ツリーの項目ではないので fractal_tree では扱えない。中身は absPath を fractal_get で読む。.canvas は直接書かない）。' : ''),
+                + (canvases.length ? ' canvases は md のキャンバス（isSubpage: true の `[[題]](x.canvas)` = この md が持つキャンバス — ツリーの項目ではないので fractal_tree では扱えない。中身は absPath を fractal_get で読み、fractal_canvas で書く。.canvas は直接書かない）。' : ''),
         };
     }
 
-    // ── .canvas → キャンバスの中身（spec 20261201-1713-canvas D1 / AC-9。MCP は読むだけ — カードを足す・変える口は無い） ──
+    // ── .canvas → キャンバスの中身（spec 20261201-1713-canvas D1 / AC-9。書くのは fractal_canvas — spec 20261215-1541-mcp-canvas-write） ──
     if (abs.endsWith('.canvas')) {
         return getCanvas(abs);
     }
@@ -225,7 +225,7 @@ function getCanvas(abs: string): Json {
         canvas,
         images,
         files,
-        hint: 'キャンバスは MCP からは読むだけです（カード・矢印の追加や変更はしません。.canvas を直接書かない）。名前の変更・削除・複製・別の note への移動は fractal_tree（item にこの absPath か id）。'
+        hint: '中身（付箋・図形・線・フレーム・レイヤー・画像）を書くのは fractal_canvas（path にこの absPath・expectedHash にこの contentHash。.canvas を直接書かない）。名前の変更・削除・複製・別の note への移動は fractal_tree（item にこの absPath か id）。'
             + 'ただしツリーに無いキャンバス（md の `[[題]](x.canvas)`・ノードの欄 canvasId のもの — spec 20261208-1235）は fractal_tree の item ではない（NOT_FOUND）。md の本文・ノードの欄で指す（md と一緒に動く・写る）。'
             + 'type "file" の item はファイルのカード（src = note の files/ の実体・name・size。files に一覧 — exists:false・outside・unsafe のカードは Fractal でも開かない）。'
             + 'items の link（リンクカード）は In-App リンク: fractal://note/{note のフォルダ名}/md/{mdId}・/{outId}・/{outId}/{nodeId}・/{outId}/page/{pageId}・/canvas/{canvasId}・/file/{fileId}。'

@@ -382,7 +382,7 @@ note を自分の AWS S3 バケットか、自分の Google Drive と同期で�
 
 AI エージェント向けの一式は [`agent-capability/`](agent-capability/README.md) にあります。拡張機能と同じコードでノート・アウトライナー・md を検索・読み取り・編集する **MCP サーバー**と、その使い方を教える **skill** です。
 
-- **tools**: `fractal_resolve` / `fractal_get`（note・アウトライナー・md の特定と読み取り）/ `fractal_search` / `fractal_summary` / `fractal_add` / `fractal_modify` / `fractal_attach` / `fractal_tree`（ノード・ページ・添付・ツリー操作・移動）/ `fractal_doctor`（整合性チェック）
+- **tools**: `fractal_resolve` / `fractal_get`（note・アウトライナー・md の特定と読み取り）/ `fractal_search` / `fractal_summary` / `fractal_add` / `fractal_modify` / `fractal_attach` / `fractal_tree`（ノード・ページ・添付・ツリー操作・移動）/ `fractal_canvas`（キャンバスを書く — 付箋・図形・線・フレーム・レイヤー・画像。画面と同じコードを通る）/ `fractal_doctor`（整合性チェック）
 - **Claude Code** と **Codex** は plugin、**Kiro** は同じ plugin フォルダを Power として入れる
 
 ```bash
