@@ -24,6 +24,30 @@
  * TC-MIR-09  Notes の md・サイドパネルの md の保存の口でも同じ（同じ editor.js）
  * TC-MIR-10  host の通知の文言・webview の HTML の組み立ての replace も、名前・パスの $& $$ $' をそのまま入れる
  * TC-MIR-11  外から md が書き換わったとき（基準つきの 3-way の取り込み）、書き換えていない画面が 5 件の形を壊して保存しない
+ *
+ * 2026-12-16（2 回目 — 上の 5 件を直した担当が見つけた残りの 4 件）
+ * 6. " を含むリンク・画像の文字が " で切れて保存された（![a"b](x.png) → ![a](x.png)）・リンク / 画像の title（[x](url "説明")）が保存で消えた
+ *    原因: 読み取り（parseInline）が URL・alt を " を escape せずに HTML の属性へ入れていた（属性が " で切れる）。title は URL ごと href に入れていた
+ *    直し: 属性の値は " も escape する（コードブロックの言語・目次の属性も）。title は URL から分けて data-md-title に元の文字のまま持ち、
+ *    書き出しが URL の後ろに戻す。href・src は URL だけ（リンクを開く口に渡すのも URL だけ — 今までどおり）
+ * 7. 文字だけの入れ子の書式が崩れて保存された（**太字の中の *斜体* も** → **太字の中の *****斜体***** も**）
+ *    原因: 書き出しが書式の変わり目ごとに印を閉じて開き直していた
+ *    直し: 同じ要素の書式が隣の塊へ続く所は印を開いたまま入れ子で書く。読み直して同じ文字・書式・同じ md に戻るときだけ（戻らない並びは
+ *    今までどおり）。前の書き出しが書いた形（**a****b**・~~a~~~~**b**~~・**a*****b***）は書き換えない
+ * 8. 行の頭の ` を含むインラインのコード（`` `x` を使う ``）が ``` で書かれ、開き直すとコードブロックになった
+ *    直し: 中の ` の列と長さの違う、いちばん短い列で囲む（`` — 3 つ以上になるのは中に ` と `` の両方があるときだけ）
+ * 9. HTML の <a><b>x</b></a> を貼ると [**x**](u) になり、開き直すと ** が文字で出た
+ *    直し: 貼り付けの変換（html-md-converter.js）も書式の印をリンクの外に（**[x](u)** — 書き出しと同じ）
+ *
+ * TC-MIR-12  " を含むリンクの文字・画像の alt・URL、リンク / 画像の title、色の入った alt、コードブロックの言語: 往復・画面の属性・保存の口・開き直した画面
+ * TC-MIR-13  title のあるリンクを開くと、開く口（host の openLink）には URL だけ（title の無いリンクと同じ）
+ * TC-MIR-14  入れ子の書式（段落・リスト・見出し・引用・表・リンク / コード / 色を挟む・ツールバーで付けた書式）: 往復・保存の口・開き直した画面 /
+ *            前の書き出しが書いた形は変えない / 読み直すと変わる入れ子は使わない
+ * TC-MIR-15  ` を含むインラインのコード（行の頭・行の中・リスト・見出し・引用・表・リンクの文字）: 往復・段落のまま（コードブロックにならない）・保存の口・開き直した画面
+ * TC-MIR-16  HTML の貼り付け: リンクの中の太字・斜体（Google Docs の style の span も）→ 書式の印はリンクの外・貼った画面も開き直した画面も書式つきのリンク
+ * TC-MIR-17  Notes の md・サイドパネルの md の保存の口・外の変更の取り込み（3-way）でも 4 件の形が残る
+ * TC-MIR-18  サイドパネルの目次: " を含む見出しの title・アンカーが切れない
+ * TC-MIR-19  ブロックの文字を全部選んだコピー → 貼り付け（md の中の貼り付け）でも 4 件の形が残る（同じ書き出し）
  */
 import { test, expect, Page } from '@playwright/test';
 import * as path from 'path';
@@ -610,4 +634,432 @@ test('TC-MIR-10 host の通知の文言・webview の HTML の組み立ても、
         theme: 'auto', fontSize: 14, documentBaseUri: base, webviewMessages: {},
     });
     expect(html).toContain("|| '" + base + "'");
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 2026-12-16（2 回目）6. " を含むリンク・画像の文字・URL・title（属性の escape）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** md を開いて、sel に当たる要素の属性の値（getAttribute — 画面の DOM のまま） */
+async function attrsOf(page: Page, md: string, sel: string, names: string[]) {
+    return page.evaluate(({ md, sel, names }) => {
+        (window as any).__testApi.setMarkdown(md);
+        return Array.from(document.querySelectorAll('#editor ' + sel)).map((el) => names.map((n) => el.getAttribute(n)));
+    }, { md, sel, names });
+}
+
+test.describe('6. " を含むリンク・画像・title', () => {
+    test.beforeEach(async ({ page }) => { await openEditor(page); });
+
+    test('TC-MIR-12 " を含むリンクの文字・画像の alt・URL・title・色の入った alt・コードブロックの言語: 往復・画面の属性・保存の口・開き直した画面', async ({ page }) => {
+        // リンクの文字・画像の alt・URL の "
+        await expectRoundtripAndSave(page, '[彼は"OK"と言った](https://example.com) と ![a"b](images/x.png) と [c](u"v) と ![d](x"y.png)', (e) => {
+            expect(e.text).toContain('彼は"OK"と言った');
+            expect(e.html).toContain('<a href="https://example.com">彼は"OK"と言った</a>');
+        });
+        expect(await attrsOf(page, '![a"b](images/x.png) と [c](u"v) と ![d](x"y.png)\n', 'img, a', ['alt', 'href', 'data-markdown-path']))
+            .toEqual([['a"b', null, 'images/x.png'], [null, 'u"v', null], ['d', null, 'x"y.png']]);
+
+        // リンク・画像の title（"…" / '…' / 中の \"・前後の空白）— href・src は URL だけ、title は元の文字のまま書き戻す
+        const TITLED = '[x](https://example.com "説明") と ![図](images/x.png "図の説明") と [y](https://example.com/y \'single\') と [z](u  "a \\"b\\" c"  )';
+        await expectRoundtripAndSave(page, TITLED, (e) => { expect(e.text).not.toContain('説明'); });
+        expect(await attrsOf(page, TITLED + '\n', 'a, img', ['href', 'data-markdown-path', 'data-md-title'])).toEqual([
+            ['https://example.com', null, ' "説明"'],
+            [null, 'images/x.png', ' "図の説明"'],
+            ['https://example.com/y', null, " 'single'"],
+            ['u', null, '  "a \\"b\\" c"  '],
+        ]);
+        // title の形でない " は URL のまま（[x](u "a "b" c") — 書き方を変えない）
+        expect(await attrsOf(page, '[x](u "a "b" c")\n', 'a', ['href', 'data-md-title'])).toEqual([['u "a "b" c"', null]]);
+
+        // subpage・添付・キャンバス・表のセル・見出し・リスト・引用・書式のついたリンク / 画像
+        await expectRoundtripAndSave(page, '[[サブ]](sub.md "説明") と [📎 a.pdf](files/a.pdf "添付") と [[絵]](c.canvas "キャンバス") と [題](c.canvas "t")', (e) => {
+            expect(e.html).toMatch(/<a href="sub\.md" class="link-internal-md link-subpage" data-subpage="true"[^>]*>サブ<\/a>/);
+        });
+        expect(await attrsOf(page, '[📎 a.pdf](files/a.pdf "添付")\n', 'a', ['href', 'data-markdown-path', 'data-md-title'])).toEqual([['files/a.pdf', 'files/a.pdf', ' "添付"']]);
+        for (const md of [
+            '| [x](u "説明") | ![a"b](images/x.png "t") |\n| --- | --- |\n| [c](u"v) | z |',
+            '# [見出しのリンク](u "説明") と ![a"b](images/i.png)',
+            '- [x](u "説明")\n- ![a"b](images/i.png)\n- [ ] [彼は"OK"と言った](u)',
+            '> [x](u "引用") と ![a"b](images/i.png)',
+            '**[x](u "太字")** と *![a"b](images/i.png "斜体")*',
+        ]) {
+            await expectRoundtripAndSave(page, md, () => {});
+        }
+        // 見出しの文字（正典 headingText）= 画面の見出しの文字（title・画像の alt は文字にならない）
+        const h = await page.evaluate(() => {
+            const inline = '[見出しのリンク](u "説明") と ![a"b](images/i.png) と [彼は"OK"](v)';
+            (window as any).__testApi.setMarkdown('# ' + inline + '\n');
+            return { dom: (document.querySelector('#editor h1')!.textContent || '').trim(), canon: (window as any).MarkdownLinkParser.headingText(inline) };
+        });
+        expect(h.canon).toBe(h.dom);
+        expect(h.dom).toBe('見出しのリンク と  と 彼は"OK"');
+
+        // 画像の alt・リンクの URL の色（属性 = 文字 — 元の md の文字のまま）
+        await expectRoundtripAndSave(page, '![<span style="color:#ef4444">赤</span>](images/a.png) と [x](<span style="color:#3b82f6">u</span>)', () => {});
+        expect(await attrsOf(page, '![<span style="color:#ef4444">赤</span>](images/a.png)\n', 'img', ['alt'])).toEqual([['<span style="color:#ef4444">赤</span>']]);
+
+        // コードブロックの言語の "
+        await expectRoundtripAndSave(page, '```js"x\ncode\n```', () => {});
+        expect(await attrsOf(page, '```js"x\ncode\n```\n', 'pre', ['data-lang'])).toEqual([['js"x']]);
+    });
+
+    test('TC-MIR-13 title のあるリンクを開くと、開く口（host の openLink）には URL だけが渡る（title の無いリンクと同じ）', async ({ page }) => {
+        await page.evaluate(() => (window as any).__testApi.setMarkdown(
+            '[タイトルつき](https://example.com/a "説明") と [タイトルなし](https://example.com/a) と [[サブ]](sub.md "説明")\n'));
+        const opened = async (text: string) => {
+            await page.evaluate(() => { (window as any).__testApi.messages.length = 0; });
+            await page.locator('#editor a', { hasText: text }).click();
+            await expect.poll(() => page.evaluate(() => (window as any).__testApi.messages.filter((m: any) => m.type === 'openLink').length)).toBe(1);
+            return page.evaluate(() => (window as any).__testApi.messages.filter((m: any) => m.type === 'openLink').map((m: any) => m.href));
+        };
+        expect(await opened('タイトルつき')).toEqual(['https://example.com/a']);
+        expect(await opened('タイトルなし')).toEqual(['https://example.com/a']);
+        expect(await opened('サブ')).toEqual(['sub.md']);
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 7. 文字だけの入れ子の書式
+// ═══════════════════════════════════════════════════════════════════════════
+
+test.describe('7. 入れ子の書式', () => {
+    test.beforeEach(async ({ page }) => { await openEditor(page); });
+
+    // 画面に印（* ~~）の文字が出ない
+    const noMarks = (e: { text: string }) => { expect(e.text).not.toMatch(/\*|~~/); };
+
+    test('TC-MIR-14 入れ子の書式の往復が元と同じ・保存の口・開き直した画面 / 前の書き出しが書いた形は変えない / 読み直すと変わる入れ子は使わない', async ({ page }) => {
+        await expectRoundtripAndSave(page, '**太字の中の *斜体* も**', (e) => {
+            noMarks(e);
+            expect(e.html).toContain('<strong>太字の中の <em>斜体</em> も</strong>');
+        });
+        await expectRoundtripAndSave(page, '*斜体の中の **太字** も* と ~~消しの中の **太字** も~~ と **太字の中の ~~消し~~ も** と **外 *中 ~~深~~ 中* 外**', (e) => {
+            noMarks(e);
+            expect(e.html).toContain('<em>斜体の中の <strong>太字</strong> も</em>');
+            expect(e.html).toContain('<del>消しの中の <strong>太字</strong> も</del>');
+            expect(e.html).toContain('<strong>太字の中の <del>消し</del> も</strong>');
+            expect(e.html).toContain('<strong>外 <em>中 <del>深</del> 中</em> 外</strong>');
+        });
+        // リンク・コード・色を挟む入れ子・外と同じ所で始まる / 終わる内側（***a*b**・**a *b***）
+        // （1 つの行に *** が 2 つあると読み取りの正規表現が *** と *** を組にするので、行を分ける）
+        await expectRoundtripAndSave(page, '**a [x](u) *b* `c` d** と **<span style="color:#ef4444">赤</span>と *斜体***', (e) => {
+            noMarks(e);
+            expect(e.html).toContain('<strong>a <a href="u">x</a> <em>b</em> <code>c</code> d</strong>');
+            expect(e.html).toContain('<strong><span style="color:#ef4444">赤</span>と <em>斜体</em></strong>');
+        });
+        await expectRoundtripAndSave(page, '***a*b** と 前', (e) => {
+            noMarks(e);
+            expect(e.html).toContain('<strong><em>a</em>b</strong>');
+        });
+        // 段落以外の塊（リスト — 項目の中の改行の続きの行も・見出し・引用・表）
+        for (const md of [
+            '- **項目の *斜体* も**\n- [ ] *a **b** c*\n\n1. ~~a **b** c~~',
+            '- **項目の *斜体* も**\n  続きの行 *a **b** c*\n- 次',
+            '## **見出しの *斜体* も**',
+            '> **引用の *斜体* も**\n> 2 行目 *a ~~b~~ c*',
+            '| **セルの *斜体* も** | *a **b** c* |\n| --- | --- |\n| x | y |',
+        ]) {
+            await expectRoundtripAndSave(page, md, noMarks);
+        }
+
+        // ツールバー・Cmd+I / Cmd+B と同じ関数で、書式の中の言葉に書式を付ける → 入れ子のまま保存
+        const applied = await page.evaluate(() => {
+            const api = (window as any).__testApi;
+            const out: string[] = [];
+            for (const c of [
+                { md: '**太字の中の 斜体 も**\n', word: '斜体', fmt: 'em' },
+                { md: '*斜体の中の 太字 も*\n', word: '太字', fmt: 'strong' },
+                { md: '**太字の中の 消し も**\n', word: '消し', fmt: 'del' },
+            ]) {
+                api.setMarkdown(c.md);
+                const ed = document.getElementById('editor')!;
+                ed.focus();
+                const t = ed.querySelector('p')!.firstChild!.firstChild as Text;
+                const i = t.textContent!.indexOf(c.word);
+                const range = document.createRange();
+                range.setStart(t, i);
+                range.setEnd(t, i + c.word.length);
+                const s = window.getSelection()!;
+                s.removeAllRanges();
+                s.addRange(range);
+                api.applyInlineFormat(c.fmt);
+                out.push(api.getMarkdown());
+            }
+            return out;
+        });
+        expect(applied).toEqual(['**太字の中の *斜体* も**\n', '*斜体の中の **太字** も*\n', '**太字の中の ~~消し~~ も**\n']);
+
+        // 前の書き出しが書いた形（書式の変わり目ごとに閉じて開き直す — 読み直すと別々の要素）は往復で変えない
+        for (const md of [
+            '**<span style="color:#ef4444">赤</span>****と**\n',
+            '~~a~~~~**b**~~~~c~~\n',
+            '**a**~~**b**~~**c**\n',
+            '***a*****b**\n',
+            '**a** *b*\n',
+            // 前の書き出しが入れ子の書式を崩して書いたもの（読み取りが印を取り違えて中身の無い要素ができる）
+            '**太字の中の *****斜体***** も**\n',
+            '**a*****b***\n',
+            '*斜体の中の ****太字**** も*\n',
+        ]) {
+            const r = await roundtrip(page, md);
+            expect(r.out, `前の書き方のまま: ${JSON.stringify(md)}`).toBe(md);
+        }
+
+        // 入れ子で書くと読み取りが取り違える並び（斜体の中の太字が斜体と同じ所で始まる）は今までどおりの書き方（開き直しても変わらない）
+        const tangled = await page.evaluate(() => {
+            document.getElementById('editor')!.innerHTML = '<p><em><strong>x</strong>y</em></p>';
+            return (window as any).__testApi.getMarkdown();
+        });
+        expect(tangled).toBe('***x****y*\n');
+        expect((await roundtrip(page, tangled)).out).toBe(tangled);
+        // 文字の * を含む並び: 入れ子で書くと（~~***b**~~）開き直したときに文字の * が太字に入る（同じ md に戻っても書式が違う）→
+        // 今までどおりの書き方（文字の * は取り消し線だけ）
+        const literal = await page.evaluate(() => {
+            const ed = document.getElementById('editor')!;
+            ed.innerHTML = '<p><del>*<strong>b</strong></del></p>';
+            const md = (window as any).__testApi.getMarkdown();
+            (window as any).__testApi.setMarkdown(md);
+            return { md, html: ed.querySelector('p')!.innerHTML };
+        });
+        expect(literal.md).toBe('~~*~~~~**b**~~\n');
+        expect(literal.html).toBe('<del>*</del><del><strong>b</strong></del>');
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 8. ` を含むインラインのコード（行の頭でもコードブロックにならない）
+// ═══════════════════════════════════════════════════════════════════════════
+
+test.describe('8. ` を含むインラインのコード', () => {
+    test.beforeEach(async ({ page }) => { await openEditor(page); });
+
+    test('TC-MIR-15 ` を含むインラインのコード: 往復・段落のまま（コードブロックにならない）・保存の口・開き直した画面', async ({ page }) => {
+        // 段落の頭（前は ``` で書き、開き直すとコードブロックになっていた）
+        await expectRoundtripAndSave(page, '`` `x` を使う ``', (e) => {
+            expect(e.html).toMatch(/^<p><code>`x` を使う<\/code><\/p>/);
+            expect(e.html).not.toContain('<pre');
+        });
+        // 中に `` だけ（1 つで囲む）・行の中・前後が `
+        await expectRoundtripAndSave(page, '` a``b ` と 前 `` `x` `` 後 と `` `x `` と `` x` ``', (e) => {
+            expect(Array.from(e.html.matchAll(/<code>([^<]*)<\/code>/g)).map((m) => m[1])).toEqual(['a``b', '`x`', '`x', 'x`']);
+        });
+        // ほかの塊・リンクの文字・添付の文字
+        for (const md of [
+            '- `` `x` を使う ``\n- [ ] ` a``b `',
+            '# `` `x` `` の見出し',
+            '> `` `x` を使う ``',
+            '| `` a`b `` | `` `|` `` |\n| --- | --- |\n| x | y |',
+            '[`` `x` ``](u) と [📎 `` a`b ``.pdf](files/x.pdf)',
+        ]) {
+            await expectRoundtripAndSave(page, md, (e) => { expect(e.html).not.toContain('<pre'); });
+        }
+        // 画面で作ったコード（段落の頭のコード）の書き出し → 開き直しても段落のコード
+        const written = await page.evaluate(() => {
+            document.getElementById('editor')!.innerHTML = '<p><code>`x` を使う</code></p><p><code>a`b</code> と <code>``c``</code></p>';
+            return (window as any).__testApi.getMarkdown();
+        });
+        expect(written).toBe('`` `x` を使う ``\n`` a`b `` と ` ``c`` `\n');
+        const reopened = await roundtrip(page, written);
+        expect(reopened.out).toBe(written);
+        expect(reopened.html).toMatch(/^<p><code>`x` を使う<\/code><\/p><p><code>a`b<\/code> と <code>``c``<\/code><\/p>/);
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 9. HTML の貼り付け: リンクの中の書式はリンクの外へ
+// ═══════════════════════════════════════════════════════════════════════════
+
+test.describe('9. HTML の貼り付け（リンクの中の書式）', () => {
+    test.beforeEach(async ({ page }) => { await openEditor(page); });
+
+    /** 文書の末尾の段落（「終わり」）の後ろの空の段落へ外の HTML を貼る（text/x-any-md の無い外からの貼り付け）→ 貼ったあとの md */
+    async function pasteHtmlAtEnd(page: Page, html: string) {
+        await page.evaluate(() => (window as any).__testApi.setMarkdown('終わり\n'));
+        return pasteAtEnd(page, { md: '', plain: 'x', html });
+    }
+
+    test('TC-MIR-16 リンクの中の太字・斜体（style の span も）を貼る → 印はリンクの外・貼った画面も開き直した画面も書式つきのリンク', async ({ page }) => {
+        const U = 'https://example.com';
+        const cases: Array<{ html: string; md: string; sameAsWriter?: boolean }> = [
+            { html: `<a href="${U}"><b>x</b></a>`, md: `**[x](${U})**`, sameAsWriter: true },
+            { html: `<a href="${U}"><strong>x</strong></a>`, md: `**[x](${U})**`, sameAsWriter: true },
+            { html: `<a href="${U}"><em>x</em></a>`, md: `*[x](${U})*`, sameAsWriter: true },
+            { html: `<a href="${U}"><b><i>x</i></b></a>`, md: `***[x](${U})***`, sameAsWriter: true },
+            { html: `<a href="${U}"><b><code>c</code></b></a>`, md: `**[\`c\`](${U})**`, sameAsWriter: true },
+            // Google Docs（太字は style の span）
+            { html: `<a href="${U}"><span style="font-weight:700">x</span></a>`, md: `**[x](${U})**` },
+            // リンクの外にもう太字がある（二重にしない）・title（[x](url "説明") — 6. の直しで開き直しても残る）
+            { html: `<b><a href="${U}"><b>x</b></a></b>`, md: `**[x](${U})**`, sameAsWriter: true },
+            { html: `<a href="${U}" title="説明"><b>x</b></a>`, md: `**[x](${U} "説明")**` },
+            // リンクの中で書式が変わる → 書式の変わり目でリンクを分ける（書き出しと同じ。共通の書式は外に 1 回）
+            { html: `<a href="${U}"><b>Fractal</b> の使い方</a>`, md: `**[Fractal](${U})** [の使い方](${U})` },
+            { html: `<a href="${U}"><b>a <i>b</i> c</b></a>`, md: `**[a](${U}) *[b](${U})* [c](${U})**` },
+            { html: `<p>前 <a href="${U}"><b>x</b></a> 後</p>`, md: `前 **[x](${U})** 後` },
+        ];
+        for (const c of cases) {
+            const r = await pasteHtmlAtEnd(page, c.html);
+            expect(r.md, `貼ったあとの md: ${c.html}`).toBe('終わり\n' + c.md + '\n');
+            expect(r.pastedHtml, `貼った画面に印が出ない: ${c.html}`).not.toMatch(/\*/);
+            expect(r.pastedHtml).toMatch(/<(strong|em)>(<(strong|em)>)?<a /);
+            const reopened = await roundtrip(page, r.md);
+            expect(reopened.out, `開き直して往復: ${c.html}`).toBe(r.md);
+            expect(reopened.text).not.toMatch(/\*/);
+            if (c.sameAsWriter) {
+                // 画面で同じ形（<a><b>x</b></a>）を書き出したときと同じ md
+                const written = await page.evaluate((h) => {
+                    document.getElementById('editor')!.innerHTML = '<p>' + h + '</p>';
+                    return (window as any).__testApi.getMarkdown();
+                }, c.html);
+                expect(written.trim(), `書き出しと同じ: ${c.html}`).toBe(c.md);
+            }
+        }
+        // 書式の無いリンク・画像だけのリンク・ブロックを含むリンクは今までどおり
+        for (const c of [
+            { html: `<a href="${U}">彼は"OK"と言った</a>`, md: `[彼は"OK"と言った](${U})` },
+            { html: `<a href="${U}"><img src="${U}/a.png" alt="pic"></a>`, md: `![pic](${U}/a.png)` },
+            { html: `<a href="${U}"><div>block</div></a>`, md: `[block](${U})` },
+        ]) {
+            const r = await pasteHtmlAtEnd(page, c.html);
+            expect(r.md, `今までどおり: ${c.html}`).toBe('終わり\n' + c.md + '\n');
+        }
+    });
+});
+
+test.describe('10. md の中のコピーと貼り付け（4 件の形）', () => {
+    test.beforeEach(async ({ page }) => { await openEditor(page); });
+
+    test('TC-MIR-19 ブロックの文字を全部選んだコピー → 貼り付けでも 4 件の形が残る（保存と同じ書き出し）', async ({ page }) => {
+        const cases: Array<{ md: string; sel: string }> = [
+            { md: '**太字の中の *斜体* も** と `` `x` を使う ``', sel: 'p' },
+            { md: '- *斜体の中の **太字** も* と ~~a **b** c~~', sel: 'li' },
+            { md: '前 [x](https://example.com "説明") と ![a"b](images/i.png "図") と [彼は"OK"と言った](u) 後', sel: 'p' },
+            { md: '> **引用の *斜体* も** と [y](v \'t\')', sel: 'blockquote' },
+        ];
+        for (const c of cases) {
+            const got = await copyBlockText(page, c.md + '\n\n終わり\n', c.sel);
+            expect(got.md, `text/x-any-md: ${JSON.stringify(c.md)}`).toBe(c.md);
+            const pasted = await pasteAtEnd(page, got);
+            expect(pasted.md, `貼ったあとの md: ${JSON.stringify(c.md)}`).toContain('終わり\n' + c.md);
+            expect(pasted.pastedHtml).not.toMatch(/\*/);
+        }
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Notes の md・サイドパネルの md・外の変更の取り込み（4 件の形）
+// ═══════════════════════════════════════════════════════════════════════════
+
+const MD_ALL2 = [
+    '# [見出しのリンク](u "説明") と **太字の中の *斜体* も**',
+    '',
+    '`` `x` を使う `` は段落の頭のコード',
+    '',
+    '[彼は"OK"と言った](https://example.com "説明") と ![a"b](images/x.png "図")',
+    '',
+    '- **項目の *斜体* も** と `` a`b ``',
+    '',
+    '> *引用の **太字** も*',
+    '',
+    '```js"x',
+    'code',
+    '```',
+    '',
+    '本文の段落',
+    '',
+    '終わり',
+    '',
+].join('\n');
+
+test.describe('Notes・サイドパネルの md も同じ（4 件の形）', () => {
+    test('TC-MIR-17 Notes の md（notesSaveCurrentMd）・サイドパネルの md（saveSidePanelFile）の保存の口・外の変更の取り込み（3-way）で 4 件の形が残る', async ({ page }) => {
+        const NOTES_MAIN = '.markdown-container .editor';
+        const openNotes = async () => {
+            await page.goto('/standalone-notes.html');
+            await page.waitForFunction(() => (window as any).__testApi?.ready);
+            await page.evaluate(() => {
+                const files = [{ filePath: '/n/doc.md', title: '見出しのリンク と 太字の中の 斜体 も', id: 'doc', kind: 'md' }];
+                const structure = { version: 1, rootIds: ['doc'], items: { doc: { type: 'file', id: 'doc', title: '見出しのリンク と 太字の中の 斜体 も', ext: 'md', filePath: '/n/doc.md' } } };
+                (window as any).__testApi.initNotesPanel(files, '/n/doc.md', structure);
+            });
+            await page.evaluate((m) => {
+                (window as any).__hostMessageHandler({ type: 'updateData', kind: 'md', markdown: m, filePath: '/n/doc.md', documentBaseUri: '' });
+            }, MD_ALL2);
+            await page.waitForSelector(`${NOTES_MAIN} h1 a`);
+        };
+        // Notes の md（メインペイン）
+        await openNotes();
+        await typeAtEndOfParagraph(page, NOTES_MAIN, '本文の段落', 'を書き換え');
+        const notesSaved = await waitSaved(page, 'notesSaveCurrentMd', 'を書き換え');
+        expect(notesSaved).toBe(MD_ALL2.replace('本文の段落', '本文の段落を書き換え'));
+
+        // 外の変更の取り込み（基準つきの 3-way）: 書き換えていない画面が 4 件の形を壊して保存しない
+        await openNotes();
+        await page.evaluate(() => { (window as any).__testApi.messages.length = 0; });
+        const ext = MD_ALL2.replace('終わり', '終わり（外から）');
+        await page.evaluate(({ md, base }) => {
+            (window as any).__hostMessageHandler({
+                type: 'updateData', kind: 'md', markdown: md, filePath: '/n/doc.md', documentBaseUri: '',
+                externalUpdate: true, externalBase: base,
+            });
+        }, { md: ext, base: MD_ALL2 });
+        await page.waitForFunction((sel) => ((document.querySelector(sel) as HTMLElement).innerText || '').indexOf('終わり（外から）') >= 0, NOTES_MAIN);
+        await page.waitForTimeout(600); // 保存の debounce（300ms）より長く待つ
+        const r = await page.evaluate((sel) => {
+            const ed = document.querySelector(sel);
+            const inst = (window as any).EditorInstance.instances.find((i: any) => i.container.querySelector('.editor') === ed);
+            return {
+                shown: inst._getMarkdown(),
+                saves: (window as any).__testApi.messages.filter((m: any) => m.type === 'notesSaveCurrentMd').map((m: any) => m.content),
+            };
+        }, NOTES_MAIN);
+        expect(r.shown, '画面は外の内容').toBe(ext);
+        for (const s of r.saves) { expect(s, '保存するなら外の内容と同じ').toBe(ext); }
+
+        // サイドパネルの md（page の md）
+        const SP_EDITOR = '.side-panel-iframe-container .editor';
+        await page.goto('/standalone-outliner.html');
+        await page.waitForFunction(() => (window as any).__testApi?.ready);
+        await page.evaluate(() => {
+            (window as any).__testApi.initOutliner({
+                version: 1, rootIds: ['nP'],
+                nodes: { nP: { id: 'nP', parentId: null, children: [], text: '見出しのリンク と 太字の中の 斜体 も', tags: [], isPage: true, pageId: 'pP' } },
+            });
+        });
+        await page.evaluate((md) => {
+            (window as any).__hostMessageHandler({ type: 'openSidePanel', markdown: md, filePath: '/note1/pP.md', fileName: 'pP.md', toc: [], documentBaseUri: '' });
+        }, MD_ALL2);
+        await page.waitForSelector(`${SP_EDITOR} h1 a`);
+        await typeAtEndOfParagraph(page, SP_EDITOR, '本文の段落', 'を書き換え');
+        const spSaved = await waitSaved(page, 'saveSidePanelFile', 'を書き換え');
+        expect(spSaved).toBe(MD_ALL2.replace('本文の段落', '本文の段落を書き換え'));
+    });
+
+    test('TC-MIR-18 サイドパネルの目次: " を含む見出しの title・アンカーが切れない（属性の " を escape）', async ({ page }) => {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { extractToc } = require('../../src/shared/toc-utils');
+        const MD = '# 彼は"OK"と言った\n\n本文\n\n## a "b" c\n';
+        await page.goto('/standalone-outliner.html');
+        await page.waitForFunction(() => (window as any).__testApi?.ready);
+        await page.evaluate(() => {
+            (window as any).__testApi.initOutliner({
+                version: 1, rootIds: ['nP'],
+                nodes: { nP: { id: 'nP', parentId: null, children: [], text: '彼は"OK"と言った', tags: [], isPage: true, pageId: 'pP' } },
+            });
+        });
+        await page.evaluate((md) => {
+            (window as any).__hostMessageHandler({ type: 'openSidePanel', markdown: md, filePath: '/note1/pP.md', fileName: 'pP.md', toc: [], documentBaseUri: '' });
+        }, MD);
+        await page.waitForSelector('.side-panel-iframe-container .editor h1');
+        await page.evaluate((md) => {
+            (window as any).__hostMessageHandler({ type: 'sidePanelMessage', data: { type: 'update', content: md, filePath: '/note1/pP.md' } });
+        }, MD);
+        await page.waitForFunction(() => document.querySelectorAll('.side-panel-toc-item').length === 2);
+        const items = await page.evaluate(() => Array.from(document.querySelectorAll('.side-panel-toc-item')).map((a) => ({
+            text: a.textContent, title: a.getAttribute('title'), anchor: (a as HTMLElement).dataset.anchor,
+        })));
+        const toc = extractToc(MD);
+        expect(items).toEqual(toc.map((t: any) => ({ text: t.text, title: t.text, anchor: t.anchor })));
+        expect(items[0].title).toBe('彼は"OK"と言った');
+    });
 });

@@ -263,18 +263,19 @@ test.describe('《インライン装飾》冗長性正規化', () => {
     });
 
     test('部分的に重複するスタイルが正しく処理される', async ({ page }) => {
-        // <strong>a<del>b</del>c</strong> → **a**~~**b**~~**c**
-        // Note: This produces semantically correct output, though not the most compact form.
-        // Full optimization (e.g., **a~~b~~c**) would require a more complex algorithm.
+        // <strong>a<del>b</del>c</strong> → **a~~b~~c**
+        // 2026-12-16: 期待を **a**~~**b**~~**c** から変えた。1 つの <strong> の中の取り消し線は、太字の印を開いたまま入れ子で書く
+        // （md の印の組 ⇔ 要素 — 書いた md `**a~~b~~c**` を開いて保存しても同じ md に戻る。前の書き出しは書式の変わり目ごとに
+        // 閉じて開き直していて、`**太字の中の *斜体* も**` が `**太字の中の *****斜体***** も**` に崩れていた —
+        // test/specs/md-inline-roundtrip.spec.ts TC-MIR-14）。別々の要素（<strong>a</strong><del><strong>b</strong></del>…）は今までどおり
         await page.evaluate(() => {
             const editor = document.getElementById('editor');
             editor!.innerHTML = '<p><strong>a<del>b</del>c</strong></p>';
         });
         await page.waitForTimeout(200);
-        
+
         const md = await editor.getMarkdown();
-        // Each style boundary creates a new group, so we get separate formatting
-        expect(md.trim()).toBe('**a**~~**b**~~**c**');
+        expect(md.trim()).toBe('**a~~b~~c**');
     });
 
     test('複雑な冗長パターンが正規化される', async ({ page }) => {

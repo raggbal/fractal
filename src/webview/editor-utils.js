@@ -176,22 +176,24 @@
         return '\`'.repeat(fenceLength);
     }
 
+    // インラインのコードの書き出し。中に ` があれば、中の ` の列のどれとも長さの違う、いちばん短い列で囲む
+    // （CommonMark — 閉じは開きと同じ長さの列だけ。parseInlineCode も同じ）。前後に空白を 1 つずつ足す（読むときに 1 つずつ落とす）。
+    // 前は「いちばん長い列 + 2」で囲み、` を 1 つ含むコード（`` `x` を使う ``）を ``` で書いていた。行の頭の ``` はコードブロックの印なので、
+    // 段落の頭のそのコードは開き直すとコードブロックになっていた（2026-12-16）。今は 1 つ・2 つで囲めないのは中に ` と `` の両方が
+    // あるときだけ（そのときは 3 つ以上 — 行の頭なら今もコードブロックの印と同じ形になる）
     function wrapInlineCode(content) {
         var backtickMatches = content.match(/`+/g);
-        var maxBackticks = 0;
-        if (backtickMatches) {
-            for (var k = 0; k < backtickMatches.length; k++) {
-                if (backtickMatches[k].length > maxBackticks) {
-                    maxBackticks = backtickMatches[k].length;
-                }
-            }
-        }
-
-        if (maxBackticks === 0) {
+        if (!backtickMatches) {
             return '`' + content + '`';
         }
+        var usedLengths = {};
+        for (var k = 0; k < backtickMatches.length; k++) {
+            usedLengths[backtickMatches[k].length] = true;
+        }
+        var fenceLength = 1;
+        while (usedLengths[fenceLength]) { fenceLength++; }
 
-        var fence = '`'.repeat(maxBackticks + 2);
+        var fence = '`'.repeat(fenceLength);
         return fence + ' ' + content + ' ' + fence;
     }
 

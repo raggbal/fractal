@@ -1415,6 +1415,174 @@ function ensureTableHeaders(htmlString) {
     }
 }
 
+// リンクの中の太字・斜体・取り消し線を、リンクの外へ出す（2026-12-16）。
+// Fractal の md の読み取りはリンクの文字の中の ** を太字にしない（[**x**](u) は ** が文字のまま出る）ので、
+// md エディタの書き出し（editor.js — 印はリンク・コード・画像の外）と同じ形にする:
+//   <a><b>x</b></a> → <strong><a>x</a></strong>（**[x](u)**）
+//   <a><b>a <i>b</i> c</b></a> → <strong><a>a</a> <em><a>b</a></em> <a>c</a></strong>（リンクの中で書式が変わる所でリンクを分ける — 書き出しと同じ）
+// 書式（b / strong / i / em / del / s / strike・太字 / 斜体 / 取り消し線の style の span — styledBold などの rule と同じ判定）だけを見る。
+// リンクの外側にもう付いている書式は数えない。中に文字・コード・画像・改行・文字だけの包み（span など）以外の要素（ブロックなど）が
+// あるリンク・文字の無いリンク（画像だけ）・書式の無いリンクは今までどおり（normalizeLink の扱い）
+function hoistLinkFormatting(htmlString) {
+    try {
+        if (typeof DOMParser === 'undefined' || !/<a[\s>]/i.test(htmlString)) return htmlString;
+        var doc = new DOMParser().parseFromString(htmlString, 'text/html');
+        var links = doc.querySelectorAll('a[href]');
+        if (!links.length) return htmlString;
+        var changed = false;
+        for (var li = 0; li < links.length; li++) {
+            if (hoistOneLink(doc, links[li])) changed = true;
+        }
+        return changed ? doc.body.innerHTML : htmlString;
+    } catch (e) {
+        return htmlString;
+    }
+}
+
+var HOIST_FORMAT_KEYS = ['S', 'B', 'I'];   // 外 → 内（取り消し線・太字・斜体 — md エディタの書き出しと同じ順）
+var HOIST_TRANSPARENT_TAGS = /^(SPAN|U|INS|MARK|SMALL|BIG|SUB|SUP|FONT|ABBR|ACRONYM|CITE|Q|TIME|KBD|VAR|SAMP|DFN|LABEL|BDI|BDO|DATA|NOBR|WBR)$/;
+
+// 要素が付ける書式（{ B, I, S } のうち）。converter の rule（strong・emphasis・strikethrough・styledBold/Italic/Strikethrough）と同じ判定
+function hoistFormatOf(el) {
+    var f = {};
+    var tag = el.nodeName;
+    if (tag === 'B' || tag === 'STRONG') f.B = true;
+    if (tag === 'I' || tag === 'EM') f.I = true;
+    if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') f.S = true;
+    if (tag === 'SPAN' && el.style) {
+        var fw = el.style.fontWeight;
+        if (fw === 'bold' || fw === 'bolder' || (parseInt(fw) >= 700)) f.B = true;
+        var fs = el.style.fontStyle;
+        if (fs === 'italic' || fs === 'oblique') f.I = true;
+        var td = el.style.textDecoration || el.style.textDecorationLine || '';
+        if (td.indexOf('line-through') !== -1) f.S = true;
+    }
+    return f;
+}
+function hoistMergeFormat(a, b) {
+    var f = {};
+    for (var k = 0; k < HOIST_FORMAT_KEYS.length; k++) {
+        var key = HOIST_FORMAT_KEYS[k];
+        if (a[key] || b[key]) f[key] = true;
+    }
+    return f;
+}
+function hoistFormatKey(f) {
+    var s = '';
+    for (var k = 0; k < HOIST_FORMAT_KEYS.length; k++) { if (f[HOIST_FORMAT_KEYS[k]]) s += HOIST_FORMAT_KEYS[k]; }
+    return s;
+}
+// node（DocumentFragment でもよい）を書式の要素で包む（取り消し線が外 → 太字 → 斜体が内）。書式が無ければそのまま
+function hoistWrap(doc, f, node) {
+    if (f.I) { var em = doc.createElement('em'); em.appendChild(node); node = em; }
+    if (f.B) { var st = doc.createElement('strong'); st.appendChild(node); node = st; }
+    if (f.S) { var del = doc.createElement('del'); del.appendChild(node); node = del; }
+    return node;
+}
+
+function hoistOneLink(doc, a) {
+    if (!a.parentNode || !/\S/.test(a.textContent || '')) return false;
+    // リンクの外側にもう付いている書式（数えない — <b><a><b>x</b></a></b> を二重にしない）
+    var outer = {};
+    for (var p = a.parentNode; p && p.nodeType === 1 && p.nodeName !== 'BODY'; p = p.parentNode) {
+        outer = hoistMergeFormat(outer, hoistFormatOf(p));
+    }
+    // 葉（文字・コード・画像）と、それぞれに付いている書式（リンクの中の要素の分だけ）
+    var leaves = [];
+    var supported = true;
+    (function walk(n, f) {
+        for (var c = n.firstChild; c; c = c.nextSibling) {
+            if (c.nodeType === 3) {
+                if (c.nodeValue) leaves.push({ node: c, f: f, ws: !/\S/.test(c.nodeValue) });
+            } else if (c.nodeType === 1) {
+                var tag = c.nodeName;
+                if (tag === 'CODE' || tag === 'IMG') {
+                    leaves.push({ node: c, f: f, ws: false });
+                } else if (tag === 'BR') {
+                    // リンクの文字の中の改行は空白（normalizeLink がリンクの文字を 1 行にまとめる — 同じ扱い）
+                    leaves.push({ node: doc.createTextNode(' '), f: f, ws: true });
+                } else if (/^(B|STRONG|I|EM|DEL|S|STRIKE)$/.test(tag) || HOIST_TRANSPARENT_TAGS.test(tag)) {
+                    walk(c, hoistMergeFormat(f, hoistFormatOf(c)));
+                } else {
+                    supported = false;
+                }
+            }
+        }
+    })(a, {});
+    if (!supported) return false;
+    // リンクの中の書式の要素が文字の葉（空白だけでないもの）に付いていなければ、何もしない
+    var any = false;
+    var i, k;
+    for (i = 0; i < leaves.length; i++) { if (!leaves[i].ws && hoistFormatKey(leaves[i].f)) { any = true; break; } }
+    if (!any) return false;
+    // リンクの外側に同じ書式があるものは数えない（中の要素は組み立て直しで落ちる）
+    for (i = 0; i < leaves.length; i++) {
+        var own = {};
+        for (k = 0; k < HOIST_FORMAT_KEYS.length; k++) {
+            var key = HOIST_FORMAT_KEYS[k];
+            if (leaves[i].f[key] && !outer[key]) own[key] = true;
+        }
+        leaves[i].f = own;
+    }
+    // 全部の文字の葉に共通の書式 = リンク全体の外へ
+    var common = null;
+    for (i = 0; i < leaves.length; i++) {
+        if (leaves[i].ws) continue;
+        if (common === null) { common = {}; for (k = 0; k < HOIST_FORMAT_KEYS.length; k++) { if (leaves[i].f[HOIST_FORMAT_KEYS[k]]) common[HOIST_FORMAT_KEYS[k]] = true; } }
+        else { for (k = 0; k < HOIST_FORMAT_KEYS.length; k++) { if (!leaves[i].f[HOIST_FORMAT_KEYS[k]]) delete common[HOIST_FORMAT_KEYS[k]]; } }
+    }
+    common = common || {};
+    // 残りの書式が同じ葉の続き（空白だけの葉は前の続きに入れる — 先頭なら次の続き）
+    var runs = [];
+    var pendingWs = [];
+    for (i = 0; i < leaves.length; i++) {
+        var lf = leaves[i];
+        if (lf.ws) {
+            if (runs.length) runs[runs.length - 1].leaves.push(lf); else pendingWs.push(lf);
+            continue;
+        }
+        var rest = {};
+        for (k = 0; k < HOIST_FORMAT_KEYS.length; k++) {
+            var rk = HOIST_FORMAT_KEYS[k];
+            if (lf.f[rk] && !common[rk]) rest[rk] = true;
+        }
+        var restKey = hoistFormatKey(rest);
+        var last = runs[runs.length - 1];
+        if (last && last.key === restKey) { last.leaves.push(lf); }
+        else { runs.push({ key: restKey, f: rest, leaves: pendingWs.concat([lf]) }); pendingWs = []; }
+    }
+    // 組み立て: 続きごとに リンク（属性は同じ）+ 前後の空白はリンクの外
+    var inner = doc.createDocumentFragment();
+    for (var r = 0; r < runs.length; r++) {
+        var run = runs[r];
+        var link = a.cloneNode(false);
+        for (var j = 0; j < run.leaves.length; j++) {
+            var leaf = run.leaves[j].node;
+            link.appendChild(leaf.nodeType === 3 ? doc.createTextNode(leaf.nodeValue) : leaf.cloneNode(true));
+        }
+        var lead = '';
+        var trail = '';
+        var ws;
+        while (link.firstChild && link.firstChild.nodeType === 3 && (ws = /^\s+/.exec(link.firstChild.nodeValue))) {
+            lead += ws[0];
+            link.firstChild.nodeValue = link.firstChild.nodeValue.slice(ws[0].length);
+            if (!link.firstChild.nodeValue) link.removeChild(link.firstChild);
+        }
+        while (link.lastChild && link.lastChild.nodeType === 3 && (ws = /\s+$/.exec(link.lastChild.nodeValue))) {
+            trail = ws[0] + trail;
+            link.lastChild.nodeValue = link.lastChild.nodeValue.slice(0, link.lastChild.nodeValue.length - ws[0].length);
+            if (!link.lastChild.nodeValue) link.removeChild(link.lastChild);
+        }
+        var piece = doc.createDocumentFragment();
+        if (lead) piece.appendChild(doc.createTextNode(lead));
+        piece.appendChild(link);
+        if (trail) piece.appendChild(doc.createTextNode(trail));
+        inner.appendChild(hoistWrap(doc, run.f, piece));
+    }
+    a.parentNode.replaceChild(hoistWrap(doc, common, inner), a);
+    return true;
+}
+
 
 // HTML → Markdown 変換用 Turndown 独自 rule (11 個)
 // fractal editor.js paste handler (v0.207.49) から抽出。
@@ -1796,6 +1964,7 @@ function postprocess(md) {
 //
 // 内部:
 //   1. ensureTableHeaders で <th> 不在 table に空 header 注入 (GFM table 化)
+//      hoistLinkFormatting でリンクの中の太字・斜体・取り消し線をリンクの外へ (**[x](u)**)
 //   2. Turndown + GFM plugin + 独自 8 rule で変換
 //   3. postprocess で unescape + tight list
 
@@ -1805,6 +1974,8 @@ function htmlToMarkdown(html) {
         throw new Error('TurndownService not loaded');
     }
     var preprocessed = ensureTableHeaders(html);
+    // リンクの中の太字・斜体・取り消し線はリンクの外へ（**[x](u)** — md エディタの書き出しと同じ形。2026-12-16）
+    preprocessed = hoistLinkFormatting(preprocessed);
 
     var turndownService = new TurndownService({
         headingStyle: 'atx',
@@ -1857,6 +2028,7 @@ function articleToMarkdown(documentClone) {
         articleToMarkdown: articleToMarkdown,
         // 個別関数 (テスト / カスタマイズ用)
         ensureTableHeaders: ensureTableHeaders,
+        hoistLinkFormatting: hoistLinkFormatting,
         inlineSvgComputedStyles: inlineSvgComputedStyles,
         preSerializeSvgsToImages: preSerializeSvgsToImages,
         unwrapHeadingAnchors: unwrapHeadingAnchors,

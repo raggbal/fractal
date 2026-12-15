@@ -14163,10 +14163,11 @@ var Outliner = (function() {
         var escapeHtml = window.__editorUtils ? window.__editorUtils.escapeHtml : function(s) { return s; };
         // 仕様: heading が無くても outline は default ON で表示する。
         if (toc && toc.length > 0) {
+            // 属性（data-anchor・title）は " も escape する（見出しの " で属性が切れていた — 2026-12-16）
             sidePanelTocEl.innerHTML = toc.map(function(item, i) {
                 return '<a class="side-panel-toc-item" data-level="' + item.level +
                     '" data-heading-index="' + i +
-                    '" data-anchor="' + escapeHtml(item.anchor) + '" title="' + escapeHtml(item.text) + '">' +
+                    '" data-anchor="' + escapeHtml(item.anchor).replace(/"/g, '&quot;') + '" title="' + escapeHtml(item.text).replace(/"/g, '&quot;') + '">' +
                     escapeHtml(item.text) + '</a>';
             }).join('');
             bindSidePanelTocClicks();
