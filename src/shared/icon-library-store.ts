@@ -14,8 +14,9 @@
  * - 同じフォルダは 2 回足さない（path.resolve — Windows は大文字小文字を区別しない — か、実体（realpath）が同じもの）。名前も重ねない（大文字小文字・
  *   全角半角を区別しない — 足す・取り込む・移すは (2) を付け、名前を直すときに同じ名前なら断る）。集の数は ICON_LIBRARY_STORE_MAX_LIBRARIES まで
  * - D2: 置き場が無いとき 1 回だけ、前の設定 fractal.canvas.iconLibraries の行を移す（名前は今の決め方 — icon-library-names）。移す元は呼ぶ側の設定の値
- *   （VS Code・デスクトップ版の今の設定）と、VS Code の仲間・デスクトップ版の settings.json（icon-library-legacy-settings — どのアプリで最初に開いても
- *   全部移る）。置き場が読めないときは移さない。作るのは「無いときだけ」（link — ほかの窓・MCP が同時に移しても 1 回）
+ *   （VS Code・デスクトップ版の今の設定）と、VS Code の仲間（profile ごとの設定も）・Remote の Machine の設定・デスクトップ版の settings.json
+ *   （icon-library-legacy-settings — 拡張機能・デスクトップ版・MCP が同じ読み方。どのアプリで最初に開いても全部移る）。置き場が読めないときは移さない。
+ *   作るのは「無いときだけ」（link — ほかの窓・MCP が同時に移しても 1 回）
  * - 書いたら onIconLibrariesChanged の聞き手に知らせる（開いているキャンバスのアイコンの一覧・アイコン集の画面を出し直す — ほかのプロセスの変更は
  *   拡張機能がファイルを見張って同じ notifyIconLibrariesChanged を呼ぶ）
  */
@@ -24,7 +25,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { cleanIconLibraryName, iconLibraryNameKey, iconLibraryNameOf, uniqueIconLibraryName } from './icon-library-names';
-import { readLegacyIconLibrarySettings } from './icon-library-legacy-settings';
+import { readLegacyIconLibrarySettings, type LegacySettingsSource } from './icon-library-legacy-settings';
 
 export const ICON_LIBRARY_STORE_VERSION = 1;
 export const ICON_LIBRARY_STORE_FILE = 'icon-libraries.json';
@@ -84,6 +85,11 @@ export interface IconLibraryStoreRead {
     migrated?: number;
     /** 移そうとして置き場を書けなかった（そのときは前の設定の行を、書かずにそのまま使う — libraries） */
     migrateError?: string;
+    /**
+     * D2: 置き場が無くて移そうとしたとき、読んだ settings.json ごとの様子（icon-library-legacy-settings — 読めない・誤りのある JSONC の行と列。
+     * 中身は入れない）。AI・画面が「移す元が読めない」わけを出す
+     */
+    legacySources?: LegacySettingsSource[];
 }
 
 /** 置き場を読む・書く口の設定（試験は home を一時のフォルダにする — ユーザーの ~/.fractal に触らない） */
@@ -362,11 +368,17 @@ export function loadIconLibraries(opts: IconLibraryStoreOptions = {}): IconLibra
         const own = opts.legacy ? opts.legacy() : undefined;
         if (Array.isArray(own)) { values.push(...own); } else if (typeof own === 'string') { values.push(own); }
     } catch { /* 設定が読めない — 移す元にしない */ }
+    let legacySources: LegacySettingsSource[] | undefined;
     if (opts.legacyFiles !== false) {
-        try { values.push(...readLegacyIconLibrarySettings(home, opts.env || process.env).raw); } catch { /* 読めない — 移す元にしない */ }
+        try {
+            const s = readLegacyIconLibrarySettings(home, opts.env || process.env);
+            values.push(...s.raw);
+            legacySources = s.sources;
+        } catch { /* 読めない — 移す元にしない */ }
     }
+    const withSources = <T extends IconLibraryStoreRead>(x: T): T => (legacySources ? { ...x, legacySources } : x);
     const refs = legacyRefs(values, home);
-    if (!refs.length) { return r; }
+    if (!refs.length) { return withSources(r); }
     const doc = emptyDoc();
     const taken: string[] = [];
     for (const ref of refs) {
@@ -378,10 +390,10 @@ export function loadIconLibraries(opts: IconLibraryStoreOptions = {}): IconLibra
         if (!createStoreExclusive(r.file, doc)) { return readIconLibraryStore(home); }
     } catch (e) {
         // 書けない（~/.fractal が書けない・ディスクがいっぱい）: 前の設定の行を、書かずにそのまま使う（次に開いたときにまた移す）
-        return { ...r, doc, libraries: usableOf(doc, home), migrateError: e instanceof Error ? e.message : String(e) };
+        return withSources({ ...r, doc, libraries: usableOf(doc, home), migrateError: e instanceof Error ? e.message : String(e) });
     }
     notifyIconLibrariesChanged();
-    return { ...readIconLibraryStore(home), migrated: doc.libraries.length };
+    return withSources({ ...readIconLibraryStore(home), migrated: doc.libraries.length });
 }
 
 // ── 変える（足す・名前・外す・並べ替え・取り込んだ集）──

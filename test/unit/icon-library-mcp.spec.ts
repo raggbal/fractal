@@ -4,8 +4,10 @@
  * - ICL-AC-5: 本物の MCP の bundle（agent-capability/plugin/server/server.mjs — 子プロセス・HOME は一時のフォルダ）の fractal_icon_libraries:
  *   libraries（置き場・集の様子・各社のページと利用規約）・add-library（名前は今の決め方・同じフォルダは断る・秘密の置き場は断る）・rename-library・
  *   reorder-libraries・remove-library（フォルダは消さない）・import-library（zip — 手元の zip の正典の取り込み）。書いた置き場は画面・キャンバスの
- *   アイコンの一覧と同じ（正典 loadCanvasIconLibraries — fractal_diagram の icons もここを読む）。置き場がまだ無いときは VS Code の仲間・デスクトップ版の
- *   settings.json の前の設定から移す（前の icon-settings.ts の読み方は手がかりだけ）
+ *   アイコンの一覧と同じ（正典 loadCanvasIconLibraries）。置き場がまだ無いときは VS Code の仲間・デスクトップ版の settings.json の前の設定から移す
+ *   （移す元の読み方は正典 icon-library-legacy-settings — 前に fractal_diagram が設定を読んでいた icon-settings.ts から移した）
+ * - ICL-AC-5（fractal_diagram — 同じ置き場）: fractal_diagram の icons・place-icon も同じ置き場を読む（足す・名前・並べ替え・外すがすぐ効く・置き場が
+ *   できた後は前の設定を読まない・壊れた置き場はわけを返して置かない）
  * - ICL-AC-5（各社から — 同じ決まり）: MCP の op の関数（server-src/src/tools-icon-libraries.ts）を偽のページと zip で（_setIconFetchForTest — 本物の通信を
  *   試験に入れない）: 取り込む・最新です・見つからない（わけとページ）・決まったホストの外へのリダイレクトは断る
  */
@@ -20,6 +22,9 @@ import { iconLibraryStoreFile, importedIconsRoot } from '../../src/shared/icon-l
 import { _setIconFetchForTest } from '../../src/shared/icon-import';
 import { buildZip, svgIcon } from '../utils/icon-zip-builder';
 import { fakeIconWeb, AWS_PAGE_URL, AWS_ZIP, awsPage } from '../utils/fake-icon-web';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const CM = require('../../src/shared/canvas-model.js');
 
 const dirs: string[] = [];
 function tmp(prefix: string): string {
@@ -120,7 +125,7 @@ test.describe('ICL-AC-5 AI（MCP）のアイコン集', () => {
         }
     });
 
-    test('ICL-AC-5 置き場がまだ無いとき、MCP は VS Code の仲間・デスクトップ版の settings.json の前の設定 fractal.canvas.iconLibraries から 1 回だけ移す（前の icon-settings.ts の読み方は手がかりだけ）', async () => {
+    test('ICL-AC-5 置き場がまだ無いとき、MCP は VS Code の仲間・デスクトップ版の settings.json の前の設定 fractal.canvas.iconLibraries から 1 回だけ移す（移す元の読み方は拡張機能・デスクトップ版と同じ正典 icon-library-legacy-settings）', async () => {
         const home = tmp('iclm-legacy-');
         const lib = path.join(home, 'icons', 'Azure_Public_Service_Icons_V25');
         put(path.join(lib, 'Icons', 'compute', 'x.svg'), svgIcon('#0078D4'));
@@ -133,12 +138,93 @@ test.describe('ICL-AC-5 AI（MCP）のアイコン集', () => {
             expect(r.isError, r.text).toBe(false);
             expect(r.json.store).toMatchObject({ status: 'ok', migrated: 1 });
             expect(r.json.libraries.map((x: any) => [x.name, x.path, x.status])).toEqual([['Azure', lib, 'ok']]);
+            // 移した呼び出しだけ、読んだ settings.json の様子（見つかったもの — 中身は返さない）
+            expect(r.json.settings.map((s: any) => [s.app, s.status, s.count])).toEqual([['Kiro', 'ok', 1]]);
             const again = await c.call('fractal_icon_libraries', { op: 'libraries' });
             expect(again.json.store.migrated).toBeUndefined();
+            expect(again.json.settings).toBeUndefined();
         } finally {
             c.close();
         }
         expect(JSON.parse(fs.readFileSync(iconLibraryStoreFile(home), 'utf8')).libraries.map((e: any) => e.name)).toEqual(['Azure']);
+    });
+
+    test('ICL-AC-5 fractal_diagram の icons・place-icon も同じ置き場を読む: fractal_icon_libraries で足す・名前・並べ替え・外すと、すぐ icons の集（id・名前・並び）と探す語（集の名前）が同じになる。置いたアイコンの icon.library はフォルダの名前のまま。置き場ができた後は前の設定を書いても読まない。壊れた置き場はわけを返して置かない', async () => {
+        expect(fs.existsSync(MCP_SERVER), 'plugin/server/server.mjs が無い（npm run compile か node agent-capability/server-src/build.mjs）').toBe(true);
+        const home = tmp('iclm-dgm-');
+        const aws = path.join(home, 'icons', 'Asset-Package_07312025');
+        const ec2 = 'Architecture-Service-Icons_07312025/Arch_Compute/64/Arch_Amazon-EC2_64.svg';
+        put(path.join(aws, ...ec2.split('/')), svgIcon('#ED7100'));
+        const mine = path.join(home, 'icons', 'my-icons');
+        put(path.join(mine, 'router.svg'), svgIcon('#333'));
+        const other = path.join(home, 'icons', 'Other');
+        put(path.join(other, 'server.svg'), svgIcon('#555'));
+        // place-icon の置き先（note の台帳に載ったキャンバス）
+        const note = path.join(home, 'notes', 'n');
+        const canvasPath = put(path.join(note, 'board.canvas'), CM.serializeCanvas(CM.createCanvas({ id: 'board', title: 'ボード' })));
+        put(path.join(note, 'outline.note'), JSON.stringify({ version: 1, noteTitle: 'n', rootIds: ['board'], items: { board: { type: 'file', id: 'board', title: 'ボード', ext: 'canvas' } } }));
+        const c = new McpTestClient({ HOME: home, FRACTAL_TRASH_DIR: tmp('iclm-dgm-trash-'), APPDATA: '', XDG_CONFIG_HOME: '', FRACTAL_USER_DATA: '' });
+        await c.init();
+        try {
+            const call = async (name: string, args: object) => {
+                const r = await c.call(name, args);
+                expect(r.isError, `${name} ${JSON.stringify(args)} → ${r.text.slice(0, 800)}`).toBe(false);
+                return r.json;
+            };
+            const icons = (args: object = {}) => call('fractal_diagram', { op: 'icons', limit: 500, ...args });
+            const lib = (args: object) => call('fractal_icon_libraries', args);
+            // まだ無い: configured false・わけ（足し方）
+            const none = await icons();
+            expect(none).toMatchObject({ configured: false, store: { status: 'missing' } });
+            expect(none.reason).toContain('fractal_icon_libraries');
+            // 足す → icons に同じ集（id・名前・並び・フォルダ）
+            await lib({ op: 'add-library', path: aws });
+            const added = await lib({ op: 'add-library', path: mine, name: 'Network' });
+            const i1 = await icons();
+            expect(i1.configured).toBe(true);
+            expect(i1.store).toMatchObject({ status: 'ok' });
+            expect(i1.libraries.map((l: any) => [l.id, l.name, l.library])).toEqual(added.libraries.map((l: any) => [l.id, l.name, l.path]));
+            expect(i1.icons.map((x: any) => [x.name, x.libraryName])).toEqual([['Amazon EC2', 'AWS'], ['router', 'Network']]);
+            // 名前を変える → icons の名前・探す語（集の名前でだけ当たる語）も
+            await lib({ op: 'rename-library', library: 'AWS', name: 'Zebra Pack' });
+            const i2 = await icons({ query: 'zebra' });
+            expect(i2.icons.map((x: any) => [x.name, x.libraryName, x.path])).toEqual([['Amazon EC2', 'Zebra Pack', ec2]]);
+            // place-icon: library に新しい名前と path — 置いたアイコンの icon.library はフォルダの名前（名前を変えても前のアイコンとの対応は崩れない）
+            const placed = await call('fractal_diagram', { op: 'place-icon', path: canvasPath, library: 'Zebra Pack', icon: ec2, x: 0, y: 0 });
+            expect(placed.item).toMatchObject({ label: 'Amazon EC2', icon: { library: 'Asset-Package_07312025', path: ec2 } });
+            // 並べ替え → icons の並び
+            await lib({ op: 'reorder-libraries', order: ['Network'] });
+            expect((await icons()).libraries.map((l: any) => l.name)).toEqual(['Network', 'Zebra Pack']);
+            // 置き場ができた後は前の設定を書いても読まない（移すのは置き場が無いときの 1 回だけ）
+            put(legacyIconSettingsFiles(home, {}).find((f) => f.app === 'Code')!.path, JSON.stringify({ 'fractal.canvas.iconLibraries': [other] }));
+            const i3 = await icons();
+            expect(i3.libraries.map((l: any) => l.library)).toEqual([mine, aws]);
+            expect(i3.settings, '置き場があれば settings.json を読まない').toBeUndefined();
+            // 外す → icons から消える・その集のアイコンは置かない（フォルダは残る）
+            await lib({ op: 'remove-library', library: 'Network' });
+            const i4 = await icons({ query: 'router' });
+            expect(i4.libraries.map((l: any) => l.name)).toEqual(['Zebra Pack']);
+            expect(i4.icons).toEqual([]);
+            const gone = await c.call('fractal_diagram', { op: 'place-icon', path: canvasPath, icon: 'router' });
+            expect(gone.isError).toBe(true);
+            expect(gone.json.error.code).toBe('NOT_FOUND');
+            expect(fs.existsSync(path.join(mine, 'router.svg'))).toBe(true);
+            // 壊れた置き場: わけ（置き場のファイル）を返し、置かない・ノードのアイコンでも描かない
+            fs.writeFileSync(iconLibraryStoreFile(home), '{ broken');
+            const broken = await icons();
+            expect(broken).toMatchObject({ configured: false, store: { status: 'invalid', problem: 'not-json' } });
+            expect(broken.reason).toContain(iconLibraryStoreFile(home));
+            const before = fs.readFileSync(canvasPath, 'utf8');
+            const nb = await c.call('fractal_diagram', { op: 'place-icon', path: canvasPath, icon: 'ec2' });
+            expect(nb.json.error).toMatchObject({ code: 'NOT_FOUND', store: { status: 'invalid' } });
+            expect(nb.json.error.message).toContain('壊れている');
+            const nd = await c.call('fractal_diagram', { op: 'diagram', path: canvasPath, kind: 'architecture', nodes: [{ id: 'a', icon: 'ec2' }] });
+            expect(nd.json.error.code).toBe('NOT_FOUND');
+            expect(fs.readFileSync(canvasPath, 'utf8')).toBe(before);
+            expect(fs.readFileSync(iconLibraryStoreFile(home), 'utf8'), '壊れた置き場は書き換えない').toBe('{ broken');
+        } finally {
+            c.close();
+        }
     });
 
     test('ICL-AC-5 各社から取り込む（MCP の op の関数 — 偽のページと zip）: 取り込む・最新です・見つからないときはわけとページ（error.page）・決まったホストの外へのリダイレクトは断る（同じ決まり）', async () => {

@@ -4,7 +4,8 @@
  * - ICL-AC-1: 置き場が無い（空・前の設定が無ければ作らない）/ 壊れている・読めない（一覧は空・わけ・書かない・移さない）・知らない欄を残す（一番上・行・
  *   source の中・形の分からない行 — 足す・名前・外す・並べ替え・取り込んだ集の後も）・同じフォルダを 2 回足さない（パス・~・実体が同じ symlink）・
  *   名前を重ねない・50 まで・tmp に書いて rename（mode を変えない・読み取り専用は断る・symlink の置き場は先へ）・新しい version は読むが書かない・
- *   前の設定から 1 回だけ移す（VS Code の今の設定の値と、VS Code の仲間・デスクトップ版の settings.json — JSONC。名前は今の決め方）。
+ *   前の設定から 1 回だけ移す（VS Code の今の設定の値と、VS Code の仲間（profile も）・Remote の Machine・デスクトップ版の settings.json — 誤りの
+ *   ある JSONC も読める所は読む。名前は今の決め方。読み方は拡張機能・デスクトップ版・MCP で同じ正典）。
  *   正典 canvas-icon-libraries・本物の CanvasProvider（VS Code のキャンバスのエディタ）・Notes の host が置き場から集を読む
  * 試験はどれも一時の HOME（home を渡す / process.env.HOME を一時のフォルダに — ユーザーの ~/.fractal・settings.json を読み書きしない）。
  */
@@ -75,7 +76,8 @@ test.describe('ICL-AC-1 置き場 ~/.fractal/icon-libraries.json', () => {
         const h = homeWithIcons();
         const aws2 = path.join(h.home, 'old', 'Icon-package_01302026.31b40d126ed27079ab'); fs.mkdirSync(aws2, { recursive: true });
         const files = legacyIconSettingsFiles(h.home, {});
-        expect(files.map((f) => f.app)).toEqual(['Code', 'Code - Insiders', 'Cursor', 'Kiro', 'VSCodium', 'Antigravity', 'Fractal (desktop)']);
+        const REMOTE = ['.vscode-server', '.vscode-server-insiders', '.cursor-server', '.kiro-server', '.vscodium-server', '.antigravity-server'].map((d) => `Remote（${d}・Machine）`);
+        expect(files.map((f) => f.app)).toEqual(['Code', 'Code - Insiders', 'Cursor', 'Kiro', 'VSCodium', 'Antigravity', ...REMOTE, 'Fractal (desktop)']);
         const code = files.find((f) => f.app === 'Code')!.path;
         const cursor = files.find((f) => f.app === 'Cursor')!.path;
         const desktop = files.find((f) => f.app === 'Fractal (desktop)')!.path;
@@ -90,6 +92,8 @@ test.describe('ICL-AC-1 置き場 ~/.fractal/icon-libraries.json', () => {
         expect(r.status).toBe('ok');
         expect(r.migrated).toBe(5);
         expect(changes).toBe(1);
+        // 移そうとした呼び出しは、読んだ settings.json ごとの様子も返す（AI・画面がわけを出す — 中身は入れない）
+        expect(r.legacySources!.filter((s) => s.status !== 'missing').map((s) => [s.app, s.status, s.count])).toEqual([['Code', 'ok', 2], ['Cursor', 'ok', 2], ['Fractal (desktop)', 'ok', 2]]);
         expect(r.libraries.map((e) => [e.name, e.path])).toEqual([
             ['my diagram icons', h.mine],            // 呼ぶ側の今の設定が先（文字でない値・空の行は数えない）
             ['AWS', h.aws],                           // Code の settings.json（~ を展開）
@@ -102,14 +106,35 @@ test.describe('ICL-AC-1 置き場 ~/.fractal/icon-libraries.json', () => {
         put(desktop, `{ "fractal.canvas.iconLibraries": ["${h.azure}", "/somewhere/else"] }`);
         const again = loadIconLibraries({ home: h.home, env: {}, legacy: () => ['/another/folder'] });
         expect(again.migrated).toBeUndefined();
+        expect(again.legacySources, '置き場があれば settings.json を読まない').toBeUndefined();
         expect(again.libraries.map((e) => e.path)).toEqual([h.mine, h.aws, h.azure, aws2, 'relative/icons']);
         // 移す元の読み方（ファイルごとの様子 — 中身は書き出さない）
         const legacy = readLegacyIconLibrarySettings(h.home, {});
         expect(legacy.sources.map((s) => [s.app, s.status, s.count ?? null])).toEqual([
             ['Code', 'ok', 2], ['Code - Insiders', 'missing', null], ['Cursor', 'ok', 2], ['Kiro', 'missing', null], ['VSCodium', 'missing', null],
-            ['Antigravity', 'missing', null], ['Fractal (desktop)', 'ok', 2],
+            ['Antigravity', 'missing', null], ...REMOTE.map((app) => [app, 'missing', null]), ['Fractal (desktop)', 'ok', 2],
         ]);
-        expect(parseJsonc('{ "a": "// not a comment", "b": [1, 2,], /* x */ }')).toEqual({ a: '// not a comment', b: [1, 2] });
+        expect(parseJsonc('{ "a": "// not a comment", "b": [1, 2,], /* x */ }')).toEqual({ value: { a: '// not a comment', b: [1, 2] }, errors: [] });
+    });
+
+    test('ICL-AC-1 移す元の読み方は拡張機能・デスクトップ版・MCP で同じ正典（icon-library-legacy-settings — 前に fractal_diagram が読んでいた icon-settings.ts から移した）: profile ごとの設定・Remote の Machine の設定も読み、誤りのある JSONC も VS Code と同じく読める所は読む（わけは行と列だけ — 中身は返さない）', async () => {
+        const h = homeWithIcons();
+        const base = path.join(h.home, 'Library', 'Application Support');
+        const appBase = process.platform === 'darwin' ? base : process.platform === 'win32' ? path.join(h.home, 'AppData', 'Roaming') : path.join(h.home, '.config');
+        // カンマの抜け（VS Code は読む）の後に秘密の値・profile（名前は globalStorage/storage.json）・Remote の Machine
+        put(path.join(appBase, 'Code', 'User', 'settings.json'), `{\n  "editor.fontSize": 14\n  "fractal.awsSecretAccessKey": "AKIAFAKESECRET1234567890abcdefXYZ",\n  "fractal.canvas.iconLibraries": [${JSON.stringify(h.aws)}]\n}\n`);
+        put(path.join(appBase, 'Code', 'User', 'profiles', '-3f2a9c', 'settings.json'), JSON.stringify({ 'fractal.canvas.iconLibraries': [h.azure] }));
+        put(path.join(appBase, 'Code', 'User', 'globalStorage', 'storage.json'), JSON.stringify({ userDataProfiles: [{ location: '-3f2a9c', name: 'Work' }] }));
+        put(path.join(h.home, '.vscode-server', 'data', 'Machine', 'settings.json'), JSON.stringify({ 'fractal.canvas.iconLibraries': [h.mine] }));
+        put(path.join(appBase, 'Cursor', 'User', 'settings.json'), '{ "cursor.apiKey": sk-live-THIS-IS-A-FAKE-KEY-123456 }');
+        const r = loadIconLibraries({ home: h.home, env: {} });
+        expect(r.migrated).toBe(3);
+        expect(r.libraries.map((e) => [e.name, e.path])).toEqual([['AWS', h.aws], ['Azure', h.azure], ['my diagram icons', h.mine]]);
+        const found = r.legacySources!.filter((s) => s.status !== 'missing');
+        expect(found.map((s) => [s.app, s.status])).toEqual([['Code', 'ok'], ['Code（profile: Work）', 'ok'], ['Cursor', 'invalid'], ['Remote（.vscode-server・Machine）', 'ok']]);
+        expect(found[0].jsonErrors![0]).toMatchObject({ line: 3, column: 3 });
+        expect(found[2].error).toMatch(/行 1・列/);
+        expect(JSON.stringify(r), '中身（秘密の値）を返さない').not.toMatch(/AKIAFAKE|sk-live/);
     });
 
     test('ICL-AC-1 壊れている（JSON でない・形が違う）・読めない（権限・大きすぎる・フォルダ）: 一覧は空でわけを返し、書かない（足す・名前・外す・並べ替えも断る）・前の設定から移さない', async () => {

@@ -1,12 +1,18 @@
 /**
  * icon-library-legacy-settings — 前の設定 fractal.canvas.iconLibraries（アイコン集のフォルダの並び）を settings.json から読む
  * （spec 20261216-0347-icon-library-manager D2 — 置き場 ~/.fractal/icon-libraries.json がまだ無いときに 1 回だけ移す、その手がかり）。
+ * 読み方は spec 20261215-2337-canvas-diagram D10 で MCP の fractal_diagram が設定を読んでいた icon-settings.ts（2026-12-16 の見直し 7 / 12 —
+ * 誤りのある JSONC・profile・Remote）をここへ移したもの。拡張機能・デスクトップ版・MCP が同じ読み方で移す（どのアプリで最初に開いても同じ集が移る）。
  *
- * - 読むだけ（書かない・消さない）。読む所は VS Code の仲間（Code・Code - Insiders・Cursor・Kiro・VSCodium・Antigravity — MCP の fractal_list_folders が
- *   globalStorage を探すのと同じ並び）の User/settings.json と、デスクトップ版（<userData>/User/settings.json — userData は既定の Fractal。
- *   FRACTAL_USER_DATA があればそれ — デスクトップ版の起動の決まりと同じ）。どの PC のアプリで最初に開いても、ほかのアプリの設定の集も移せる
- * - settings.json は JSONC（コメント・最後のカンマ — VS Code と同じ）。鍵は "fractal.canvas.iconLibraries"（ドット区切りの 1 つの鍵）か入れ子
- * - 見つかった並びを読んだ順につなぐ（同じフォルダは置き場の正典が 1 つにする）。ファイルごとの様子（sources）を返す — 中身（パス）は書き出さない
+ * - 読むだけ（書かない・消さない）。読む所（legacyIconSettingsFiles）:
+ *   - VS Code の仲間（Code・Code - Insiders・Cursor・Kiro・VSCodium・Antigravity — MCP の fractal_list_folders が globalStorage を探すのと同じ並び）の
+ *     User/settings.json と、profile ごとの User/profiles/<id>/settings.json（profile の名前は globalStorage/storage.json の userDataProfiles から）
+ *   - Remote（SSH・WSL・Dev Containers — その機械で動く VS Code の server）の Machine の設定: ~/.vscode-server/data/Machine/settings.json など
+ *   - デスクトップ版（<userData>/User/settings.json — userData は既定の Fractal。FRACTAL_USER_DATA があればそれ — デスクトップ版の起動の決まりと同じ）
+ * - settings.json は JSONC（コメント・最後のカンマ）。VS Code と同じく、誤りのある所（カンマの抜け・引用符の無い値など）は飛ばして読める所は読む
+ *   （parseJsonc — 誤りは行と列だけを返す。ファイルの中身は返さない — 設定には鍵・パスワードがある）
+ * - 鍵は "fractal.canvas.iconLibraries"（ドット区切りの 1 つの鍵）か入れ子（{ fractal: { canvas: { iconLibraries } } } など）
+ * - 見つかった並びを読んだ順につなぐ（同じフォルダは置き場の正典が 1 つにする）。ファイルごとの様子（sources）を返す — 中身は返さない
  */
 import * as fs from 'fs';
 import * as os from 'os';
@@ -14,10 +20,14 @@ import * as path from 'path';
 
 /** VS Code の仲間（fractal-search.mjs の vscodeStatePaths と同じ並び） */
 export const LEGACY_VSCODE_APPS = ['Code', 'Code - Insiders', 'Cursor', 'Kiro', 'VSCodium', 'Antigravity'];
+/** Remote の server の置き場（ホームの下 — <dir>/data/Machine/settings.json。VS Code の仲間の並び） */
+export const LEGACY_REMOTE_SERVER_DIRS = ['.vscode-server', '.vscode-server-insiders', '.cursor-server', '.kiro-server', '.vscodium-server', '.antigravity-server'];
 /** デスクトップ版のアプリの名前（electron の app.setName — userData の既定のフォルダの名前） */
 export const LEGACY_DESKTOP_APP = 'Fractal';
 /** 読む settings.json の大きさの上限（ふつうは数 KB — 壊れた巨大なファイルで止まらない） */
 const MAX_SETTINGS_BYTES = 4 * 1024 * 1024;
+/** 1 つのアプリの profile を読む数の上限 */
+const MAX_PROFILES = 50;
 
 export type LegacySettingsStatus = 'ok' | 'missing' | 'unreadable' | 'invalid' | 'not-set' | 'wrong-type';
 export interface LegacySettingsSource {
@@ -26,6 +36,10 @@ export interface LegacySettingsSource {
     status: LegacySettingsStatus;
     /** そのファイルの fractal.canvas.iconLibraries の行の数（status ok のとき） */
     count?: number;
+    /** わけ（中身は入れない — 行と列・大きさ・権限など） */
+    error?: string;
+    /** JSONC の誤りの所（行・列 — 1 から）。誤りを飛ばして読めた所は読む（VS Code と同じ） */
+    jsonErrors?: Array<{ line: number; column: number; code: string }>;
 }
 
 /** OS ごとのアプリの設定の置き場（Application Support / %APPDATA% / ~/.config） */
@@ -35,62 +49,164 @@ function appDataDir(home: string, env: NodeJS.ProcessEnv): string {
     return env.XDG_CONFIG_HOME || path.join(home, '.config');
 }
 
-/** 読む settings.json の並び（VS Code の仲間 → デスクトップ版） */
+/** VS Code の仲間の profile（User/profiles/<id> — 名前は globalStorage/storage.json の userDataProfiles。読めなければ id） */
+function profileFiles(app: string, userDir: string): Array<{ app: string; path: string }> {
+    let ids: string[];
+    try { ids = fs.readdirSync(path.join(userDir, 'profiles'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { return []; }
+    const names = new Map<string, string>();
+    try {
+        const st = fs.statSync(path.join(userDir, 'globalStorage', 'storage.json'));
+        if (st.isFile() && st.size <= MAX_SETTINGS_BYTES) {
+            const tree = parseJsonc(fs.readFileSync(path.join(userDir, 'globalStorage', 'storage.json'), 'utf8')).value as Record<string, unknown> | undefined;
+            const list = tree && Array.isArray(tree.userDataProfiles) ? tree.userDataProfiles : [];
+            for (const p of list) {
+                if (p && typeof p === 'object' && typeof (p as Record<string, unknown>).location === 'string' && typeof (p as Record<string, unknown>).name === 'string') {
+                    names.set(String((p as Record<string, unknown>).location), String((p as Record<string, unknown>).name));
+                }
+            }
+        }
+    } catch { /* 名前が読めなければ id */ }
+    return ids.slice(0, MAX_PROFILES).map((id) => ({ app: `${app}（profile: ${names.get(id) || id}）`, path: path.join(userDir, 'profiles', id, 'settings.json') }));
+}
+
+/** 読む settings.json の並び（VS Code の仲間の User → その profile → Remote の Machine → デスクトップ版） */
 export function legacyIconSettingsFiles(home: string = os.homedir(), env: NodeJS.ProcessEnv = process.env): Array<{ app: string; path: string }> {
     const base = appDataDir(home, env);
-    const out = LEGACY_VSCODE_APPS.map((app) => ({ app, path: path.join(base, app, 'User', 'settings.json') }));
+    const out: Array<{ app: string; path: string }> = [];
+    for (const app of LEGACY_VSCODE_APPS) {
+        const userDir = path.join(base, app, 'User');
+        out.push({ app, path: path.join(userDir, 'settings.json') });
+        out.push(...profileFiles(app, userDir));
+    }
+    for (const dir of LEGACY_REMOTE_SERVER_DIRS) { out.push({ app: `Remote（${dir}・Machine）`, path: path.join(home, dir, 'data', 'Machine', 'settings.json') }); }
     const userData = env.FRACTAL_USER_DATA ? path.resolve(env.FRACTAL_USER_DATA) : path.join(base, LEGACY_DESKTOP_APP);
     out.push({ app: 'Fractal (desktop)', path: path.join(userData, 'User', 'settings.json') });
     return out;
 }
 
-/** JSONC（// と /* *\/ のコメント・最後のカンマ）を JSON.parse で読む（文字列の中はそのまま）。読めなければ例外 */
-export function parseJsonc(text: string): unknown {
+// ─── JSONC（VS Code と同じく、誤りを飛ばして読める所を読む）─────────────────────
+
+type TokKind = '{' | '}' | '[' | ']' | ':' | ',' | 'string' | 'number' | 'literal' | 'unknown' | 'eof';
+interface Tok { kind: TokKind; value?: unknown; pos: number }
+
+/**
+ * JSONC を読む（コメント // ・ブロックのコメント・最後のカンマを許す）。誤り（カンマ・コロンの抜け・引用符の無い値・閉じ忘れなど）は飛ばして、
+ * 読める所の値を返す（VS Code の jsonc-parser と同じ考え — 1 つの誤りで設定全体を捨てない）。errors は誤りの所（行・列 — 中身は返さない）
+ */
+export function parseJsonc(text: string): { value: unknown; errors: Array<{ line: number; column: number; code: string }> } {
     const s = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-    let out = '';
-    let i = 0;
     const n = s.length;
-    // 1) コメントを外す（文字列の中は見ない）
-    while (i < n) {
-        const c = s[i];
+    let i = 0;
+    const errors: Array<{ line: number; column: number; code: string }> = [];
+    const where = (pos: number) => {
+        let line = 1, col = 1;
+        for (let k = 0; k < pos && k < n; k++) { if (s.charCodeAt(k) === 10) { line++; col = 1; } else { col++; } }
+        return { line, column: col };
+    };
+    const fail = (code: string, pos: number) => { if (errors.length < 20) { errors.push({ code, ...where(pos) }); } };
+    const isDelim = (c: string) => /[\s{}[\]:,"/]/.test(c);
+    const next = (): Tok => {
+        for (;;) {
+            while (i < n && /\s/.test(s[i])) { i++; }
+            if (s[i] === '/' && s[i + 1] === '/') { while (i < n && s[i] !== '\n') { i++; } continue; }
+            if (s[i] === '/' && s[i + 1] === '*') {
+                const e = s.indexOf('*/', i + 2);
+                if (e < 0) { fail('unterminated-comment', i); i = n; } else { i = e + 2; }
+                continue;
+            }
+            break;
+        }
+        if (i >= n) { return { kind: 'eof', pos: n }; }
+        const pos = i, c = s[i];
+        if ('{}[]:,'.indexOf(c) >= 0) { i++; return { kind: c as TokKind, pos }; }
         if (c === '"') {
-            let j = i + 1;
-            while (j < n && s[j] !== '"') { j += s[j] === '\\' ? 2 : 1; }
-            out += s.slice(i, j + 1);
+            let j = i + 1, out = '';
+            while (j < n && s[j] !== '"' && s[j] !== '\n') {
+                if (s[j] === '\\' && j + 1 < n) {
+                    const e = s[j + 1];
+                    if (e === 'u' && /^[0-9a-fA-F]{4}$/.test(s.slice(j + 2, j + 6))) { out += String.fromCharCode(parseInt(s.slice(j + 2, j + 6), 16)); j += 6; continue; }
+                    out += ({ n: '\n', t: '\t', r: '\r', b: '\b', f: '\f' } as Record<string, string>)[e] ?? e;
+                    j += 2;
+                    continue;
+                }
+                out += s[j++];
+            }
+            if (s[j] !== '"') { fail('unterminated-string', pos); i = j; return { kind: 'string', value: out, pos }; }
             i = j + 1;
-            continue;
+            return { kind: 'string', value: out, pos };
         }
-        if (c === '/' && s[i + 1] === '/') { while (i < n && s[i] !== '\n') { i++; } continue; }
-        if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue; }
-        out += c;
-        i++;
-    }
-    // 2) 最後のカンマ（, の後が空白だけで ] か }）を外す（文字列の外だけ）
-    let res = '';
-    let inStr = false;
-    for (let k = 0; k < out.length; k++) {
-        const c = out[k];
-        if (inStr) {
-            res += c;
-            if (c === '\\') { res += out[k + 1] ?? ''; k++; } else if (c === '"') { inStr = false; }
-            continue;
+        let j = i;
+        while (j < n && !isDelim(s[j])) { j++; }
+        if (j === i) { j++; }
+        const word = s.slice(i, j);
+        i = j;
+        if (/^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(word)) { return { kind: 'number', value: Number(word), pos }; }
+        if (word === 'true' || word === 'false' || word === 'null') { return { kind: 'literal', value: word === 'true' ? true : (word === 'false' ? false : null), pos }; }
+        return { kind: 'unknown', pos };
+    };
+    let tok = next();
+    // 今の字句（関数で読む — take() が tok を進めるので、TypeScript の型の絞り込みを効かせない）
+    const cur = (): Tok => tok;
+    const take = () => { const t = tok; tok = next(); return t; };
+    const startsValue = (t: Tok) => t.kind === '{' || t.kind === '[' || t.kind === 'string' || t.kind === 'number' || t.kind === 'literal';
+    /** 誤りの後: 今の入れ物の次の区切り（stop のどれか）まで飛ばす（中の {} [] は丸ごと） */
+    const skipUntil = (stop: TokKind[]) => {
+        let depth = 0;
+        while (cur().kind !== 'eof') {
+            if (depth === 0 && stop.indexOf(cur().kind) >= 0) { return; }
+            if (cur().kind === '{' || cur().kind === '[') { depth++; } else if ((cur().kind === '}' || cur().kind === ']') && depth > 0) { depth--; } else if (cur().kind === '}' || cur().kind === ']') { return; }
+            take();
         }
-        if (c === '"') { inStr = true; res += c; continue; }
-        if (c === ',') {
-            let m = k + 1;
-            while (m < out.length && /\s/.test(out[m])) { m++; }
-            if (out[m] === ']' || out[m] === '}') { continue; }
+    };
+    const value = (): unknown => {
+        if (cur().kind === '{') { return object(); }
+        if (cur().kind === '[') { return array(); }
+        if (cur().kind === 'string' || cur().kind === 'number' || cur().kind === 'literal') { return take().value; }
+        fail('value-expected', cur().pos);
+        return undefined;
+    };
+    const object = (): Record<string, unknown> => {
+        take();   // {
+        const o: Record<string, unknown> = Object.create(null);
+        for (;;) {
+            if (cur().kind === '}') { take(); return o; }
+            if (cur().kind === 'eof') { fail('close-brace-expected', cur().pos); return o; }
+            if (cur().kind === ',') { fail('property-expected', cur().pos); take(); continue; }
+            if (cur().kind !== 'string') { fail('property-name-expected', cur().pos); skipUntil([',', '}']); if (cur().kind === ',') { take(); } continue; }
+            const key = String(take().value);
+            if (cur().kind === ':') { take(); } else { fail('colon-expected', cur().pos); }
+            if (startsValue(cur())) { o[key] = value(); } else { fail('value-expected', cur().pos); skipUntil([',', '}']); }
+            if (cur().kind === ',') { take(); continue; }
+            if (cur().kind === '}' || cur().kind === 'eof') { continue; }
+            fail('comma-expected', cur().pos);
+            if (cur().kind !== 'string') { skipUntil([',', '}']); if (cur().kind === ',') { take(); } }
         }
-        res += c;
-    }
-    return res.trim() === '' ? {} : JSON.parse(res);
+    };
+    const array = (): unknown[] => {
+        take();   // [
+        const a: unknown[] = [];
+        for (;;) {
+            if (cur().kind === ']') { take(); return a; }
+            if (cur().kind === 'eof') { fail('close-bracket-expected', cur().pos); return a; }
+            if (cur().kind === ',') { fail('value-expected', cur().pos); take(); continue; }
+            if (startsValue(cur())) { a.push(value()); } else { fail('value-expected', cur().pos); skipUntil([',', ']']); }
+            if (cur().kind === ',') { take(); continue; }
+            if (cur().kind === ']' || cur().kind === 'eof') { continue; }
+            fail('comma-expected', cur().pos);
+            if (!startsValue(cur())) { skipUntil([',', ']']); if (cur().kind === ',') { take(); } }
+        }
+    };
+    if (cur().kind === 'eof') { return { value: {}, errors }; }
+    const v = value();
+    if (cur().kind !== 'eof') { fail('end-expected', cur().pos); }
+    return { value: v, errors };
 }
 
 function own(o: unknown, k: string): o is Record<string, unknown> {
     return !!o && typeof o === 'object' && !Array.isArray(o) && Object.prototype.hasOwnProperty.call(o, k);
 }
 
-/** 設定の木から fractal.canvas.iconLibraries の値（無ければ undefined — "fractal.canvas.iconLibraries" / fractal.canvas.iconLibraries の入れ子のどちらも） */
+/** 設定の木から fractal.canvas.iconLibraries の値（無ければ undefined — "fractal.canvas.iconLibraries" / 入れ子のどれも） */
 export function pickLegacyIconSetting(tree: unknown): unknown {
     if (own(tree, 'fractal.canvas.iconLibraries')) { return tree['fractal.canvas.iconLibraries']; }
     if (own(tree, 'fractal')) {
@@ -102,9 +218,14 @@ export function pickLegacyIconSetting(tree: unknown): unknown {
     return undefined;
 }
 
+/** JSONC の誤りの所の短い文（中身は入れない） */
+function errorsText(errs: Array<{ line: number; column: number }>): string {
+    return 'JSON として読めない所があります（' + errs.slice(0, 3).map((e) => `行 ${e.line}・列 ${e.column}`).join(' / ') + (errs.length > 3 ? ` ほか ${errs.length - 3} か所` : '') + '）';
+}
+
 /**
  * 前の設定を全部読む: raw = 見つかった行（文字のもの）を読んだ順につないだ並び・sources = ファイルごとの様子（ok / missing（無い）/ unreadable（読めない・
- * 大きすぎる）/ invalid（JSONC として読めない）/ not-set（鍵が無い）/ wrong-type（文字の並びでない））
+ * 大きすぎる）/ invalid（読める所に鍵が無く、誤りがある）/ not-set（鍵が無い）/ wrong-type（文字の並びでない））
  */
 export function readLegacyIconLibrarySettings(home: string = os.homedir(), env: NodeJS.ProcessEnv = process.env): { raw: string[]; sources: LegacySettingsSource[] } {
     const raw: string[] = [];
@@ -113,22 +234,26 @@ export function readLegacyIconLibrarySettings(home: string = os.homedir(), env: 
         let text: string;
         try {
             const st = fs.statSync(f.path);
-            if (!st.isFile() || st.size > MAX_SETTINGS_BYTES) { sources.push({ ...f, status: 'unreadable' }); continue; }
+            if (!st.isFile()) { sources.push({ ...f, status: 'unreadable', error: 'ファイルではありません' }); continue; }
+            if (st.size > MAX_SETTINGS_BYTES) { sources.push({ ...f, status: 'unreadable', error: `大きすぎます（${st.size} バイト）` }); continue; }
             text = fs.readFileSync(f.path, 'utf8');
         } catch (e) {
             const code = (e as NodeJS.ErrnoException)?.code;
-            sources.push({ ...f, status: code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable' });
+            sources.push(code === 'ENOENT' || code === 'ENOTDIR' ? { ...f, status: 'missing' } : { ...f, status: 'unreadable', error: code ? `読めません（${code}）` : '読めません' });
             continue;
         }
-        let tree: unknown;
-        try { tree = parseJsonc(text); } catch { sources.push({ ...f, status: 'invalid' }); continue; }
-        const v = pickLegacyIconSetting(tree);
-        if (v === undefined) { sources.push({ ...f, status: 'not-set' }); continue; }
+        const parsed = parseJsonc(text);
+        const errs = parsed.errors.length ? { jsonErrors: parsed.errors } : {};
+        const v = pickLegacyIconSetting(parsed.value);
+        if (v === undefined) {
+            sources.push(parsed.errors.length ? { ...f, status: 'invalid', error: errorsText(parsed.errors), ...errs } : { ...f, status: 'not-set' });
+            continue;
+        }
         const list = Array.isArray(v) ? v : (typeof v === 'string' ? [v] : null);
-        if (!list) { sources.push({ ...f, status: 'wrong-type' }); continue; }
+        if (!list) { sources.push({ ...f, status: 'wrong-type', error: '文字の並び（フォルダの絶対パス）ではありません', ...errs }); continue; }
         const strs = list.filter((x): x is string => typeof x === 'string');
         raw.push(...strs);
-        sources.push({ ...f, status: 'ok', count: strs.length });
+        sources.push({ ...f, status: 'ok', count: strs.length, ...(parsed.errors.length ? { error: errorsText(parsed.errors) + ' — 読める所だけ読みました', ...errs } : {}) });
     }
     return { raw, sources };
 }

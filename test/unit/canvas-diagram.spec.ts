@@ -11,8 +11,9 @@
  * - DGM-AC-3: preview の tool の口 — PNG を MCP の image（image/png・base64）で、width・height・scale・rect・warnings を文字で返す（キャンバス全体・frame・
  *   rect・maxSide・空のキャンバス・断る引数）。絵の文字の幅・折り返しは並べる側と同じ正典 canvas-text-metrics（絵の中身の細かい確かめは
  *   canvas-diagram-preview.spec.ts）
- * - DGM-AC-4: icons / place-icon — 設定（VS Code の settings.json・デスクトップ版の設定 — JSONC）のアイコン集から画面と同じ探し方で探して置く（同じ名前は
- *   使い回す）。集が無い・読めない・設定が無いときはわけを返す
+ * - DGM-AC-4: icons / place-icon — アイコン集（spec 20261216-0347-icon-library-manager で置き場 ~/.fractal/icon-libraries.json に。置き場がまだ無ければ
+ *   前の設定 — VS Code の settings.json・デスクトップ版の設定 — JSONC — から 1 回だけ移す）から画面と同じ探し方で探して置く（同じ名前は使い回す）。
+ *   集が無い・読めない・設定が無いときはわけを返す。ここの試験は設定を書いたら一時の HOME の置き場を消す（writeSettings — 次の呼び出しで移る）
  * - DGM-AC-5 TC-PERF-01: 200 ノードの図を 2 秒以内に並べる。並べる部品（ELK）は別のスレッド（ほかの tool はすぐ返る）・時間の上限で止める
  * - DGM-AC-6: ELK のライセンスの写しが plugin にある・ELK は MCP の bundle にだけ入る・skill の手引き（図の種類ごとの作り方・見た目の決まり・手順・悪い例）
  *
@@ -904,8 +905,17 @@ function appBase(): string {
     return path.join(home, '.config');
 }
 
-/** VS Code（Code）の settings.json（JSONC — コメント・最後のカンマ）と、デスクトップ版の設定（入れ子の形）を書く。空なら消す */
+/**
+ * spec 20261216-0347-icon-library-manager: アイコン集は置き場 ~/.fractal/icon-libraries.json（一時の HOME の下）。前の設定は置き場がまだ無いときに
+ * 1 回だけ移るので、設定を書き直して試すときは置き場を消す（次の MCP の呼び出しで、書いた設定から移る）
+ */
+function resetIconStore(): void {
+    fs.rmSync(path.join(home, '.fractal', 'icon-libraries.json'), { force: true });
+}
+
+/** VS Code（Code）の settings.json（JSONC — コメント・最後のカンマ）と、デスクトップ版の設定（入れ子の形）を書く。空なら消す。置き場も消す（resetIconStore） */
 function writeSettings(vscodeLibs: string[], desktopLibs?: string[], opts?: { brokenVscode?: boolean }): void {
+    resetIconStore();
     const vs = path.join(appBase(), 'Code', 'User', 'settings.json');
     const dt = path.join(appBase(), 'Fractal', 'User', 'settings.json');
     for (const f of [vs, dt]) { try { fs.rmSync(f, { force: true }); } catch { /* ignore */ } }
@@ -1032,7 +1042,9 @@ test.describe('DGM-AC-4: icons / place-icon', () => {
             fs.rmSync(cursor, { force: true });
             fs.rmSync(code, { force: true });
         }
-        // profile ごとの設定（名前は globalStorage/storage.json）・Remote の Machine の設定
+        // profile ごとの設定（名前は globalStorage/storage.json）・Remote の Machine の設定（spec 20261216-0347-icon-library-manager: 前の設定は置き場が
+        // まだ無いときに移る — 上で移った置き場を消してから）
+        resetIconStore();
         const prof = path.join(appBase(), 'Code', 'User', 'profiles', '-3f2a9c', 'settings.json');
         const storage = path.join(appBase(), 'Code', 'User', 'globalStorage', 'storage.json');
         const machine = path.join(home, '.vscode-server', 'data', 'Machine', 'settings.json');
@@ -1050,6 +1062,7 @@ test.describe('DGM-AC-4: icons / place-icon', () => {
         } finally {
             for (const f of [prof, storage, machine]) { fs.rmSync(f, { force: true }); }
         }
+        resetIconStore();
         const none = await dgm({ op: 'icons' });
         expect(none.configured).toBe(false);
         expect(none.reason).toMatch(/profile/);

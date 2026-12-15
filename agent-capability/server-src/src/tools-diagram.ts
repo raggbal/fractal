@@ -8,8 +8,10 @@
  *  - check: 重なり・はみ出し・線の交差・item を横切る線・遠回りの線・格子からのずれ・小さすぎる文字（読むだけ）
  *  - preview: キャンバス全体・フレーム（frame）・範囲（rect）の AI 用の絵（PNG — 正典 canvas-png.ts の renderCanvasPng。読むだけ）。返り値の image を
  *    server.mjs が MCP の image（type: image・image/png・base64）にし、width・height・scale・warnings は文字で一緒に返す
- *  - icons: 設定 fractal.canvas.iconLibraries のアイコン集を探す（読むだけ — 設定は icon-settings.ts が VS Code の仲間・デスクトップ版の
- *    settings.json から読む）/ place-icon: アイコンを置く（正典 canvas-icon-libraries の placeCanvasIcon と同じ読み方・写し方・同じ中身は使い回す）
+ *  - icons: アイコン集を探す（読むだけ）/ place-icon: アイコンを置く（正典 canvas-icon-libraries の placeCanvasIcon と同じ読み方・写し方・同じ中身は
+ *    使い回す）。アイコン集は PC に 1 つの置き場 ~/.fractal/icon-libraries.json（spec 20261216-0347-icon-library-manager D7 — 画面のアイコンの一覧・
+ *    アイコン集の画面・fractal_icon_libraries と同じ正典 loadCanvasIconLibraries。置き場がまだ無ければ、前の設定 fractal.canvas.iconLibraries — VS Code の
+ *    仲間・profile・Remote の Machine・デスクトップ版の settings.json — から 1 回だけ移す: 読み方は正典 icon-library-legacy-settings）
  *  どの op も、その op で使わない引数を受けない（黙って捨てない — OP_ARGS）
  *
  * 並べる（2026-12-16 の見直し 2 / 3 / 15）: 並べる部品 ELK は別のスレッド（elk-worker.mjs — LayoutWorker）で動かし、時間の上限
@@ -34,8 +36,9 @@ import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import diagramCjs from '../../../src/shared/canvas-diagram.js';
 // @ts-ignore — CJS の素の JS（正典）
 import checkCjs from '../../../src/shared/canvas-diagram-check.js';
-import { listCanvasIconLibraries, readCanvasIcon, resolveCanvasIcon, searchCanvasIcons, writeCanvasIcon } from '../../../src/shared/canvas-icon-libraries';
+import { listCanvasIconLibraries, loadCanvasIconLibraries, readCanvasIcon, resolveCanvasIcon, searchCanvasIcons, writeCanvasIcon } from '../../../src/shared/canvas-icon-libraries';
 import type { CanvasIconData, CanvasIconHit, CanvasIconList } from '../../../src/shared/canvas-icon-libraries';
+import type { IconLibraryEntry } from '../../../src/shared/icon-library-store';
 import { findSameCanvasImageData, imageNaturalSize } from '../../../src/shared/notes-canvas-host';
 import { resolveImagesDir } from '../../../src/shared/flat-layout';
 import { getRegisteredNotesProvider } from '../../../src/shared/note-references';
@@ -44,7 +47,8 @@ import type { ErrorCode } from './guard';
 import { WriteCtx, runWrite } from './runtime';
 import { finish, noteRootOfNotesDir, openFm } from './tools-write';
 import { CanvasArgs, MAX_CANVAS_EDGES, MAX_CANVAS_ITEMS, MAX_CANVAS_NAME, changedIds, createCanvas, writeCanvasIfUnchanged } from './tools-canvas';
-import { readIconLibrarySettings, settingsReason } from './icon-settings';
+// spec 20261216-0347-icon-library-manager D7: 置き場の様子・集が無いわけ・移す元の様子（fractal_icon_libraries と同じ返し方）
+import { iconLibrariesReason, iconStoreOut, legacySettingsOut } from './tools-icon-libraries';
 import { renderCanvasPng } from './canvas-png';
 import type { CanvasPngRect } from './canvas-png';
 
@@ -371,7 +375,7 @@ function iconTarget(env: WriteEnv): { canvasPath: string; imageDir: string } {
 /** placeCanvasIcon と同じ失敗のわけ → ToolError */
 function iconError(err: string, detail: string | undefined, req: { library?: string; path?: string }): ToolError {
     const what = `アイコン（library: ${JSON.stringify(req.library)}, icon: ${JSON.stringify(req.path)}）`;
-    if (err === 'not-found') { return new ToolError('NOT_FOUND', `${what} が今の設定のアイコン集にありません（icons で探した library と path を渡す）`, { error: err }); }
+    if (err === 'not-found') { return new ToolError('NOT_FOUND', `${what} が今のアイコン集（置き場 ~/.fractal/icon-libraries.json）にありません（icons で探した library と path を渡す）`, { error: err }); }
     if (err === 'too-large') { return new ToolError('INVALID', `${what} が大きすぎます（2MB まで）`, { error: err }); }
     if (err === 'not-image') { return new ToolError('INVALID', `${what} は SVG / PNG の中身ではありません`, { error: err }); }
     return new ToolError('FAILED', `${what} を${err === 'read-failed' ? '読めません' : '写せません'}でした${detail ? `: ${detail}` : ''}`, { error: err, detail });
@@ -380,12 +384,12 @@ function iconError(err: string, detail: string | undefined, req: { library?: str
 /** 読んだアイコン（写す前）と、画面と同じ置く大きさ（正典 iconItemSize — 元の大きさから） */
 interface ReadIcon { data: CanvasIconData; w: number; h: number }
 
-/** アイコンを引き当てて読む（書かない — 並べる前に元の大きさを知る）。memo = 同じアイコンは 1 回だけ読む */
-async function readIcon(raw: string[], hit: CanvasIconHit, memo: Map<string, ReadIcon>): Promise<ReadIcon> {
+/** アイコンを引き当てて読む（書かない — 並べる前に元の大きさを知る）。libs = 置き場の集の並び。memo = 同じアイコンは 1 回だけ読む */
+async function readIcon(libs: IconLibraryEntry[], hit: CanvasIconHit, memo: Map<string, ReadIcon>): Promise<ReadIcon> {
     const key = hit.library + '\n' + hit.path;
     const got = memo.get(key);
     if (got) { return got; }
-    const d = await readCanvasIcon(raw, { library: hit.library, path: hit.path });
+    const d = await readCanvasIcon(libs, { library: hit.library, path: hit.path });
     if ('error' in d) { throw iconError(d.error, d.detail, { library: hit.library, path: hit.path }); }
     const nat = imageNaturalSize(d.buffer);
     const size = CM.iconItemSize(nat ? nat.w : 0, nat ? nat.h : 0);
@@ -422,11 +426,14 @@ function iconOut(h: CanvasIconHit): Json {
     return { library: h.library, path: h.path, name: h.name, category: h.category, libraryName: h.libraryName };
 }
 
-/** 設定のアイコン集（無ければわけ付きで断る — place-icon・ノードの icon） */
-function iconSettingsOrFail(): string[] {
-    const s = readIconLibrarySettings();
-    if (!s.raw.length) { throw new ToolError('NOT_FOUND', settingsReason(s.sources), { settings: s.sources }); }
-    return s.raw;
+/**
+ * 置き場のアイコン集（spec 20261216-0347-icon-library-manager D7 — 画面と同じ正典 loadCanvasIconLibraries。置き場がまだ無ければ前の設定から 1 回だけ
+ * 移す）。1 つも無ければわけ付きで断る（place-icon・ノードの icon）
+ */
+function iconLibrariesOrFail(): IconLibraryEntry[] {
+    const { libraries, store } = loadCanvasIconLibraries();
+    if (!libraries.length) { throw new ToolError('NOT_FOUND', iconLibrariesReason(store), { store: iconStoreOut(store), ...legacySettingsOut(store) }); }
+    return libraries;
 }
 
 /** check の返り値を短く（返り値に入れる形） */
@@ -446,8 +453,8 @@ async function resolveNodeIcons(spec: any): Promise<{ sizes: Record<string, { w:
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const withIcon = spec.nodes.filter((n: any) => !!n.icon);
     if (!withIcon.length) { return { sizes, read }; }
-    const raw = iconSettingsOrFail();
-    const list: CanvasIconList = await listCanvasIconLibraries(raw);
+    const libs = iconLibrariesOrFail();
+    const list: CanvasIconList = await listCanvasIconLibraries(libs);
     // 先に全部を 1 つに決める（画面のアイコンの一覧と同じ探し方: 正典 resolveCanvasIcon）
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const failed: any[] = [];
@@ -466,7 +473,7 @@ async function resolveNodeIcons(spec: any): Promise<{ sizes: Record<string, { w:
     }
     const memo = new Map<string, ReadIcon>();
     for (const { n, hit } of picked) {
-        const ic = await readIcon(raw, hit, memo);
+        const ic = await readIcon(libs, hit, memo);
         if (!n.label) { n.label = ic.data.label; }
         sizes[n.id] = { w: ic.w, h: ic.h };
         read[n.id] = ic;
@@ -536,8 +543,8 @@ async function opTidy(a: DiagramArgs): Promise<Json> {
 
 async function opPlaceIcon(a: DiagramArgs, env: WriteEnv): Promise<Json> {
     if (!a.icon) { throw new ToolError('INVALID', 'place-icon には icon（icons が返した path と library、または探す語 — "s3" など）が要ります'); }
-    const raw = iconSettingsOrFail();
-    const list = await listCanvasIconLibraries(raw);
+    const libs = iconLibrariesOrFail();
+    const list = await listCanvasIconLibraries(libs);
     // library + path（icons が返した一意の指定 — library は集の key・画面の名前・フォルダの名前のどれでも）・path だけ（どの集でも 1 つ）が一覧に
     // あればそれ、無ければ icon を探す語として（library で集を絞る）1 つに決める
     let r = resolveCanvasIcon(list, { library: a.library, path: a.icon });
@@ -545,10 +552,10 @@ async function opPlaceIcon(a: DiagramArgs, env: WriteEnv): Promise<Json> {
     if ('error' in r) {
         throw new ToolError(r.error === 'ambiguous' ? 'AMBIGUOUS' : 'NOT_FOUND',
             r.error === 'ambiguous' ? `icon ${JSON.stringify(a.icon)} に当たるアイコンが ${r.candidates.length} 個あります（candidates の library と path を渡す・語を足して絞る）。書いていません`
-                : `icon ${JSON.stringify(a.icon)} に当たるアイコンが今の設定のアイコン集にありません（icons で探す）。書いていません`,
+                : `icon ${JSON.stringify(a.icon)} に当たるアイコンが今のアイコン集にありません（icons で探す）。書いていません`,
             { candidates: r.candidates.map(iconOut) });
     }
-    const ic = await readIcon(raw, r.icon, new Map());
+    const ic = await readIcon(libs, r.icon, new Map());
     const w = a.w !== undefined ? Number(a.w) : ic.w, h = a.h !== undefined ? Number(a.h) : ic.h;
     if (!(w > 0) || !(h > 0)) { throw new ToolError('INVALID', 'w・h は 0 より大きい数にしてください'); }
     const placed = await copyIcon(env, ic, new Map());
@@ -625,11 +632,14 @@ async function toolPreview(a: DiagramArgs): Promise<Json> {
 }
 
 async function toolIcons(a: DiagramArgs): Promise<Json> {
-    const s = readIconLibrarySettings();
-    if (!s.raw.length) {
-        return { ok: true, op: 'icons', configured: false, reason: settingsReason(s.sources), libraries: [], icons: [], settings: s.sources };
+    // spec 20261216-0347-icon-library-manager D7: 置き場の集（画面のアイコンの一覧・fractal_icon_libraries と同じ並び・名前）。置き場の様子は store、
+    // 置き場が無くて前の設定から移そうとした呼び出しだけ settings（読んだ settings.json ごとの様子 — 中身は返さない）
+    const { libraries: entries, store } = loadCanvasIconLibraries();
+    const where = { store: iconStoreOut(store), ...legacySettingsOut(store) };
+    if (!entries.length) {
+        return { ok: true, op: 'icons', configured: false, reason: iconLibrariesReason(store), libraries: [], icons: [], ...where };
     }
-    const list = await listCanvasIconLibraries(s.raw);
+    const list = await listCanvasIconLibraries(entries);
     const limit = Math.max(1, Math.min(ICONS_MAX_LIMIT, Math.floor(Number(a.limit) || ICONS_DEFAULT_LIMIT)));
     const libs = list.libraries;
     // 画面のアイコンの一覧の検索欄と同じ探し方（名前・分類・集の名前・頭文字と略称 — 正典 searchCanvasIcons）
@@ -637,11 +647,12 @@ async function toolIcons(a: DiagramArgs): Promise<Json> {
     const reasons: Record<string, string> = { missing: 'フォルダがありません', 'not-folder': 'フォルダではありません', unreadable: '読めません（権限・応答しない）', invalid: '絶対パスではありません' };
     return {
         ok: true, op: 'icons', configured: true,
-        libraries: libs.map((L) => ({ library: L.key || L.configured, name: L.name, status: L.status, count: L.count, ...(L.status !== 'ok' ? { reason: reasons[L.status] || L.status } : {}), ...(L.truncated ? { truncated: true } : {}), ...(L.capped ? { capped: true } : {}) })),
+        // id = 置き場の集の id（fractal_icon_libraries の library に渡せる）
+        libraries: libs.map((L) => ({ library: L.key || L.configured, name: L.name, ...(L.id ? { id: L.id } : {}), status: L.status, count: L.count, ...(L.status !== 'ok' ? { reason: reasons[L.status] || L.status } : {}), ...(L.truncated ? { truncated: true } : {}), ...(L.capped ? { capped: true } : {}) })),
         total: hits.length,
         icons: hits.slice(0, limit).map(iconOut),
         ...(hits.length > limit ? { more: hits.length - limit, hint: `ほかに ${hits.length - limit} 個 — query で絞る（語は空白で区切る・全部を含むもの）` } : {}),
         ...(list.omittedLibraries ? { omittedLibraries: list.omittedLibraries } : {}),
-        settings: s.sources.filter((x) => x.status !== 'missing'),
+        ...where,
     };
 }

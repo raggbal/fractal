@@ -2,22 +2,23 @@
  * tools-icon-libraries.ts — AI（MCP）からアイコン集を見る・足す・名前・外す・並べ替え・取り込む（spec 20261216-0347-icon-library-manager D7 / ADR-0022）
  *
  * 画面（アイコン集の画面 — src/iconLibraryManager.ts）と同じ正典だけを通る（ADR-0012 — 写しを持たない）:
- * - 置き場 ~/.fractal/icon-libraries.json の読み書きは src/shared/icon-library-store（無ければ VS Code の仲間・デスクトップ版の settings.json の
- *   fractal.canvas.iconLibraries から 1 回だけ移す — D2。前の icon-settings.ts の読み方は、置き場がまだ無いときの手がかりとしてここに入っている）
+ * - 置き場 ~/.fractal/icon-libraries.json の読み書きは src/shared/icon-library-store（無ければ前の設定 fractal.canvas.iconLibraries から 1 回だけ
+ *   移す — D2。移す元の settings.json の読み方 — VS Code の仲間・profile・Remote の Machine・デスクトップ版・誤りのある JSONC — は、前に
+ *   fractal_diagram が設定を読んでいた icon-settings.ts から正典 src/shared/icon-library-legacy-settings に移した。拡張機能・デスクトップ版も同じ読み方）
  * - 集の様子（見つからない・アイコンの数）はキャンバスのアイコンの一覧と同じ listCanvasIconLibraries
  * - 各社から取り込む・zip から取り込むは src/shared/icon-import（決まったホストだけ・リダイレクトも・100MB まで・SVG / PNG だけ・2MB まで）。
  *   前の版のフォルダは OS のゴミ箱へ（trash.ts — 使えなければ残す）
  *
  * op: libraries（見る）/ add-library（path・name?）/ rename-library（library・name）/ remove-library（library — 一覧から外すだけ・フォルダは残す）/
  *   reorder-libraries（order）/ import-library（vendor: aws | azure | google-cloud か zip: zip の絶対パス）。library は id・名前・フォルダのパスのどれか。
- * fractal_diagram（キャンバスに図を描く）が main に入ったら、その op に移す（同じ関数を呼ぶ）。fractal_diagram の icons・place-icon は
- * 正典 loadCanvasIconLibraries（canvas-icon-libraries.ts — この置き場）を読む。
+ * fractal_diagram（キャンバスに図を描く）の icons・place-icon・node.icon も同じ置き場を読む（正典 loadCanvasIconLibraries — 置き場の様子・集が無い
+ * わけ・移す元の様子の返し方も、ここの iconStoreOut / iconLibrariesReason / legacySettingsOut を使う）。
  */
 import * as path from 'node:path';
 import { listCanvasIconLibraries, loadCanvasIconLibraries } from '../../../src/shared/canvas-icon-libraries';
 import {
     addIconLibrary, removeIconLibrary, renameIconLibrary, reorderIconLibraries, sourceOf, iconLibraryDisplayName, expandHome,
-    ICON_LIBRARY_STORE_MAX_LIBRARIES, type IconLibraryEntry, type IconLibraryStoreFailure, type IconLibraryStoreOptions,
+    ICON_LIBRARY_STORE_MAX_LIBRARIES, type IconLibraryEntry, type IconLibraryStoreFailure, type IconLibraryStoreOptions, type IconLibraryStoreRead,
 } from '../../../src/shared/icon-library-store';
 import { importIconZipFile, importVendorIcons, type IconImportResult } from '../../../src/shared/icon-import';
 import { ICON_VENDORS, ICON_VENDOR_IDS, iconVendorPageUrl, iconVendorTermsUrl, isIconVendorId } from '../../../src/shared/icon-vendors';
@@ -56,6 +57,39 @@ const STATUS_REASON: Record<string, string> = {
     missing: 'フォルダがありません', 'not-folder': 'フォルダではありません', unreadable: '読めません（権限・応答しない）', invalid: '絶対パスではありません',
 };
 
+/** 置き場の様子（返す JSON の store — fractal_icon_libraries・fractal_diagram の icons が同じ形で返す） */
+export function iconStoreOut(store: IconLibraryStoreRead): Json {
+    return {
+        file: store.file, status: store.status, readOnly: store.readOnly,
+        ...(store.problem ? { problem: store.problem } : {}), ...(store.detail ? { detail: store.detail } : {}),
+        ...(store.migrated ? { migrated: store.migrated } : {}), ...(store.migrateError ? { migrateError: store.migrateError } : {}),
+    };
+}
+
+/**
+ * D2: 置き場が無くて前の設定から移そうとしたときの、settings.json ごとの様子（見つかったものだけ — 読めない・誤りのある JSONC の行と列。中身は
+ * 入れない — 設定には鍵・パスワードがある）。移そうとしなかったとき（置き場がある）は何も足さない
+ */
+export function legacySettingsOut(store: IconLibraryStoreRead): Json {
+    return store.legacySources ? { settings: store.legacySources.filter((s) => s.status !== 'missing') } : {};
+}
+
+/** 使えるアイコン集が 1 つも無いわけ（AI がユーザーに伝える文 — fractal_diagram の icons・place-icon・node.icon も） */
+export function iconLibrariesReason(store: IconLibraryStoreRead): string {
+    if (store.status === 'invalid') {
+        return `アイコン集の置き場 ${store.file} が壊れているので読みません（${store.problem || 'invalid'}）。直すか消すまでアイコン集は使えません — ユーザーにアイコン集の画面（キャンバスの 図形 › アイコン の「管理…」）で確かめてもらう`;
+    }
+    if (store.status === 'unreadable') { return `アイコン集の置き場 ${store.file} を読めません（${store.detail || store.problem || 'unreadable'}）`; }
+    const add = 'fractal_icon_libraries の add-library（SVG / PNG のアイコンのフォルダ）か import-library（vendor: aws | azure | google-cloud）で足すか、ユーザーにキャンバスの 図形 › アイコン の「アイコン集を足す…」で足してもらってください';
+    if (store.status === 'ok') { return `アイコン集がありません（置き場 ${store.file} は空です）。${add}`; }
+    const found = (store.legacySources || []).filter((s) => s.status !== 'missing');
+    const bad = found.filter((s) => s.status === 'invalid' || s.status === 'unreadable' || s.status === 'wrong-type');
+    const legacy = bad.length && !found.some((s) => s.status === 'ok')
+        ? `前の設定 fractal.canvas.iconLibraries の settings.json が読めません: ${bad.map((s) => `${s.path}（${s.status}${s.error ? ' — ' + s.error : ''}）`).join(' / ')}`
+        : '前の設定 fractal.canvas.iconLibraries にも（VS Code・Cursor・Kiro などの settings.json・profile ごとの設定・Remote の Machine の設定・デスクトップ版の settings.json）アイコン集のフォルダはありません';
+    return `アイコン集がまだありません（${legacy}）。${add}`;
+}
+
 /** 置き場の様子と集の一覧（画面と同じ並び・同じ名前・キャンバスのアイコンの一覧と同じ集の様子） */
 async function listOut(lang: string): Promise<Json> {
     const { libraries, store } = loadCanvasIconLibraries(storeOpts());
@@ -82,11 +116,8 @@ async function listOut(lang: string): Promise<Json> {
         };
     });
     return {
-        store: {
-            file: store.file, status: store.status, readOnly: store.readOnly,
-            ...(store.problem ? { problem: store.problem } : {}), ...(store.detail ? { detail: store.detail } : {}),
-            ...(store.migrated ? { migrated: store.migrated } : {}), ...(store.migrateError ? { migrateError: store.migrateError } : {}),
-        },
+        store: iconStoreOut(store),
+        ...legacySettingsOut(store),
         libraries: libs,
         max: ICON_LIBRARY_STORE_MAX_LIBRARIES,
         vendors,
