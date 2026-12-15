@@ -1,7 +1,9 @@
 /**
  * runtime.ts — 書き込み系 tool の共通の実行枠。
  *
- * - 1 本ずつ（serialized）・tmp + rename（withAtomicWrites）で実行する
+ * - 1 本ずつ（serialized）・tmp + rename（withAtomicWrites）で実行する。書いたものは記録し（WriteJournal）、途中で失敗したら戻す —
+ *   前からあったファイルは書く前の中身へ・この操作が作ったファイル / フォルダは消す（記録に無いもの — 同じ時に画面・同期が作ったファイル —
+ *   には触らない。2026-12-15 レビュー 1 / 2: 前は失敗の後に「前に無かったファイル」を全部消し、書き換えた台帳・.out・md は戻さなかった）
  * - 実行の前後で Notes フォルダを走査し、変わった / できた / ゴミ箱へ移したファイルを返す（JSON の changed / created / trashed）
  * - destructive な操作は、その操作で新たに孤児になった実体（cleanup-core の判定）をゴミ箱へ移す
  *   （UI の Cleanup と MCP の doctor が「孤児 0」で一致する状態を保つ — AC-2）。spec 20261207-1323-cleanup-reference-safety（CU-05 / D7）:
@@ -25,7 +27,7 @@ import type { NoteReferenceCensus, CensusOptions } from '../../../src/shared/not
 export { setRegisteredNotesProvider } from '../../../src/shared/note-references';
 import { isCssFileName, isHtmlFileName } from '../../../src/shared/html-asset-transfer';
 import { VIEWER_SIZE_LIMIT } from '../../../src/shared/viewer-target';
-import { ToolError, hashOfFile, serialized, withAtomicWrites } from './guard';
+import { ToolError, WriteJournal, hashOfFile, serialized, withAtomicWrites } from './guard';
 import { moveToOsTrash, requireTrash, trashBackend } from './trash';
 
 // .canvas（spec 20261201-1713-canvas）も中身を持つ台帳の 1 つ: changed に中身の変化（rename の title など）を出し、
@@ -143,20 +145,6 @@ export interface WriteOutcome<T> {
     autoTrashSkipped: Array<{ noteDir: string; reasons: string[] }>;
 }
 
-/** 失敗の後片付け: この操作で作られて空になった images/ files/ を消す（前からあった dir は残す） */
-const ASSET_SUBS = ['images', 'files'];
-function existingSubs(root: string): Set<string> {
-    return new Set(ASSET_SUBS.filter((sub) => fs.existsSync(path.join(root, sub))));
-}
-function removeEmptyNewDirs(root: string, had: Set<string>): void {
-    for (const sub of ASSET_SUBS) {
-        const d = path.join(root, sub);
-        try {
-            if (!had.has(sub) && fs.existsSync(d) && fs.readdirSync(d).length === 0) { fs.rmdirSync(d); }
-        } catch { /* 無視 */ }
-    }
-}
-
 /**
  * 写しに中身ごと入れるか。md / .out / .canvas / outline.note / .json と、HTML・CSS（spec 20261119-1746 D5: 使われている HTML が
  * 参照する画像・ファイルは使用中 = cleanup-core が中を読む。空にすると dryRun の trashed / created が本番とずれる）。
@@ -202,9 +190,8 @@ function mapDeep(v: unknown, f: (s: string) => string): unknown {
     if (typeof v === 'string') { return path.isAbsolute(v) ? f(v) : v; }
     if (Array.isArray(v)) { return v.map((x) => mapDeep(x, f)); }
     if (v && typeof v === 'object') {
-        const o: Record<string, unknown> = {};
-        for (const [k, x] of Object.entries(v)) { o[k] = mapDeep(x, f); }
-        return o;
+        // 鍵はそのまま写す（`o[k] = …` だと "__proto__" の鍵が prototype の setter に消える — fractal_canvas の ref の名前など。レビュー 8）
+        return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapDeep(x, f)]));
     }
     return v;
 }
@@ -261,9 +248,9 @@ export function runWrite<A, T>(
         NotesFileManager.trashImpl = async (absPath) => { await ctx.trash(absPath); };
         // dryRun: ほかの note からの参照は本物の登録簿・本物の note から集め、写しのパスに直して数える（写しの note は登録簿に無い）
         const prevView = dryRun ? setCrossNotePathView({ toReal, toWork }) : null;
+        const journal = new WriteJournal();
         try {
             const before = snapshot(workRoots);
-            const subsBefore = workRoots.map(existingSubs);
             const orphansBefore = opts.destructive ? await Promise.all(workRoots.map(orphanPaths)) : [];
             const run = async () => {
                 const r = await fn(mapDeep(args, toWork) as A, ctx);
@@ -290,17 +277,22 @@ export function runWrite<A, T>(
             };
             let result: T;
             try {
-                result = dryRun ? await run() : await withAtomicWrites(run);
+                // workRoots: symlink の先へ書くのは Notes フォルダの中を指すときだけ（外を指す台帳・.out・md には書かない — OUTSIDE_NOTES）
+                result = dryRun ? await run() : await withAtomicWrites(run, journal, workRoots);
             } catch (e) {
-                // 途中で失敗したら、この操作で新しくできたファイル（コピーした画像・添付・page md）を消して
-                // 孤児を残さない（監査 B-12）。前からあったファイルには触らない。書き換えは最後にまとめて
-                // 1 回（tmp + rename）なので、失敗した時点の .out / md / outline.note は元のまま
+                // 途中で失敗したら、この操作が書いたものを記録から戻す（監査 B-12・2026-12-15 レビュー 1 / 2）: 前からあったファイル（台帳・.out・
+                // md・キャンバス）は書く前の中身へ、この操作が作ったファイル（作ったキャンバス・page md・写した画像・添付）とフォルダは消す。記録に
+                // 無いもの（同じ時に画面が貼った画像など）には触らない。戻せなかったものはわけを返す（rollbackFailed — 黙って残さない）
                 if (!dryRun) {
-                    const now = snapshot(workRoots);
-                    for (const p of [...now.meta.keys(), ...now.other]) {
-                        if (!before.meta.has(p) && !before.other.has(p)) { try { fs.rmSync(p, { force: true }); } catch { /* 残っても次の doctor が拾う */ } }
+                    const failed = journal.rollback();
+                    if (failed.length) {
+                        console.error('[fractal-mcp] rollback failed:', failed);
+                        if (e instanceof ToolError) { e.details = { ...e.details, rollbackFailed: failed }; }
+                        else {
+                            console.error('[fractal-mcp]', e);
+                            throw new ToolError('FAILED', String((e as Error)?.message || e), { rollbackFailed: failed });
+                        }
                     }
-                    workRoots.forEach((root, i) => removeEmptyNewDirs(root, subsBefore[i]));
                 }
                 throw e;
             }

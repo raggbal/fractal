@@ -142,7 +142,11 @@ async function startServer() {
             ].join('\n'),
         },
     );
-    const reg = (name, def, handler) => server.registerTool(name, def, wrap(handler));
+    // 書く tool は一番上の引数も strict（綴りの違う欄 — dryrun・expected_hash など — を黙って捨てて本当に書く・ロック無しで書くことをしない。
+    // ops の中は前から strict — canvas-schema.ts。2026-12-15 レビュー 4）
+    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas']);
+    const reg = (name, def, handler) => server.registerTool(name,
+        WRITE_TOOLS.has(name) && def.inputSchema ? { ...def, inputSchema: z.strictObject(def.inputSchema) } : def, wrap(handler));
 
     // ── 読む ──
 
@@ -258,7 +262,7 @@ async function startServer() {
     reg('fractal_add', {
         description: [
             'Fractal に足す（追加系）。モードは 4 つで、どれか 1 つを指定する:',
-            '(1) note（.out の絶対パス）+ text → ノードを 1 つ足す（tags は本文の #tag から、taskMode の .out ならルートのノードに checkbox が付く。画面と同じ）。note + md（取り込む md の絶対パス。複数なら groupName の親ノードの下にまとめる。dir/*.md も可）→ md を page ノードとして取り込む（md の画像・📎 添付・ローカルファイルへのリンク・subpage は Notes フォルダへ複製して書き換える。📎 の HTML は参照する画像・ファイルごと）。位置は parent（基準ノードの id か本文。省略 = ルート）と position（child = 子の末尾が既定）。',
+            '(1) note（.out の絶対パス）+ text → ノードを 1 つ足す（tags は本文の #tag から、taskMode の .out ならルートのノードに checkbox が付く。画面と同じ）。note + md（取り込む md の絶対パス。複数なら groupName の親ノードの下にまとめる。dir/*.md も可）→ md を page ノードとして取り込む（md の画像・📎 添付・ローカルファイルへのリンク・subpage は Notes フォルダへ複製して書き換える。📎 の HTML は参照する画像・ファイルごと。秘密の置き場 — ~/.ssh・~/.aws・.env など — の md・md から指したファイルは写さない: INVALID・reason: secret-path）。位置は parent（基準ノードの id か本文。省略 = ルート）と position（child = 子の末尾が既定）。',
             '(2) createOutliner（タイトル）+ notesDir → 新しい .out を作り outline.note に登録（parentFolder / after でツリーの置き場。既定 = ルートの先頭）。',
             '(3) createMd（タイトル）+ notesDir → 新しい独立 md（# タイトル）を作り登録。',
             '(4) targetMd（md の絶対パス）+ md（取り込む md）か text（新しい subpage のタイトル）→ subpage を作って [[タイトル]](xxx.md) のリンクを targetMd に入れる（heading の節の末尾 / mdPosition）。',
@@ -316,7 +320,7 @@ async function startServer() {
 
     reg('fractal_attach', {
         description: [
-            '画像・ファイルを Fractal に取り込む（Notes フォルダの images/ files/ へコピーして相対パスで参照）。',
+            '画像・ファイルを Fractal に取り込む（Notes フォルダの images/ files/ へコピーして相対パスで参照）。秘密の置き場（~/.ssh・~/.aws・~/.gnupg・~/.config/gcloud・~/.kube・~/Library/Keychains・.env など — symlink の先も。HTML が参照するファイルも）のファイルは写さない（INVALID・reason: secret-path — 同期・共有に乗せない。何も書かない）。',
             '(1) note（.out）→ 画像ノード（images を 1 ノードに）/ 添付ノード（files を 1 ファイル 1 ノード）を parent・position の位置に足す。',
             '(2) note + target + append → 既存ノードに後付け（画像は追加、添付は 1 つだけ。page ノードには添付を付けられない＝page と file は排他。既に添付があれば replace: true で置き換え、古い添付はゴミ箱へ）。',
             '(3) targetMd（md）→ 画像は ![](images/...)、添付は [📎 名前](files/...) のリンクを heading の節の末尾（mdPosition）に入れる（Fractal の画面と同じ書式。Cleanup が添付として数える）。',
@@ -371,17 +375,17 @@ async function startServer() {
         description: [
             'キャンバス（.canvas）の中身を書く: 付箋・テキスト・図形・フレーム・リンクカード・画像 / ファイルのカード・線（矢印）・重なり順・レイヤー・フレームの見た目・アイコンをフレームに・写す。画面と同じ正典の関数を通るので、画面で同じ操作をしたのと同じ中身になる（線の端・フレームの中身・version）。詳しくは fractal_structure の §6b。',
             '対象: path（今あるキャンバスの絶対パス — fractal_get / fractal_resolve の absPath）か create: "tree" + noteDir（ツリーに足す。parentFolder / after — 既定 = ルートの先頭）/ "node" + note（.out）+ target（そのノードのキャンバス — 題はノードの文字）/ "md" + md（md の heading / mdPosition の所に `[[題]](x.canvas)` を入れる）。title = 題（既定 Untitled）。create のあとに ops を続けて書ける。',
-            'ops は順に全部当てるか何も書かない（1 つでも失敗 — 無い id・LOCKED・範囲外 — なら何も変えず、error.opIndex にその番号）。expectedHash に path の contentHash（create は outline.note / .out / md の contentHash）。dryRun で書かずに結果だけ。返り値: refs（ref → 付いた id）・contentHash（次の expectedHash）・items / edges / layers（added / changed / removed の id）・results（op ごと）・layerNotices。',
+            'ops は順に全部当てるか何も書かない（1 つでも失敗 — 無い id・LOCKED・範囲外 — なら何も変えず、error.opIndex にその番号。create の台帳・.out・md も元に戻し、作ったキャンバス・写した画像も残さない）。一番上の欄も綴りの違うもの（dryrun など）は断る。expectedHash に path の contentHash（create は outline.note / .out / md の contentHash）。dryRun で書かずに結果だけ（contentHash は返さない — expectedHash には今の contentHash）。返り値: refs（ref → 付いた id）・contentHash（次の expectedHash）・items / edges / layers（added / changed / removed の id）・results（op ごと）・layerNotices。上限（超えたら INVALID）: 座標・ずらし ±1000 万 world px・大きさ 100 万・文字 1 つの欄 10 万字・レイヤーの名前 1000 字・呼び出しの後の item・線 2 万。symlink のキャンバスは先の実体へ書く（note の外を指すものは OUTSIDE_NOTES）。',
             '座標は world px（x は右・y は下が +。x, y は item の左上 — fractal_get の canvas.items と同じ。w, h を省くと既定 — 付箋 160×120・テキスト 200×40・図形 160×100・フレーム 480×320・リンクカード 260×104・ファイル 240×64・画像は元の大きさから画面と同じ決め方（長い辺が 480 より大きければ 480 に・64 より小さければ 64 に — PNG・JPEG・GIF・WebP・SVG の頭から読む。読めない形は 240×180））。id の欄には前の op の ref を "$名前" で書ける（ref は英数字・_・-）。layer = レイヤーの id（"" = 一番奥）。',
             'op（欄）: add（type: sticky|text|shape|frame|link・x・y・w・h・text・color・shape・attributes / operations（shape: uml-class の区画）・link（fractal:// の In-App リンク）か target（この note の項目の id / 題 / 絶対パス・page md の絶対パス）・corner（round|square）/ stroke / fill（"none" も）/ lineStyle（dashed|solid）— frame・layer・ref。frame はそのレイヤーの一番奥に置く）',
-            '/ place（path = ローカルのファイルの絶対パス・x・y・w・h・layer・ref — 画面に貼るのと同じ: 画像は note の images/（20MB まで）、ほかは files/（50MB まで）へ写して画像 / ファイルのカード、登録した note の md・.out はリンクカード）',
-            '/ update（id・text・color・shape・attributes・operations・label（アイコンの名前）・link / target・corner・stroke・fill・lineStyle（null で既定）・icon: null（フレームの角のアイコンを外す））/ move（ids・edges（点の端を持つ線）・dx・dy か x・y（ids の 1 つめの左上）— 選んだフレームの中に収まっているもの・生存線の実行中の箱も一緒に動く）/ resize（id・x・y・w・h）',
+            '/ place（path = ローカルのファイルの絶対パス・x・y・w・h・layer・ref — 画面に貼るのと同じ: 画像は note の images/（20MB まで）、ほかは files/（50MB まで）へ写して画像 / ファイルのカード、登録した note の md・.out はリンクカード。登録した note の canvas・ツリーの添付と、秘密の置き場（~/.ssh・~/.aws・~/.gnupg・~/.config/gcloud・~/.kube・~/Library/Keychains・.env など — symlink の先も）のファイルは写さない）',
+            '/ update（id・text・color・shape・attributes・operations・label（アイコンの名前）・link / target・corner・stroke・fill・lineStyle（null で既定）・icon: null（フレームの角のアイコンを外す））/ move（ids・edges（点の端を持つ線）・dx・dy か x・y（ids の 1 つめの左上）— 選んだフレームの中に収まっているもの・生存線の実行中の箱も一緒に動く）/ resize（id・x・y・w・h — 画面のハンドルと同じく 20 より小さくしない（元がもっと小さければ元の大きさ）・整数に丸める）',
             '/ remove（ids・edges — 付いていた線も消える。画像・ファイルの実体は消さない）/ order（ids・to: front|back|forward|backward — フレームは自動で下）/ copy（ids・edges・dx・dy（既定 20）・layer・refs: { "元の id か $ref": "写しの ref" }）',
-            '/ connect（from（item の id）か fromPoint {x,y} か fromOn {edge,t,end?}・to / toPoint / toOn も同じ・fromAnchor / toAnchor {x,y}（箱の中の割合 0〜1）・label・color・fromEnd / toEnd（none|arrow|triangle|diamond|diamond-filled — 既定 始点 none・終点 arrow）・style（solid|dashed|dotted）・width（thin|normal|thick）・route（straight|elbow|curve）・layer・ref）/ update-edge（id・label・color・fromEnd・toEnd・style・width・route — null で既定）/ set-end（id・which: from|to・item（+ anchor）か point か on）/ bend（id・manual・points [{x,y}] — 渡すと手動の線）/ reverse（edges）',
+            '/ connect（from（item の id）か fromPoint {x,y} か fromOn {edge,t,end?}・to / toPoint / toOn も同じ・fromAnchor / toAnchor {x,y}（箱の中の割合 0〜1）・label・color・fromEnd / toEnd（none|arrow|triangle|diamond|diamond-filled — 既定 始点 none・終点 arrow）・style（solid|dashed|dotted）・width（thin|normal|thick）・route（straight|elbow|curve）・layer・ref）/ update-edge（id・label・color・fromEnd・toEnd・style・width・route — null で既定）/ set-end（id・which: from|to・item（+ anchor）か point か on）/ bend（id・manual・points [{x,y}] — 渡すと手動の線。点は整数に丸める）/ reverse（edges）',
             '/ add-layer（name・above・ref — name を省くと英語の既定の名前 Layer n。画面は表示の言語の名前なので、ユーザーの言語に合わせるなら name を渡す）/ update-layer（id・name・visible・locked・index（0 = 一番奥））/ remove-layer（id — 中身は 1 つ奥へ）/ to-layer（layer・ids・edges）/ icon-to-frame（ids（アイコン）・color — 直角・実線・400×300 のフレームにして角にアイコン。color を省くと既定の色: 画面はアイコンの画像のいちばん多い色を使うが MCP は画像を描けないので、同じ色にするなら color を渡す）。',
             '新しいもののレイヤーは layer を省くと画面と同じ（今のレイヤー — 初めは表示でロックの無いいちばん手前。add-layer で足した・layer を付けた op の後はそれ）。非表示・ロックのレイヤーの item・線は変えない（LOCKED — 先に update-layer で visible: true / locked: false）。リンクカードの link は fractal:// だけ（web の URL は付箋の text に）。',
             '色: red orange amber yellow lime green emerald teal cyan sky blue indigo violet purple fuchsia pink rose slate gray zinc か #rrggbb。shape: rect rounded ellipse diamond triangle parallelogram hexagon cylinder cloud callout / flow-process flow-decision flow-terminator flow-data flow-document flow-database / uml-class uml-interface uml-actor uml-usecase uml-component uml-package uml-note uml-lifeline uml-activation uml-start uml-end uml-fork。',
-            '例 — 付箋を 3 つ並べて線でつなぐ: ops [{op:"add",ref:"a",type:"sticky",x:0,y:0,text:"案 A"},{op:"add",ref:"b",type:"sticky",x:240,y:0,text:"案 B"},{op:"add",ref:"c",type:"sticky",x:480,y:0,text:"案 C"},{op:"connect",from:"$a",to:"$b"},{op:"connect",from:"$b",to:"$c"}]。フレームで囲む: {op:"add",type:"frame",x:-40,y:-60,w:720,h:240,text:"案"}（囲む item の外側の箱 — 中に収まった item はフレームと一緒に動く）。',
+            '例 — 付箋を 3 つ並べて線でつなぐ: ops [{op:"add",ref:"a",type:"sticky",x:0,y:0,text:"案 A"},{op:"add",ref:"b",type:"sticky",x:240,y:0,text:"案 B"},{op:"add",ref:"c",type:"sticky",x:480,y:0,text:"案 C"},{op:"connect",from:"$a",to:"$b"},{op:"connect",from:"$b",to:"$c"}]。フレームで囲む: {op:"add",type:"frame",x:-40,y:-60,w:720,h:240,text:"案",layer:"<囲む item のレイヤーの id>"}（囲む item の外側の箱 — 中に収まった item はフレームと一緒に動く。フレームは置いたレイヤーの一番奥に描くので、囲む item と同じレイヤーに置く — 手前のレイヤーに置くと中身を隠す。レイヤーが 1 枚なら layer は要らない）。',
             'エラーの code: CONFLICT（読んだ後に変わった — fractal_get で読み直す）/ LOCKED / NOT_FOUND / READ_ONLY（この版より新しい version）/ INVALID（壊れたキャンバス・引数）/ OUTSIDE_NOTES。',
         ].join('\n'),
         inputSchema: {

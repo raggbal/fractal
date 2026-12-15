@@ -25,6 +25,16 @@
  *   落ちることの確かめ方（2026-12-15）: canvas.js を切り出す前に戻す → 画面の 12 本（呼ぶ数）が落ちる・tools-canvas.ts を前に戻す → 画像の大きさの 2 本が
  *   落ちる・MCP の copy を extractFragment だけに / remove を keepEdgeIds なしに（手順の写しがずれた形）→ 写す・消すの 4 本が落ちる・imageNaturalSize の
  *   Exif の向きを外す → 画像の 2 本が落ちる
+ * - MCW-AC-1 / MCW-AC-2（2026-12-15 のレビューの直し）: create のあとの失敗で台帳・.out・md を戻す・作ったものだけ消す（同じ時に画面が貼った画像は
+ *   残す）・書き込みの記録（guard の WriteJournal を esbuild で 1 つにして子プロセスで — 'wx'・symlink・書いた後に画面が変えたもの）・一番上の引数も
+ *   strict・dryRun は contentHash を返さない・大きさ / 曲がり点の最小と丸め（本物の画面と比べる）・上限・"__proto__" の ref・place の引数（Notes の
+ *   host と比べる）・symlink のキャンバス・秘密の置き場・説明。落ちることの確かめ方（2026-12-15）: 失敗の後片付けを前の「前に無かったファイルを
+ *   全部消す」に戻す → create の 1 本（台帳が戻らない）と画面の画像の 1 本が落ちる・'wx' を tmp + rename に戻す / 書いた後の変化を見ない /
+ *   symlink をたどらない → 記録の 1 本が落ちる（symlink は symlink の 1 本も）・Notes フォルダの外を指す symlink の確かめ（withAtomicWrites の roots）を
+ *   外す → symlink の 1 本が落ちる・strictObject を外す / dryRun に contentHash を返す / refs を {} に・
+ *   mapDeep を前の形に / 上限の比べを外す / resize の fitResizeBox・bend の roundPoint を外す / canvas.js の dragResizeBox・roundPoint を前の書き方に /
+ *   place の noteCanvasPasteTarget を外す・md / .out 以外は登録した note を引かない / 秘密の置き場の確かめ（じかに渡したもの・HTML / md の中の
+ *   参照）を外す / structure.md・SKILL.md を前に戻す → それぞれの 1 本が落ちる
  */
 import { test, expect, Page } from '@playwright/test';
 import { execFileSync } from 'child_process';
@@ -32,6 +42,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 import { McpTestClient, MCP_SERVER } from '../utils/mcp-client';
 import { imageNaturalSize } from '../../src/shared/notes-canvas-host';
 
@@ -1222,6 +1233,556 @@ test.describe('MCW-AC-2 キャンバスを作る・画像 / ファイル / リ�
         const e = await ok('fractal_modify', { note: out, target: 'n1', op: 'set-text', text: '' });
         expect(e.canvasTitleSynced).toBeUndefined();
         expect(readJson(n.absPath).title).toBe('新しい題');
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MCW-AC-1 / MCW-AC-2（2026-12-15 のレビューの直し — 書き込みの記録・引数・dryRun・大きさ・上限・ref・place の引数・symlink・秘密の置き場・説明）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** dir の下のファイル（相対パス・並べた） */
+function listAll(dir: string): string[] {
+    const out: string[] = [];
+    const rec = (d: string) => {
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+            const p = path.join(d, e.name);
+            if (e.isDirectory()) { rec(p); } else { out.push(path.relative(dir, p)); }
+        }
+    };
+    rec(dir);
+    return out.sort();
+}
+
+/** note の中身（ファイルごとの中身の hash — 失敗した呼び出しの前と後で同じか） */
+function noteState(dir: string): Record<string, string> {
+    const o: Record<string, string> = {};
+    for (const rel of listAll(dir)) { o[rel] = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, rel))).digest('hex'); }
+    return o;
+}
+
+/**
+ * 偽の HOME（登録簿 = Electron 版の設定の notesFolders に notes・秘密の置き場は試験が作る）。本物の登録簿・ホームは読まない
+ */
+function fakeHome(name: string, notes: string[] = []): string {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, `home-${name}-`)));
+    const cfg = JSON.stringify({ notesFolders: notes });
+    for (const p of [
+        path.join(home, 'Library', 'Application Support', 'fractal-desktop', 'config.json'),
+        path.join(home, '.config', 'fractal-desktop', 'config.json'),
+        path.join(home, 'AppData', 'Roaming', 'fractal-desktop', 'config.json'),
+    ]) { put(p, cfg); }
+    return home;
+}
+
+/** 偽の HOME で立ち上げた MCP（立ち上げたばかり — 登録簿はまだ読んでいない） */
+async function clientAt(home: string): Promise<McpTestClient> {
+    const x = new McpTestClient({ FRACTAL_TRASH_DIR: trashDir, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming') });
+    await x.init();
+    return x;
+}
+const errOf = (r: { json: any; text: string }) => r.json?.error ?? { message: r.text };
+
+/**
+ * guard.ts（書き込みの記録 WriteJournal・tmp + rename・'wx'・symlink — runWrite が書く tool のすべてで使う口）を esbuild で 1 つにして、子プロセスで
+ * scenario を動かす（fs を差し替えるので Playwright の worker の中では動かさない）。scenario は dir・G（guard）・fs・path・out を使い、out を返す
+ */
+function runGuardScenario(dir: string, scenario: string): any {
+    const bundle = path.join(tmpRoot, 'guard-under-test.mjs');
+    if (!fs.existsSync(bundle)) {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        require('esbuild').buildSync({
+            entryPoints: [path.join(ROOT, 'agent-capability/server-src/src/guard.ts')], bundle: true, platform: 'node', format: 'esm', target: 'node18',
+            outfile: bundle, logLevel: 'silent',
+        });
+    }
+    const script = path.join(tmpRoot, `guard-scenario-${crypto.randomUUID()}.mjs`);
+    fs.writeFileSync(script, [
+        `import * as G from ${JSON.stringify(pathToFileURL(bundle).href)};`,
+        `import * as fs from 'node:fs';`,
+        `import * as path from 'node:path';`,
+        `const dir = ${JSON.stringify(dir)};`,
+        'const out = {};',
+        scenario,
+        'process.stdout.write(JSON.stringify(out));',
+    ].join('\n'));
+    return JSON.parse(execFileSync(process.execPath, [script], { encoding: 'utf8' }));
+}
+
+/** 1 回の書き込み（withAtomicWrites + WriteJournal）が途中で失敗する — その間に「画面」（記録に載らない fs の口）も書く */
+const JOURNAL_SCENARIO = `
+const p = (n) => path.join(dir, n);
+fs.writeFileSync(p('kept.txt'), 'old');
+fs.writeFileSync(p('taken.txt'), 'someone');
+fs.writeFileSync(p('target.txt'), 'T0');
+fs.symlinkSync(p('target.txt'), p('link.txt'));
+fs.writeFileSync(p('starget.txt'), 'S0');
+fs.symlinkSync(p('starget.txt'), p('slink.txt'));
+fs.writeFileSync(p('shared.txt'), 'before');
+fs.writeFileSync(p('mv-from.txt'), 'moving');
+fs.writeFileSync(p('gone.txt'), 'removed by the op');
+const origWrite = fs.writeFileSync;
+const userWrite = (f, s) => { const fd = fs.openSync(f, 'w'); fs.writeSync(fd, s); fs.closeSync(fd); };
+const j = new G.WriteJournal();
+try {
+    await G.withAtomicWrites(async () => {
+        fs.writeFileSync(p('kept.txt'), 'new');
+        try { fs.writeFileSync(p('taken.txt'), 'mine', { flag: 'wx' }); out.wxFile = 'written'; } catch (e) { out.wxFile = e.code; }
+        try { fs.writeFileSync(p('slink.txt'), 'mine', { flag: 'wx' }); out.wxLink = 'written'; } catch (e) { out.wxLink = e.code; }
+        fs.writeFileSync(p('new.txt'), 'created', { flag: 'wx' });
+        fs.writeFileSync(p('link.txt'), 'T1');
+        out.during = { linkIsLink: fs.lstatSync(p('link.txt')).isSymbolicLink(), target: fs.readFileSync(p('target.txt'), 'utf8') };
+        fs.mkdirSync(p('sub/deeper'), { recursive: true });
+        fs.writeFileSync(p('sub/deeper/a.txt'), 'a');
+        fs.copyFileSync(p('kept.txt'), p('sub/copied.txt'));
+        fs.renameSync(p('mv-from.txt'), p('mv-to.txt'));
+        fs.unlinkSync(p('gone.txt'));
+        fs.writeFileSync(p('shared.txt'), 'ours');
+        userWrite(p('shared.txt'), 'user edit');
+        userWrite(p('user.txt'), 'pasted by user');
+        userWrite(p('sub/user2.txt'), 'user in sub');
+        throw new Error('op failed');
+    }, j);
+} catch (e) { out.thrown = e.message; }
+out.patchedBack = fs.writeFileSync === origWrite;
+out.failed = j.rollback();
+const read = (n) => { try { return fs.readFileSync(p(n), 'utf8'); } catch { return null; } };
+out.after = {
+    kept: read('kept.txt'), taken: read('taken.txt'), starget: read('starget.txt'), target: read('target.txt'),
+    linkIsLink: fs.lstatSync(p('link.txt')).isSymbolicLink(), slinkIsLink: fs.lstatSync(p('slink.txt')).isSymbolicLink(),
+    new: read('new.txt'), deeper: fs.existsSync(p('sub/deeper')), copied: read('sub/copied.txt'), sub: fs.existsSync(p('sub')),
+    mvFrom: read('mv-from.txt'), mvTo: read('mv-to.txt'), gone: read('gone.txt'), shared: read('shared.txt'), user: read('user.txt'), user2: read('sub/user2.txt'),
+};
+out.tmpLeft = fs.readdirSync(dir, { recursive: true }).filter((n) => String(n).includes('fractal-tmp'));
+`;
+
+/** Notes の host（handleNotesMessage — mock は vscode だけ。canvas-file-card-host.spec.ts と同じ読み込み方） */
+function loadNotesHost(): any {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const Module = require('module'); const o = Module._load;
+    Module._load = function (r: string) {
+        if (r === 'vscode') { return { workspace: { getConfiguration: () => ({ get: () => undefined }), fs: { delete: async () => { throw new Error('use trashImpl'); } } }, Uri: { file: (p: string) => ({ fsPath: p }), joinPath: () => ({}) }, commands: { executeCommand: () => {} }, window: { showErrorMessage: () => {}, showInformationMessage: () => {}, showWarningMessage: async () => undefined }, env: {}, ViewColumn: {}, EventEmitter: class {} }; }
+        // eslint-disable-next-line prefer-rest-params
+        return o.apply(this, arguments as any);
+    };
+    try {
+        return {
+            NotesFileManager: require('../../src/shared/notes-file-manager').NotesFileManager,
+            mh: require('../../src/shared/notes-message-handler'),
+        };
+    } finally { Module._load = o; }
+}
+
+test.describe('MCW-AC-1 / MCW-AC-2 2026-12-15 のレビューの直し', () => {
+    test('MCW-AC-2: create（ツリー・ノード・md）のあとの op が失敗したら、台帳（outline.note）・.out・md は書く前の中身に戻り、作ったキャンバス・写した画像も残らない（rollbackFailed なし — レビュー 1）。直した ops でやり直せば同じ contentHash で書け、doctor は新しい問題を出さない', async () => {
+        const f = mkNote('create-rollback');
+        const { out } = addOut(f.dir);
+        const img = path.join(tmpRoot, 'pic-create-rollback.png');
+        put(img, PNG);
+        const before = noteState(f.dir);
+        const problems = await doctorProblems(f.dir);
+        const creates = [
+            { create: 'tree', noteDir: f.dir, title: 'T' },
+            { create: 'node', note: out, target: 'n1' },
+            { create: 'md', md: f.md, heading: '図', title: 'M' },
+        ];
+        const ops = [{ op: 'place', path: img, x: 0, y: 0 }, { op: 'add', type: 'sticky', x: 0, y: 200 }, { op: 'update', id: 'no-such', text: 'x' }];
+        const x = await clientAt(fakeHome('create-rollback'));
+        try {
+            for (const args of creates) {
+                const r = await x.call('fractal_canvas', { ...args, ops });
+                expect(r.isError, JSON.stringify(args)).toBe(true);
+                expect(errOf(r), JSON.stringify(args)).toMatchObject({ code: 'NOT_FOUND', opIndex: 2 });
+                expect(errOf(r).rollbackFailed, JSON.stringify(args)).toBeUndefined();
+                expect(noteState(f.dir), JSON.stringify(args)).toEqual(before);
+            }
+            for (const args of creates) {
+                const ledgerOf = args.create === 'tree' ? path.join(f.dir, 'outline.note') : args.create === 'node' ? out : f.md;
+                const r = await x.call('fractal_canvas', { ...args, expectedHash: hashOf(ledgerOf), ops: ops.slice(0, 2) });
+                expect(r.isError, `${JSON.stringify(args)} → ${r.text.slice(0, 400)}`).toBe(false);
+                expect(fs.existsSync(r.json.absPath)).toBe(true);
+            }
+        } finally { x.close(); }
+        expect(await doctorProblems(f.dir)).toEqual(problems);
+    });
+
+    test('MCW-AC-2: 失敗して戻すのは、その呼び出しが書いたものだけ — 同じ時に画面が貼った画像（記録に無いファイル）は消さない（レビュー 2）', async () => {
+        const f = mkNote('rollback-race');
+        const ledgerPath = path.join(f.dir, 'outline.note');
+        const ledger0 = fs.readFileSync(ledgerPath, 'utf8');
+        const img = path.join(tmpRoot, 'pic-race.png');
+        put(img, PNG);
+        const userImg = path.join(f.dir, 'images', 'pasted-by-user.png');
+        // 立ち上げたばかりの MCP: create の後の最初の place は登録簿を子プロセスで読む — その間に「画面」が images/ に画像を貼る
+        const x = await clientAt(fakeHome('rollback-race'));
+        try {
+            const pending = x.call('fractal_canvas', { create: 'tree', noteDir: f.dir, title: 'T', ops: [{ op: 'place', path: img, x: 0, y: 0 }, { op: 'update', id: 'no-such', text: 'x' }] });
+            await new Promise((r) => setImmediate(r));
+            const t0 = Date.now();
+            while (fs.readFileSync(ledgerPath, 'utf8') === ledger0) {
+                if (Date.now() - t0 > 10_000) { throw new Error('create が台帳を書かなかった'); }
+            }
+            put(userImg, PNG);
+            // まだ戻していない（台帳は作ったときのまま）= 画面の画像は失敗して戻すより前にできた（この試験の前提）
+            const beforeRollback = fs.readFileSync(ledgerPath, 'utf8') !== ledger0;
+            const r = await pending;
+            expect(beforeRollback, '画面の画像を置いたのが戻した後だった（試験の前提が崩れた）').toBe(true);
+            expect(errOf(r)).toMatchObject({ code: 'NOT_FOUND', opIndex: 1 });
+            expect(fs.existsSync(userImg), '同じ時に画面が貼った画像は消さない').toBe(true);
+            expect(fs.readFileSync(ledgerPath, 'utf8')).toBe(ledger0);
+            expect(fs.readdirSync(path.join(f.dir, 'images')).sort()).toEqual(['ec2.svg', 'pasted-by-user.png']);   // 写した画像は消す
+            expect(listAll(f.dir).filter((p) => p.endsWith('.canvas'))).toEqual(['board.canvas']);   // 作ったキャンバスは消す
+        } finally { x.close(); }
+    });
+
+    test('MCW-AC-1: 書き込みの記録（guard の WriteJournal — runWrite の書く tool すべての口）: 失敗したら書いた・作った・動かした・消したものを戻し、記録に無いもの（同じ時に画面が作ったファイル・書いた後に画面が書き換えたファイル・この呼び出しが作ったフォルダの中に画面が作ったファイル）には触らずに知らせる。\'wx\'（あれば失敗）はあるファイル・symlink を上書きしない。symlink は先の実体へ書く（レビュー 1 / 2 / 10）', () => {
+        const dir = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'journal-')));
+        const r = runGuardScenario(dir, JOURNAL_SCENARIO);
+        expect(r.thrown).toBe('op failed');
+        expect(r.wxFile).toBe('EEXIST');
+        expect(r.wxLink).toBe('EEXIST');
+        expect(r.during).toEqual({ linkIsLink: true, target: 'T1' });
+        expect(r.patchedBack).toBe(true);
+        expect(r.after).toEqual({
+            kept: 'old', taken: 'someone', starget: 'S0', target: 'T0', linkIsLink: true, slinkIsLink: true,
+            new: null, deeper: false, copied: null, sub: true,
+            mvFrom: 'moving', mvTo: null, gone: 'removed by the op', shared: 'user edit', user: 'pasted by user', user2: 'user in sub',
+        });
+        expect(r.failed).toEqual([expect.stringContaining(path.join(dir, 'shared.txt'))]);
+        expect(r.tmpLeft).toEqual([]);
+    });
+
+    test('MCW-AC-1: 書く tool（fractal_add / modify / attach / tree / canvas）は一番上の引数も strict — 綴りの違う欄（dryrun・expected_hash など）は書く前に断る（黙って捨てて本当に書く・ロック無しで書くことをしない — レビュー 4）', async () => {
+        const f = mkNote('strict');
+        const { out } = addOut(f.dir);
+        const before = noteState(f.dir);
+        const add = [{ op: 'add', type: 'sticky', x: 0, y: 900 }];
+        const cases: Array<[string, object, string]> = [
+            ['fractal_canvas', { path: f.canvasPath, dryrun: true, ops: add }, 'dryrun'],
+            ['fractal_canvas', { path: f.canvasPath, expected_hash: hashOf(f.canvasPath), ops: add }, 'expected_hash'],
+            ['fractal_add', { note: out, text: '足す', dryrun: true }, 'dryrun'],
+            ['fractal_modify', { note: out, target: 'n1', op: 'set-text', text: '変える', dry_run: true }, 'dry_run'],
+            ['fractal_attach', { targetMd: f.md, images: [path.join(f.dir, 'images', 'ec2.svg')], dryrun: true }, 'dryrun'],
+            ['fractal_tree', { noteDir: f.dir, op: 'rename', item: 'doc', title: '改名', dryrun: true }, 'dryrun'],
+        ];
+        for (const [name, args, key] of cases) {
+            const e = await fail(name, args);
+            expect(e.message, `${name} ${key}`).toMatch(new RegExp(`Unrecognized key.*${key}`));
+            expect(noteState(f.dir), `${name} ${key}`).toEqual(before);
+        }
+        // 正しい綴りなら通る（dryRun なので書かない）
+        expect(await ok('fractal_canvas', { path: f.canvasPath, dryRun: true, ops: add })).toMatchObject({ dryRun: true });
+        expect(await ok('fractal_tree', { noteDir: f.dir, op: 'rename', item: 'doc', title: '改名', dryRun: true })).toMatchObject({ dryRun: true });
+        expect(noteState(f.dir)).toEqual(before);
+    });
+
+    test('MCW-AC-1: dryRun は contentHash を返さない（写しの上で書いた後の値 — 本番の expectedHash に使うと必ず CONFLICT。レビュー 5）。本番は今の contentHash（fractal_get）で同じ ops を書ける', async () => {
+        const f = mkNote('dry-hash');
+        const ops = [{ op: 'add', ref: 'a', type: 'sticky', x: 0, y: 900, text: 'A' }];
+        const dry = await ok('fractal_canvas', { path: f.canvasPath, expectedHash: hashOf(f.canvasPath), dryRun: true, ops });
+        expect(dry.dryRun).toBe(true);
+        expect(Object.keys(dry)).not.toContain('contentHash');
+        expect(dry.hint).toMatch(/contentHash は返しません/);
+        const g = await ok('fractal_get', { path: f.canvasPath });
+        const real = await ok('fractal_canvas', { path: f.canvasPath, expectedHash: g.contentHash, ops });
+        expect(real.contentHash).toBe(hashOf(f.canvasPath));
+    });
+
+    test('MCW-AC-1: 大きさ・曲がり点は画面のハンドルで作れる形だけ — 最小の大きさ 20（元がもっと小さい形は元の大きさ）・整数（正典 dragResizeBox / fitResizeBox・roundPoint — レビュー 6）。本物の画面で倍率 0.8 のままハンドル・曲がり点の丸を動かした中身 = fractal_canvas の resize / bend（小数・小さすぎる値を渡しても）', async ({ page }) => {
+        const raw = JSON.parse(fixtureText());
+        raw.edges.push({ id: 'eB', fromPoint: { x: 1200, y: 100 }, toPoint: { x: 1500, y: 100 }, manual: true, points: [{ x: 1350, y: 200 }] });
+        const text = CM.serializeCanvas(CM.fromObject(raw, { id: 'board' }).canvas);
+        await openUi(page, text);
+        await spyModel(page, ['dragResizeBox', 'resizeTo', 'roundPoint']);
+        const press = async (sel: ReturnType<Page['locator']>) => {
+            const bb = (await sel.boundingBox())!;
+            return { x: Math.round(bb.x + bb.width / 2), y: Math.round(bb.y + bb.height / 2) };
+        };
+        // (1) 図形 out の右下のハンドルを画面で (33, 17) px — 倍率 0.8 なので world で (41.25, 21.25) — 広げる（整数に丸める）
+        await page.evaluate(() => (window as any).FractalCanvas.focusItem('out'));
+        await setUiView(page, -300, 100, 0.8);
+        const a = await press(page.locator('.canvas-resize-handle--se'));
+        await dragScreen(page, a, { x: a.x + 33, y: a.y + 17 });
+        await expect.poll(async () => (await uiItem(page, 'out'))?.w).toBe(201);
+        // (2) 実行中の箱 act（幅 16）の右下のハンドルを (-100, -100) px — 幅は元の 16・高さは 20 より小さくしない
+        await page.evaluate(() => (window as any).FractalCanvas.focusItem('act'));
+        await setUiView(page, 300, -300, 0.8);
+        const b = await press(page.locator('.canvas-resize-handle--se'));
+        await dragScreen(page, b, { x: b.x - 100, y: b.y - 100 });
+        await expect.poll(async () => (await uiItem(page, 'act'))?.h).toBe(20);
+        // (3) 手動の線 eB の曲がり点の白い丸を、倍率 0.8 の画面の整数の位置へ（world では小数 — 整数に丸める）
+        await page.evaluate(() => (window as any).FractalCanvas.focusItem('eB'));
+        await setUiView(page, -600, 100, 0.8);
+        const c0 = await press(page.locator('.canvas-edge-bend[data-edge-id="eB"]'));
+        const to = { x: c0.x + 21, y: c0.y + 13 };
+        const w = await page.evaluate(([sx, sy]) => {
+            const r = (document.querySelector('.canvas-viewport') as HTMLElement).getBoundingClientRect();
+            const v = (window as any).FractalCanvas.getView();
+            return { x: (sx - r.left - v.x) / v.scale, y: (sy - r.top - v.y) / v.scale };
+        }, [to.x, to.y] as const);
+        expect(Number.isInteger(w.x) && Number.isInteger(w.y), 'world の点は小数のはず').toBe(false);
+        await dragScreen(page, c0, to);
+        await expect.poll(async () => (await uiNow(page)).edges.find((e: any) => e.id === 'eB').points[0].x).toBe(Math.round(w.x));
+        const ui = await uiDoc(page);
+        const it = (id: string) => ui.items.find((x: any) => x.id === id);
+        expect(it('out')).toMatchObject({ x: 800, y: 40, w: 201, h: 121 });
+        expect(it('act')).toMatchObject({ w: 16, h: 20 });
+        expect(ui.edges.find((e: any) => e.id === 'eB').points).toEqual([{ x: Math.round(w.x), y: Math.round(w.y) }]);
+        await expectUiCalled(page, ['dragResizeBox', 'resizeTo', 'roundPoint']);
+        // fractal_canvas: 小数・小さすぎる値をそのまま渡す（画面と同じ正典が丸め・最小の大きさにする）
+        const mcp = await mcpDoc([
+            { op: 'resize', id: 'out', w: 201.25, h: 121.25 },
+            { op: 'resize', id: 'act', w: 1, h: 2.5 },
+            { op: 'bend', id: 'eB', points: [w] },
+        ], text);
+        expect(norm(mcp)).toEqual(norm(ui));
+        // レビューの例（x: 0.25・w: 1・h: 2.5 → 整数・最小 20）
+        const r9 = await mcpDoc([{ op: 'resize', id: 's1', x: 0.25, w: 1, h: 2.5 }]);
+        expect(r9.items.find((x: any) => x.id === 's1')).toMatchObject({ x: 0, w: 20, h: 20 });
+    });
+
+    test('MCW-AC-1: 1 回の呼び出しの値の上限（画面で作れる大きさ — 座標・ずらし ±1000 万・大きさ 100 万・文字の欄 10 万字・名前と title 1000 字・呼び出しの後の item / 線 2 万）。超えたら INVALID とわけ（max）を返して何も書かない。1e400（JSON で Infinity）は引数の検査で断る（レビュー 7）', async () => {
+        const f = mkNote('limits');
+        const before = fs.readFileSync(f.canvasPath, 'utf8');
+        const long = 'あ'.repeat(100_001);
+        const cases: Array<[any[], any]> = [
+            [[{ op: 'add', type: 'sticky', x: 0, y: 0, text: long }], { code: 'INVALID', opIndex: 0, max: 100_000 }],
+            [[{ op: 'update', id: 's1', text: long }], { code: 'INVALID', opIndex: 0, max: 100_000 }],
+            [[{ op: 'add', type: 'shape', shape: 'uml-class', x: 0, y: 0, attributes: long }], { code: 'INVALID', opIndex: 0, max: 100_000 }],
+            [[{ op: 'connect', from: 's1', to: 'out', label: long }], { code: 'INVALID', opIndex: 0, max: 100_000 }],
+            [[{ op: 'update-edge', id: 'e1', label: long }], { code: 'INVALID', opIndex: 0, max: 100_000 }],
+            [[{ op: 'add', type: 'sticky', x: 10_000_001, y: 0 }], { code: 'INVALID', opIndex: 0, max: 10_000_000 }],
+            [[{ op: 'move', ids: ['out'], dx: 1e308 }], { code: 'INVALID', opIndex: 0, max: 10_000_000 }],
+            [[{ op: 'move', ids: ['out'], x: -2e7 }], { code: 'INVALID', opIndex: 0, max: 10_000_000 }],
+            [[{ op: 'copy', ids: ['s1'], dy: 2e7 }], { code: 'INVALID', opIndex: 0, max: 10_000_000 }],
+            [[{ op: 'connect', fromPoint: { x: 0, y: -1e9 }, toPoint: { x: 0, y: 0 } }], { code: 'INVALID', opIndex: 0, max: 10_000_000 }],
+            [[{ op: 'bend', id: 'e1', points: [{ x: 1e12, y: 0 }] }], { code: 'INVALID', opIndex: 0, max: 10_000_000 }],
+            [[{ op: 'resize', id: 'out', w: 1_000_001 }], { code: 'INVALID', opIndex: 0, max: 1_000_000 }],
+            [[{ op: 'add-layer', name: 'L'.repeat(1001) }], { code: 'INVALID', opIndex: 0, max: 1000 }],
+            [[{ op: 'update-layer', id: 'Ltop', name: 'L'.repeat(1001) }], { code: 'INVALID', opIndex: 0, max: 1000 }],
+        ];
+        for (const [ops, want] of cases) {
+            const e = await fail('fractal_canvas', { path: f.canvasPath, ops });
+            expect(e, JSON.stringify(ops).slice(0, 200)).toMatchObject(want);
+            expect(fs.readFileSync(f.canvasPath, 'utf8')).toBe(before);
+        }
+        expect(await fail('fractal_canvas', { create: 'tree', noteDir: f.dir, title: 'T'.repeat(1001) })).toMatchObject({ code: 'INVALID', max: 1000 });
+        // 1e400 は JSON.parse で Infinity — 引数の検査（数）で断る
+        const id = 990_001;
+        c.raw(`{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"fractal_canvas","arguments":{"path":${JSON.stringify(f.canvasPath)},"ops":[{"op":"add","type":"sticky","x":1e400,"y":0}]}}}`);
+        await expect.poll(() => c.stray.some((l) => JSON.parse(l).id === id)).toBe(true);
+        const m = JSON.parse(c.stray.find((l) => JSON.parse(l).id === id)!);
+        expect(!!m.error || m.result.isError === true, JSON.stringify(m).slice(0, 300)).toBe(true);
+        expect(fs.readFileSync(f.canvasPath, 'utf8')).toBe(before);
+        // 上限ちょうどは書ける
+        await ok('fractal_canvas', { path: f.canvasPath, ops: [{ op: 'add', type: 'sticky', x: -10_000_000, y: 10_000_000, w: 1_000_000, text: 'あ'.repeat(100_000) }] });
+        // copy の繰り返しで 2 万を超えたら INVALID（超えた op の番号・何も書かない）
+        const many = CM.createCanvas({ id: 'many', title: 'many' });
+        for (let i = 0; i < 6000; i++) { CM.addItem(many, 'sticky', { x: (i % 100) * 200, y: Math.floor(i / 100) * 160 }); }
+        const g = mkNote('limits-many', CM.serializeCanvas(many), 'many');
+        const ids = readJson(g.canvasPath).items.map((x: any) => x.id);
+        const gb = fs.readFileSync(g.canvasPath, 'utf8');
+        expect(await fail('fractal_canvas', { path: g.canvasPath, ops: [{ op: 'copy', ids }, { op: 'copy', ids }, { op: 'copy', ids }] }))
+            .toMatchObject({ code: 'INVALID', opIndex: 2, items: 24_000, maxItems: 20_000 });
+        expect(fs.readFileSync(g.canvasPath, 'utf8')).toBe(gb);
+        // 前から 2 万より多いキャンバスは、増やさなければ書ける（増やすと INVALID）
+        for (let i = 6000; i < 20_001; i++) { CM.addItem(many, 'sticky', { x: (i % 100) * 200, y: Math.floor(i / 100) * 160 }); }
+        const h = mkNote('limits-over', CM.serializeCanvas(many), 'many');
+        const first = readJson(h.canvasPath).items[0].id;
+        await ok('fractal_canvas', { path: h.canvasPath, ops: [{ op: 'update', id: first, text: '変えられる' }] });
+        expect(await fail('fractal_canvas', { path: h.canvasPath, ops: [{ op: 'add', type: 'sticky', x: 0, y: 0 }] })).toMatchObject({ code: 'INVALID', opIndex: 0, maxItems: 20_001 });
+    });
+
+    test('MCW-AC-1: ref の名前は「__proto__」「constructor」でも黙って消さない（prototype の無い表 — 返り値の refs・後の op の "$名前"・dryRun の refs。付けていない名前は NOT_FOUND — レビュー 8）', async () => {
+        const f = mkNote('proto');
+        const r = await ok('fractal_canvas', { path: f.canvasPath, ops: [
+            { op: 'add', ref: '__proto__', type: 'sticky', x: 0, y: 900 },
+            { op: 'add', ref: 'constructor', type: 'sticky', x: 200, y: 900 },
+            { op: 'update', id: '$__proto__', text: 'proto' },
+            { op: 'connect', from: '$__proto__', to: '$constructor' },
+        ] });
+        expect(Object.keys(r.refs).sort()).toEqual(['__proto__', 'constructor']);
+        const d = readJson(f.canvasPath);
+        expect(d.items.find((x: any) => x.id === r.refs['__proto__']).text).toBe('proto');
+        expect(d.edges.some((e: any) => e.from === r.refs['__proto__'] && e.to === r.refs.constructor)).toBe(true);
+        const dry = await ok('fractal_canvas', { path: f.canvasPath, dryRun: true, ops: [{ op: 'add', ref: '__proto__', type: 'sticky', x: 0, y: 1200 }] });
+        expect(Object.keys(dry.refs)).toEqual(['__proto__']);
+        expect(await fail('fractal_canvas', { path: f.canvasPath, ops: [{ op: 'update', id: '$toString', text: 'x' }] })).toMatchObject({ code: 'NOT_FOUND', opIndex: 0 });
+    });
+
+    test('MCW-AC-2: place は Notes の画面の貼り付けと同じ関数・同じ引数（写し先と台帳の戻しは正典 noteCanvasPasteTarget・引く note はどのファイルでも「この note + 登録した note」— レビュー 9）: 台帳から外れた note の直下のキャンバスは戻してから写す・登録した別の note のツリーの添付 / キャンバスは写さない。Notes の host（handleNotesMessage）で貼ったのと同じ中身', async () => {
+        const NH = loadNotesHost();
+        const parent = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'place-args-')));
+        const ext = path.join(parent, 'ext');
+        put(path.join(ext, 'photo.png'), PNG);
+        /** note A（キャンバス 2 枚 — loose は台帳から外す）と note B（ツリーの添付・キャンバス） */
+        const setup = (k: string) => {
+            const A = path.join(parent, `${k}-A`), B = path.join(parent, `${k}-B`);
+            fs.mkdirSync(A); fs.mkdirSync(B);
+            const fa = new NH.NotesFileManager(A);
+            fa.loadStructure();
+            const cv: string = fa.createCanvasFile('ボード', null, null);
+            const loose: string = fa.createCanvasFile('外れた', null, null);
+            const st = readJson(path.join(A, 'outline.note'));
+            const looseId = path.basename(loose, '.canvas');
+            delete st.items[looseId];
+            st.rootIds = st.rootIds.filter((x: string) => x !== looseId);
+            put(path.join(A, 'outline.note'), JSON.stringify(st, null, 2));
+            const fb = new NH.NotesFileManager(B);
+            fb.loadStructure();
+            const attId: string = fb.registerTreeFile('添付.pdf', '添付.pdf', null, 0, Buffer.from('%PDF-1.4 x'));
+            const att = path.join(B, 'files', fb.getStructure().items[attId].filename);
+            const cvB: string = fb.createCanvasFile('B のボード', null, null);
+            return { A, B, cv, loose, looseId, att, cvB };
+        };
+        // Notes の画面（本物の host）で貼る
+        const h = setup('host');
+        const fm = new NH.NotesFileManager(h.A);
+        fm.loadStructure();
+        const posted: any[] = [];
+        const platform: any = { getAllNoteFolders: () => [h.A, h.B], showErrorMessage: () => {}, showInformationMessage: () => {} };
+        const send = (msg: any) => NH.mh.handleNotesMessage(msg, fm, { postMessage: (m: unknown) => { posted.push(JSON.parse(JSON.stringify(m))); } }, platform);
+        await send({ type: 'notesResolveCanvasPastePaths', filePath: h.loose, requestId: 'r1', paths: [path.join(ext, 'photo.png')] });
+        await send({ type: 'notesResolveCanvasPastePaths', filePath: h.cv, requestId: 'r2', paths: [h.att, h.cvB] });
+        const res = (id: string) => posted.filter((m) => m.type === 'canvasPastePathsResolved' && m.requestId === id).pop().results;
+        expect(res('r1')[0]).toMatchObject({ imageSrc: 'images/photo.png' });
+        expect(res('r2')).toEqual([{ path: h.att, link: null }, { path: h.cvB, link: null }]);
+        // fractal_canvas の place（登録簿に A・B — 偽の HOME）
+        const m = setup('mcp');
+        const x = await clientAt(fakeHome('place-args', [m.A, m.B]));
+        try {
+            const r1 = await x.call('fractal_canvas', { path: m.loose, ops: [{ op: 'place', path: path.join(ext, 'photo.png'), x: 0, y: 0 }] });
+            expect(r1.isError, r1.text.slice(0, 400)).toBe(false);
+            expect(readJson(m.loose).items[0]).toMatchObject({ type: 'image', src: 'images/photo.png' });
+            const before = noteState(m.A);
+            for (const p of [m.att, m.cvB]) {
+                const r = await x.call('fractal_canvas', { path: m.cv, ops: [{ op: 'place', path: p, x: 0, y: 0 }] });
+                expect(errOf(r), p).toMatchObject({ code: 'INVALID', opIndex: 0 });
+                expect(noteState(m.A), p).toEqual(before);
+            }
+        } finally { x.close(); }
+        // 同じ中身: 台帳に戻した loose（同じ置き場・同じ形）・写した画像。別の note の添付・キャンバスはどちらも写さない
+        const ledgerShape = (A: string, looseId: string) => {
+            const st = readJson(path.join(A, 'outline.note'));
+            return { at: st.rootIds.indexOf(looseId), n: st.rootIds.length, item: { ...st.items[looseId], id: 'loose' } };
+        };
+        expect(ledgerShape(m.A, m.looseId)).toEqual(ledgerShape(h.A, h.looseId));
+        expect(ledgerShape(m.A, m.looseId).at).toBeGreaterThanOrEqual(0);
+        expect(listAll(m.A).filter((p) => !p.endsWith('.canvas') && p !== 'outline.note')).toEqual(listAll(h.A).filter((p) => !p.endsWith('.canvas') && p !== 'outline.note'));
+        expect(fs.existsSync(path.join(m.A, 'files'))).toBe(false);
+        // Notes の host と MCP は同じ正典を呼ぶ（写しの手順を 2 つに持たない）
+        expect(fs.readFileSync(path.join(ROOT, 'src/shared/notes-message-handler.ts'), 'utf8')).toMatch(/noteCanvasPasteTarget\(fileManager, fp,/);
+        expect(fs.readFileSync(path.join(ROOT, 'agent-capability/server-src/src/tools-canvas.ts'), 'utf8')).toMatch(/noteCanvasPasteTarget\(openFm\(this\.env\.root\), this\.env\.canvasPath\)/);
+    });
+
+    test('MCW-AC-2: note の中を指す symlink のキャンバスは、画面の保存と同じく先の実体へ書く（symlink をふつうのファイルに置き換えない — 失敗した呼び出しも）。note の外を指すものは OUTSIDE_NOTES で何も書かない（キャンバス・.out・md — fractal_add・fractal_attach も。レビュー 10）', async () => {
+        const f = mkNote('symlink');
+        const alias = path.join(f.dir, 'alias.canvas');
+        fs.symlinkSync(f.canvasPath, alias);
+        const r = await ok('fractal_canvas', { path: alias, ops: [{ op: 'add', type: 'sticky', x: 0, y: 900, text: 'via alias' }] });
+        expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+        expect(readJson(f.canvasPath).items.some((x: any) => x.text === 'via alias')).toBe(true);
+        expect(r.contentHash).toBe(hashOf(f.canvasPath));
+        const before = fs.readFileSync(f.canvasPath, 'utf8');
+        await fail('fractal_canvas', { path: alias, ops: [{ op: 'add', type: 'sticky', x: 0, y: 0 }, { op: 'update', id: 'nope', text: 'x' }] });
+        expect(fs.readFileSync(f.canvasPath, 'utf8')).toBe(before);
+        expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+        const outside = path.join(fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'outside-'))), 'x.canvas');
+        put(outside, fixtureText());
+        const evil = path.join(f.dir, 'evil.canvas');
+        fs.symlinkSync(outside, evil);
+        expect(await fail('fractal_canvas', { path: evil, ops: [{ op: 'add', type: 'sticky', x: 0, y: 0 }] })).toMatchObject({ code: 'OUTSIDE_NOTES' });
+        expect(fs.readFileSync(outside, 'utf8')).toBe(fixtureText());
+        expect(fs.lstatSync(evil).isSymbolicLink()).toBe(true);
+        // ほかの tool も、note の外を指す symlink（.out・md）の先へは書かない（書く前の中身のまま・symlink のまま — OUTSIDE_NOTES）
+        const outsideOut = path.join(path.dirname(outside), 'plan.out');
+        put(outsideOut, JSON.stringify({ version: 1, title: '外', rootIds: ['o1'], nodes: { o1: { id: 'o1', parentId: null, children: [], text: '外のノード', tags: [], isPage: false, pageId: null, collapsed: false, checked: null, subtext: '', images: [], filePath: null } } }, null, 2));
+        const outsideMd = path.join(path.dirname(outside), 'memo.md');
+        put(outsideMd, '# 外の md\n');
+        const linkOut = path.join(f.dir, 'linked.out');
+        const linkMd = path.join(f.dir, 'linked.md');
+        fs.symlinkSync(outsideOut, linkOut);
+        fs.symlinkSync(outsideMd, linkMd);
+        const out0 = fs.readFileSync(outsideOut, 'utf8');
+        for (const [name, args] of [
+            ['fractal_add', { note: linkOut, text: '外へ' }],
+            ['fractal_attach', { targetMd: linkMd, images: [path.join(f.dir, 'images', 'ec2.svg')] }],
+            ['fractal_canvas', { create: 'md', md: linkMd, title: '外の図' }],
+        ] as Array<[string, object]>) {
+            expect(await fail(name, args), name).toMatchObject({ code: 'OUTSIDE_NOTES' });
+            expect(fs.readFileSync(outsideOut, 'utf8'), name).toBe(out0);
+            expect(fs.readFileSync(outsideMd, 'utf8'), name).toBe('# 外の md\n');
+            expect(fs.lstatSync(linkOut).isSymbolicLink() && fs.lstatSync(linkMd).isSymbolicLink(), name).toBe(true);
+        }
+    });
+
+    test('MCW-AC-2: 秘密の置き場（~/.ssh・~/.aws・.env など — symlink の先も・HTML / 取り込む md の中から参照したものも）のファイルは、fractal_canvas の place・fractal_attach・fractal_add の md の取り込みのどれも note に写さない（INVALID・reason: secret-path・何も書かない — レビュー 11）。秘密でないものは今までどおり', async () => {
+        const home = fakeHome('secret');
+        put(path.join(home, '.ssh', 'id_ed25519'), 'PRIVATE KEY');
+        put(path.join(home, '.ssh', 'avatar.png'), PNG);
+        put(path.join(home, '.ssh', 'notes.md'), '# 鍵のメモ\n');
+        put(path.join(home, '.aws', 'credentials'), '[default]\naws_secret_access_key=x\n');
+        put(path.join(home, 'project', '.env'), 'TOKEN=x');
+        put(path.join(home, 'project', '.env.local'), 'TOKEN=y');
+        const work = path.join(home, 'work');
+        put(path.join(work, 'avatar.png'), PNG);
+        fs.symlinkSync(path.join(home, '.aws', 'credentials'), path.join(work, 'creds.pdf'));   // 名前はふつう・先は ~/.aws
+        // ホームに置いた HTML・md が、そのフォルダの下の秘密の置き場を参照する
+        put(path.join(home, 'report.html'), '<html><body><img src=".ssh/avatar.png"></body></html>');
+        put(path.join(home, 'notes.md'), '# メモ\n\n![](.ssh/avatar.png)\n');
+        const f = mkNote('secret');
+        const { out } = addOut(f.dir);
+        const before = noteState(f.dir);
+        const x = await clientAt(home);
+        try {
+            const cases: Array<[string, object]> = [
+                ['fractal_canvas', { path: f.canvasPath, ops: [{ op: 'place', path: path.join(home, '.ssh', 'id_ed25519'), x: 0, y: 0 }] }],
+                ['fractal_canvas', { path: f.canvasPath, ops: [{ op: 'place', path: path.join(work, 'avatar.png'), x: 0, y: 0 }, { op: 'place', path: path.join(work, 'creds.pdf'), x: 0, y: 0 }] }],
+                ['fractal_canvas', { path: f.canvasPath, ops: [{ op: 'place', path: path.join(home, 'project', '.env'), x: 0, y: 0 }] }],
+                ['fractal_attach', { targetMd: f.md, files: [path.join(home, '.aws', 'credentials')] }],
+                ['fractal_attach', { targetMd: f.md, images: [path.join(home, '.ssh', 'avatar.png')] }],
+                ['fractal_attach', { note: out, files: [path.join(home, 'project', '.env.local')] }],
+                ['fractal_attach', { targetMd: f.md, files: [path.join(home, 'report.html')] }],
+                ['fractal_attach', { note: out, files: [path.join(home, 'report.html')] }],
+                ['fractal_add', { note: out, md: [path.join(home, '.ssh', 'notes.md')] }],
+                ['fractal_add', { note: out, md: [path.join(home, 'notes.md')] }],
+            ];
+            for (const [name, args] of cases) {
+                const r = await x.call(name, args);
+                const label = `${name} ${JSON.stringify(args).slice(0, 200)}`;
+                expect(r.isError, `${label} → ${r.text.slice(0, 300)}`).toBe(true);
+                expect(errOf(r), label).toMatchObject({ code: 'INVALID', reason: 'secret-path' });
+                expect(noteState(f.dir), label).toEqual(before);
+            }
+            const r = await x.call('fractal_attach', { targetMd: f.md, images: [path.join(work, 'avatar.png')] });
+            expect(r.isError, r.text.slice(0, 300)).toBe(false);
+        } finally { x.close(); }
+    });
+
+    test('MCW-AC-1: plugin の説明が直した振る舞いと合う — ops は create の台帳・.out・md も戻す・dryRun は contentHash を返さない・一番上の欄も strict・上限・画像は元の大きさから・resize の最小と丸め・秘密の置き場・symlink。フレームで囲む例はレイヤーを渡す（レビュー 12）', async () => {
+        const skill = fs.readFileSync(path.join(ROOT, 'agent-capability/plugin/skills/fractal/SKILL.md'), 'utf8');
+        const structure = fs.readFileSync(path.join(ROOT, 'agent-capability/plugin/skills/fractal/references/structure.md'), 'utf8');
+        const list = await c.request('tools/list');
+        const desc = (name: string) => list.result.tools.find((t: any) => t.name === name).description as string;
+        const canvas = desc('fractal_canvas');
+        for (const [where, t] of [['tool', canvas], ['structure.md', structure]] as Array<[string, string]>) {
+            expect(t, `${where}: create も戻す`).toMatch(/create の台帳・\.out・md も元に戻し|create のときは台帳（outline\.note）・\.out・md も書く前の中身に戻し/);
+            expect(t, `${where}: dryRun の contentHash`).toMatch(/`?contentHash`? は返さない/);
+            expect(t, `${where}: 一番上の欄も strict`).toMatch(/一番上の欄も綴りの違うもの/);
+            expect(t, `${where}: 上限`).toMatch(/1000 万/);
+            expect(t, `${where}: 画像の大きさ`).toMatch(/画像は元の大きさから画面と同じ決め方/);
+            expect(t, `${where}: resize の最小と丸め`).toMatch(/20 より小さくしない/);
+            expect(t, `${where}: 秘密の置き場`).toMatch(/秘密の置き場/);
+            expect(t, `${where}: symlink`).toMatch(/symlink のキャンバスは先の実体へ書く|画面の保存と同じく先の実体へ書く/);
+            expect(t, `${where}: フレームの例はレイヤーを渡す`).toMatch(/op:"add",type:"frame",x:-40,y:-60,w:720,h:240,text:"案",layer:/);
+        }
+        expect(desc('fractal_attach')).toMatch(/秘密の置き場/);
+        expect(desc('fractal_add')).toMatch(/秘密の置き場/);
+        expect(skill).toMatch(/\{op:"add",type:"frame",x,y,w,h,text:"名前",layer:/);
+        // 古い言い方（画像の既定 240 × 180 — 元の大きさから決めるようになった・失敗したらコピーしたファイルだけを片付ける）が残らない
+        for (const [where, t] of [['tool', canvas], ['structure.md', structure], ['SKILL.md', skill]] as Array<[string, string]>) {
+            expect(t, where).not.toMatch(/画像 240×180|画像は 240 × 180/);
+            expect(t, where).not.toMatch(/途中で失敗したらその操作でコピーしたファイルを片付ける/);
+        }
     });
 });
 

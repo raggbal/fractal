@@ -24,13 +24,13 @@ import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import paletteCjs from '../../../src/shared/notes-color-palette.js';
 // @ts-ignore — CJS（webview と共用）。In-App リンク（fractal://）の作り方・読み方
 import inAppLinkCjs from '../../../src/shared/inapp-link-utils.js';
-import { resolveCanvasPastePaths, listCanvasLinkCandidates, imageNaturalSize } from '../../../src/shared/notes-canvas-host';
-import type { CanvasPathLink } from '../../../src/shared/notes-canvas-host';
+import { resolveCanvasPastePaths, listCanvasLinkCandidates, imageNaturalSize, noteCanvasPasteTarget } from '../../../src/shared/notes-canvas-host';
+import type { CanvasPathLink, CanvasPasteImageTarget } from '../../../src/shared/notes-canvas-host';
 import { buildCanvasSubpageLink, createAttachedCanvasFileAt, createCanvasForMd } from '../../../src/shared/canvas-attachment';
 import { resolveFilesDir, resolveImagesDir, resolveMdFilesDir, resolveMdImagesDir } from '../../../src/shared/flat-layout';
 import { getRegisteredNotesProvider } from '../../../src/shared/note-references';
 import { NotesFileManager } from '../../../src/shared/notes-file-manager';
-import { ToolError, assertInside, atomicWriteFile, checkExpectedHash, hashOfBuffer, lockNote, requireAbs, requireFile, requireNoteRoot } from './guard';
+import { ToolError, assertInside, assertNotSecretPath, atomicWriteFile, checkExpectedHash, hashOfBuffer, lockNote, requireAbs, requireFile, requireNoteRoot } from './guard';
 import { MatchMode, loadOut, resolveNodeRef, saveOut } from './outdoc';
 import { findMdOwner, readStructure, resolveTreeItem } from './notes';
 import { MdPosition, insertBlock } from './md';
@@ -47,6 +47,18 @@ const PALETTE: string[] = ((paletteCjs as { NOTES_COLOR_PALETTE?: Array<{ name: 
 
 /** 1 回に受ける op の数の上限（2000 item のキャンバスで 1000 op でも数秒 — 上限は誤った大量の op で止まらないため） */
 export const MAX_CANVAS_OPS = 1000;
+/**
+ * 1 回の呼び出しの値の上限（2026-12-15 レビュー 7 — 画面で作れる大きさに合わせる。超えたら INVALID とわけを返して何も書かない）:
+ * 座標・ずらし（world px）は ±1000 万（倍率 10% の画面でも 1 画面は 2 万 px ほど。1e308 の移動で Infinity → JSON の null → 0 にしない）・
+ * 大きさは 100 万・文字（付箋などの text・アイコンの名前・クラスの区画・線のラベル）は 1 つの欄 10 万字・レイヤーの名前は 1000 字・
+ * 呼び出しの後の item・線の数は 2 万（copy の繰り返しで増える数 — 前からそれより多いキャンバスは、増やさなければ書ける）
+ */
+export const MAX_CANVAS_COORD = 10_000_000;
+export const MAX_CANVAS_SIZE = 1_000_000;
+export const MAX_CANVAS_TEXT = 100_000;
+export const MAX_CANVAS_NAME = 1000;
+export const MAX_CANVAS_ITEMS = 20_000;
+export const MAX_CANVAS_EDGES = 20_000;
 /** ref の名前（"$名前" で指す） */
 const REF_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -83,6 +95,7 @@ export async function toolCanvas(a: CanvasArgs): Promise<Json> {
         throw new ToolError('INVALID', 'path（今あるキャンバス）か create（新しく作る: "tree" / "node" / "md"）のどちらか 1 つを指定してください');
     }
     if (a.path !== undefined && !ops.length) { throw new ToolError('INVALID', 'ops が空です（何を変えるかを ops に並べてください）'); }
+    if (typeof a.title === 'string' && a.title.length > MAX_CANVAS_NAME) { throw new ToolError('INVALID', `title は ${MAX_CANVAS_NAME} 字までです（${a.title.length} 字）`, { max: MAX_CANVAS_NAME }); }
     if (ops.length > MAX_CANVAS_OPS) { throw new ToolError('INVALID', `ops は 1 回に ${MAX_CANVAS_OPS} 個までです（${ops.length} 個）`); }
     const refNames = new Set<string>();
     ops.forEach((op, i) => {
@@ -149,10 +162,16 @@ export async function toolCanvas(a: CanvasArgs): Promise<Json> {
         }
         const doc = parsed.canvas;
         const beforeDoc = CM.clone(doc);
-        const run = new CanvasOps(doc, { canvasPath: target, root: x.root, ctx });
+        const run = new CanvasOps(doc, { canvasPath: target, root: x.root, realRoot: root, ctx });
+        // 増やしてよい数（レビュー 7 — 前からそれより多いキャンバスは、増やさなければ書ける）
+        const capItems = Math.max(MAX_CANVAS_ITEMS, doc.items.length), capEdges = Math.max(MAX_CANVAS_EDGES, doc.edges.length);
         for (let i = 0; i < ops.length; i++) {
             try {
                 await run.apply(ops[i], i);
+                if (doc.items.length > capItems || doc.edges.length > capEdges) {
+                    throw new ToolError('INVALID', `item は ${capItems} 個・線は ${capEdges} 本までです（この op の後で item ${doc.items.length} 個・線 ${doc.edges.length} 本 — copy の繰り返しなど。キャンバスを分けてください）`,
+                        { items: doc.items.length, edges: doc.edges.length, maxItems: capItems, maxEdges: capEdges });
+                }
             } catch (e) {
                 throw opError(i, ops[i], e);
             }
@@ -161,14 +180,17 @@ export async function toolCanvas(a: CanvasArgs): Promise<Json> {
         if (text !== raw) { atomicWriteFile(target, text); }
         return {
             op: 'canvas', absPath: target, noteDir: x.root, canvasId: doc.id, title: doc.title, version: doc.version,
-            contentHash: hashOfBuffer(text),
+            // dryRun は写しの上の中身 — その hash は本物の expectedHash に使えない（使うと必ず CONFLICT — レビュー 5）ので返さない
+            ...(ctx.dryRun ? {} : { contentHash: hashOfBuffer(text) }),
             ...(createdInfo ? { canvasCreated: createdInfo } : {}),
             refs: run.refs,
             ...changedIds(beforeDoc, doc),
             results: run.results,
             ...(run.layerNotices.length ? { layerNotices: run.layerNotices } : {}),
             ...lockNote(lock),
-            hint: '続けて書くときは contentHash を expectedHash に。中身は fractal_get（absPath）で読める。',
+            hint: ctx.dryRun
+                ? 'dryRun — 書いていません（contentHash は返しません。新しい id も本番では別の値）。書くときは dryRun を外して同じ ops を送り、expectedHash には今の contentHash（fractal_get）を付ける。'
+                : '続けて書くときは contentHash を expectedHash に。中身は fractal_get（absPath）で読める。',
         };
     });
     return finish(out);
@@ -274,22 +296,29 @@ const ADD_TYPES = ['sticky', 'text', 'shape', 'frame', 'link'];
 const FRAME_STYLE_KEYS = ['corner', 'stroke', 'fill', 'lineStyle'];
 
 class CanvasOps {
-    readonly refs: Record<string, string> = {};
-    private readonly refKinds: Record<string, 'item' | 'edge' | 'layer'> = {};
+    // ref の名前 → id・種類（prototype の無い表 — "__proto__" などの名前も黙って消さない: 2026-12-15 レビュー 8）
+    readonly refs: Record<string, string> = Object.create(null);
+    private readonly refKinds: Record<string, 'item' | 'edge' | 'layer'> = Object.create(null);
     readonly results: Json[] = [];
     readonly layerNotices: Json[] = [];
     /** 今選んでいるレイヤー（画面の S.activeLayer / activeLayerChosen — 1 回の呼び出しの間だけ。正典 activeLayerIndex が書き換える） */
     private readonly layerState: { activeLayer: string | null; activeLayerChosen: boolean } = { activeLayer: null, activeLayerChosen: false };
+    /** note の直下のキャンバスか（Notes の画面と同じ写し先・台帳の戻し — noteCanvasPasteTarget）。ほかは VS Code のキャンバスのエディタと同じ */
+    private readonly inRoot: boolean;
     private readonly imageDir: string;
     private readonly fileDir: string;
 
+    /**
+     * env.root = 書く note（dryRun では写し）・env.realRoot = 本物の note（place で登録した note の canvas・添付を見分けるとき、dryRun でも本物の
+     * 台帳を数える）
+     */
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    constructor(private readonly doc: any, private readonly env: { canvasPath: string; root: string; ctx: WriteCtx }) {
+    constructor(private readonly doc: any, private readonly env: { canvasPath: string; root: string; realRoot: string; ctx: WriteCtx }) {
         // 画像・ファイルの置き場: note の直下のキャンバス = note の images/・files/（Notes の notesResolveCanvasPastePaths）、ほか = .out 単体の
         // 添付と同じ規則（VS Code のキャンバスのエディタ — canvasProvider の getImageDirPath / getFileDirPath）
-        const inRoot = path.resolve(path.dirname(env.canvasPath)) === path.resolve(env.root);
-        this.imageDir = inRoot ? resolveMdImagesDir(env.root) : resolveImagesDir(env.canvasPath);
-        this.fileDir = inRoot ? resolveMdFilesDir(env.root) : resolveFilesDir(env.canvasPath);
+        this.inRoot = path.resolve(path.dirname(env.canvasPath)) === path.resolve(env.root);
+        this.imageDir = this.inRoot ? resolveMdImagesDir(env.root) : resolveImagesDir(env.canvasPath);
+        this.fileDir = this.inRoot ? resolveMdFilesDir(env.root) : resolveFilesDir(env.canvasPath);
     }
 
     async apply(op: CanvasOp, i: number): Promise<void> {
@@ -431,7 +460,30 @@ class CanvasOps {
     private size(v: unknown, what: string): number {
         const n = Number(v);
         if (!Number.isFinite(n) || n <= 0) { throw new ToolError('INVALID', `${what} は 0 より大きい数にしてください（${JSON.stringify(v)}）`); }
+        if (n > MAX_CANVAS_SIZE) { throw new ToolError('INVALID', `${what} は ${MAX_CANVAS_SIZE} world px までです（${JSON.stringify(v)} — 画面で作れる大きさ）`, { max: MAX_CANVAS_SIZE }); }
         return n;
+    }
+
+    /** 座標・ずらし（world px — ±MAX_CANVAS_COORD。画面で作れる範囲 — レビュー 7） */
+    private coord(v: unknown, what: string): number {
+        const n = Number(v);
+        if (!Number.isFinite(n) || Math.abs(n) > MAX_CANVAS_COORD) {
+            throw new ToolError('INVALID', `${what} は -${MAX_CANVAS_COORD}〜${MAX_CANVAS_COORD} の数（world px）にしてください（${JSON.stringify(v)} — 画面で作れる範囲）`, { max: MAX_CANVAS_COORD });
+        }
+        return n;
+    }
+
+    /** 点 {x, y}（座標 — coord） */
+    private point(v: unknown, what: string): Pt {
+        const p = v as Pt;
+        return { x: this.coord(p && p.x, `${what}.x`), y: this.coord(p && p.y, `${what}.y`) };
+    }
+
+    /** 文字の欄（max 字まで — 付箋などの文字は MAX_CANVAS_TEXT・レイヤーの名前は MAX_CANVAS_NAME。レビュー 7） */
+    private text(v: unknown, what: string, max = MAX_CANVAS_TEXT): string {
+        const s = String(v);
+        if (s.length > max) { throw new ToolError('INVALID', `${what} は ${max} 字までです（${s.length} 字）`, { max, length: s.length }); }
+        return s;
     }
 
     /** リンクカードの link: In-App リンク（fractal://）だけ（正典 parseFractalLink で読めるもの。画面も fractal:// だけを開く — D6 / L-20261202-content-links-open-external） */
@@ -517,14 +569,14 @@ class CanvasOps {
         this.needType(op, 'target', fake, ['link']);
         for (const k of FRAME_STYLE_KEYS) { this.needType(op, k, fake, ['frame']); }
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const props: any = { x: Number(op.x), y: Number(op.y) };
+        const props: any = { x: this.coord(op.x, 'x'), y: this.coord(op.y, 'y') };
         if (op.w !== undefined) { props.w = this.size(op.w, 'w'); }
         if (op.h !== undefined) { props.h = this.size(op.h, 'h'); }
-        if (op.text !== undefined) { props.text = String(op.text); }
+        if (op.text !== undefined) { props.text = this.text(op.text, 'text'); }
         if (op.shape !== undefined) { props.shape = this.shape(op.shape); }
         if (op.attributes !== undefined || op.operations !== undefined) {
             if (type !== 'shape' || props.shape !== 'uml-class') { throw new ToolError('INVALID', 'attributes / operations は shape: "uml-class"（クラス）の区画です'); }
-            props.sections = [String(op.text ?? ''), String(op.attributes ?? ''), String(op.operations ?? '')];
+            props.sections = [String(op.text ?? ''), this.text(op.attributes ?? '', 'attributes'), this.text(op.operations ?? '', 'operations')];
         }
         if (op.color !== undefined) { props.color = this.color(op.color, 'color'); }
         if (type === 'frame') {
@@ -547,30 +599,36 @@ class CanvasOps {
      * place — 画面にファイルのパスを貼る・落とすのと同じ（正典 resolveCanvasPastePaths: 画像 → images/（20MB まで・中身が画像のもの）、ほかの
      * ファイル → files/（50MB まで）、登録した note の md・.out → リンクカード。フォルダ・FIFO・名前と違う種類の実体の symlink・登録した note の
      * キャンバス / ツリーの添付は置かない）→ その item を足す（画面の addImageItems / addFileCards / addLinkCards と同じ 1 歩 — 正典 placeItem）。
-     * 画像の大きさは画面と同じ正典 imageItemSize（元の大きさ — 写した画像の頭から読む: imageNaturalSize）
+     * 引数も画面の host と同じ（2026-12-15 レビュー 9）: 引く note はどのファイルでも「この note + 登録した note」（Notes の canvasNoteFolders —
+     * 別の note の canvas・添付を写さない）、note の直下のキャンバスの写し先と台帳の戻しは Notes と同じ正典 noteCanvasPasteTarget（台帳から外れた
+     * キャンバスは戻してから写す・戻せなければ写さない）。秘密の置き場（~/.ssh・.env など）のファイルは写さない（レビュー 11 — fractal_attach と同じ
+     * 関数）。画像の大きさは画面と同じ正典 imageItemSize（元の大きさ — 写した画像の頭から読む: imageNaturalSize）
      */
     private async place(op: CanvasOp, i: number): Promise<void> {
         const src = requireAbs(op.path, 'path');
         let st: fs.Stats;
         try { st = fs.statSync(src); } catch { throw new ToolError('NOT_FOUND', `ファイルが見つかりません: ${src}`, { path: src }); }
         if (!st.isFile()) { throw new ToolError('INVALID', `普通のファイルではないので置きません（フォルダ・FIFO など）: ${src}`, { path: src }); }
+        assertNotSecretPath(src, 'path');
         const ext = path.extname(src).toLowerCase();
         const linkish = ext === '.md' || ext === '.out';
-        // md・.out は登録した note から引く（画面の canvasNoteFolders と同じ — この note と登録簿）。dryRun の写しでは写しの note のパスで引く
-        let folders = [this.env.root];
-        if (linkish) {
-            const provider = getRegisteredNotesProvider();
-            let reg: string[] = [];
-            try { reg = provider ? Array.from(await provider()) : []; } catch { reg = []; }
-            folders = [this.env.root, ...reg.filter((f) => path.resolve(f) !== path.resolve(this.env.root))];
+        // 引く note: この note（dryRun では写し — md・.out はそのパスで引く）と、本物のこの note・登録した note（ほかのファイルは本物のパスの
+        // まま — 写しの画像・添付は中身の無いファイル）
+        const provider = getRegisteredNotesProvider();
+        let reg: string[] = [];
+        try { reg = provider ? Array.from(await provider()) : []; } catch { reg = []; }
+        const folders: string[] = [];
+        for (const f of [this.env.root, this.env.realRoot, ...reg]) {
+            if (!folders.some((x) => path.resolve(x) === path.resolve(f))) { folders.push(f); }
         }
         assertInside(this.env.root, this.imageDir, '画像の置き場');
         assertInside(this.env.root, this.fileDir, 'ファイルの置き場');
-        const [r]: CanvasPathLink[] = resolveCanvasPastePaths(folders, [linkish ? this.env.ctx.p(src) : src], {
-            canvasPath: this.env.canvasPath, imageDir: this.imageDir, fileDir: this.fileDir,
-        });
+        const target: CanvasPasteImageTarget = this.inRoot
+            ? noteCanvasPasteTarget(openFm(this.env.root), this.env.canvasPath)
+            : { canvasPath: this.env.canvasPath, imageDir: this.imageDir, fileDir: this.fileDir };
+        const [r]: CanvasPathLink[] = resolveCanvasPastePaths(folders, [linkish ? this.env.ctx.p(src) : src], target);
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const props: any = { x: Number(op.x), y: Number(op.y) };
+        const props: any = { x: this.coord(op.x, 'x'), y: this.coord(op.y, 'y') };
         if (op.w !== undefined) { props.w = this.size(op.w, 'w'); }
         if (op.h !== undefined) { props.h = this.size(op.h, 'h'); }
         let type: string;
@@ -588,9 +646,12 @@ class CanvasOps {
         } else if (r && r.fileSrc) {
             type = 'file'; props.src = r.fileSrc; props.name = r.fileName ?? path.basename(src); props.size = r.fileSize;
         } else if (r && (r.imageError || r.fileError)) {
+            const err = r.imageError || r.fileError;
             const why = r.imageError === 'too-large' ? '画像が大きすぎます（20MB まで）' : r.fileError === 'too-large' ? 'ファイルが大きすぎます（50MB まで）'
-                : (r.imageError || r.fileError) === 'read-failed' ? '読めませんでした' : '書けませんでした';
-            throw new ToolError(r.imageError === 'too-large' || r.fileError === 'too-large' ? 'INVALID' : 'FAILED', `${why}: ${src}`, { path: src, error: r.imageError || r.fileError });
+                : err === 'not-registered' ? 'このキャンバスは note の台帳に無く、戻せないので写しません（画面の貼り付けと同じ — 台帳を直してから）'
+                    : err === 'read-failed' ? '読めませんでした' : '書けませんでした';
+            const code = r.imageError === 'too-large' || r.fileError === 'too-large' || err === 'not-registered' ? 'INVALID' : 'FAILED';
+            throw new ToolError(code, `${why}: ${src}`, { path: src, error: err });
         } else {
             throw new ToolError('INVALID', `このファイルはキャンバスに置けません（名前と違う種類の実体を指す symlink・登録した note のキャンバス / ツリーの添付など — 画面の貼り付けでも文字になる）。キャンバス・添付へのリンクは add の type: "link" と target で: ${src}`, { path: src });
         }
@@ -621,9 +682,10 @@ class CanvasOps {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const patch: any = {};
         if (op.shape !== undefined) { patch.shape = this.shape(op.shape); }
-        if (op.text !== undefined) { patch.text = String(op.text); }
+        if (op.text !== undefined) { patch.text = this.text(op.text, 'text'); }
         if (op.color !== undefined && it.type !== 'frame') { patch.color = this.color(op.color, 'color'); }
-        if (op.label !== undefined) { patch.label = String(op.label); }
+        if (op.label !== undefined) { patch.label = this.text(op.label, 'label'); }
+        for (const k of ['attributes', 'operations']) { if (op[k] !== undefined) { this.text(op[k], k); } }
         if (op.link !== undefined) { patch.link = this.fractalLink(op.link); }
         if (op.target !== undefined) { patch.link = this.linkForTarget(op.target, op.match); }
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -674,11 +736,11 @@ class CanvasOps {
             if (op.dx !== undefined || op.dy !== undefined) { throw new ToolError('INVALID', 'move は dx・dy か x・y のどちらか（x・y は ids の 1 つめの左上の行き先）'); }
             if (ids.length < 1) { throw new ToolError('INVALID', 'x・y で動かすときは ids を 1 つ以上（1 つめの左上をそこへ — ほかは同じだけ動く）'); }
             const first = CM.findItem(this.doc, ids[0]);
-            dx = op.x !== undefined ? Number(op.x) - first.x : 0;
-            dy = op.y !== undefined ? Number(op.y) - first.y : 0;
+            dx = op.x !== undefined ? this.coord(this.coord(op.x, 'x') - first.x, 'x までの動き') : 0;
+            dy = op.y !== undefined ? this.coord(this.coord(op.y, 'y') - first.y, 'y までの動き') : 0;
         } else {
-            dx = Number(op.dx ?? 0);
-            dy = Number(op.dy ?? 0);
+            dx = this.coord(op.dx ?? 0, 'dx');
+            dy = this.coord(op.dy ?? 0, 'dy');
         }
         const mv = CM.moveSelection(this.doc, ids, eids, dx, dy);
         this.results.push({ op: 'move', index: i, dx, dy, items: mv.items, edges: mv.edges });
@@ -693,10 +755,12 @@ class CanvasOps {
         if (!CM.isKnownItemType(it.type)) { throw new ToolError('INVALID', `「${it.id}」はこの版が知らない種類の item なので大きさは変えません（move はできる）`); }
         if (op.x === undefined && op.y === undefined && op.w === undefined && op.h === undefined) { throw new ToolError('INVALID', 'resize には x・y・w・h のどれかが要ります'); }
         const box = {
-            x: op.x !== undefined ? Number(op.x) : it.x, y: op.y !== undefined ? Number(op.y) : it.y,
+            x: op.x !== undefined ? this.coord(op.x, 'x') : it.x, y: op.y !== undefined ? this.coord(op.y, 'y') : it.y,
             w: op.w !== undefined ? this.size(op.w, 'w') : it.w, h: op.h !== undefined ? this.size(op.h, 'h') : it.h,
         };
-        CM.resizeTo(this.doc, CM.beginResize(this.doc, it.id), box);
+        // 画面のハンドルで作れる箱に（正典 fitResizeBox — 最小の大きさ 20（元がもっと小さければ元の大きさ）・整数に丸める — 2026-12-15 レビュー 6）
+        const rs = CM.beginResize(this.doc, it.id);
+        CM.resizeTo(this.doc, rs, CM.fitResizeBox(rs.orig, box));
         const now = CM.findItem(this.doc, it.id);
         this.results.push({ op: 'resize', index: i, id: it.id, x: now.x, y: now.y, w: now.w, h: now.h });
     }
@@ -744,8 +808,8 @@ class CanvasOps {
         const eids = this.edgeIds(op.edges, 'edges');
         if (!ids.length && !eids.length) { throw new ToolError('INVALID', 'copy には ids（item）か edges（線）が要ります'); }
         const frag = CM.copyFragment(this.doc, ids, eids);
-        const dx = op.dx !== undefined ? Number(op.dx) : CM.PASTE_OFFSET;
-        const dy = op.dy !== undefined ? Number(op.dy) : CM.PASTE_OFFSET;
+        const dx = op.dx !== undefined ? this.coord(op.dx, 'dx') : CM.PASTE_OFFSET;
+        const dy = op.dy !== undefined ? this.coord(op.dy, 'dy') : CM.PASTE_OFFSET;
         this.chooseLayer(op.layer);
         const pasted: { edges?: string[] } = {};
         const newIds: string[] = this.step(() => CM.pasteFragment(this.doc, frag, dx, dy, pasted), i) || [];
@@ -771,7 +835,7 @@ class CanvasOps {
         if (n !== 1) { throw new ToolError('INVALID', `線の${w === 'from' ? '始点' : '終点'}は ${w}（item の id）・${w}Point（{x, y}）・${w}On（{edge, t} — 線に付く）のどれか 1 つです`); }
         if (anchor !== undefined && item === undefined) { throw new ToolError('INVALID', `${w}Anchor は item に付く端（${w}）の付く位置です`); }
         if (item !== undefined) { return { item: this.item(item, w).id, ...(anchor ? { anchor: { x: Number(anchor.x), y: Number(anchor.y) } } : {}) }; }
-        if (point !== undefined) { return { item: null, point: { x: Number(point.x), y: Number(point.y) } }; }
+        if (point !== undefined) { return { item: null, point: this.point(point, `${w}Point`) }; }
         const tg = this.edge(on.edge, `${w}On.edge`);
         return { item: null, on: { edge: tg.id, t: Number(on.t), ...(on.end ? { end: true } : {}) } };
     }
@@ -786,7 +850,7 @@ class CanvasOps {
                 out[k] = null;
                 continue;
             }
-            out[k] = k === 'color' ? this.color(op[k], 'color') : String(op[k]);
+            out[k] = k === 'color' ? this.color(op[k], 'color') : k === 'label' ? this.text(op[k], 'label') : String(op[k]);
         }
         return out;
     }
@@ -827,19 +891,23 @@ class CanvasOps {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         let end: any;
         if (op.item !== undefined) { end = { item: this.item(op.item, 'item').id, ...(op.anchor ? { anchor: { x: Number(op.anchor.x), y: Number(op.anchor.y) } } : {}) }; }
-        else if (op.point !== undefined) { end = { point: { x: Number(op.point.x), y: Number(op.point.y) } }; }
+        else if (op.point !== undefined) { end = { point: this.point(op.point, 'point') }; }
         else { end = { on: { edge: this.edge(op.on.edge, 'on.edge').id, t: Number(op.on.t), ...(op.on.end ? { end: true } : {}) } }; }
         const r = this.step(() => CM.setEdgeEnd(this.doc, e.id, which, end), i);
         if (!r) { throw new ToolError('INVALID', '線の端を付け替えられませんでした（もう片方の端と同じ item・自分の線・輪になる線・形の求められない線）'); }
         this.results.push({ op: 'set-end', index: i, id: e.id, which });
     }
 
-    /** bend — 画面の線の形（手動 / 自動 — setEdgesManual）と曲がり点（setEdgePoints — 手動の線だけ。点を渡すと手動にしてから） */
+    /**
+     * bend — 画面の線の形（手動 / 自動 — setEdgesManual）と曲がり点（setEdgePoints — 手動の線だけ。点を渡すと手動にしてから）。点は画面で
+     * ポインタで置くのと同じく整数に丸める（正典 roundPoint — 2026-12-15 レビュー 6）
+     */
     private async bend(op: CanvasOp, i: number): Promise<void> {
         const e = this.edge(op.id);
         if (op.manual === undefined && op.points === undefined) { throw new ToolError('INVALID', 'bend には manual か points が要ります'); }
         if (op.manual === false && op.points !== undefined) { throw new ToolError('INVALID', '曲がり点（points）は手動の線だけです（manual: false と一緒には使えない）'); }
         if (Array.isArray(op.points) && op.points.length > CM.MAX_BEND_POINTS) { throw new ToolError('INVALID', `曲がり点は ${CM.MAX_BEND_POINTS} 個までです`); }
+        const pts: Pt[] | undefined = Array.isArray(op.points) ? (op.points as Pt[]).map((p, k) => CM.roundPoint(this.point(p, `points[${k}]`))) : undefined;
         this.step(() => {
             if (op.manual === false) {
                 if (CM.isManualEdge(CM.findEdge(this.doc, e.id))) { CM.setEdgesManual(this.doc, [e.id], false); }
@@ -849,7 +917,7 @@ class CanvasOps {
                 const r = CM.setEdgesManual(this.doc, [e.id], true);
                 if (!r[0]) { throw new ToolError('INVALID', 'この線は手動にできません（曲がり点の欄がこの版の知らない形）'); }
             }
-            if (op.points !== undefined && !CM.setEdgePoints(this.doc, e.id, (op.points as Pt[]).map((p) => ({ x: Number(p.x), y: Number(p.y) })))) {
+            if (pts !== undefined && !CM.setEdgePoints(this.doc, e.id, pts)) {
                 throw new ToolError('INVALID', '曲がり点を書けませんでした（{x, y} の並び）');
             }
         }, i);
@@ -869,7 +937,7 @@ class CanvasOps {
 
     /** add-layer — 画面の一覧の「+」（今選んでいるレイヤーのすぐ手前に「Layer n」— 足したレイヤーを選ぶ = その後の op の既定のレイヤー） */
     private async addLayer(op: CanvasOp, i: number): Promise<void> {
-        const name = op.name !== undefined ? String(op.name).trim() : '';
+        const name = op.name !== undefined ? this.text(op.name, 'name', MAX_CANVAS_NAME).trim() : '';
         const above = op.above !== undefined ? this.layerId(op.above, 'above') : undefined;
         const l = this.step(() => CM.addLayerOnList(this.doc, this.layerState, { name, above }), i);
         this.setRef(op.ref, 'layer', l.id);
@@ -884,7 +952,7 @@ class CanvasOps {
         if (op.index !== undefined && (!Number.isInteger(op.index) || op.index < 0 || op.index >= n)) {
             throw new ToolError('INVALID', `index は 0（一番奥）〜 ${n - 1}（一番手前）の整数です: ${JSON.stringify(op.index)}`);
         }
-        const name = op.name !== undefined ? String(op.name).trim() : undefined;
+        const name = op.name !== undefined ? this.text(op.name, 'name', MAX_CANVAS_NAME).trim() : undefined;
         if (name !== undefined && !name) { throw new ToolError('INVALID', 'name が空です'); }
         // 目・鍵: 今選んでいるレイヤーのわざわざ選んだ印は先に外す（画面の toggleLayerVisible / Locked と同じ順 — 正典 releaseChosenLayer）
         if (op.visible !== undefined || op.locked !== undefined) { CM.releaseChosenLayer(this.doc, this.layerState, id); }

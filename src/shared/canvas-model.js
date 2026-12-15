@@ -4989,6 +4989,45 @@
     }
 
     /**
+     * 大きさを変えるときの最小の大きさ（world px — 画面の四隅のハンドルと同じ。元の大きさがもっと小さい形 — 同期バー・実行中の箱 — は元の大きさ
+     * まで: 20px に跳ねない）
+     */
+    var RESIZE_MIN_SIDE = 20;
+
+    /** orig（beginResize の始めた所の箱）から変えられる最小の大きさ { w, h }（RESIZE_MIN_SIDE — 元がもっと小さければ元の大きさ） */
+    function resizeMinSize(orig) {
+        return { w: Math.min(RESIZE_MIN_SIDE, orig.w), h: Math.min(RESIZE_MIN_SIDE, orig.h) };
+    }
+
+    /**
+     * 四隅のハンドルのドラッグの箱（canvas.js の resize — dir = 'n' / 's' / 'e' / 'w' の組・rdx, rdy = 押した所からの world の動き）: 動かす辺だけを
+     * 動かし（反対の辺はそのまま）、最小の大きさ（resizeMinSize）より小さくしない。整数に丸める（resizeTo に渡す箱）
+     */
+    function dragResizeBox(orig, dir, rdx, rdy) {
+        var mn = resizeMinSize(orig), d = String(dir || '');
+        var x = orig.x, y = orig.y, w = orig.w, h = orig.h;
+        if (d.indexOf('e') >= 0) { w = Math.max(mn.w, orig.w + rdx); }
+        if (d.indexOf('s') >= 0) { h = Math.max(mn.h, orig.h + rdy); }
+        if (d.indexOf('w') >= 0) { w = Math.max(mn.w, orig.w - rdx); x = orig.x + orig.w - w; }
+        if (d.indexOf('n') >= 0) { h = Math.max(mn.h, orig.h - rdy); y = orig.y + orig.h - h; }
+        return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+    }
+
+    /**
+     * 渡された箱（MCP の resize — x・y は左上・w・h は大きさ）を、画面のハンドルで作れる箱にする（2026-12-15 レビュー 6）: 最小の大きさ
+     * （resizeMinSize）より小さくせず、整数に丸める（左上はそのまま）。resizeTo に渡す
+     */
+    function fitResizeBox(orig, box) {
+        var mn = resizeMinSize(orig);
+        return { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(Math.max(mn.w, box.w)), h: Math.round(Math.max(mn.h, box.h)) };
+    }
+
+    /** world の点を、画面でポインタで置く点に（整数に丸める — 曲がり点を置く・動かす。Shift で揃えた点は画面がそのまま使う） */
+    function roundPoint(p) {
+        return { x: Math.round(num(p && p.x, 0)), y: Math.round(num(p && p.y, 0)) };
+    }
+
+    /**
      * 大きさを変える（canvas.js の四隅のハンドル・生存線の下の端のハンドルのドラッグ・MCP の resize）のを始める: 始めた所の箱（orig）、生存線なら
      * 付いた線の端の高さ（ends — lifelineEndOffsets。resizeLifeline に渡す）と一緒に動かす実行中の箱（acts — 選べるもの: pickableIds）、点線に付いた
      * 実行中の箱ならその生存線（lineOf — activationLifeline）、線に付いた端の様子（lineBase — captureLineEnds）。{ id, orig, ends, acts, lineOf,
@@ -5583,6 +5622,11 @@
         dragMoveTo: dragMoveTo,
         beginResize: beginResize,
         resizeTo: resizeTo,
+        RESIZE_MIN_SIDE: RESIZE_MIN_SIDE,
+        resizeMinSize: resizeMinSize,
+        dragResizeBox: dragResizeBox,
+        fitResizeBox: fitResizeBox,
+        roundPoint: roundPoint,
         zOrderTargetIds: zOrderTargetIds,
         zOrderChanges: zOrderChanges,
         applyZOrder: applyZOrder,

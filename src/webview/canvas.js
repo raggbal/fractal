@@ -7241,20 +7241,16 @@
             showSnapGuides(guides);
         } else if (d.mode === 'resize') {
             var rdx = (e.clientX - d.sx) / S.view.scale, rdy = (e.clientY - d.sy) / S.view.scale;
-            // 小さい形（同期バー・実行中の箱 — spec 20261207-1142-canvas-shapes-uml）は今の大きさより小さくしない範囲で（20px に跳ねない）
-            var o2 = d.orig, MINW = Math.min(20, o2.w), MINH = Math.min(20, o2.h);
-            var x = o2.x, y = o2.y, w = o2.w, h = o2.h;
-            if (d.dir.indexOf('e') >= 0) { w = Math.max(MINW, o2.w + rdx); }
-            if (d.dir.indexOf('s') >= 0) { h = Math.max(MINH, o2.h + rdy); }
-            if (d.dir.indexOf('w') >= 0) { w = Math.max(MINW, o2.w - rdx); x = o2.x + o2.w - w; }
-            if (d.dir.indexOf('n') >= 0) { h = Math.max(MINH, o2.h - rdy); y = o2.y + o2.h - h; }
+            // ハンドルの箱は正典 CanvasModel.dragResizeBox（動かす辺だけ・最小の大きさ 20 — 小さい形（同期バー・実行中の箱 — spec 20261207-1142-canvas-shapes-uml）
+            // は今の大きさより小さくしない範囲で（20px に跳ねない）・整数に丸める。MCP の resize も同じ最小の大きさと丸め — fitResizeBox）
+            var box = M.dragResizeBox(d.orig, d.dir, rdx, rdy);
             var one = {}; one[d.id] = true;
             // 正典 CanvasModel.resizeTo（spec 20261215-1541-mcp-canvas-write D1 — MCP の resize も同じ関数）: 生存線（D4）は点線の長さを 40〜20000px に
             // （上の端を動かすときは下の端をそのまま — keepBottom）、付いた線の端は world の同じ高さ・付いている実行中の箱は新しい点線の上（幅を変えて
             // 点線の x が動いても付いたまま）。点線に付いた実行中の箱（D4）は真ん中の x を点線のまま（幅は左右に同じだけ — 横にぶれても生存線から
             // 外れない。幅が変わらない間は x も元のまま）。spec 20261211-1333-canvas-line-to-line D3: 大きさを変えた item に付いた線の端が動いた — その線に
             // 付いた端を決め直す（変え始めたときから）
-            M.resizeTo(S.doc, d, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) }, { keepBottom: d.dir.indexOf('n') >= 0 });
+            M.resizeTo(S.doc, d, box, { keepBottom: d.dir.indexOf('n') >= 0 });
             if (d.ends) { (d.acts || []).forEach(function (aid) { one[aid] = true; }); }
             renderPositions(one);
         } else if (d.mode === 'connect') {
@@ -7551,7 +7547,7 @@
         // 「端・点…・端」の並び（0 = 始点の側の端・n + 1 = 終点の側の端）。足す点は区間 index（index と index + 1 の間）、動かす点は index + 1 番目
         var node = function (k) { return k <= 0 ? d.ends.from : (k > n ? d.ends.to : pts[k - 1]); };
         var prev = node(d.index), next = node(d.index + (d.kind === 'insert' ? 1 : 2));
-        var p = { x: Math.round(w.x), y: Math.round(w.y) };
+        var p = M.roundPoint(w);   // 整数の点（正典 — MCP の bend の点も同じ丸め）
         if (shift) {
             var a = snapAngleWorld(prev, w), b = snapAngleWorld(next, w);
             var da = a ? Math.hypot(a.x - w.x, a.y - w.y) : Infinity, db = b ? Math.hypot(b.x - w.x, b.y - w.y) : Infinity;

@@ -48,7 +48,7 @@ import {
     resolveCanvasLinks, resolveCanvasPastePaths, resolveCanvasLinkTargetPath, saveCanvasImageFile,
     saveCanvasFileData, resolveCanvasFileSrc, resolveCanvasFiles, listCanvasLinkCandidates,
     CanvasPasteImageTarget, CanvasPathLink, CanvasLinkCandidate, readCanvasExportImages,
-    resolveCanvasFileLinkPath, resolveCanvasPageLinkPath,
+    resolveCanvasFileLinkPath, resolveCanvasPageLinkPath, noteCanvasPasteTarget,
 } from './notes-canvas-host';
 // spec 20261208-1211-canvas-selection-image: 選んだもの・全体の画像のコピー / 保存・PDF として保存（spec 20261213-2155-canvas-export-whole —
 // VS Code 単体の canvas と同じ関数）
@@ -2164,19 +2164,12 @@ export async function handleNotesMessage(
             let restored = false;
             let unregistered = false;
             // 画像を写すのは開いている canvas の宛先だけ。台帳に無くても note の直下に実体があれば戻して続ける
-            //（notesSaveCanvasImage と同じ — ensureCanvasRegistered。画像の行が無ければ呼ばない = 台帳を触らない）
-            const images: CanvasPasteImageTarget | null = isCanvasFilePath(fp) ? {
-                canvasPath: fp,
-                imageDir: fileManager.getMdImagesDirPath(),
-                // spec 20261207-0011-canvas-round2 D1: 画像でないファイルは note の files/ へ写してファイルのカード（ツリーの添付と同じ置き場）
-                fileDir: fileManager.getMdFilesDirPath(),
-                prepare: () => {
-                    const reg = fileManager.ensureCanvasRegistered(fp);
-                    restored = reg === 'restored';
-                    unregistered = !reg;
-                    return !!reg;
-                },
-            } : null;
+            //（notesSaveCanvasImage と同じ — ensureCanvasRegistered。画像の行が無ければ呼ばない = 台帳を触らない）。
+            // spec 20261207-0011-canvas-round2 D1: 画像でないファイルは note の files/ へ写してファイルのカード（ツリーの添付と同じ置き場）。
+            // 写し先は正典 noteCanvasPasteTarget（MCP の fractal_canvas の place も同じ関数・同じ引数 — 2026-12-15 レビュー 9）
+            const images: CanvasPasteImageTarget | null = isCanvasFilePath(fp)
+                ? noteCanvasPasteTarget(fileManager, fp, (reg) => { restored = reg === 'restored'; unregistered = !reg; })
+                : null;
             let results: CanvasPathLink[] = [];
             try {
                 results = resolveCanvasPastePaths(canvasNoteFolders(fileManager, platform), paths, images);

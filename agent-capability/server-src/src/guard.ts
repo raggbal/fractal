@@ -3,11 +3,18 @@
  *
  * - ToolError: 機械可読な code（CONFLICT / AMBIGUOUS / NOT_FOUND / OUTSIDE_NOTES / INVALID / TRASH_UNAVAILABLE、キャンバスの LOCKED / READ_ONLY）付きの失敗
  * - contentHash: get / resolve が返し、書き込み系が expectedHash で受ける楽観ロックの値
- * - 書き込みは tmp + rename（withAtomicWrites で正典 src/shared の fs.writeFileSync も同じにする）
+ * - 書き込みは tmp + rename（withAtomicWrites で正典 src/shared の fs.writeFileSync も同じにする）。symlink は先の実体へ書く（symlink を
+ *   ふつうのファイルに置き換えない — 画面の保存と同じ。2026-12-15 レビュー 10）。'wx'（あれば失敗）の書き込みは、置き換えずに新しく作る
+ *   ときだけ書く（同じ名前を取られていたら上書きしない — レビュー 2）
+ * - 書いたものは WriteJournal に記録し、失敗したら戻す（前からあったファイルは書く前の中身へ・この操作が作ったファイル / フォルダは消す・
+ *   動かしたものは元の所へ。記録に無いもの — 同じ時に画面・同期が作った・変えたファイル — には触らない。レビュー 1 / 2）
  * - 書き込み先は Notes フォルダ（outline.note のあるフォルダ）の中だけ
  * - 書き込みは 1 本ずつ（mutex）
+ * - 秘密の置き場（鍵・クラウドの認証・.env）のファイルは note に写さない（fractal_attach・fractal_add の取り込み・fractal_canvas の place の
+ *   共通 — secretPathReason。レビュー 11）
  */
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -58,54 +65,307 @@ export function lockNote(lock: 'checked' | 'none'): Record<string, unknown> {
         : { lock: 'none', lockWarning: 'expectedHash 無しで書きました（ロック無し）。読んでから書くまでに Fractal 側で変わっていても検出できません。次からは fractal_get / fractal_resolve の contentHash を expectedHash に付けてください。' };
 }
 
-// ─── atomic write ───────────────────────────────────
+// ─── atomic write・書き込みの記録 ─────────────────────
+
+const fsCjs = createRequire(import.meta.url)('fs') as typeof fs;
+/** 差し替える前の fs の関数（記録・戻す・tmp + rename の中身はこれで — 記録に二重に載せない） */
+const orig = {
+    writeFileSync: fsCjs.writeFileSync,
+    renameSync: fsCjs.renameSync,
+    copyFileSync: fsCjs.copyFileSync,
+    mkdirSync: fsCjs.mkdirSync,
+    unlinkSync: fsCjs.unlinkSync,
+    rmSync: fsCjs.rmSync,
+    linkSync: fsCjs.linkSync,
+    rmdirSync: fsCjs.rmdirSync,
+};
 
 let tmpSeq = 0;
 function tmpPathFor(absPath: string): string {
     return path.join(path.dirname(absPath), `.${path.basename(absPath)}.fractal-tmp-${process.pid}-${Date.now().toString(36)}-${(tmpSeq++).toString(36)}`);
 }
 
-/** tmp に書いてから rename（同じ dir なので原子的に置き換わる。途中で落ちても元ファイルは壊れない） */
-export function atomicWriteFile(absPath: string, data: string | Uint8Array, encoding: BufferEncoding = 'utf8'): void {
-    const tmp = tmpPathFor(absPath);
+/** withAtomicWrites の間の書いてよい所（runWrite の Notes フォルダ — symlink の先がこの外なら書かない）。null = 見ない */
+let activeRoots: string[] | null = null;
+
+/**
+ * 書く先（2026-12-15 レビュー 10）: symlink なら先の実体（画面の保存の fs.writeFileSync と同じく symlink の先へ書く — tmp + rename で symlink を
+ * ふつうのファイルに置き換えない。先が無い symlink はその指す所）。ほかはそのまま。withAtomicWrites の間は、先が Notes フォルダ（roots）の外の
+ * symlink には書かない（OUTSIDE_NOTES — 台帳・.out・md が外のファイルを指していても、MCP は Notes フォルダの外へ書かない）
+ */
+export function writeTarget(p: string): string {
+    const abs = path.resolve(p);
+    let lst: fs.Stats;
+    try { lst = fs.lstatSync(abs); } catch { return abs; }
+    if (!lst.isSymbolicLink()) { return abs; }
+    let target: string;
+    try { target = fs.realpathSync(abs); } catch {
+        try { target = path.resolve(path.dirname(abs), fs.readlinkSync(abs)); } catch { return abs; }
+    }
+    if (activeRoots && !activeRoots.some((r) => isInside(r, target))) {
+        throw new ToolError('OUTSIDE_NOTES',
+            `${abs} は Notes フォルダの外（${target}）を指す symlink なので書きません（symlink の先へ書くのは Notes フォルダの中を指すときだけ）`,
+            { absPath: abs, target });
+    }
+    return target;
+}
+
+/** p のふつうのファイルの今の中身（無い・ふつうのファイルでないは null） */
+function contentOf(p: string): Buffer | null {
+    try { return fs.lstatSync(p).isFile() ? fs.readFileSync(p) : null; } catch { return null; }
+}
+
+/** target へ tmp に書いてから rename（同じ dir なので原子的に置き換わる。途中で落ちても元ファイルは壊れない） */
+function tmpRename(target: string, data: any, options?: any): void {
+    const tmp = tmpPathFor(target);
     try {
-        if (typeof data === 'string') { fs.writeFileSync(tmp, data, encoding); } else { fs.writeFileSync(tmp, data); }
-        fs.renameSync(tmp, absPath);
+        orig.writeFileSync(tmp, data, options);
+        orig.renameSync(tmp, target);
     } catch (e) {
-        try { fs.unlinkSync(tmp); } catch { /* 無い */ }
+        try { orig.unlinkSync(tmp); } catch { /* 無い */ }
         throw e;
     }
 }
 
-const fsCjs = createRequire(import.meta.url)('fs') as typeof fs;
-const origWriteFileSync = fsCjs.writeFileSync;
+/**
+ * 'wx'（あれば失敗）の書き込み（2026-12-15 レビュー 2）: 中身を tmp に書き、target が無いときだけ hard link で作る（あれば EEXIST — 同じ名前を
+ * 取られていたら置き換えない。作るのは中身を書き終えたファイル — 途中の中身を見せない）。hard link を作れない所（FAT・一部のネットワークの
+ * ドライブ）はそのまま 'wx' で書く（あれば EEXIST）
+ */
+function exclusiveWrite(target: string, data: any, options?: any): void {
+    const tmp = tmpPathFor(target);
+    try {
+        orig.writeFileSync(tmp, data, options);
+        try {
+            orig.linkSync(tmp, target);
+        } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'EEXIST') { throw e; }
+            orig.writeFileSync(target, data, options);
+        }
+    } finally {
+        try { orig.unlinkSync(tmp); } catch { /* 無い */ }
+    }
+}
 
 /**
- * fn の間だけ、プロセス内の fs.writeFileSync を「tmp に書いてから rename」に差し替える。
- * 正典（src/shared の NotesFileManager / notes-ops-core）は fs.writeFileSync で直接書いているので、
- * MCP から呼ぶときもここを通せば同じ原子性になる（正典の関数は変えない = 拡張機能の挙動は不変）。
- * 文字列パスへの書き込みだけを対象にする（fd 等はそのまま）。
+ * パスの今の印（無ければ null）: ファイルは inode・大きさ・更新時刻（同じなら、書いた後に誰も書いていない）、フォルダは inode だけ（中に足す・
+ * 消すと更新時刻が変わる — 同じ操作が中に書いたぶんで「ほかが変えた」としない）
  */
-export async function withAtomicWrites<T>(fn: () => Promise<T> | T): Promise<T> {
-    const patched = function (file: fs.PathOrFileDescriptor, data: any, options?: any): void {
-        if (typeof file !== 'string') { return origWriteFileSync(file, data, options); }
-        const tmp = tmpPathFor(file);
-        try {
-            origWriteFileSync(tmp, data, options);
-            fsCjs.renameSync(tmp, file);
-        } catch (e) {
-            try { fsCjs.unlinkSync(tmp); } catch { /* 無い */ }
-            throw e;
+type Mark = { ino: number; dir: boolean; size: number; mtimeMs: number } | null;
+function markOf(p: string): Mark {
+    try {
+        const s = fs.lstatSync(p);
+        return { ino: s.ino, dir: s.isDirectory(), size: s.size, mtimeMs: s.mtimeMs };
+    } catch { return null; }
+}
+function sameMark(a: Mark, b: Mark): boolean {
+    if (!a || !b) { return a === b; }
+    return a.ino === b.ino && a.dir === b.dir && (a.dir || (a.size === b.size && a.mtimeMs === b.mtimeMs));
+}
+
+type JournalStep =
+    | { k: 'write'; p: string; prev: Buffer | null; after: Mark }  // prev = 書く前の中身（null = 無かった — この操作が作った）・after = 書いた後の印
+    | { k: 'rename'; from: string; to: string; toPrev: Buffer | null; after: Mark }
+    | { k: 'mkdir'; p: string }                                    // この操作が作ったフォルダ
+    | { k: 'remove'; p: string; prev: Buffer };                   // 消したふつうのファイルとその中身
+
+/**
+ * 1 回の書き込み（runWrite）の記録（2026-12-15 レビュー 1 / 2）: 書いた・動かした・作った・消したものを順に覚え、失敗したら逆の順に戻す —
+ * 前からあったファイルは書く前の中身へ・この操作が作ったファイル / フォルダは消す・動かしたものは元の所へ・消したものは書き直す。戻すのは
+ * この記録にあるもので、この操作が書いたままのものだけ（同じ時にほかの所 — 画面の保存・貼った画像・同期 — が作った・変えたファイルには
+ * 触らない。書いた後にほかが書き換えた・消した・同じ名前で作ったものも、そのままにして rollback() の返り値で知らせる）。OS のゴミ箱へ
+ * 移したものは戻せない（ゴミ箱に残る）
+ */
+export class WriteJournal {
+    private readonly steps: JournalStep[] = [];
+    /** p に書いた直後に呼ぶ（prev = 書く前の中身・無かったら null） */
+    wrote(p: string, prev: Buffer | null): void { this.steps.push({ k: 'write', p, prev, after: markOf(p) }); }
+    /** from を to へ動かした直後に呼ぶ（toPrev = 動かす前に to にあったふつうのファイルの中身） */
+    renamed(from: string, to: string, toPrev: Buffer | null): void { this.steps.push({ k: 'rename', from, to, toPrev, after: markOf(to) }); }
+    madeDir(p: string): void { this.steps.push({ k: 'mkdir', p }); }
+    removed(p: string, prev: Buffer): void { this.steps.push({ k: 'remove', p, prev }); }
+    /** 逆の順に戻す。戻さなかった・戻せなかったものの説明（パスとわけ）を返す */
+    rollback(): string[] {
+        const failed: string[] = [];
+        // 戻しの間にこちらがしたことの後の印（同じパスのもっと前の記録は、これと比べる）・ほかが変えていたパス（もっと前の記録も戻さない）
+        const now = new Map<string, Mark>();
+        const foreign = new Set<string>();
+        const expected = (p: string, after: Mark): Mark => (now.has(p) ? now.get(p) as Mark : after);
+        const leave = (p: string, why: string) => { foreign.add(p); failed.push(`${p}: ${why}`); };
+        for (let i = this.steps.length - 1; i >= 0; i--) {
+            const s = this.steps[i];
+            const p = s.k === 'rename' ? s.to : s.p;
+            if (foreign.has(p)) { continue; }
+            try {
+                if (s.k === 'write') {
+                    const cur = markOf(s.p);
+                    if (s.prev === null && cur === null) { now.set(s.p, null); continue; }   // 作ったものがもう無い — 戻す物は無い
+                    if (!sameMark(cur, expected(s.p, s.after))) { leave(s.p, '書いた後にほかで変わった・消えたので戻しません'); continue; }
+                    if (s.prev === null) { orig.unlinkSync(s.p); } else { tmpRename(s.p, s.prev); }
+                    now.set(s.p, markOf(s.p));
+                } else if (s.k === 'rename') {
+                    if (!sameMark(markOf(s.to), expected(s.to, s.after))) { leave(s.to, '動かした後にほかで変わった・消えたので戻しません'); continue; }
+                    if (markOf(s.from) !== null) { leave(s.to, `元の所（${s.from}）にもう別のものがあるので戻しません`); continue; }
+                    orig.renameSync(s.to, s.from);
+                    now.set(s.from, markOf(s.from));
+                    if (s.toPrev !== null) { tmpRename(s.to, s.toPrev); }
+                    now.set(s.to, markOf(s.to));
+                } else if (s.k === 'mkdir') {
+                    if (markOf(s.p)?.dir && fs.readdirSync(s.p).length === 0) { orig.rmdirSync(s.p); }   // 中に何か（ほかのもの）があれば残す
+                } else {
+                    const cur = markOf(s.p);
+                    if (cur !== null && !sameMark(cur, expected(s.p, null))) { leave(s.p, '消した後に同じ名前でほかが作ったので戻しません'); continue; }
+                    tmpRename(s.p, s.prev);
+                    now.set(s.p, markOf(s.p));
+                }
+            } catch (e) {
+                leave(p, String((e as Error)?.message || e));
+            }
         }
+        this.steps.length = 0;
+        return failed;
+    }
+}
+
+/** withAtomicWrites の間の記録（atomicWriteFile も載せる） */
+let activeJournal: WriteJournal | null = null;
+
+/**
+ * tmp に書いてから rename（同じ dir なので原子的に置き換わる。途中で落ちても元ファイルは壊れない）。symlink は先の実体へ書く（writeTarget）。
+ * withAtomicWrites の間は記録に載せる（失敗したら書く前の中身へ戻す）
+ */
+export function atomicWriteFile(absPath: string, data: string | Uint8Array, encoding: BufferEncoding = 'utf8'): void {
+    const target = writeTarget(absPath);
+    const prev = activeJournal ? contentOf(target) : null;
+    tmpRename(target, data, typeof data === 'string' ? encoding : undefined);
+    if (activeJournal) { activeJournal.wrote(target, prev); }
+}
+
+/**
+ * fn の間だけ、プロセス内の fs の書き込み（writeFileSync・renameSync・copyFileSync・mkdirSync・unlinkSync・rmSync）を差し替える:
+ * writeFileSync は「tmp に書いてから rename」（正典 src/shared の NotesFileManager / notes-ops-core は fs.writeFileSync で直接書いているので、
+ * MCP から呼ぶときもここを通せば同じ原子性になる — 正典の関数は変えない = 拡張機能の挙動は不変）・symlink は先の実体へ・'wx' は置き換えずに
+ * 新しく作るときだけ・'a' はそのまま足す。どれも journal に記録する（runWrite が失敗したら戻す）。文字列パスへの書き込みだけを対象にする
+ * （fd 等はそのまま）
+ */
+export async function withAtomicWrites<T>(fn: () => Promise<T> | T, journal: WriteJournal = new WriteJournal(), roots?: string[]): Promise<T> {
+    const j = journal;
+    const flagOf = (options: any): string => (options && typeof options === 'object' && typeof options.flag === 'string' ? options.flag : 'w');
+    const writeFileSync = function (file: fs.PathOrFileDescriptor, data: any, options?: any): void {
+        if (typeof file !== 'string') { return orig.writeFileSync(file, data, options); }
+        const flag = flagOf(options);
+        if (flag.includes('x')) {
+            const target = path.resolve(file);   // あるもの（symlink も）は EEXIST — 先をたどらない
+            exclusiveWrite(target, data, options);
+            j.wrote(target, null);
+            return;
+        }
+        const target = writeTarget(file);
+        const prev = contentOf(target);
+        if (flag.includes('a')) { orig.writeFileSync(target, data, options); } else { tmpRename(target, data, options); }
+        j.wrote(target, prev);
     } as typeof fs.writeFileSync;
-    fsCjs.writeFileSync = patched;
-    syncBuiltinESMExports();
+    const renameSync = function (from: fs.PathLike, to: fs.PathLike): void {
+        if (typeof from !== 'string' || typeof to !== 'string') { return orig.renameSync(from, to); }
+        const a = path.resolve(from), b = path.resolve(to);
+        const toPrev = contentOf(b);
+        orig.renameSync(a, b);
+        j.renamed(a, b, toPrev);
+    } as typeof fs.renameSync;
+    const copyFileSync = function (src: fs.PathLike, dest: fs.PathLike, mode?: number): void {
+        if (typeof dest !== 'string') { return orig.copyFileSync(src, dest, mode); }
+        const excl = typeof mode === 'number' && (mode & fs.constants.COPYFILE_EXCL) !== 0;
+        const target = excl ? path.resolve(dest) : writeTarget(dest);   // あれば失敗（EXCL）は symlink もそのまま EEXIST
+        const prev = excl ? null : contentOf(target);
+        orig.copyFileSync(src, target, mode);
+        j.wrote(target, prev);
+    } as typeof fs.copyFileSync;
+    const mkdirSync = function (p: fs.PathLike, options?: any): string | undefined {
+        if (typeof p !== 'string') { return orig.mkdirSync(p, options); }
+        const missing: string[] = [];
+        for (let d = path.resolve(p); !fs.existsSync(d); d = path.dirname(d)) {
+            missing.push(d);
+            if (path.dirname(d) === d) { break; }
+        }
+        const r = orig.mkdirSync(p, options);
+        for (const d of missing.reverse()) { if (fs.existsSync(d)) { j.madeDir(d); } }
+        return r;
+    } as typeof fs.mkdirSync;
+    const unlinkSync = function (p: fs.PathLike): void {
+        if (typeof p !== 'string') { return orig.unlinkSync(p); }
+        const a = path.resolve(p), prev = contentOf(a);
+        orig.unlinkSync(p);
+        if (prev) { j.removed(a, prev); }
+    } as typeof fs.unlinkSync;
+    const rmSync = function (p: fs.PathLike, options?: fs.RmOptions): void {
+        if (typeof p !== 'string') { return orig.rmSync(p, options); }
+        const a = path.resolve(p), prev = contentOf(a);   // フォルダは記録しない（中身ごとは戻さない）
+        orig.rmSync(p, options);
+        if (prev && !fs.existsSync(a)) { j.removed(a, prev); }
+    } as typeof fs.rmSync;
+    const put = (o: Partial<Record<keyof typeof orig, unknown>>) => {
+        Object.assign(fsCjs, o);
+        syncBuiltinESMExports();
+    };
+    put({ writeFileSync, renameSync, copyFileSync, mkdirSync, unlinkSync, rmSync });
+    const prevJournal = activeJournal, prevRoots = activeRoots;
+    activeJournal = j;
+    activeRoots = roots ? roots.map((r) => path.resolve(r)) : null;
     try {
         return await fn();
     } finally {
-        fsCjs.writeFileSync = origWriteFileSync;
-        syncBuiltinESMExports();
+        activeJournal = prevJournal;
+        activeRoots = prevRoots;
+        put({ writeFileSync: orig.writeFileSync, renameSync: orig.renameSync, copyFileSync: orig.copyFileSync, mkdirSync: orig.mkdirSync, unlinkSync: orig.unlinkSync, rmSync: orig.rmSync });
     }
+}
+
+// ─── 秘密の置き場（2026-12-15 レビュー 11）───────────
+
+/** ホームの下の秘密の置き場のフォルダ（鍵・クラウドの認証・パスワードの保管） */
+const SECRET_HOME_DIRS = ['.ssh', '.aws', '.gnupg', '.config/gcloud', '.kube', 'Library/Keychains', '.azure', '.docker', '.password-store', '.config/gh'];
+/** ホームの直下の認証のファイル */
+const SECRET_HOME_FILES = ['.netrc', '.git-credentials', '.npmrc', '.pypirc', '.pgpass', '.vault-token'];
+/** どこにあっても秘密のファイルの名前（.env・.env.local など・direnv の .envrc・SSH の鍵の既定の名前） */
+const SECRET_NAME_RE = /^(?:\.env(?:\..*)?|\.envrc|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?)$/i;
+
+/** 名前の比べ方（macOS・Windows は大文字小文字を区別しない） */
+function foldSecret(p: string): string {
+    return process.platform === 'darwin' || process.platform === 'win32' ? p.normalize('NFC').toLowerCase() : p;
+}
+
+/**
+ * abs（note に写すファイル — fractal_attach の images / files・fractal_add の md の取り込み・fractal_canvas の place）が秘密の置き場のものなら、
+ * そのわけ（`~/.ssh` / `.env` など）。パスそのものと symlink の先の両方を見る（avatar.png → ~/.ssh/id_rsa も）。違えば null。AI への
+ * 頼みに紛れた指示（prompt injection）で秘密のファイルを note に写させ、ノートの同期・共有に乗せないため
+ */
+export function secretPathReason(abs: string): string | null {
+    const cands = new Set<string>([path.resolve(abs)]);
+    try { cands.add(fs.realpathSync(abs)); } catch { /* 無い */ }
+    const homes = new Set<string>([path.resolve(os.homedir())]);
+    try { homes.add(fs.realpathSync(os.homedir())); } catch { /* 無い */ }
+    for (const c of cands) {
+        const base = path.basename(c);
+        if (SECRET_NAME_RE.test(base)) { return base.toLowerCase().startsWith('id_') ? 'SSH の鍵（id_*）' : base; }
+        for (const h of homes) {
+            const rel = path.relative(foldSecret(h), foldSecret(c)).split(path.sep).join('/');
+            if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) { continue; }
+            const dir = SECRET_HOME_DIRS.find((d) => rel === foldSecret(d) || rel.startsWith(`${foldSecret(d)}/`));
+            if (dir) { return `~/${dir}`; }
+            const file = SECRET_HOME_FILES.find((f) => rel === foldSecret(f));
+            if (file) { return `~/${file}`; }
+        }
+    }
+    return null;
+}
+
+/** secretPathReason に当たれば INVALID（わけ付き — 書く前に断る） */
+export function assertNotSecretPath(abs: string, what: string): void {
+    const reason = secretPathReason(abs);
+    if (!reason) { return; }
+    throw new ToolError('INVALID',
+        `${what}（${abs}）は秘密の置き場（${reason} — 鍵・クラウドの認証・.env など）のファイルなので note に写しません。写すと note の同期・共有に乗ります。本当に入れるなら、ユーザーが Fractal の画面から自分で添付してください`,
+        { path: abs, reason: 'secret-path', secret: reason });
 }
 
 // ─── 書き込みの直列化 ────────────────────────────────

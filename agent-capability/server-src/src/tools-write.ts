@@ -32,7 +32,7 @@ import { HtmlTransferResult, htmlDestForNote, isHtmlFileName } from '../../../sr
 import { resolveImagesDirForMd, resolveFilesDirForMd } from '../../../src/shared/flat-layout';
 import { extractFirstH1 } from '../../../src/shared/md-h1-utils';
 import {
-    ToolError, assertInside, atomicWriteFile, checkExpectedHash, lockNote, requireAbs, requireDir, requireFile, requireNoteRoot,
+    ToolError, assertInside, assertNotSecretPath, atomicWriteFile, checkExpectedHash, lockNote, requireAbs, requireDir, requireFile, requireNoteRoot,
 } from './guard';
 import {
     MatchMode, OutNode, Position, addNodeAt, filesDirOf, imagesDirOf, loadOut, moveNodeTo, pagePathOf, pagesDirOf,
@@ -113,6 +113,8 @@ function requireSources(list: string[] | undefined, what: string, kind: 'image' 
     for (const p of list || []) {
         const abs = requireAbs(p, what);
         requireFile(abs, what);
+        // 秘密の置き場（~/.ssh・~/.aws・.env など — symlink の先も）のファイルは note に写さない（fractal_canvas の place と同じ関数 — 2026-12-15 レビュー 11）
+        assertNotSecretPath(abs, what);
         if (kind === 'image' && !IMAGE_EXT.has(path.extname(abs).toLowerCase())) {
             throw new ToolError('INVALID', `${what} は画像ファイル（${[...IMAGE_EXT].join(' ')}）にしてください: ${abs}。画像以外は files で添付します。`);
         }
@@ -120,6 +122,14 @@ function requireSources(list: string[] | undefined, what: string, kind: 'image' 
         out.push(abs);
     }
     return out;
+}
+
+/**
+ * 正典が HTML・md の中の参照から写したもの（copied — 元の絶対パス）に秘密の置き場のファイルがあれば断る（INVALID — 写したものは runWrite が
+ * 記録から消す）。じかに渡したファイル（requireSources・expandMd）と同じ関数（2026-12-15 レビュー 11: HTML・md から指したファイルも同じに）
+ */
+function assertNoSecretCopied(copied: readonly string[] | null | undefined, from: string): void {
+    for (const p of copied || []) { assertNotSecretPath(p, `${path.basename(from)} の中から参照したファイル`); }
 }
 
 /** "-" 区切りなど一括指定（ディレクトリ/*.md）を展開する（旧 fractal-md.mjs の --md と同じ受け方） */
@@ -138,6 +148,8 @@ function expandMd(patterns: string[]): string[] {
         throw new ToolError('NOT_FOUND', `md が見つかりません: ${abs}`, { absPath: abs });
     }
     if (files.length === 0) { throw new ToolError('NOT_FOUND', 'md が 1 つも見つかりません'); }
+    // 取り込む md も秘密の置き場のものは写さない（attach・canvas の place と同じ関数 — 2026-12-15 レビュー 11）
+    for (const f of files) { assertNotSecretPath(f, 'md'); }
     return [...new Set(files)];
 }
 
@@ -153,9 +165,12 @@ function importOneMd(srcAbs: string, pagesDir: string, imagesDir: string, filesD
     const title = extractFirstH1(raw) || path.basename(srcAbs).replace(/\.(md|markdown)$/i, '');
     const content = promoteLocalFileLinksToAttachments(raw, sourceDir);
     const sink: HtmlDone[] = [];
+    const copied: string[] = [];
     const [r] = importMdFilesCore([{ name: path.basename(srcAbs), content, sourceDir }], pagesDir, imagesDir, {
-        title, fileDir: filesDir, restrictSourceRoots: [sourceDir], htmlResults: sink,
+        title, fileDir: filesDir, restrictSourceRoots: [sourceDir], htmlResults: sink, copiedSources: copied,
     });
+    assertNoSecretCopied(copied, srcAbs);
+    for (const h of sink) { assertNoSecretCopied(h.result.copied, srcAbs); }
     const md = sink.filter((h) => !isHtmlFileName(h.name));
     carry.html.push(...inNoteNames(sink.filter((h) => isHtmlFileName(h.name))));
     carry.md.push(...md);
@@ -650,6 +665,7 @@ export async function toolAttach(a: AttachArgs): Promise<Json> {
                 // URL をコピー先に書き換える。運ぶのは HTML のフォルダの中を指す参照だけ（sourceRoots 無し — spec 20261119-1746 D2 / X1）
                 const r = copyFileEntity(src, htmlDestForNote(imagesDir, filesDir), safeAttachmentName(src));
                 if (!r) { throw new ToolError('FAILED', `添付をコピーできませんでした: ${src}`); }
+                assertNoSecretCopied(r.html?.copied, src);
                 const rel = path.relative(mdDir, r.destAbs).replace(/\\/g, '/');
                 // 添付リンクは UI と同じ [📎 name](rel)（正典 buildFileLinkMarkdown。Cleanup が数える形 — 監査 B-6）
                 links.push(buildFileLinkMarkdown(r.newName, rel));
@@ -685,6 +701,7 @@ export async function toolAttach(a: AttachArgs): Promise<Json> {
         const saveFile = (src: string): { title: string; filePath: string; html: HtmlTransferResult | null } => {
             const [r] = importFiles([src], filesDir, doc.noteDir, { imageDir: imagesDir });
             if (!r) { throw new ToolError('FAILED', `添付をコピーできませんでした: ${src}`); }
+            assertNoSecretCopied(r.html?.copied, src);
             if (r.html) { htmlDone.push({ name: r.html.newName, result: r.html }); }
             return { title: r.title, filePath: r.filePath, html: r.html ?? null };
         };

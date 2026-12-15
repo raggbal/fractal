@@ -51,6 +51,11 @@ export interface ImportMdOptions {
      * 呼ぶ側は操作ぶん集めてから notifyHtmlAssetResults に 1 回だけ渡す。
      */
     htmlResults?: Array<{ name: string; result: HtmlTransferResult }>;
+    /**
+     * 写した参照先（画像・📎・subpage・📎 の HTML の参照先 — 元の絶対パス）の受け皿（opt-in・`fileDir` 指定時のみ）。MCP の fractal_add が、
+     * md の中から指した秘密の置き場のファイル（~/.ssh・.env など）を写していないかを確かめる（2026-12-15 レビュー 11）。画面の取り込みは渡さない
+     */
+    copiedSources?: string[];
 }
 
 export interface ImportMdItem {
@@ -213,7 +218,7 @@ function carryMdAssets(
     const sink = options.htmlResults;
     const from = sink ? sink.length : 0;
     // 受け皿があるときだけ report を取る（無い呼び出しは今までどおり）
-    const report = sink ? { copied: [] as string[], copyFailed: [] as string[], skipped: [] as string[] } : undefined;
+    const report = sink || options.copiedSources ? { copied: [] as string[], copyFailed: [] as string[], skipped: [] as string[] } : undefined;
     const res = pah.copyMdPasteAssets({
         markdown: content,
         sourceMdDir: sourceDir,
@@ -234,6 +239,7 @@ function carryMdAssets(
         const md = pah.mdOutsideOutcome(path.basename(sourceMdAbs), report, sink.slice(from));
         if (md) { sink.push(md); }
     }
+    if (options.copiedSources && report) { options.copiedSources.push(...report.copied); }
     return res.rewrittenMarkdown;
 }
 

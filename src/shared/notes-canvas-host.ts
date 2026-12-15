@@ -99,6 +99,32 @@ export interface CanvasPasteImageTarget {
     prepare?: () => boolean;
 }
 
+/** Notes の note（NotesFileManager — 写し先と台帳）のうち、キャンバスに貼る・置くときに使うもの */
+export interface CanvasPasteNote {
+    getMdImagesDirPath(): string;
+    getMdFilesDirPath(): string;
+    ensureCanvasRegistered(filePath: string): 'registered' | 'restored' | 'attachment' | null;
+}
+
+/**
+ * Notes の note のキャンバスに貼る・置くときの写し先（Notes の画面の notesResolveCanvasPastePaths と、MCP の fractal_canvas の place の共通 —
+ * 2026-12-15 レビュー 9: 同じ関数・同じ引数）: 画像 → note の images/・ほかのファイル → note の files/。最初の 1 つを写す前に、台帳から外れた
+ * キャンバスを戻す（ensureCanvasRegistered — 戻せなければ写さない: not-registered）。onPrepared に戻した（'restored'）か・戻せなかった（null）かを渡す
+ */
+export function noteCanvasPasteTarget(note: CanvasPasteNote, canvasPath: string,
+    onPrepared?: (reg: 'registered' | 'restored' | 'attachment' | null) => void): CanvasPasteImageTarget {
+    return {
+        canvasPath,
+        imageDir: note.getMdImagesDirPath(),
+        fileDir: note.getMdFilesDirPath(),
+        prepare: () => {
+            const reg = note.ensureCanvasRegistered(canvasPath);
+            if (onPrepared) { onPrepared(reg); }
+            return !!reg;
+        },
+    };
+}
+
 /** 一度に解決するリンク・パスの上限（webview の不具合・巨大な貼り付けで host を止めない） */
 export const CANVAS_MAX_RESOLVE = 2000;
 /** 画像 1 枚の上限（canvas.js の MAX_IMAGE_BYTES と同じ 20MB） */
