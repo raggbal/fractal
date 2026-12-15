@@ -17,6 +17,12 @@ export const RESVG_WASM = {
     vendorName: 'resvg.wasm',
 };
 
+/**
+ * 並べる部品 ELK を動かす worker の bundle（src/elk-worker.ts — build.mjs が server.mjs の隣に作る。tools-diagram.ts が import.meta.url の
+ * 隣から読む — spec 20261215-2337-canvas-diagram D1 / D7）
+ */
+export const ELK_WORKER_FILE = 'elk-worker.mjs';
+
 export function mcpBundleOptions(entry, outfile) {
     return {
         entryPoints: [entry],

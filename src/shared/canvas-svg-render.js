@@ -408,7 +408,7 @@
         return { x: it.x + FRAME_LABEL.border + FRAME_LABEL.padX, y: it.y + FRAME_LABEL.border - FRAME_LABEL.gap - lh, h: lh };
     }
 
-    function frameLabelText(it) { return String(it.text || '').replace(/\s+/g, ' ').trim(); }
+    function frameLabelText(it) { return deps().TM.oneLine(it.text); }
 
     function drawFrame(X, it) {
         var CM = CMod();
@@ -577,7 +577,7 @@
     }
 
     /** 線のラベルの文字（SVG の 1 つの text — 画面の .canvas-edge-label と同じく改行・続く空白は 1 つの空白） */
-    function edgeLabelText(e) { return typeof e.label === 'string' ? e.label.replace(/\s+/g, ' ').trim() : ''; }
+    function edgeLabelText(e) { return typeof e.label === 'string' ? deps().TM.oneLine(e.label) : ''; }
 
     /** 線のラベルの文字の大きさ（.canvas-edge-label） */
     var EDGE_LABEL_PX = 12;

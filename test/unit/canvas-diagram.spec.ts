@@ -5,14 +5,15 @@
  *   同じ入力なら同じ出力。今の item があれば重ならない所に置く・ロック / 非表示のレイヤーは fractal_canvas と同じ。出来た中身は fractal_canvas で同じ
  *   ものを作ったのと同じ形（version・欄）。ノードのアイコン（探す語・{ library, path } — 1 つに決まらなければ書かずに候補）。文字の箱の見積もりは本物の
  *   画面（test/html/standalone-canvas.html — canvas-render.js の shapeGeometry・canvas.css の字の大きさ）と同じ値・字の幅は画面より広め
- * - DGM-AC-2: tidy（線でつながっていない item・フレームの中の item も）で並べ直す・揃える。check がわざと崩した図の重なり・はみ出し・線の交差・item を
- *   横切る線・格子からのずれ・小さすぎる文字を全部返す（非表示のレイヤーのものは数えない）
+ * - DGM-AC-2: tidy（線でつながっていない item・フレームの中の item も）で並べ直す・揃える（時間の流れの図は断る）。check がわざと崩した図の重なり・
+ *   はみ出し・線の交差・item を横切る線・遠回りの線・格子からのずれ・小さすぎる文字を全部返す（非表示のレイヤーのものは数えない・見たものが無ければ
+ *   ok にしない・フレームの中身は正典 itemsInRect）
  * - DGM-AC-3: preview の tool の口 — PNG を MCP の image（image/png・base64）で、width・height・scale・rect・warnings を文字で返す（キャンバス全体・frame・
  *   rect・maxSide・空のキャンバス・断る引数）。絵の文字の幅・折り返しは並べる側と同じ正典 canvas-text-metrics（絵の中身の細かい確かめは
  *   canvas-diagram-preview.spec.ts）
  * - DGM-AC-4: icons / place-icon — 設定（VS Code の settings.json・デスクトップ版の設定 — JSONC）のアイコン集から画面と同じ探し方で探して置く（同じ名前は
  *   使い回す）。集が無い・読めない・設定が無いときはわけを返す
- * - DGM-AC-5 TC-PERF-01: 200 ノードの図を 2 秒以内に並べる
+ * - DGM-AC-5 TC-PERF-01: 200 ノードの図を 2 秒以内に並べる。並べる部品（ELK）は別のスレッド（ほかの tool はすぐ返る）・時間の上限で止める
  * - DGM-AC-6: ELK のライセンスの写しが plugin にある・ELK は MCP の bundle にだけ入る・skill の手引き（図の種類ごとの作り方・見た目の決まり・手順・悪い例）
  *
  * bundle（agent-capability/plugin/server/server.mjs = npm run compile / node agent-capability/server-src/build.mjs）を子プロセスで起動し、改行区切りの
@@ -21,7 +22,13 @@
  * 外す → DGM-AC-2 の「全部返す」が落ちる。resolveCanvasIcon の 1 つに絞る（iconExactMatch）を外す → アイコンの「1 つに決まる」が落ちる。
  * server.mjs の fractal_diagram の image を返す所を外す → DGM-AC-3 の「preview は図の PNG を MCP の image で」が落ちる。canvas-svg-render.js の
  * 折り返しを main の写し（tokensOf・splitLong — 字の幅だけ正典）に戻す → DGM-AC-3 の「並べる側と同じ見積もり」が落ちる（"API Gateway（REST）→ Lambda"
- * など）。canvas-text-metrics の語の途中のハイフンの後で折る所を外す → DGM-AC-1 の文字の箱の試験（"1.2.3-beta" の行の数 ≥ 画面）が落ちる
+ * など）。canvas-text-metrics の語の途中のハイフンの後で折る所を外す → DGM-AC-1 の文字の箱の試験（"1.2.3-beta" の行の数 ≥ 画面）が落ちる。
+ * 2026-12-16 の見直し（fractal_diagram を足した後の 2 回目）で足した試験も、直しを 1 つずつ外して bundle を作り直すと落ちる: 文字を外に描く形の大きさ（fitShape）・書く直前の
+ * 読み直し（writeCanvasIfUnchanged）・tidy の並べ直している間の変更・並べる時間の上限・マインドマップの 1 回の幅優先・tidy の時間の流れの断りと端が点の線・
+ * フレームの名前の 1 行（oneLine）・設定の JSONC（行と列だけ・profile・Remote）・グループの線の枠への付け直し・構成図の並べ方の比べ・グループ → 中の
+ * ノードの口と縦向きの引き直し・線のラベルとフレームの名前の重なり・生存線の上限の手前の断り・画素の多い画像・check の ok・記号の幅の表・dryRun の
+ * アイコンの使い回し・アイコンを並べた後に写す・op ごとの引数・id の頭の __・集の名前と path・いちばん短い名前・増えた id を数だけ・フレームの中身の正典・
+ * 辺に沿って分ける口・ひし形の 2 行（語の切れ目の無い短い問いは 1 行）・ER の区画・自分へのメッセージの箱・非同期の矢じり・アイコンの名前の折り返し
  */
 import { test, expect, Page } from '@playwright/test';
 import * as crypto from 'crypto';
@@ -74,6 +81,39 @@ async function fail(name: string, args: object): Promise<any> {
     return r.json?.error ?? { message: r.text };
 }
 const dgm = (args: object) => ok('fractal_diagram', args);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** 戻る線の多い密な図（並べるのに数秒かかる — 書き込みが重なる・時間の上限の試験） */
+function denseSpec(n: number, m: number): any {
+    const nodes: any[] = [], edges: any[] = [];
+    for (let i = 0; i < n; i++) { nodes.push({ id: 'n' + i, label: 'Node ' + i }); }
+    let s = 1;
+    while (edges.length < m) { s = (s * 16807) % 2147483647; const a = s % n; s = (s * 16807) % 2147483647; const b = s % n; if (a !== b) { edges.push({ from: 'n' + a, to: 'n' + b }); } }
+    return { kind: 'flow', nodes, edges };
+}
+/** 画面の保存の代わり: キャンバスに付箋を 1 つ足して書く */
+function externalEdit(p: string, id: string): void {
+    const doc = readDoc(p);
+    doc.items.push({ id, type: 'sticky', x: -800, y: -800, w: 160, h: 96, text: '画面で足した付箋', color: 'yellow' });
+    fs.writeFileSync(p, CM.serializeCanvas(doc));
+}
+/** 環境を変えた MCP の bundle（試験の間だけ — 時間の上限・書く直前に待つ） */
+async function withClient<T>(env: Record<string, string>, fn: (cl: McpTestClient) => Promise<T>): Promise<T> {
+    const cl = new McpTestClient({ FRACTAL_TRASH_DIR: trashDir, HOME: home, APPDATA: path.join(home, 'AppData', 'Roaming'), XDG_CONFIG_HOME: path.join(home, '.config'), ...env });
+    await cl.init();
+    try { return await fn(cl); } finally { cl.close(); }
+}
+/** 画素の多い・ファイルの小さな PNG（1bit の灰色・全部 0） */
+function bigBlankPng(w: number, h: number): Buffer {
+    const crcTable = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) { c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } return c; });
+    const crc = (b: Buffer) => { let c = -1; for (const x of b) { c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8); } return (c ^ -1) >>> 0; };
+    const chunk = (t: string, d: Buffer) => { const len = Buffer.alloc(4); len.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const cc = Buffer.alloc(4); cc.writeUInt32BE(crc(td)); return Buffer.concat([len, td, cc]); };
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 1; ihdr[9] = 0;
+    const raw = Buffer.alloc(h * (1 + Math.ceil(w / 8)));
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
+}
+/** 見直しの見本（2026-12-16）: 入れ子のグループをまたぐ線の多い 18 ノードの構成図 */
+const ARCH_BIG: any = {"kind": "architecture", "name": "EC サイトの構成（本番）", "groups": [{"id": "aws", "label": "AWS Cloud（ap-northeast-1）"}, {"id": "vpc", "label": "VPC 10.0.0.0/16", "parent": "aws"}, {"id": "pub", "label": "Public subnet", "parent": "vpc"}, {"id": "app", "label": "Private subnet（アプリ）", "parent": "vpc"}, {"id": "data", "label": "Private subnet（データ）", "parent": "vpc"}, {"id": "ops", "label": "運用・監視", "parent": "aws"}], "nodes": [{"id": "user", "label": "利用者（ブラウザ・スマホアプリ）", "type": "user"}, {"id": "admin", "label": "社内の運用担当", "type": "user"}, {"id": "pay", "label": "外部の決済サービス（Stripe）", "type": "external"}, {"id": "r53", "label": "Route 53", "group": "aws"}, {"id": "cf", "label": "CloudFront（静的ファイルと API のキャッシュ）", "group": "aws"}, {"id": "waf", "label": "AWS WAF", "group": "aws"}, {"id": "s3", "label": "S3（画像・静的ファイル）", "type": "storage", "group": "aws"}, {"id": "alb", "label": "Application Load Balancer", "group": "pub"}, {"id": "nat", "label": "NAT Gateway", "group": "pub"}, {"id": "web", "label": "Web API（ECS Fargate）", "group": "app"}, {"id": "worker", "label": "注文処理ワーカー（ECS Fargate）", "group": "app"}, {"id": "batch", "label": "夜間バッチ（集計・請求書の作成）", "group": "app"}, {"id": "sqs", "label": "注文キュー（SQS）", "type": "queue", "group": "aws"}, {"id": "aurora", "label": "Aurora PostgreSQL（注文・在庫）", "type": "database", "group": "data"}, {"id": "redis", "label": "ElastiCache Redis（セッション）", "type": "database", "group": "data"}, {"id": "os", "label": "OpenSearch（商品検索）", "type": "database", "group": "data"}, {"id": "cw", "label": "CloudWatch（ログ・メトリクス・アラーム）", "group": "ops"}, {"id": "sns", "label": "SNS（障害の通知）", "group": "ops"}], "edges": [{"from": "user", "to": "r53", "label": "DNS"}, {"from": "user", "to": "cf", "label": "HTTPS"}, {"from": "cf", "to": "waf"}, {"from": "waf", "to": "alb"}, {"from": "cf", "to": "s3", "label": "静的"}, {"from": "alb", "to": "web"}, {"from": "web", "to": "aurora", "label": "SQL"}, {"from": "web", "to": "redis"}, {"from": "web", "to": "os", "label": "検索"}, {"from": "web", "to": "sqs", "type": "async", "label": "注文"}, {"from": "sqs", "to": "worker", "type": "async"}, {"from": "worker", "to": "aurora"}, {"from": "worker", "to": "nat"}, {"from": "nat", "to": "pay", "label": "決済 API"}, {"from": "batch", "to": "aurora"}, {"from": "batch", "to": "s3", "label": "請求書 PDF"}, {"from": "web", "to": "cw"}, {"from": "worker", "to": "cw"}, {"from": "cw", "to": "sns", "label": "アラーム"}, {"from": "sns", "to": "admin", "label": "メール"}, {"from": "admin", "to": "cw", "label": "確認"}]};
 
 // ─── fixture ─────────────────────────────────────────
 
@@ -436,6 +476,7 @@ test.describe('DGM-AC-1: diagram', () => {
                 { id: 't', type: 'text', x: 200, y: 0, w: 200, h: 40, text: 'T' },
                 { id: 'p', type: 'shape', shape: 'rect', x: 0, y: 200, w: 160, h: 100, text: 'P', color: 'blue' },
                 { id: 'f', type: 'frame', x: 400, y: 200, w: 300, h: 200, text: 'F' },
+                { id: 'f2', type: 'frame', x: 800, y: 200, w: 120, h: 100, text: 'VPC\n10.0.0.0/16（本番・東京）' },
                 { id: 'c', type: 'shape', shape: 'uml-class', x: 0, y: 400, w: 200, h: 150, text: 'C', sections: ['C', 'a', 'o'], color: 'blue' },
             ], edges: [{ id: 'e', from: 's', to: 'p', label: 'L' }] };
             (window as any).__testApi.initCanvas(JSON.stringify(doc));
@@ -448,6 +489,8 @@ test.describe('DGM-AC-1: diagram', () => {
                 className: cs('.canvas-item[data-id="c"] .canvas-class-section--0'), classSection: cs('.canvas-item[data-id="c"] .canvas-class-section--1'),
                 edgeLabel: cs('.canvas-edge[data-edge-id="e"] .canvas-edge-label'),
                 stickyPad: parseFloat(getComputedStyle(document.querySelector('.canvas-item[data-id="s"]') as HTMLElement).paddingTop),
+                // 改行のあるフレームの名前: 画面は空白にして 1 行（white-space: nowrap）
+                frameLabel2: (() => { const l = document.querySelector('.canvas-item[data-id="f2"] .canvas-frame-label') as HTMLElement; const r = l.getBoundingClientRect(); return { w: r.width, h: r.height }; })(),
             };
         });
         expect(fonts.sticky.px).toBe(TM.FONT.sticky.px);
@@ -460,8 +503,17 @@ test.describe('DGM-AC-1: diagram', () => {
         expect(fonts.edgeLabel.px).toBe(TM.FONT.edgeLabel.px);
         expect(parseFloat(fonts.shape.lh) / fonts.shape.px).toBeCloseTo(TM.LINE_HEIGHT, 3);
         expect(fonts.stickyPad).toBe(TM.STICKY_PAD);
+        // フレームの名前（改行を含む）: 並べる側・check・AI 用の絵が同じ 1 行（正典 TM.oneLine）— 幅は画面以上・高さは 1 行
+        const f2 = TM.itemTextBlocks({ id: 'f2', type: 'frame', x: 800, y: 200, w: 120, h: 100, text: 'VPC\n10.0.0.0/16（本番・東京）' })[0];
+        expect(f2.text).toBe('VPC 10.0.0.0/16（本番・東京）');
+        expect(f2.box.w, `フレームの名前の見積もり ${f2.box.w} ≥ 画面 ${fonts.frameLabel2.w}`).toBeGreaterThanOrEqual(fonts.frameLabel2.w - 0.5);
+        expect(f2.box.w).toBeLessThanOrEqual(fonts.frameLabel2.w * 1.3 + 4);
+        expect(fonts.frameLabel2.h, '1 行').toBeLessThan(TM.FONT.frameLabel.px * 2);
+        expect(SR.wrapLines(TM.oneLine('VPC\n10.0.0.0/16'), Infinity, 13, 600)).toEqual(['VPC 10.0.0.0/16']);
         // 字の幅: 画面（DOM）で測った幅 ≤ 見積もり ≤ 画面の 1.3 倍。折り返した行の数: 画面 ≤ 見積もり
-        const samples = ['注文を受け付ける', 'Application Load Balancer', 'Amazon Simple Storage Service (S3) — 静的ファイル', 'iiiiiiiiii', 'WWWWWWWWWW', '0123456789 / %&@#', 'ログイン画面のデザイン', 'Receive order 12'];
+        // 記号（① ※ → ● ■ ★ ◆ — ℃ ✓ — 前は 26〜45% 狭く見積もっていた）・ラテン文字の補い・ギリシャ文字も
+        const samples = ['注文を受け付ける', 'Application Load Balancer', 'Amazon Simple Storage Service (S3) — 静的ファイル', 'iiiiiiiiii', 'WWWWWWWWWW', '0123456789 / %&@#', 'ログイン画面のデザイン', 'Receive order 12',
+            '①※→●■★◆—℃✓', '①②③ ★☆ ▲▼ ◎○ ✔✕ ⇒⇔ ∞≠≦', 'Café résumé naïve × ÷ ± ° © ®', 'α β γ Δ Ω μ', '“quoted” ‘single’ … • ·'];
         const dom = await page.evaluate((list) => list.map((t: string) => {
             const el = document.createElement('div');
             el.className = 'canvas-item-text';
@@ -511,6 +563,315 @@ test.describe('DGM-AC-1: diagram', () => {
         trickyCases.forEach(({ t, w, px }, i) => {
             const est = TM.measureText(t, { px, maxWidth: w }).lines;
             expect(est, `${t} @${w} ${px}px: 見積もり ${est} 行 ≥ 画面 ${trickyDom[i]} 行`).toBeGreaterThanOrEqual(trickyDom[i]);
+        });
+    });
+
+    test('DGM-AC-1: 図形の大きさ（fitShape）はどの形・どの文字でも妥当な大きさ — 文字を箱の外に描く形（開始・終了・同期バー・実行中の箱）は既定（tidy は今）の大きさのまま。diagram・tidy でも伸びない', async () => {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const D = require('../../src/shared/canvas-diagram.js');
+        for (const sh of CM.SHAPES) {
+            for (const t of ['', '注文', '注文を受けて在庫を確かめる', '長い説明の文章です。'.repeat(40), 'x'.repeat(2000)]) {
+                const r = D.fitShape(sh, t);
+                const def = CM.defaultSize('shape', { shape: sh });
+                // 文字を箱の外に描く形・どの高さでも文字が入らない形（生存線の名前の箱など — 上限まで伸ばさない）は既定の大きさ
+                if (TM.textOutside(sh) || r.fallback) {
+                    expect({ w: r.w, h: r.h }, `${sh} ${t.length}`).toEqual({ w: def.w, h: def.h });
+                    continue;
+                }
+                expect(r.w, `${sh} ${t.length}`).toBeGreaterThanOrEqual(128);
+                expect(r.w, `${sh} ${t.length}`).toBeLessThanOrEqual(256);
+                expect(r.h, `${sh} ${t.length}`).toBeLessThanOrEqual(4096);
+                expect(r.h % 16, `${sh} ${t.length}: 高さ ${r.h}`).toBe(0);
+            }
+        }
+        // 文字を箱の外に描く形の一覧は 1 か所（正典 TM.textOutside — check の格子の決まりも同じ）
+        expect(CM.SHAPES.filter((s: string) => TM.textOutside(s)).sort()).toEqual(['uml-activation', 'uml-end', 'uml-fork', 'uml-start']);
+        // diagram: node.shape で指定した開始・終了は既定の大きさ（前は 128 × 6448 に伸びた）
+        const n = mkNote('outside');
+        const r = await dgm({ op: 'diagram', path: n.canvasPath, kind: 'flow', nodes: [{ id: 's', label: '開始', shape: 'uml-start' }, { id: 'a', label: '注文を受ける' }, { id: 'e', label: '終了', shape: 'uml-end' }], edges: [{ from: 's', to: 'a' }, { from: 'a', to: 'e' }] });
+        const d = readDoc(n.canvasPath);
+        expect(CM.findItem(d, r.ids.s)).toMatchObject({ w: 36, h: 36 });
+        expect(CM.findItem(d, r.ids.e)).toMatchObject({ w: 36, h: 36 });
+        expect(r.diagram.box.h).toBeLessThan(640);
+        expect(r.check.total, JSON.stringify(r.check.issues)).toBe(0);
+        // tidy: 今の大きさのまま
+        const ds = CM.defaultSize('shape', { shape: 'uml-start' }), df = CM.defaultSize('shape', { shape: 'uml-fork' });
+        const m = mkNote('outside-tidy', {
+            version: 3,
+            items: [
+                { id: 's', type: 'shape', shape: 'uml-start', x: 0, y: 0, w: ds.w, h: ds.h, text: '' },
+                { id: 'a', type: 'shape', shape: 'rounded', x: 0, y: 80, w: 160, h: 48, text: '注文を受ける' },
+                { id: 'f', type: 'shape', shape: 'uml-fork', x: 0, y: 160, w: df.w, h: df.h, text: '' },
+                { id: 'e', type: 'shape', shape: 'uml-end', x: 0, y: 240, w: 44, h: 44, text: '' },
+            ],
+            edges: [{ id: 'e1', from: 's', to: 'a' }, { id: 'e2', from: 'a', to: 'f' }, { id: 'e3', from: 'f', to: 'e' }],
+        });
+        await dgm({ op: 'tidy', path: m.canvasPath, ids: ['s', 'a', 'f', 'e'] });
+        const dm = readDoc(m.canvasPath);
+        expect(['s', 'f', 'e'].map((id) => [CM.findItem(dm, id).w, CM.findItem(dm, id).h])).toEqual([[ds.w, ds.h], [df.w, df.h], [44, 44]]);
+    });
+
+    test('DGM-AC-1: マインドマップ・両側の木で 2 つの枝から届くノードは 1 つだけ（最初に届いた枝の側）・枝をまたぐ線は図の外を回る（ノードを横切らない）', async () => {
+        for (const kind of ['mindmap', 'tree']) {
+            const n = mkNote('mm-' + kind);
+            const r = await dgm({
+                op: 'diagram', path: n.canvasPath, kind, direction: 'both', name: 'MM',
+                nodes: [{ id: 'r', label: 'root' }, { id: 'a', label: 'A', parent: 'r' }, { id: 'b', label: 'B', parent: 'r' }, { id: 'x', label: 'X shared' }, { id: 'c', label: 'C', parent: 'a' }],
+                edges: [{ from: 'a', to: 'x' }, { from: 'b', to: 'x' }, { from: 'c', to: 'r' }],
+            });
+            const d = readDoc(n.canvasPath);
+            const texts = d.items.filter((i: any) => i.type === 'shape').map((i: any) => i.text).sort();
+            expect(texts, kind).toEqual(['A', 'B', 'C', 'X shared', 'root']);
+            expect(Object.keys(r.ids).sort()).toEqual(['a', 'b', 'c', 'r', 'x']);
+            expect(d.edges).toHaveLength(6);
+            expect(r.check.total, `${kind}: ${JSON.stringify(r.check.issues.slice(0, 3))}`).toBe(0);
+        }
+    });
+
+    test('DGM-AC-1: グループに付く線は格子に合わせたフレームの枠に付き、フレームの名前に重ならず、中のノードどうしの線から離れる（右向き・下向き）', async () => {
+        for (const direction of ['right', 'down']) {
+            const n = mkNote('grp-' + direction);
+            const r = await dgm({
+                op: 'diagram', path: n.canvasPath, kind: 'architecture', direction, name: 'Groups',
+                groups: [{ id: 'g1', label: 'Frontend 群' }, { id: 'g2', label: 'Backend 群' }, { id: 'g3', label: 'Data 群' }],
+                nodes: [{ id: 'u', label: 'User', type: 'user' }, { id: 'a', label: 'Web', group: 'g1' }, { id: 'b', label: 'Mobile BFF', group: 'g1' }, { id: 'c', label: 'API', group: 'g2' }, { id: 'd', label: 'Worker', group: 'g2' }, { id: 'e', label: 'DB', type: 'database', group: 'g3' }],
+                edges: [{ from: 'u', to: 'g1', label: '使う' }, { from: 'g1', to: 'g2', label: 'REST' }, { from: 'g2', to: 'g3', label: 'SQL' }, { from: 'a', to: 'c' }, { from: 'd', to: 'e' }],
+            });
+            expect(r.check.total, `${direction}: ${JSON.stringify(r.check.issues.slice(0, 3))}`).toBe(0);
+            const d = readDoc(n.canvasPath);
+            const geos = CM.edgeGeometries(d);
+            const pathOf = (id: string) => CM.edgePathPoints(geos[id], 8);
+            const onBorder = (p: any, f: any) => (Math.abs(p.x - f.x) < 1 || Math.abs(p.x - (f.x + f.w)) < 1) && p.y >= f.y - 1 && p.y <= f.y + f.h + 1
+                || (Math.abs(p.y - f.y) < 1 || Math.abs(p.y - (f.y + f.h)) < 1) && p.x >= f.x - 1 && p.x <= f.x + f.w + 1;
+            for (const k of ['0', '1', '2']) {
+                const e = CM.findEdge(d, r.edgeIds[k]);
+                const pts = pathOf(e.id);
+                for (const [which, p] of [['from', pts[0]], ['to', pts[pts.length - 1]]] as const) {
+                    const it = CM.findItem(d, e[which]);
+                    if (it.type !== 'frame') { continue; }
+                    expect(onBorder(p, it), `${direction} 線 ${k} の ${which} は枠の上（格子に合わせた枠 — 中へずれない）: ${JSON.stringify(p)} ${JSON.stringify({ x: it.x, y: it.y, w: it.w, h: it.h })}`).toBe(true);
+                    const lb = TM.itemTextBlocks(it)[0].box;
+                    const hitLabel = p.x >= lb.x - 6 && p.x <= lb.x + lb.w + 6 && p.y >= lb.y - 6 && p.y <= lb.y + lb.h + 8;
+                    expect(hitLabel, `${direction} 線 ${k} の端がフレームの名前に重ならない`).toBe(false);
+                }
+                // 中のノードどうしの線（a→c・d→e）と 16px より近くに並んで走らない
+                for (const other of ['3', '4']) {
+                    const q = pathOf(r.edgeIds[other]);
+                    for (let i = 0; i + 1 < pts.length; i++) {
+                        for (let j = 0; j + 1 < q.length; j++) {
+                            const v1 = Math.abs(pts[i].x - pts[i + 1].x) < 1e-6, v2 = Math.abs(q[j].x - q[j + 1].x) < 1e-6;
+                            if (v1 !== v2) { continue; }
+                            const c1 = v1 ? pts[i].x : pts[i].y, c2 = v1 ? q[j].x : q[j].y;
+                            const lo = Math.max(Math.min(v1 ? pts[i].y : pts[i].x, v1 ? pts[i + 1].y : pts[i + 1].x), Math.min(v1 ? q[j].y : q[j].x, v1 ? q[j + 1].y : q[j + 1].x));
+                            const hi = Math.min(Math.max(v1 ? pts[i].y : pts[i].x, v1 ? pts[i + 1].y : pts[i + 1].x), Math.max(v1 ? q[j].y : q[j].x, v1 ? q[j + 1].y : q[j + 1].x));
+                            expect(Math.abs(c1 - c2) >= 16 || hi - lo <= 20, `${direction} 線 ${k} と ${other} が二重の線に見える（${Math.abs(c1 - c2)}px・${hi - lo}px 並ぶ）`).toBe(true);
+                        }
+                    }
+                }
+            }
+        }
+        // 入れ子のグループ（見直しの grp-hier）: グループ → 自分の中のノードは流れの入る辺（右向きなら左の枠・下向きなら上の枠）からまっすぐ中へ
+        // （出る辺から出して中をぐるっと回らない — check の edge-detour・回った線のラベルがフレームの名前を隠さない）。中のノード → 自分の
+        // グループ・グループ → 親のグループも枠に付き、問題 0
+        for (const direction of ['right', 'down']) {
+            const h = mkNote('grp-hier-' + direction);
+            const rh = await dgm({
+                op: 'diagram', path: h.canvasPath, kind: 'architecture', direction, name: 'H',
+                groups: [{ id: 'outer', label: 'Outer' }, { id: 'inner', label: 'Inner', parent: 'outer' }],
+                nodes: [{ id: 'a', label: 'A', group: 'inner' }, { id: 'b', label: 'B', group: 'outer' }, { id: 'c', label: 'C' }],
+                edges: [{ from: 'outer', to: 'a', label: 'group→own descendant' }, { from: 'a', to: 'inner', label: 'node→own group' }, { from: 'inner', to: 'outer', label: 'group→parent group' }, { from: 'c', to: 'b' }],
+            });
+            expect(rh.check.total, `${direction}: ${JSON.stringify(rh.check.issues.slice(0, 3))}`).toBe(0);
+            const dh = readDoc(h.canvasPath);
+            const gh = CM.edgeGeometries(dh);
+            const outer = CM.findItem(dh, rh.groups.outer), inner = CM.findItem(dh, rh.groups.inner), na = CM.findItem(dh, rh.ids.a);
+            const p0 = CM.edgePathPoints(gh[rh.edgeIds['0']], 8);
+            const p1 = CM.edgePathPoints(gh[rh.edgeIds['1']], 8);
+            expect(p0.length, `${direction}: グループ → 中のノードはまっすぐ: ${JSON.stringify(p0)}`).toBe(2);
+            if (direction === 'right') {
+                expect(Math.abs(p0[0].x - outer.x), '流れの入る辺（左の枠）から').toBeLessThan(1);
+                expect(Math.abs(p0[1].x - na.x), 'A の左の辺へ').toBeLessThan(1);
+                expect(Math.abs(p1[p1.length - 1].x - (inner.x + inner.w)), '中のノード → 自分のグループは流れの出る辺（右の枠）へ').toBeLessThan(1);
+            } else {
+                expect(Math.abs(p0[0].y - outer.y), '流れの入る辺（上の枠）から').toBeLessThan(1);
+                expect(Math.abs(p0[1].y - na.y), 'A の上の辺へ').toBeLessThan(1);
+                expect(Math.abs(p1[p1.length - 1].y - (inner.y + inner.h)), '中のノード → 自分のグループは流れの出る辺（下の枠）へ').toBeLessThan(1);
+            }
+        }
+    });
+
+    test('DGM-AC-1: シーケンス図 — メッセージが生存線の長さの上限に入らなければ書かずに INVALID・入る数までは重ならずに並ぶ。自分へのメッセージの実行中の箱は外の箱より広く（生存線に付いたまま）・非同期は白抜きの矢じり', async () => {
+        test.setTimeout(60000);
+        const msgs = (k: number) => Array.from({ length: k }, (_, i) => ({ from: i % 2 ? 'b' : 'a', to: i % 2 ? 'a' : 'b', label: 'm' + i }));
+        const n = mkNote('seq-limit');
+        const before = fs.readFileSync(n.canvasPath);
+        const e = await fail('fractal_diagram', { op: 'diagram', path: n.canvasPath, kind: 'sequence', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: msgs(500) });
+        expect(e.code).toBe('INVALID');
+        expect(e.message).toMatch(/415/);
+        expect(fs.readFileSync(n.canvasPath).equals(before)).toBe(true);
+        const r = await dgm({ op: 'diagram', path: n.canvasPath, kind: 'sequence', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: msgs(415) });
+        expect(r.check.counts.overlap || 0).toBe(0);
+        const d = readDoc(n.canvasPath);
+        const geos = CM.edgeGeometries(d);
+        const ys = new Set(d.edges.map((x: any) => Math.round(geos[x.id].y1)));
+        expect(ys.size, 'どのメッセージも別の行').toBe(415);
+        // 自分へのメッセージ・非同期
+        const s = mkNote('seq-self');
+        const q = await dgm({
+            op: 'diagram', path: s.canvasPath, kind: 'sequence', nodes: [{ id: 'a', label: 'Browser' }, { id: 'b', label: 'API' }, { id: 'c', label: 'Queue' }],
+            edges: [{ from: 'a', to: 'b', label: 'POST' }, { from: 'b', to: 'b', label: '署名を確かめる', type: 'self' }, { from: 'b', to: 'c', label: 'enqueue', type: 'async' }, { from: 'b', to: 'a', label: '200', type: 'return' }],
+        });
+        expect(q.check.total, JSON.stringify(q.check.issues)).toBe(0);
+        const sd = readDoc(s.canvasPath);
+        const acts = sd.items.filter((i: any) => CM.isActivation(i));
+        expect(acts.map((a: any) => a.w).sort()).toEqual([16, 24]);
+        for (const a of acts) { expect(CM.activationLifeline(sd, a), `${a.w} の箱は生存線に付く`).toBeTruthy(); }
+        expect(CM.edgeEnds(CM.findEdge(sd, q.edgeIds['2'])).toEnd).toBe('triangle');
+        expect(CM.edgeEnds(CM.findEdge(sd, q.edgeIds['0'])).toEnd).toBe('arrow');
+    });
+
+    test('DGM-AC-1: 見た目 — 長い問いのひし形は幅を抑えて語の切れ目で 2 行・ER 図の列は上下の区画に半分ずつ・構成図は同じ辺に入る線が辺に沿って分かれ、向きを渡さなければ問題の少ない並び（入れ子のグループをまたぐ線の多い図で交差・遠回りが減る）', async () => {
+        test.setTimeout(90000);
+        // 判断のひし形
+        const n = mkNote('decision');
+        const r = await dgm({ op: 'diagram', path: n.canvasPath, kind: 'flow', nodes: [{ id: 'q', label: '購入から30日以内？', type: 'decision' }, { id: 'p', label: '7日以内に届いた？', type: 'decision' }, { id: 'z', label: '終わり' }], edges: [{ from: 'q', to: 'p' }, { from: 'p', to: 'z' }] });
+        const d = readDoc(n.canvasPath);
+        const q = CM.findItem(d, r.ids.q), p = CM.findItem(d, r.ids.p);
+        expect(q.text).toBe('購入から\n30日以内？');
+        expect(p.text).toBe('7日以内に\n届いた？');
+        for (const it of [q, p]) { expect(it.w, it.text).toBeLessThanOrEqual(176); }
+        expect(r.check.total, JSON.stringify(r.check.issues)).toBe(0);
+        // 語の切れ目の無い短い問いは語の中で折らない（「決済で|きた？」にしない — 1 行のまま）
+        const n2 = mkNote('decision-short');
+        const r2 = await dgm({ op: 'diagram', path: n2.canvasPath, kind: 'flow', nodes: [{ id: 'k', label: '決済できた？', type: 'decision' }, { id: 'z', label: '終わり' }], edges: [{ from: 'k', to: 'z' }] });
+        expect(CM.findItem(readDoc(n2.canvasPath), r2.ids.k).text).toBe('決済できた？');
+        expect(r2.check.total, JSON.stringify(r2.check.issues)).toBe(0);
+        // ER 図: 区画の行の数が半分ずつ（空の区画が無い）
+        const e = mkNote('er');
+        const er = await dgm({ op: 'diagram', path: e.canvasPath, kind: 'er', nodes: [{ id: 'u', label: 'users', type: 'entity', attributes: ['PK id', 'email', 'name', 'created_at'] }, { id: 'o', label: 'orders', type: 'entity', attributes: ['PK id', 'FK user_id', 'status', 'total', 'ordered_at'] }], edges: [{ from: 'u', to: 'o', type: 'one-to-many' }] });
+        const ed = readDoc(e.canvasPath);
+        const lines = (s: string) => (s ? s.split('\n').length : 0);
+        for (const id of [er.ids.u, er.ids.o]) {
+            const secs = CM.classSections(CM.findItem(ed, id));
+            expect(Math.abs(lines(secs[1]) - lines(secs[2])), JSON.stringify(secs)).toBeLessThanOrEqual(1);
+            expect(lines(secs[2])).toBeGreaterThan(0);
+        }
+        expect(er.check.total).toBe(0);
+        // 構成図: 見直しの見本（入れ子のグループをまたぐ線の多い 18 ノード — 前は 4032 × 1144・交差 13・円柱に入る線が 1 本にまとまる）
+        const a = mkNote('arch-big');
+        const ab = await dgm({ op: 'diagram', path: a.canvasPath, ...ARCH_BIG });
+        expect(ab.check.counts['edge-detour'] || 0, '遠回りの線').toBe(0);
+        expect(ab.check.counts['edge-through-item'] || 0).toBe(0);
+        expect(ab.check.counts['edge-crossing'] || 0, '線の交差').toBeLessThanOrEqual(8);
+        const ad = readDoc(a.canvasPath);
+        const geos = CM.edgeGeometries(ad);
+        const into = ad.edges.filter((x: any) => x.to === ab.ids.aurora).map((x: any) => { const pts = CM.edgePathPoints(geos[x.id], 8); return pts[pts.length - 1]; });
+        expect(into.length).toBe(3);
+        for (let i = 0; i < into.length; i++) {
+            for (let j = i + 1; j < into.length; j++) { expect(Math.hypot(into[i].x - into[j].x, into[i].y - into[j].y), '円柱に入る線が 1 か所にまとまらない（矢じりが重ならない）').toBeGreaterThanOrEqual(12); }
+        }
+    });
+
+    test('DGM-AC-1: op ごとに使わない引数は受けない（黙って捨てない — INVALID と op の引数）・ノード / グループの id の頭の __ は INVALID・返り値は増えた item・線を数だけ（ids と同じ id を 2 回返さない）', async () => {
+        const n = mkNote('args');
+        for (const [args, bad] of [
+            [{ op: 'tidy', path: n.canvasPath, ids: ['x'], x: 0, style: 'mono' }, ['style', 'x']],
+            [{ op: 'preview', path: n.canvasPath, dryRun: true }, ['dryRun']],
+            [{ op: 'check', path: n.canvasPath, expectedHash: 'deadbeef' }, ['expectedHash']],
+            [{ op: 'diagram', path: n.canvasPath, frame: 'f', kind: 'flow', nodes: [{ id: 'a' }] }, ['frame']],
+            [{ op: 'icons', path: n.canvasPath }, ['path']],
+        ] as Array<[object, string[]]>) {
+            const e = await fail('fractal_diagram', args);
+            expect(e.code, JSON.stringify(args)).toBe('INVALID');
+            expect(e.unexpected.sort()).toEqual(bad.sort());
+        }
+        const e2 = await fail('fractal_diagram', { op: 'diagram', path: n.canvasPath, kind: 'timeline', nodes: [{ id: '__dot1', label: '企画' }] });
+        expect(e2.code).toBe('INVALID');
+        expect(e2.message).toMatch(/__/);
+        const g = await dgm({ op: 'diagram', path: n.canvasPath, ...gen('flow', 50) });
+        expect(g.items.added).toBe(51);
+        expect(g.items.extra).toBeUndefined();
+        expect(g.edges.added).toBe(Object.keys(g.edgeIds).length);
+        const tl = await dgm({ op: 'diagram', path: n.canvasPath, kind: 'timeline', nodes: [{ id: 'a', label: '企画' }, { id: 'b', label: 'β' }] });
+        expect(tl.items.extra.length, '軸の点は ids に無い — extra に').toBe(2);
+    });
+
+    test('DGM-AC-1: アイコンは並べ終わってから写す — 並べている間に MCP が止められても images/ に写しを残さない', async () => {
+        test.setTimeout(60000);
+        const lib = mkIconLib('kill');
+        writeSettings([lib]);
+        const n = mkNote('kill');
+        const spec = denseSpec(100, 300);
+        spec.kind = 'architecture';
+        spec.nodes.push({ id: 'icon', icon: 'sqs' });
+        const cl = new McpTestClient({ FRACTAL_TRASH_DIR: trashDir, HOME: home, APPDATA: path.join(home, 'AppData', 'Roaming'), XDG_CONFIG_HOME: path.join(home, '.config') });
+        await cl.init();
+        cl.call('fractal_diagram', { op: 'diagram', path: n.canvasPath, ...spec }).catch(() => undefined);
+        await sleep(1200);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (cl as any).proc.kill('SIGKILL');
+        await sleep(300);
+        const files = fs.existsSync(path.join(n.dir, 'images')) ? fs.readdirSync(path.join(n.dir, 'images')) : [];
+        expect(files, '並べている間に写さない').toEqual([]);
+        expect(readDoc(n.canvasPath).items).toEqual([]);
+    });
+
+    test('DGM-AC-1: 並べている間・書く直前にキャンバスが変わったら上書きしない（expectedHash を付ければ CONFLICT・付けなければ今の中身に足す）。tidy・place-icon・fractal_canvas も。写したアイコンは残さない', async () => {
+        test.setTimeout(120000);
+        // 並べるのに数秒かかる図（戻る線の多い 100 ノード・線 300 本）
+        const dense = denseSpec(100, 300);
+        const a = mkNote('race-a');
+        const pa = c.call('fractal_diagram', { op: 'diagram', path: a.canvasPath, expectedHash: hashOf(a.canvasPath), ...dense });
+        await sleep(600);
+        externalEdit(a.canvasPath, 'user-a');
+        const ra = await pa;
+        expect(ra.isError, ra.text.slice(0, 300)).toBe(true);
+        expect(ra.json.error.code).toBe('CONFLICT');
+        const da = readDoc(a.canvasPath);
+        expect(da.items.map((i: any) => i.id)).toEqual(['user-a']);
+        // expectedHash 無し: 並べ終わってから今の中身を読んで足す（画面で足した付箋は残る）
+        const b = mkNote('race-b');
+        const pb = c.call('fractal_diagram', { op: 'diagram', path: b.canvasPath, ...dense });
+        await sleep(600);
+        externalEdit(b.canvasPath, 'user-b');
+        const rb = await pb;
+        expect(rb.isError, rb.text.slice(0, 300)).toBe(false);
+        const db = readDoc(b.canvasPath);
+        expect(db.items.some((i: any) => i.id === 'user-b')).toBe(true);
+        expect(db.items.length).toBe(1 + 1 + 100);
+        // tidy: 並べ直している間に画面で item を動かしたら、古い中身から並べた位置で上書きしない（CONFLICT）
+        const pt = c.call('fractal_diagram', { op: 'tidy', path: b.canvasPath, frame: rb.json.diagram.frame });
+        await sleep(600);
+        const dmv = readDoc(b.canvasPath);
+        const mv = dmv.items.find((i: any) => i.id === rb.json.ids.n5);
+        mv.x += 160;
+        fs.writeFileSync(b.canvasPath, CM.serializeCanvas(dmv));
+        const rt = await pt;
+        expect(rt.isError, rt.text.slice(0, 300)).toBe(true);
+        expect(rt.json.error.code).toBe('CONFLICT');
+        expect(CM.findItem(readDoc(b.canvasPath), rb.json.ids.n5).x).toBe(mv.x);
+        // 書く直前（読んでから書くまで — FRACTAL_TEST_PAUSE_BEFORE_WRITE_MS の間）に変わったら CONFLICT（写したアイコンも戻す）
+        const lib = mkIconLib('race');
+        writeSettings([lib]);
+        await withClient({ FRACTAL_TEST_PAUSE_BEFORE_WRITE_MS: '1500' }, async (cl) => {
+            const call = async (name: string, args: object, p: string) => {
+                const pr = cl.call(name, args);
+                await sleep(500);
+                externalEdit(p, 'user-' + name);
+                const r = await pr;
+                expect(r.isError, `${name}: ${r.text.slice(0, 200)}`).toBe(true);
+                expect(r.json.error.code, name).toBe('CONFLICT');
+                expect(readDoc(p).items.some((i: any) => i.id === 'user-' + name), name).toBe(true);
+            };
+            const c1 = mkNote('race-c1');
+            await call('fractal_diagram', { op: 'diagram', path: c1.canvasPath, kind: 'architecture', nodes: [{ id: 'q', icon: 'sqs' }, { id: 'f', icon: 'lambda' }], edges: [{ from: 'q', to: 'f' }] }, c1.canvasPath);
+            expect(fs.existsSync(path.join(c1.dir, 'images')) ? fs.readdirSync(path.join(c1.dir, 'images')) : [], '写したアイコンを残さない').toEqual([]);
+            const c2 = mkNote('race-c2');
+            await call('fractal_diagram', { op: 'place-icon', path: c2.canvasPath, icon: 'ec2' }, c2.canvasPath);
+            const c3 = mkNote('race-c3', { version: 3, items: [{ id: 'a', type: 'shape', shape: 'rect', x: 13, y: 7, w: 100, h: 40, text: 'A' }, { id: 'b', type: 'shape', shape: 'rect', x: 300, y: 300, w: 100, h: 40, text: 'B' }], edges: [{ id: 'ab', from: 'a', to: 'b' }] });
+            await call('fractal_diagram', { op: 'tidy', path: c3.canvasPath, ids: ['a', 'b'] }, c3.canvasPath);
+            const c4 = mkNote('race-c4');
+            await call('fractal_canvas', { path: c4.canvasPath, ops: [{ op: 'add', type: 'sticky', x: 0, y: 0, text: 'AI' }] }, c4.canvasPath);
         });
     });
 });
@@ -613,14 +974,101 @@ test.describe('DGM-AC-4: icons / place-icon', () => {
         const n = mkNote('noset');
         const e1 = await fail('fractal_diagram', { op: 'place-icon', path: n.canvasPath, icon: 's3' });
         expect(e1.code).toBe('NOT_FOUND');
+        // 閉じていない JSONC も、VS Code と同じく読める所は読む（"/x" は無いフォルダ — わけを返す）。誤りの所は行と列だけ
         writeSettings([], undefined, { brokenVscode: true });
         const broken = await dgm({ op: 'icons' });
-        expect(broken.configured).toBe(false);
-        expect(broken.reason).toMatch(/読めません/);
-        expect(broken.settings.find((s: any) => s.app === 'Code').status).toBe('invalid');
+        expect(broken.configured).toBe(true);
+        expect(broken.libraries[0]).toMatchObject({ library: '/x', status: 'missing' });
+        const bs = broken.settings.find((s: any) => s.app === 'Code');
+        expect(bs).toMatchObject({ status: 'ok', count: 1 });
+        expect(bs.jsonErrors.length).toBeGreaterThan(0);
+        expect(bs.error).toMatch(/行 1・列/);
         writeSettings([path.join(tmpRoot, 'no-such-folder')]);
         const missing = await dgm({ op: 'icons' });
         expect(missing.libraries[0]).toMatchObject({ status: 'missing', reason: expect.stringMatching(/フォルダがありません/) });
+    });
+    test('DGM-AC-4: アイコンの指定 — library に集の名前（libraryName — AWS など）と path・path だけ（1 つの集にしか無ければ）でも当たる。探す語に 2 つ以上当たれば、語そのものと同じ名前のうちいちばん短い名前（s3 → Amazon Simple Storage Service — Bucket より短い）', async () => {
+        const lib = mkIconLib('names');
+        put(path.join(lib, 'Resource-Icons_07312025', 'Res_Storage', 'Res_Amazon-Simple-Storage-Service_Bucket_48.svg'), SVG(48, 48, '#7AA116'));
+        writeSettings([lib]);
+        const ic = await dgm({ op: 'icons', query: 's3' });
+        expect(ic.icons.map((x: any) => x.name).sort()).toEqual(['Amazon Simple Storage Service', 'Amazon Simple Storage Service Bucket']);
+        const hit = ic.icons.find((x: any) => x.name === 'Amazon Simple Storage Service');
+        const n = mkNote('names');
+        const byName = await dgm({ op: 'place-icon', path: n.canvasPath, icon: hit.path, library: hit.libraryName });
+        expect(byName.item.icon.path).toBe(hit.path);
+        const byPath = await dgm({ op: 'place-icon', path: n.canvasPath, icon: hit.path });
+        expect(byPath.item.icon.path).toBe(hit.path);
+        const d = await dgm({ op: 'diagram', path: n.canvasPath, kind: 'architecture', nodes: [{ id: 'a', icon: { library: hit.libraryName, path: hit.path } }, { id: 'b', icon: 's3' }] });
+        const doc = readDoc(n.canvasPath);
+        expect(CM.findItem(doc, d.ids.a).icon.path).toBe(hit.path);
+        expect(CM.findItem(doc, d.ids.b).icon.path, 's3 は名前のいちばん短い Amazon Simple Storage Service').toBe(hit.path);
+        // 長い名前は 2 行まで（語の切れ目で長さがそろう所に改行を入れる — 画面は改行のまま描く）
+        expect(CM.findItem(doc, d.ids.b).label).toBe('Amazon Simple\nStorage Service');
+    });
+
+    test('DGM-AC-4: 設定 — 誤りのある JSONC も VS Code と同じく読める所は読む（行と列だけを返す — 中身は返さない: 鍵・パスワードを AI に渡さない）。profile ごとの設定・Remote の Machine の設定も探す・見つからなければわけ', async () => {
+        writeSettings([]);
+        const lib = mkIconLib('jsonc');
+        const code = path.join(appBase(), 'Code', 'User', 'settings.json');
+        const cursor = path.join(appBase(), 'Cursor', 'User', 'settings.json');
+        // カンマの抜け（VS Code は読む）の後に秘密の値
+        put(code, `{\n  "editor.fontSize": 14\n  "fractal.awsSecretAccessKey": "AKIAFAKESECRET1234567890abcdefXYZ",\n  "http.proxy": "http://user:p4ssw0rd@proxy.example:8080",\n  "fractal.canvas.iconLibraries": [${JSON.stringify(lib)}]\n}\n`);
+        // 引用符の無い値（読めない所）だけで鍵の無いファイル
+        put(cursor, '{ "cursor.apiKey": sk-live-THIS-IS-A-FAKE-KEY-123456 }');
+        try {
+            const r = await c.call('fractal_diagram', { op: 'icons', query: 'sqs' });
+            expect(r.isError).toBe(false);
+            expect(r.text, '中身（秘密の値）を返さない').not.toMatch(/AKIAFAKE|p4ssw0rd|sk-live/);
+            expect(r.json.configured).toBe(true);
+            expect(r.json.icons.map((x: any) => x.name)).toEqual(['Amazon Simple Queue Service']);
+            const sc = r.json.settings.find((s: any) => s.app === 'Code');
+            expect(sc).toMatchObject({ status: 'ok', count: 1 });
+            expect(sc.jsonErrors[0]).toMatchObject({ line: 3, column: 3 });
+            const cu = r.json.settings.find((s: any) => s.app === 'Cursor');
+            expect(cu.status).toBe('invalid');
+            expect(cu.error).toMatch(/行 1・列/);
+        } finally {
+            fs.rmSync(cursor, { force: true });
+            fs.rmSync(code, { force: true });
+        }
+        // profile ごとの設定（名前は globalStorage/storage.json）・Remote の Machine の設定
+        const prof = path.join(appBase(), 'Code', 'User', 'profiles', '-3f2a9c', 'settings.json');
+        const storage = path.join(appBase(), 'Code', 'User', 'globalStorage', 'storage.json');
+        const machine = path.join(home, '.vscode-server', 'data', 'Machine', 'settings.json');
+        const lib2 = path.join(tmpRoot, 'icons-remote', 'Remote');
+        put(path.join(lib2, 'Server.svg'), SVG(32, 32, '#333'));
+        put(prof, JSON.stringify({ 'fractal.canvas.iconLibraries': [lib] }));
+        put(storage, JSON.stringify({ userDataProfiles: [{ location: '-3f2a9c', name: 'Work' }] }));
+        put(machine, JSON.stringify({ 'fractal.canvas.iconLibraries': [lib2] }));
+        try {
+            const r = await dgm({ op: 'icons', limit: 500 });
+            expect(r.configured).toBe(true);
+            expect(r.libraries.map((l: any) => l.library).sort()).toEqual([lib, lib2].sort());
+            expect(r.settings.find((s: any) => s.app === 'Code（profile: Work）')).toMatchObject({ status: 'ok', count: 1 });
+            expect(r.settings.find((s: any) => /Remote（\.vscode-server/.test(s.app))).toMatchObject({ status: 'ok', count: 1 });
+        } finally {
+            for (const f of [prof, storage, machine]) { fs.rmSync(f, { force: true }); }
+        }
+        const none = await dgm({ op: 'icons' });
+        expect(none.configured).toBe(false);
+        expect(none.reason).toMatch(/profile/);
+        expect(none.reason).toMatch(/Remote/);
+    });
+
+    test('DGM-AC-4: dryRun と本番で同じアイコンの写しの扱いが同じ（同じ中身の写しがあれば、dryRun も新しく作ると言わずに使い回す）', async () => {
+        const lib = mkIconLib('dry');
+        writeSettings([lib]);
+        const n = mkNote('dry-icon');
+        const real = await dgm({ op: 'place-icon', path: n.canvasPath, icon: 'ec2' });
+        const dry = await dgm({ op: 'place-icon', path: n.canvasPath, icon: 'ec2', dryRun: true });
+        expect(dry.item.src).toBe(real.item.src);
+        expect(dry.created || []).toEqual([]);
+        const dd = await dgm({ op: 'diagram', path: n.canvasPath, kind: 'architecture', nodes: [{ id: 'a', icon: 'ec2' }], dryRun: true });
+        expect(dd.created || [], 'diagram の dryRun も同じ').toEqual([]);
+        const real2 = await dgm({ op: 'place-icon', path: n.canvasPath, icon: 'ec2' });
+        expect(real2.item.src).toBe(real.item.src);
+        expect(fs.readdirSync(path.join(n.dir, 'images'))).toHaveLength(1);
     });
 });
 
@@ -642,10 +1090,16 @@ test.describe('DGM-AC-2: check / tidy', () => {
                 { id: 'fr', type: 'frame', x: 1600, y: 0, w: 200, h: 200, text: 'とても長いフレームの名前なので枠からはみ出します' },
                 shape('cross', 1760, 40, 160, 64),
                 shape('hid', 10, 10, 100, 40, 'hidden', { layer: 'Lh' }),
+                shape('d1', 2400, 0, 64, 48), shape('d2', 2560, 0, 64, 48),
+                // 線のラベルがフレームの名前（枠の上の 1 行）を隠す
+                { id: 'fl', type: 'frame', x: 3000, y: 200, w: 400, h: 200, text: 'Inner frame name' }, shape('l1', 3008, 200, 32, 16, ''), shape('l2', 3200, 200, 32, 16, ''),
             ],
             edges: [
                 { id: 'x1', from: 'p1', to: 'p2' }, { id: 'x2', from: 'p3', to: 'p4' },
                 { id: 't1', from: 'q1', to: 'q2' },
+                // 遠回り: すぐ横の箱へ、下へ 800px 回り込む直角の手動の線
+                { id: 'dt', from: 'd1', to: 'd2', route: 'elbow', manual: true, points: [{ x: 2432, y: 800 }, { x: 2592, y: 800 }] },
+                { id: 'lb', from: 'l1', to: 'l2', label: '名前に重なるラベル' },
             ],
         });
         const r = await dgm({ op: 'check', path: n.canvasPath });
@@ -659,6 +1113,9 @@ test.describe('DGM-AC-2: check / tidy', () => {
         expect(of('edge-through-item').some((i: any) => i.ids.includes('m') && i.edges.includes('t1'))).toBe(true);
         expect(of('off-grid').some((i: any) => i.ids.includes('g'))).toBe(true);
         expect(of('text-too-small').some((i: any) => i.ids.includes('big'))).toBe(true);
+        expect(of('edge-detour').some((i: any) => i.edges.includes('dt'))).toBe(true);
+        expect(of('overlap').some((i: any) => i.ids.includes('fl') && i.edges.includes('lb')), '線のラベルがフレームの名前に重なる').toBe(true);
+        expect(of('edge-detour').some((i: any) => i.edges.includes('t1') || i.edges.includes('x1')), 'ふつうの線は遠回りでない').toBe(false);
         for (const k of CHK.KINDS) { expect(r.counts[k], k).toBeGreaterThan(0); }
         expect(r.issues.some((i: any) => i.ids.includes('hid')), '非表示のレイヤーの item は数えない').toBe(false);
         // 範囲を絞る
@@ -727,6 +1184,83 @@ test.describe('DGM-AC-2: check / tidy', () => {
         const s = mkNote('tidy-seq');
         const ms = await dgm({ op: 'diagram', path: s.canvasPath, kind: 'sequence', nodes: [{ id: 'a' }, { id: 'b' }], edges: [{ from: 'a', to: 'b' }] });
         expect((await fail('fractal_diagram', { op: 'tidy', path: s.canvasPath, frame: ms.diagram.frame })).message).toMatch(/sequence/);
+    });
+    test('DGM-AC-2: check は見たものを返し、見ていなければ ok にしない（フレームが非表示のレイヤー・無い id・何も無いキャンバス）', async () => {
+        const n = mkNote('check-hidden', {
+            version: 3,
+            layers: [{ id: 'L1', name: 'base', visible: true, locked: false }, { id: 'L2', name: 'hid', visible: false, locked: false }],
+            items: [
+                { id: 'F', type: 'frame', x: 0, y: 0, w: 320, h: 200, text: 'F', layer: 'L2' },
+                { id: 'a', type: 'shape', shape: 'rect', x: 16, y: 16, w: 128, h: 48, text: 'A', layer: 'L2' },
+                { id: 'b', type: 'shape', shape: 'rect', x: 32, y: 32, w: 128, h: 48, text: 'B', layer: 'L2' },
+                { id: 'v', type: 'shape', shape: 'rect', x: 400, y: 0, w: 128, h: 48, text: 'V', layer: 'L1' },
+            ],
+            edges: [],
+        });
+        const hidden = await dgm({ op: 'check', path: n.canvasPath, frame: 'F' });
+        expect(hidden).toMatchObject({ ok: false, total: 0, notChecked: { hidden: ['F'], missing: [] } });
+        expect(hidden.scope.items).toBe(0);
+        expect(hidden.reason).toMatch(/非表示のレイヤー/);
+        const missing = await dgm({ op: 'check', path: n.canvasPath, ids: ['v', 'nope'] });
+        expect(missing).toMatchObject({ ok: false, notChecked: { hidden: [], missing: ['nope'] } });
+        expect(missing.scope.items).toBe(1);
+        const good = await dgm({ op: 'check', path: n.canvasPath, ids: ['v'] });
+        expect(good.ok).toBe(true);
+        const e = mkNote('check-empty');
+        const empty = await dgm({ op: 'check', path: e.canvasPath });
+        expect(empty.ok).toBe(false);
+        expect(empty.reason).toMatch(/0 個/);
+        // tidy の返り値の check も同じ（非表示のフレームを並べ直しても、見ていないので ok にしない）
+        const t = await dgm({ op: 'tidy', path: n.canvasPath, frame: 'F' });
+        expect(t.check.ok).toBe(false);
+    });
+
+    test('DGM-AC-2: tidy は時間の流れの図を断る（diagram で作り直す — 書かない）・端が点の線は付いた item と一緒に動く（元の所へ伸びない）', async () => {
+        const n = mkNote('tidy-tl');
+        const r = await dgm({ op: 'diagram', path: n.canvasPath, kind: 'timeline', name: 'ロードマップ', nodes: [{ id: 'a', label: '企画', date: '2026-01' }, { id: 'b', label: 'β 版', date: '2026-06', type: 'milestone' }, { id: 'c', label: '1.0', date: '2026-12' }] });
+        const before = fs.readFileSync(n.canvasPath);
+        const e = await fail('fractal_diagram', { op: 'tidy', path: n.canvasPath, frame: r.diagram.frame });
+        expect(e.code).toBe('INVALID');
+        expect(e.message).toMatch(/timeline/);
+        expect(fs.readFileSync(n.canvasPath).equals(before)).toBe(true);
+        // 端が点の線: 並べ直して item が動いたら、点の端も同じだけ動く
+        const m = mkNote('tidy-point', {
+            version: 3,
+            items: [
+                { id: 'a', type: 'shape', shape: 'rect', x: 1000, y: 1000, w: 128, h: 48, text: 'A' },
+                { id: 'b', type: 'shape', shape: 'rect', x: 1400, y: 1300, w: 128, h: 48, text: 'B' },
+            ],
+            edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'free', from: 'b', toPoint: { x: 1700, y: 1324 } }],
+        });
+        const d0 = readDoc(m.canvasPath);
+        const b0 = CM.findItem(d0, 'b'), p0 = CM.findEdge(d0, 'free').toPoint;
+        await dgm({ op: 'tidy', path: m.canvasPath, ids: ['a', 'b'] });
+        const d1 = readDoc(m.canvasPath);
+        const b1 = CM.findItem(d1, 'b'), p1 = CM.findEdge(d1, 'free').toPoint;
+        expect(b1.x !== b0.x || b1.y !== b0.y, 'b が動いた').toBe(true);
+        expect({ dx: p1.x - p0.x, dy: p1.y - p0.y }).toEqual({ dx: b1.x - b0.x, dy: b1.y - b0.y });
+    });
+
+    test('DGM-AC-2: フレームの中身は正典 canvas-model の itemsInRect（画面がフレームと一緒に動かす中身と同じ）— 枠から少しでも出た item は中に数えない（check の範囲・はみ出し・tidy）', async () => {
+        const n = mkNote('frame-contents', {
+            version: 3,
+            items: [
+                { id: 'F', type: 'frame', x: 0, y: 0, w: 400, h: 304, text: 'F' },
+                { id: 'in', type: 'shape', shape: 'rect', x: 16, y: 40, w: 128, h: 48, text: 'in' },
+                { id: 'out', type: 'shape', shape: 'rect', x: 272.25, y: 40, w: 128, h: 48, text: 'out' },
+            ],
+            edges: [],
+        });
+        const d = readDoc(n.canvasPath);
+        const canonical = CM.itemsInRect(d, { x: 0, y: 0, w: 400, h: 304 }, true);
+        expect(canonical).toContain('in');
+        expect(canonical).not.toContain('out');
+        const r = await dgm({ op: 'check', path: n.canvasPath, frame: 'F' });
+        expect(r.scope.items, 'F と in だけ').toBe(2);
+        expect(r.issues.some((i: any) => i.kind === 'overflow' && i.ids.includes('out') && i.ids.includes('F')), '枠をまたぐ').toBe(true);
+        await dgm({ op: 'tidy', path: n.canvasPath, frame: 'F' });
+        const d2 = readDoc(n.canvasPath);
+        expect(CM.findItem(d2, 'out')).toMatchObject({ x: 272.25, y: 40 });
     });
 });
 
@@ -856,6 +1390,19 @@ test.describe('DGM-AC-3: preview（tool）', () => {
             }
         }
     });
+    test('DGM-AC-3: preview — 画素の多すぎる画像（16000 × 16000 の小さな PNG）は読まずに枠だけ描いて warnings（image-too-large）・すぐ返り、そのあともふつうに描ける', async () => {
+        test.setTimeout(60000);
+        const n = mkNote('huge-img', { items: [{ id: 'img', type: 'image', x: 0, y: 0, w: 400, h: 400, src: 'images/big.png' }, { id: 's', type: 'sticky', x: 450, y: 0, w: 160, h: 100, text: 'hello' }] });
+        put(path.join(n.dir, 'images', 'big.png'), bigBlankPng(16000, 16000));
+        expect(fs.statSync(path.join(n.dir, 'images', 'big.png')).size).toBeLessThan(200 * 1024);
+        const t0 = Date.now();
+        const r = await c.call('fractal_diagram', { op: 'preview', path: n.canvasPath });
+        expect(r.isError, r.text.slice(0, 300)).toBe(false);
+        expect(Date.now() - t0).toBeLessThan(10000);
+        expect(r.json.warnings.map((w: any) => w.code)).toContain('image-too-large');
+        const again = await c.call('fractal_diagram', { op: 'preview', path: n.canvasPath, rect: { x: 440, y: -10, w: 200, h: 120 } });
+        expect(again.isError).toBe(false);
+    });
 });
 
 test.describe('DGM-AC-5', () => {
@@ -868,6 +1415,27 @@ test.describe('DGM-AC-5', () => {
             expect(Object.keys(r.ids)).toHaveLength(200);
             expect(ms, `${kind}: ${ms}ms`).toBeLessThan(2000);
         }
+    });
+    test('DGM-AC-5: 並べる部品は別のスレッド — 線の多い図を並べている間もほかの tool はすぐ返る。時間の上限（FRACTAL_DIAGRAM_LAYOUT_TIMEOUT_MS）を超えたら止めて INVALID（layout-timeout — 図を分ける）・次の図はふつうに並ぶ', async () => {
+        test.setTimeout(120000);
+        await withClient({ FRACTAL_DIAGRAM_LAYOUT_TIMEOUT_MS: '1500' }, async (cl) => {
+            const n = mkNote('timeout');
+            const before = fs.readFileSync(n.canvasPath);
+            const t0 = Date.now();
+            const big = cl.call('fractal_diagram', { op: 'diagram', path: n.canvasPath, ...denseSpec(100, 300) });
+            await sleep(400);
+            const t1 = Date.now();
+            const s = await cl.call('fractal_structure', {});
+            expect(s.isError).toBe(false);
+            expect(Date.now() - t1, '並べている間もほかの tool はすぐ返る').toBeLessThan(800);
+            const r = await big;
+            expect(r.isError).toBe(true);
+            expect(r.json.error).toMatchObject({ code: 'INVALID', reason: 'layout-timeout', timeoutMs: 1500 });
+            expect(Date.now() - t0).toBeLessThan(6000);
+            expect(fs.readFileSync(n.canvasPath).equals(before), '書かない').toBe(true);
+            const next = await cl.call('fractal_diagram', { op: 'diagram', path: n.canvasPath, ...gen('flow', 12) });
+            expect(next.isError, next.text.slice(0, 300)).toBe(false);
+        });
     });
 });
 
@@ -882,7 +1450,11 @@ test.describe('DGM-AC-6', () => {
         // ELK は MCP の bundle に入り、拡張機能の src は elkjs を読まない（bundle も — あれば）
         const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'agent-capability/server-src/package.json'), 'utf8'));
         expect(pkg.dependencies.elkjs).toMatch(/^\d+\.\d+\.\d+$/);
-        expect(fs.readFileSync(MCP_SERVER, 'utf8')).toMatch(/org\.eclipse\.elk/);
+        // ELK は別のスレッドで動かす worker の bundle（plugin/server/elk-worker.mjs）にだけ入る（server.mjs には入らない）
+        const worker = path.join(path.dirname(MCP_SERVER), 'elk-worker.mjs');
+        expect(fs.existsSync(worker), 'plugin/server/elk-worker.mjs').toBe(true);
+        expect(fs.readFileSync(worker, 'utf8')).toMatch(/org\.eclipse\.elk/);
+        expect(fs.readFileSync(MCP_SERVER, 'utf8')).not.toMatch(/org\.eclipse\.elk/);
         const srcFiles: string[] = [];
         const walk = (d: string) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { walk(p); } else if (/\.(ts|js|mjs)$/.test(e.name)) { srcFiles.push(p); } } };
         walk(path.join(ROOT, 'src'));
@@ -905,7 +1477,11 @@ test.describe('DGM-AC-6', () => {
         for (const k of ['op:"preview"', 'maxSide', 'rect: {x, y, w, h}', 'scale', 'warnings', 'scaled-down', 'diagram.frame']) { expect(guide, k).toContain(k); }
         for (const k of ['standard', 'soft', 'mono', 'primary', 'attention', '8px']) { expect(guide).toContain(k); }
         // tool の説明も手引きへ
-        expect(fs.readFileSync(path.join(ROOT, 'agent-capability/server-src/src/server.mjs'), 'utf8')).toMatch(/reg\('fractal_diagram'/);
+        const serverSrc = fs.readFileSync(path.join(ROOT, 'agent-capability/server-src/src/server.mjs'), 'utf8');
+        expect(serverSrc).toMatch(/reg\('fractal_diagram'/);
+        // MCP の instructions（最初に読む案内）にも fractal_diagram（書き込みの tool の並び・図は fractal_diagram で描く）
+        expect(serverSrc).toMatch(/書き込み（[^）]*fractal_canvas \/ fractal_diagram[^）]*）は expectedHash/);
+        expect(serverSrc).toMatch(/図（構成図・流れ図など — 座標を計算しない）は fractal_diagram/);
     });
 });
 

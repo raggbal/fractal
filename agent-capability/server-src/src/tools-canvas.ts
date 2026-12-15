@@ -177,7 +177,7 @@ export async function toolCanvas(a: CanvasArgs): Promise<Json> {
             }
         }
         const text: string = CM.serializeCanvas(doc);
-        if (text !== raw) { atomicWriteFile(target, text); }
+        await writeCanvasIfUnchanged(target, raw, text);
         return {
             op: 'canvas', absPath: target, noteDir: x.root, canvasId: doc.id, title: doc.title, version: doc.version,
             // dryRun は写しの上の中身 — その hash は本物の expectedHash に使えない（使うと必ず CONFLICT — レビュー 5）ので返さない
@@ -256,6 +256,25 @@ export function createCanvas(a: CanvasArgs, root: string, outPath: string | unde
     const ins = insertBlock(fs.readFileSync(mdPath!, 'utf8'), link, { heading: a.heading, match: a.match, position: a.mdPosition });
     atomicWriteFile(mdPath!, ins.body);
     return { abs: r.filePath, lock, info: { kind: 'md', canvasId: r.canvasId, md: mdPath!, link, insertedAtLine: ins.insertedAtLine, title: r.title } };
+}
+
+/**
+ * キャンバスを書く（fractal_canvas・fractal_diagram の書き込みの最後 — 2026-12-16 の見直し 2）: 書く直前に読み直し、読んだときの中身 raw と違えば
+ * CONFLICT（読んでから書くまでの間に画面の保存・同期・ほかの書き込みが書いた中身を上書きしない — expectedHash は読む前の確かめだけ）。
+ * 投げた CONFLICT は runWrite が受けて、この操作が書いたもの（作ったキャンバス・写した画像）を記録から戻す。中身が同じなら書かない
+ */
+export async function writeCanvasIfUnchanged(target: string, raw: string, text: string): Promise<void> {
+    // 試験だけ: 読み直す前に待つ（その間に試験がファイルを書き換えて CONFLICT を確かめる — FRACTAL_TEST_PAUSE_BEFORE_WRITE_MS）
+    const pause = Number(process.env.FRACTAL_TEST_PAUSE_BEFORE_WRITE_MS);
+    if (pause > 0) { await new Promise((r) => setTimeout(r, pause)); }
+    let now: string | null;
+    try { now = fs.readFileSync(target, 'utf8'); } catch { now = null; }
+    if (now !== raw) {
+        throw new ToolError('CONFLICT',
+            `${path.basename(target)} が、読んでから書くまでの間に変わりました（画面の保存・同期・ほかの書き込み）。書き込んでいません。fractal_get で読み直してから、新しい contentHash を付けてやり直してください。`,
+            { absPath: target, currentHash: now === null ? null : hashOfBuffer(now) });
+    }
+    if (text !== raw) { atomicWriteFile(target, text); }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

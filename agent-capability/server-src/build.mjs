@@ -20,6 +20,8 @@
  * - server-src/node_modules が無い（SDK・resvg の wasm が無い）なら server-src で npm ci する（lockfile どおり）
  * - esbuild の設定は bundle-options.mjs（試験も同じ形で bundle する）。resvg の wasm（AI 用の絵 — spec 20261215-2337-canvas-diagram D2・
  *   @resvg/resvg-wasm は MPL-2.0: ライセンスの写しは plugin/licenses/resvg-MPL-2.0.txt）を plugin/server/vendor/resvg.wasm へ写す
+ * - 図を並べる部品 ELK（elkjs — EPL-2.0: plugin/licenses/elkjs-EPL-2.0.txt）は別のスレッドで動かす: server-src/src/elk-worker.ts を
+ *   plugin/server/elk-worker.mjs に bundle する（server.mjs の tools-diagram.ts が worker_threads で読む）
  *
  * 使い方: node agent-capability/server-src/build.mjs（npm run build:mcp）
  */
@@ -28,7 +30,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { mcpBundleOptions, RESVG_WASM } from './bundle-options.mjs';
+import { mcpBundleOptions, RESVG_WASM, ELK_WORKER_FILE } from './bundle-options.mjs';
 
 const MCP_DIR = path.dirname(fileURLToPath(import.meta.url));   // agent-capability/server-src
 const ROOT = path.resolve(MCP_DIR, '..', '..');
@@ -63,6 +65,9 @@ const esbuild = require(require.resolve('esbuild', { paths: [ROOT] }));
 fs.rmSync(OUT_DIR, { recursive: true, force: true });   // 前の build の残り（消した vendor など）を持ち越さない
 fs.mkdirSync(OUT_DIR, { recursive: true });
 await esbuild.build(mcpBundleOptions(path.join(MCP_DIR, 'src', 'server.mjs'), OUT));
+// 並べる部品 ELK は別のスレッドで動かす（src/elk-worker.ts → bundle の隣の elk-worker.mjs — tools-diagram.ts の LayoutWorker が読む。
+// spec 20261215-2337-canvas-diagram D1 / D7: ELK はこのファイルにだけ入る）
+await esbuild.build(mcpBundleOptions(path.join(MCP_DIR, 'src', 'elk-worker.ts'), path.join(OUT_DIR, ELK_WORKER_FILE)));
 
 // 5. pdfjs の vendor（PDF の中身検索）を plugin/server/vendor へ
 const vendorSrc = path.join(MCP_DIR, 'vendor', 'pdfjs-bundle.cjs');

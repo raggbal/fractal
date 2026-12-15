@@ -5,15 +5,18 @@
 // canvas-model の edgeGeometries（画面と同じ形 — 束のずらし・曲がり点・付く位置）、文字の箱は canvas-text-metrics の itemTextBlocks・edgeLabelBox。
 //
 // 問題の種類（kind）:
-//  - overlap（重なり）: 2 つの item（フレームでない）の箱が重なる・線のラベルが item / ほかのラベルに重なる・フレームの名前が item / ほかの名前に重なる。
+//  - overlap（重なり）: 2 つの item（フレームでない）の箱が重なる・線のラベルが item / ほかのラベル / フレームの名前に重なる・フレームの名前が item /
+//    ほかの名前に重なる。
 //    生存線とその上の実行中の箱、同じ生存線の上の実行中の箱どうしは数えない（そう描く形）
 //  - overflow（はみ出し）: 文字が文字の箱に入らない（折り返した行の高さが箱より高い・フレームの名前が枠より長い）・item がフレームの枠をまたぐ
 //    （一部だけ中）・フレームどうしが一部だけ重なる
 //  - edge-crossing（線の交差）: 2 本の線が交わる（端の item の近くで交わる・触れるだけ・同じ線の上を通るものは数えない）
 //  - edge-through-item（item を横切る線）: 線が端の item でない item（フレームでない・実行中の箱でない・生存線は名前の箱だけ）の中や、フレームの名前を通る
+//  - edge-detour（遠回りの線）: 線の長さが、両端の item の間の近い所どうしの長さの 2 倍 + DETOUR_SLACK より長い（図をぐるっと回り込む線 — どの線か
+//    分かりにくい・交差を生む）
 //  - off-grid（格子からのずれ）: item の左上（と付箋・テキスト・図形・フレームの大きさ）が格子（既定 8px）の倍数でない
 //  - text-too-small（小さすぎる文字）: 文字に比べて箱がとても大きく、文字が小さく見える（文字の箱の短い辺が字の大きさの 8 倍以上で、文字が箱の 6% 未満）
-// severity: error（重なり・はみ出し・item を横切る線 — 読めない・隠れる）/ warning（線の交差・格子・小さすぎる文字 — 見た目が崩れる）。
+// severity: error（重なり・はみ出し・item を横切る線 — 読めない・隠れる）/ warning（線の交差・遠回りの線・格子・小さすぎる文字 — 見た目が崩れる）。
 
 (function () {
     'use strict';
@@ -36,6 +39,9 @@
     /** AI 用の絵（preview）の長い辺の上限（D7）と、読める字の大きさの目安（絵の中の px） */
     var PREVIEW_MAX = 2048;
     var READABLE_PX = 7;
+    /** 遠回りの線: 線の長さが（両端の箱の近い所どうしの直角の長さ）× DETOUR_FACTOR + DETOUR_SLACK を超える（world px — 短い線の回り道は数えない） */
+    var DETOUR_FACTOR = 2;
+    var DETOUR_SLACK = 480;
     /** 空間の升（world px — 重なり・交差を、近くのものとだけ比べる） */
     var CELL = 256;
 
@@ -124,29 +130,32 @@
         var info = CM.layerInfo(doc);
         var drawn = function (obj) { return !info.list[CM.layerIndexOf(info, obj)].hidden; };
         var vItems = items.filter(drawn), vEdges = edges.filter(drawn);
-        var byId = Object.create(null);
+        var byId = Object.create(null), allById = Object.create(null);
         vItems.forEach(function (it) { byId[String(it.id)] = it; });
-
-        // ── 範囲 ──
-        var scope = Object.create(null), any = false;
-        var addFrameContents = function (f) {
-            var fb = boxOf(f);
-            vItems.forEach(function (it) { if (it !== f && contains(fb, boxOf(it))) { scope[String(it.id)] = true; } });
+        items.forEach(function (it) { allById[String(it.id)] = it; });
+        // フレームの中身（正典 canvas-model の itemsInRect — 画面がフレームと一緒に動かす・tidy が並べる中身と同じ決め方。描かれるものだけ）
+        var contentsMemo = Object.create(null);
+        var contentsOf = function (f) {
+            var k = String(f.id);
+            if (!contentsMemo[k]) {
+                var set = new Set();
+                CM.itemsInRect(doc, boxOf(f), true).forEach(function (id) { if (String(id) !== k && byId[String(id)]) { set.add(String(id)); } });
+                contentsMemo[k] = set;
+            }
+            return contentsMemo[k];
         };
-        if (o.frame !== undefined && o.frame !== null) {
-            var fr = byId[String(o.frame)];
-            if (fr) { scope[String(fr.id)] = true; any = true; if (fr.type === 'frame') { addFrameContents(fr); } }
-            else { any = true; }
-        }
-        if (Array.isArray(o.ids)) {
-            o.ids.forEach(function (id) {
-                var it = byId[String(id)];
-                if (!it) { return; }
-                scope[String(it.id)] = true;
-                if (it.type === 'frame') { addFrameContents(it); }
-            });
-            any = true;
-        }
+        var inFrame = function (f, it) { return f.type === 'frame' && f !== it && contentsOf(f).has(String(it.id)); };
+
+        // ── 範囲（見られなかったもの — 非表示のレイヤー・無い id — は notChecked に。見ていなければ ok にしない）──
+        var scope = Object.create(null), any = false;
+        var notChecked = { hidden: [], missing: [] };
+        var want = function (id) {
+            var it = byId[String(id)];
+            if (it) { scope[String(it.id)] = true; if (it.type === 'frame') { contentsOf(it).forEach(function (cid) { scope[cid] = true; }); } return; }
+            (allById[String(id)] ? notChecked.hidden : notChecked.missing).push(String(id));
+        };
+        if (o.frame !== undefined && o.frame !== null) { any = true; want(o.frame); }
+        if (Array.isArray(o.ids)) { any = true; o.ids.forEach(want); }
         if (!any) { vItems.forEach(function (it) { scope[String(it.id)] = true; }); }
         var inScope = function (id) { return !!scope[String(id)]; };
         var geos = CM.edgeGeometries(doc, { visibleOnly: true });
@@ -178,11 +187,17 @@
         var isAct = function (it) { return CM.isActivation(it); };
         var lifelineOfAct = Object.create(null);
         vItems.forEach(function (it) { if (isAct(it)) { var l = CM.activationLifeline(doc, it); if (l) { lifelineOfAct[String(it.id)] = String(l.id); } } });
+        var outsideText = function (it) { return it.type === 'image' || (it.type === 'shape' && TM.textOutside(it.shape)); };
         var stack = function (it) {
             var b = boxOf(it);
             TM.itemTextBlocks(it).forEach(function (t) {
-                if (it.type === 'image' && t.text && t.box.w > 0) {
-                    var x1 = Math.min(b.x, t.box.x), x2 = Math.max(b.x + b.w, t.box.x + t.box.w);
+                // 箱の外に描く名前（アイコンの名前・開始 / 終了 / 同期バーの下の名前）も item の一部として重なりを見る
+                if (outsideText(it) && t.part === 'label' && t.text && t.box.w > 0 && t.box.h > 0) {
+                    // 文字の入れ物でなく描かれる文字の幅（下の名前の入れ物は箱より広い — 真ん中寄せの文字の幅だけ）
+                    var tw = t.box.w;
+                    if (t.wrap) { tw = Math.min(t.box.w, TM.measureText(t.text, { px: t.px, lineHeight: t.lineHeight, maxWidth: t.box.w }).width); }
+                    var tx = t.align === 'center' ? t.box.x + (t.box.w - tw) / 2 : t.box.x;
+                    var x1 = Math.min(b.x, tx), x2 = Math.max(b.x + b.w, tx + tw);
                     b = { x: x1, y: b.y, w: x2 - x1, h: Math.max(b.h, t.box.y + t.box.h - b.y) };
                 }
             });
@@ -229,6 +244,13 @@
                 var x = inter(L.box, b);
                 if (x) { report('overlap', 'error', '線のラベル「' + L.e.label + '」(' + L.e.id + ') が ' + nameOf(it) + ' に重なっています', [it.id], [L.e.id], x); }
             });
+            // フレームの名前（枠の上の 1 行 — 線のラベルが名前を隠す）
+            frames.forEach(function (f) {
+                if (!mine && !inScope(f.id)) { return; }
+                var t = TM.itemTextBlocks(f)[0];
+                var x = t && t.text ? inter(L.box, t.box) : null;
+                if (x) { report('overlap', 'error', '線のラベル「' + L.e.label + '」(' + L.e.id + ') がフレーム ' + nameOf(f) + ' の名前に重なっています', [f.id], [L.e.id], x); }
+            });
             for (var j = i + 1; j < labels.length; j++) {
                 var M = labels[j];
                 if (!mine && !scopeEdgeIds[String(M.e.id)]) { continue; }
@@ -258,8 +280,8 @@
             frames.forEach(function (h) {
                 if (h === f || (!mine && !inScope(h.id))) { return; }
                 var hb = boxOf(h);
-                // 入れ子（f が h の中）なら名前が h の中に収まっていればよい — 枠をまたげば重なり
-                if (contains(hb, fb)) {
+                // 入れ子（f が h の中 — 正典の中身）なら名前が h の中に収まっていればよい — 枠をまたげば重なり
+                if (inFrame(h, f)) {
                     if (inter(t.box, hb) && !contains(hb, t.box)) { report('overflow', 'error', 'フレーム ' + nameOf(f) + ' の名前が外のフレーム ' + nameOf(h) + ' の枠をまたいでいます（外の枠の上の余白を広げる）', [f.id, h.id], [], t.box); }
                     return;
                 }
@@ -288,14 +310,14 @@
             solid.forEach(function (it) {
                 if (!inScope(it.id) && !inScope(f.id)) { return; }
                 var b = boxOf(it);
-                if (inter(fb, b) && !contains(fb, b) && !contains(b, fb)) {
+                if (inter(fb, b) && !inFrame(f, it) && !contains(b, fb)) {
                     report('overflow', 'error', nameOf(it) + ' がフレーム ' + nameOf(f) + ' の枠をまたいでいます（中に入れるか外に出す）', [it.id, f.id], [], inter(fb, b));
                 }
             });
             frames.forEach(function (h) {
                 if (String(h.id) <= String(f.id) || (!inScope(h.id) && !inScope(f.id))) { return; }
                 var hb = boxOf(h);
-                if (inter(fb, hb) && !contains(fb, hb) && !contains(hb, fb)) {
+                if (inter(fb, hb) && !inFrame(f, h) && !inFrame(h, f)) {
                     report('overflow', 'error', 'フレーム ' + nameOf(f) + ' と ' + nameOf(h) + ' が一部だけ重なっています（入れ子にするか離す）', [f.id, h.id], [], inter(fb, hb));
                 }
             });
@@ -364,6 +386,22 @@
             }
         });
 
+        // 7b. 遠回りの線（両端が item に付く線 — 生存線・実行中の箱のメッセージは数えない）
+        paths.forEach(function (P) {
+            var f = endItem(P.e, 'from'), t = endItem(P.e, 'to');
+            var A = f && byId[f], B = t && byId[t];
+            if (!A || !B || CM.isLifeline(A) || CM.isLifeline(B) || isAct(A) || isAct(B)) { return; }
+            var len = 0;
+            for (var k = 0; k + 1 < P.pts.length; k++) { len += Math.abs(P.pts[k + 1].x - P.pts[k].x) + Math.abs(P.pts[k + 1].y - P.pts[k].y); }
+            var a = boxOf(A), b = boxOf(B);
+            var gx = Math.max(0, a.x - (b.x + b.w), b.x - (a.x + a.w)), gy = Math.max(0, a.y - (b.y + b.h), b.y - (a.y + a.h));
+            var base = gx + gy;
+            if (len > base * DETOUR_FACTOR + DETOUR_SLACK) {
+                report('edge-detour', 'warning', '線 ' + P.e.id + '（' + nameOf(A) + ' → ' + nameOf(B) + '）が大きく回り込んでいます（長さ約 ' + Math.round(len) + ' — 端の間は約 ' + Math.round(base) + '）。並べ直す（tidy・direction を変える）・グループの分け方を変える',
+                    [A.id, B.id], [P.e.id], CM.edgeBounds(geos[P.e.id]) ? (function (eb) { return { x: eb.minX, y: eb.minY, w: eb.maxX - eb.minX, h: eb.maxY - eb.minY }; })(CM.edgeBounds(geos[P.e.id])) : null);
+            }
+        });
+
         // 8. 格子からのずれ
         var sized = { sticky: true, text: true, shape: true, frame: true };
         vItems.forEach(function (it) {
@@ -375,7 +413,8 @@
             if (!onGrid(b.y, grid)) { bad.push('y'); }
             if (sized[it.type]) {
                 var def = it.type === 'shape' ? CM.defaultSize('shape', { shape: it.shape }) : null;
-                var keepDefault = def && (it.shape === 'uml-start' || it.shape === 'uml-end' || it.shape === 'uml-fork' || it.shape === 'uml-activation');
+                // 文字を箱の外に描く形（開始・終了・同期バー・実行中の箱 — 正典 TM.textOutside。並べる側も既定の大きさのまま）は既定の大きさを許す
+                var keepDefault = def && TM.textOutside(it.shape);
                 if (!onGrid(b.w, grid) && !(keepDefault && b.w === def.w)) { bad.push('w'); }
                 if (!onGrid(b.h, grid) && !(keepDefault && b.h === def.h)) { bad.push('h'); }
             }
@@ -416,7 +455,15 @@
             }
         }
         var box = sb ? { x: sb.minX, y: sb.minY, w: sb.maxX - sb.minX, h: sb.maxY - sb.minY } : null;
-        var out = { ok: total === 0, total: total, counts: {}, issues: issues, scope: { items: Object.keys(scope).length, edges: scopeEdges.length, box: round1(box) }, preview: preview };
+        var checkedItems = Object.keys(scope).length;
+        var skipped = notChecked.hidden.length + notChecked.missing.length;
+        // ok = 問題が 0 件で、何かを見た（描かれる item が 1 つ以上）・頼まれたものを全部見た（非表示のレイヤー・無い id が無い）
+        var out = { ok: total === 0 && checkedItems > 0 && !skipped, total: total, counts: {}, issues: issues, scope: { items: checkedItems, edges: scopeEdges.length, box: round1(box) }, preview: preview };
+        if (skipped) { out.scope.notChecked = { hidden: notChecked.hidden, missing: notChecked.missing }; }
+        if (!checkedItems || skipped) {
+            out.reason = !checkedItems && !skipped ? '確かめる item がありません（描かれる item が 0 個）'
+                : '見られなかったものがあります（' + [notChecked.hidden.length ? '非表示のレイヤー: ' + notChecked.hidden.join(', ') : '', notChecked.missing.length ? '無い id: ' + notChecked.missing.join(', ') : ''].filter(Boolean).join(' / ') + '）— 確かめていないので ok にしません';
+        }
         Object.keys(counts).forEach(function (k) { out.counts[k] = counts[k]; });
         if (total > issues.length) { out.truncated = true; }
         return out;
@@ -425,7 +472,7 @@
     var _api = {
         GRID: GRID,
         MAX_ISSUES: MAX_ISSUES,
-        KINDS: ['overlap', 'overflow', 'edge-crossing', 'edge-through-item', 'off-grid', 'text-too-small'],
+        KINDS: ['overlap', 'overflow', 'edge-crossing', 'edge-through-item', 'edge-detour', 'off-grid', 'text-too-small'],
         checkCanvas: checkCanvas
     };
 

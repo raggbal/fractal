@@ -1355,6 +1355,19 @@ export async function writeCanvasImageData(canvasAbs: string, imageDir: string, 
 }
 
 /**
+ * writeCanvasImageData の reuseSame と同じ探し方で、同じ中身の写しを imageDir から探す（書かない）。MCP の dryRun が本物の images/ を見る
+ * （dryRun の写しの images/ は中身の無いファイル — 本番は使い回すのに dryRun は新しい名前と言う、を防ぐ: spec 20261215-2337-canvas-diagram
+ * 2026-12-16 の見直し 14）。見つからなければ null
+ */
+export async function findSameCanvasImageData(canvasAbs: string, imageDir: string, buffer: Buffer, fileName: string, reuseDeadlineMs?: number): Promise<{ src: string } | null> {
+    const kind = imageKindOf(buffer);
+    if (!kind) { return null; }
+    const ext = path.extname(fileName).slice(1).toLowerCase() || kind;
+    const deadlineMs = typeof reuseDeadlineMs === 'number' ? reuseDeadlineMs : CANVAS_IMAGE_REUSE_DEADLINE_MS;
+    return findSameCanvasImage(canvasAbs, imageDir, buffer, safeImageStem(fileName), ext, Date.now() + deadlineMs);
+}
+
+/**
  * 貼った / 落としたパスのファイルを読む（画像とファイルのカードの共通）。普通のファイルだけ: symlink は先をたどるが、先がフォルダ・FIFO・
  * デバイスなら読まない（FIFO を開いて止まらないように O_NONBLOCK で開き、開いたものを fstat で確かめ直す）。maxBytes を超えたら読み切らない
  */

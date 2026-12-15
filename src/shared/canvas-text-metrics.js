@@ -42,6 +42,52 @@
         0.5, 0.578, 0.64, 0.579, 0.64, 0.591, 0.396, 0.634, 0.618, 0.278, 0.278, 0.583, 0.281, 0.912, 0.613, 0.611,
         0.635, 0.635, 0.424, 0.557, 0.4, 0.613, 0.57, 0.823, 0.563, 0.58, 0.558, 0.414, 0.286, 0.414, 0.658
     ];
+    /**
+     * 記号・ラテン文字の補い・ギリシャ文字・キリル文字の字の幅（1em あたり）: 2026-12-16 に Chromium の DOM で画面の字（.canvas-item-text — macOS は
+     * -apple-system と、字の無い記号は和文の代わりの字ヒラギノ）を 12・13・14・16px・太さ 400 / 600 で 1 字ずつ測った大きい方を 1/32em で切り上げた値。
+     * [最初の字, 字ごとの幅の並び（SYMBOL_EM_ALPHA の 1 字 = その番号 / 32 em）]。① ※ → ● ■ ★ ◆ — ℃ ✓ などは和文の字と同じくらいの幅で描かれる
+     * （前は表に無い字の幅 OTHER_EM 0.62 — 26〜45% 狭く見積もっていた: 2026-12-16 の見直し 13）
+     */
+    var SYMBOL_EM_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    var SYMBOL_EM_RANGES = [
+        [0x00a0, 'JLWWWWKVQdOWWAXQQWMNQVVLQKPWcdfSXXXXXXgYUUUUKKKKZZZZZZZWZZZZZXWWTTTTTTeTTTTTJJJJUUUUUUUWUUUUUTVT'],
+        [0x0370, 'OLVRIJYTggFSSSLLggggQQYLZePgcgceLXWTXUWZaKXXdZWZZWgWVXdXcaKXVSVLTVVSTSQVULUTVSQUXUSVSTZTYaLTUTaTggWeWgfSbVXgTQTSWbgdXUXUWWVUYTRPSUSJZRRWUYbZXYYY'],
+        [0x0400, 'UUaTYWKKTklbXZWZYWXTaUiVZZXYdZaZWYWWdYaYhiZfWYiXTVTQWUbSVVTUaVUUVTRTaTVUcdUaSTcTUUVQTSKKKddVTVTUfXaUhYYShagajbVSbYaUZUaUrmbVfXfXWQVAAAAAAAaVWSWVTQURXUjcVSYUZWYUaVcVibkfgbYTWRXTXTYUeYYUZVYVdYdYKibWTZVZVbVYUebKYTYTgeUUZUZUibVSVTZVZVaUaUaUYTWTWTWTYUTQfaUSYTYT'],
+        [0x2010, 'QQWUdgQLLLLJRRRQRRQQLgdLJJAAAAAFuuLRXLUcUPPggSQUgUeQILLgggUSSSNLggdXUaakaagaagL'],
+        [0x2070, 'NHggNNNMNNMMMKKPNKMNNNNMNNMMMKKgOOPOJPOHWPPNKggg'],
+        [0x20a0, 'SWWWWWWWieZWWWWmgWWWWWWfWWWgWWZWg'],
+        [0x2100, 'eeYnWfgVVjgdVYRVSUXgbUnXUWZYYUXXdgdXURabRJXXXWZQUWUdSYUPTWZgXSRTUZUUXTQQRMYYacPm'],
+        [0x2150, 'dendgdgghehehhdbKSbdXdmudXdlTYYdJRZYTYfnYTYfJTVejapYTVTgghgggggg'],
+        [0x2190, 'eaeagSaaaaeeUUUUUUUUUUUUUhhUUUgUcccccgccggbbcUUUcUUUglgUUUUggdUcgcgcgUUUUUUUUUYYccccggghgggUUUUUcUUUUgUUUUUUUUUU'],
+        [0x2200, 'aQVaSeXXWWVWTRRabVWWUGXWWWYYYWeWWUUIQWWWWWWTVcNemUVUWWLTTTTSWWSTNWTWWWVUWWUWSUUTSVWVZZTUTUUVVTTTWWWTWWWWUTWWMSWWWWWWTTWWSTTTUTTTUTWWWWWWWVWWTTUVVVVUUfffeZYXffeZeXZZZWLLUYUZZZcbVVYYXXYYUWQXXWYWWWVVgWPVZYYYYTVVVVTTSUUUffWWVVWWWVWWWWWWYXYZZZOeefVTRTTRTVVTRTRR'],
+        [0x2300, 'WUUdUdWgUUUUUUUUUUgUcUeWeUqqUUUUUUccagheUgghWkYRcfVVYUXUUUUUUgUSSUUUUWWUUUXUUUXWUXUUUXWUUUUUUSUUUXUUUUSTUUKUUUUUUWWUUUUUUUUXSLcKUUUUeWdggUUfYhVYYYYYZUOTTZZgggggggggggggggggggUgggccbbbWJJSSSSgggggggggggggggWifUSSShhfgggggbbbbbbfWliTVYqqqqhhcqZZqRRQQVVVffKcY'],
+        [0x2400, 'bcaZbccZRSQTPRTMaZcccdbadTaZQSRSRaTgSVNggggggggggggggggggggggggg'],
+        [0x2460, 'fffffffffgggggggggfggggggggggggggggggggggggggggggeeeeeeeeeeeggggggggggggggggggggggggggffffffffffffffffffffffffffggggggggggggggggggggggggggfggggggggfgggggggggggf'],
+        [0x2500, 'ggKgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggUUUUgeeeeeeeeeeeeegeegeeeeeeeegeeggggggggUUUUUUUUUUU'],
+        [0x2580, 'UgggggggggggggggUcceggUUUUUUUUUU'],
+        [0x25a0, 'eegcccccccggUcUUUgZaQcabQcdUZaQcabQcUUggcgUfgUgfggggUUUUUUUUUUUUUUggggQUUUUUUUUgUUUUUUUUUUUggqqU'],
+        [0x2600, 'ggggUiiUUeUUUUgcbeeUqqggUUUUggggUUUUUUUUUUUUaUUcdccddeeeUYYYUUeUgUgUUUUUqqqqqqqqqqqqUUUUUUUUUUUUdgaddgaegggggPQRUUggggggggggggUqUUUUUUUUUUUUdccdUUUqUUUUUUUUUdVVgqdddVYeSeggWZikUUXRRRXRPVWXVqgbYYYYqqaXaYYgXhqZcaZYqYZZXXbZZbbpZZXVaaaaZbqeaYcYedqqkqbZYqqYaqbW'],
+        [0x2700, 'gggggqUUhUqqqqeeefgdcZZbWZgZZQSSTXaaaaaaqbabbbbbeYYYaaXZZaZXXWXggaaXWXXaaXaaqcqZZZZqqqgqFJOUUhhggYSSeWZZNNLLJJRROOIILLfffffffffgfffffffffafffffffffadqqqYeYeeeebcgeebeePdbbccXXcqcZfZcZdfdbcegeq'],
+        [0x27c0, 'SfXTTUUUeeLcLcggYUUSSddkXXcciccNSXddffOOMMPPPPJJ'],
+        [0x27f0, 'VVWWjjjjjjljjjji'],
+        [0x2900, 'aaWWaaWWOOSSYYYYcbaaWZbbeXXYYccddSSRRRRSSSSSSSSSSSSWbbeeLcUUUUSSSSWWWWWYZOZZOOZKZKXXOOXXOOXXOOXXOOccccWWWWWWWWSSaWWWWWRYRaaaPPRR'],
+        [0x2980, 'MWLMMPPLLNNKKKKKKMMWWXXVVIJUTTWSUUSSSSZZUUUUUUUUXXXXXcXXYXXXXXXgXXccYYYYYaYYYfVZZWWWVVZZJJOOVVVWYVWWWWXVYYXQddUUXXXXbLTRRRggSSQQ'],
+        [0x2a00, 'dddSSUUZZWcVxUUUWYWWXWUWUUUVUWNLaLSSSSSVVSSSSZZPRSRaXXdddYYYRRLUSSSSSSNNSSRRYYUUYUUVVZZVVUVVYYUUUSUUWWSSSSSSSSQSSSSScgvSUWWRRSSSSSSSSSSSTSSSSSSSSSSSSSSSSSSSSSSSSWWaSeUUUURRSSSSSSSSSSSSSSSddTTPPPPPPPPSSSSPPffTTTTPPPPccUUUUUNXXXWWWbWXXXXXRRLKKKNSMQIggSSQMOKK'],
+        [0x2b00, 'UUUUXgggUUUUXRXXXXUUUUUUUUgqqIIeXWWZoggSSgMMccUUffo0fffvfffffffffffffffffffffgggqbXddqggfgggggggggggggggggggggggggggggggggggggggggggggggggggggggnngggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg']
+    ];
+    var symbolRanges = null;
+    /** 表の字の幅（1em あたり — 表に無い字は null） */
+    function symbolEm(cp) {
+        if (cp < 0x00a0 || cp > 0x2bff) { return null; }
+        if (!symbolRanges) {
+            symbolRanges = SYMBOL_EM_RANGES.map(function (r) { return { a: r[0], b: r[0] + r[1].length - 1, s: r[1] }; });
+        }
+        for (var i = 0; i < symbolRanges.length; i++) {
+            var r = symbolRanges[i];
+            if (cp >= r.a && cp <= r.b) { return SYMBOL_EM_ALPHA.indexOf(r.s.charAt(cp - r.a)) / 32; }
+        }
+        return null;
+    }
     /** 全角の字（日本語・中国語・韓国語・全角の記号）の幅 */
     var WIDE_EM = 1;
     /** 絵文字など（surrogate の対）の幅 */
@@ -120,6 +166,8 @@
         if (isWideCode(cp)) { return WIDE_EM; }
         // 幅の無い字（幅の無い空白・つなぎ・異体字の選び）・合わせる記号
         if ((cp >= 0x200b && cp <= 0x200d) || cp === 0xfeff || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0x0300 && cp <= 0x036f)) { return 0; }
+        var se = symbolEm(cp);
+        if (se !== null) { return se; }
         return OTHER_EM;
     }
 
@@ -343,9 +391,10 @@
             return [{ part: 'body', text: text, box: { x: x + TEXT_PAD, y: y + TEXT_PAD, w: w - 2 * TEXT_PAD, h: h - 2 * TEXT_PAD }, px: FONT.text.px, lineHeight: lh(FONT.text), bold: false, wrap: true, align: 'left', clip: true }];
         }
         if (it.type === 'frame') {
-            var fw = text ? textWidth(firstLine(text), FONT.frameLabel.px, true) + 2 * FRAME_LABEL_PAD_X : 0;
+            var one = oneLine(text);
+            var fw = one ? textWidth(one, FONT.frameLabel.px, true) + 2 * FRAME_LABEL_PAD_X : 0;
             var flh = lh(FONT.frameLabel);
-            return [{ part: 'label', text: text, box: { x: x, y: y - FRAME_LABEL_GAP - flh, w: fw, h: flh }, px: FONT.frameLabel.px, lineHeight: flh, bold: true, wrap: false, align: 'left', clip: false }];
+            return [{ part: 'label', text: one, box: { x: x, y: y - FRAME_LABEL_GAP - flh, w: fw, h: flh }, px: FONT.frameLabel.px, lineHeight: flh, bold: true, wrap: false, align: 'left', clip: false }];
         }
         if (it.type === 'image') {
             var isIcon = !!(it.icon && typeof it.icon === 'object' && !Array.isArray(it.icon)) || typeof it.label === 'string';
@@ -387,7 +436,20 @@
         return [{ part: 'body', text: text, box: { x: x + L, y: y + T0, w: Math.max(0, w - L - R), h: Math.max(0, h - T0 - B) }, px: FONT.shape.px, lineHeight: lh(FONT.shape), bold: false, wrap: true, align: ins.label === 'note' ? 'left' : 'center', clip: false }];
     }
 
-    function firstLine(s) { return String(s || '').split('\n')[0]; }
+    /**
+     * 1 行に描く文字（フレームの名前・線のラベル — 画面は white-space: nowrap・SVG の text: 空白・タブ・改行の並びを空白 1 つにまとめ、前後の空白を
+     * 落とす）。並べる側・check・AI 用の絵（canvas-svg-render）が同じ関数で測る・描く（ノーブレークスペースはまとめない — CSS と同じ）
+     */
+    function oneLine(s) { return String(s === undefined || s === null ? '' : s).replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, ''); }
+
+    /**
+     * 文字を箱の外に描く形か（開始・終了・同期バー — 箱の下の外 / 実行中の箱 — 箱の右の外: 正典 canvas-model の shapeGeometry の label）。
+     * 文字に合わせて大きさを変えない（並べる側は既定か今の大きさのまま — 中の文字の入れ物が無い）・check の格子は既定の大きさを許す
+     */
+    function textOutside(shape) {
+        var g = CMx().shapeGeometry(shape, 100, 100);
+        return !!g && (g.label === 'below' || g.label === 'beside');
+    }
 
     /** クラスの区画の文字 [名前, 属性, 操作]（正典 canvas-model の classSections と同じ読み方 — 名前は text） */
     function classSectionsOf(it) {
@@ -400,8 +462,8 @@
      * 1 行（改行は空白として描く — SVG の text）。縁取りの分（EDGE_LABEL_HALO）広げる。ラベルが無ければ null
      */
     function edgeLabelBox(geo, label) {
-        if (!geo || !label) { return null; }
-        var t = String(label).replace(/\s*\n\s*/g, ' ');
+        var t = oneLine(label);
+        if (!geo || !t) { return null; }
         var px = FONT.edgeLabel.px;
         var w = textWidth(t, px, false);
         var pt = CMx().edgeLabelPoint(geo);
@@ -430,6 +492,8 @@
         ICON_LABEL_GAP: ICON_LABEL_GAP,
         isWideCode: isWideCode,
         textWidth: textWidth,
+        oneLine: oneLine,
+        textOutside: textOutside,
         wrapLines: wrapLines,
         measureText: measureText,
         shapeTextInsets: shapeTextInsets,

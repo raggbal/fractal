@@ -20,11 +20,11 @@ agent-capability/
 │   ├── mcp.json              #   Kiro・Codex 用の MCP（node ${PLUGIN_ROOT}/server/server.mjs）
 │   ├── .claude-plugin/plugin.json  # Claude Code 用の manifest。MCP もここの mcpServers に書く（${CLAUDE_PLUGIN_ROOT}）
 │   ├── skills/fractal/{SKILL.md, references/structure.md}  # 使い方の skill。structure.md はデータモデルの説明の原本
-│   ├── licenses/             #   同梱する部品のライセンスの写し（resvg-MPL-2.0.txt — AI 用の絵の PNG を作る resvg の wasm）
-│   └── server/               #   【生成物】（gitignore）server-src の build が直接書く bundle と vendor（pdfjs・resvg の wasm）
+│   ├── licenses/             #   同梱する部品のライセンスの写し（resvg-MPL-2.0.txt — AI 用の絵の PNG を作る resvg の wasm・elkjs-EPL-2.0.txt — 図を並べる ELK）
+│   └── server/               #   【生成物】（gitignore）server-src の build が直接書く bundle（server.mjs・図を並べる ELK の worker の elk-worker.mjs）と vendor（pdfjs・resvg の wasm）
 └── server-src/               # 【作る物】plugin/server の元。写されない
     ├── package.json          #   SDK・zod・resvg（@resvg/resvg-wasm — キャンバスの絵の PNG）の依存。node_modules はここ
-    ├── build.mjs             #   esbuild で 1 ファイルにして ../plugin/server/ へ直接出す（中間の dist/ は無い）。resvg の wasm を server/vendor/ へ写す
+    ├── build.mjs             #   esbuild で 1 ファイルにして ../plugin/server/ へ直接出す（中間の dist/ は無い）。ELK は別のスレッドで動かす worker の bundle（elk-worker.mjs — server.mjs には入れない）。resvg の wasm を server/vendor/ へ写す
     ├── bundle-options.mjs    #   esbuild の設定と bundle の隣に置く物（build.mjs と試験が同じものを使う）
     ├── tsconfig.json         #   src/*.ts の型チェック（emit しない）
     ├── src/                  #   server.mjs（ソースの入口。直接は起動できない）と tool の実体（*.ts）

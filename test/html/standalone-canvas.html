@@ -8673,7 +8673,8 @@ if (typeof window !== 'undefined') {
  *  - 片方が消し、もう片方が変えたもの（ノード・項目）は残す（消さない側に倒す）。
  *  - 子の並び（rootIds / children / childIds）は、UI の並びを土台に、外部が消したものを消し、
  *    外部が足したものを外部での直前の要素の後ろに入れる。
- *  - .out の columns は列の id ごと（mergeColumns）。outline.relations（DB リンクのつながり — spec 20261211-1033）は
+ *  - .out の columns は列の id ごと・列の選択肢（options）は選択肢の id ごと（mergeColumns）。ノードの columnValues・gantt はキーごと、
+ *    gantt.deps と選択肢の列のセル（選択肢の id の並び）は集合として（spec 20261215-2351-mcp-database-gantt D6）。outline.relations（DB リンクのつながり — spec 20261211-1033）は
  *    つながりの id ごと・組は (a, b) の集まり（mergeRelationsData — 片方が消したつながりは消す）。
  *
  * 単一真実の共有方式（whole-word.js / inapp-link-utils.js と同じ UMD）:
@@ -8849,15 +8850,33 @@ if (typeof window !== 'undefined') {
     /**
      * ノードの columnValues（列の値）と gantt（Gantt の依存関係 — spec 20261207-1301）の 3-way: 両方が変えたときは丸ごとで
      * なくキーごと（同じノードの別の列・別の前のタスクを両側で変えても、片方が黙って消えない）。gantt.deps は集合として混ぜる。
+     * 選択肢の列（setKeys — その .out の multiselect の列の id）のセルの値（選択肢の id の並び）も集合として混ぜる（画面で「進行中」を付けた
+     * セルに AI が担当者を足しても — 同じセルの別の選択肢を両側で付け外ししても — 片方が消えない: spec 20261215-2351-mcp-database-gantt D6）。
      * 同じキーを両方が別の値に変えたら ours（ほかの欄と同じ）。片方だけが変えた・形が object でないときは今までどおり丸ごと
      */
-    function mergeNodeObjectField(name, b, o, t) {
+    function mergeNodeObjectField(name, b, o, t, setKeys) {
         return mergeObjectByKey(b, o, t, function (k, bk, ok, tk) {
-            var lists = name === 'gantt' && k === 'deps' && [bk, ok, tk].every(function (x) { return x === undefined || x === null || Array.isArray(x); });
+            var deps = name === 'gantt' && k === 'deps';
+            var cells = name === 'columnValues' && !!setKeys && Object.prototype.hasOwnProperty.call(setKeys, k);
+            var lists = (deps || cells) && [bk, ok, tk].every(function (x) { return x === undefined || x === null || Array.isArray(x); });
             if (!lists) { return merge3Value(bk, ok, tk).v; }
             var v = mergeSetList(bk, ok, tk);
+            if (cells) { return v; }   // 空にしたセルは []（画面の Delete と同じ形）
             return v.length ? v : undefined;
         });
+    }
+
+    /** base / ours / theirs のどれかで選択肢（multiselect）の列の id（セルの値を集合として混ぜる列） */
+    function multiselectColumnIds(lists) {
+        var out = Object.create(null);
+        for (var i = 0; i < lists.length; i++) {
+            var cols = Array.isArray(lists[i]) ? lists[i] : [];
+            for (var j = 0; j < cols.length; j++) {
+                var c = cols[j];
+                if (isPlainObject(c) && c.type === 'multiselect' && typeof c.id === 'string' && c.id) { out[c.id] = true; }
+            }
+        }
+        return out;
     }
     /**
      * object の欄の 3-way をキーごとに（ノードの columnValues / gantt・top-level の gantt — 設定）。両方が変えたときだけキーごと
@@ -8918,6 +8937,7 @@ if (typeof window !== 'undefined') {
         var bNodes = toNodeMap(base.nodes);
         var oNodes = toNodeMap(ours.nodes);
         var tNodes = toNodeMap(theirs.nodes);
+        var setKeys = multiselectColumnIds([base.columns, ours.columns, theirs.columns]);
         var nodes = mergeEntries(bNodes, oNodes, tNodes, function (b, o, t, id) {
             var node = {};
             var fields = unionKeys([b, o, t]);
@@ -8928,7 +8948,7 @@ if (typeof window !== 'undefined') {
                 if (name === 'children') {
                     v = mergeIdList(b.children, o.children, t.children);
                 } else if (name === 'columnValues' || name === 'gantt') {
-                    v = mergeNodeObjectField(name, b[name], o[name], t[name]);
+                    v = mergeNodeObjectField(name, b[name], o[name], t[name], setKeys);
                 } else {
                     var mr = merge3Value(b[name], o[name], t[name]);
                     v = mr.v;
@@ -9016,6 +9036,19 @@ if (typeof window !== 'undefined') {
      * merge3Value（同じ欄を両方が別の値に → ours）。片方が消し、もう片方が変えた列は残す（ほかの欄と同じ — 消さない側）
      */
     function mergeColumns(b, o, t) {
+        // 同じ列の選択肢（options — 選択肢の列）を両方が変えたら、選択肢も id ごと（画面で選択肢を作った間に AI が別の選択肢を足しても・
+        // 名前を変えても、片方が黙って消えない — その選択肢を指すセルの値が宙に浮かない。spec 20261215-2351-mcp-database-gantt D6）
+        return mergeListById(b, o, t, function (name, bv, ov, tv) {
+            return name === 'options' ? mergeListById(bv, ov, tv, null) : merge3Value(bv, ov, tv).v;
+        });
+    }
+
+    /**
+     * id のある object の並び（.out の列・列の選択肢）の 3-way。片方だけが変えた・同じに変えた → それ。両方が別に変えた → id ごと: 並びは
+     * mergeIdList（UI の並びを土台に外が足した・消したもの）、同じ id の欄は mergeField(欄の名前, b, o, t)（省略 = merge3Value — 同じ欄を
+     * 両方が別の値に → ours）。片方が消し、もう片方が変えたものは残す（ほかの欄と同じ — 消さない側）。id の無い・重なる並びは丸ごとの 3-way
+     */
+    function mergeListById(b, o, t, mergeField) {
         var r = merge3Value(b, o, t);
         if (!r.conflict) { return r.v; }
         var bm = columnMap(b), om = columnMap(o), tm = columnMap(t);
@@ -9024,8 +9057,9 @@ if (typeof window !== 'undefined') {
             var col = {};
             var fields = unionKeys([bc, oc, tc]);
             for (var f = 0; f < fields.length; f++) {
-                var v = merge3Value(bc[fields[f]], oc[fields[f]], tc[fields[f]]).v;
-                if (v !== undefined) { col[fields[f]] = clone(v); }
+                var name = fields[f];
+                var v = mergeField ? mergeField(name, bc[name], oc[name], tc[name]) : merge3Value(bc[name], oc[name], tc[name]).v;
+                if (v !== undefined) { col[name] = clone(v); }
             }
             return col;
         });
@@ -9035,7 +9069,7 @@ if (typeof window !== 'undefined') {
         for (var i = 0; i < order.length; i++) {
             if (Object.prototype.hasOwnProperty.call(entries, order[i]) && !placed[order[i]]) { placed[order[i]] = true; out.push(entries[order[i]]); }
         }
-        // 並びから外れたが残す列（片方が消し、もう片方が変えた）は末尾へ
+        // 並びから外れたが残すもの（片方が消し、もう片方が変えた）は末尾へ
         var rest = unionKeys([entries]);
         for (var j = 0; j < rest.length; j++) {
             if (!placed[rest[j]]) { placed[rest[j]] = true; out.push(entries[rest[j]]); }

@@ -3,41 +3,47 @@
  *
  * op:
  *  - diagram: ノード・グループ・線と、図の種類（kind）・見た目の型（style）・向き（direction）を受けて、並べて色を付け、フレーム 1 つにまとめて空いた所に
- *    置く（正典 src/shared/canvas-diagram.js — 並べる部品は ELK: このファイルだけが elkjs を読む = MCP の bundle にだけ入る）。node.icon はアイコン集から
- *    写して置く（place-icon と同じ正典）。返り値に check（正典 canvas-diagram-check.js）の結果も入れる
+ *    置く（正典 src/shared/canvas-diagram.js）。node.icon はアイコン集から写して置く（place-icon と同じ正典）。返り値に check（正典 canvas-diagram-check.js）
  *  - tidy: 今ある図（frame）・指定した item（ids）を並べ直す・揃える（手で動かした位置は上書き — 正典 planTidy / applyTidy）
- *  - check: 重なり・はみ出し・線の交差・item を横切る線・格子からのずれ・小さすぎる文字（読むだけ）
+ *  - check: 重なり・はみ出し・線の交差・item を横切る線・遠回りの線・格子からのずれ・小さすぎる文字（読むだけ）
  *  - preview: キャンバス全体・フレーム（frame）・範囲（rect）の AI 用の絵（PNG — 正典 canvas-png.ts の renderCanvasPng。読むだけ）。返り値の image を
  *    server.mjs が MCP の image（type: image・image/png・base64）にし、width・height・scale・warnings は文字で一緒に返す
  *  - icons: 設定 fractal.canvas.iconLibraries のアイコン集を探す（読むだけ — 設定は icon-settings.ts が VS Code の仲間・デスクトップ版の
- *    settings.json から読む）/ place-icon: アイコンを置く（正典 canvas-icon-libraries の placeCanvasIcon — 画面と同じ写し方・同じ名前は使い回す）
+ *    settings.json から読む）/ place-icon: アイコンを置く（正典 canvas-icon-libraries の placeCanvasIcon と同じ読み方・写し方・同じ中身は使い回す）
+ *  どの op も、その op で使わない引数を受けない（黙って捨てない — OP_ARGS）
+ *
+ * 並べる（2026-12-16 の見直し 2 / 3 / 15）: 並べる部品 ELK は別のスレッド（elk-worker.mjs — LayoutWorker）で動かし、時間の上限
+ * （LAYOUT_TIMEOUT_MS — 20 秒）を超えたら止めて「図を分けて」と返す（同じスレッドで同期に並べると、その間ほかの tool も止まる）。並べるのは
+ * 書き込みの枠（runWrite — 1 本ずつ）の外: diagram は引数だけから並べ（アイコンは読むだけ — 元の大きさを知る）、並べ終わってから枠の中で
+ * キャンバスを読み・アイコンを写し・置く。tidy は読んだ中身から並べ、枠の中で読み直して同じ中身のときだけ当てる（違えば CONFLICT）。
+ * 書く直前にもう一度読み直し、読んだ中身と違えば CONFLICT（writeCanvasIfUnchanged — 画面の保存・同期を上書きしない。写したアイコンは
+ * runWrite が記録から戻す）。
  *
  * 書き込み（diagram・tidy・place-icon）は fractal_canvas と同じ決まり: path（今あるキャンバス）か create（tree / node / md — tools-canvas の
- * createCanvas と同じ関数）・expectedHash → CONFLICT・dryRun・note の中だけ・runWrite（tmp + rename・全部通るか何も書かない — 失敗したら写した
- * アイコンも記録から戻す）・正典の serializeCanvas。item・線・フレームを作る・変えるのは正典 canvas-model の関数だけ（canvas-diagram.js の中）。
- * 非表示・ロックのレイヤーのものも変えてよい（2026-12-15 ユーザー確認 — レイヤーの表示・ロックは変えない）。新しい item は画面と同じ今のレイヤー
- * （layer を渡せばそのレイヤー — 正典 chooseActiveLayer / applyChange）
+ * createCanvas と同じ関数）・expectedHash → CONFLICT・dryRun・note の中だけ・runWrite（tmp + rename・全部通るか何も書かない）・正典の
+ * serializeCanvas。item・線・フレームを作る・変えるのは正典 canvas-model の関数だけ（canvas-diagram.js の中）。非表示・ロックのレイヤーのものも
+ * 変えてよい（2026-12-15 ユーザー確認 — レイヤーの表示・ロックは変えない）。新しい item は画面と同じ今のレイヤー（layer を渡せばそのレイヤー）
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-// @ts-ignore — elkjs の bundle（Web Worker なし — 同じプロセスで並べる）。MCP の bundle にだけ入る（拡張機能・画面は読まない — ADR-0023 D1）
-import ELK from 'elkjs/lib/elk.bundled.js';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 // @ts-ignore — CJS の素の JS（正典）
 import canvasModelCjs from '../../../src/shared/canvas-model.js';
 // @ts-ignore — CJS の素の JS（正典）
 import diagramCjs from '../../../src/shared/canvas-diagram.js';
 // @ts-ignore — CJS の素の JS（正典）
 import checkCjs from '../../../src/shared/canvas-diagram-check.js';
-import { listCanvasIconLibraries, placeCanvasIcon, resolveCanvasIcon, searchCanvasIcons } from '../../../src/shared/canvas-icon-libraries';
-import type { CanvasIconHit } from '../../../src/shared/canvas-icon-libraries';
-import { imageNaturalSize } from '../../../src/shared/notes-canvas-host';
+import { listCanvasIconLibraries, readCanvasIcon, resolveCanvasIcon, searchCanvasIcons, writeCanvasIcon } from '../../../src/shared/canvas-icon-libraries';
+import type { CanvasIconData, CanvasIconHit, CanvasIconList } from '../../../src/shared/canvas-icon-libraries';
+import { findSameCanvasImageData, imageNaturalSize } from '../../../src/shared/notes-canvas-host';
 import { resolveImagesDir } from '../../../src/shared/flat-layout';
 import { getRegisteredNotesProvider } from '../../../src/shared/note-references';
-import { ToolError, assertInside, atomicWriteFile, checkExpectedHash, findNoteRoot, hashOfBuffer, lockNote, requireAbs, requireFile, requireNoteRoot } from './guard';
+import { ToolError, assertInside, checkExpectedHash, findNoteRoot, hashOfBuffer, lockNote, requireAbs, requireFile, requireNoteRoot } from './guard';
 import type { ErrorCode } from './guard';
 import { WriteCtx, runWrite } from './runtime';
 import { finish, noteRootOfNotesDir, openFm } from './tools-write';
-import { CanvasArgs, MAX_CANVAS_EDGES, MAX_CANVAS_ITEMS, MAX_CANVAS_NAME, changedIds, createCanvas } from './tools-canvas';
+import { CanvasArgs, MAX_CANVAS_EDGES, MAX_CANVAS_ITEMS, MAX_CANVAS_NAME, changedIds, createCanvas, writeCanvasIfUnchanged } from './tools-canvas';
 import { readIconLibrarySettings, settingsReason } from './icon-settings';
 import { renderCanvasPng } from './canvas-png';
 import type { CanvasPngRect } from './canvas-png';
@@ -54,6 +60,12 @@ const CHK: any = checkCjs;
 const ICONS_DEFAULT_LIMIT = 50;
 const ICONS_MAX_LIMIT = 500;
 
+/**
+ * 1 回の diagram・tidy で並べるのにかける時間の上限（ms）。超えたら ELK を止めて「図を分けて」と返す（2026-12-16 の見直し 3: 200 ノード・線 600 本で
+ * 33 秒・300 ノード・線 1000 本で 366 秒かかった）。FRACTAL_DIAGRAM_LAYOUT_TIMEOUT_MS で替えられる（試験が短くする）
+ */
+const LAYOUT_TIMEOUT_MS = Number(process.env.FRACTAL_DIAGRAM_LAYOUT_TIMEOUT_MS) > 0 ? Number(process.env.FRACTAL_DIAGRAM_LAYOUT_TIMEOUT_MS) : 20000;
+
 export type DiagramOp = 'diagram' | 'tidy' | 'check' | 'preview' | 'icons' | 'place-icon';
 export interface DiagramArgs extends Omit<CanvasArgs, 'ops'> {
     op: DiagramOp;
@@ -69,14 +81,26 @@ export interface DiagramArgs extends Omit<CanvasArgs, 'ops'> {
     rect?: CanvasPngRect; maxSide?: number;
 }
 
-// ELK（同じプロセスの中で並べる — 初めて使うときに作る）
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let elk: any = null;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function layout(graph: unknown): Promise<any> {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    if (!elk) { elk = new (ELK as any)(); }
-    return elk.layout(graph);
+/** 書く op の対象の引数（fractal_canvas と同じ） */
+const TARGET_ARGS = ['path', 'create', 'noteDir', 'parentFolder', 'after', 'note', 'target', 'md', 'heading', 'mdPosition', 'title', 'match', 'expectedHash', 'dryRun', 'layer'];
+/** op ごとに使う引数（ほかの引数は INVALID — 黙って捨てない: 2026-12-16 の見直し 16） */
+const OP_ARGS: Record<DiagramOp, string[]> = {
+    diagram: [...TARGET_ARGS, 'kind', 'style', 'direction', 'name', 'nodes', 'groups', 'edges', 'x', 'y', 'maxIssues'],
+    tidy: ['path', 'expectedHash', 'dryRun', 'frame', 'ids', 'kind', 'direction', 'maxIssues'],
+    check: ['path', 'frame', 'ids', 'maxIssues'],
+    preview: ['path', 'frame', 'rect', 'maxSide'],
+    icons: ['query', 'library', 'limit'],
+    'place-icon': [...TARGET_ARGS, 'icon', 'library', 'x', 'y', 'w', 'h', 'label'],
+};
+
+function checkOpArgs(a: DiagramArgs): void {
+    const allowed = OP_ARGS[a.op];
+    if (!allowed) { throw new ToolError('INVALID', `op は ${Object.keys(OP_ARGS).join(' / ')} のどれかです: ${JSON.stringify(a.op)}`); }
+    const extra = Object.keys(a).filter((k) => k !== 'op' && (a as unknown as Json)[k] !== undefined && allowed.indexOf(k) < 0);
+    if (extra.length) {
+        throw new ToolError('INVALID', `op: "${a.op}" では ${extra.join('・')} を使いません（受けた引数を黙って捨てない）。${a.op} の引数: ${allowed.join(' ')}`,
+            { op: a.op, unexpected: extra, allowed });
+    }
 }
 
 /** 正典の DiagramError（code・message・details）を ToolError に */
@@ -89,18 +113,111 @@ function asToolError(e: unknown): unknown {
 
 export async function toolDiagram(a: DiagramArgs): Promise<Json> {
     try {
+        checkOpArgs(a);
         switch (a.op) {
             case 'check': return await toolCheck(a);
             case 'preview': return await toolPreview(a);
             case 'icons': return await toolIcons(a);
-            case 'diagram': return await writeCanvas(a, opDiagram);
-            case 'tidy': return await writeCanvas(a, opTidy);
+            case 'diagram': return await opDiagram(a);
+            case 'tidy': return await opTidy(a);
             case 'place-icon': return await writeCanvas(a, opPlaceIcon);
         }
     } catch (e) {
         throw asToolError(e);
     }
-    throw new ToolError('INVALID', `op は diagram / tidy / check / preview / icons / place-icon のどれかです: ${JSON.stringify(a.op)}`);
+    throw new ToolError('INVALID', `op は ${Object.keys(OP_ARGS).join(' / ')} のどれかです: ${JSON.stringify(a.op)}`);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 並べる部品（ELK — 別のスレッド・時間の上限）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** worker の bundle（build.mjs が server.mjs の隣に作る — bundle-options.mjs の ELK_WORKER_FILE） */
+const ELK_WORKER_FILE = 'elk-worker.mjs';
+
+interface Pending { resolve: (v: unknown) => void; reject: (e: unknown) => void; timer: NodeJS.Timeout }
+
+/**
+ * ELK を動かす worker（1 つを使い回す — 初めて並べるときに作る）。頼んだ並べは順に 1 つずつ。時間の上限を超えたら worker ごと止め（ELK は
+ * 途中で止められない）、次に頼まれたら新しい worker を作る
+ */
+class LayoutWorker {
+    private w: Worker | null = null;
+    private seq = 0;
+    private pending = new Map<number, Pending>();
+
+    private ensure(): Worker {
+        if (this.w) { return this.w; }
+        const file = path.join(path.dirname(fileURLToPath(import.meta.url)), ELK_WORKER_FILE);
+        if (!fs.existsSync(file)) {
+            throw new ToolError('FAILED', `図を並べる部品（${file}）が見つかりません。plugin を入れ直してください（npm run build:mcp）`);
+        }
+        const w = new Worker(file);
+        w.unref();   // 並べる部品が残っていても MCP は終われる
+        w.on('message', (m: { id: number; ok: boolean; result?: unknown; error?: string }) => {
+            const p = this.pending.get(m.id);
+            if (!p) { return; }
+            this.pending.delete(m.id);
+            clearTimeout(p.timer);
+            if (m.ok) { p.resolve(m.result); } else { p.reject(new ToolError('FAILED', `図を並べる部品（ELK）が失敗しました: ${m.error}`)); }
+        });
+        const gone = (why: string) => {
+            if (this.w !== w) { return; }
+            this.w = null;
+            this.failAll(new ToolError('FAILED', `図を並べる部品（ELK）が止まりました（${why}）。もう一度呼んでください`));
+        };
+        w.on('error', (e) => gone(e.message));
+        w.on('exit', (code) => gone(`exit ${code}`));
+        this.w = w;
+        return w;
+    }
+
+    private failAll(err: unknown): void {
+        for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(err); }
+        this.pending.clear();
+    }
+
+    /** graph を並べる（until = この時刻までに終わらなければ worker ごと止めて onTimeout() の失敗） */
+    layout(graph: unknown, until: number, onTimeout: () => unknown): Promise<unknown> {
+        const ms = until - Date.now();
+        if (ms <= 0) { return Promise.reject(onTimeout()); }
+        const w = this.ensure();
+        const id = ++this.seq;
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.pending.delete(id);
+                const old = this.w;
+                this.w = null;
+                this.failAll(new ToolError('FAILED', 'ほかの図を並べるのが時間の上限で止まったので、この図も止めました。もう一度呼んでください'));
+                if (old) { old.terminate().catch(() => undefined); }
+                reject(onTimeout());
+            }, ms);
+            this.pending.set(id, { resolve, reject, timer });
+            w.postMessage({ id, graph });
+        });
+    }
+}
+
+const layoutWorker = new LayoutWorker();
+
+/**
+ * 1 回の diagram・tidy の並べる関数（正典 planDiagram / planTidy に渡す layout）。合計で LAYOUT_TIMEOUT_MS まで。opt.optional（向き・判断の
+ * 枝の出口を比べるための試し）は、1 回目にかかった時間の 3 倍 + 2 秒まで — 間に合わなければ { optional: true } の失敗で、正典はその試しを
+ * 飛ばす（前の並びを使う）
+ */
+function makeLayout(what: { nodes: number; edges: number }): (graph: unknown, opt?: { optional?: boolean }) => Promise<unknown> {
+    const deadline = Date.now() + LAYOUT_TIMEOUT_MS;
+    let firstMs = 0;
+    const tooSlow = () => new ToolError('INVALID',
+        `図を並べるのに ${Math.round(LAYOUT_TIMEOUT_MS / 1000)} 秒を超えたので止めました（ノード ${what.nodes} 個・線 ${what.edges} 本）。線の多い図・大きな図は分けて描いてください（グループごと・段ごとの図に）`,
+        { reason: 'layout-timeout', timeoutMs: LAYOUT_TIMEOUT_MS, nodes: what.nodes, edges: what.edges });
+    return (graph, opt) => {
+        const t0 = Date.now();
+        const optional = !!(opt && opt.optional);
+        const until = optional ? Math.min(deadline, t0 + firstMs * 3 + 2000) : deadline;
+        return layoutWorker.layout(graph, until, () => (optional ? Object.assign(new Error('optional layout skipped'), { optional: true }) : tooSlow()))
+            .then((r) => { if (!firstMs) { firstMs = Date.now() - t0; } return r; });
+    };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -109,6 +226,8 @@ export async function toolDiagram(a: DiagramArgs): Promise<Json> {
 
 interface WriteEnv {
     target: string;
+    /** この枠の中で読んだキャンバスの中身（書く直前に読み直して比べる） */
+    raw: string;
     root: string;
     realRoot: string;
     ctx: WriteCtx;
@@ -118,38 +237,56 @@ interface WriteEnv {
 }
 type OpFn = (a: DiagramArgs, env: WriteEnv) => Promise<Json>;
 
-/** 引数の対象（path / create）を確かめて、runWrite の中でキャンバスを読み・op を当て・書く */
-async function writeCanvas(a: DiagramArgs, fn: OpFn): Promise<Json> {
+/** 引数の対象（path / create）を確かめる（並べる前 — 違えば何も読まない・並べない） */
+function targetOf(a: DiagramArgs): { canvasPath?: string; outPath?: string; mdPath?: string; root: string } {
     if ((a.path === undefined) === (a.create === undefined)) {
         throw new ToolError('INVALID', 'path（今あるキャンバス）か create（新しく作る: "tree" / "node" / "md"）のどちらか 1 つを指定してください');
     }
-    if (a.op === 'tidy' && a.create !== undefined) { throw new ToolError('INVALID', 'tidy は今あるキャンバス（path）だけです'); }
     if (typeof a.title === 'string' && a.title.length > MAX_CANVAS_NAME) { throw new ToolError('INVALID', `title は ${MAX_CANVAS_NAME} 字までです`); }
-    let canvasPath: string | undefined, outPath: string | undefined, mdPath: string | undefined, root: string;
     if (a.path !== undefined) {
-        canvasPath = requireAbs(a.path, 'path');
+        const canvasPath = requireAbs(a.path, 'path');
         requireFile(canvasPath, 'path', '.canvas');
-        root = requireNoteRoot(canvasPath, 'path');
-    } else if (a.create === 'tree') {
-        if (a.noteDir === undefined) { throw new ToolError('INVALID', 'create: "tree" には noteDir（Notes フォルダ）が必要です'); }
-        root = noteRootOfNotesDir(requireAbs(a.noteDir, 'noteDir'), 'noteDir');
-    } else if (a.create === 'node') {
-        if (a.note === undefined || a.target === undefined || a.target === '') { throw new ToolError('INVALID', 'create: "node" には note（.out）と target（ノードの id か本文）が必要です'); }
+        return { canvasPath, root: requireNoteRoot(canvasPath, 'path') };
+    }
+    if (a.create === 'tree') {
+        if (a.noteDir === undefined) { throw new ToolError('INVALID', 'create: "tree" には noteDir（Notes フォルダ）が要ります'); }
+        return { root: noteRootOfNotesDir(requireAbs(a.noteDir, 'noteDir'), 'noteDir') };
+    }
+    if (a.create === 'node') {
+        if (a.note === undefined || a.target === undefined || a.target === '') { throw new ToolError('INVALID', 'create: "node" には note（.out）と target（ノードの id か本文）が要ります'); }
         if (a.title !== undefined) { throw new ToolError('INVALID', 'ノードのキャンバスの題はノードの文字です（title は付けない — 図の題は name）'); }
-        outPath = requireAbs(a.note, 'note');
+        const outPath = requireAbs(a.note, 'note');
         requireFile(outPath, 'note', '.out');
-        root = requireNoteRoot(outPath, 'note');
-    } else if (a.create === 'md') {
-        if (a.md === undefined) { throw new ToolError('INVALID', 'create: "md" には md（キャンバスを持たせる md の絶対パス）が必要です'); }
-        mdPath = requireAbs(a.md, 'md');
+        return { outPath, root: requireNoteRoot(outPath, 'note') };
+    }
+    if (a.create === 'md') {
+        if (a.md === undefined) { throw new ToolError('INVALID', 'create: "md" には md（キャンバスを持たせる md の絶対パス）が要ります'); }
+        const mdPath = requireAbs(a.md, 'md');
         requireFile(mdPath, 'md');
         if (!/\.(md|markdown)$/i.test(mdPath)) { throw new ToolError('INVALID', `md は .md ファイルを指定してください（${mdPath}）`); }
-        root = requireNoteRoot(mdPath, 'md');
-    } else {
-        throw new ToolError('INVALID', `create は "tree" / "node" / "md" のどれかです（${String(a.create)}）`);
+        return { mdPath, root: requireNoteRoot(mdPath, 'md') };
     }
-    const realRoot = root;
-    const out = await runWrite({ roots: [root], dryRun: a.dryRun }, { canvasPath, outPath, mdPath, root }, async (x, ctx) => {
+    throw new ToolError('INVALID', `create は "tree" / "node" / "md" のどれかです（${String(a.create)}）`);
+}
+
+/** キャンバスの中身を読む（書く対象 — 読めない・新しい version は断る） */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function parseForWrite(target: string, raw: string): any {
+    const parsed = CM.parseCanvas(raw, { id: path.basename(target, '.canvas') });
+    if (!parsed.ok || !parsed.canvas) {
+        throw new ToolError('INVALID', `キャンバスが ${parsed.error === 'invalid-json' ? 'JSON として読めません' : 'Fractal のキャンバスの形ではありません'}（上書きしません）: ${target}`, { absPath: target, parseError: parsed.error ?? 'invalid-shape' });
+    }
+    if (parsed.readOnly) {
+        throw new ToolError('READ_ONLY', `このキャンバスはこの版の Fractal より新しい version（${String(parsed.canvas.version)}）で書かれているので書きません: ${target}`, { absPath: target, version: parsed.canvas.version });
+    }
+    return parsed.canvas;
+}
+
+/** runWrite の中でキャンバスを読み（create なら作り）・op を当て・書く直前に読み直して比べてから書く */
+async function writeCanvas(a: DiagramArgs, fn: OpFn): Promise<Json> {
+    const t = targetOf(a);
+    const realRoot = t.root;
+    const out = await runWrite({ roots: [t.root], dryRun: a.dryRun }, { canvasPath: t.canvasPath, outPath: t.outPath, mdPath: t.mdPath, root: t.root }, async (x, ctx) => {
         let lock: 'checked' | 'none';
         let target: string;
         let createdInfo: Json | null = null;
@@ -165,14 +302,7 @@ async function writeCanvas(a: DiagramArgs, fn: OpFn): Promise<Json> {
         }
         assertInside(x.root, target, 'キャンバス');
         const raw = fs.readFileSync(target, 'utf8');
-        const parsed = CM.parseCanvas(raw, { id: path.basename(target, '.canvas') });
-        if (!parsed.ok || !parsed.canvas) {
-            throw new ToolError('INVALID', `キャンバスが ${parsed.error === 'invalid-json' ? 'JSON として読めません' : 'Fractal のキャンバスの形ではありません'}（上書きしません）: ${target}`, { absPath: target, parseError: parsed.error ?? 'invalid-shape' });
-        }
-        if (parsed.readOnly) {
-            throw new ToolError('READ_ONLY', `このキャンバスはこの版の Fractal より新しい version（${String(parsed.canvas.version)}）で書かれているので書きません: ${target}`, { absPath: target, version: parsed.canvas.version });
-        }
-        const doc = parsed.canvas;
+        const doc = parseForWrite(target, raw);
         const before = CM.clone(doc);
         const state = { activeLayer: null as string | null, activeLayerChosen: false };
         if (a.layer !== undefined) {
@@ -182,18 +312,20 @@ async function writeCanvas(a: DiagramArgs, fn: OpFn): Promise<Json> {
             }
         }
         const capItems = Math.max(MAX_CANVAS_ITEMS, doc.items.length), capEdges = Math.max(MAX_CANVAS_EDGES, doc.edges.length);
-        const r = await fn(a, { target, root: x.root, realRoot, ctx, state, doc });
+        const r = await fn(a, { target, raw, root: x.root, realRoot, ctx, state, doc });
         if (doc.items.length > capItems || doc.edges.length > capEdges) {
             throw new ToolError('INVALID', `item は ${capItems} 個・線は ${capEdges} 本までです（この後で item ${doc.items.length} 個・線 ${doc.edges.length} 本 — キャンバスを分けてください）`);
         }
         const text: string = CM.serializeCanvas(doc);
-        if (text !== raw) { atomicWriteFile(target, text); }
+        await writeCanvasIfUnchanged(target, raw, text);
+        const known = r.__known as Set<string> | undefined;
+        delete r.__known;
         return {
             op: a.op, absPath: target, noteDir: x.root, canvasId: doc.id, title: doc.title, version: doc.version,
             ...(ctx.dryRun ? {} : { contentHash: hashOfBuffer(text) }),
             ...(createdInfo ? { canvasCreated: createdInfo } : {}),
             ...r,
-            ...changedIds(before, doc),
+            ...compactChanges(changedIds(before, doc), known),
             ...lockNote(lock),
             hint: ctx.dryRun
                 ? 'dryRun — 書いていません（contentHash は返しません）。書くときは dryRun を外して同じ引数で。'
@@ -201,6 +333,22 @@ async function writeCanvas(a: DiagramArgs, fn: OpFn): Promise<Json> {
         };
     });
     return finish(out);
+}
+
+/**
+ * 変わった item・線（changedIds）の返す形: 増えた item・線は数だけ（id は返り値の ids・groups・edgeIds・diagram.frame にある — 同じ id を 2 回
+ * 返さない: 2026-12-16 の見直し 17）。known に無い増えた item（時間の流れの軸の点・実行中の箱など）だけ extra に id を
+ */
+function compactChanges(ch: Json, known?: Set<string>): Json {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const c = ch as any;
+    const shrink = (o: { added: string[]; changed: string[]; removed: string[] } & Json) => {
+        const extra = known ? o.added.filter((id) => !known.has(id)) : [];
+        const rest: Json = { ...o, added: o.added.length };
+        if (extra.length) { rest.extra = extra; }
+        return rest;
+    };
+    return { items: shrink(c.items), edges: shrink(c.edges), layers: c.layers };
 }
 
 /** キャンバスの画像の置き場（画面と同じ: note の直下のキャンバス = note の images/ — 台帳から外れていれば戻す・ほか = .out 単体と同じ規則） */
@@ -220,7 +368,7 @@ function iconTarget(env: WriteEnv): { canvasPath: string; imageDir: string } {
     return { canvasPath: env.target, imageDir: dir };
 }
 
-/** placeCanvasIcon の失敗のわけ → ToolError */
+/** placeCanvasIcon と同じ失敗のわけ → ToolError */
 function iconError(err: string, detail: string | undefined, req: { library?: string; path?: string }): ToolError {
     const what = `アイコン（library: ${JSON.stringify(req.library)}, icon: ${JSON.stringify(req.path)}）`;
     if (err === 'not-found') { return new ToolError('NOT_FOUND', `${what} が今の設定のアイコン集にありません（icons で探した library と path を渡す）`, { error: err }); }
@@ -229,21 +377,44 @@ function iconError(err: string, detail: string | undefined, req: { library?: str
     return new ToolError('FAILED', `${what} を${err === 'read-failed' ? '読めません' : '写せません'}でした${detail ? `: ${detail}` : ''}`, { error: err, detail });
 }
 
-/** アイコンを写す（置く前 — 同じアイコンは 1 回）。{ src, label, icon, w, h }（w・h = 画面と同じ置く大きさ — 正典 iconItemSize） */
-async function copyIcon(env: WriteEnv, raw: string[], library: string, iconPath: string, memo: Map<string, Json>): Promise<{ src: string; label: string; icon: { library: string; path: string }; w: number; h: number }> {
-    const key = library + '\n' + iconPath;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const got = memo.get(key) as any;
+/** 読んだアイコン（写す前）と、画面と同じ置く大きさ（正典 iconItemSize — 元の大きさから） */
+interface ReadIcon { data: CanvasIconData; w: number; h: number }
+
+/** アイコンを引き当てて読む（書かない — 並べる前に元の大きさを知る）。memo = 同じアイコンは 1 回だけ読む */
+async function readIcon(raw: string[], hit: CanvasIconHit, memo: Map<string, ReadIcon>): Promise<ReadIcon> {
+    const key = hit.library + '\n' + hit.path;
+    const got = memo.get(key);
     if (got) { return got; }
-    const t = iconTarget(env);
-    const r = await placeCanvasIcon(raw, { library, path: iconPath }, t);
-    if ('error' in r) { throw iconError(r.error, r.detail, { library, path: iconPath }); }
-    let nat: { w: number; h: number } | null = null;
-    try { nat = imageNaturalSize(fs.readFileSync(path.resolve(path.dirname(env.target), r.src))); } catch { nat = null; }
+    const d = await readCanvasIcon(raw, { library: hit.library, path: hit.path });
+    if ('error' in d) { throw iconError(d.error, d.detail, { library: hit.library, path: hit.path }); }
+    const nat = imageNaturalSize(d.buffer);
     const size = CM.iconItemSize(nat ? nat.w : 0, nat ? nat.h : 0);
-    const v = { src: r.src, label: r.label, icon: r.icon, w: size.w, h: size.h };
+    const v = { data: d, w: size.w, h: size.h };
     memo.set(key, v);
     return v;
+}
+
+/**
+ * 読んだアイコンを写す（書き込みの枠の中 — runWrite が記録する）。同じ中身の写しがあれば使い回す（正典 writeCanvasIcon）。dryRun は本物の images/ に
+ * 同じ中身の写しがあるかを見る（写しの images/ は中身の無いファイル — 本番と同じ src を返す: 2026-12-16 の見直し 14）
+ */
+async function copyIcon(env: WriteEnv, ic: ReadIcon, memo: Map<CanvasIconData, { src: string; label: string; icon: { library: string; path: string } }>): Promise<{ src: string; label: string; icon: { library: string; path: string } }> {
+    const got = memo.get(ic.data);
+    if (got) { return got; }
+    const t = iconTarget(env);
+    let placed: { src: string; label: string; icon: { library: string; path: string } } | null = null;
+    if (env.ctx.dryRun) {
+        const real = (p: string) => path.join(env.realRoot, path.relative(env.root, p));
+        const same = await findSameCanvasImageData(real(t.canvasPath), real(t.imageDir), ic.data.buffer, ic.data.fileName);
+        if (same) { placed = { src: same.src, label: ic.data.label, icon: { library: ic.data.icon.library, path: ic.data.icon.path } }; }
+    }
+    if (!placed) {
+        const r = await writeCanvasIcon(ic.data, t);
+        if ('error' in r) { throw iconError(r.error, r.detail, { library: ic.data.icon.library, path: ic.data.icon.path }); }
+        placed = r;
+    }
+    memo.set(ic.data, placed);
+    return placed;
 }
 
 /** 返すアイコンの形（icons の結果・候補 — { library, path } をそのまま node.icon・place-icon に渡せる） */
@@ -262,73 +433,103 @@ function iconSettingsOrFail(): string[] {
 function checkSummary(res: Json): Json {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const r = res as any;
-    return { ok: r.ok, total: r.total, counts: r.counts, issues: r.issues, ...(r.truncated ? { truncated: true } : {}), preview: r.preview };
+    return { ok: r.ok, total: r.total, counts: r.counts, issues: r.issues, ...(r.truncated ? { truncated: true } : {}), preview: r.preview, ...(r.reason ? { reason: r.reason } : {}), ...(r.scope && r.scope.notChecked ? { notChecked: r.scope.notChecked } : {}) };
 }
 
 // ── diagram ──
 
-async function opDiagram(a: DiagramArgs, env: WriteEnv): Promise<Json> {
-    const spec = D.normalizeDiagram({ kind: a.kind, style: a.style, direction: a.direction, name: a.name, nodes: a.nodes, groups: a.groups, edges: a.edges });
-    spec.__normalized = true;
-    // アイコンのノード: 集から写して、画面と同じ大きさ（名前が無ければアイコンの名前 — 並べる前に決める）
-    const icons: Record<string, { w: number; h: number }> = {};
-    const iconItems: Record<string, Json> = {};
+/** ノードの icon を 1 つに決めて読む（並べる前 — 書かない。決まらなければ何も書かずに AMBIGUOUS / NOT_FOUND と候補） */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function resolveNodeIcons(spec: any): Promise<{ sizes: Record<string, { w: number; h: number }>; read: Record<string, ReadIcon> }> {
+    const sizes: Record<string, { w: number; h: number }> = {};
+    const read: Record<string, ReadIcon> = {};
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const withIcon = spec.nodes.filter((n: any) => !!n.icon);
-    if (withIcon.length) {
-        const raw = iconSettingsOrFail();
-        const list = await listCanvasIconLibraries(raw);
-        // 先に全部を 1 つに決める（決まらなければ何も写さず・書かずに候補を返す — 画面のアイコンの一覧と同じ探し方: 正典 resolveCanvasIcon）
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const failed: any[] = [];
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const picked: Array<{ n: any; hit: CanvasIconHit }> = [];
-        for (const n of withIcon) {
-            const r = resolveCanvasIcon(list, n.icon.query !== undefined ? n.icon.query : { library: n.icon.library, path: n.icon.path });
-            if ('error' in r) {
-                failed.push({ node: n.id, icon: n.icon.query !== undefined ? n.icon.query : { library: n.icon.library, path: n.icon.path }, error: r.error, candidates: r.candidates.map(iconOut) });
-            } else { picked.push({ n, hit: r.icon }); }
-        }
-        if (failed.length) {
-            const amb = failed.some((f) => f.error === 'ambiguous');
-            throw new ToolError(amb ? 'AMBIGUOUS' : 'NOT_FOUND',
-                `ノードのアイコンが 1 つに決まりません（${failed.map((f) => `${f.node}: ${JSON.stringify(f.icon)} → ${f.error === 'ambiguous' ? '候補 ' + f.candidates.length + ' 個' : '見つかりません'}`).join(' / ')}）。書いていません。候補（error.nodes[].candidates）の { library, path } をそのまま node.icon に渡すか、語を足して絞ってください`,
-                { nodes: failed });
-        }
-        const memo = new Map<string, Json>();
-        for (const { n, hit } of picked) {
-            const ic = await copyIcon(env, raw, hit.library, hit.path, memo);
-            if (!n.label) { n.label = ic.label; }
-            icons[n.id] = { w: ic.w, h: ic.h };
-            iconItems[n.id] = { src: ic.src, label: ic.label, icon: ic.icon };
-        }
-    }
-    const plan = await D.planDiagram(spec, { layout, icons });
-    const at = a.x !== undefined || a.y !== undefined ? { x: Number(a.x ?? 0), y: Number(a.y ?? 0) } : D.freeSpot(env.doc);
-    const res = D.applyPlan(env.doc, plan, { x: at.x, y: at.y, state: env.state, iconItems });
-    const ids: Record<string, string> = {};
-    Object.keys(res.nodes).forEach((k) => { if (!k.startsWith('__')) { ids[k] = res.nodes[k]; } });
-    const edgeIds: Record<string, string> = {};
+    if (!withIcon.length) { return { sizes, read }; }
+    const raw = iconSettingsOrFail();
+    const list: CanvasIconList = await listCanvasIconLibraries(raw);
+    // 先に全部を 1 つに決める（画面のアイコンの一覧と同じ探し方: 正典 resolveCanvasIcon）
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    res.edges.forEach((e: any) => { if (/^e\d+$/.test(e.key)) { edgeIds[e.key.slice(1)] = e.id; } else if (/^p\d+$/.test(e.key)) { edgeIds['parent:' + spec.nodes[Number(e.key.slice(1))].id] = e.id; } });
-    const frame = CM.findItem(env.doc, res.frame);
-    const check = CHK.checkCanvas(env.doc, { frame: res.frame, maxIssues: a.maxIssues });
-    return {
-        diagram: { kind: spec.kind, style: spec.style, direction: spec.direction, frame: res.frame, box: { x: frame.x, y: frame.y, w: frame.w, h: frame.h }, nodes: spec.nodes.length, edges: spec.edges.length, groups: spec.groups.length },
-        ids, groups: res.groups, edgeIds,
-        ...(res.skipped.length ? { skipped: res.skipped } : {}),
-        ...(res.adopted && (res.adopted.shown || res.adopted.unlocked) ? { layerNotice: { layerId: res.adopted.layer.id, shown: res.adopted.shown, unlocked: res.adopted.unlocked } } : {}),
-        check: checkSummary(check),
-    };
+    const failed: any[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const picked: Array<{ n: any; hit: CanvasIconHit }> = [];
+    for (const n of withIcon) {
+        const req = n.icon.query !== undefined ? n.icon.query : { library: n.icon.library, path: n.icon.path };
+        const r = resolveCanvasIcon(list, req);
+        if ('error' in r) { failed.push({ node: n.id, icon: req, error: r.error, candidates: r.candidates.map(iconOut) }); } else { picked.push({ n, hit: r.icon }); }
+    }
+    if (failed.length) {
+        const amb = failed.some((f) => f.error === 'ambiguous');
+        throw new ToolError(amb ? 'AMBIGUOUS' : 'NOT_FOUND',
+            `ノードのアイコンが 1 つに決まりません（${failed.map((f) => `${f.node}: ${JSON.stringify(f.icon)} → ${f.error === 'ambiguous' ? '候補 ' + f.candidates.length + ' 個' : '見つかりません'}`).join(' / ')}）。書いていません。候補（error.nodes[].candidates）の { library, path } をそのまま node.icon に渡すか、語を足して絞ってください`,
+            { nodes: failed });
+    }
+    const memo = new Map<string, ReadIcon>();
+    for (const { n, hit } of picked) {
+        const ic = await readIcon(raw, hit, memo);
+        if (!n.label) { n.label = ic.data.label; }
+        sizes[n.id] = { w: ic.w, h: ic.h };
+        read[n.id] = ic;
+    }
+    return { sizes, read };
+}
+
+async function opDiagram(a: DiagramArgs): Promise<Json> {
+    targetOf(a);   // 対象の引数を先に確かめる（違えば並べない）
+    const spec = D.normalizeDiagram({ kind: a.kind, style: a.style, direction: a.direction, name: a.name, nodes: a.nodes, groups: a.groups, edges: a.edges });
+    spec.__normalized = true;
+    // 並べる（書き込みの枠の外 — キャンバスは読まない。アイコンは読むだけ）
+    const icons = await resolveNodeIcons(spec);
+    const plan = await D.planDiagram(spec, { layout: makeLayout({ nodes: spec.nodes.length, edges: spec.edges.length }), icons: icons.sizes });
+    return writeCanvas(a, async (_a, env) => {
+        // 並べ終わってから写す（並べている間に止められても images/ に写しを残さない）
+        const iconItems: Record<string, Json> = {};
+        const copied = new Map<CanvasIconData, { src: string; label: string; icon: { library: string; path: string } }>();
+        for (const id of Object.keys(icons.read)) {
+            const c = await copyIcon(env, icons.read[id], copied);
+            iconItems[id] = { src: c.src, label: c.label, icon: c.icon };
+        }
+        const at = a.x !== undefined || a.y !== undefined ? { x: Number(a.x ?? 0), y: Number(a.y ?? 0) } : D.freeSpot(env.doc);
+        const res = D.applyPlan(env.doc, plan, { x: at.x, y: at.y, state: env.state, iconItems });
+        const ids: Record<string, string> = {};
+        Object.keys(res.nodes).forEach((k) => { if (!k.startsWith('__')) { ids[k] = res.nodes[k]; } });
+        const edgeIds: Record<string, string> = {};
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        res.edges.forEach((e: any) => { if (/^e\d+$/.test(e.key)) { edgeIds[e.key.slice(1)] = e.id; } else if (/^p\d+$/.test(e.key)) { edgeIds['parent:' + spec.nodes[Number(e.key.slice(1))].id] = e.id; } });
+        const known = new Set<string>([res.frame, ...Object.values(ids), ...Object.values(res.groups as Record<string, string>), ...Object.values(edgeIds)]);
+        const frame = CM.findItem(env.doc, res.frame);
+        const check = CHK.checkCanvas(env.doc, { frame: res.frame, maxIssues: a.maxIssues });
+        return {
+            diagram: { kind: spec.kind, style: spec.style, direction: plan.direction || spec.direction, frame: res.frame, box: { x: frame.x, y: frame.y, w: frame.w, h: frame.h }, nodes: spec.nodes.length, edges: spec.edges.length, groups: spec.groups.length },
+            ids, groups: res.groups, edgeIds,
+            ...(res.skipped.length ? { skipped: res.skipped } : {}),
+            ...(res.adopted && (res.adopted.shown || res.adopted.unlocked) ? { layerNotice: { layerId: res.adopted.layer.id, shown: res.adopted.shown, unlocked: res.adopted.unlocked } } : {}),
+            check: checkSummary(check),
+            __known: known,
+        };
+    });
 }
 
 // ── tidy ──
 
-async function opTidy(a: DiagramArgs, env: WriteEnv): Promise<Json> {
-    const t = await D.planTidy(env.doc, { frame: a.frame, ids: a.ids, kind: a.kind, direction: a.direction, layout });
-    const r = D.applyTidy(env.doc, t, env.state);
-    const check = CHK.checkCanvas(env.doc, t.outer ? { frame: t.outer, maxIssues: a.maxIssues } : { ids: t.members, maxIssues: a.maxIssues });
-    return { tidy: { kind: t.kind, direction: t.direction, frame: t.outer, moved: r.moved, edges: r.edges }, check: checkSummary(check) };
+async function opTidy(a: DiagramArgs): Promise<Json> {
+    if (a.path === undefined) { throw new ToolError('INVALID', 'tidy は今あるキャンバス（path）だけです'); }
+    const t0 = targetOf(a);
+    // 読んだ中身から並べる（書き込みの枠の外）。枠の中で読み直して同じ中身のときだけ当てる
+    const raw0 = fs.readFileSync(t0.canvasPath as string, 'utf8');
+    checkExpectedHash(t0.canvasPath as string, a.expectedHash);
+    const doc0 = parseForWrite(t0.canvasPath as string, raw0);
+    const nodes = Array.isArray(doc0.items) ? doc0.items.length : 0, edges = Array.isArray(doc0.edges) ? doc0.edges.length : 0;
+    const t = await D.planTidy(doc0, { frame: a.frame, ids: a.ids, kind: a.kind, direction: a.direction, layout: makeLayout({ nodes, edges }) });
+    return writeCanvas(a, async (_a, env) => {
+        if (env.raw !== raw0) {
+            throw new ToolError('CONFLICT', `${path.basename(env.target)} が、並べ直している間に変わりました（画面の保存・同期・ほかの書き込み）。書き込んでいません。もう一度 tidy してください。`,
+                { absPath: env.target, currentHash: hashOfBuffer(env.raw) });
+        }
+        const r = D.applyTidy(env.doc, t, env.state);
+        const check = CHK.checkCanvas(env.doc, t.outer ? { frame: t.outer, maxIssues: a.maxIssues } : { ids: t.members, maxIssues: a.maxIssues });
+        return { tidy: { kind: t.kind, direction: t.direction, frame: t.outer, moved: r.moved.length, edges: r.edges.length }, check: checkSummary(check) };
+    });
 }
 
 // ── place-icon ──
@@ -337,31 +538,34 @@ async function opPlaceIcon(a: DiagramArgs, env: WriteEnv): Promise<Json> {
     if (!a.icon) { throw new ToolError('INVALID', 'place-icon には icon（icons が返した path と library、または探す語 — "s3" など）が要ります'); }
     const raw = iconSettingsOrFail();
     const list = await listCanvasIconLibraries(raw);
-    // library + path（icons が返した一意の指定）がそのまま一覧にあればそれ、無ければ icon を探す語として（library で集を絞る）1 つに決める
-    let r = a.library ? resolveCanvasIcon(list, { library: a.library, path: a.icon }) : null;
-    if (!r || 'error' in r) { r = resolveCanvasIcon(list, a.icon, { library: a.library }); }
+    // library + path（icons が返した一意の指定 — library は集の key・画面の名前・フォルダの名前のどれでも）・path だけ（どの集でも 1 つ）が一覧に
+    // あればそれ、無ければ icon を探す語として（library で集を絞る）1 つに決める
+    let r = resolveCanvasIcon(list, { library: a.library, path: a.icon });
+    if ('error' in r && r.error === 'not-found') { r = resolveCanvasIcon(list, a.icon, { library: a.library }); }
     if ('error' in r) {
         throw new ToolError(r.error === 'ambiguous' ? 'AMBIGUOUS' : 'NOT_FOUND',
             r.error === 'ambiguous' ? `icon ${JSON.stringify(a.icon)} に当たるアイコンが ${r.candidates.length} 個あります（candidates の library と path を渡す・語を足して絞る）。書いていません`
                 : `icon ${JSON.stringify(a.icon)} に当たるアイコンが今の設定のアイコン集にありません（icons で探す）。書いていません`,
             { candidates: r.candidates.map(iconOut) });
     }
-    const ic = await copyIcon(env, raw, r.icon.library, r.icon.path, new Map());
+    const ic = await readIcon(raw, r.icon, new Map());
     const w = a.w !== undefined ? Number(a.w) : ic.w, h = a.h !== undefined ? Number(a.h) : ic.h;
     if (!(w > 0) || !(h > 0)) { throw new ToolError('INVALID', 'w・h は 0 より大きい数にしてください'); }
+    const placed = await copyIcon(env, ic, new Map());
     const at = a.x !== undefined || a.y !== undefined ? { x: Number(a.x ?? 0), y: Number(a.y ?? 0) } : D.freeSpot(env.doc);
-    const label = a.label !== undefined ? String(a.label) : ic.label;
+    const label = a.label !== undefined ? String(a.label) : placed.label;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const step = CM.applyChange(env.doc, () => CM.placeItem(env.doc, 'image', { x: at.x, y: at.y, w, h, src: ic.src, label, icon: ic.icon }), env.state) as any;
+    const step = CM.applyChange(env.doc, () => CM.placeItem(env.doc, 'image', { x: at.x, y: at.y, w, h, src: placed.src, label, icon: placed.icon }), env.state) as any;
     const it = step.value;
     return {
         item: { id: it.id, x: it.x, y: it.y, w: it.w, h: it.h, src: it.src, label: it.label, icon: it.icon, ...(it.layer ? { layer: it.layer } : {}) },
         ...(step.adopted && (step.adopted.shown || step.adopted.unlocked) ? { layerNotice: { layerId: step.adopted.layer.id, shown: step.adopted.shown, unlocked: step.adopted.unlocked } } : {}),
+        __known: new Set<string>([String(it.id)]),
     };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 読むだけ（check・icons）
+// 読むだけ（check・preview・icons）
 // ═══════════════════════════════════════════════════════════════════════════
 
 /** 読むだけの op（check・preview）のキャンバス: path の .canvas を正典 parseCanvas で読む（この版より新しい version は断る — 見立てが違う） */
@@ -382,8 +586,10 @@ async function toolCheck(a: DiagramArgs): Promise<Json> {
     if (a.frame !== undefined && !CM.findItem(doc, a.frame)) { throw new ToolError('NOT_FOUND', `frame「${a.frame}」がこのキャンバスにありません`, { frame: a.frame }); }
     const res = CHK.checkCanvas(doc, { frame: a.frame, ids: a.ids, maxIssues: a.maxIssues });
     return {
-        ok: true, op: 'check', absPath: target, contentHash: hashOfBuffer(raw), ...checkSummary(res), scope: res.scope,
-        hint: res.ok ? '問題はありません。preview（AI 用の絵 — 同じ path・frame）で見た目も確かめる。' : '問題の ids・edges を直す（並べ直すなら tidy・個別には fractal_canvas の move / resize / update）。直したらもう一度 check。',
+        op: 'check', absPath: target, contentHash: hashOfBuffer(raw), ...checkSummary(res), scope: res.scope,
+        hint: res.ok ? '問題はありません。preview（AI 用の絵 — 同じ path・frame）で見た目も確かめる。'
+            : res.total ? '問題の ids・edges を直す（並べ直すなら tidy・個別には fractal_canvas の move / resize / update）。直したらもう一度 check。'
+                : `${res.reason || '確かめられませんでした'}（非表示のレイヤーのものは画面に描かれないので見ません — レイヤーを表示するか、ほかの frame・ids で）`,
     };
 }
 

@@ -686,16 +686,17 @@ export function searchCanvasIcons(list: CanvasIconList, query: string, opts?: { 
  * （icons が返した一意の指定）。探す語で 2 つ以上に当たったら、名前・配布元の名前を外した名前・頭文字・略称が語そのものと同じもの（正典
  * CanvasModel.iconExactMatch）が 1 つならそれ。決まらなければ { error: 'ambiguous' | 'not-found', candidates }（候補は max 個まで）
  */
-export function resolveCanvasIcon(list: CanvasIconList, spec: string | { library: string; path: string }, opts?: { library?: string; max?: number }):
+export function resolveCanvasIcon(list: CanvasIconList, spec: string | { library?: string; path: string }, opts?: { library?: string; max?: number }):
     { icon: CanvasIconHit } | { error: 'ambiguous' | 'not-found'; candidates: CanvasIconHit[] } {
     const max = opts?.max ?? 20;
+    const hitOf = (ic: CanvasIcon): CanvasIconHit => { const L = list.libraries[ic.lib]; return { library: L.key, libraryName: L.name, path: ic.path, name: ic.name, category: ic.category, ext: ic.ext }; };
     if (spec && typeof spec === 'object') {
-        const i = list.libraries.findIndex((L) => !!L.key && sameKey(L.key, spec.library));
-        const ic = i >= 0 ? list.icons.find((x) => x.lib === i && x.path === spec.path) : undefined;
-        if (ic) {
-            const L = list.libraries[i];
-            return { icon: { library: L.key, libraryName: L.name, path: ic.path, name: ic.name, category: ic.category, ext: ic.ext } };
-        }
+        // { library, path }: library は集の key（icons の library）・画面の名前（libraryName — AWS など）・フォルダの名前のどれでもよい。library を
+        // 省いた path だけは、どの集でも 1 つに決まればそれ（2 つ以上の集にあれば候補）
+        const libs = libraryIndexes(list, spec.library);
+        const found = list.icons.filter((x) => x.path === spec.path && (!libs || libs.has(x.lib)));
+        if (found.length === 1) { return { icon: hitOf(found[0]) }; }
+        if (found.length > 1) { return { error: 'ambiguous', candidates: found.slice(0, max).map(hitOf) }; }
         return { error: 'not-found', candidates: [] };
     }
     const q = String(spec || '');
@@ -713,9 +714,18 @@ export function resolveCanvasIcon(list: CanvasIconList, spec: string | { library
         }
         return { error: 'not-found', candidates: near };
     }
+    // 語そのものと同じ名前（正典 iconExactMatch — 名前・配布元の名前を外した名前・頭文字・略称）のうち、いちばん短い名前のもの（"s3" →
+    // Amazon Simple Storage Service — 同じ略称の Amazon Simple Storage Service Bucket などより短い）。同じ名前が 2 つ以上（大きさ・種類違いの
+    // 同じアイコン — AWS の Architecture と Resource など）なら一覧の並びで先のもの（集 → 分類 → 名前の順 — 画面の一覧と同じ）
     const exact = hits.filter((h) => CanvasModel.iconExactMatch(h.name, q));
-    if (exact.length === 1) { return { icon: exact[0] }; }
-    return { error: 'ambiguous', candidates: (exact.length ? exact : hits).slice(0, max) };
+    if (exact.length) {
+        const fold = (t: string) => CanvasModel.searchFold(t).trim();
+        const shortest = Math.min(...exact.map((h) => fold(h.name).length));
+        const best = exact.filter((h) => fold(h.name).length === shortest);
+        if (best.every((h) => fold(h.name) === fold(best[0].name))) { return { icon: best[0] }; }
+        return { error: 'ambiguous', candidates: best.concat(exact.filter((h) => best.indexOf(h) < 0)).slice(0, max) };
+    }
+    return { error: 'ambiguous', candidates: hits.slice(0, max) };
 }
 
 // ── 引き当てる・見本・置く（D2 / D4 / D5）──
@@ -830,13 +840,30 @@ export async function placeCanvasIcon(
     target: { canvasPath: string; imageDir: string },
     opts?: { homeDir?: string },
 ): Promise<CanvasIconPlaceResult> {
+    const d = await readCanvasIcon(raw, req, opts);
+    if ('error' in d) { return d; }
+    return writeCanvasIcon(d, target);
+}
+
+/** 引き当てて読んだアイコン（写す前の中身 — placeCanvasIcon の前半。読み方・引き当て方は placeCanvasIcon と同じ） */
+export interface CanvasIconData { buffer: Buffer; ext: 'svg' | 'png'; fileName: string; label: string; icon: { library: string; path: string } }
+
+/**
+ * placeCanvasIcon の前半: アイコンを引き当てて中身を読む（書かない）。spec 20261215-2337-canvas-diagram D3 の node.icon — 並べる前に元の大きさを
+ * 知り、並べ終わってから写す（並べている間に止められても images/ に写しを残さない — 2026-12-16 の見直し 15）
+ */
+export async function readCanvasIcon(raw: unknown, req: { library?: unknown; path?: unknown }, opts?: { homeDir?: string }): Promise<CanvasIconData | { error: CanvasIconPlaceError; detail?: string }> {
     const refs = resolveIconLibrarySetting(raw, opts?.homeDir);
     const icon = await findListedIcon(refs, req.library, req.path);
     if (!icon) { return { error: 'not-found' }; }
     const r = await readListedIconFile(icon, ICON_MAX_BYTES);
     if ('error' in r) { return r; }
-    const w = await writeCanvasImageData(target.canvasPath, target.imageDir, r.buffer,
-        { kinds: [icon.entry.ext], fileName: path.basename(icon.abs), reuseSame: true });
+    return { buffer: r.buffer, ext: icon.entry.ext, fileName: path.basename(icon.abs), label: icon.entry.name, icon: { library: libraryFolderName(icon.key), path: icon.entry.path } };
+}
+
+/** placeCanvasIcon の後半: 読んだアイコン（readCanvasIcon）を target.imageDir へ写す（同じ中身の写しがあれば使い回す — 正典 writeCanvasImageData） */
+export async function writeCanvasIcon(d: CanvasIconData, target: { canvasPath: string; imageDir: string }): Promise<CanvasIconPlaceResult> {
+    const w = await writeCanvasImageData(target.canvasPath, target.imageDir, d.buffer, { kinds: [d.ext], fileName: d.fileName, reuseSame: true });
     if ('error' in w) { return w; }
-    return { src: w.src, label: icon.entry.name, icon: { library: libraryFolderName(icon.key), path: icon.entry.path } };
+    return { src: w.src, label: d.label, icon: { library: d.icon.library, path: d.icon.path } };
 }

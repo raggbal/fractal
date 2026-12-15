@@ -7,7 +7,8 @@
  * - 文字はその機械のフォント（canvas-fonts.ts — 同梱しない）。見つからなければ warnings
  * - 画像・アイコン・フレームの角のアイコンは note の中のファイルだけを読む（正典 readCanvasExportImages — `..`・絶対パス・スキームを通さない
  *   isSafeFileSrc、symlink の先が note の外なら読まない、中身が画像の形のものだけ、大きさと時間の上限）。読めない・この絵で描けない形
- *   （WebP・BMP・AVIF・ICO — resvg が描かない）の画像は枠で描いて warnings
+ *   （WebP・BMP・AVIF・ICO — resvg が描かない）の画像は枠で描いて warnings。画素の多すぎる画像（1 枚 5000 万画素・合計 1 億画素 — resvg は全部の
+ *   画素を読むので、小さいファイルでも何 GB にもなる）も読まずに枠で描いて warnings（image-too-large）
  * - リンクカードの題は正典 resolveCanvasLinks（folders = 登録した note のフォルダ — 無ければこの note だけ。ほかの note のリンクは種類と URL）、
  *   ファイルのカードの「見つかりません」は正典 resolveCanvasFiles
  * - 長い辺は maxSide（既定・上限 2048px）まで。大きい図は縮めて scale を返す（拡大はしない）。frameId（そのフレームと上の名前）か rect（world px）で
@@ -24,7 +25,7 @@ import { initWasm, Resvg } from '@resvg/resvg-wasm';
 import svgRenderCjs from '../../../src/shared/canvas-svg-render.js';
 // @ts-ignore — CJS（webview と共用）。In-App リンク（fractal://）の読み方
 import inAppLinkCjs from '../../../src/shared/inapp-link-utils.js';
-import { readCanvasExportImages, resolveCanvasFiles, resolveCanvasLinks } from '../../../src/shared/notes-canvas-host';
+import { imageNaturalSize, readCanvasExportImages, resolveCanvasFiles, resolveCanvasLinks } from '../../../src/shared/notes-canvas-host';
 import type { CanvasLinkInfo } from '../../../src/shared/notes-canvas-host';
 import { resolveMdFilesDir, resolveMdImagesDir } from '../../../src/shared/flat-layout';
 import { webviewMessages } from '../../../src/i18n/locales/en';
@@ -46,6 +47,12 @@ const READABLE_SCALE = 0.35;
 const IMAGE_READ_DEADLINE_MS = 5000;
 /** resvg が描ける画像の形（data URL — 正典 readCanvasExportImages の mime） */
 const DRAWABLE_IMAGE = /^data:image\/(png|jpeg|gif|svg\+xml);base64,/i;
+/**
+ * 1 つの画像（PNG・JPEG・GIF — resvg が画素に戻す形）の画素の数の上限と、1 枚の絵の合計の上限（画素 × 4 バイトを読む — 小さいファイルでも
+ * 16000 × 16000 は 1GB を超えて戻らない: 2026-12-16 の見直し 10）。超える画像は枠だけ描いて warnings（image-too-large）。SVG は描く大きさで描く
+ */
+const MAX_IMAGE_PIXELS = 50_000_000;
+const MAX_TOTAL_IMAGE_PIXELS = 100_000_000;
 /** 1 つの種類の警告の数の上限（多い分はまとめて数だけ） */
 const MAX_WARNINGS_PER_CODE = 20;
 
@@ -66,7 +73,7 @@ export interface CanvasPngOptions {
     folders?: string[];
 }
 
-export type CanvasPngWarningCode = 'font-missing' | 'cjk-font-missing' | 'font-unreadable' | 'image-unreadable' | 'image-unsupported'
+export type CanvasPngWarningCode = 'font-missing' | 'cjk-font-missing' | 'font-unreadable' | 'image-unreadable' | 'image-unsupported' | 'image-too-large'
     | 'scaled-down' | 'empty' | 'frame-hidden' | 'more';
 
 export interface CanvasPngWarning { code: CanvasPngWarningCode; message: string; src?: string; reason?: string; file?: string }
@@ -134,6 +141,15 @@ const IMAGE_ERROR_TEXT: Record<string, string> = {
     'not-image': '中身が画像ではない', 'too-large': '大きすぎる', 'read-failed': '読めなかった（時間切れも）',
 };
 
+/** data URL の画像（PNG・JPEG・GIF）の画素の大きさ（頭だけを戻して読む — 読めなければ全部を戻す。SVG・読めない形は null） */
+function rasterPixels(dataUrl: string): { w: number; h: number } | null {
+    const m = /^data:image\/(png|jpeg|gif);base64,/i.exec(dataUrl);
+    if (!m) { return null; }
+    const body = dataUrl.slice(m[0].length);
+    const head = imageNaturalSize(Buffer.from(body.slice(0, 256 * 1024), 'base64'));
+    return head || imageNaturalSize(Buffer.from(body, 'base64'));
+}
+
 function validRect(r: unknown): r is CanvasPngRect {
     const o = r as CanvasPngRect;
     return !!o && typeof o === 'object' && [o.x, o.y, o.w, o.h].every((v) => typeof v === 'number' && Number.isFinite(v)) && o.w > 0 && o.h > 0 &&
@@ -186,10 +202,22 @@ export async function renderCanvasPng(doc: unknown, opts: CanvasPngOptions): Pro
     // ── 読む物（範囲に描く item が使うものだけ — 正典の判定で note の中だけ）──
     const assets = SR.regionAssets(d, rect) as { images: string[]; links: string[]; files: string[] };
     const hrefs = new Map<string, string>();
+    let pixelsUsed = 0;
     if (assets.images.length) {
         const read = await readCanvasExportImages(canvasAbs, [noteDir, resolveMdImagesDir(noteDir)], assets.images, { deadlineMs: IMAGE_READ_DEADLINE_MS });
         for (const r of read) {
-            if (r.dataUrl && DRAWABLE_IMAGE.test(r.dataUrl)) { hrefs.set(r.src, r.dataUrl); continue; }
+            if (r.dataUrl && DRAWABLE_IMAGE.test(r.dataUrl)) {
+                // 画素の数を画像の頭から読む（正典 imageNaturalSize）。多すぎる画像は描かない（resvg が全部の画素を読む）
+                const px = rasterPixels(r.dataUrl);
+                if (px && (px.w * px.h > MAX_IMAGE_PIXELS || pixelsUsed + px.w * px.h > MAX_TOTAL_IMAGE_PIXELS)) {
+                    warn.add({ code: 'image-too-large', src: r.src, reason: `${px.w}x${px.h}`,
+                        message: `画素が多すぎる画像なので枠だけ描きました（${px.w} × ${px.h} — 1 枚 ${MAX_IMAGE_PIXELS / 1e6} 百万画素・合計 ${MAX_TOTAL_IMAGE_PIXELS / 1e6} 百万画素まで）: ${r.src}` });
+                    continue;
+                }
+                if (px) { pixelsUsed += px.w * px.h; }
+                hrefs.set(r.src, r.dataUrl);
+                continue;
+            }
             if (r.dataUrl) {
                 const kind = (/^data:image\/([a-z0-9.+-]+);/i.exec(r.dataUrl) || [])[1] || '?';
                 warn.add({ code: 'image-unsupported', src: r.src, reason: kind, message: `この絵では描けない形の画像なので枠だけ描きました（${kind} — 描けるのは PNG・JPEG・GIF・SVG）: ${r.src}` });
