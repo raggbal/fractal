@@ -313,10 +313,12 @@ test.describe('copyMdPasteAssets — cross outliner cut で source orphan 契約
         expect(fs.existsSync(path.join(src.fileDir, 'doc.pdf'))).toBe(true);
     });
 
-    test('md-link cross-cut: dest pagesDir にコピー + source 残る', () => {
+    // 持つ md（subpage — [[題]](x.md)）だけを写し、ふつうのリンク（参照）は運ばない（paste-asset-handler の決まり — 参照リンクは複製しない）
+    test('md-link cross-cut: subpage は dest pagesDir にコピー + source 残る・ふつうのリンクの先は写さない', () => {
         fs.writeFileSync(path.join(src.pagesDir, 'memo.md'), '# memo');
+        fs.writeFileSync(path.join(src.pagesDir, 'ref.md'), '# ref');
         copyMdPasteAssets({
-            markdown: '[memo](memo.md)',
+            markdown: '[[memo]](memo.md)\n\n[ref](ref.md)',
             sourceMdDir: src.pagesDir,
             sourceImageDir: src.imageDir,
             sourceFileDir: src.fileDir,
@@ -325,6 +327,7 @@ test.describe('copyMdPasteAssets — cross outliner cut で source orphan 契約
             destMdDir: dst.pagesDir
         });
         expect(fs.readdirSync(dst.pagesDir).some((n) => /memo(-\d+)?\.md$/.test(n))).toBe(true);
+        expect(fs.readdirSync(dst.pagesDir).some((n) => /ref(-\d+)?\.md$/.test(n))).toBe(false);
         expect(fs.existsSync(path.join(src.pagesDir, 'memo.md'))).toBe(true);
     });
 });
