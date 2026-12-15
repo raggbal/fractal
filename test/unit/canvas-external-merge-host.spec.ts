@@ -253,6 +253,47 @@ test.describe('MCW-AC-3 VS Code のキャンバスのエディタ: 保存の衝�
     });
 });
 
+// 2026-12-15 の見直し（指摘 4・5）: 直す前に落ちることの確かめ — canvasProvider.ts の「今の文書が空なら混ぜない」を外すと TC-REV-EMPTY が、保存を
+// 1 つずつ進める exclusive を外すと TC-REV-SERIAL が落ちる（2026-12-15）
+test.describe('MCW-AC-3 VS Code のキャンバスのエディタ: 見直し（2026-12-15）', () => {
+    test('MCW-AC-3 TC-REV-EMPTY VS Code: 外が文書を空にした（書いている途中・消した）後に届いた古い中身を元にした保存は「全部消した」として混ぜない — 今までどおり書かずに読み直させて知らせる', async () => {
+        const v0 = board('board', [sticky('a', 'A'), sticky('b', 'B', 300), sticky('c', 'C', 600)]);
+        const env = await openVs('mcw-vs-empty-', v0);
+        externalWrite(env, '');
+        const mine = board('board', [sticky('a', 'A'), sticky('b', 'B', 300), sticky('c', 'C', 600), sticky('d', 'D', 900)]);
+        const edits0 = env.state.applyEdits;
+        await env.state.receive!({ type: 'saveCanvas', content: mine, baseHash: CM.hashText(v0) });
+        expect(env.state.applyEdits, '書かない').toBe(edits0);
+        expect(env.state.text).toBe('');
+        expect(env.state.posted.pop()).toEqual({ type: 'updateData', content: '', baseHash: CM.hashText(v0) });
+        expect(env.state.infos.length).toBe(1);
+    });
+
+    test('MCW-AC-3 TC-REV-SERIAL VS Code: 続けて届いた 2 つの保存（文書に書く途中に 2 つ目が来る）を 1 つずつ処理する — 2 つ目を外の変更と取り違えて混ぜず、1 つ目で足した item も 2 つ目の変更も残る', async () => {
+        const v0 = board('board', [sticky('x', 'X')]);
+        const env = await openVs('mcw-vs-serial-', v0);
+        // VS Code は編集を main process で当ててから答える（applyEdit に時間がかかる）
+        const ws = env.vscodeNs.workspace;
+        const orig = ws.applyEdit;
+        ws.applyEdit = async (edit: any) => { await new Promise((r) => setTimeout(r, 25)); return orig(edit); };
+        const c1 = board('board', [sticky('x', 'X'), sticky('a', '1 つ目', 300)]);
+        const c2 = board('board', [sticky('x', 'X を直した'), sticky('a', '1 つ目', 300)]);
+        const cap = captureLogs();
+        try {
+            await Promise.all([
+                env.state.receive!({ type: 'saveCanvas', content: c1, baseHash: CM.hashText(v0) }),
+                env.state.receive!({ type: 'saveCanvas', content: c2, baseHash: CM.hashText(c1) }),
+            ]);
+        } finally { cap.restore(); }
+        expect(env.state.text).toBe(c2);
+        expect(textsOf(env.state.text)).toEqual(['a:1 つ目', 'x:X を直した']);
+        expect(env.state.posted, '外の変更として送り返さない').toEqual([]);
+        expect(env.state.infos).toEqual([]);
+        expect(cap.logs.filter((l) => /merged/.test(l)), '衝突として混ぜない').toEqual([]);
+        expect(fs.readFileSync(env.canvasPath, 'utf8')).toBe(c2);
+    });
+});
+
 // ────────────────────────────────────────────────────────────────────────────
 // Notes（本物の handleNotesMessage + NotesFileManager — デスクトップ版も同じ host のコード）
 // ────────────────────────────────────────────────────────────────────────────
@@ -434,6 +475,98 @@ test.describe('MCW-AC-3 Notes のキャンバス（メインペイン・サイ�
         expect(up[0]).toMatchObject({ baseHash: CM.hashText(v0) });
         expect(JSON.parse(up[0].content).title).toBe('新しい名前');
     });
+});
+
+// 2026-12-15 の見直し（指摘 2・4）: 直す前に落ちることの確かめ — notes-file-manager.ts の「開いている canvas は押し出さない」を外すと TC-REV-EVICT-OPEN が、
+// 「baseHash が ledger なら ledger を基準に」を外すと TC-REV-EVICT-LEDGER が、「disk が空なら混ぜない」を外すと TC-REV-EMPTY が落ちる（2026-12-15）
+test.describe('MCW-AC-3 Notes のキャンバス: 見直し（2026-12-15）', () => {
+    /** ほかの canvas が 4 つ書かれた（AI が作った・同期で届いた — watcher が 1 つずつ取り込む: notesEditorProvider の onCanvasChanged） */
+    function touchFourOtherCanvases(env: ReturnType<typeof notesEnv>): void {
+        for (const n of ['B', 'C', 'D', 'E']) {
+            const p = path.join(env.note, `other${n}.canvas`);
+            fs.writeFileSync(p, board(`other${n}`, [sticky('o', n)]));
+            env.fm.reconcileExternalCanvasChange(p);
+        }
+    }
+    /** AI の書き込み: X の文字・Q を動かした・Y を消した・Z を足した（基準 text から） */
+    function aiWrite(text: string): string {
+        return withItems(text, [sticky('Z', 'AI の付箋', 0, 400)], (c) => {
+            c.items = c.items.filter((it: any) => it.id !== 'Y');
+            c.items.find((it: any) => it.id === 'X').text = 'AI';
+            c.items.find((it: any) => it.id === 'Q').x = 777;
+        });
+    }
+    const expectMergedWithBase = (disk: string) => {
+        const items = itemsOf(disk);
+        expect(items.map((it) => it.id).sort(), 'AI が消した Y は戻らない・AI が足した Z・画面が足した W').toEqual(['Q', 'W', 'X', 'Z']);
+        expect(items.find((it) => it.id === 'Q')!.x, 'AI が動かした所').toBe(777);
+        expect(items.find((it) => it.id === 'X')!.text).toBe('AI');
+    };
+
+    test('MCW-AC-3 TC-REV-EVICT-OPEN Notes: 開いているキャンバスの基準（エディタとやり取りした中身）は、ほかのキャンバスが 4 つ書かれても押し出さない — 取り込みの後に届いた古い中身を元にした保存も基準ありで混ぜる（AI の位置の変更・消した item がそのまま）', async () => {
+        const env = notesEnv('mcw-rev-evict-open-');
+        const { fp, v0 } = await createOpenCanvas(env, 'A');
+        const C1 = withItems(v0, [sticky('X', 'x'), sticky('Y', 'y', 300), sticky('Q', 'Q', 0, 200)]);
+        await env.send({ type: 'notesSaveCanvas', filePath: fp, content: C1, baseHash: CM.hashText(v0) });
+        // AI が書き、watcher が取り込んだ（ledger = E — エディタの基準 C1 より新しい）
+        const E = aiWrite(C1);
+        fs.writeFileSync(fp, E);
+        expect(env.fm.reconcileExternalCanvasChange(fp)).toMatchObject({ content: E });
+        touchFourOtherCanvases(env);
+        // エディタの保存（E を受ける前 — C1 を元に W を足した）
+        const C2 = withItems(C1, [sticky('W', '画面', 600, 0)]);
+        const cap = captureLogs();
+        try {
+            await env.send({ type: 'notesSaveCanvas', filePath: fp, content: C2, baseHash: CM.hashText(C1) });
+        } finally { cap.restore(); }
+        expectMergedWithBase(fs.readFileSync(fp, 'utf8'));
+        expect(cap.logs.some((l) => /merged/.test(l) && /base=known/.test(l))).toBe(true);
+    });
+
+    test('MCW-AC-3 TC-REV-EVICT-LEDGER Notes: 保存の基準（baseHash）が ledger そのもの（外の書き込みを watcher がまだ取り込んでいない）なら、覚えた中身が押し出されていても ledger を基準に混ぜる（開いていない canvas へ遅れて届いた保存も）', async () => {
+        const env = notesEnv('mcw-rev-evict-ledger-');
+        const { fp, v0 } = await createOpenCanvas(env, 'A');
+        const C1 = withItems(v0, [sticky('X', 'x'), sticky('Y', 'y', 300), sticky('Q', 'Q', 0, 200)]);
+        await env.send({ type: 'notesSaveCanvas', filePath: fp, content: C1, baseHash: CM.hashText(v0) });
+        // main pane はほかのファイルへ移った（A への保存は遅れて届く）・ほかの canvas が 4 つ書かれて A の覚えた中身は押し出される
+        const outPath: string = env.fm.createFile('計画', null, null);
+        env.fm.openFile(outPath);
+        touchFourOtherCanvases(env);
+        // AI が A を書いた（watcher はまだ）・A への遅れた保存（C1 を元に W を足した）
+        fs.writeFileSync(fp, aiWrite(C1));
+        const C2 = withItems(C1, [sticky('W', '画面', 600, 0)]);
+        const cap = captureLogs();
+        try {
+            await env.send({ type: 'notesSaveCanvas', filePath: fp, content: C2, baseHash: CM.hashText(C1) });
+        } finally { cap.restore(); }
+        expectMergedWithBase(fs.readFileSync(fp, 'utf8'));
+        expect(cap.logs.some((l) => /merged/.test(l) && /base=known/.test(l))).toBe(true);
+    });
+
+    test('MCW-AC-3 TC-REV-EMPTY Notes: 外が canvas を空にした（書いている途中・消した）後に届いた古い中身を元にした保存は「全部消した」として混ぜない — 今までどおり書かずに画面を読み直させて知らせる', async () => {
+        const env = notesEnv('mcw-rev-empty-');
+        const { fp, v0 } = await createOpenCanvas(env, 'A');
+        const C1 = withItems(v0, [sticky('a', 'A'), sticky('b', 'B', 300), sticky('c', 'C', 600)]);
+        await env.send({ type: 'notesSaveCanvas', filePath: fp, content: C1, baseHash: CM.hashText(v0) });
+        fs.writeFileSync(fp, '');
+        const C2 = withItems(C1, [sticky('d', 'D', 900)]);
+        env.posted.length = 0;
+        await env.send({ type: 'notesSaveCanvas', filePath: fp, content: C2, baseHash: CM.hashText(C1) });
+        expect(fs.readFileSync(fp, 'utf8'), '書かない').toBe('');
+        expect(env.updates()).toEqual([{ type: 'updateData', kind: 'canvas', externalUpdate: true, content: '', filePath: fp, baseHash: CM.hashText(C1) }]);
+        expect(env.infos.length).toBe(1);
+    });
+});
+
+// 2026-12-15 の見直し（指摘 6）: 開発者向けの用語集も「MCP はキャンバスを読むだけ」と言わない（fractal_canvas で中身を書ける — ADR-0022）。
+// 直す前に落ちることの確かめ（2026-12-15）: CONTEXT.md を前の文に戻すと落ちる
+test('MCW-AC-6 TC-DOC-CONTEXT docs/fractal/CONTEXT.md のキャンバスの節は MCP がキャンバスを読むだけとは言わず、fractal_canvas で中身を書けること・開いている画面が外の変更を混ぜることを書く', () => {
+    const ctx = fs.readFileSync(path.resolve(__dirname, '../../docs/fractal/CONTEXT.md'), 'utf8');
+    const section = ctx.slice(ctx.indexOf('### Canvas'), ctx.indexOf('_Avoid_: "JSON Canvas"'));
+    expect(section.length).toBeGreaterThan(100);
+    expect(section).not.toMatch(/MCP server only reads canvases/);
+    expect(section).toMatch(/fractal_canvas/);
+    expect(section).toMatch(/Outside edits merge into an open canvas/);
 });
 
 // ────────────────────────────────────────────────────────────────────────────

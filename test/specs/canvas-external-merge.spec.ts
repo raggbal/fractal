@@ -369,14 +369,22 @@ async function bootNotes(page: Page) {
         }
         return handled;
     }
-    /** 外（別のプロセス — MCP・AI の plugin・同期）がファイルを書いた → host の watcher の道（notesEditorProvider の onCanvasChanged と同じ） */
-    async function externalWrite(fp: string, text: string): Promise<void> {
+    /** 外（別のプロセス — MCP・AI の plugin・同期）がファイルを書いた → host の watcher の道（notesEditorProvider の onCanvasChanged と同じ）。hold = 画面へはまだ届けない */
+    async function externalWrite(fp: string, text: string, hold = false): Promise<void> {
         fs.writeFileSync(fp, text);
         const r = fm.reconcileExternalCanvasChange(fp);
         if (r && fm.getCurrentFilePath() === fp) { H.mh.postCanvasExternalUpdate(sender, fp, r.content, r.baseHash); }
-        await deliver();
+        if (!hold) { await deliver(); }
     }
-    return { note, fm, pump, platform, externalWrite };
+    /** webview が送った message を取る（host にはまだ渡さない — 届く途中） */
+    async function takeFromWebview(): Promise<any[]> {
+        return page.evaluate(() => (window as any).__testApi.notesMessages.splice(0));
+    }
+    /** host に渡す（返事は fromHost にためる — deliver で画面へ） */
+    async function toHost(msgs: any[]): Promise<void> {
+        for (const m of msgs) { await H.mh.handleNotesMessage(m, fm, sender, platform); }
+    }
+    return { note, fm, pump, platform, externalWrite, takeFromWebview, toHost, deliver };
 }
 
 test.describe('MCW-AC-4 Notes のキャンバス（本物の host）', () => {
@@ -421,5 +429,315 @@ test.describe('MCW-AC-4 Notes のキャンバス（本物の host）', () => {
             return disk.items.map((it: any) => `${it.type}:${it.type === 'shape' ? it.x - shape.x : it.text}`).sort();
         }).toEqual(['shape:0', 'sticky:AI が足した']);
         await expect(page.locator('.canvas-container .canvas-item')).toHaveCount(2);
+    });
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// 2026-12-15 の見直し（指摘 1・3）
+// ────────────────────────────────────────────────────────────────────────────
+
+// ── VS Code のキャンバスのエディタの host（本物の CanvasProvider — vscode だけ stub。test/unit/canvas-external-merge-host.spec.ts と同じ組み方） ──
+type VsListener = (e: any) => void;
+function makeVsEnv(canvasPath: string, initial: string) {
+    const state = { text: initial, posted: [] as any[], infos: [] as string[], changeListeners: [] as VsListener[], receive: null as null | ((m: any) => Promise<void> | void) };
+    const uriOf = (p: string) => ({ fsPath: p, scheme: 'file', toString: () => 'file://' + p });
+    const document = {
+        uri: uriOf(canvasPath), getText: () => state.text,
+        get lineCount() { return state.text.split('\n').length; },
+        positionAt: (n: number) => ({ offset: n }), get isDirty() { return false; },
+        save: async () => { fs.writeFileSync(canvasPath, state.text); return true; },
+    };
+    const fire = () => { for (const l of state.changeListeners.slice()) { l({ document, contentChanges: [{ text: '' }], reason: undefined }); } };
+    const vscodeNs: any = {
+        Uri: { file: (p: string) => uriOf(p), joinPath: (base: any, ...parts: string[]) => uriOf(path.join(base.fsPath, ...parts)), parse: (s: string) => ({ toString: () => s }) },
+        Range: class { constructor(..._a: unknown[]) { /* noop */ } },
+        WorkspaceEdit: class { content: string | null = null; replace(_u: unknown, _r: unknown, content: string) { this.content = content; } },
+        RelativePattern: class { constructor(..._a: unknown[]) { /* noop */ } },
+        TextDocumentChangeReason: { Undo: 1, Redo: 2 },
+        workspace: {
+            getConfiguration: () => ({ get: (_k: string, d: unknown) => d }),
+            applyEdit: async (edit: any) => { if (edit.content !== null && edit.content !== state.text) { state.text = edit.content; fire(); } return true; },
+            onDidChangeTextDocument: (l: VsListener) => { state.changeListeners.push(l); return { dispose: () => { /* noop */ } }; },
+            onDidChangeConfiguration: () => ({ dispose: () => { /* noop */ } }),
+            createFileSystemWatcher: () => ({ onDidChange: () => ({ dispose: () => { /* noop */ } }), dispose: () => { /* noop */ } }),
+            fs: { readFile: async () => new TextEncoder().encode(state.text) },
+        },
+        window: { showErrorMessage: () => undefined, showWarningMessage: () => undefined, showInformationMessage: (m: string) => { state.infos.push(m); return undefined; } },
+        commands: { executeCommand: async () => undefined },
+        env: { language: 'en', openExternal: async () => true },
+        ViewColumn: {},
+        EventEmitter: class { event = () => ({ dispose: () => { /* noop */ } }); fire() { /* noop */ } },
+    };
+    const webview: any = {
+        html: '', options: {}, cspSource: 'vscode-resource:',
+        asWebviewUri: (u: any) => ({ toString: () => 'vscode-resource:' + u.fsPath }),
+        postMessage: (m: any) => { state.posted.push(JSON.parse(JSON.stringify(m))); return Promise.resolve(true); },
+        onDidReceiveMessage: (h: any) => { state.receive = h; return { dispose: () => { /* noop */ } }; },
+    };
+    const panel: any = { webview, active: true, visible: true, onDidChangeViewState: () => ({ dispose: () => { /* noop */ } }), onDidDispose: () => ({ dispose: () => { /* noop */ } }) };
+    return { state, document, panel, vscodeNs, fire };
+}
+async function openVs(initial: string) {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mcw-vs-e2e-')));
+    dirs.push(dir);
+    const canvasPath = path.join(dir, 'c.canvas');
+    fs.writeFileSync(canvasPath, initial);
+    const env = makeVsEnv(canvasPath, initial);
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const Module = require('module');
+    const orig = Module._load;
+    Module._load = function (request: string) {
+        if (request === 'vscode') { return env.vscodeNs; }
+        // eslint-disable-next-line prefer-rest-params
+        return orig.apply(this, arguments as any);
+    };
+    let mod: any;
+    try {
+        delete require.cache[require.resolve('../../src/canvasProvider')];
+        mod = require('../../src/canvasProvider');
+    } finally { Module._load = orig; }
+    const provider = new mod.CanvasProvider({ extensionUri: { fsPath: '/ext' }, globalState: { get: () => true } } as any, { getNoteFolders: () => [] });
+    await provider.resolveCustomTextEditor(env.document as any, env.panel, {} as any);
+    return { ...env, canvasPath };
+}
+/** standalone の canvas の画面が送った保存を取る（host にはまだ渡さない — 届く途中） */
+const takeSavesFromPage = (page: Page): Promise<any[]> => page.evaluate(() => {
+    const a = (window as any).__testApi;
+    const out = a.messages.filter((m: any) => m.type === 'saveCanvas');
+    a.messages.length = 0;
+    return out;
+});
+const toPage = async (page: Page, msgs: any[]) => {
+    for (const m of msgs) { await page.evaluate((x) => (window as any).__testApi.sendHostMessage(x), m); }
+};
+const xOf = (c: any) => c.items.find((i: any) => i.id === 'X')?.x;
+
+test.describe('MCW-AC-4 取り込み待ちに host の混ぜた返事が重なっても、そのあとの外の変更を消さない（2026-12-15 レビュー 指摘 1）', () => {
+    // 順: 画面の保存 S1（X を動かした）が host に届く前に AI の書き込み U1 {E, 基準 B} → host が S1 を混ぜた U2 {M, 基準 S1}。U1・U2 は画面が忙しい
+    // （Z を動かしている）ときに届く。そのあと AI は M（画面の移動を見た中身）から X を 900 へ → U3。前は待っている中身 E と S1 を兄弟のまま混ぜ、
+    // S1 の移動を取り消していた（そのあとの AI の X の移動が黙って消えた）。
+    // 直す前に落ちることの確かめ（2026-12-15）: canvas.js の screenBaseOf の読み替え・待っている中身の置き換えを前の merge(base, q.content, content) に
+    // 戻すと、この 3 本とも落ちる
+    const st = (id: string, text: string, x: number, y: number, color = 'yellow') => ({ id, type: 'sticky', x, y, w: 160, h: 100, text, color });
+    const canon = (c: unknown): string => CM.serializeCanvas(CM.parseCanvas(JSON.stringify(c)).canvas);
+
+    test('MCW-AC-4 TC-REV-QUEUE-VS VS Code（本物の CanvasProvider と本物の画面）: S1 が届く前の AI の書き込み → host の混ぜた返事 → AI がその中身から X を動かす。.canvas・画面とも AI の X の位置・AI の付箋・画面の Z の移動が残り、知らせない', async ({ page }) => {
+        const B = canon({ version: 1, id: 'c', title: '', items: [st('X', 'X', 0, 0), st('Z', 'Z', 400, 0)], edges: [] });
+        const env = await openVs(B);
+        await setup(page, '');
+        await page.evaluate((b) => (window as any).__testApi.initCanvas(b, { newCanvasDefaults: { id: 'c', title: 'c' } }), B);
+        // 1. 画面で X を動かす → 保存 S1（host にはまだ届かない）
+        await page.locator('.canvas-item[data-id="X"]').click();
+        await page.keyboard.press('ArrowRight');
+        await page.evaluate(() => (window as any).FractalCanvas.flushSave());
+        const s1 = await takeSavesFromPage(page);
+        expect(s1.length).toBe(1);
+        // 2. AI（plugin — 別のプロセス）が B を元に Y を足した → VS Code が文書を読み直す → U1
+        const e = JSON.parse(B); e.items.push(st('Y', 'AI', 0, 400, 'blue'));
+        env.state.text = canon(e); env.fire();
+        await new Promise((r) => setTimeout(r, 10));
+        // 3. host が S1 を受ける（基準が古い）→ 混ぜて書く → U2
+        await env.state.receive!(s1[0]);
+        const Mh = env.state.text;
+        expect(xOf(JSON.parse(Mh))).toBe(10);
+        // 4. 画面は Z を動かしている（忙しい）— U1・U2 が届く
+        const z = (await page.locator('.canvas-item[data-id="Z"]').boundingBox())!;
+        await page.mouse.move(z.x + 20, z.y + 20);
+        await page.mouse.down();
+        await page.mouse.move(z.x + 40, z.y + 60, { steps: 3 });
+        await toPage(page, env.state.posted.splice(0));
+        // 5. AI が Mh（画面の移動が入った中身）を読み、X を 900 へ → U3
+        const e2 = JSON.parse(Mh); e2.items.find((i: any) => i.id === 'X').x = 900;
+        env.state.text = canon(e2); env.fire();
+        await new Promise((r) => setTimeout(r, 10));
+        await toPage(page, env.state.posted.splice(0));
+        // 6. Z を離す → 画面の保存 → host（host の返事も画面へ — 落ち着くまで）
+        await page.mouse.move(z.x + 80, z.y + 100, { steps: 3 });
+        await page.mouse.up();
+        for (let i = 0; i < 4; i++) {
+            await page.waitForTimeout(350);
+            for (const m of await takeSavesFromPage(page)) { await env.state.receive!(m); }
+            await toPage(page, env.state.posted.splice(0));
+        }
+        const disk = JSON.parse(fs.readFileSync(env.canvasPath, 'utf8'));
+        const doc = await page.evaluate(() => (window as any).FractalCanvas.getDoc());
+        expect(xOf(disk), 'AI が画面の移動を見てから X を 900 へ動かした').toBe(900);
+        expect(xOf(doc)).toBe(900);
+        expect(disk.items.find((i: any) => i.id === 'Y')).toMatchObject({ text: 'AI' });
+        expect(disk.items.find((i: any) => i.id === 'Z').x, '画面で動かした Z').not.toBe(400);
+        expect(env.state.infos).toEqual([]);
+    });
+
+    test('MCW-AC-4 TC-REV-QUEUE-NOTES Notes（本物の host と本物の画面 — standalone の Notes）: 同じ順（watcher の取り込み・host の混ぜた返事・そのあとの AI の書き込み）でも、.canvas・画面とも AI の X の位置・AI の付箋・画面の Z の移動が残り、知らせない', async ({ page }) => {
+        const env = await bootNotes(page);
+        await page.locator('#filePanelAddCanvas').click();
+        const input = page.locator('#notesFileList .file-panel-item.is-canvas input.file-panel-rename-input');
+        await input.fill('共有');
+        await input.press('Enter');
+        await env.pump();
+        await expect(page.locator('.canvas-container .canvas-root')).toBeVisible();
+        const fp: string = env.fm.listFiles().find((f: any) => f.kind === 'canvas' && f.title === '共有').filePath;
+        // 付箋 X・Z を置いた中身（外から — 画面は何もしていないのですぐ出る）
+        const B = canon({ ...JSON.parse(fs.readFileSync(fp, 'utf8')), items: [st('X', 'X', 0, 0), st('Z', 'Z', 400, 0)] });
+        await env.externalWrite(fp, B);
+        await expect(page.locator('.canvas-container .canvas-item')).toHaveCount(2);
+        // 1. 画面で X を動かす → 保存 S1（host にはまだ届かない）
+        await page.locator('.canvas-container .canvas-item[data-id="X"]').click();
+        await page.keyboard.press('ArrowRight');
+        await page.evaluate(() => (window as any).FractalCanvas.flushSave());
+        const s1 = (await env.takeFromWebview()).filter((m) => m.type === 'notesSaveCanvas');
+        expect(s1.length).toBe(1);
+        // 2. AI が B を元に Y を足した → watcher → U1（画面へはまだ）
+        const e = JSON.parse(B); e.items.push(st('Y', 'AI', 0, 400, 'blue'));
+        await env.externalWrite(fp, canon(e), true);
+        // 3. host が S1 を受ける → 混ぜて書く → U2（画面へはまだ）
+        await env.toHost(s1);
+        const Mh = fs.readFileSync(fp, 'utf8');
+        expect(xOf(JSON.parse(Mh))).toBe(10);
+        // 4. 画面は Z を動かしている — U1・U2 が届く
+        const z = (await page.locator('.canvas-container .canvas-item[data-id="Z"]').boundingBox())!;
+        await page.mouse.move(z.x + 20, z.y + 20);
+        await page.mouse.down();
+        await page.mouse.move(z.x + 40, z.y + 60, { steps: 3 });
+        await env.deliver();
+        // 5. AI が Mh を読み、X を 900 へ → watcher → U3
+        const e2 = JSON.parse(Mh); e2.items.find((i: any) => i.id === 'X').x = 900;
+        await env.externalWrite(fp, canon(e2));
+        // 6. Z を離す → 保存 → host（返事も）
+        await page.mouse.move(z.x + 80, z.y + 100, { steps: 3 });
+        await page.mouse.up();
+        await expect.poll(async () => {
+            await env.pump();
+            const disk = JSON.parse(fs.readFileSync(fp, 'utf8'));
+            return [xOf(disk), disk.items.find((i: any) => i.id === 'Z').x !== 400, !!disk.items.find((i: any) => i.id === 'Y')];
+        }).toEqual([900, true, true]);
+        await page.waitForTimeout(400);
+        await env.pump();
+        expect(xOf(JSON.parse(fs.readFileSync(fp, 'utf8')))).toBe(900);
+        expect(xOf(await page.evaluate(() => (window as any).FractalCanvas.getDoc()))).toBe(900);
+        expect(env.platform.infos).toEqual([]);
+    });
+
+    test('MCW-AC-4 TC-REV-QUEUE-VARIANTS 画面（standalone）: 同じ順で、AI がその中身から X を消した・X の文字を書き換えた・X の色を変えた — 消した X は戻らず、書き換えた文字は写しを作らずにそのまま、色も AI の色', async ({ page }) => {
+        for (const mode of ['delete', 'text', 'color'] as const) {
+            await setup(page, '');
+            const B = await canonIn(page, { version: 1, id: 'c', title: '', items: [st('X', 'X', 0, 0), st('Z', 'Z', 400, 0)], edges: [] });
+            await page.evaluate((b) => (window as any).__testApi.initCanvas(b), B);
+            // 画面の X の編集（文字か移動）→ 保存 C（host がまだ受けていない）
+            if (mode === 'text') {
+                await page.locator('.canvas-item[data-id="X"]').dblclick();
+                await page.keyboard.press('End');
+                await page.keyboard.type('-user');
+                await page.keyboard.press('Escape');
+            } else {
+                await page.locator('.canvas-item[data-id="X"]').click();
+                await page.keyboard.press('ArrowRight');
+            }
+            await page.evaluate(() => (window as any).FractalCanvas.flushSave());
+            const C: string = (await savedText(page))!;
+            // 画面は忙しい（Z を矢印キーで動かした — 保存待ち）。host から U1 {E, 基準 B}・U2 {C と E を混ぜた中身, 基準 C}・U3 {AI の書き込み, 基準 U2}
+            await page.locator('.canvas-item[data-id="Z"]').click();
+            await page.keyboard.press('ArrowDown');
+            await page.evaluate(({ B, C, mode }) => {
+                const w = window as any, CMd = w.CanvasModel, G = w.CanvasMerge, api = w.__testApi;
+                const cn = (o: any) => CMd.serializeCanvas(CMd.parseCanvas(JSON.stringify(o)).canvas);
+                const e = JSON.parse(B); e.items.push({ id: 'Y', type: 'sticky', x: 0, y: 400, w: 160, h: 100, text: 'AI', color: 'blue' });
+                const E = cn(e);
+                api.sendHostMessage({ type: 'updateData', content: E, baseHash: CMd.hashText(B) });
+                const Mh = G.mergeCanvasText(B, C, E, { id: 'c' }).text;
+                api.sendHostMessage({ type: 'updateData', content: Mh, baseHash: CMd.hashText(C) });
+                const e2 = JSON.parse(Mh);
+                if (mode === 'delete') { e2.items = e2.items.filter((i: any) => i.id !== 'X'); }
+                if (mode === 'text') { e2.items.find((i: any) => i.id === 'X').text = 'AI rewrote'; }
+                if (mode === 'color') { e2.items.find((i: any) => i.id === 'X').color = 'pink'; }
+                api.sendHostMessage({ type: 'updateData', content: cn(e2), baseHash: CMd.hashText(Mh) });
+            }, { B, C, mode });
+            await expect.poll(async () => ((await docOf(page)).items as any[]).some((i) => i.id === 'Y')).toBe(true);
+            await page.waitForTimeout(400);
+            const sent = JSON.parse((await savedText(page))!);
+            const xs = (sent.items as any[]).filter((i) => i.id === 'X' || String(i.id).startsWith('X-ext'));
+            if (mode === 'delete') { expect(xs, '消した X は戻らない').toEqual([]); }
+            if (mode === 'text') { expect(xs.map((i) => i.text), '写しを作らない').toEqual(['AI rewrote']); }
+            if (mode === 'color') { expect(xs.map((i) => `${i.color}:${i.x}`)).toEqual(['pink:10']); }
+            expect((sent.items as any[]).find((i) => i.id === 'Z').y, '画面の Z の移動').toBe(10);
+        }
+    });
+});
+
+test.describe('MCW-AC-4 undo / redo は外の変更を戻さない — その 1 歩のあとに外が同じ所を変えていたら外の値のまま（2026-12-15 レビュー 指摘 3）', () => {
+    // 前は stepBackText が「その 1 歩の前」を ours にしていて、同じ所の衝突で前の値が勝っていた（外が後から動かした位置・書き換えた文字が消えた）。
+    // 直す前に落ちることの確かめ（2026-12-15）: stepBackText を前の mergeCanvasText(後, 前, 今) に戻すと、この 3 本とも落ちる
+    /** host の中身（最後の保存）に AI が書いた中身を、host と同じく baseHash を付けて送る（画面は何もしていない — すぐ出る） */
+    const aiWriteHost = (page: Page, src: string) => page.evaluate((code) => {
+        const w = window as any, CMd = w.CanvasModel, api = w.__testApi;
+        const host = api.getSavedText();
+        const c = JSON.parse(host);
+        // eslint-disable-next-line no-new-func
+        new Function('c', code)(c);
+        api.sendHostMessage({ type: 'updateData', content: CMd.serializeCanvas(CMd.parseCanvas(JSON.stringify(c)).canvas), baseHash: CMd.hashText(host) });
+    }, src);
+    const items = (page: Page) => page.evaluate(() => (window as any).FractalCanvas.getDoc().items.map((i: any) => `${i.id}:${i.text}:${i.color}:${i.x}`).sort());
+
+    test('MCW-AC-4 TC-REV-UNDO-MOVE a を動かした 1 歩のあとに AI が a を動かして色を変えた: undo は AI の位置・色を消さない（写しも作らない）。redo も外の値のまま。関係の無い所の 1 歩は今までどおり戻る', async ({ page }) => {
+        await setup(page, '');
+        await page.evaluate((c) => (window as any).__testApi.initCanvas(c), await canonIn(page, twoStickies()));
+        await page.locator('.canvas-item[data-id="b"]').click();
+        await page.keyboard.press('ArrowDown');   // 1 歩目: b を下へ（AI は触らない）
+        await page.waitForTimeout(400);
+        await page.locator('.canvas-item[data-id="a"]').click();
+        await page.keyboard.press('ArrowRight');   // 2 歩目: a を右へ 0 → 10
+        await expect.poll(async () => JSON.parse((await savedText(page)) || '{"items":[]}').items.find((i: any) => i.id === 'a')?.x).toBe(10);
+        await aiWriteHost(page, "const a = c.items.find((i) => i.id === 'a'); a.x = 900; a.color = 'pink';");
+        await expect.poll(() => items(page)).toEqual(['a:A:pink:900', 'b:B:yellow:400']);
+        await undoBtn(page).click();   // 2 歩目を戻す — a は AI がそのあと変えた（位置・色）ので AI の値のまま
+        await page.waitForTimeout(100);
+        expect(await items(page)).toEqual(['a:A:pink:900', 'b:B:yellow:400']);
+        await undoBtn(page).click();   // 1 歩目（b）は今までどおり戻る
+        await expect.poll(async () => ((await docOf(page)).items as any[]).find((i) => i.id === 'b').y).toBe(0);
+        expect(await items(page)).toEqual(['a:A:pink:900', 'b:B:yellow:400']);
+        await redoBtn(page).click();
+        await redoBtn(page).click();
+        await expect.poll(async () => ((await docOf(page)).items as any[]).find((i) => i.id === 'b').y).toBe(10);
+        expect(await items(page), 'redo も AI の値のまま・写しは無い').toEqual(['a:A:pink:900', 'b:B:yellow:400']);
+    });
+
+    test('MCW-AC-4 TC-REV-UNDO-DELETE a を消した 1 歩のあとに、host が AI の書き換えた a を残した（消した側と変えた側 — 消さない側に倒す）: undo は AI の文字を消さず、写しも作らない', async ({ page }) => {
+        await setup(page, '');
+        await page.evaluate((c) => (window as any).__testApi.initCanvas(c), await canonIn(page, twoStickies()));
+        await page.locator('.canvas-item[data-id="a"]').click();
+        await page.keyboard.press('Delete');
+        await expect.poll(async () => JSON.parse((await savedText(page)) || '{"items":[{"id":"a"}]}').items.some((i: any) => i.id === 'a')).toBe(false);
+        await aiWriteHost(page, "c.items.push({ id: 'a', type: 'sticky', x: 0, y: 0, w: 160, h: 100, text: 'AI が書き換えた', color: 'yellow' });");
+        await expect.poll(() => items(page)).toEqual(['a:AI が書き換えた:yellow:0', 'b:B:yellow:400']);
+        await undoBtn(page).click();
+        await page.waitForTimeout(100);
+        expect(await items(page), 'AI の文字のまま・写しは無い').toEqual(['a:AI が書き換えた:yellow:0', 'b:B:yellow:400']);
+    });
+
+    test('MCW-AC-4 TC-REV-UNDO-TEXT a の文字を書いた 1 歩のあとに AI が同じ文字を書き換えた: undo は AI の文字のまま・写しを作らない（正典 CanvasMerge の keepOurs — 同期の向きは今までどおり写しで両方残す）', async ({ page }) => {
+        await setup(page, '');
+        await page.evaluate((c) => (window as any).__testApi.initCanvas(c), await canonIn(page, twoStickies()));
+        await page.locator('.canvas-item[data-id="a"]').dblclick();
+        await page.keyboard.press('End');
+        await page.keyboard.type('-user');
+        await page.keyboard.press('Escape');
+        await expect.poll(async () => JSON.parse((await savedText(page)) || '{"items":[]}').items.find((i: any) => i.id === 'a')?.text).toBe('A-user');
+        await aiWriteHost(page, "c.items.find((i) => i.id === 'a').text = 'AI の文字';");
+        await expect.poll(() => items(page)).toEqual(['a:AI の文字:yellow:0', 'b:B:yellow:400']);
+        await undoBtn(page).click();
+        await page.waitForTimeout(100);
+        expect(await items(page)).toEqual(['a:AI の文字:yellow:0', 'b:B:yellow:400']);
+        // 正典の 2 つの向き: keepOurs は今の中身を取って写しを作らず、戻せなかった所を数える。同期の向き（keepOurs なし）は写しで両方残す
+        const dir = await page.evaluate(() => {
+            const w = window as any, CMd = w.CanvasModel, G = w.CanvasMerge;
+            const cn = (list: any[]) => CMd.serializeCanvas(CMd.parseCanvas(JSON.stringify({ version: 1, id: 'c', title: '', items: list, edges: [] })).canvas);
+            const s = (text: string) => ({ id: 'a', type: 'sticky', x: 0, y: 0, w: 160, h: 100, text, color: 'yellow' });
+            const after = cn([s('A-user')]), before = cn([s('A')]), cur = cn([s('AI の文字')]);
+            const undo = G.mergeCanvasText(after, cur, before, { id: 'c' }, { keepOurs: true });
+            const sync = G.mergeCanvasText(after, cur, before, { id: 'c' });
+            return { undo: [JSON.parse(undo.text).items.map((i: any) => i.text), undo.conflicts], sync: [JSON.parse(sync.text).items.map((i: any) => i.text), sync.conflicts] };
+        });
+        expect(dir.undo).toEqual([['AI の文字'], 1]);
+        expect(dir.sync).toEqual([['AI の文字', 'A'], 1]);
     });
 });

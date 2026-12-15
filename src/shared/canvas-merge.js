@@ -170,19 +170,23 @@
         var ids = [];
         var seen = new Set();
         [b, o, t].forEach(function (m) { m.forEach(function (_v, id) { if (!seen.has(id)) { seen.add(id); ids.push(id); } }); });
+        // clashes = 片方が消し、もう片方が変えたので残した数 + 基準に無い同じ id を両方が違う中身で足した数（ours を取った — undo / redo の向き
+        // keepOurs が衝突に数える。同期の向きでは数えない — 今までどおり）
+        var clashes = 0;
         ids.forEach(function (id) {
             var bv = b.get(id), ov = o.get(id), tv = t.get(id);
             if (ov && tv) {
+                if (!bv && !eq(ov, tv)) { clashes++; }
                 merged.set(id, bv ? mergeOne(bv, ov, tv, id) : clone(ov));
             } else if (ov) {
-                if (!bv || !isSame(ov, bv)) { merged.set(id, clone(ov)); } else { removed.set(id, ov); }
+                if (!bv || !isSame(ov, bv)) { merged.set(id, clone(ov)); if (bv) { clashes++; } } else { removed.set(id, ov); }
             } else if (tv) {
-                if (!bv || !isSame(tv, bv)) { merged.set(id, clone(tv)); } else { removed.set(id, tv); }
+                if (!bv || !isSame(tv, bv)) { merged.set(id, clone(tv)); if (bv) { clashes++; } } else { removed.set(id, tv); }
             } else if (bv) {
                 removed.set(id, bv);
             }
         });
-        return { merged: merged, removed: removed };
+        return { merged: merged, removed: removed, clashes: clashes };
     }
 
     /**
@@ -252,9 +256,13 @@
      * .canvas の中身（文字列）の 3-way。baseText = null・読めない基準は、両方が同じ所だけを基準にする。opts = parseCanvas の既定値
      * （id = ファイル名 — id の無い canvas を混ぜても id が変わらない）。ours・theirs が読めない / この版より新しい version なら null。
      * 返り値 { text: 正典で書いた中身, conflicts: 同じ所を両方が変えて両方残した数（0 = きれいに混ざった）}
+     * how.keepOurs（spec 20261215-1541-mcp-canvas-write D5 — 画面の undo / redo の向き: ours = 今の中身・theirs = その 1 歩の前 / 後・基準 = もう片方）:
+     * 同じ所を両方が変えたら ours を取り、写し・つないだ題 / ラベルを作らない（外が後から変えた欄は外の値のまま — 戻さない）。conflicts はそうして
+     * 戻せなかった所の数（片方が消し、もう片方が変えたので残した item・線も数える）
      */
-    function mergeCanvasText(baseText, oursText, theirsText, opts) {
+    function mergeCanvasText(baseText, oursText, theirsText, opts, how) {
         var CM = CMod();
+        var keepOurs = !!(how && how.keepOurs);
         var po = CM.parseCanvas(oursText, opts);
         var pt = CM.parseCanvas(theirsText, opts);
         if (!po.ok || po.readOnly || !pt.ok || pt.readOnly) { return null; }
@@ -263,14 +271,20 @@
         var pb = baseText !== null && baseText !== undefined ? CM.parseCanvas(baseText, opts) : null;
         var base = pb && pb.ok && !pb.readOnly ? pb.canvas : canvasAgreement(ours, theirs);
         var conflicts = 0;
+        /** 欄の 3-way（keepOurs の向きは ours を取った衝突を数える） */
+        var field = function (b, o, t) {
+            var r = merge3(b, o, t);
+            if (keepOurs && r.conflict) { conflicts++; }
+            return r;
+        };
 
-        // top-level（id・title・知らない欄。version は大きいほう — 書くときに要る version へ上がる）。題の衝突は両方つなぐ
+        // top-level（id・title・知らない欄。version は大きいほう — 書くときに要る version へ上がる）。題の衝突は両方つなぐ（keepOurs は ours）
         var out = {};
         unionKeys([base, ours, theirs]).forEach(function (k) {
             if (k === 'items' || k === 'edges' || k === 'layers' || k === 'version') { return; }
-            var title = k === 'title' ? joinedTitle(base[k], ours[k], theirs[k]) : null;
+            var title = k === 'title' && !keepOurs ? joinedTitle(base[k], ours[k], theirs[k]) : null;
             if (title !== null) { out[k] = title; conflicts++; return; }
-            var r = merge3(base[k], ours[k], theirs[k]);
+            var r = field(base[k], ours[k], theirs[k]);
             if (r.v !== undefined) { out[k] = clone(r.v); }
         });
         out.version = Math.max(Number(ours.version) || 1, Number(theirs.version) || 1);
@@ -283,6 +297,8 @@
             // 中身が無く両方が同じ所だけを基準にした — ときは ours）の item を丸ごと取り、もう片方が基準から何か変えていれば（基準が無いときも）
             // その item を写し（id + '-ext' + 中身の hash・少しずらす — 文字の衝突の写しと同じ）に残す（衝突に数える。消すより残す）
             if (ov.type !== tv.type) {
+                // keepOurs: item を 1 つの値として混ぜる（ours が基準から変えていれば ours — 写しは作らない）
+                if (keepOurs) { return clone(field(bv, ov, tv).v); }
                 var oursWins = bv.type !== ov.type;
                 var keep = oursWins ? ov : tv, other = oursWins ? tv : ov;
                 if (!eq(other, bv)) {
@@ -297,8 +313,8 @@
             var it = {};
             var textConflict = false;
             unionKeys([bv, ov, tv]).forEach(function (f) {
-                var r = merge3(bv[f], ov[f], tv[f]);
-                if (r.conflict && ITEM_TEXT_FIELDS.indexOf(f) >= 0) { textConflict = true; }
+                var r = field(bv[f], ov[f], tv[f]);
+                if (r.conflict && !keepOurs && ITEM_TEXT_FIELDS.indexOf(f) >= 0) { textConflict = true; }
                 if (r.v !== undefined) { it[f] = clone(r.v); }
             });
             it.id = ov.id;
@@ -323,17 +339,21 @@
             var e = {};
             unionKeys([bv, ov, tv]).forEach(function (f) {
                 if (EDGE_END_FIELDS.indexOf(f) >= 0 || f === 'points') { return; }
-                var r = merge3(bv[f], ov[f], tv[f]);
-                if (r.conflict && f === 'label') {
+                var r = field(bv[f], ov[f], tv[f]);
+                if (r.conflict && f === 'label' && !keepOurs) {
                     e.label = String(ov.label === undefined || ov.label === null ? '' : ov.label) + '\n' + String(tv.label === undefined || tv.label === null ? '' : tv.label);
                     conflicts++;
                     return;
                 }
                 if (r.v !== undefined) { e[f] = clone(r.v); }
             });
-            var endsFrom = sameEdgeEnds(ov, bv) ? tv : ov;
+            var oursEndsSame = sameEdgeEnds(ov, bv);
+            if (keepOurs && !oursEndsSame && !sameEdgeEnds(tv, bv) && !sameEdgeEnds(ov, tv)) { conflicts++; }
+            var endsFrom = oursEndsSame ? tv : ov;
             EDGE_END_FIELDS.forEach(function (f) { if (endsFrom[f] !== undefined) { e[f] = clone(endsFrom[f]); } });
-            var pointsFrom = !CM.bendPointsFollowed(base, bv, ours, ov) || CM.bendPointsFollowed(base, bv, theirs, tv) ? ov : tv;
+            var oursPointsFollowed = CM.bendPointsFollowed(base, bv, ours, ov), theirsPointsFollowed = CM.bendPointsFollowed(base, bv, theirs, tv);
+            if (keepOurs && !oursPointsFollowed && !theirsPointsFollowed && !eq(ov.points, tv.points)) { conflicts++; }
+            var pointsFrom = !oursPointsFollowed || theirsPointsFollowed ? ov : tv;
             if (pointsFrom.points !== undefined) {
                 e.points = clone(pointsFrom.points);
                 var pe = CM.edgeBendEnds(pointsFrom === ov ? ours : theirs, pointsFrom);
@@ -370,14 +390,17 @@
             var layers = mergeEntriesById(byId(base.layers), byId(ours.layers), byId(theirs.layers), function (bv, ov, tv) {
                 var l = {};
                 unionKeys([bv, ov, tv]).forEach(function (f) {
-                    var r = merge3(bv[f], ov[f], tv[f]);
+                    var r = field(bv[f], ov[f], tv[f]);
                     if (r.v !== undefined) { l[f] = clone(r.v); }
                 });
                 l.id = ov.id;
                 return l;
             });
             out.layers = mergeOrder(base.layers, ours.layers, theirs.layers, layers.merged).map(function (id) { return layers.merged.get(id); });
+            if (keepOurs) { conflicts += layers.clashes; }
         }
+        // keepOurs: 片方が消し、もう片方が変えたので残した item・線（undo で消せなかった・戻せなかった）も数える
+        if (keepOurs) { conflicts += items.clashes + edges.clashes; }
 
         // 正典で整える（線の端が無い item を指す線・重なった id）→ 書き出す
         var normalized = CM.fromObject(out, opts);

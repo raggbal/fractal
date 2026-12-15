@@ -1216,7 +1216,8 @@
     //   1 歩 = { before: その 1 歩の前の中身, after: 後の中身 | null }（どちらも snapshot — 正典 serializeCanvas）。after = null は「まだ一番上で、
     //   この 1 歩のあとに外の変更を取り込んでいない」— 今の中身が後（矢印キーの押し続け・色の選び方の続きもその 1 歩のうち）。次の 1 歩を積む・
     //   外の変更を取り込む（sealHistory）ときに決める。undo / redo はその 1 歩で変えた所だけを今の中身から戻す: 後のまま（外の変更を取り込んで
-    //   いない）なら前の中身そのもの（今までと同じ）、取り込んだなら正典 CanvasMerge.mergeCanvasText(後, 前, 今) — 外の変更は戻さない。
+    //   いない）なら前の中身そのもの（今までと同じ）、取り込んだなら正典 CanvasMerge.mergeCanvasText(後, 今, 前, keepOurs) — 外の変更は戻さない
+    //   （その 1 歩のあとに外が同じ所を変えていたら外の値のまま・写しは作らない — 戻せなかった所の数はログへ）。
     //   外の変更を取り込んでも履歴は消さない（前は読み直すたびに消していた）。redo の 1 歩も同じ形（before = undo の前・after = undo の後）
 
     /** stack の一番上の 1 歩の後の中身を決める（まだ決めていなければ — text = 今の中身） */
@@ -1251,8 +1252,16 @@
     /** 1 歩を今の中身（cur）から戻した中身（前の中身 / 3-way — 上の説明）。混ぜられなければ前の中身（今までと同じ） */
     function stepBackText(step, cur) {
         if (step.after === null || step.after === cur) { return step.before; }
-        var r = mergeCanvasTexts(step.after, step.before, cur);
-        return r ? r.text : step.before;
+        // 今の中身を ours に、その 1 歩の前（redo は後）を theirs に（2026-12-15 レビュー: 前の中身を ours にすると、その 1 歩のあとに外が同じ所を
+        // 変えたとき — 動かした item を外がさらに動かした・消した item を外が書き換えて残した — 外の値が消えた）。同じ所を外も変えていたら今の中身を
+        // 取り、写し・つないだ文字は作らない（keepOurs — 戻せなかった所の数をログへ）
+        var r = mergeCanvasTexts(step.after, cur, step.before, { keepOurs: true });
+        if (!r) {
+            console.error('[Canvas] undo / redo: could not merge the step with the current content — nothing was changed');
+            return cur;
+        }
+        if (r.conflicts) { console.log('[Canvas] undo / redo: kept the outside change where it changed the same place as the step — conflicts:', r.conflicts); }
+        return r.text;
     }
 
     function restore(text) {
@@ -1316,6 +1325,8 @@
                 q.base = text;
                 if (sameCanvasTexts(m.text, q.content)) { scheduleExternalApply(0); return; }   // 画面の変更は外の中身にもう入っている
                 q.content = m.text;
+                // 送る中身の画面にとっての基準は今の画面（host がこの中身を元にした返事をくれたときに読み替える — screenBaseOf。2026-12-15 レビュー）
+                setScreenBase(m.text, text, 'sent');
                 text = m.text;
             } else {
                 // 混ぜられない（起きないはず）: 画面の基準のまま送る — host が外の変更と混ぜる（今の画面で外の変更を上書きしない）
@@ -8442,12 +8453,14 @@
 
     // ── 外の変更の取り込み（spec 20261215-1541-mcp-canvas-write D4 — L-20261027-stale-model-overwrites-external の守ること）──
     //   host は外の変更（MCP・AI の plugin・別の画面・同期・host が保存の衝突を混ぜた中身）を updateData { content, baseHash } で送る。
-    //   baseHash = host がその前に持っていた中身（この画面が送った / 受けた中身）の指紋 — その中身を画面にとっての基準にして、画面の今の中身
-    //   （まだ送っていない編集・送った途中の編集）と正典 CanvasMerge.mergeCanvasText(基準, 画面, 外) で混ぜる（無ければ最後に送った / 受けた中身 —
-    //   host が覚えていない印だけの違いなど）。
+    //   baseHash = host がその前に持っていた中身（この画面が送った / 受けた中身）の指紋（無ければ最後に送った / 受けた中身 — host が覚えていない
+    //   印だけの違いなど）。それを画面にとっての基準 — その中身と画面の両方の元 — に読み替えて（screenBaseOf — md の editor.js の
+    //   _effectiveExternalBase と同じ: 待っている中身ならその基準・取り込みを待つ変更を重ねて送った中身ならそのときの画面）、画面の今の中身
+    //   （まだ送っていない編集・送った途中の編集）と正典 CanvasMerge.mergeCanvasText(基準, 画面, 外) で混ぜる。
     //   - 入力中（付箋・ラベルの文字・変換中・レイヤーの名前）・ドラッグ中（移動・リサイズ・線・範囲選択・パン・一覧の並べ替え）・保存待ちの
-    //     あいだは画面を書き換えない（入力・動きを止めない）: 取り込み待ち（S.extQueue = { base, content }）にして、送る中身にだけ外の変更を
-    //     重ねる（flushSave）。終わったら（externalBusy でなくなったら — 離した・決めた・保存した後）混ぜた中身を画面に出す
+    //     あいだは画面を書き換えない（入力・動きを止めない）: 取り込み待ち（S.extQueue = { base, content } — content は host の一番新しい中身に
+    //     置き換え、base は読み替えた基準）にして、送る中身にだけ外の変更を重ねる（flushSave）。終わったら（externalBusy でなくなったら — 離した・
+    //     決めた・保存した後）混ぜた中身を画面に出す
     //   - 自分の保存のはね返り（今送った中身と同じ）は何もしない。混ぜた中身が外の中身と同じなら送り直さない
     //   - undo / redo の履歴は消さない（D5 — 取り込む前に一番上の 1 歩の後を決める: sealHistory）
     //   - 混ぜられない（外の中身が読めない・この版より新しい version・空）・画面が読み取り専用 / 開けない・正典が無い・混ぜる途中の失敗のときだけ、
@@ -8458,16 +8471,39 @@
         return !!(S.editing || S.typeComposing || S.drag || S.miniDrag || S.layerRename || S.layerDrag || S.paletteDrag || S.saveTimer);
     }
 
-    /** 正典の 3-way（無い・失敗したら null — 呼ぶ側が今までの扱い）。opts = 空のファイル・id の無い中身の既定値（ファイル名の id） */
-    function mergeCanvasTexts(base, ours, theirs) {
+    /**
+     * 正典の 3-way（無い・失敗したら null — 呼ぶ側が今までの扱い）。opts = 空のファイル・id の無い中身の既定値（ファイル名の id）。how = 混ぜ方の向き
+     * （undo / redo は { keepOurs: true } — 正典 CanvasMerge.mergeCanvasText）
+     */
+    function mergeCanvasTexts(base, ours, theirs, how) {
         var CMG = window.CanvasMerge;
         if (!CMG || typeof CMG.mergeCanvasText !== 'function') { return null; }
         try {
-            return CMG.mergeCanvasText(typeof base === 'string' ? base : null, ours, theirs, S.newCanvasDefaults || undefined);
+            return CMG.mergeCanvasText(typeof base === 'string' ? base : null, ours, theirs, S.newCanvasDefaults || undefined, how);
         } catch (e) {
             console.error('[Canvas] merging an external change failed:', e);
             return null;
         }
+    }
+
+    /**
+     * host の中身 text の、画面にとっての基準 — その中身と画面の両方が元にしている中身（md の editor.js の _effectiveExternalBase と同じ考え方。
+     * 2026-12-15 レビュー）: 待っている中身なら待っている基準（その上にさらに外の変更が来た）・取り込みを待つ変更を重ねて送った中身ならそのときの
+     * 画面・待っていた（まだ画面に出していない）中身ならそのときの基準（S.screenBases）。ほか（画面が読んだ中身・画面そのものを送った中身）は
+     * それ自身
+     */
+    function screenBaseOf(text) {
+        var q = S.extQueue;
+        if (q && text === q.content) { return q.base; }
+        for (var i = S.screenBases.length - 1; i >= 0; i--) { if (S.screenBases[i].text === text) { return S.screenBases[i].base; } }
+        return text;
+    }
+
+    /** host の中身 text の画面にとっての基準を覚える（kind: 'sent' = 待つ変更を重ねて送った中身・'received' = 待っている受けた中身） */
+    function setScreenBase(text, base, kind) {
+        S.screenBases = S.screenBases.filter(function (e) { return e.text !== text; });
+        if (base !== text) { S.screenBases.push({ text: text, base: base, kind: kind }); }
+        while (S.screenBases.length > EXTERNAL_RECENT_TEXTS) { S.screenBases.shift(); }
     }
 
     /** 2 つの中身が同じキャンバスか（書き方の違いは同じ — 正典 CanvasMerge.sameCanvasText） */
@@ -8497,39 +8533,37 @@
     function onExternalUpdate(content, baseHash) {
         if (typeof content === 'string' && content === S.lastSentText) { return; }   // 自分の保存のはね返り・同じ中身の 2 度目
         var known = S.recentTexts && typeof baseHash === 'string' ? S.recentTexts.recall(baseHash) : null;
-        var base = typeof known === 'string' ? known : S.lastSentText;
+        var hostBase = typeof known === 'string' ? known : S.lastSentText;
         if (!window.CanvasMerge || S.readOnly || S.loadError || !M.isWritable(S.doc) || !mergeableText(content)) {
             reloadExternal(content);
             return;
         }
         rememberText(content);
+        // 画面にとっての基準（host の基準を読み替える — その中身と画面の両方の元。screenBaseOf）
+        var base = screenBaseOf(hostBase);
         var q = S.extQueue;
-        if (q) {
-            // 待っている取り込みにさらに外の変更: host の基準が待っている中身なら置き換え、違えば（送った途中の保存の前の中身など）その差を重ねる
-            if (base !== q.content) {
-                var mq = mergeCanvasTexts(base, q.content, content);
-                q.content = mq ? mq.text : content;
-            } else {
-                q.content = content;
-            }
+        if (q || externalBusy()) {
+            // 取り込み待ち: 待っている中身は host の今の中身に置き換える（host の中身はいつも一番新しい — それまでの中身を含む）。基準は上で読み替えた
+            // もの（2026-12-15 レビュー: 待っている中身と host の基準が兄弟のとき — host が送った途中の保存を混ぜた返事 — に待っている中身と混ぜると、
+            // 送った保存の変更を取り消し、そのあとの外の変更が黙って消えた）
+            if (!q) { q = S.extQueue = { base: base, content: content }; }
+            else { q.base = base; q.content = content; }
+            setScreenBase(content, base, 'received');
             S.lastSentText = content;
-            tryApplyQueued();
+            if (externalBusy()) { scheduleExternalApply(EXTERNAL_RETRY_MS); } else { tryApplyQueued(); }
             return;
         }
-        if (externalBusy()) {
-            S.extQueue = { base: base, content: content };
-            S.lastSentText = content;
-            scheduleExternalApply(EXTERNAL_RETRY_MS);
-            return;
-        }
-        applyExternal(base, content);
+        applyExternal(hostBase, base, content);
     }
 
-    /** 画面に外の中身を出す（入力・ドラッグ・保存待ちでないとき）。base = 画面にとっての基準、content = host の今の中身 */
-    function applyExternal(base, content) {
+    /**
+     * 画面に外の中身を出す（入力・ドラッグ・保存待ちでないとき）。hostBase = host がその前に持っていた中身、base = 画面にとっての基準（screenBaseOf）、
+     * content = host の今の中身
+     */
+    function applyExternal(hostBase, base, content) {
         var cur = snapshot();
         var merged = null;
-        if (base !== S.lastSentText || cur !== S.syncedDoc) {
+        if (hostBase !== S.lastSentText || base !== hostBase || cur !== S.syncedDoc) {
             // host の基準が最後に送った中身より前（送った途中の保存がある）・画面にまだ送っていない変更がある: 画面の編集を外の中身に重ねる
             var r = mergeCanvasTexts(base, cur, content);
             if (!r) { reloadExternal(content); return; }
@@ -8549,6 +8583,8 @@
         var host = S.lastSentText;
         var r = mergeCanvasTexts(q.base, cur, q.content);
         if (!r) { reloadExternal(host); return; }
+        // 待っていた中身（とそれまでに受けた中身 — host の中身の並びで今の中身より前）は、画面に出すので画面の基準そのものになる
+        S.screenBases = S.screenBases.filter(function (e) { return e.kind !== 'received'; });
         showExternal(cur, sameCanvasTexts(r.text, host) ? null : r, host);
     }
 
@@ -8560,6 +8596,7 @@
         sealHistory(cur);
         load(merged ? merged.text : content);
         S.lastSentText = content;
+        setScreenBase(content, content);   // 画面に出した中身は画面の基準そのもの
         if (merged) { S.syncedDoc = null; }   // 混ぜた中身は host へ送るまで host とそろっていない（下の flushSave）
         render();
         if (merged) {
@@ -8585,6 +8622,7 @@
         load(content);
         S.undo = [];
         S.redo = [];
+        S.screenBases = [];   // 画面は host の中身そのものになった（前に送った・受けた中身の基準は使わない）
         render();
     }
 
@@ -8695,8 +8733,9 @@
             editing: null, drag: null, clipboard: null, spaceDown: false,
             saveTimer: 0, pasteFallbackTimer: 0, cutFallbackTimer: 0, pendingCut: null, lastSentText: null,
             // spec 20261215-1541-mcp-canvas-write D4: 取り込みを待っている外の変更 { base: 画面にとっての基準, content: host の中身（送った中身を重ねたもの）}・
-            // 見直しの timer・host と最近やり取りした中身（hash → 中身 — 外の変更の基準を baseHash で引く）
-            extQueue: null, extTimer: 0, recentTexts: null, syncedDoc: null,
+            // 見直しの timer・host と最近やり取りした中身（hash → 中身 — 外の変更の基準を baseHash で引く）・その中身の画面にとっての基準
+            //（[{ text, base, kind }] — screenBaseOf）
+            extQueue: null, extTimer: 0, recentTexts: null, syncedDoc: null, screenBases: [],
             pasteFallback: null,   // Cmd+V の fallback で貼った 1 歩（pasteFallback — 遅れて届いた paste で取り消す）
             listeners: [], miniTransform: null, miniDrag: false,
             connectMenu: null,   // つなぐ先の候補（openConnectMenu — 矢印のハンドル / Cmd+矢印）

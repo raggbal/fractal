@@ -3180,10 +3180,15 @@ export class NotesFileManager {
             r = canvasMerge.createRecentTexts(CANVAS_RECENT_TEXTS) as { remember(text: string): void; recall(hash: string | null | undefined): string | null };
         }
         this.canvasRecent.set(abs, r);
-        // 覚えるのは最近やり取りした canvas だけ（開いている・開いていた canvas の遅れて届く保存に足りる数 — 大きな canvas の中身をいくつも持たない）
+        // 覚えるのは最近やり取りした canvas だけ（開いている・開いていた canvas の遅れて届く保存に足りる数 — 大きな canvas の中身をいくつも持たない）。
+        // 開いている canvas は押し出さない（2026-12-15 レビュー: ほかの canvas が 4 つ書かれる — AI が作った・同期で届いた — と、開いている canvas の
+        // 基準が押し出され、外の変更と基準なしで混ぜていた）
+        const open = this.currentFilePath ? path.resolve(this.currentFilePath) : null;
         while (this.canvasRecent.size > CANVAS_RECENT_FILES) {
-            const oldest = this.canvasRecent.keys().next().value as string;
-            this.canvasRecent.delete(oldest);
+            let victim: string | null = null;
+            for (const k of this.canvasRecent.keys()) { if (k !== open) { victim = k; break; } }
+            if (victim === null) { break; }
+            this.canvasRecent.delete(victim);
         }
         return r;
     }
@@ -3566,9 +3571,15 @@ export class NotesFileManager {
         const text = NotesFileManager.withMarkOf(content, parsed.canvas, diskCanvas);
         if ((diskMoved || staleBase) && disk !== text) {
             if (disk === null) { return { ok: false, reason: 'conflict', titleChanged: false, ...re }; }
-            // spec 20261215-1541-mcp-canvas-write D4: 外が先に書いた — 読み直して最後の編集を捨てるのでなく、正典で混ぜて書く
-            const editorBase = opts?.baseHash ? this.canvasRecentOf(abs).recall(opts.baseHash) : (base !== undefined ? base : null);
-            const merged = NotesFileManager.mergeCanvasSave(editorBase, content, disk, diskCanvas, path.basename(abs, '.canvas'));
+            // spec 20261215-1541-mcp-canvas-write D4: 外が先に書いた — 読み直して最後の編集を捨てるのでなく、正典で混ぜて書く。基準 = エディタが元に
+            // した中身: baseHash が ledger（か印だけ進めた ledger の前 — aliasBase）なら ledger そのもの（覚えた中身を引かない — 2026-12-15 レビュー:
+            // 押し出されて基準なしで混ぜていた）、古い中身ならエディタとやり取りした中身から引く（baseHash の無い古い呼び手は ledger）
+            const editorBase = !staleBase && base !== undefined ? base
+                : (opts?.baseHash ? this.canvasRecentOf(abs).recall(opts.baseHash) : (base !== undefined ? base : null));
+            // disk が空（ほかの書き手が書いている途中・消した）は「全部消した」として混ぜない — 今までどおり書かずに読み直させる（下の conflict。
+            // 画面の mergeableText と同じ決まり — 2026-12-15 レビュー）
+            const blankDisk = /^\s*$/.test(disk);
+            const merged = blankDisk ? null : NotesFileManager.mergeCanvasSave(editorBase, content, disk, diskCanvas, path.basename(abs, '.canvas'));
             if (merged) {
                 if (merged.text !== disk) { fs.writeFileSync(abs, merged.text, 'utf8'); }
                 this.canvasRecentOf(abs).remember(content);
@@ -3586,7 +3597,9 @@ export class NotesFileManager {
                     merged: { text: merged.text, conflicts: merged.conflicts, baseHash: canvasModel.hashText(content) as string }, ...re,
                 };
             }
-            console.warn('[NotesFileManager] canvas changed outside before save and cannot be merged — not written (reload):', abs);
+            console.warn(blankDisk
+                ? '[NotesFileManager] canvas is empty on disk before save — not merged, not written (reload):'
+                : '[NotesFileManager] canvas changed outside before save and cannot be merged — not written (reload):', abs);
             const prevHash = this.canvasEditorBaseHash(abs);
             this.setCanvasLedger(abs, disk);
             if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
