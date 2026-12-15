@@ -13949,7 +13949,8 @@ var Outliner = (function() {
                             var translatedMd = sidePanelInstance && sidePanelInstance._getMarkdown
                                 ? sidePanelInstance._getMarkdown() : translatedMarkdown;
                             var h1Match = translatedMd.match(/^#\s+(.+?)$/m);
-                            var h1Title = h1Match ? h1Match[1].trim() : 'Untitled (translated)';
+                            // 題は見出しの文字（書式の印を外す — md の見出しは書式ごと保存する）
+                            var h1Title = (h1Match ? mdHeadingText(h1Match[1]) : '') || 'Untitled (translated)';
                             var srcFilePath = (sidePanelPreTranslationState && sidePanelPreTranslationState.filePath) || sidePanelFilePath || '';
                             console.log('[Translate] Save clicked. srcFilePath:', srcFilePath, 'h1Title:', h1Title, 'mdLen:', translatedMd.length);
                             if (!srcFilePath) {
@@ -14028,7 +14029,9 @@ var Outliner = (function() {
                 if (lines[i].startsWith('```')) { inCode = !inCode; continue; }
                 if (inCode) { continue; }
                 var m = lines[i].match(/^#\s+(.+)$/);
-                if (m) { return m[1].trim(); }
+                // updateSidePanelTocFromMarkdown の firstH1 と同じ読み方（閉じ # ・書式の印を外した文字）。
+                // 違う読み方だと、開いただけで差分ありとみなして node の文字を書き換える
+                if (m) { return parseH1TextCommonMark(m[1]); }
             }
             return null;
         })();
@@ -14431,14 +14434,30 @@ var Outliner = (function() {
         }
     }
 
+    // 見出しの中身（インラインの md）→ 見出しの文字（正典 MarkdownLinkParser.headingText — host の md-h1-utils.headingTextOf と
+    // 同じ関数。md の見出しは書式ごと保存するので、文字を使う所はこれで太字・リンク・コード・文字色・画像の印を外す）
+    function mdHeadingText(inline) {
+        if (typeof MarkdownLinkParser !== 'undefined' && MarkdownLinkParser.headingText) {
+            return MarkdownLinkParser.headingText(inline);
+        }
+        return String(inline || '').trim();
+    }
+
     // FR-TH-05 (★review it.2): H1 テキスト抽出を md-h1-utils.parseAtxH1Text と同一ポリシーにする。
     // 末尾の閉じ `#` 列は「直前に空白がある時だけ」剥がす（`# C#`→`C#` 保持 / `# Title #`→`Title` 剥がし）。
+    // 書式の印も外した見出しの文字を返す（md-h1-utils と同じ — node の文字に印を混ぜない）。
     // host（md-h1-utils）と webview で同一入力→同一結果にし、双方向同期で値がブレないようにする。
     function parseH1TextCommonMark(headingBody) {
         var text = String(headingBody).replace(/\r$/, '').replace(/[ \t]+$/, '');
         var closing = text.match(/^(.*?)[ \t]+#+$/);
         if (closing) { text = closing[1]; }
-        return text.replace(/[ \t]+$/, '').replace(/^[ \t]+/, '');
+        return mdHeadingText(text.replace(/[ \t]+$/, '').replace(/^[ \t]+/, ''));
+    }
+
+    // node の文字の先頭行が H1 の文字と同じか（md-h1-utils.titleMatchesHeadingText と同じ規則）。書式だけが違う・
+    // node の文字をそのまま H1 に書いた形（node `**重要** 会議` → `# **重要** 会議`）なら同じ = node の文字と書式を書き換えない
+    function nodeLineMatchesH1Text(line, h1Text) {
+        return line === h1Text || mdHeadingText(line) === h1Text;
     }
 
     function updateSidePanelTocFromMarkdown(markdown) {
@@ -14452,8 +14471,9 @@ var Outliner = (function() {
             if (inCodeBlock) { continue; }
             var match = line.match(/^(#{1,6})\s+(.+)$/);
             if (match) {
-                // TOC 表示は従来どおり trim（表示専用）。firstH1（node 同期用）は CommonMark ポリシーで抽出。
-                var text = match[2].trim();
+                // TOC 表示は見出しの文字（書式の印を外す — toc-utils.ts extractToc と同じ正典）。
+                // firstH1（node 同期用）は CommonMark ポリシーで抽出（閉じ # も外す）。
+                var text = mdHeadingText(match[2]);
                 if (firstH1 === null && match[1].length === 1) { firstH1 = parseH1TextCommonMark(match[2]); }
                 var anchor = text.toLowerCase()
                     // FR-MLG-01: toc-utils.ts extractToc とミラー（4 サイト対称 — 片側更新禁止）
@@ -14465,7 +14485,8 @@ var Outliner = (function() {
         // FR-TH-05/06: sidepanel md（outliner node 由来）の先頭 H1 → 呼び出し元 node の text に反映。
         // origin=構造逆引き（ADRL-0001）: 今開いている md の basename=pageId が現 .out の node に一致する時だけ。
         // リンク/履歴/検索/外部 md は findNodeByPageId が null で自然に弾かれる（FR-TH-06）。
-        if (firstH1 !== null && sidePanelFilePath && firstH1 !== _lastSidePanelH1) {
+        // 文字の無い H1（画像だけ等）は H1 が無いのと同じ扱い（node の文字を空にしない — host の syncTitleFromH1 と同じ）。
+        if (firstH1 !== null && firstH1 !== '' && sidePanelFilePath && firstH1 !== _lastSidePanelH1) {
             _lastSidePanelH1 = firstH1;
             var pageId = basenameNoExt(sidePanelFilePath);
             var node = model.findNodeByPageId(pageId);
@@ -14474,7 +14495,7 @@ var Outliner = (function() {
             var curText = node ? String(node.text || '') : '';
             var nlIdx = curText.indexOf('\n');
             var curFirstLine = nlIdx >= 0 ? curText.slice(0, nlIdx) : curText;
-            if (node && curFirstLine !== firstH1) {
+            if (node && !nodeLineMatchesH1Text(curFirstLine, firstH1)) {
                 var nextText = nlIdx >= 0 ? firstH1 + curText.slice(nlIdx) : firstH1;
                 _applyingH1ToNode = true; // FR-TH-07: この間 node→md 送信をスキップ
                 try {

@@ -17,7 +17,7 @@ import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import { ToolError, findNoteRoot, hashOfBuffer, hashOfFile, requireAbs } from './guard';
 import { MatchMode, NodeView, firstLine, loadOut, nodeCandidate, nodeView, resolveNodeRef, textMatches, truncate } from './outdoc';
 import { TreeItem, buildTree, findMdOwner, flattenTree, readStructure } from './notes';
-import { collectMdLinks, scanHeadings } from './md';
+import { collectMdLinks, headingMatches, scanHeadings } from './md';
 import { runDoctor, statusOf } from './doctor';
 
 type Json = Record<string, unknown>;
@@ -272,7 +272,7 @@ export async function toolResolve(a: ResolveArgs, discover: Discover): Promise<J
         } else if (/\.(md|markdown)$/i.test(w)) {
             const body = fs.readFileSync(w, 'utf8');
             for (const h of scanHeadings(body)) {
-                if (textMatches(h.text, q, match) || (match === 'exact' && h.path === q.trim())) {
+                if (headingMatches(h, q, match) || (match === 'exact' && h.path === q.trim())) {
                     cands.push({ kind: 'heading', title: h.text, level: h.level, line: h.line + 1, path: h.path, mdPath: w, contentHash: hashOfFile(w) });
                 }
             }

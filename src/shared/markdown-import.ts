@@ -10,6 +10,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import type { HtmlTransferResult } from './html-asset-transfer';
+import { extractFirstH1 } from './md-h1-utils';
 
 // ────────────────────────────────────────────
 // Types
@@ -271,12 +272,11 @@ export function normalizeMarkdownFromHtml(_html: string): string {
 // ────────────────────────────────────────────
 
 /**
- * Markdown テキストから最初の H1 テキストを抽出する。
- * H1 がなければ "Untitled" を返す。
+ * Markdown テキストから最初の H1 の文字を抽出する（正典 md-h1-utils.extractFirstH1 — 太字・リンク等の印は外す /
+ * ``` の中は見出しにしない / CommonMark の閉じ `#`）。H1 がなければ（文字が空でも）"Untitled" を返す。
  */
 function extractH1Title(markdown: string): string {
-    const match = markdown.match(/^#\s+(.+)$/m);
-    return match ? match[1].trim() : 'Untitled';
+    return extractFirstH1(markdown) || 'Untitled';
 }
 
 /**

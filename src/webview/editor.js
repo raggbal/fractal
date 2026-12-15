@@ -9307,13 +9307,16 @@ class EditorInstance {
         const tag = node.tagName.toLowerCase();
 
         switch (tag) {
-            case 'h1': return '# ' + mdGetTextContent(node) + '\n';
-            case 'h2': return '## ' + mdGetTextContent(node) + '\n';
-            case 'h3': return '### ' + mdGetTextContent(node) + '\n';
-            case 'h4': return '#### ' + mdGetTextContent(node) + '\n';
-            case 'h5': return '##### ' + mdGetTextContent(node) + '\n';
-            case 'h6': return '###### ' + mdGetTextContent(node) + '\n';
-            case 'p': 
+            // 見出しも段落（p）と同じインラインの書き出し（太字・斜体・取り消し線・コード・リンク・文字色・画像を残す）。
+            // 前は textContent だけを書き、往復で書式と見出しの行の画像が消えていた（2026-12-15）。
+            // 見出しの「文字」を使う所（H1 → タイトル・目次・アンカー）は md から正典 MarkdownLinkParser.headingText で読む
+            case 'h1': return '# ' + mdGetInlineMarkdown(node) + '\n';
+            case 'h2': return '## ' + mdGetInlineMarkdown(node) + '\n';
+            case 'h3': return '### ' + mdGetInlineMarkdown(node) + '\n';
+            case 'h4': return '#### ' + mdGetInlineMarkdown(node) + '\n';
+            case 'h5': return '##### ' + mdGetInlineMarkdown(node) + '\n';
+            case 'h6': return '###### ' + mdGetInlineMarkdown(node) + '\n';
+            case 'p':
                 const pContent = mdGetInlineMarkdown(node);
                 // If p only contains <br> or is empty, it's a blank line marker
                 if (!pContent || pContent === '' || node.innerHTML === '<br>') {
@@ -9646,8 +9649,13 @@ class EditorInstance {
         return result;
     }
 
-    function mdGetTextContent(node) {
-        return node.textContent.trim();
+    // 見出しの中身（インラインの md）→ 見出しの文字（= 画面の見出しの textContent.trim()）。正典 MarkdownLinkParser.headingText
+    // （host の md-h1-utils・MCP と同じ関数）。md から見出しの文字を読む所（目次・翻訳の題・行で飛ぶ）はこれを使う
+    function mdHeadingText(inline) {
+        if (typeof MarkdownLinkParser !== 'undefined' && MarkdownLinkParser.headingText) {
+            return MarkdownLinkParser.headingText(inline);
+        }
+        return String(inline || '').trim();
     }
 
     // ========================================
@@ -18562,7 +18570,8 @@ class EditorInstance {
         const headingsArray = Array.from(headings);
         outline.innerHTML = headingsArray.map((h, i) => {
             const level = h.tagName[1];
-            return '<a class="outline-item" data-level="' + level + '" data-index="' + i + '">' + h.textContent + '</a>';
+            // 見出しの文字（前後の空白は落とす — 見出しの行の画像の前の空白など）。文字として入れる（見出しの文字の < > を HTML にしない）
+            return '<a class="outline-item" data-level="' + level + '" data-index="' + i + '">' + escapeHtml((h.textContent || '').trim()) + '</a>';
         }).join('');
 
         outline.querySelectorAll('.outline-item').forEach(item => {
@@ -20906,7 +20915,8 @@ class EditorInstance {
             if (inCodeBlock) continue;
             var match = line.match(/^(#{1,6})\s+(.+)$/);
             if (match) {
-                var text = match[2].trim();
+                // 見出しの文字（書式の印を外す — toc-utils.ts extractToc と同じ正典 headingText。md の見出しは書式ごと保存する）
+                var text = mdHeadingText(match[2]);
                 var anchor = text.toLowerCase()
                     // FR-MLG-01: toc-utils.ts extractToc とミラー（4 サイト対称 — 片側更新禁止）
                     .replace(/[^\p{L}\p{N}_\s\-]/gu, '')
@@ -21152,16 +21162,22 @@ class EditorInstance {
         var md = htmlToMarkdown();
         var mdLines = md.split('\n');
         if (lineNumber < 0 || lineNumber >= mdLines.length) { return; }
-        var targetLineText = mdLines[lineNumber].replace(/^#+\s*/, '').replace(/^[-*+]\s*(\[[ xX]\]\s*)?/, '').replace(/^\d+\.\s*/, '').replace(/^>\s*/, '').trim();
+        // 行の文字（行頭の記号を外す）。見出しの行は見出しの文字（書式の印も外す — md の見出しは書式ごと保存するので、
+        // そのままでは DOM の文字と合わない）
+        var lineTextOf = function (l) {
+            var t = l.replace(/^#+\s*/, '').replace(/^[-*+]\s*(\[[ xX]\]\s*)?/, '').replace(/^\d+\.\s*/, '').replace(/^>\s*/, '').trim();
+            return /^#{1,6}\s/.test(l) ? mdHeadingText(t) : t;
+        };
+        var targetLineText = lineTextOf(mdLines[lineNumber]);
         if (!targetLineText) {
             // 空行の場合、前後の非空行を探す
             for (var s = 1; s < 5; s++) {
                 if (lineNumber + s < mdLines.length && mdLines[lineNumber + s].trim()) {
-                    targetLineText = mdLines[lineNumber + s].replace(/^#+\s*/, '').replace(/^[-*+]\s*(\[[ xX]\]\s*)?/, '').replace(/^\d+\.\s*/, '').replace(/^>\s*/, '').trim();
+                    targetLineText = lineTextOf(mdLines[lineNumber + s]);
                     break;
                 }
                 if (lineNumber - s >= 0 && mdLines[lineNumber - s].trim()) {
-                    targetLineText = mdLines[lineNumber - s].replace(/^#+\s*/, '').replace(/^[-*+]\s*(\[[ xX]\]\s*)?/, '').replace(/^\d+\.\s*/, '').replace(/^>\s*/, '').trim();
+                    targetLineText = lineTextOf(mdLines[lineNumber - s]);
                     break;
                 }
             }
@@ -21559,9 +21575,9 @@ class EditorInstance {
         // v0.207.24: 翻訳結果保存 button (sidepanel only)
         var saveBtn = headerBar.querySelector('.fractal-translation-save');
         if (saveBtn) saveBtn.addEventListener('click', function() {
-            // H1 抽出: translatedMarkdown 先頭の "# title" 行から
+            // H1 抽出: translatedMarkdown 先頭の "# title" 行から（題は見出しの文字 — 書式の印を外す）
             var h1Match = translatedMarkdown.match(/^#\s+(.+?)$/m);
-            var h1Title = h1Match ? h1Match[1].trim() : 'Untitled (translated)';
+            var h1Title = (h1Match ? mdHeadingText(h1Match[1]) : '') || 'Untitled (translated)';
             // sidepanel のホストブリッジ経由で host へ
             try {
                 if (host && typeof host.saveTranslationToOutlinerNode === 'function') {
@@ -22904,18 +22920,10 @@ class EditorInstance {
                                     md = indent + '- ' + selectedText;
                                 }
                             }
-                        } else if (tag === 'h1') {
-                            md = '# ' + selectedText;
-                        } else if (tag === 'h2') {
-                            md = '## ' + selectedText;
-                        } else if (tag === 'h3') {
-                            md = '### ' + selectedText;
-                        } else if (tag === 'h4') {
-                            md = '#### ' + selectedText;
-                        } else if (tag === 'h5') {
-                            md = '##### ' + selectedText;
-                        } else if (tag === 'h6') {
-                            md = '###### ' + selectedText;
+                        } else if (/^h[1-6]$/.test(tag)) {
+                            // 見出しは保存（mdProcessNode）と同じインラインの書き出し（太字・斜体・取り消し線・コード・文字色を残す。
+                            // 前は選んだ文字だけを書き、コピーした見出しから書式が消えていた — 2026-12-15）
+                            md = '#'.repeat(Number(tag.charAt(1))) + ' ' + mdGetInlineMarkdown(tempDiv);
                         } else if (tag === 'blockquote') {
                             // Add > prefix to each line
                             const lines = selectedText.split('\n');

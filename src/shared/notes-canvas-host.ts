@@ -29,7 +29,7 @@ import { fileURLToPath } from 'url';
 import * as flatLayout from './flat-layout';
 import { safeResolveUnderDir } from './path-safety';
 import { canonicalPath } from './linkedfd-boundary';
-import { extractFirstH1 } from './md-h1-utils';
+import { extractFirstH1, headingTextOf } from './md-h1-utils';
 import { parseDataUrl, generateUniqueImageName } from './data-url-image-extractor';
 import { isImageFileName, isViewerTarget, VIEWER_SIZE_LIMIT } from './viewer-target';
 import { extractAllAssetRefs } from './paste-asset-handler';
@@ -139,7 +139,10 @@ export function mdExcerpt(md: string): string {
         const line = raw.trim();
         if (!line) { continue; }
         if (!skippedH1 && /^#\s/.test(line)) { skippedH1 = true; continue; }
-        out.push(line.replace(/^#{1,6}\s+/, '').replace(/^[-*+]\s+/, '').replace(/!\[[^\]]*\]\([^)]*\)/g, ''));
+        const isHeading = /^#{1,6}\s+/.test(line);
+        const body = line.replace(/^#{1,6}\s+/, '').replace(/^[-*+]\s+/, '');
+        // 見出しの行は見出しの文字（書式の印も外す — 正典 headingTextOf。md の見出しは書式ごと保存する）
+        out.push(isHeading ? headingTextOf(body) : body.replace(/!\[[^\]]*\]\([^)]*\)/g, ''));
         if (out.join(' ').length >= EXCERPT_CHARS) { break; }
     }
     const s = out.join(' ').replace(/\s+/g, ' ').trim();

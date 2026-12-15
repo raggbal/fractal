@@ -4,17 +4,26 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { extractFirstH1, parseAtxHeadingText } from '../../../src/shared/md-h1-utils';
+import { extractFirstH1, headingTextOf, parseAtxHeadingInline } from '../../../src/shared/md-h1-utils';
 import { ToolError } from './guard';
 import { MatchMode, textMatches, truncate } from './outdoc';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const parser = require('../../../src/shared/markdown-link-parser');
 
-export interface Heading { level: number; text: string; line: number; path: string }
+/**
+ * text = 見出しの文字（太字・リンク・コード・文字色・画像の印を外す — 画面の見出しの文字。md は書式ごと保存する）。
+ * inline = 見出しの中身（インラインの md のまま — 本文の行どおりの指定も受けるため。get の headings には出さない）
+ */
+export interface Heading { level: number; text: string; line: number; path: string; inline: string }
 
 function eolOf(body: string): string { return body.includes('\r\n') ? '\r\n' : '\n'; }
 
-/** 見出し一覧（``` / ~~~ フェンスの中は見出しにしない。テキストは正典 parseAtxHeadingText） */
+/** 見出しの指定 ref に当たるか: 見出しの文字（match どおり）か、本文の行どおりの中身（exact のときだけ — URL の部分一致を拾わない） */
+export function headingMatches(h: Heading, ref: string, match: MatchMode): boolean {
+    return textMatches(h.text, ref, match) || (match === 'exact' && h.inline !== h.text && textMatches(h.inline, ref, 'exact'));
+}
+
+/** 見出し一覧（``` / ~~~ フェンスの中は見出しにしない。中身は正典 parseAtxHeadingInline・文字は正典 headingTextOf） */
 export function scanHeadings(body: string): Heading[] {
     const lines = body.split('\n');
     const out: Heading[] = [];
@@ -27,11 +36,12 @@ export function scanHeadings(body: string): Heading[] {
         if (fence) { continue; }
         const m = line.match(/^ {0,3}(#{1,6})[ \t]/);
         if (!m) { continue; }
-        const text = parseAtxHeadingText(line);
-        if (text === null) { continue; }
+        const inline = parseAtxHeadingInline(line);
+        if (inline === null) { continue; }
+        const text = headingTextOf(inline);
         const level = m[1].length;
         while (stack.length && stack[stack.length - 1].level >= level) { stack.pop(); }
-        const h: Heading = { level, text, line: i, path: [...stack.map((s) => s.text), text].join(' > ') };
+        const h: Heading = { level, text, line: i, path: [...stack.map((s) => s.text), text].join(' > '), inline };
         stack.push(h);
         out.push(h);
     }
@@ -40,7 +50,7 @@ export function scanHeadings(body: string): Heading[] {
 
 export function resolveHeading(body: string, ref: string, match: MatchMode = 'exact'): Heading {
     const hs = scanHeadings(body);
-    const hits = hs.filter((h) => textMatches(h.text, ref, match) || (match === 'exact' && h.path === ref.trim()));
+    const hits = hs.filter((h) => headingMatches(h, ref, match) || (match === 'exact' && h.path === ref.trim()));
     if (hits.length === 1) { return hits[0]; }
     const cand = (h: Heading) => ({ text: truncate(h.text, 80), level: h.level, line: h.line + 1, path: h.path });
     if (hits.length === 0) {

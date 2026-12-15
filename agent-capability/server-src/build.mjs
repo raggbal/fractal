@@ -14,7 +14,9 @@
  *     pdfjs-dist … 拡張機能の添付抽出（doc-text-extract）が遅延 require する。MCP の PDF 検索は
  *                  fractal-search.mjs が vendor/pdfjs-bundle.cjs を読む → build がそれを plugin/server/vendor/ へ複製する
  * - 前に `tsc -p server-src/tsconfig.json`（server-src/src の型チェック）と、fractal-search.mjs が読む
- *   out/shared/md-h1-utils.js（`tsc -p tsconfig.shared-emit.json`）が要る。npm run compile がその順で呼ぶ
+ *   out/shared/md-h1-utils.js（`tsc -p tsconfig.shared-emit.json`）が要る。npm run compile がその順で呼ぶ。
+ *   md-h1-utils.js が require する out/shared の CJS の正典（markdown-link-parser.js 等）は、この build が
+ *   scripts/copy-webview.js で写してから bundle する
  * - server-src/node_modules が無ければ server-src で npm ci する（lockfile どおり）
  *
  * 使い方: node agent-capability/server-src/build.mjs（npm run build:mcp）
@@ -48,6 +50,10 @@ if (!fs.existsSync(path.join(ROOT, 'out', 'shared', 'md-h1-utils.js'))) {
     log('out/shared が無いので tsc -p tsconfig.shared-emit.json を実行します');
     execFileSync(process.execPath, [require.resolve('typescript/bin/tsc', { paths: [ROOT] }), '-p', path.join(ROOT, 'tsconfig.shared-emit.json')], { stdio: 'inherit', cwd: ROOT });
 }
+// out/shared/md-h1-utils.js は手書きの CJS の正典（markdown-link-parser.js → inline-color.js — 見出しの文字）を require する。
+// tsc は .js を出さず、npm run compile の copy-webview.js はこの build より後に走るので、ここでも写す
+// （新しい clone で bundle が解けない・前の compile の古い写しを畳み込むのを防ぐ）
+execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'copy-webview.js')], { stdio: 'inherit', cwd: ROOT });
 
 // 4. bundle
 const esbuild = require(require.resolve('esbuild', { paths: [ROOT] }));

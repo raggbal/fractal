@@ -10,7 +10,7 @@ import { buildUniqueDrawioName } from './drawioTemplate';
 import { safeResolveUnderDir } from './path-safety';
 import { HistoryEntry, HistoryPane, historyPaneOf, historyRowKey, pushHistoryEntry } from './history-store';
 import { isViewerTarget, VIEWER_SIZE_LIMIT } from './viewer-target';
-import { extractFirstH1, parseAtxHeadingText, setFirstH1, writeFileIfChanged } from './md-h1-utils';
+import { extractFirstH1, parseAtxHeadingText, setFirstH1, titleMatchesHeadingText, writeFileIfChanged } from './md-h1-utils';
 import { DocExtractCache } from './doc-extract-cache';
 import { DocBacklinksResolver, BacklinkRef } from './doc-backlinks';
 // spec 20261201-1713-canvas AC-5（前方互換）: この版が知っている項目の種類の正典（知らない種類は消さない・出さない・開かない）
@@ -4210,6 +4210,8 @@ export class NotesFileManager {
      * - 先頭 H1 が無い content は title を変更しない（H1 消失時は既存 title 維持）。
      * - tree item でない md（subpage / pages 配下 = structure.items に無い）は対象外。
      * - 冪等: title が既に H1 と同じなら false（再描画しない）。
+     * - title は H1 の文字（太字・リンク等の印は外す — extractFirstH1）。H1 の書式だけが違う / title を
+     *   そのまま H1 に書いた形（rename の `a*b*c` → `# a*b*c`）なら同じとみなし、title を書き換えない。
      */
     syncTitleFromH1(filePath: string, content: string): boolean {
         if (!filePath.endsWith('.md')) { return false; }
@@ -4219,7 +4221,7 @@ export class NotesFileManager {
         const structure = this.getStructure();
         const item = structure.items[id];
         if (!item || item.type !== 'file') { return false; } // tree item でない md
-        if (item.title === h1) { return false; } // 冪等
+        if (titleMatchesHeadingText(item.title, h1)) { return false; } // 冪等
         item.title = h1;
         this.saveStructure();
         return true;

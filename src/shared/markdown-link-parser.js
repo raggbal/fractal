@@ -254,12 +254,152 @@
         return FILE_ICON_GLYPHS[ext] || '📎'; // 📎
     }
 
+    // ── 見出しの「文字」（インラインの md → 画面に出る文字。2026-12-15）──────────────────────
+    // md エディタ（editor.js parseInline）がインラインの md を描いたときに画面に出る文字（その要素の textContent）を、
+    // DOM を使わずに返す。md の見出しの文字（H1 → ツリー・page のタイトル、目次、アンカー、MCP の見出し）を md から
+    // 読むときの正典（webview / host / MCP 共通）。md の見出しは書式（太字・リンク・コード・文字色・画像）ごと保存する
+    // ので、文字を使う所はこれで印を外す（書式の印を混ぜない）。
+    // parseInline と同じ順・同じ規則で外す — parseInline（と editor-utils.js の parseInlineCode）を変えたらここも変える
+    // （番人: test/specs/md-heading-inline-roundtrip.spec.ts が parseInline の textContent と突き合わせる）。
+    //   `code` → 中身 / [文字](url)・[[文字]](url) → 文字（📎 の印は外す）/ ![alt](src) → ''（画像は文字を持たない）/
+    //   ***・___・**・__・*・_・~~ → 中身 / 文字色の span（安全な hex だけ）→ 中身 / <br> → '' / ほかの文字はそのまま
+    var EDITOR_TEXT_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
+    function escapeLikeEditor(s) {
+        return s.replace(/[&<>]/g, function (c) { return EDITOR_TEXT_ESCAPES[c]; });
+    }
+    function unescapeLikeEditor(s) {
+        return s.replace(/&(amp|lt|gt);/g, function (_m, n) { return n === 'amp' ? '&' : (n === 'lt' ? '<' : '>'); });
+    }
+    // 文字色の正典 inline-color.js（webview は window.InlineColor・host は require）。無い所では parseInline と同じく外さない
+    function inlineColorCore() {
+        if (typeof InlineColor !== 'undefined' && InlineColor) { return InlineColor; }
+        if (typeof window !== 'undefined' && window.InlineColor) { return window.InlineColor; }
+        if (typeof require === 'function') {
+            try { return require('./inline-color'); } catch (_e) { /* 無い */ }
+        }
+        return null;
+    }
+    // editor-utils.js parseInlineCode と同じ切り方（CommonMark の backtick 列。同じ長さの列で閉じる・両端が空白なら 1 つずつ落とす・
+    // 閉じが無ければ残りは文字のまま）。code の中身を onCode(中身) の返す文字列に置き換える
+    function replaceInlineCodeLikeEditor(text, onCode) {
+        var result = '';
+        var i = 0;
+        while (i < text.length) {
+            if (text.charAt(i) !== '`') {
+                result += text.charAt(i);
+                i++;
+                continue;
+            }
+            var openStart = i;
+            while (i < text.length && text.charAt(i) === '`') { i++; }
+            var openLen = i - openStart;
+            var contentStart = i;
+            var found = false;
+            while (i < text.length) {
+                if (text.charAt(i) !== '`') { i++; continue; }
+                var closeStart = i;
+                while (i < text.length && text.charAt(i) === '`') { i++; }
+                if (i - closeStart === openLen) {
+                    var content = text.substring(contentStart, closeStart);
+                    if (content.length > 1 && content.charAt(0) === ' ' && content.charAt(content.length - 1) === ' ') {
+                        content = content.slice(1, -1);
+                    }
+                    result += onCode(content);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) { result += text.substring(openStart, i); }
+        }
+        return result;
+    }
+
+    /** インラインの md → md エディタが画面に出す文字（前後の空白はそのまま） */
+    function inlineMarkdownToText(text) {
+        if (text === null || text === undefined) { return ''; }
+        // 印の目印（\x00…\x00）とぶつかる NUL は落とす（DOM も文字にしない）
+        var t = String(text).replace(/\x00/g, '');
+        if (!t) { return ''; }
+        // (1) 文字色の span（parseInline と同じく code を先に退避して、code の中の span は拾わない）
+        var colorTexts = [];
+        var ic = inlineColorCore();
+        if (ic) {
+            var rawCode = [];
+            t = t.replace(/`[^`]+`/g, function (m) {
+                rawCode.push(m);
+                return '\x00RAWCODE' + (rawCode.length - 1) + '\x00';
+            });
+            t = t.replace(ic.makeColorSpanRe(), function (m, hex, inner) {
+                if (!ic.isSafeColorValue(hex)) { return m; } // 危険な span は文字のまま（parseInline も escape して文字にする）
+                colorTexts.push(escapeLikeEditor(inner));
+                return '\x00COLOR' + (colorTexts.length - 1) + '\x00';
+            });
+            t = t.replace(/\x00RAWCODE(\d+)\x00/g, function (_m, n) { return rawCode[parseInt(n, 10)]; });
+        }
+        // (2) parseInline と同じく escape してから印を外す（_ の印の境界は escape 後の文字で決まる）
+        var html = escapeLikeEditor(t).replace(/&lt;br&gt;/gi, '<br>');
+        var held = [];
+        var hold = function (kind, s) {
+            held.push(s);
+            return '\x00' + kind + (held.length - 1) + '\x00';
+        };
+        html = replaceInlineCodeLikeEditor(html, function (content) { return hold('CODE', content); });
+        var links = parseMarkdownLinks(html).slice().sort(function (a, b) { return b.end - a.end; });
+        for (var k = 0; k < links.length; k++) {
+            var ln = links[k];
+            var ph = null;
+            if (ln.kind === 'image') {
+                ph = hold('IMG', '');
+            } else if (ln.kind === 'link' && ln.alt.length > 0) {
+                var alt = ln.alt;
+                // 📎 添付の印（画面では ::before のアイコン — 文字ではない）
+                if (!ln.isSubpage && alt.trim().indexOf('📎') === 0) {
+                    alt = alt.replace(/^\s*📎\s*/, '') || ln.alt;
+                }
+                ph = hold('LINK', alt);
+            }
+            if (ph !== null) { html = html.slice(0, ln.start) + ph + html.slice(ln.end); }
+        }
+        // (3) 太字・斜体・取り消し線（parseInline と同じ正規表現・同じ順。タグにして、あとの _ の印の境界を同じにする）
+        html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+        html = html.replace(/(^|[^\w])___([^_]+)___([^\w]|$)/g, '$1<strong><em>$2</em></strong>$3');
+        html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+        html = html.replace(/(^|[^\w])__([^_]+)__([^\w]|$)/g, '$1<strong>$2</strong>$3');
+        html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
+        html = html.replace(/(^|[^\w])_([^_]+)_([^\w]|$)/g, '$1<em>$2</em>$3');
+        html = html.replace(/~~(.+?)~~/g, '<del>$1</del>');
+        // (4) 印を中身の文字に戻す（リンクの文字の中の code も — 2 段まで）→ 文字色 → タグを外す → escape を戻す
+        for (var pass = 0; pass < 3 && html.indexOf('\x00') !== -1; pass++) {
+            html = html.replace(/\x00(?:CODE|IMG|LINK)(\d+)\x00/g, function (_m, n) {
+                var s = held[parseInt(n, 10)];
+                return s === undefined ? '' : s;
+            });
+        }
+        if (colorTexts.length) {
+            html = html.replace(/\x00COLOR(\d+)\x00/g, function (_m, n) {
+                var s = colorTexts[parseInt(n, 10)];
+                return s === undefined ? '' : s;
+            });
+        }
+        return unescapeLikeEditor(html.replace(/<[^>]*>/g, '').replace(/\x00/g, ''));
+    }
+
+    /**
+     * 見出しの中身（`# ` の後ろのインラインの md）→ 見出しの文字（印を外して前後の空白を落とす）。
+     * = md エディタの見出しの textContent.trim()（書式を保存しなかった頃の見出しの書き出しと同じ文字）
+     */
+    function headingText(inline) {
+        return inlineMarkdownToText(inline).trim();
+    }
+
     return {
         parseMarkdownLinks: parseMarkdownLinks,
         extractImagePaths: extractImagePaths,
         extractMarkdownFileLinks: extractMarkdownFileLinks,
         extractUrlWithBalancedParens: extractUrlWithBalancedParens,
         findBalancedClose: findBalancedClose,
-        fileIconGlyph: fileIconGlyph
+        fileIconGlyph: fileIconGlyph,
+        inlineMarkdownToText: inlineMarkdownToText,
+        headingText: headingText
     };
 }));

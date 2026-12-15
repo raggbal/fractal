@@ -16,7 +16,7 @@ Fractal は VSCode 拡張 (`imaken.fractal`) と Electron 単体アプリ (`frac
 1. **対象を特定してから書く**: `fractal_resolve` か `fractal_get` で絶対パス・id と `contentHash` を得る。ノード・項目・見出しは本文 / タイトルでも指定できるが、既定は**完全一致**（`match: "prefix" | "contains"` で緩める）。2 件以上に一致したら書かずに `AMBIGUOUS`（`candidates` に id・本文・パンくず）を返すので、id で指定し直すかユーザーに選んでもらう。0 件は `NOT_FOUND`（`suggestions` 付き）
 2. **楽観ロック**: 書き込み系に `expectedHash`（読んだときの contentHash）を付ける。今の内容と違えば何も書かずに `CONFLICT`（`currentHash` 付き）→ 読み直してやり直す。付けないと書けるが返り値に `lock: "none"` と出る
 3. **返り値で次へ**: `nodeId` / `pageId` / `itemId` / `absPath` と、変えたファイルの `changed: [{ absPath, contentHash }]`・作ったファイルの `created`・ゴミ箱へ移した `trashed` が返る。続けて書くときは `changed` の contentHash を次の expectedHash に使える
-4. **位置**: `position` は画面と同じ。`child`（既定）= 基準ノードの子の**末尾**（基準が無ければルートの末尾）/ `first` = 子の先頭 / `after` / `before` = 兄弟。md の中は `heading`（見出しのテキストか `親 > 子` のパス）と `mdPosition: end | start`
+4. **位置**: `position` は画面と同じ。`child`（既定）= 基準ノードの子の**末尾**（基準が無ければルートの末尾）/ `first` = 子の先頭 / `after` / `before` = 兄弟。md の中は `heading`（見出しの文字 = `fractal_get` の `headings[].text`・本文の行どおりの中身（完全一致のとき）か `親 > 子` のパス）と `mdPosition: end | start`
 5. **削除はゴミ箱へ**: `delete` / `unpage` / 別の note への移動は、消した・外した・動かした項目が持っていた page md・画像・添付・subpage のうち、その操作で**新たに**どこからも参照されなくなったものだけを OS のゴミ箱へ移す（前からあった孤児・同じ時にほかで増えた孤児には触らない。別の note への移動は移動先へ写した物だけ。リンク — In-App リンク・canvas のリンクカード — の先は消さない。参照の数え方は UI の Cleanup と同じ正典で、ほかの登録した note（`fractal_list_folders` の一覧）の md・.out・canvas が In-App リンク・`../<note>/…` のパスで使っているものも使用中に数える。images/・files/ が note の外を指す symlink なら、その先の実体は消さない。完全削除はしない。ゴミ箱が使えない環境では `TRASH_UNAVAILABLE` で拒否）。note のどこかが読めない（outline.note・note 直下の .out / canvas・使っている md / HTML、移行していない古い置き方、知らない種類の項目、開いたときに outline.note が空・無かったので作り直した印 `outline.note.rebuilt-…` / 読めなかった台帳の写し `outline.note.unreadable-…` がある、登録簿を読めない）ときは何も自動では消さず、理由を `autoTrashSkipped` で返す。`fractal_tree` の delete / move-to-note で元に残したものは `sourceKeptUnchecked`（数えきれなかった）・`sourceKeptOutside`（実体が note の外）・`sourceTrashFailed`（ゴミ箱へ移せなかった）・`sourceUncheckedReasons` で返る（spec 20261207-1323-cleanup-reference-safety）。`dryRun: true` なら何も書かずに、Notes フォルダの写しで同じ処理をした結果（changed / created / trashed）だけを返す
 6. **書き込みは Notes フォルダ（outline.note のあるフォルダ）の中だけ**: 外を指すパス・`..`・`.out` の imageDir が外、などは `OUTSIDE_NOTES`。書き込みは tmp に書いてから rename（途中で落ちても元のファイルは壊れない）、途中で失敗したらその操作でコピーしたファイルを片付ける
 7. 中身の処理は拡張機能と同じ関数（src/shared の正典と webview の OutlinerModel）を通るので、tags（#tag）・taskMode の checkbox・page md の H1 同期・📎 添付リンクの書式・ファイル名の安全化は画面と同じになる
@@ -271,7 +271,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 ## 6. Page MD ファイル (`<pageId>.md`) と subpage リンク
 
 - ページノードが参照する本文 Markdown
-- **タイトル ↔ H1 は双方向同期**（v0.212 世代）: 先頭 H1 を書き換えるとツリー側の title に反映され、逆も同期される。H1 抽出は CommonMark 準拠（`# C#` の末尾 `#` はタイトルの一部・閉じ `#` は空白前置時のみ。正典 `src/shared/md-h1-utils.ts`）
+- **タイトル ↔ H1 は双方向同期**（v0.212 世代）: 先頭 H1 を書き換えるとツリー側の title に反映され、逆も同期される。H1 抽出は CommonMark 準拠（`# C#` の末尾 `#` はタイトルの一部・閉じ `#` は空白前置時のみ。正典 `src/shared/md-h1-utils.ts`）。md の見出しは書式（太字・リンク・コード・文字色・画像）ごと保存し、タイトル・`h1`・`headings[].text`・目次はその印を外した見出しの文字（画面の見出しの文字と同じ。正典 `markdown-link-parser.js` の `headingText`）
 - 画像参照 `![alt](path)` のパスは **md ファイルの場所からの相対パス**（フラットでは `images/foo.png`）
 - **subpage リンク**: `[[label]](x.md)` 形式（通常リンクと区別される Fractal 独自記法）。相対 url は `dirname(現md)` 基準で解決。**label に `]` は使えない**（パーサが最初の `]` で label を切る）— 生成時は `]`/`[` を全角 `］`/`［` に置換する（clipper / `fractal_add` の targetMd は自動でやる）
 - **添付リンク**: `[📎 名前](files/名前)`（📎 で始まるリンクだけを Fractal は添付として扱う）。画像は `![](images/..)`。`fractal_attach` の targetMd はこの書式で書く
