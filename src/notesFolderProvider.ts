@@ -12,8 +12,12 @@ import {
     readRegistry,
     registrySyncOf,
     updateRegistryNotes,
-    updateRegistrySync,
     validateName,
+    // spec 20261216-0102-mcp-remaining-parity D1: 足す・外す・並べ替え・同期の設定の変え方の正典（MCP の fractal_notes も同じ関数）
+    addRegistryNote,
+    removeRegistryNote,
+    reorderRegistryNotes,
+    applyRegistrySyncPatch,
     type RegistrySync,
 } from './shared/notes-registry';
 import { isEmptyFolder } from './note-sync-layout';
@@ -110,7 +114,7 @@ export class NotesFolderProvider
         if (!this.registries.includes(file)) { return false; }
         let doc: NotesRegistryDoc;
         try {
-            doc = updateRegistrySync(file, (cur) => ({ ...(cur || { enabled: false, target: 's3', autoSync: false }), ...patch }));
+            doc = applyRegistrySyncPatch(file, patch);
         } catch (e: unknown) {
             this.warnRegistryWrite(file, e);
             this.reload(file, true);
@@ -216,17 +220,9 @@ export class NotesFolderProvider
         const movingSet = new Set(draggedPaths.filter(p => folders.includes(p)));
         if (movingSet.size === 0) return;
 
-        // 並べ替え: target の位置に挿入。target=undefined（空白へドロップ）/ ドラッグ元に重なる場合は末尾。
-        const reorder = (current: string[]): string[] => {
-            const moving = current.filter(p => movingSet.has(p));
-            const remaining = current.filter(p => !movingSet.has(p));
-            let insertIndex = remaining.length;
-            if (target && !movingSet.has(target.folderPath)) {
-                const i = remaining.indexOf(target.folderPath);
-                if (i >= 0) insertIndex = i;
-            }
-            return [...remaining.slice(0, insertIndex), ...moving, ...remaining.slice(insertIndex)];
-        };
+        // 並べ替え: target の位置に挿入。target=undefined（空白へドロップ）/ ドラッグ元に重なる場合は末尾（正典 reorderRegistryNotes —
+        // MCP の fractal_notes の move も同じ関数）
+        const reorder = (current: string[]): string[] => reorderRegistryNotes(current, movingSet, target ? target.folderPath : null);
 
         // 変化なしなら何もしない
         const next = reorder(folders);
@@ -251,7 +247,7 @@ export class NotesFolderProvider
             vscode.window.showInformationMessage('This folder is already registered.');
             return;
         }
-        await this.mutateActive(notes => [...notes, folderPath]);
+        await this.mutateActive(notes => addRegistryNote(notes, folderPath));
     }
 
     /**
@@ -322,10 +318,10 @@ export class NotesFolderProvider
             return undefined;
         }
         if (target) {
-            await this.mutateRegistry(target, n => (n.includes(folderPath) ? n : [...n, folderPath]));
+            await this.mutateRegistry(target, n => addRegistryNote(n, folderPath));
             return this.getNotesOf(target).includes(folderPath) ? folderPath : undefined;
         }
-        await this.mutateActive(n => (n.includes(folderPath) ? n : [...n, folderPath]));
+        await this.mutateActive(n => addRegistryNote(n, folderPath));
         return this.getFolders().includes(folderPath) ? folderPath : undefined;
     }
 
@@ -365,7 +361,7 @@ export class NotesFolderProvider
 
     async removeFolder(item: NotesFolderItem): Promise<void> {
         if (!this.getFolders().includes(item.folderPath)) return;
-        await this.mutateActive(notes => notes.filter(p => p !== item.folderPath));
+        await this.mutateActive(notes => removeRegistryNote(notes, item.folderPath));
     }
 
     // ─── Notes 一覧ファイルの登録・作成・切替・解除 ───

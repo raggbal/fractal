@@ -32,6 +32,9 @@ import { toolDatabase, DATABASE_TOOL_DESCRIPTION } from './tools-database.ts';
 import { databaseOpsSchema } from './database-schema.ts';
 import { toolDiagram } from './tools-diagram.ts';
 import { diagramNodesSchema, diagramGroupsSchema, diagramEdgesSchema, diagramCoordSchema, diagramKinds, diagramDirections, diagramRectSchema, diagramMaxSideSchema } from './diagram-schema.ts';
+// spec 20261216-0102-mcp-remaining-parity D2: Fractal の一覧・同期の設定（fractal_notes）・リンクしたフォルダの中（fractal_folder）
+import { notesToolDef, toolNotes, toolListFolders, noteSyncResolver } from './tools-notes.ts';
+import { folderToolDef, toolFolder } from './tools-folder.ts';
 import { setRegisteredNotesProvider } from './runtime.ts';
 // データモデルの説明の原本は skill の参照 md（1 か所）。fractal_structure はこれを bundle に埋め込んで返す
 import STRUCTURE_MD from '../../plugin/skills/fractal/references/structure.md';
@@ -141,7 +144,7 @@ async function startServer() {
             instructions: [
                 'Fractal（アウトライナー .out / outline.note / page md / キャンバス .canvas）を読み書きする tools。初めて触るときは fractal_structure を読む。',
                 '手順: (1) 対象を fractal_resolve（タイトル → 絶対パス / id）か fractal_get（中身と contentHash）で特定する。Notes フォルダが分からなければ fractal_list_folders / fractal_list_notes。候補が複数ならユーザーに選んでもらう',
-                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree / fractal_canvas / fractal_diagram / fractal_database）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas / outline.relations は直接書かない。キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は fractal_canvas で書き、図（構成図・流れ図など — 座標を計算しない）は fractal_diagram で描き・絵で見る。改名・削除・複製・移動は fractal_tree。.out の Database の列・セル・選択肢・ガントチャート・DB リンクは fractal_database）',
+                '(2) 書き込み（fractal_add / fractal_modify / fractal_attach / fractal_tree / fractal_canvas / fractal_diagram / fractal_database / fractal_notes / fractal_folder）は expectedHash に読んだときの contentHash を付ける。CONFLICT なら読み直してやり直す。md の本文は自分で直接編集してよい（H1 を変えるときは fractal_tree rename（md item）/ fractal_modify set-text（page）。画像・添付・subpage は fractal_attach / fractal_add。.out / outline.note / .canvas / outline.relations は直接書かない。キャンバスの中身（付箋・図形・線・フレーム・レイヤー・画像）は fractal_canvas で書き、図（構成図・流れ図など — 座標を計算しない）は fractal_diagram で描き・絵で見る。改名・削除・複製・移動は fractal_tree。.out の Database の列・セル・選択肢・ガントチャート・DB リンクは fractal_database。Fractal の一覧（.fractal）・同期の設定・ノートの同期先は fractal_notes、リンクしたフォルダの中は fractal_folder）',
                 '(3) 返り値の JSON（nodeId / pageId / absPath / contentHash）で次の操作を続ける。本文で指定して AMBIGUOUS になったら candidates の id を使う',
                 '削除・移動・ページ解除の前は dryRun で確かめられる。削除は OS のゴミ箱へ移す。',
                 'HTML を note に入れるときは、画像・ファイルを HTML と同じフォルダかその下に置いて相対パスで参照し、fractal_attach の files で添付する（参照先は images/ files/ へコピーされ URL が書き換わる。外を指す参照は取り込まない）。note の files/ に HTML を直接書かない。',
@@ -150,7 +153,7 @@ async function startServer() {
     );
     // 書く tool は一番上の引数も strict（綴りの違う欄 — dryrun・expected_hash など — を黙って捨てて本当に書く・ロック無しで書くことをしない。
     // ops の中は前から strict — canvas-schema.ts。2026-12-15 レビュー 4）
-    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas', 'fractal_diagram', 'fractal_database']);
+    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas', 'fractal_diagram', 'fractal_database', 'fractal_notes', 'fractal_folder']);
     const reg = (name, def, handler) => server.registerTool(name,
         WRITE_TOOLS.has(name) && def.inputSchema ? { ...def, inputSchema: z.strictObject(def.inputSchema) } : def, wrap(handler));
 
@@ -162,19 +165,19 @@ async function startServer() {
     }, async () => ({ content: [{ type: 'text', text: STRUCTURE_MD }, { type: 'text', text: DATABASE_MD }] }));
 
     reg('fractal_list_folders', {
-        description: '登録済みの Fractal Notes フォルダ（VSCode / Cursor / Kiro / VSCodium / Antigravity の globalState と Notes 一覧ファイル、Electron の設定から自動検出）を JSON で返す: { folders: [{ path, name（note の表示名）, dirName, sources }] }。',
+        description: '登録済みの Fractal Notes フォルダ（VSCode / Cursor / Kiro / VSCodium / Antigravity の globalState と Notes 一覧ファイル、Electron の設定から自動検出）を JSON で返す: { folders: [{ path, name（note の表示名）, dirName, sources }], fractals: [{ path, name, contentHash, notes（並び）, sync（その Fractal の同期の設定 { enabled, target, autoSync, s3Location? } か null）, writable（fractal_notes で書けるか — ~/.fractal の直下だけ）, readOnly?, error?, registeredIn? }] }（fractals = Fractal の一覧 .fractal — ~/.fractal の直下と VS Code 系に登録した一覧）。',
         annotations: { readOnlyHint: true },
-    }, async () => text(await cliText('search', ['--list-folders', '--json'])));
+    }, async () => json(toolListFolders(await cliText('search', ['--list-folders', '--json']))));
 
     reg('fractal_list_notes', {
-        description: 'note（Notes フォルダ = outline.note のあるフォルダ）の一覧と、各 note のツリーの項目（.out / md / キャンバス canvas / 添付 file / 仮想 folder / folderLink）を JSON で返す。folders を渡したらそのフォルダだけを見る（自動検出しない）。返り値: { notes: [{ noteDir, noteTitle, dirName, outlineNotePath, contentHash, counts, items?: [{ id, type: out|md|canvas|file|folder|folderLink, title, folderPath, absPath, exists }] }] }。items は folders / noteName を指定したとき（または includeItems: true）だけ出る。',
+        description: 'note（Notes フォルダ = outline.note のあるフォルダ）の一覧と、各 note のツリーの項目（.out / md / キャンバス canvas / 添付 file / 仮想 folder / folderLink）を JSON で返す。folders を渡したらそのフォルダだけを見る（自動検出しない）。返り値: { notes: [{ noteDir, noteTitle, dirName, outlineNotePath, contentHash, counts, sync: { location（ノートの同期先 — outline.note の s3BucketPath / googleDriveFolder）, established（この PC でその組をもう同期したか — 自動同期はそれからだけ）, fractals（このノートを含む Fractal の一覧と同期の設定）, effective（実効の同期先）}, items?: [{ id, type: out|md|canvas|file|folder|folderLink, title, folderPath, absPath, exists }] }] }。items は folders / noteName を指定したとき（または includeItems: true）だけ出る。同期先・Fractal の同期の設定を変えるのは fractal_notes。',
         inputSchema: {
             folders: PL('Notes フォルダの絶対パス（省略時は登録済みを自動検出）'),
             noteName: TL('note 名（noteTitle かフォルダ名）の部分一致で絞る'),
             includeItems: B('各 note のツリーの項目を出す（既定: folders / noteName 指定時だけ）'),
         },
         annotations: { readOnlyHint: true },
-    }, async (a) => json(await toolListNotes(a, discoverFolders)));
+    }, async (a) => json(await toolListNotes(a, discoverFolders, noteSyncResolver)));
 
     reg('fractal_resolve', {
         description: 'タイトルや本文から対象（note / ツリーの項目 / ノード / page / md の見出し）を特定して、絶対パス・id・contentHash を返す。完全一致が既定（match で prefix / contains）。1 件ならその 1 件を { ok, result } で返し、2 件以上なら isError の AMBIGUOUS で候補（kind / title / id / absPath / パンくず）を返す（ユーザーに選んでもらう）。0 件は NOT_FOUND。kind: note（note の表示名）/ item（outline.note の .out・md・キャンバス・添付・フォルダ）/ page（page ノード。node の本文か page md の H1）/ node（.out のノード。within で .out を指定すると速い）/ heading（within の md の見出し）/ any（既定 = note + item + page）。result の例: { kind: "item", type: "md", title, itemId, noteDir, absPath, contentHash } / { kind: "page", nodeId, outPath, pageMdPath, contentHash }。',
@@ -476,6 +479,9 @@ async function startServer() {
         const { image, ...rest } = r;
         return { content: [...json(rest).content, { type: 'image', data: image.data, mimeType: image.mimeType }] };
     });
+    // spec 20261216-0102-mcp-remaining-parity D2: 一覧・同期の設定 / リンクしたフォルダの中（説明・引数は tools-notes.ts / tools-folder.ts — 一番上も strict）
+    reg('fractal_notes', notesToolDef, async (a) => json(await toolNotes(a)));
+    reg('fractal_folder', folderToolDef, async (a) => json(await toolFolder(a)));
 
     await server.connect(new StdioServerTransport());
 }

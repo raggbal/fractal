@@ -1022,8 +1022,11 @@ test('CRS-AC-4 Clean Unused Files: 削除の経路と同じ書き方の表で、
 test('CRS-AC-4 後始末の正典は完全に消す API を使わない（notes-asset-mover は DOD-24 の除外から外した）', () => {
     const mover = fs.readFileSync(path.join(SRC, 'shared', 'notes-asset-mover.ts'), 'utf8');
     expect(mover).not.toMatch(/\.(rmSync|unlinkSync|rmdirSync)\(/);
-    const handler = fs.readFileSync(path.join(SRC, 'shared', 'notes-message-handler.ts'), 'utf8');
+    // spec 20261216-0102-mcp-remaining-parity D1: linkedfd の後始末（cleanupFvMoveSource）は notes-message-handler から folder-view-ops へ移った
+    // （MCP の fractal_folder も同じ関数）— 見る所を移した先に（確かめることは同じ）
+    const handler = fs.readFileSync(path.join(SRC, 'shared', 'folder-view-ops.ts'), 'utf8');
     // linkedfd の後始末の資産はゴミ箱だけ（完全に消すフォールバックは動かした本体だけ — ADRL-FVR-2）
+    expect(handler.indexOf('async function cleanupFvMoveSource('), 'cleanupFvMoveSource が見つからない').toBeGreaterThan(-1);
     const body = handler.slice(handler.indexOf('async function cleanupFvMoveSource('), handler.indexOf('function htmlOutcomesIncomplete('));
     expect(body).toContain('planSourceCleanup(');
     expect((body.match(/trashSourceBestEffort\(/g) || []).length, '資産に完全に消すフォールバックを使った').toBe(1);

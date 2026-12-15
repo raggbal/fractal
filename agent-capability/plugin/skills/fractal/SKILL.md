@@ -25,6 +25,8 @@ Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）�
 | キャンバスの中身を書く（付箋・テキスト・図形・フレーム・リンクカード・画像 / ファイルのカード・線・重なり順・レイヤー・フレームの見た目・写す・揃える・等間隔）・新しいキャンバス（ツリー・ノード・md に） | `fractal_canvas` |
 | キャンバスに図を描く・整える・確かめる・絵（PNG）で見る（構成図・流れ図・木・シーケンス図など — 並べ方・色・線は Fractal が決める。アイコン集のアイコンも） | `fractal_diagram`（手引き: [references/diagram.md](references/diagram.md)） |
 | .out の Database の列・セル・選択肢・ガントチャート（日付・依存関係・親・担当者・欄）・DB リンク（列を作る・つなぐ・外す） | `fractal_database`（[references/database.md](references/database.md)） |
+| Fractal の一覧（`.fractal`）にノートを足す・外す・並べ替え・一覧を作る・その Fractal の同期の設定・ノートの同期先（S3 のパス / Google Drive を外す） | `fractal_notes`（[references/notes.md](references/notes.md)） |
+| リンクしたフォルダ（ツリーの folderLink の先）の中のフォルダ / md を作る・改名・移動・複製・削除・ツリーへの取り込み | `fractal_folder`（[references/notes.md](references/notes.md)） |
 | 整合性を確かめる（読むだけ） | `fractal_doctor` |
 | **md の本文を書き換える** | **自分の Read / Edit で直接**（下の「md の本文」） |
 
@@ -59,7 +61,8 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 - id（node / page / item）を自分で作る
 - 本文やタイトルの部分一致で勝手に対象を決める（`match: prefix | contains` を使うのは、ユーザーが曖昧な言い方を許したときだけ）
 - `images/` `files/` にファイルを直接置く・消す（HTML も。`fractal_attach` で添付する）
-- Notes フォルダの外に書く（tool は拒否する）
+- Notes フォルダの外に書く（tool は拒否する — 例外はリンクしたフォルダの中（`fractal_folder`）と `~/.fractal` の一覧（`fractal_notes`）だけ）
+- `.fractal` の一覧・outline.note の同期先（`s3BucketPath` / `googleDriveFolder`）を直接書く（`fractal_notes` で。新しい同期先は、この PC で一度手で同期するまで自動では同期しない）
 
 ## よくある依頼の流れ
 

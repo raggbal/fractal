@@ -19,7 +19,43 @@
 import * as path from 'path';
 import { clampAutoSyncDelay } from './sync-auto';
 import { syncLocationString, type NoteSyncLocation } from './note-sync-location';
-import { defaultS3BucketPathFor, fractalS3Location, fractalS3Root, usableNoteName } from './note-sync-layout';
+import { defaultS3BucketPathFor, fractalS3Location, fractalS3Root, normalizeS3BucketSetting, usableNoteName } from './note-sync-layout';
+import type { RegistrySync } from './shared/notes-registry';
+
+// ────────────────────────────────────────────────
+// spec 20261216-0102-mcp-remaining-parity D1・D4: Fractal の同期の設定の確かめ方・変え方（前は fractalSettingsPanel.ts — vscode を import する
+// 画面の host の中。画面の Fractal の設定と MCP の fractal_notes が同じ関数を通る）
+// ────────────────────────────────────────────────
+
+/**
+ * 入力欄の S3 の置き場所（2026-12-15 の改め — `バケット` か `バケット/フォルダ`・確かめは normalizeS3BucketSetting）。空 = 外す（valid — 置き場所が無い）。
+ * location = .fractal に書く形（s3:// と前後の / を外したもの）・root = その Fractal/ の場所（s3://…/Fractal/ — 例に出す）
+ */
+export function s3LocationInput(raw: unknown): { empty: boolean; valid: boolean; location: string; root: string } {
+    const text = typeof raw === 'string' ? raw : '';
+    if (text.trim() === '') { return { empty: true, valid: true, location: '', root: '' }; }
+    const location = normalizeS3BucketSetting(text);
+    const root = location ? fractalS3Root(location) : null;
+    return { empty: false, valid: !!location, location, root: root ? root.uri : '' };
+}
+
+/**
+ * Fractal の設定の画面から来た変更（fractalSettingsSet の patch）を書ける形にする: 有効・自動同期は boolean・同期先は 's3' | 'gdrive'・
+ * S3 の置き場所は s3LocationInput で確かめた形（使えない形は書かない — 欄ごと捨てる。空 = 外す）。知らない欄・形の違う値は捨てる。
+ * 書くのは notes-registry の applyRegistrySyncPatch
+ */
+export function registrySyncPatchFrom(raw: unknown): Partial<RegistrySync> {
+    const p = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const patch: Partial<RegistrySync> = {};
+    if (typeof p.enabled === 'boolean') { patch.enabled = p.enabled; }
+    if (typeof p.autoSync === 'boolean') { patch.autoSync = p.autoSync; }
+    if (p.target === 's3' || p.target === 'gdrive') { patch.target = p.target; }
+    if (typeof p.s3Location === 'string') {
+        const r = s3LocationInput(p.s3Location);
+        if (r.valid) { patch.s3Location = r.location; }
+    }
+    return patch;
+}
 
 /** 全体の同期先の種類 */
 export type SyncTargetKind = 's3' | 'gdrive';

@@ -364,10 +364,12 @@ export async function toolResolve(a: ResolveArgs, discover: Discover): Promise<J
 
 export interface ListNotesArgs { folders?: string[]; noteName?: string[]; includeItems?: boolean }
 
-export async function toolListNotes(a: ListNotesArgs, discover: Discover): Promise<Json> {
+export async function toolListNotes(a: ListNotesArgs, discover: Discover, syncResolver?: (entries: FolderEntry[]) => (noteDir: string) => Json): Promise<Json> {
     // 監査 B-9: folders を渡したら自動検出しない（旧実装は常に全登録フォルダを返していた）
     const explicit = !!a.folders?.length;
     const entries: FolderEntry[] = explicit ? a.folders!.map((f) => ({ path: requireAbs(f, 'folders') })) : await discover();
+    // spec 20261216-0102-mcp-remaining-parity D4 / D7: 各ノートの同期先・Fractal の同期の設定（tools-notes の noteSyncResolver）
+    const syncOf = syncResolver ? syncResolver(entries) : null;
     const names = (a.noteName || []).map((n) => String(n).toLowerCase());
     const includeItems = a.includeItems ?? (explicit || names.length > 0);
     const notes: Json[] = [];
@@ -382,6 +384,7 @@ export async function toolListNotes(a: ListNotesArgs, discover: Discover): Promi
         notes.push({
             noteDir: e.path, noteTitle: s.noteTitle, dirName: path.basename(e.path), outlineNotePath: s.outlineNotePath, contentHash: s.contentHash,
             ...(e.sources ? { sources: e.sources } : {}), counts,
+            ...(syncOf ? { sync: syncOf(e.path) } : {}),
             ...(includeItems ? { items: flat.map((it) => ({ id: it.id, type: it.type, title: it.title, folderPath: it.folderPath.join(' > '), ...(it.absPath ? { absPath: it.absPath, exists: it.exists } : {}) })) } : {}),
         });
     }

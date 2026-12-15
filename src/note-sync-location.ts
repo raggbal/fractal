@@ -101,3 +101,20 @@ export function writeNoteSyncLocation(notePath: string, loc: NoteSyncLocation): 
     }
     if (changed) { writeFileAtomicSync(file, JSON.stringify(o, null, 2)); }
 }
+
+/**
+ * 開いていない note の Google Drive の同期先を外す（spec 20261216-0102-mcp-remaining-parity D4 — 画面の「S3 で同期する」の確かめの後の
+ * gdriveUnlink → NotesFileManager.saveGoogleDriveFolder(null) と同じ欄: googleDriveFolder: null。Drive のファイルは消さない・S3 のパス
+ * s3BucketPath はそのまま — 同期先はそれに戻る）。ほかの欄は触らない。書き方は writeNoteSyncLocation と同じ（今 Drive のフォルダが無ければ
+ * 書かない）。outline.note が無い・読めなければ書かずに throw。返り値 = 書いたか
+ */
+export function unlinkNoteDriveFolder(notePath: string): boolean {
+    const file = path.join(notePath, 'outline.note');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { throw new Error('outline.note is not an object'); }
+    const o = raw as Record<string, unknown>;
+    if (!asNoteDriveFolder(o.googleDriveFolder)) { return false; }
+    o.googleDriveFolder = null;
+    writeFileAtomicSync(file, JSON.stringify(o, null, 2));
+    return true;
+}

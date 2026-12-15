@@ -8,7 +8,10 @@
  *   ときだけ書く（同じ名前を取られていたら上書きしない — レビュー 2）
  * - 書いたものは WriteJournal に記録し、失敗したら戻す（前からあったファイルは書く前の中身へ・この操作が作ったファイル / フォルダは消す・
  *   動かしたものは元の所へ。記録に無いもの — 同じ時に画面・同期が作った・変えたファイル — には触らない。レビュー 1 / 2）
- * - 書き込み先は Notes フォルダ（outline.note のあるフォルダ）の中だけ
+ * - 書き込み先は Notes フォルダ（outline.note のあるフォルダ）の中だけ。spec 20261216-0102-mcp-remaining-parity D3 で 2 つ足した:
+ *   リンクしたフォルダ（note の台帳に登録した folderLink の先）の中（requireLinkedFolderRoot・resolveInLinkedFolder — 画面のフォルダビューに
+ *   出るものだけ: `..`・symlink・隠し（「隠しファイルを表示」でないとき）は断る）と、~/.fractal の直下の一覧 `<名前>.fractal`
+ *   （requireFractalListFile）。それ以外は今どおり断る（OUTSIDE_NOTES）
  * - 書き込みは 1 本ずつ（mutex）
  * - 秘密の置き場（鍵・クラウドの認証・.env）のファイルは note に写さない（fractal_attach・fractal_add の取り込み・fractal_canvas の place の
  *   共通 — secretPathReason。レビュー 11）
@@ -18,6 +21,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
+// spec 20261216-0102-mcp-remaining-parity D3: 足した書ける場所の確かめは画面と同じ正典で（一覧の置き場・フォルダビューに出るもの・実体が中か）
+import { defaultRegistryPath, REGISTRY_EXT } from '../../../src/shared/notes-registry';
+import { readFolderEntriesAt } from '../../../src/shared/folder-view-entries';
+import { safeResolveUnderFolderRoot } from '../../../src/shared/path-safety';
+import { folderLinkPlacementProblem } from '../../../src/shared/linkedfd-boundary';
 
 // READ_ONLY = この版より新しい version のキャンバス（Fractal も読み取り専用で開く）
 export type ErrorCode = 'CONFLICT' | 'AMBIGUOUS' | 'NOT_FOUND' | 'OUTSIDE_NOTES' | 'INVALID' | 'TRASH_UNAVAILABLE' | 'FAILED' | 'READ_ONLY';
@@ -302,11 +310,18 @@ export async function withAtomicWrites<T>(fn: () => Promise<T> | T, journal: Wri
         orig.rmSync(p, options);
         if (prev && !fs.existsSync(a)) { j.removed(a, prev); }
     } as typeof fs.rmSync;
+    // spec 20261216-0102-mcp-remaining-parity: hard link で新しく作るファイル（正典 notes-registry の createRegistryFile — tmp に書いて link）も
+    // 作ったものとして記録する（失敗したら消す。前は記録に無く、作った一覧が戻しで残った）
+    const linkSync = function (existingPath: fs.PathLike, newPath: fs.PathLike): void {
+        if (typeof existingPath !== 'string' || typeof newPath !== 'string') { return orig.linkSync(existingPath, newPath); }
+        orig.linkSync(existingPath, newPath);
+        j.wrote(path.resolve(newPath), null);
+    } as typeof fs.linkSync;
     const put = (o: Partial<Record<keyof typeof orig, unknown>>) => {
         Object.assign(fsCjs, o);
         syncBuiltinESMExports();
     };
-    put({ writeFileSync, renameSync, copyFileSync, mkdirSync, unlinkSync, rmSync });
+    put({ writeFileSync, renameSync, copyFileSync, mkdirSync, unlinkSync, rmSync, linkSync });
     const prevJournal = activeJournal, prevRoots = activeRoots;
     activeJournal = j;
     activeRoots = roots ? roots.map((r) => path.resolve(r)) : null;
@@ -315,7 +330,7 @@ export async function withAtomicWrites<T>(fn: () => Promise<T> | T, journal: Wri
     } finally {
         activeJournal = prevJournal;
         activeRoots = prevRoots;
-        put({ writeFileSync: orig.writeFileSync, renameSync: orig.renameSync, copyFileSync: orig.copyFileSync, mkdirSync: orig.mkdirSync, unlinkSync: orig.unlinkSync, rmSync: orig.rmSync });
+        put({ writeFileSync: orig.writeFileSync, renameSync: orig.renameSync, copyFileSync: orig.copyFileSync, mkdirSync: orig.mkdirSync, unlinkSync: orig.unlinkSync, rmSync: orig.rmSync, linkSync: orig.linkSync });
     }
 }
 
@@ -456,6 +471,150 @@ export function requireDir(p: string, what: string): void {
     let st: fs.Stats;
     try { st = fs.statSync(p); } catch { throw new ToolError('NOT_FOUND', `${what} が見つかりません: ${p}`, { absPath: p }); }
     if (!st.isDirectory()) { throw new ToolError('INVALID', `${what} はフォルダではありません: ${p}`); }
+}
+
+// ─── 書ける場所を足す（spec 20261216-0102-mcp-remaining-parity D3）: ~/.fractal の一覧・リンクしたフォルダの中 ───
+
+/** Fractal の一覧（.fractal）の書ける置き場 = ~/.fractal（Windows は %USERPROFILE%\.fractal — 正典 defaultRegistryPath のフォルダ） */
+export function fractalHomeDir(): string {
+    return path.dirname(defaultRegistryPath());
+}
+
+/**
+ * 書ける Fractal の一覧（.fractal）か: ~/.fractal の直下の `<名前>.fractal`（~/.fractal が symlink ならその先 — 一覧の置き場として使っている所）で、
+ * ふつうのファイル（symlink・フォルダは断る — 書くと symlink をふつうのファイルに置き換える・外へ書く）。ほかの場所の .fractal は読むだけ
+ * （画面の Fractal List に登録してあっても — D3）。mustExist なら無いと NOT_FOUND。返すのは path.resolve したパス
+ */
+export function requireFractalListFile(p: unknown, what: string, opts: { mustExist: boolean }): string {
+    const abs = requireAbs(p, what);
+    if (path.extname(abs).toLowerCase() !== REGISTRY_EXT) {
+        throw new ToolError('INVALID', `${what} は Fractal の一覧（<名前>${REGISTRY_EXT}）の絶対パスにしてください（${abs}）`, { absPath: abs });
+    }
+    const home = fractalHomeDir();
+    if (realOrResolved(path.dirname(abs)) !== realOrResolved(home)) {
+        throw new ToolError('OUTSIDE_NOTES',
+            `${what}（${abs}）は ${home} の直下の一覧ではないので書きません（plugin が書ける Fractal の一覧は ${home} の中のものだけ。ほかの場所の一覧は Fractal の画面で変えてください）`,
+            { absPath: abs, fractalHome: home });
+    }
+    let st: fs.Stats | null;
+    try { st = fs.lstatSync(abs); } catch { st = null; }
+    if (st && st.isSymbolicLink()) {
+        throw new ToolError('OUTSIDE_NOTES', `${what}（${abs}）は symlink なので書きません（書くと symlink がふつうのファイルに置き換わる・先が外かもしれない）`, { absPath: abs });
+    }
+    if (st && !st.isFile()) { throw new ToolError('INVALID', `${what} はファイルではありません: ${abs}`, { absPath: abs }); }
+    if (!st && opts.mustExist) { throw new ToolError('NOT_FOUND', `${what} が見つかりません: ${abs}（fractal_list_folders の fractals で確かめてください）`, { absPath: abs }); }
+    return abs;
+}
+
+/**
+ * note の台帳に登録したリンクしたフォルダの先（folderLink の folderPath）を書ける所にする: 今あるふつうのフォルダ（画面の resolveFolderRoot と
+ * 同じ — 壊れたリンクは NOT_FOUND）で、note のフォルダ自身・祖先・子孫でない（正典 folderLinkPlacementProblem — 画面もリンクに選ばせない
+ * 所。リンクから台帳・.out・md を外から書けてしまう）。返すのは登録したパス（path.resolve）
+ */
+export function requireLinkedFolderRoot(noteDir: string, folderPath: unknown, what: string): string {
+    if (typeof folderPath !== 'string' || !folderPath || !path.isAbsolute(folderPath)) {
+        throw new ToolError('NOT_FOUND', `${what} のリンク先がありません（台帳の folderPath が無い）`, { noteDir });
+    }
+    let st: fs.Stats;
+    try { st = fs.statSync(folderPath); } catch {
+        throw new ToolError('NOT_FOUND', `${what} のリンク先のフォルダが見つかりません（${folderPath} — 壊れたリンク。Fractal の画面で付け直してください）`, { absPath: folderPath });
+    }
+    if (!st.isDirectory()) { throw new ToolError('NOT_FOUND', `${what} のリンク先がフォルダではありません: ${folderPath}`, { absPath: folderPath }); }
+    const problem = folderLinkPlacementProblem(noteDir, folderPath);
+    if (problem) {
+        throw new ToolError('OUTSIDE_NOTES', `${what} のリンク先（${folderPath}）は note のフォルダ${problem === 'self' ? 'そのもの' : problem === 'ancestor' ? 'を含むフォルダ' : problem === 'descendant' ? 'の中' : ''}なので、リンクしたフォルダとしては書きません（${problem}）`,
+            { absPath: folderPath, noteDir, reason: problem });
+    }
+    return path.resolve(folderPath);
+}
+
+/** リンクしたフォルダの中の 1 つの名前（新しく作る・付け直す名前）の確かめ: 1 つの部分・`.` / `..`・区切り・制御文字は不可・255 字まで */
+export function assertEntryName(name: unknown, what: string, opts: { showHidden: boolean }): string {
+    if (typeof name !== 'string' || name.trim() === '') { throw new ToolError('INVALID', `${what} が空です`); }
+    const n = name.trim();
+    if (n.length > 255) { throw new ToolError('INVALID', `${what} は 255 字までです（${n.length} 字）`, { max: 255 }); }
+    // eslint-disable-next-line no-control-regex
+    if (n === '.' || n === '..' || /[/\\\u0000-\u001f\u007f]/.test(n)) {
+        throw new ToolError('INVALID', `${what}（${JSON.stringify(n)}）は 1 つの名前にしてください（/ \\ ・. ・.. ・制御文字は使えません。場所は to / parent で指定）`);
+    }
+    if (n.startsWith('.') && !opts.showHidden) {
+        throw new ToolError('INVALID', `${what}（${n}）は「.」で始まる隠しの名前です。画面のフォルダビューで「隠しファイルを表示」にしていないリンクしたフォルダには作りません（画面に出ないため）`, { name: n });
+    }
+    return n;
+}
+
+/**
+ * リンクしたフォルダ（root）の中の場所を確かめて絶対パスにする（D3 / AC-5）: rel は root からの相対（'/' 区切り。'' = root そのもの）か、
+ * root の中の絶対パス。`..`・`.`・空の部分・\ は断る（root の外は OUTSIDE_NOTES）。途中の部分も含め、画面のフォルダビューに出るもの
+ * （正典 readFolderEntriesAt — symlink はたどらない・隠しは「隠しファイルを表示」のときだけ）でなければ断る（symlink は OUTSIDE_NOTES・隠しは
+ * INVALID・無いものは NOT_FOUND — leafMayBeMissing なら最後の部分は無くてよい）。最後に正典 safeResolveUnderFolderRoot（実体が root の中か）
+ * @returns abs（絶対パス）・rel（'/' 区切り）・kind（'dir' | 'file' | null = まだ無い）
+ */
+export function resolveInLinkedFolder(
+    root: string, ref: unknown, opts: { what: string; showHidden: boolean; allowRoot?: boolean; leafMayBeMissing?: boolean },
+): { abs: string; rel: string; kind: 'dir' | 'file' | null } {
+    if (typeof ref !== 'string') { throw new ToolError('INVALID', `${opts.what} が必要です（リンクしたフォルダからの相対パス — "" はフォルダそのもの）`); }
+    let rel = ref.trim();
+    if (path.isAbsolute(rel)) {
+        const a = path.resolve(rel);
+        const candidates = [path.resolve(root), realOrResolved(root)];
+        const base = candidates.find((r) => a === r || a.startsWith(r + path.sep));
+        if (!base) {
+            throw new ToolError('OUTSIDE_NOTES', `${opts.what}（${a}）はリンクしたフォルダ（${root}）の外です。リンクしたフォルダの中だけを書きます`, { absPath: a, root });
+        }
+        rel = path.relative(base, a).split(path.sep).join('/');
+    }
+    const parts = rel === '' ? [] : rel.split('/');
+    if (parts.some((p) => p === '..')) {
+        throw new ToolError('OUTSIDE_NOTES', `${opts.what}（${ref}）に .. は使えません（リンクしたフォルダの中だけを書きます）`, { ref, root });
+    }
+    if (parts.some((p) => p === '' || p === '.' || p.includes('\\'))) {
+        throw new ToolError('INVALID', `${opts.what}（${ref}）は "a/b.md" の形の相対パスにしてください（空の部分・. ・\\ は使えません）`, { ref });
+    }
+    if (parts.length === 0 && !opts.allowRoot) {
+        throw new ToolError('INVALID', `${opts.what} にリンクしたフォルダそのもの（""）は使えません。中の項目を指定してください`, { ref });
+    }
+    // 画面のフォルダビューに出るものだけ（1 つずつ、親の一覧 = 正典 readFolderEntriesAt にあるか）
+    let curAbs = path.resolve(root);
+    let curRel = '';
+    let kind: 'dir' | 'file' | null = 'dir';
+    for (let i = 0; i < parts.length; i++) {
+        const name = parts[i];
+        const last = i === parts.length - 1;
+        let entries: ReturnType<typeof readFolderEntriesAt>;
+        try { entries = readFolderEntriesAt(curAbs, curRel, opts.showHidden); } catch {
+            throw new ToolError('NOT_FOUND', `${opts.what}: ${curRel || '(リンクしたフォルダ)'} を読めません`, { ref });
+        }
+        const hit = entries.find((e) => e.name === name);
+        const childAbs = path.join(curAbs, name);
+        const childRel = curRel ? `${curRel}/${name}` : name;
+        if (!hit) {
+            let lst: fs.Stats | null;
+            try { lst = fs.lstatSync(childAbs); } catch { lst = null; }
+            if (lst && lst.isSymbolicLink()) {
+                throw new ToolError('OUTSIDE_NOTES', `${opts.what}（${childRel}）は symlink です。リンクしたフォルダの中の symlink はたどらず、扱いません（画面のフォルダビューにも出ません）`, { ref, symlink: childRel });
+            }
+            if (lst && name.startsWith('.') && !opts.showHidden) {
+                throw new ToolError('INVALID', `${opts.what}（${childRel}）は隠しファイルです。画面のフォルダビューで「隠しファイルを表示」にしていないので扱いません`, { ref, hidden: childRel });
+            }
+            if (lst) {
+                throw new ToolError('INVALID', `${opts.what}（${childRel}）はふつうのファイル・フォルダではないので扱いません`, { ref });
+            }
+            if (last && opts.leafMayBeMissing) { kind = null; curAbs = childAbs; curRel = childRel; break; }
+            throw new ToolError('NOT_FOUND', `${opts.what}（${childRel}）がリンクしたフォルダの中にありません`, { ref, root });
+        }
+        if (!last && !hit.isDir) {
+            throw new ToolError('INVALID', `${opts.what}: ${childRel} はフォルダではありません`, { ref });
+        }
+        kind = hit.isDir ? 'dir' : 'file';
+        curAbs = childAbs;
+        curRel = childRel;
+    }
+    const abs = safeResolveUnderFolderRoot(root, curRel);
+    if (!abs) {
+        throw new ToolError('OUTSIDE_NOTES', `${opts.what}（${ref}）の実体がリンクしたフォルダ（${root}）の外です`, { ref, root });
+    }
+    return { abs, rel: curRel, kind };
 }
 
 /** 変更したファイルの { absPath, contentHash } を返す（無くなったファイルは contentHash: null） */

@@ -320,12 +320,15 @@ test.describe('TASK-02 フォルダ複製エンジン', () => {
 
     test('TC-CON-4: 別デバイス移動の中断分岐がエンジンを参照していない（番人）', () => {
         const root = path.join(__dirname, '..', '..', 'src');
-        const handler = fs.readFileSync(path.join(root, 'shared', 'notes-message-handler.ts'), 'utf8');
+        // spec 20261216-0102-mcp-remaining-parity D1: フォルダビューの移動（folderViewMove）は notes-message-handler から folder-view-ops へ
+        // 移った（MCP の fractal_folder も同じ関数）— 見る所を移した先に。中断の分岐そのもの（e.code === 'EXDEV'）の周辺も見る
+        const handler = fs.readFileSync(path.join(root, 'shared', 'folder-view-ops.ts'), 'utf8');
         // EXDEV 中断分岐の周辺に copyFolderRecursive が現れないこと（複製 + 削除の救済への流用禁止）
-        const idx = handler.indexOf('EXDEV');
-        expect(idx).toBeGreaterThan(-1);
-        const around = handler.slice(Math.max(0, idx - 1200), idx + 1200);
-        expect(around.includes('copyFolderRecursive')).toBe(false);
+        for (const idx of [handler.indexOf('EXDEV'), handler.indexOf("e.code === 'EXDEV'")]) {
+            expect(idx).toBeGreaterThan(-1);
+            const around = handler.slice(Math.max(0, idx - 1200), idx + 1200);
+            expect(around.includes('copyFolderRecursive')).toBe(false);
+        }
         // エンジン doc に禁止が明記されている
         const eng = fs.readFileSync(path.join(root, 'shared', 'folder-copy-engine.ts'), 'utf8');
         expect(eng.includes('禁止用途')).toBe(true);

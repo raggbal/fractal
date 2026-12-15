@@ -17,9 +17,10 @@ import { t, getLocale } from './i18n/messages';
 import { getNonce } from './webviewContent';
 import { buildFractalSettingsHtml, type FractalSettingsState, type FractalSettingsTexts } from './fractalSettingsHtml';
 import { registryDisplayName, type RegistrySync } from './shared/notes-registry';
-import { fractalS3Root, normalizeS3BucketSetting } from './note-sync-layout';
+import { fractalS3Root } from './note-sync-layout';
 import { clampAutoSyncDelay } from './sync-auto';
-import { globalS3Setting } from './sync-settings';
+// spec 20261216-0102-mcp-remaining-parity D1: S3 の置き場所の確かめ方・変更の形の正典は sync-settings（MCP の fractal_notes も同じ関数）
+import { globalS3Setting, s3LocationInput, registrySyncPatchFrom } from './sync-settings';
 import type { GoogleDriveAccount } from './gdrive-account';
 
 export const FRACTAL_SETTINGS_VIEW_TYPE = 'fractal.fractalSettings';
@@ -30,17 +31,8 @@ const OPEN_SETTING_KEYS = new Set(['s3AutoSyncDelay', 'googleDrive.clientId']);
 /** 画面を開いたときに focus する欄（S3 にあるノートを開く — 置き場所が無いときの案内から） */
 export type FractalSettingsFocus = 's3Location';
 
-/**
- * 入力欄の S3 の置き場所（2026-12-15 の改め — `バケット` か `バケット/フォルダ`・確かめは normalizeS3BucketSetting）。空 = 外す（valid — 置き場所が無い）。
- * location = .fractal に書く形（s3:// と前後の / を外したもの）・root = その Fractal/ の場所（s3://…/Fractal/ — 例に出す）
- */
-export function s3LocationInput(raw: unknown): { empty: boolean; valid: boolean; location: string; root: string } {
-    const text = typeof raw === 'string' ? raw : '';
-    if (text.trim() === '') { return { empty: true, valid: true, location: '', root: '' }; }
-    const location = normalizeS3BucketSetting(text);
-    const root = location ? fractalS3Root(location) : null;
-    return { empty: false, valid: !!location, location, root: root ? root.uri : '' };
-}
+/** 入力欄の S3 の置き場所の確かめ（正典は sync-settings — 前の import 先を保つため re-export する） */
+export { s3LocationInput };
 
 export interface FractalSettingsDeps {
     folders: {
@@ -245,16 +237,8 @@ export class FractalSettingsPanels implements vscode.Disposable {
                 return;
             }
             case 'fractalSettingsSet': {
-                const p = m.patch && typeof m.patch === 'object' ? m.patch as Record<string, unknown> : {};
-                const patch: Partial<RegistrySync> = {};
-                if (typeof p.enabled === 'boolean') { patch.enabled = p.enabled; }
-                if (typeof p.autoSync === 'boolean') { patch.autoSync = p.autoSync; }
-                if (p.target === 's3' || p.target === 'gdrive') { patch.target = p.target; }
-                // S3 の置き場所（同じ確かめ — 使えない形は書かない。空 = 共通の設定に戻す）
-                if (typeof p.s3Location === 'string') {
-                    const r = s3LocationInput(p.s3Location);
-                    if (r.valid) { patch.s3Location = r.location; }
-                }
+                // 書ける形にする（S3 の置き場所は同じ確かめ — 使えない形は書かない。空 = 外す）— 正典 registrySyncPatchFrom（MCP の fractal_notes も同じ）
+                const patch: Partial<RegistrySync> = registrySyncPatchFrom(m.patch);
                 if (Object.keys(patch).length > 0 && await this.d.folders.setRegistrySync(file, patch)) {
                     // 自動同期の数え方・開いているノートの Tools タブ（実効の値）を出し直す
                     try { this.d.notes.onGlobalSyncChanged(); } catch (e) { console.warn('[Fractal] could not refresh the sync of the notes:', e); }

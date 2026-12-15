@@ -108,17 +108,25 @@ export class RegistryReadOnlyError extends Error {
 }
 
 /**
+ * 読み取り専用の一覧ファイルか（mode に書き込みが無い・書けない — Windows の読み取り専用の属性も）。無いファイルは false。
+ * writeRegistryAtomic が書く前に見る（spec 20261216-0102-mcp-remaining-parity D4: MCP の fractal_list_folders も同じ関数で readOnly を出す）
+ */
+export function isRegistryReadOnly(file: string): boolean {
+    let mode: number;
+    try { mode = fs.statSync(file).mode & 0o7777; } catch { return false; }
+    let writable = true;
+    try { fs.accessSync(file, fs.constants.W_OK); } catch { writable = false; }
+    return !writable || (process.platform !== 'win32' && (mode & 0o222) === 0);
+}
+
+/**
  * tmp に書いて rename（途中で落ちても元のファイルは壊れない）。もうあるファイルは書く前に書けるかを確かめ（読み取り専用なら
  * RegistryReadOnlyError — 置き換えない）、置き換えても mode を変えない（tmp に元の mode を付けてから rename）
  */
 export function writeRegistryAtomic(file: string, doc: NotesRegistryDoc): void {
     let mode: number | undefined;
     try { mode = fs.statSync(file).mode & 0o7777; } catch { mode = undefined; }
-    if (mode !== undefined) {
-        let writable = true;
-        try { fs.accessSync(file, fs.constants.W_OK); } catch { writable = false; }
-        if (!writable || (process.platform !== 'win32' && (mode & 0o222) === 0)) { throw new RegistryReadOnlyError(file); }
-    }
+    if (mode !== undefined && isRegistryReadOnly(file)) { throw new RegistryReadOnlyError(file); }
     const tmp = tmpPathFor(file);
     fs.writeFileSync(tmp, serializeRegistry(doc), 'utf8');
     try {
@@ -187,6 +195,37 @@ export function ensureDefaultRegistry(file: string, notes: string[]): { created:
     return { created: false, added };
 }
 
+// ────────────────────────────────────────────────
+// spec 20261216-0102-mcp-remaining-parity D1: 一覧の notes の変え方（画面 — NotesFolderProvider — と MCP の fractal_notes が同じ関数。
+// どれも updateRegistryNotes の mutate に渡す形 — パスは normalizeNotes と同じ path.resolve 済みのもの）
+// ────────────────────────────────────────────────
+
+/** ノートを末尾に足す（画面の Add Existing Note Folder… / 新しいノート — もうあれば今のまま） */
+export function addRegistryNote(notes: string[], folder: string): string[] {
+    return notes.includes(folder) ? notes : [...notes, folder];
+}
+
+/** ノートを一覧から外す（画面の Remove — フォルダは消さない） */
+export function removeRegistryNote(notes: string[], folder: string): string[] {
+    return notes.filter((p) => p !== folder);
+}
+
+/**
+ * 並べ替え（画面の Notes の一覧のドラッグ & ドロップ）: moving（一覧にあるもの）を target の前へ。target が無い・moving の 1 つなら末尾
+ * （空白へのドロップ・ドラッグ元に重なる）。moving の中の順は一覧の順のまま
+ */
+export function reorderRegistryNotes(current: string[], moving: Iterable<string>, target?: string | null): string[] {
+    const movingSet = new Set(moving);
+    const picked = current.filter((p) => movingSet.has(p));
+    const remaining = current.filter((p) => !movingSet.has(p));
+    let insertIndex = remaining.length;
+    if (target && !movingSet.has(target)) {
+        const i = remaining.indexOf(target);
+        if (i >= 0) { insertIndex = i; }
+    }
+    return [...remaining.slice(0, insertIndex), ...picked, ...remaining.slice(insertIndex)];
+}
+
 /**
  * 一覧ファイルの notes を変更する。書く直前にディスクから読み直して mutate を当てる
  * （別ウィンドウの変更を潰さない）。読めない・壊れている・version が新しいときは書かずに throw。
@@ -250,4 +289,16 @@ export function updateRegistrySync(file: string, mutate: (current: RegistrySync 
     const doc: NotesRegistryDoc = { ...r.doc, sync };
     writeRegistryAtomic(file, doc);
     return doc;
+}
+
+/** sync の欄が無いときの同期の設定（無効・S3・手動 — spec 20261214-1335 D4: 既定は無効・自動同期オフ） */
+export const DEFAULT_REGISTRY_SYNC: Readonly<RegistrySync> = Object.freeze({ enabled: false, target: 's3', autoSync: false });
+
+/**
+ * その Fractal の同期の設定の一部を変える（spec 20261216-0102-mcp-remaining-parity D1・D4 — 画面の Fractal の設定
+ * NotesFolderProvider.setRegistrySync と MCP の fractal_notes が同じ関数）。無い欄は今の値（sync の欄が無ければ DEFAULT_REGISTRY_SYNC）。
+ * s3Location: '' = 外す。書く直前に読み直す・知らない欄を残す・読み取り専用は書かずに throw（updateRegistrySync）
+ */
+export function applyRegistrySyncPatch(file: string, patch: Partial<RegistrySync>): NotesRegistryDoc {
+    return updateRegistrySync(file, (cur) => ({ ...(cur || DEFAULT_REGISTRY_SYNC), ...patch }));
 }

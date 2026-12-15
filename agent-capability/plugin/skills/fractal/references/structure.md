@@ -18,7 +18,7 @@ Fractal は VSCode 拡張 (`imaken.fractal`) と Electron 単体アプリ (`frac
 3. **返り値で次へ**: `nodeId` / `pageId` / `itemId` / `absPath` と、変えたファイルの `changed: [{ absPath, contentHash }]`・作ったファイルの `created`・ゴミ箱へ移した `trashed` が返る。続けて書くときは `changed` の contentHash を次の expectedHash に使える（`dryRun` の返り値の hash は写しの上で書いた後の値なので使わない — 今の値は `fractal_get`）。書く tool は引数の名前も厳しく見る（綴りの違う欄 — `dryrun`・`expected_hash` など — は断る）
 4. **位置**: `position` は画面と同じ。`child`（既定）= 基準ノードの子の**末尾**（基準が無ければルートの末尾）/ `first` = 子の先頭 / `after` / `before` = 兄弟。md の中は `heading`（見出しの文字 = `fractal_get` の `headings[].text`・本文の行どおりの中身（完全一致のとき）か `親 > 子` のパス）と `mdPosition: end | start`
 5. **削除はゴミ箱へ**: `delete` / `unpage` / 別の note への移動は、消した・外した・動かした項目が持っていた page md・画像・添付・subpage のうち、その操作で**新たに**どこからも参照されなくなったものだけを OS のゴミ箱へ移す（前からあった孤児・同じ時にほかで増えた孤児には触らない。別の note への移動は移動先へ写した物だけ。リンク — In-App リンク・canvas のリンクカード — の先は消さない。参照の数え方は UI の Cleanup と同じ正典で、ほかの登録した note（`fractal_list_folders` の一覧）の md・.out・canvas が In-App リンク・`../<note>/…` のパスで使っているものも使用中に数える。images/・files/ が note の外を指す symlink なら、その先の実体は消さない。完全削除はしない。ゴミ箱が使えない環境では `TRASH_UNAVAILABLE` で拒否）。note のどこかが読めない（outline.note・note 直下の .out / canvas・使っている md / HTML、移行していない古い置き方、知らない種類の項目、開いたときに outline.note が空・無かったので作り直した印 `outline.note.rebuilt-…` / 読めなかった台帳の写し `outline.note.unreadable-…` がある、登録簿を読めない）ときは何も自動では消さず、理由を `autoTrashSkipped` で返す。`fractal_tree` の delete / move-to-note で元に残したものは `sourceKeptUnchecked`（数えきれなかった）・`sourceKeptOutside`（実体が note の外）・`sourceTrashFailed`（ゴミ箱へ移せなかった）・`sourceUncheckedReasons` で返る（spec 20261207-1323-cleanup-reference-safety）。`dryRun: true` なら何も書かずに、Notes フォルダの写しで同じ処理をした結果（changed / created / trashed）だけを返す
-6. **書き込みは Notes フォルダ（outline.note のあるフォルダ）の中だけ**: 外を指すパス・`..`・`.out` の imageDir が外、などは `OUTSIDE_NOTES`。書き込みは tmp に書いてから rename（途中で落ちても元のファイルは壊れない。symlink は先の実体へ書く — 画面の保存と同じ。先が Notes フォルダの外の symlink — 外のファイルを指す台帳・.out・md・キャンバス — には書かずに `OUTSIDE_NOTES`）、途中で失敗したらその呼び出しが書いたものを戻す — 前からあったファイル（台帳・.out・md・キャンバス）は書く前の中身へ、作ったファイル・フォルダ（作ったキャンバス・page md・写した画像・添付）は消す（同じ時に画面・同期が作った・変えたファイルには触らない — 書いた後にほかで変わったものは戻さず、error の `rollbackFailed` にパスとわけを返す。OS のゴミ箱へ移したものはゴミ箱に残る）
+6. **書き込みは Notes フォルダ（outline.note のあるフォルダ）の中だけ**（例外は 2 つ: リンクしたフォルダの中 = `fractal_folder`・`~/.fractal` の直下の一覧 = `fractal_notes` — [references/notes.md](notes.md)）: 外を指すパス・`..`・`.out` の imageDir が外、などは `OUTSIDE_NOTES`。書き込みは tmp に書いてから rename（途中で落ちても元のファイルは壊れない。symlink は先の実体へ書く — 画面の保存と同じ。先が Notes フォルダの外の symlink — 外のファイルを指す台帳・.out・md・キャンバス — には書かずに `OUTSIDE_NOTES`）、途中で失敗したらその呼び出しが書いたものを戻す — 前からあったファイル（台帳・.out・md・キャンバス）は書く前の中身へ、作ったファイル・フォルダ（作ったキャンバス・page md・写した画像・添付）は消す（同じ時に画面・同期が作った・変えたファイルには触らない — 書いた後にほかで変わったものは戻さず、error の `rollbackFailed` にパスとわけを返す。OS のゴミ箱へ移したものはゴミ箱に残る）
 7. 中身の処理は拡張機能と同じ関数（src/shared の正典と webview の OutlinerModel）を通るので、tags（#tag）・taskMode の checkbox・page md の H1 同期・📎 添付リンクの書式・ファイル名の安全化は画面と同じになる
 
 エラーは `isError: true` + `{ ok: false, error: { code, message, ... } }`。code: `CONFLICT` / `AMBIGUOUS` / `NOT_FOUND` / `OUTSIDE_NOTES` / `INVALID` / `TRASH_UNAVAILABLE` / `FAILED`。
@@ -81,7 +81,7 @@ Note の一覧の正は **Notes 一覧ファイル**（`<name>.fractal`。初回
 { "version": 1, "notes": ["/Users/you/Desktop/notes", "/Users/you/Desktop/tasks"] }
 ```
 
-`fractal_list_folders` は全 IDE の `notesFolders` と、登録された全一覧ファイルの `notes` を合わせて返す（source は `vscode:<IDE>:<一覧ファイル名>`）。
+`fractal_list_folders` は全 IDE の `notesFolders` と、登録された全一覧ファイルの `notes` を合わせて返す（source は `vscode:<IDE>:<一覧ファイル名>`）。一覧そのもの（`fractals` — 並び・その Fractal の同期の設定 `sync`）も返す。一覧と同期の設定を変えるのは `fractal_notes`（references/notes.md — 書けるのは `~/.fractal` の直下の一覧だけ）。
 
 ### 1c. ユーザーに聞く
 
@@ -159,7 +159,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
   - `ext` 省略 or `"out"` → **Outliner**。`id` = 拡張子を除いた `.out` ファイル名（実体 `<note>/<id>.out`）
   - `ext: "md"` → **独立 md item**（Notes-md）。実体 `<note>/<id>.md`
   - `ext: "canvas"` → **キャンバス**。`id` = 拡張子を除いた `.canvas` ファイル名（実体 `<note>/<id>.canvas`。§6b）
-  - `ext: "file"` → ツリーに置いた添付（実体 `<note>/files/<filename>`）/ `ext: "folder"` → note の外の実フォルダへのリンク（folderLink）
+  - `ext: "file"` → ツリーに置いた添付（実体 `<note>/files/<filename>`）/ `ext: "folder"` → note の外の実フォルダへのリンク（folderLink — 中の操作は `fractal_folder`: references/notes.md）
   - それ以外の `ext`（新しい版の Fractal が足した種類）は **消さない・.out とみなさない**。Fractal は台帳に残してツリーに出さず、MCP は `type: "unknown"`（`fractal_tree` の rename / delete は断る。move はできる）。canvas を知らない古い版（1.4.2 など）は `ext: "canvas"` を台帳から外すので、同じ note を古い版で開かない
 - `noteTitle`（optional）= **Note 全体の表示名**。未設定ならフォルダ名で表示（本体 `resolveNoteLabel` / clipper / skills も同規約）
 - `type: "folder"` は仮想フォルダ（ディスク上のディレクトリではない）

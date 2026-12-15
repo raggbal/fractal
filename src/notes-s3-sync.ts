@@ -20,6 +20,7 @@ import { parseBucketPath } from './outliner-s3-sync-utils';
 import { SYNC_TRASH_DIR, type SyncDirectoryResult } from './sync-engine';
 import { createS3, listObjectsWithEtag, deleteAllUnderPrefix, listCommonPrefixes, prefixHasObjects } from './shared/s3-sdk-client';
 import { defaultSyncBaseRoot, isSyncBaseEstablished } from './sync-base';
+import { s3SyncBaseEstablished } from './sync-established';
 import { S3SyncRemote } from './s3-sync-remote';
 import { fractalS3Prefix, usableNoteName } from './note-sync-layout';
 import {
@@ -112,13 +113,10 @@ function s3Remote(config: S3SyncConfig, deps: S3SyncDeps, creds: AwsSettings): S
 }
 
 /**
- * その note・S3 の場所の同期の基準が、一度最後まで同期したもの（established）か。読むだけ（lock を取らない）。spec 20261211-1506-s3-auto-sync
- * （2026-12-11 のレビュー）: 自動同期はこれが無いと走らない（最初の同期はボタン — 基準が無い同期は newer-wins で写す）
+ * その note・S3 の場所の同期の基準が、一度最後まで同期したもの（established）か。正典は sync-established（spec 20261216-0102-mcp-remaining-parity
+ * D4 — MCP も同じ関数。S3 の SDK を import しない所へ移した）。前の import 先を保つため re-export する
  */
-export function s3SyncBaseEstablished(notePath: string, bucketPath: string, root: string = defaultSyncBaseRoot()): boolean {
-    const { bucket, prefix } = parseBucketPath(bucketPath);
-    return !!bucket && isSyncBaseEstablished(root, notePath, bucket, prefix);
-}
+export { s3SyncBaseEstablished };
 
 /**
  * spec 20261214-0000-gdrive-sync D7: S3 の置き場所（その Fractal の sync.s3Location）の `Fractal/` の下のノートの名前（S3 の「フォルダ」— `<rootPrefix>Fractal/<名前>/`。名前の順）。

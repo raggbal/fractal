@@ -11,6 +11,7 @@ import { GDriveSyncRemote, GDriveFolderMissingError, GDRIVE_LOCATION_PREFIX } fr
 import { DriveApiError, DriveNetworkError, type DriveApi } from './gdrive-api';
 import { GoogleAuthExpiredError } from './gdrive-oauth';
 import { defaultSyncBaseRoot, isSyncBaseEstablished } from './sync-base';
+import { gdriveSyncBaseEstablished } from './sync-established';
 import {
     syncNoteWithRemote,
     remoteDeleteAndUploadNote,
@@ -70,10 +71,11 @@ export class GDriveUnavailableError extends Error {
     }
 }
 
-/** その note・Drive のフォルダの同期の基準が一度最後まで同期したものか（読むだけ — 自動同期はこれが無いと走らない） */
-export function gdriveSyncBaseEstablished(notePath: string, folderId: string, root: string = defaultSyncBaseRoot()): boolean {
-    return !!folderId && isSyncBaseEstablished(root, notePath, GDRIVE_LOCATION_PREFIX + folderId, '');
-}
+/**
+ * その note・Drive のフォルダの同期の基準が一度最後まで同期したものか（読むだけ — 自動同期はこれが無いと走らない）。正典は sync-established
+ * （spec 20261216-0102-mcp-remaining-parity D4 — MCP も同じ関数）。前の import 先を保つため re-export する
+ */
+export { gdriveSyncBaseEstablished };
 
 function fill(template: string, vars: Record<string, string>): string {
     let s = template;

@@ -85,3 +85,11 @@ export const REBUILT_LEDGER_PREFIX = 'outline.note.rebuilt-';
 export function isRebuiltLedgerMarker(name: string): boolean {
     return typeof name === 'string' && name.startsWith(REBUILT_LEDGER_PREFIX);
 }
+
+/**
+ * canvas のパスか（拡張子だけ。台帳の検査は NotesFileManager.isRegisteredCanvasPath）。spec 20261216-0102-mcp-remaining-parity D1: 前は
+ * notes-message-handler にあった（re-export で前の import 先も保つ）— folder-view-ops（リンクしたフォルダの取り込み）と画面が同じ関数を使う
+ */
+export function isCanvasFilePath(filePath: unknown): boolean {
+    return typeof filePath === 'string' && /\.canvas$/i.test(filePath);
+}

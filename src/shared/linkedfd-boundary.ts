@@ -66,6 +66,28 @@ export function linkedfdRootOf(roots: string[], absPath: string): string | null 
 }
 
 /**
+ * FR-FLV-01/04 (ADRL-0072): フォルダを folder link にできるか — realpath で正規化して、note のフォルダ（mainFolder）自身・祖先・子孫は
+ * 断る（symlink 経由も realpath で捕まえる）。フォルダでない・読めないは 'invalid'。できれば null。
+ * spec 20261216-0102-mcp-remaining-parity D3: NotesFileManager.guardFolderSelection（画面の追加・付け替え）と MCP の fractal_folder
+ * （登録してあるリンクの先を書ける所にする前の確かめ）が同じ関数を使う。既存の folder link との重複は guardFolderSelection が見る（台帳が要る）
+ */
+export function folderLinkPlacementProblem(mainFolderPath: string, selectedPath: string): 'invalid' | 'self' | 'ancestor' | 'descendant' | null {
+    let real: string;
+    let mainReal: string;
+    try {
+        real = fs.realpathSync(selectedPath);
+        if (!fs.statSync(real).isDirectory()) { return 'invalid'; }
+        mainReal = fs.realpathSync(mainFolderPath);
+    } catch {
+        return 'invalid';
+    }
+    if (real === mainReal) { return 'self'; }
+    if (mainReal.startsWith(real + path.sep)) { return 'ancestor'; }
+    if (real.startsWith(mainReal + path.sep)) { return 'descendant'; }
+    return null;
+}
+
+/**
  * src と dst が同じ側か（同じ linkedfd の中どうし / どちらも Fractal 側）。違えば境界をまたぐ。
  * dst が分からない（空）ときは**またぐ扱い**（安全側 = 元を消さない）。
  */

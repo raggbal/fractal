@@ -16,6 +16,7 @@ import { DocBacklinksResolver, BacklinkRef } from './doc-backlinks';
 // spec 20261201-1713-canvas AC-5（前方互換）: この版が知っている項目の種類の正典（知らない種類は消さない・出さない・開かない）
 import { isKnownTreeFileExt, isMainPaneDocExt, UNREADABLE_LEDGER_PREFIX, REBUILT_LEDGER_PREFIX } from './tree-item-kinds';
 import { writeFileAtomicSync } from './atomic-write';
+import { folderLinkPlacementProblem } from './linkedfd-boundary';
 // spec 20261208-1235-canvas-as-attachment: md・ノードのキャンバスの正典（持ち物の印・作る・運ぶ）と、持っているかの数え方（D1）
 import {
     markAttachedCanvas, isMarkedAttachedCanvas, unmarkAttachedCanvas, createAttachedCanvasFileAt, extractCanvasLinks, resolveCanvasLinkFromMd,
@@ -660,18 +661,11 @@ export class NotesFileManager {
      * @param excludeItemId 再指定（relink）時に重複判定から除外する自 item id
      */
     guardFolderSelection(selectedPath: string, excludeItemId?: string): { ok: boolean; reason?: 'invalid' | 'self' | 'ancestor' | 'descendant' | 'duplicate' } {
+        // 自身・祖先・子孫（正典 folderLinkPlacementProblem — spec 20261216-0102 D3: MCP の fractal_folder も同じ関数で確かめる）
+        const problem = folderLinkPlacementProblem(this.mainFolderPath, selectedPath);
+        if (problem) { return { ok: false, reason: problem }; }
         let real: string;
-        let mainReal: string;
-        try {
-            real = fs.realpathSync(selectedPath);
-            if (!fs.statSync(real).isDirectory()) { return { ok: false, reason: 'invalid' }; }
-            mainReal = fs.realpathSync(this.mainFolderPath);
-        } catch {
-            return { ok: false, reason: 'invalid' };
-        }
-        if (real === mainReal) { return { ok: false, reason: 'self' }; }
-        if (mainReal.startsWith(real + path.sep)) { return { ok: false, reason: 'ancestor' }; }
-        if (real.startsWith(mainReal + path.sep)) { return { ok: false, reason: 'descendant' }; }
+        try { real = fs.realpathSync(selectedPath); } catch { return { ok: false, reason: 'invalid' }; }
         // 重複（realpath 比較 — symlink 経由の同一実体も弾く）
         for (const [itemId, item] of Object.entries(this.getStructure().items)) {
             if (excludeItemId && itemId === excludeItemId) { continue; }
