@@ -495,10 +495,10 @@ test.describe('MRP-AC-1 fractal_outliner の設定は、本物の画面で同じ
             expect(norm(readJson(on.out), TASK_IDS), `${scope} OFF`).toEqual(norm(await screenSaved(page), TASK_IDS));
             expect((await calls(page))['model.disableTaskMode']).toBe(1);
         }
-        // もう ON で別の範囲 = 画面で OFF → ON（scope）にし直すのと同じ。scope を省くと前の範囲（ポップアップの既定）
-        const re = await viaOutliner(taskData(), [{ op: 'task-mode', on: true, scope: 'top' }, { op: 'task-mode', on: true, scope: 'all' }]);
+        // 範囲を変えるのは OFF → ON（画面も ON のままでは範囲を変えられない — もう ON で別の範囲は INVALID: MRP-AC-7 の task-mode の 1 本）。
+        // scope を省くと前の範囲（ポップアップの既定）
         const two = await viaOutliner(taskData(), [{ op: 'task-mode', on: true, scope: 'top' }, { op: 'task-mode', on: false }, { op: 'task-mode', on: true, scope: 'all' }]);
-        expect(norm(re.saved, TASK_IDS)).toEqual(norm(two.saved, TASK_IDS));
+        expect(two.res.results[2]).toMatchObject({ taskMode: true, taskScope: 'all' });
         const def = await viaOutliner({ ...taskData(), taskScope: 'all' }, [{ op: 'task-mode', on: true }]);
         expect(def.res.results[0].taskScope).toBe('all');
     });
@@ -787,6 +787,88 @@ test.describe('MRP-AC-7 書き込みの決まり（fractal_canvas と同じ）�
         expect(m2.mindmap).toEqual({ fill: '#ffd1d1', shape: 'none' });
         expect(g.nodes.find((n: any) => n.id === 'm1').mindmap).toBeUndefined();
         expect(g.taskMode).toBe(false);
+    });
+
+    // 見直し 2（2026-12-16）: もう ON のときに違う範囲の task-mode は、前は中で OFF → ON をまとめてして完了の印を消していた（top → all で完了
+    // だったルートが未完了に・all → top で全部の完了が消えた）。落ちることの確かめ方（2026-12-16 に外して回した）: tools-outliner.ts の
+    // 「もう ON で違う範囲は INVALID」を前の OFF → ON に戻す → 落ちる
+    test('MRP-AC-7 task-mode: もう ON のときに違う範囲は INVALID（先に on:false）— 何も書かず、完了の印は消えない。説明にもある', async () => {
+        const T = (id: string, parentId: string | null, children: string[], text: string, checked: boolean) => N(id, parentId, children, text, { checked });
+        const data = (scope: 'top' | 'all') => ({
+            version: 1, title: 'Tasks', rootIds: ['a', 'b'], taskMode: true, taskScope: scope, taskFilter: 'all',
+            nodes: { a: T('a', null, ['a1', 'a2'], 'プロジェクト', false), a1: T('a1', 'a', [], '済んだ子 1', true), a2: T('a2', 'a', [], '済んだ子 2', true), b: T('b', null, [], '済んだ親', true) },
+        });
+        const checks = (d: any) => ['a', 'a1', 'a2', 'b'].map((id) => d.nodes[id].checked);
+        for (const [from, to] of [['all', 'top'], ['top', 'all']] as const) {
+            const { out } = mkNote(`rescope-${from}`, data(from));
+            const g = await ok('fractal_get', { path: out });
+            const e = await fail('fractal_outliner', { note: out, expectedHash: g.contentHash, ops: [{ op: 'task-mode', on: true, scope: to }] });
+            expect(e.code, `${from} → ${to}`).toBe('INVALID');
+            expect(e.message, `${from} → ${to}`).toContain('先に on:false');
+            expect(hashOf(out), `${from} → ${to}: 何も書かない`).toBe(g.contentHash);
+            expect(checks(readJson(out)), `${from} → ${to}: 完了の印はそのまま`).toEqual([false, true, true, true]);
+            // 同じ範囲（scope を省く = 今の範囲）は何もしない
+            const same = await ok('fractal_outliner', { note: out, expectedHash: g.contentHash, ops: [{ op: 'task-mode', on: true }] });
+            expect(same.results[0].note).toContain('もうタスクモード');
+            expect(checks(readJson(out))).toEqual([false, true, true, true]);
+            // はっきり OFF → ON は通る（画面の OFF → ON と同じ — OFF が今の範囲の checkbox を外す）
+            const g2 = await ok('fractal_get', { path: out });
+            const re = await ok('fractal_outliner', { note: out, expectedHash: g2.contentHash, ops: [{ op: 'task-mode', on: false }, { op: 'task-mode', on: true, scope: to }] });
+            expect(re.results[1]).toMatchObject({ taskMode: true, taskScope: to });
+        }
+        const ol = (await c.request('tools/list')).result.tools.find((t: any) => t.name === 'fractal_outliner');
+        expect(ol.description).toContain('先に on:false');
+        const ref = fs.readFileSync(path.join(ROOT, 'agent-capability', 'plugin', 'skills', 'fractal', 'references', 'outliner.md'), 'utf8');
+        expect(ref).toContain('先に on:false');
+    });
+
+    // 見直し 3（2026-12-16）: 前は文字が空のページのノードへの paste（置き換え）・実体を持つノードの merge で、外れた page md を本文ごと
+    // ゴミ箱へ移していた（画面は残して Clean Unused Files に任せる）。落ちることの確かめ方（2026-12-16 に外して回した）: tools-modify-ops.ts の
+    // refuseIfOwnsAssets を外す（前の releaseNode に戻す）→ 落ちる
+    test('MRP-AC-7 paste の置き換え・merge は、ページ・画像・添付・キャンバスを持つノードでは断る（何も書かず、ゴミ箱へも移さない）。説明にもある', async () => {
+        const pid = '11111111-2222-4333-8444-555555555555';
+        const data = {
+            version: 1, title: 'Plan', rootIds: ['a', 'p', 'im', 'f', 'cv', 'x'], ...FLAT,
+            nodes: {
+                a: N('a', null, [], 'A'),
+                p: N('p', null, [], '', { isPage: true, pageId: pid }),
+                im: N('im', null, [], '', { images: ['images/pic.png'] }),
+                f: N('f', null, [], 'doc.pdf', { filePath: 'files/doc.pdf' }),
+                cv: N('cv', null, [], '', { canvasId: 'cv1' }),
+                x: N('x', null, [], ''),
+            },
+        };
+        const { dir, out } = mkNote('assets', data, {
+            [`${pid}.md`]: '# \n\n長い本文（ユーザーが書いたページの中身）\n',
+            'images/pic.png': Buffer.from('89504e470d0a1a0a', 'hex'),
+            'files/doc.pdf': '%PDF-1.4 x',
+            'cv1.canvas': JSON.stringify({ version: 1, id: 'cv1', title: 'board', attachment: true, items: [], edges: [] }),
+        });
+        const assets = () => [`${pid}.md`, 'images/pic.png', 'files/doc.pdf', 'cv1.canvas'].map((r) => fs.existsSync(path.join(dir, r)));
+        const g = await ok('fractal_get', { path: out });
+        const cases: Array<[string, string, string]> = [
+            ['paste', 'p', 'ページ'], ['paste', 'im', '画像'], ['paste', 'cv', 'キャンバス'],
+            ['merge', 'p', 'ページ'], ['merge', 'f', '添付'], ['merge', 'cv', 'キャンバス'],
+        ];
+        for (const [op, target, kind] of cases) {
+            const e = await fail('fractal_modify', { note: out, target, op, ...(op === 'paste' ? { text: '- x\n- y' } : {}), expectedHash: g.contentHash });
+            expect(e.code, `${op} ${target}`).toBe('INVALID');
+            expect(String(e.owns), `${op} ${target}`).toContain(kind);
+            expect(e.message, `${op} ${target}`).toContain('delete');
+            expect(hashOf(out), `${op} ${target}: 何も書かない`).toBe(g.contentHash);
+        }
+        expect(assets(), '実体はどれも残る（ゴミ箱へ移さない）').toEqual([true, true, true, true]);
+        // 実体の無い空のノードは今までどおり置き換える・文字のある添付のノードへは直後に貼る（置き換えない）
+        const r1 = await ok('fractal_modify', { note: out, target: 'x', op: 'paste', text: '- x', expectedHash: g.contentHash });
+        expect(r1.replacedNodeId).toBe('x');
+        const r2 = await ok('fractal_modify', { note: out, target: 'f', op: 'paste', text: '- y', expectedHash: r1.contentHash });
+        expect(r2.replacedNodeId).toBeUndefined();
+        expect(readJson(out).nodes.f.filePath).toBe('files/doc.pdf');
+        expect(assets()).toEqual([true, true, true, true]);
+        const mod = (await c.request('tools/list')).result.tools.find((t: any) => t.name === 'fractal_modify');
+        expect(mod.description).toContain('merge と、空のノードを置き換える paste は');
+        const ref = fs.readFileSync(path.join(ROOT, 'agent-capability', 'plugin', 'skills', 'fractal', 'references', 'outliner.md'), 'utf8');
+        expect(ref).toContain('`merge` と、空のノードを置き換える `paste` は');
     });
 
     test('MRP-AC-7 説明: tool の説明・SKILL.md・structure.md・references/outliner.md に新しい op と例があり、「次回に回した」が残らない', async () => {

@@ -136,6 +136,56 @@ async function bootNotes(page: Page, data: any) {
     await pump();
     return { fm, outPath, pump, flushToDisk, sendPendingSync, hostSeesExternal };
 }
+/**
+ * VS Code の .out のエディタの host（本物の outlinerProvider の reconcileOutExternal）を vscode の mock で読む（下の「VS Code の .out の
+ * エディタ」の 1 本と同じ組み方）。文書の中身は state.docContent・保存は disk へ書く。reconcile() = AI が書いた disk を host が見つけた
+ * （照合 → 画面への知らせを返す）
+ */
+function loadVsCodeHost(outPath: string, original: string): { state: { docContent: string }; reconcile(): Promise<any[]> } {
+    const state = { docContent: original };
+    const vscodeNs: any = {
+        workspace: {
+            getConfiguration: () => ({ get: (_k: string, d: any) => d }),
+            fs: { readFile: async (uri: any) => fs.readFileSync(uri.fsPath) },
+            applyEdit: async (edit: any) => { if (edit._content !== null) { state.docContent = edit._content; } return true; },
+            onDidChangeTextDocument: () => ({ dispose: () => {} }),
+            createFileSystemWatcher: () => ({ onDidChange: () => ({ dispose: () => {} }), dispose: () => {} }),
+        },
+        Uri: { file: (p: string) => ({ fsPath: p }), joinPath: () => ({}) },
+        Range: class { constructor(..._a: any[]) { /* noop */ } },
+        WorkspaceEdit: class { _content: string | null = null; replace(_u: any, _r: any, s: string) { this._content = s; } },
+        RelativePattern: class { constructor(_b: any, _p: string) { /* noop */ } },
+        commands: { executeCommand: () => {} }, window: { showErrorMessage: () => {}, showInformationMessage: () => {} },
+        env: {}, ViewColumn: {}, EventEmitter: class {},
+    };
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const Module = require('module'); const o = Module._load;
+    Module._load = function (r: string) {
+        if (r === 'vscode') { return vscodeNs; }
+        // eslint-disable-next-line prefer-rest-params
+        return o.apply(this, arguments as any);
+    };
+    const purge = () => Object.keys(require.cache).filter((k) => k.includes(`${path.sep}src${path.sep}`) && !k.includes('notes-file-manager') && !k.includes('notes-message-handler')).forEach((k) => { delete require.cache[k]; });
+    let provider: any;
+    try { purge(); provider = require('../../src/outlinerProvider'); } finally { Module._load = o; purge(); }
+    const inst = new provider.OutlinerProvider({} as any);
+    const doc = {
+        uri: { fsPath: outPath, toString: () => `file://${outPath}` },
+        getText: () => state.docContent,
+        positionAt: () => ({ line: 0, character: 0 }),
+        lineCount: 1,
+        save: async () => { fs.writeFileSync(outPath, state.docContent); return true; },
+    };
+    const reconcileState: any = { diskBase: original, seq: 0 };
+    return {
+        state,
+        async reconcile(): Promise<any[]> {
+            const posted: any[] = [];
+            await inst.reconcileOutExternal(doc, { webview: { postMessage: (m: any) => { posted.push(m); return Promise.resolve(true); } } }, () => { /* noop */ }, reconcileState);
+            return posted;
+        },
+    };
+}
 async function typeAtEnd(page: Page, id: string, text: string): Promise<void> {
     await page.locator(`.outliner-node[data-id="${id}"] .outliner-text`).first().click();
     await page.keyboard.press('End');
@@ -232,6 +282,74 @@ test.describe('MRP-AC-6 開いている画面に AI が fractal_outliner / fract
         expect(disk2.mindmap.layout).toBe('left');
     });
 
+    // 見直し 1（2026-12-16）: Mindmap のノードの入力欄は確定（Enter）まで model に書かない。前は外の変更を待たせず、描き直し（innerHTML = ''）で
+    // 入力欄ごと打った文字が消えた。落ちることの確かめ方（2026-12-16 に外して回した）: outliner.js の applyQueuedExternalUpdate の
+    // takeActiveEdit を外す → 打った文字が消えて落ちる。mindmap-interactions.js の input の markEditing を外す → 「入力中は当てない」で落ちる。
+    // resumeEdit を外す → 「編集に戻る」で落ちる。caret の位置（setCaretOffset）を外す → R が末尾に付いて落ちる。IME の変換中の待ち
+    // （isComposingEdit）を外す → 「変換中は当てない」で落ちる
+    test('MRP-AC-6 Notes の Mindmap: ノードに打っている途中（Enter の前）に AI が書いても打った文字は消えない — 入力中は待たせ、当てる前に打った文字を model へ確定させて混ぜ、同じノードの編集（caret の位置）に戻る。IME の変換中も待つ', async ({ page }) => {
+        const ui = await bootNotes(page, { ...planData(), viewMode: 'mindmap' });
+        await expect.poll(() => page.evaluate(() => (window as any).Outliner.getViewMode())).toBe('mindmap');
+        await page.waitForTimeout(300);
+        const editState = (id: string) => page.evaluate((nid) => {
+            const t = document.querySelector(`.mindmap-node-text[data-node-id="${nid}"]`) as HTMLElement | null;
+            return t ? { editing: t.classList.contains('is-editing'), text: t.textContent, focused: document.activeElement === t } : null;
+        }, id);
+        const groupsOf = (d: any) => ((d.mindmap && d.mindmap.groups) || []).map((x: any) => x.label);
+        const fillOf = (d: any, id: string) => ((d.nodes[id] && d.nodes[id].mindmap) || {}).fill;
+        // 1) Alpha を選んでそのまま打つ（入力欄の中だけ — model はまだ Alpha）。caret を 3 つ戻して Q
+        await page.locator('.mindmap-node[data-node-id="a"] .mindmap-node-box').first().click();
+        await page.keyboard.press('End');
+        await page.keyboard.type('ZZZ');
+        for (let i = 0; i < 3; i++) { await page.keyboard.press('ArrowLeft'); }
+        await page.keyboard.type('Q');
+        expect(await editState('a')).toEqual({ editing: true, text: 'AlphaQZZZ', focused: true });
+        expect((await model(page)).nodes.a.text).toBe('Alpha');
+        const g0 = await ok('fractal_get', { path: ui.outPath });
+        await ok('fractal_outliner', { note: ui.outPath, expectedHash: g0.contentHash, ops: [{ op: 'add-group', nodes: ['Charlie'], label: 'AI' }] });
+        await ui.hostSeesExternal();
+        // 入力中（最後の入力から 1.5 秒）は当てない: 入力欄はそのまま・AI のグループはまだ画面に出ない
+        expect(await editState('a'), '入力中は当てない').toEqual({ editing: true, text: 'AlphaQZZZ', focused: true });
+        expect(groupsOf(await model(page)), '入力中は当てない').toEqual([]);
+        // 待ちが明けたら: 打った文字を model に確定させて混ぜる（AI のグループも）。同じノードの編集に戻る（caret は Q の後ろ）
+        await expect.poll(async () => groupsOf(await model(page)), { timeout: 8000 }).toEqual(['AI']);
+        expect((await model(page)).nodes.a.text, '打った文字').toBe('AlphaQZZZ');
+        expect(await editState('a'), '編集に戻る').toEqual({ editing: true, text: 'AlphaQZZZ', focused: true });
+        await page.keyboard.type('R');
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await model(page)).nodes.a.text, { message: 'caret は打っていた所' }).toBe('AlphaQRZZZ');
+        let disk = await ui.flushToDisk();
+        expect(disk.nodes.a.text, 'disk: 画面で打った文字').toBe('AlphaQRZZZ');
+        expect(groupsOf(disk), 'disk: AI のグループ').toEqual(['AI']);
+        // 2) 打つのを止めて（1.5 秒より後に）AI が書く: すぐ当てるが、打った文字は確定させてから混ぜる
+        await page.locator('.mindmap-node[data-node-id="b"] .mindmap-node-box').first().click();
+        await page.keyboard.press('End');
+        await page.keyboard.type('!!');
+        await page.waitForTimeout(1700);
+        const g1 = await ok('fractal_get', { path: ui.outPath });
+        await ok('fractal_outliner', { note: ui.outPath, expectedHash: g1.contentHash, ops: [{ op: 'node-style', nodes: ['Delta'], fill: '#c2e8ff' }] });
+        await ui.hostSeesExternal();
+        await expect.poll(async () => fillOf(await model(page), 'd'), { timeout: 8000 }).toBe('#c2e8ff');
+        expect((await model(page)).nodes.b.text).toBe('Bravo!!');
+        expect(await editState('b')).toEqual({ editing: true, text: 'Bravo!!', focused: true });
+        // 3) IME の変換中は当てない（描き直さない）。変換を確定してから当てる
+        await page.evaluate(() => { document.querySelector('.mindmap-node-text[data-node-id="b"]')!.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); });
+        const g2 = await ok('fractal_get', { path: ui.outPath });
+        await ok('fractal_outliner', { note: ui.outPath, expectedHash: g2.contentHash, ops: [{ op: 'node-style', nodes: ['e'], fill: '#ffd1d1' }] });
+        await ui.hostSeesExternal();
+        await page.waitForTimeout(2500);
+        await ui.pump();
+        expect(fillOf(await model(page), 'e'), '変換中は当てない').toBeUndefined();
+        expect(await editState('b'), '変換中は当てない').toEqual({ editing: true, text: 'Bravo!!', focused: true });
+        await page.evaluate(() => { document.querySelector('.mindmap-node-text[data-node-id="b"]')!.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })); });
+        await expect.poll(async () => fillOf(await model(page), 'e'), { timeout: 8000 }).toBe('#ffd1d1');
+        expect(await editState('b')).toEqual({ editing: true, text: 'Bravo!!', focused: true });
+        await page.keyboard.press('Enter');
+        disk = await ui.flushToDisk();
+        expect([disk.nodes.a.text, disk.nodes.b.text], 'disk: 画面で打った文字').toEqual(['AlphaQRZZZ', 'Bravo!!']);
+        expect([groupsOf(disk), fillOf(disk, 'd'), fillOf(disk, 'e')], 'disk: AI の書き込み').toEqual([['AI'], '#c2e8ff', '#ffd1d1']);
+    });
+
     test('MRP-AC-6 VS Code の .out のエディタ: 外の変更の照合が 3-way なら、画面の未送信の編集と AI の fractal_outliner の書き込みが両方残る', async ({ page }) => {
         // outlinerProvider の reconcileOutExternal が基準（state）を受ける 3-way の形か・VS Code の画面に external-merge.js が入っているか
         // （spec 20261215-2351 の 2 回目の担当の直し — commit 570d602。このブランチの元 97663d5 には無い）
@@ -313,5 +431,47 @@ test.describe('MRP-AC-6 開いている画面に AI が fractal_outliner / fract
         expect(d.nodes.b.text).toBe('Bravo more');
         expect(d.pinnedTags).toEqual(['#ai']);
         expect(d.mindmap.groups.map((x: any) => x.label)).toEqual(['AI']);
+    });
+
+    // 見直し 1（2026-12-16）: 同じ形を VS Code の .out のエディタの入口でも（L-20261216-outliner-editor-external-drops-unsaved — 入口ごとに置く）。
+    // 落ちることの確かめ方は Notes の Mindmap の 1 本と同じ（takeActiveEdit を外す → 打った文字が消えて落ちる）
+    test('MRP-AC-6 VS Code の .out のエディタの Mindmap: ノードに打っている途中（Enter の前）に AI が書いても打った文字は消えない — 待ちが明けたら打った文字を確定させて混ぜ、編集に戻る', async ({ page }) => {
+        await page.goto('/standalone-outliner.html');
+        await page.waitForFunction(() => (window as any).__testApi?.ready);
+        const note = fs.realpathSync(fs.mkdtempSync(path.join(tmpRoot, 'vsc-mm-')));
+        const outPath = path.join(note, 'plan.out');
+        const data = { ...planData(), viewMode: 'mindmap' };
+        const original = JSON.stringify(data, null, 2);
+        fs.writeFileSync(outPath, original);
+        fs.writeFileSync(path.join(note, 'outline.note'), JSON.stringify({ version: 1, noteTitle: 'vsc', rootIds: ['plan'], items: { plan: { type: 'file', id: 'plan', title: 'Plan' } } }, null, 2));
+        const vsc = loadVsCodeHost(outPath, original);
+        await page.evaluate(({ d, k }) => { (window as any).__testApi.initOutliner(d, k); }, { d: data, k: outPath });
+        await expect.poll(() => page.evaluate(() => (window as any).Outliner.getViewMode())).toBe('mindmap');
+        await page.waitForTimeout(300);
+        const editState = () => page.evaluate(() => {
+            const t = document.querySelector('.mindmap-node-text[data-node-id="a"]') as HTMLElement | null;
+            return t ? { editing: t.classList.contains('is-editing'), text: t.textContent, focused: document.activeElement === t } : null;
+        });
+        const groupsOf = (d: any) => ((d.mindmap && d.mindmap.groups) || []).map((x: any) => x.label);
+        await page.locator('.mindmap-node[data-node-id="a"] .mindmap-node-box').first().click();
+        await page.keyboard.press('End');
+        await page.keyboard.type('ZZZ');
+        expect(await editState()).toEqual({ editing: true, text: 'AlphaZZZ', focused: true });
+        const g0 = await ok('fractal_get', { path: outPath });
+        await ok('fractal_outliner', { note: outPath, expectedHash: g0.contentHash, ops: [{ op: 'add-group', nodes: ['Charlie'], label: 'AI' }] });
+        const up = (await vsc.reconcile()).find((m) => m.type === 'updateData');
+        expect(up && up.externalBase, 'host は基準付きで知らせる').toBeTruthy();
+        await page.evaluate((m) => (window as any).__hostMessageHandler(m), up);
+        expect(await editState(), '入力中は当てない').toEqual({ editing: true, text: 'AlphaZZZ', focused: true });
+        await expect.poll(async () => groupsOf(await model(page)), { timeout: 8000 }).toEqual(['AI']);
+        expect((await model(page)).nodes.a.text, '打った文字').toBe('AlphaZZZ');
+        expect(await editState(), '編集に戻る').toEqual({ editing: true, text: 'AlphaZZZ', focused: true });
+        // 画面は混ぜた中身を送る（host が文書に書く — 打った文字も AI のグループも）
+        const lastSync = await page.evaluate(() => { const ms = (window as any).__testApi.messages.filter((x: any) => x.type === 'syncData'); return ms.length ? JSON.parse(ms[ms.length - 1].content) : null; });
+        expect([lastSync.nodes.a.text, groupsOf(lastSync)]).toEqual(['AlphaZZZ', ['AI']]);
+        await page.keyboard.type('Y');
+        await page.keyboard.press('Enter');
+        const d = await sent(page);
+        expect([d.nodes.a.text, groupsOf(d)]).toEqual(['AlphaZZZY', ['AI']]);
     });
 });

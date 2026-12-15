@@ -2530,6 +2530,8 @@ var Outliner = (function() {
                     },
                     // Mindmap interactions が使う outliner 内部フック
                     pushUndo: function () { try { saveSnapshot(null, 'action'); } catch (e) { /* noop */ } },
+                    // spec 20261216-0102 見直し 1: ノードの入力欄で打っている間は外の変更を待たせる（Outliner の入力と同じ — markActivelyEditing）
+                    markEditing: function () { markActivelyEditing(); },
                     // FR-OIP-01: stale listener ガード用(paste listener が現 view を確認する)
                     getViewMode: function () { return VIEW_MODE; },
                     // FR-MMI-01: mindmap 画像の click 選択が outliner の selectedImageInfo
@@ -13926,12 +13928,24 @@ var Outliner = (function() {
 
     function applyQueuedExternalUpdate() {
         if (queuedExternalUpdate === null) return;
+        // spec 20261216-0102 見直し 1: Mindmap のノードの入力欄は確定（Enter など）まで model に書かない。IME の変換中は当てずに待ち、当てる
+        // 前に打った文字を今の model へ確定させて（3-way の画面の側に入れる — 描き直しで入力欄ごと消さない）、当てたあと同じノードの編集に戻す
+        var mmEdit = null;
+        if (VIEW_MODE === 'mindmap' && typeof MindmapInteractions !== 'undefined' && MindmapInteractions.takeActiveEdit) {
+            if (MindmapInteractions.isComposingEdit()) { markActivelyEditing(); return; }
+            mmEdit = MindmapInteractions.takeActiveEdit();
+        }
         var q = queuedExternalUpdate;
         queuedExternalUpdate = null;
         if (q.base === undefined || !getExternalMerge()) {
             applyExternalUpdate(q.data);
         } else {
             applyMergedExternalUpdate(q);
+        }
+        if (mmEdit) {
+            // 確定させた文字がまだ host に届いていない（混ぜた中身が画面と同じで送らなかった）なら送る
+            if (mmEdit.changed && model && serializeForSave() !== lastSentJson) { syncToHostImmediate(); }
+            if (VIEW_MODE === 'mindmap') { MindmapInteractions.resumeEdit(mmEdit); }
         }
         // host が古いとして当てなかった syncData がある（syncDataStale）: 取り込んだ中身で送り直す
         if (resendAfterExternal) { resendAfterExternal = false; syncToHostImmediate(); }

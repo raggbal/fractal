@@ -73,9 +73,28 @@ const OP_FIELDS: Record<NodeOp, string[]> = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyNode = any;
 
-/** ノードが持つ実体（page md・画像・添付・キャンバス）があるか — 外すとゴミ箱へ移すものがありうるか */
-function ownsAssets(n: AnyNode): boolean {
-    return !!(n && ((n.isPage && n.pageId) || (Array.isArray(n.images) && n.images.length) || n.filePath || (typeof n.canvasId === 'string' && n.canvasId)));
+/** ノードが持つ実体（page md・画像・添付・キャンバス）の種類 — 無ければ空 */
+function ownedAssets(n: AnyNode): string[] {
+    if (!n) { return []; }
+    const kinds: string[] = [];
+    if (n.isPage && n.pageId) { kinds.push('ページ（page md）'); }
+    if (Array.isArray(n.images) && n.images.length) { kinds.push('画像'); }
+    if (n.filePath) { kinds.push('添付'); }
+    if (typeof n.canvasId === 'string' && n.canvasId) { kinds.push('キャンバス'); }
+    return kinds;
+}
+
+/**
+ * 見直し 3: merge と、文字が空で子の無いノードを置き換える paste は、そのノードが実体（page md・画像・添付・キャンバス）を持つときは断る。
+ * 画面は同じ操作で外れたファイルを残して Clean Unused Files に任せるが、MCP は外れた実体をゴミ箱へ移していた（page md の本文ごと — 文字が
+ * 空のページのノードへの paste で消えた）。消すのは delete（dryRun で何がゴミ箱へ行くか見られる）とはっきり指定したときだけ
+ */
+function refuseIfOwnsAssets(n: AnyNode, nodeId: string, what: string, hint: string): void {
+    const kinds = ownedAssets(n);
+    if (!kinds.length) { return; }
+    throw new ToolError('INVALID',
+        `${what}、このノードは${kinds.join('・')}を持っているので断ります（外れた実体を黙って消さない — 画面は残して Clean Unused Files に任せる）。${hint}` +
+        'ノードごと消すなら op: "delete"（実体はゴミ箱へ — dryRun で確かめられる）', { nodeId, owns: kinds });
 }
 
 function int(v: unknown, what: string, min: number, max: number): number {
@@ -110,16 +129,9 @@ export async function toolModifyNodeOp(a: NodeOpArgs): Promise<Json> {
         }
     }
 
-    // 外す操作は、外した実体のうち新しく孤児になったものをゴミ箱へ（書く前に手段を確かめる — runWrite）。merge・paste は対象が実体を持つときだけ
-    let destructive = a.op === 'remove-image' || a.op === 'remove-file' || a.op === 'remove-canvas';
-    if (a.op === 'merge' || a.op === 'paste') {
-        try {
-            const d0 = loadOut(outPath);
-            const n0 = d0.model.nodes[resolveNodeRef(d0.model, String(a.target), { match: a.match, what: 'target' })];
-            const emptyLeaf = !String(n0.text || '').trim() && !(n0.children && n0.children.length);
-            destructive = ownsAssets(n0) && (a.op === 'merge' || emptyLeaf);
-        } catch { /* 下の runWrite の中で同じ確かめをして、わけ付きで断る */ }
-    }
+    // 外す操作は、外した実体のうち新しく孤児になったものをゴミ箱へ（書く前に手段を確かめる — runWrite）。merge・paste は実体を持つノードを
+    // 外さない（refuseIfOwnsAssets — 見直し 3）
+    const destructive = a.op === 'remove-image' || a.op === 'remove-file' || a.op === 'remove-canvas';
 
     const out = await runWrite({ roots: [root], dryRun: a.dryRun, destructive }, { outPath, root, mdSource }, async (x, ctx) => {
         const lock = checkExpectedHash(x.outPath, a.expectedHash);
@@ -149,11 +161,6 @@ class NodeOps {
     }
 
     private get node(): AnyNode { return this.model.nodes[this.tid]; }
-
-    /** 消す・外すノードが持っていた物を、書き換える前に申告する（runWrite の後始末 — そのうち孤児になったものだけゴミ箱へ） */
-    private releaseNode(n: AnyNode): void {
-        if (ownsAssets(n)) { this.ctx.release(this.root, { outNodes: [{ outPath: this.doc.absPath, node: JSON.parse(JSON.stringify(n)) }] }); }
-    }
 
     private place(id: string): Json {
         const n = this.model.nodes[id];
@@ -353,12 +360,14 @@ class NodeOps {
 
     /**
      * merge — 画面の行頭の Backspace（正典 mergeWithPrevious — 前 = 表示の順で 1 つ前のノード。文字を前のノードの後ろへ・子は前のノードへ・
-     * 自分を消す。文字が空なら消す / 子を上げる）。前のノードが無い（先頭）は断る（画面の Backspace はそこでは「空なら消す」— 消すのは delete）
+     * 自分を消す。文字が空なら消す / 子を上げる）。前のノードが無い（先頭）は断る（画面の Backspace はそこでは「空なら消す」— 消すのは delete）。
+     * 自分が実体（page md・画像・添付・キャンバス）を持つときも断る（結合すると外れる — refuseIfOwnsAssets）
      */
     private merge(): Json {
         const prev = this.model.getPreviousVisibleId(this.tid);
         if (!prev) { throw new ToolError('INVALID', '前のノードが無いので結合できません（先頭のノード。消すときは op: "delete"）', { nodeId: this.tid }); }
-        this.releaseNode(this.node);
+        refuseIfOwnsAssets(this.node, this.tid, '結合するとこのノードを消すので',
+            '結合するなら先に外す（unpage・remove-image・remove-file・remove-canvas）。');
         const r = this.model.mergeWithPrevious(this.tid);
         if (!r) { throw new ToolError('FAILED', '結合できませんでした', { nodeId: this.tid }); }
         this.changed = true;
@@ -394,13 +403,17 @@ class NodeOps {
         const before = new Set(Object.keys(this.model.nodes));
         const target = JSON.parse(JSON.stringify(this.node));
         const emptyLeaf = !String(target.text || '').trim() && !(target.children && target.children.length);
+        // 置き換える空のノードが実体を持つなら断る（置き換えると外れる — 見直し 3。md の参照の写しより前に）
+        if (emptyLeaf) {
+            refuseIfOwnsAssets(target, this.tid, 'target は文字が空で子の無いノードなので貼ると置き換えますが',
+                '置き換えずに直後へ貼るなら先に set-text で文字を付けるか、ほかのノードを target に。');
+        }
         let replaced = false;
         let htmlDone: HtmlDone[] = [];
         if (this.mdSource === undefined) {
             const lines = (Model as unknown as { parsePasteText(t: string): unknown[] }).parsePasteText(text);
             if (!lines.length) { throw new ToolError('INVALID', '貼る行がありません（空の行だけ）'); }
             if (lines.length > MAX_PASTE_NODES) { throw new ToolError('INVALID', `ノードは 1 回に ${MAX_PASTE_NODES} 個までです（${lines.length} 行）`, { max: MAX_PASTE_NODES }); }
-            if (emptyLeaf) { this.releaseNode(target); }
             const pt = this.model.takePasteTarget(this.tid);
             replaced = !!pt.replaced;
             const r = this.model.pasteNodes(text, pt.parentId ?? null, pt.afterId, null, {
@@ -425,7 +438,6 @@ class NodeOps {
             for (const h of html) { for (const p of h.result.copied || []) { assertNotSecretPath(p, `${path.basename(md)} の中から参照したファイル`); } }
             if (!r.nodes.length) { throw new ToolError('INVALID', '貼る行がありません（空の行だけ）'); }
             if (r.nodes.length > MAX_PASTE_NODES) { throw new ToolError('INVALID', `ノードは 1 回に ${MAX_PASTE_NODES} 個までです（${r.nodes.length} 行）`, { max: MAX_PASTE_NODES }); }
-            if (emptyLeaf) { this.releaseNode(target); }
             replaced = emptyLeaf;
             if (!this.model.insertPasteNodes(this.tid, r.nodes)) { throw new ToolError('INVALID', '貼る行がありません'); }
             htmlDone = inNoteNames(html.map((h) => ({ name: h.name, result: h.result })));

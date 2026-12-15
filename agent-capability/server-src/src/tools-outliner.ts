@@ -196,8 +196,10 @@ class OutlinerOps {
     }
 
     /**
-     * task-mode — 画面のタスクモードのボタン（ON = 範囲のポップアップで決める: scope を省くと前の範囲 — ポップアップの既定と同じ。もう ON で
-     * 違う範囲なら、画面で一度 OFF にして ON にし直すのと同じ。OFF = 範囲の checkbox を外す）
+     * task-mode — 画面のタスクモードのボタン（ON = 範囲のポップアップで決める: scope を省くと前の範囲 — ポップアップの既定と同じ。OFF = 範囲の
+     * checkbox を外す — 完了の印も）。もう ON のときに違う範囲は INVALID（見直し 2 — 前は中で OFF → ON をまとめてしていて、OFF が今の範囲の
+     * checkbox を外すので完了の印が黙って消えた: top → all で完了だったルートが未完了に・all → top で全部の完了が消えた）。範囲を変えるなら
+     * 先に on:false（画面も ON のまま範囲は変えられない — OFF にしてから ON）
      */
     private taskMode(op: OutlinerOp, i: number): void {
         if (typeof op.on !== 'boolean') { throw new ToolError('INVALID', 'on（true = ON / false = OFF）が要ります'); }
@@ -205,11 +207,14 @@ class OutlinerOps {
         if (!op.on && op.scope !== undefined) { throw new ToolError('INVALID', 'scope は ON（on: true）のときだけです（OFF は覚えている範囲の checkbox を外す）'); }
         const res: Json = { op: 'task-mode', index: i };
         if (op.on) {
-            const scope = op.scope ?? (this.model.taskScope === 'all' ? 'all' : 'top');
-            if (this.model.taskMode && this.model.taskScope === scope) {
+            const cur = this.model.taskScope === 'all' ? 'all' : 'top';
+            const scope = op.scope ?? cur;
+            if (this.model.taskMode && scope !== cur) {
+                throw new ToolError('INVALID', `もうタスクモードです（範囲 ${cur}）。ON のまま範囲は変えません — ${scope} に変えるなら先に on:false で OFF にしてから on:true, scope:"${scope}"（OFF は今の範囲の checkbox を完了の印ごと外す — 画面でも同じ）`, { taskScope: cur, scope });
+            }
+            if (this.model.taskMode) {
                 res.note = 'もうタスクモードです（同じ範囲）';
             } else {
-                if (this.model.taskMode) { res.uncheckedNodeIds = this.model.disableTaskMode(); }
                 res.checkedNodeIds = this.model.enableTaskMode(scope);
             }
         } else if (!this.model.taskMode) {

@@ -28,12 +28,15 @@
 | `remove-file` | — | 右クリックの Remove File | `filePath` を外す（文字は残る） |
 | `duplicate` | — | 右クリックの Duplicate（Cmd+C → Cmd+V と同じ） | そのノードと子孫を直後に写す。page md は新しい pageId で中身ごと・画像と添付は新しい名前で・キャンバスは新しい id で写す。同じ `.out` の DB リンクの組も新しいノードへ。折りたたみ・checkbox・サブテキスト・マインドマップの色は写らない（画面と同じ）。返り値 `nodeId`（写しの根）・`nodeIds`・`idMap` |
 | `split` | `offset`（`text` の何文字目 — 0〜長さ） | 文中の Enter | 前半を残し、後半で直後の兄弟を作る（開いている子は新しい兄弟へ）。`offset: 0` は前に空のノード。今のノードに checkbox があれば新しいノードは未完了の checkbox。**「- [ ] 」「- [x] 」で始まる行は分けずにタスクにする**（返り値 `kind: "task"`）。page md の H1・キャンバスの題は変えない（変えるなら `set-text`） |
-| `merge` | — | 行頭の Backspace | 前のノード（表示の順で 1 つ前 — 折りたたんだ子は飛ばす）の文字の後ろへ自分の文字を足し、子を前のノードへ移して自分を消す（`kind: "merged"`）。文字が空なら消すだけ（`"removed"`）・子があれば子を自分の位置へ上げる（`"promoted"`）。先頭のノードは `INVALID`（消すなら `delete`） |
+| `merge` | — | 行頭の Backspace | 前のノード（表示の順で 1 つ前 — 折りたたんだ子は飛ばす）の文字の後ろへ自分の文字を足し、子を前のノードへ移して自分を消す（`kind: "merged"`）。文字が空なら消すだけ（`"removed"`）・子があれば子を自分の位置へ上げる（`"promoted"`）。先頭のノードと、自分がページ・画像・添付・キャンバスを持つノードは `INVALID`（消すなら `delete`） |
 | `remove-canvas` | — | キャンバスを外す | ノードの `canvasId` を外す |
-| `paste` | `text`（md / 文字 — 100 万字・2 万行まで）・`mdSource`（任意） | 貼り付け | 行ごとにノードにする: タブ・行頭の空白 2〜4 つ = 1 段、`- ` `* ` `+ ` `1.` を外す、空の行は飛ばす。入れる所は画面と同じ（`target` の直後の兄弟。`target` が文字の空で子の無いノードなら置き換える）。`mdSource` 無し = ほかのアプリの文字（URL は `[URL](URL)`）。`mdSource` あり = その md の範囲を写して貼るのと同じ — 行全体が画像・`[📎 名前](files/..)`・`[[題]](x.md)`・`[[題]](x.canvas)` の行は画像 / 添付 / ページ / キャンバスのノードになり、参照先はこの `.out` の置き場へ写す（写すのは `mdSource` のフォルダ・その `images/` `files/` の中だけ。秘密の置き場のファイルは写さない） |
+| `paste` | `text`（md / 文字 — 100 万字・2 万行まで）・`mdSource`（任意） | 貼り付け | 行ごとにノードにする: タブ・行頭の空白 2〜4 つ = 1 段、`- ` `* ` `+ ` `1.` を外す、空の行は飛ばす。入れる所は画面と同じ（`target` の直後の兄弟。`target` が文字の空で子の無いノードなら置き換える — そのノードがページ・画像・添付・キャンバスを持つときは `INVALID`）。`mdSource` 無し = ほかのアプリの文字（URL は `[URL](URL)`）。`mdSource` あり = その md の範囲を写して貼るのと同じ — 行全体が画像・`[📎 名前](files/..)`・`[[題]](x.md)`・`[[題]](x.canvas)` の行は画像 / 添付 / ページ / キャンバスのノードになり、参照先はこの `.out` の置き場へ写す（写すのは `mdSource` のフォルダ・その `images/` `files/` の中だけ。秘密の置き場のファイルは写さない） |
 
-外す操作（`remove-image`・`remove-file`・`remove-canvas`・`merge`・空のノードへの `paste`）は、ほかの削除と同じく、外した実体のうち新しく孤児に
+外す操作（`remove-image`・`remove-file`・`remove-canvas`）は、ほかの削除と同じく、外した実体のうち新しく孤児に
 なったもの（ほかのノード・md から使われていないもの）だけを OS のゴミ箱へ移す（`trashed`。画面は Clean Unused Files に任せる — `.out` の中身は同じ）。
+`merge` と、空のノードを置き換える `paste` は、そのノードがページ（page md）・画像・添付・キャンバスを持つときは `INVALID`（`owns` に種類。
+外れた実体を黙って消さない — 画面は残して Clean Unused Files に任せる）。続けるなら先に外す（`unpage`・`remove-image`・`remove-file`・
+`remove-canvas`）か文字を付ける（`set-text` — `paste` は直後へ）。ノードごと消すなら `delete`（`dryRun` で何がゴミ箱へ行くか見られる）。
 
 ## fractal_outliner — .out の設定とマインドマップ（ops を並べる）
 
@@ -44,7 +47,7 @@
 | op | 欄 | 画面の操作 | 中身 |
 |---|---|---|---|
 | `view-mode` | `mode`: `outliner` / `database` / `mindmap` | 表示モードの切り替え | `viewMode`（`outliner` は書かない）。ファイルに書くだけで、表の列（`database` の先頭の Outline の列）は画面が開いたときに足す。開いている画面はそのモードに切り替わる |
-| `task-mode` | `on`・`scope`: `top`（ルートのノードだけ）/ `all`（全部） | タスクモードのボタン → 範囲 | ON: 範囲のノードで checkbox の無いものに未完了の checkbox・完了を隠す（`taskFilter: "active"`）。`scope` を省くと前の範囲（画面のポップアップの既定）。もう ON で範囲が違えば OFF → ON と同じ。OFF: 覚えている範囲の checkbox を外す（`top` のときは手で付けた子の checkbox は残す）。範囲は次の ON の既定として残る |
+| `task-mode` | `on`・`scope`: `top`（ルートのノードだけ）/ `all`（全部） | タスクモードのボタン → 範囲 | ON: 範囲のノードで checkbox の無いものに未完了の checkbox・完了を隠す（`taskFilter: "active"`）。`scope` を省くと前の範囲（画面のポップアップの既定）。もう ON のときに違う `scope` は `INVALID`（ON のまま範囲は変えない — 変えるなら先に on:false。画面も OFF にしてから ON）。OFF: 覚えている範囲の checkbox を完了の印ごと外す（`top` のときは手で付けた子の checkbox は残す）。範囲は次の ON の既定として残る |
 | `hide-completed` | `on` | フィルタのボタン | `taskFilter`（`on: true` = `"active"` — 完了を隠す） |
 | `archive-completed` | — | 完了を Daily Notes へ | 祖先がどれも完了でない完了のノードを子孫ごと `dailynotes.out`（無ければ作ってツリーの先頭へ）の今日の 年 → 月 → 日 のノードの子の末尾へ運び、根に `#TASK #DONE` を足す（もうあれば足さない）。page md・画像・添付は Daily Notes の置き場へ（同じ置き場ならそのまま）。完了が無ければ何もしない。`dailynotes.out` そのものからは運ばない（`INVALID`） |
 | `search-focus` | `on` | 検索の Tree / Focus | `searchFocusMode`（`true` = 当たったノードと子だけ） |

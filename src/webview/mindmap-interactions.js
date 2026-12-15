@@ -23,6 +23,9 @@ var MindmapInteractions = (function() {
     var _centerOnNodeFn = null; // function(nodeId): 対象ノードを画面中心へパン (attach で設定)
     var _searchHits = [];
     var _searchIdx = -1;
+    // spec 20261216-0102 見直し 1: 入力欄の文字は確定（Enter・Tab・Esc・focusout）まで model に書かない。外の変更（AI の plugin・別の画面）を
+    // 当てる前後に outliner.js（applyQueuedExternalUpdate）が呼ぶ口 { take, resume, composing }（attach で設定 — 今の model・入力欄を見る）
+    var _activeEdit = null;
 
     // ensureNodeVisible の余白 (iteration 18 / TASK-52)。ユーザー報告バグ (#18/#19) は右側 (横方向)
     // の子持ちノードがギリギリで見づらい件。→ 横方向マージンを 16 → 32 に広げ、右はみ出し補正のみ
@@ -353,7 +356,8 @@ var MindmapInteractions = (function() {
 
         // contenteditable の DOM を改行付きプレーンテキストに正規化 (FR-021-C13)。
         // <br> と block要素(<div>/<p>)境界を \n にする。textContent は改行を落とすため使わない。
-        function readEditableText(el) {
+        // keepTrailing = 末尾の改行も残す（caret の位置を数えるとき — caretOffsetIn）
+        function readEditableText(el, keepTrailing) {
             var out = '';
             (function walk(node, isBlockStart) {
                 for (var i = 0; i < node.childNodes.length; i++) {
@@ -374,7 +378,7 @@ var MindmapInteractions = (function() {
                     }
                 }
             })(el, true);
-            return out.replace(/\n+$/, ''); // 末尾の余分な改行を除去
+            return keepTrailing ? out : out.replace(/\n+$/, ''); // 末尾の余分な改行を除去
         }
 
         function commitEdit(nodeId) {
@@ -421,6 +425,73 @@ var MindmapInteractions = (function() {
                 if (_editBaseH) { delete _editBaseH[nodeId]; }
             }
         }
+
+        // spec 20261216-0102 見直し 1: 打っている途中（Enter の前）に外の変更（AI の plugin・別の画面）を当てると、描き直し（render の
+        // innerHTML = ''）で入力欄ごと打った文字が消えていた（Outliner は入力のたびに model へ書くが、Mindmap の入力欄は確定まで書かない）。
+        // outliner.js の applyQueuedExternalUpdate が、当てる前に take（打った文字を今の model へ確定 — commitEdit と同じ正典 updateText /
+        // setTitle・undo の 1 つ前も同じ。3-way の画面の側に入る）、当てて描き直したあとに resume（同じノードの編集に戻す・caret の位置も）を
+        // 呼ぶ。入力中は ctx.markEditing（outliner の markActivelyEditing — 外の変更を待たせる）
+        function caretOffsetIn(el) {
+            try {
+                var sel = window.getSelection();
+                if (!sel || !sel.rangeCount) { return null; }
+                var r = sel.getRangeAt(0);
+                if (!el.contains(r.endContainer)) { return null; }
+                var pre = document.createRange();
+                pre.selectNodeContents(el);
+                pre.setEnd(r.endContainer, r.endOffset);
+                var box = document.createElement('div');
+                box.appendChild(pre.cloneContents());
+                return readEditableText(box, true).length;
+            } catch (e) { return null; }
+        }
+        // 編集を始めた入力欄（focusNode(id, true) — 文字と <br> を並べた形）で offset 文字目に caret を置く
+        function setCaretOffset(el, offset) {
+            if (!el || typeof offset !== 'number') { return; }
+            var rest = offset;
+            var range = document.createRange();
+            var placed = false;
+            for (var i = 0; i < el.childNodes.length && !placed; i++) {
+                var c = el.childNodes[i];
+                if (c.nodeType === 3) {
+                    if (rest <= c.nodeValue.length) { range.setStart(c, rest); placed = true; }
+                    else { rest -= c.nodeValue.length; }
+                } else if (c.nodeType === 1 && c.tagName.toLowerCase() === 'br') {
+                    if (rest === 0) { range.setStartBefore(c); placed = true; }
+                    else if (--rest === 0) { range.setStartAfter(c); placed = true; }
+                }
+            }
+            if (!placed) { return; }   // 混ぜた文字のほうが短い（外も同じノードを変えた）→ focusNode が置いた末尾のまま
+            range.collapse(true);
+            var sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+        }
+        _activeEdit = {
+            composing: function () { return _isComposing; },
+            take: function () {
+                var t = _treeEl && _treeEl.querySelector('.mindmap-node-text.is-editing');
+                if (!t) { return null; }
+                var nid = t.getAttribute('data-node-id');
+                var text = readEditableText(t);
+                var st = { nodeId: nid, caret: caretOffsetIn(t), focused: document.activeElement === t, changed: false };
+                if (nid === '__title__') {
+                    if (ctx.setTitle && (ctx.titleText || '') !== text) { pushUndo(); ctx.setTitle(text); st.changed = true; }
+                } else {
+                    var n = model.getNode(nid);
+                    if (n && n.text !== text) { pushUndo(); model.updateText(nid, text); st.changed = true; }
+                }
+                return st;
+            },
+            resume: function (st) {
+                if (!st || !st.focused) { return; }
+                var t = textElOf(st.nodeId);
+                // ノードが外で消えた・まだ編集中（混ぜた中身が画面と同じで描き直していない）→ そのまま
+                if (!t || (t.classList && t.classList.contains('is-editing'))) { return; }
+                focusNode(st.nodeId, true);
+                setCaretOffset(textElOf(st.nodeId), st.caret);
+            }
+        };
 
         // --- キーボード v2 (TASK-16, sync 2026-07-01) ---
         // 「カーソルあり」= contenteditable=true。追加系は追加後も非編集。Space で編集開始。
@@ -1092,6 +1163,7 @@ var MindmapInteractions = (function() {
                 _isComposing = true;
                 // committed active ノードで IME 合成が始まった → 編集モードへ昇格 (ひらがな type-to-edit)。
                 promoteToEditing(t.getAttribute('data-node-id'));
+                if (ctx.markEditing) { ctx.markEditing(); }   // 見直し 1: 入力中は外の変更を待たせる
             }
         });
         // 半角英数以外でも beforeinput (insertText / insertCompositionText) で committed active から
@@ -1109,6 +1181,7 @@ var MindmapInteractions = (function() {
             var t = e.target;
             if (!t || !t.classList || !t.classList.contains('mindmap-node-text')) { return; }
             _isComposing = false;
+            if (ctx.markEditing) { ctx.markEditing(); }   // 見直し 1: 変換を確定してから待ちを数え直す
             // 変換確定後にまとめて調整（横幅 → 縦重なりの順。横伸びで高さも変わるため幅を先に）
             adjustEditWidth(t.getAttribute('data-node-id'));
             adjustEditOverlap(t.getAttribute('data-node-id'));
@@ -1119,6 +1192,8 @@ var MindmapInteractions = (function() {
             // committed active への input (IME でない直接入力等) でも編集へ昇格。
             if (!t.classList.contains('is-editing')) { promoteToEditing(t.getAttribute('data-node-id')); }
             if (!t.classList.contains('is-editing')) { return; }
+            // 見直し 1: 入力中は外の変更を待たせる（outliner の markActivelyEditing — 最後の入力から 1.5 秒。IME の変換中も）
+            if (ctx.markEditing) { ctx.markEditing(); }
             if (e.isComposing || _isComposing) { return; } // IME 中は skip
             // FR-021-A7: 先に横幅を調整（横伸び or 上限到達で pre-wrap 遷移）→ その後に縦の重なり調整。
             adjustEditWidth(t.getAttribute('data-node-id'));
@@ -2132,6 +2207,7 @@ var MindmapInteractions = (function() {
         _handlers = [];
         _treeEl = null;
         _dragState = null;
+        _activeEdit = null;
         _centerOnNodeFn = null; // [M] 検索 API の参照を解放
         _searchHits = []; _searchIdx = -1;
         closeContextMenu();
@@ -2208,6 +2284,12 @@ var MindmapInteractions = (function() {
         // 20261018-1512 D6: 次の attach で中心ノード（title / scope ノード）を画面中央へ置く
         //（outliner の setScope が scope 変更時に呼ぶ。renderTree 経由の attach は中心化しないため）
         requestOpenCenter: function() { _needsOpenCenter = true; },
+        // spec 20261216-0102 見直し 1: 外の変更を当てる前後（outliner.js の applyQueuedExternalUpdate）。takeActiveEdit = 入力中の文字を今の
+        // model へ確定させる（返り値 { nodeId, caret, focused, changed } — 入力中でなければ null）・resumeEdit = 描き直したあと同じノードの
+        // 編集に戻す・isComposingEdit = IME の変換中（当てずに待つ）
+        takeActiveEdit: function() { return _activeEdit ? _activeEdit.take() : null; },
+        resumeEdit: function(st) { if (_activeEdit && st) { _activeEdit.resume(st); } },
+        isComposingEdit: function() { return !!(_activeEdit && _activeEdit.composing()); },
         search: search,
         searchNext: searchNext,
         clearSearch: clearSearch,
