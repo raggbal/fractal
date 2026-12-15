@@ -136,13 +136,18 @@ const testOutlinerHostBridge = `
     };
 
     var postFn = function(msg) { window.__testApi.messages.push(msg); };
+    // src/shared/outliner-host-bridge.js と同じ: host の知らせの番号（extSeq）を覚えて syncData に付ける（ここでは host の知らせは
+    // __hostMessageHandler で届く — onMessage が包む）
+    var currentExtSeq = null;
 
     // 共通メソッド
     var shared = window.__createSidePanelBridgeMethods(postFn);
 
     window.outlinerHostBridge = Object.assign(shared, {
         syncData: function(jsonString) {
-            window.__testApi.messages.push({ type: 'syncData', content: jsonString });
+            var msg = { type: 'syncData', content: jsonString };
+            if (currentExtSeq !== null) { msg.extSeq = currentExtSeq; }
+            window.__testApi.messages.push(msg);
             window.__testApi.lastSyncData = jsonString;
         },
         // Mindmap Mode (sprint 20260701-122355): export mock (#M1). TC-223/224/225 は
@@ -288,7 +293,10 @@ const testOutlinerHostBridge = `
             window.__testApi.messages.push({ type: 'requestReopenAs', viewType: vt });
         },
         onMessage: function(handler) {
-            window.__hostMessageHandler = handler;
+            window.__hostMessageHandler = function(msg) {
+                if (msg && typeof msg.extSeq === 'number') { currentExtSeq = msg.extSeq; }
+                return handler(msg);
+            };
         }
     });
 })();

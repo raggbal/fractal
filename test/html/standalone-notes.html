@@ -43343,12 +43343,18 @@ var OutlinerModel = (function() {
             if (color !== null && opt.color !== color) { opt.color = color; changed = true; }
             return { ok: true, changed: changed };
         }
-        /** 貼った文字 → 選択肢の id（空白・「,」「、」「，」で区切った語を名前で今ある選択肢に合わせる。合わない語は捨てる。重複なし） */
+        /** 選択肢のセルに貼った文字を語に分ける（空白・「,」「、」「，」で区切る — 空の語は捨てる）。画面の貼り付けと MCP の set-cell / assign の文字の値 */
+        function splitOptionText(text) {
+            var toks = String(text == null ? '' : text).split(/[\s,、，]+/);
+            var out = [];
+            for (var i = 0; i < toks.length; i++) { if (toks[i]) { out.push(toks[i]); } }
+            return out;
+        }
+        /** 貼った文字 → 選択肢の id（splitOptionText の語を名前で今ある選択肢に合わせる。合わない語は捨てる。重複なし） */
         function optionIdsFromText(col, text) {
-            var toks = String(text).split(/[\s,、，]+/);
+            var toks = splitOptionText(text);
             var ids = [];
             for (var i = 0; i < toks.length; i++) {
-                if (!toks[i]) { continue; }
                 var opt = findOptionByLabel(col, toks[i]);
                 if (opt && ids.indexOf(opt.id) < 0) { ids.push(opt.id); }
             }
@@ -43581,6 +43587,7 @@ var OutlinerModel = (function() {
             createOption: createOption,
             deleteOption: deleteOption,
             updateOption: updateOption,
+            splitOptionText: splitOptionText,
             optionIdsFromText: optionIdsFromText,
             toggleCellOption: toggleCellOption,
             addCellOption: addCellOption,
@@ -52827,6 +52834,12 @@ var Outliner = (function() {
     // 入力中は「外部の変更を重ねた内容」を送るので sent と ours が違う。host が次の外部変更の基準として
     // sent を返してきたら、画面にとっての基準は ours（画面はまだ外部の変更を取り込んでいない）。
     var lastSyncPair = null;
+    /**
+     * VS Code の .out のエディタ（outlinerProvider.ts）: 送った syncData を host が当てなかった（syncDataStale — 画面がまだ見ていない外の変更の
+     * 知らせより前に作った中身。番号 extSeq は bridge が付ける — Notes の fileChangeId と同じ）。取り込み待ちの知らせを取り込んだら今の中身を
+     * 送り直す（spec 20261215-2351-mcp-database-gantt D6 / AC-5）
+     */
+    var resendAfterExternal = false;
     var EDITING_IDLE_TIMEOUT = 1500;
 
     // --- Navigation history (Back/Forward) ---
@@ -53182,29 +53195,44 @@ var Outliner = (function() {
     }
 
     /**
-     * 新しい model（undo / redo の snapshot・外の変更・S3 同期の結果）に、今の表示の設定（表示モード・ガントチャートの目盛り）を
-     * 残す。どれも undo・取り込みの対象にしない: 画面は今のモードのままなので、入ってきた viewMode（別のモードのときに取った
-     * snapshot・古い版が保存して viewMode が落ちた内容）を model に入れると、次の保存で画面と違うモードが書かれる
-     * （spec 20261207-1301 / L-20261109-view-mode-residue-on-switch）。呼ぶのは model を差し替える直前（今の model から読む）。
-     * ガントチャートの欄を出すか（gantt.show）は、外の変更・S3 同期では今のまま（ほかの機械で出した・隠したのを、開いている画面に
-     * 当てない）、undo / redo では snapshot のとおり（出す操作は列を足すので 1 回の undo — 列と一緒に戻す。spec 20261210-1832）
-     * = opts.fromSnapshot。
-     * 基準の付いた外の変更（opts.fromMerge — host が「何に対する変更か」を付けて送り、画面の今の内容と 3-way で混ぜた中身）では、欄を出すか・
-     * 目盛りは混ぜた値（外が変えた — AI の plugin が出した・目盛りを変えた — ときだけ外の値。画面が変えた・両方が変えたら画面の値）。今の
-     * 値を当て直すと、外の変更が次の画面の保存で黙って消える（spec 20261215-2351-mcp-database-gantt D6 / AC-5）。表示モードはどれも今のまま
+     * 新しい model（undo / redo の snapshot・外の変更・S3 同期の結果）の表示の設定を決める。呼ぶのは model を差し替える直前（今の model から読む）。
+     * - 表示モード（viewMode）はどれも今のまま: 画面は今のモードのままなので、入ってきた viewMode（別のモードのときに取った snapshot・古い版が
+     *   保存して viewMode が落ちた内容）を model に入れると、次の保存で画面と違うモードが書かれる（spec 20261207-1301 /
+     *   L-20261109-view-mode-residue-on-switch）
+     * - undo / redo（opts.fromSnapshot）: ガントチャートの欄を出すか（gantt.show）は snapshot のとおり（出す操作は列を足すので 1 回の undo —
+     *   列と一緒に戻す。spec 20261210-1832）、目盛りは今のまま（undo の対象にしない）
+     * - 外の変更・S3 同期: 欄を出すか・目盛りはキーごとの 3-way（spec 20261215-2351-mcp-database-gantt D8 — 20261210-1832 の「今の値を残す」を
+     *   改めた）: 基準（opts.base — host が付けた基準・無ければ最後に host と合わせた中身 lastSentJson）から外（opts.theirs）だけが変えたら
+     *   外の値（AI の plugin が出した・目盛りを変えた・ほかの機械で隠した）、画面だけ・両方が変えたら画面の値。外の中身に gantt がまるごと無い
+     *   （ガントを知らない古い版が書いた — 20261210-1832 GT-AC-1）ときは、外は変えていないとみなす
      */
     function keepViewSettings(next, opts) {
-        var prevScale = (model && model.gantt) ? model.gantt.scale : undefined;
-        var prevShow = (model && model.gantt) ? model.gantt.show : undefined;
+        opts = opts || {};
+        var cur = ganttViewSettingsOf(model);
         next.viewMode = VIEW_MODE;
         if (!next.gantt || typeof next.gantt !== 'object' || Array.isArray(next.gantt)) { next.gantt = {}; }
-        if (opts && opts.fromMerge) { return next; }
-        if (prevScale) { next.gantt.scale = prevScale; } else { delete next.gantt.scale; }
-        if (!(opts && opts.fromSnapshot)) {
-            if (prevShow !== undefined) { next.gantt.show = prevShow; } else { delete next.gantt.show; }
+        if (opts.fromSnapshot) {
+            setGanttViewKey(next.gantt, 'scale', cur.scale);
+            return next;
         }
+        var base = ganttViewSettingsOf(opts.base);
+        var t = opts.theirs;
+        var theirsKnowsGantt = !!(t && t.gantt && typeof t.gantt === 'object' && !Array.isArray(t.gantt));
+        var theirs = theirsKnowsGantt ? ganttViewSettingsOf(t) : base;
+        ['show', 'scale'].forEach(function (k) {
+            setGanttViewKey(next.gantt, k, (cur[k] !== base[k]) ? cur[k] : theirs[k]);
+        });
         return next;
     }
+    /** .out の中身（model・parse した data）のガントの表示の設定（show = true か無し・scale = 日以外の目盛りか無し — 日は書かない） */
+    function ganttViewSettingsOf(d) {
+        var g = (d && d.gantt && typeof d.gantt === 'object' && !Array.isArray(d.gantt)) ? d.gantt : {};
+        return {
+            show: (g.show === true) ? true : undefined,
+            scale: (typeof g.scale === 'string' && g.scale && g.scale !== 'day') ? g.scale : undefined
+        };
+    }
+    function setGanttViewKey(g, k, v) { if (v === undefined) { delete g[k]; } else { g[k] = v; } }
     function modelFromSnapshotKeepingView(snapshot) {
         return keepViewSettings(new OutlinerModel(JSON.parse(snapshot)), { fromSnapshot: true });
     }
@@ -66611,17 +66639,20 @@ var Outliner = (function() {
     }
 
     /**
-     * applyMergedExternalUpdate が applyExternalUpdate を呼ぶ間だけ true = 画面の今の内容と 3-way で混ぜた中身（欄を出すか・目盛りは混ぜた値 —
-     * keepViewSettings の fromMerge）。applyExternalUpdate の引数は data のまま（ほかの呼び口・source の検査 — outliner-flush-sync-content-based）
+     * applyMergedExternalUpdate が applyExternalUpdate を呼ぶ間だけ { base（host の基準）, theirs（外の中身）} = 画面の今の内容と 3-way で混ぜた
+     * 中身を当てる（表示の設定の 3-way の基準 — keepViewSettings）。applyExternalUpdate の引数は data のまま（ほかの呼び口・source の検査 —
+     * outliner-flush-sync-content-based）
      */
-    var applyingMergedExternal = false;
+    var applyingMergedExternal = null;
     function applyExternalUpdate(data) {
         var savedFocus = focusedNodeId;
-        var fromMerge = applyingMergedExternal;
-        applyingMergedExternal = false;
+        var mergeCtx = applyingMergedExternal;
+        applyingMergedExternal = null;
 
-        // 画面は今の表示モードのまま（入ってきた viewMode・目盛りは取り込まない — undo と同じ。keepViewSettings）
-        model = keepViewSettings(new OutlinerModel(data), { fromMerge: fromMerge });
+        // 表示モードは今のまま・ガントの欄と目盛りは 3-way（基準 = host の基準か、最後に host と合わせた中身 — keepViewSettings）
+        model = keepViewSettings(new OutlinerModel(data), mergeCtx
+            ? { base: mergeCtx.base, theirs: mergeCtx.theirs }
+            : { base: parseJsonOrNull(lastSentJson), theirs: data });
         searchEngine = new OutlinerSearch.SearchEngine(model);
         // TBE-03 / TASK-A6 シナリオ C: rawDataExtras を必ず再構築する。
         // (Table editor が columns 等を変更 → external update の時点で新 snapshot に合わせる)
@@ -66655,8 +66686,8 @@ var Outliner = (function() {
         }
 
         renderTree();
-        // 混ぜた中身で欄を出す・隠すが変わったかもしれない（AI の plugin が出した — keepViewSettings の fromMerge）: ボタンの押した形も合わせる
-        if (fromMerge) { updateGanttToggleButton(); }
+        // 外の変更で欄を出す・隠すが変わったかもしれない（AI の plugin が出した・ほかの機械で隠した — keepViewSettings）: ボタンの押した形も合わせる
+        updateGanttToggleButton();
 
         // フォーカス復元: focusNode() は textEl.focus() を呼ぶためVSCodeが
         // このパネルをアクティブにしてしまう。外部変更時はCSSクラスのみ設定し
@@ -66678,9 +66709,11 @@ var Outliner = (function() {
         queuedExternalUpdate = null;
         if (q.base === undefined || !getExternalMerge()) {
             applyExternalUpdate(q.data);
-            return;
+        } else {
+            applyMergedExternalUpdate(q);
         }
-        applyMergedExternalUpdate(q);
+        // host が古いとして当てなかった syncData がある（syncDataStale）: 取り込んだ中身で送り直す
+        if (resendAfterExternal) { resendAfterExternal = false; syncToHostImmediate(); }
     }
 
     // --- AC-6: 外部変更の 3-way 取り込み（src/shared/external-merge.js が正典） ---
@@ -66737,8 +66770,8 @@ var Outliner = (function() {
         // 画面の未送信の編集が入ったかは取り込む前に決める（取り込むと model が merged のノードを共有し、保存の書き直し — 自動の親の
         // 日付・印 — spec 20261211-1109 D1 — が merged も書き換える。それを「画面の編集」と取り違えて、何も編集していないのに書き戻さない）
         var hasOurs = !em.sameOutData(merged, q.data);
-        applyingMergedExternal = true;
-        try { applyExternalUpdate(merged); } finally { applyingMergedExternal = false; }
+        applyingMergedExternal = { base: parseJsonOrNull(q.base), theirs: q.data };
+        try { applyExternalUpdate(merged); } finally { applyingMergedExternal = null; }
         var after = serializeForSave();
         if (hasOurs) {
             // 画面の未送信の編集が入った → 合成した内容を disk へ
@@ -67175,8 +67208,9 @@ var Outliner = (function() {
                 try { MindmapRender.destroy(); } catch (eD) { /* noop */ }
             }
             selectedImageInfo = null; // FR-MMI-01: stale 画像選択の対クリア
-            // 同じファイルの中身の差し替え: 画面の表示モード・目盛りは今のまま（applyExternalUpdate と同じ。keepViewSettings）
-            model = keepViewSettings(new OutlinerModel(newData));
+            // 同じファイルの中身の差し替え: 画面の表示モードは今のまま・ガントの欄と目盛りは最後に host と合わせた中身を基準に 3-way
+            // （applyExternalUpdate と同じ。keepViewSettings — spec 20261215-2351 D8）
+            model = keepViewSettings(new OutlinerModel(newData), { base: parseJsonOrNull(lastSentJson), theirs: newData });
             searchEngine = new OutlinerSearch.SearchEngine(model);
             rawDataExtras = captureRawDataExtras(newData);
             pageDir = newData.pageDir || null;
@@ -67189,6 +67223,7 @@ var Outliner = (function() {
             currentScope = { type: 'document' };
             updateBreadcrumb();
             renderTree();
+            updateGanttToggleButton();   // 同期で欄を出す・隠すが変わったかもしれない（keepViewSettings の 3-way）
             saveBaseline();
             // sync 後 model = disk と一致したので flushSync baseline 更新
             lastSentJson = serializeForSave();
@@ -67377,6 +67412,14 @@ var Outliner = (function() {
                 case 'outlinerJumpToNode':
                     // D8（VS Code 単体）: 新しいタブで開いた・開いていた .out の行へ
                     if (model && msg && typeof msg.nodeId === 'string' && model.getNode(msg.nodeId)) { jumpToAndHighlightNode(msg.nodeId); }
+                    break;
+
+                case 'syncDataStale':
+                    // VS Code の .out のエディタ: 送った syncData を host が当てなかった（画面がまだ見ていない外の変更の知らせより前に作った中身 —
+                    // outlinerProvider.ts applyOutSyncData）。その知らせを取り込んだ中身を送り直す（取り込み待ちなら取り込むときに — 入力中に送る
+                    // 中身にも取り込み待ちの知らせは重なる）
+                    lastSentJson = null;
+                    if (queuedExternalUpdate !== null) { resendAfterExternal = true; } else { syncToHostImmediate(); }
                     break;
 
                 case 'updateData':

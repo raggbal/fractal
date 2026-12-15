@@ -473,27 +473,28 @@ test.describe('GDB-AC-1 three modes, the Gantt chart in Database Mode, remembere
         expect((await row()).outside).toEqual([]);
     });
 
-    test('GDB-AC-1 a change from outside or an S3 sync that removed the start / end columns (another computer, the chart hidden there) is not undone on this screen: the columns are not added back or written by an unrelated edit, until a date is written in the chart (that adds them, in the same undo)', async ({ page }) => {
+    test('GDB-AC-1 a change from outside or an S3 sync that removed the start / end columns is not undone on this screen: the columns are not added back or written by an unrelated edit — when the other computer hid the chart, it is hidden here too (spec 20261215-2351 D8 — the chart settings are a 3-way); when a version that does not know Gantt removed them (no gantt in the data), the chart stays shown and draws them as columns still to be added, and a date written in the chart adds them (in the same undo)', async ({ page }) => {
+        const ids = async () => ((await saved(page)).columns as any[]).map((c) => c.id);
+        const writes = () => page.evaluate(() => (window as any).__testApi.messages.filter((m: any) => m.type === 'syncData').length);
+        const removeDates = (d: any) => {
+            d.columns = d.columns.filter((c: any) => c.id !== 'c_s' && c.id !== 'c_e');
+            Object.values(d.nodes).forEach((n: any) => { if (n.columnValues) { delete n.columnValues.c_s; delete n.columnValues.c_e; } });
+            return d;
+        };
+        // (1) ほかの機械: 欄を隠して（ふつうの列）開始日・終了日の列を消した（値も一緒に消える）→ この画面も隠す（外だけが変えた — D8）。列は作り直さない
         await boot(page, shown(plan()));
         await expect(page.locator('.outliner-gantt')).toHaveCount(1);
-        const ids = async () => ((await saved(page)).columns as any[]).map((c) => c.id);
         expect(await ids()).toEqual(['col_outliner', 'c_s', 'c_e', 'col_gantt_assignee']);
-        // ほかの機械: 欄を隠して（ふつうの列）開始日・終了日の列を消した（値も一緒に消える）
-        const remote: any = await saved(page);
-        remote.columns = remote.columns.filter((c: any) => c.id !== 'c_s' && c.id !== 'c_e');
-        Object.values(remote.nodes).forEach((n: any) => { if (n.columnValues) { delete n.columnValues.c_s; delete n.columnValues.c_e; } });
+        const remote: any = removeDates(await saved(page));
         delete remote.gantt.show;
         remote.nodes.d.text = 'Release (remote)';
-        const writes = () => page.evaluate(() => (window as any).__testApi.messages.filter((m: any) => m.type === 'syncData').length);
-        const w0 = await writes();
+        let w0 = await writes();
         await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d }), remote);
         await expect(outlineCell(page, 'd').locator('.outliner-text')).toHaveText('Release (remote)', { timeout: 5000 });
-        await expect(page.locator('.outliner-gantt')).toHaveCount(1);   // この画面では欄は出したまま（keepViewSettings）
-        await expect(page.locator('.outliner-gantt-bar')).toHaveCount(0);   // 日付は消えた
+        await expect(page.locator('.outliner-gantt')).toHaveCount(0);   // 外が隠した欄は、この画面でも隠す（D8）
+        await expect(toggleBtn(page)).toHaveAttribute('aria-pressed', 'false');
         expect(await ids()).toEqual(['col_outliner', 'col_gantt_assignee']);   // 消された列を作り直さない
-        await expect(page.locator('.outliner-tree > .outliner-col-header .outliner-col-header-label')).toHaveText(['Outline', '担当者']);
         expect(await writes()).toBe(w0);
-        // 関係のない編集のあとも、消された列を disk に書き戻さない
         await outlineCell(page, 'c').locator('.outliner-text').dblclick();
         await page.keyboard.press('End');
         await page.keyboard.type('!');
@@ -502,8 +503,32 @@ test.describe('GDB-AC-1 three modes, the Gantt chart in Database Mode, remembere
         let sent = JSON.parse(await page.evaluate(() => (window as any).__testApi.lastSyncData));
         expect(sent.nodes.c.text).toBe('Test!');
         expect(sent.columns.map((c: any) => c.id)).toEqual(['col_outliner', 'col_gantt_assignee']);
-        // S3 同期の結果も同じ（列を足さない）
-        await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'sync-applied', data: d }), { ...remote, title: 'Synced' });
+        expect(sent.gantt.show).toBeUndefined();
+        // (2) ガントを知らない版（gantt ごと無い）が開始日・終了日の列を消した: この画面の欄は出したまま（外は欄の設定を変えていない — D8）。
+        //     消された列は作り直さない・関係のない編集でも書き戻さない（S3 同期の結果も同じ）。欄でバーを引く（日付を書く）とそこで足す
+        await boot(page, shown(plan()));
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        const older: any = removeDates(await saved(page));
+        delete older.gantt;
+        older.nodes.d.text = 'Release (older)';
+        w0 = await writes();
+        await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'updateData', data: d }), older);
+        await expect(outlineCell(page, 'd').locator('.outliner-text')).toHaveText('Release (older)', { timeout: 5000 });
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        await expect(page.locator('.outliner-gantt-bar')).toHaveCount(0);   // 日付は消えた
+        expect(await ids()).toEqual(['col_outliner', 'col_gantt_assignee']);
+        await expect(page.locator('.outliner-tree > .outliner-col-header .outliner-col-header-label')).toHaveText(['Outline', '担当者']);
+        expect(await writes()).toBe(w0);
+        await outlineCell(page, 'c').locator('.outliner-text').dblclick();
+        await page.keyboard.press('End');
+        await page.keyboard.type('!');
+        await page.keyboard.press('Escape');
+        await page.evaluate(() => (window as any).Outliner.flushSync());
+        sent = JSON.parse(await page.evaluate(() => (window as any).__testApi.lastSyncData));
+        expect(sent.nodes.c.text).toBe('Test!');
+        expect(sent.columns.map((c: any) => c.id)).toEqual(['col_outliner', 'col_gantt_assignee']);
+        // S3 同期の結果も同じ（列を足さない — 欄は出したまま）
+        await page.evaluate((d) => (window as any).__hostMessageHandler({ type: 'sync-applied', data: d }), { ...older, title: 'Synced' });
         await expect(page.locator('.outliner-gantt')).toHaveCount(1);
         expect(await ids()).toEqual(['col_outliner', 'col_gantt_assignee']);
         await outlineCell(page, 'x').locator('.outliner-text').dblclick();

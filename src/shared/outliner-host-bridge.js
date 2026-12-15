@@ -8,15 +8,24 @@
 (function() {
     var api = acquireVsCodeApi();
     var postFn = function(msg) { api.postMessage(msg); };
+    // 外の変更の知らせの番号（host の updateData { externalBase, extSeq } — outlinerProvider.ts）: 受け取ったら覚え、syncData に付ける。
+    // host はより新しい知らせを画面がまだ見ていない syncData を当てない（spec 20261215-2351-mcp-database-gantt D6 / AC-5 — Notes の
+    // notes-host-bridge.js の fileChangeId と同じ形）。outliner.js の listener より先に登録する（知らせを取り込む前に番号を進める）
+    var currentExtSeq = null;
+    window.addEventListener('message', function(e) {
+        if (e.data && typeof e.data.extSeq === 'number') { currentExtSeq = e.data.extSeq; }
+    });
     window.__pdfExportPost = postFn;   // pdf-export-webview.js が pdfHtmlResult 返信に使う
 
     // 共通メソッド（サイドパネル・画像・リンク・フォーカス等）
     var shared = window.__createSidePanelBridgeMethods(postFn);
 
     window.outlinerHostBridge = Object.assign(shared, {
-        // データ同期
+        // データ同期（見た外の変更の知らせの番号を付ける — 上の currentExtSeq）
         syncData: function(jsonString) {
-            api.postMessage({ type: 'syncData', content: jsonString });
+            var msg = { type: 'syncData', content: jsonString };
+            if (currentExtSeq !== null) { msg.extSeq = currentExtSeq; }
+            api.postMessage(msg);
         },
 
         // Mindmap Mode (sprint 20260701-122355): PNG/SVG/OPML/MD エクスポート

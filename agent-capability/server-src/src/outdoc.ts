@@ -168,7 +168,9 @@ export function textMatches(text: string, ref: string, match: MatchMode): boolea
  */
 export function resolveNodeRef(model: OutlinerModel, ref: string, opts: { match?: MatchMode; what: string }): string {
     const match = opts.match ?? 'exact';
-    if (model.nodes[ref]) { return ref; }
+    // id は自分の鍵だけ（本文が "constructor" / "toString" / "__proto__" のノードを、Object.prototype に当たって id として扱わない —
+    // 2026-12-16 の見直し）
+    if (Object.prototype.hasOwnProperty.call(model.nodes, ref) && model.nodes[ref]) { return ref; }
     const hits = Object.keys(model.nodes).filter((id) => textMatches(model.nodes[id].text, ref, match));
     if (hits.length === 1) { return hits[0]; }
     if (hits.length === 0) {
@@ -297,10 +299,44 @@ const Gantt: any = OutlinerGanttCjs;
 /** doc ごとに 1 回だけ計算する（nodeView はノードごとに呼ばれる）: ガントの表の view・依存関係（使っていないつながり — to → [from, reason]） */
 interface DocViews { gantt: ReturnType<GanttCoreApi['viewOf']>; unused: Record<string, Array<{ id: string; reason: 'family' | 'cycle' }>> | null }
 const docViews = new WeakMap<LoadedOut, DocViews>();
+
+/**
+ * ガントチャートの欄が使う列（{ start, end, assignee } — 今ある列の id か null）。割り当てた列（model.gantt — 正典 GanttCore.resolveColumns）。
+ * 欄を出している（gantt.show）のにまだ割り当てていない役は、画面と同じ決め方（正典 OutlinerGantt.planColumns — 前に足した列・7 つの表示の
+ * 言語の同じ名前の列）で使う今ある列（画面は欄を描く前に割り当てる。足すことになる — まだ無い — 列は null）。spec 20261215-2351 D4
+ * （2026-12-16 の見直し）
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function ganttColumnsForRead(model: any): { start: string | null; end: string | null; assignee: string | null } {
+    const cols = Array.isArray(model && model.columns) ? model.columns : [];
+    const exists = (c: { id?: unknown } | null | undefined): string | null => (c && typeof c.id === 'string' && cols.some((x: { id?: unknown }) => x && x.id === c.id) ? c.id : null);
+    const g = model && model.gantt && typeof model.gantt === 'object' && !Array.isArray(model.gantt) ? model.gantt : {};
+    const r = (GanttCore as unknown as { resolveColumns(m: unknown): Record<string, { id: string } | null> }).resolveColumns(model);
+    if (g.show !== true) { return { start: exists(r.start), end: exists(r.end), assignee: exists(r.assignee) }; }
+    const plan = Gantt.planColumns(model);
+    return { start: exists(plan.start), end: exists(plan.end), assignee: exists(plan.assignee) };
+}
+/**
+ * 画面が欄を描くときと同じに読む model（欄を出していて開始日・終了日をまだ割り当てていなければ、ganttColumnsForRead の列を割り当てたものと
+ * して — 表の親の日付・バーの日付）。model は書き換えない（割り当てるのは読む写しの gantt だけ）
+ */
+function ganttReadModel(model: OutlinerModel): OutlinerModel {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const m: any = model;
+    const g = m.gantt && typeof m.gantt === 'object' && !Array.isArray(m.gantt) ? m.gantt : null;
+    if (!g || g.show !== true) { return model; }
+    const r = (GanttCore as unknown as { resolveColumns(x: unknown): Record<string, { id: string } | null> }).resolveColumns(model);
+    if (r.start && r.end) { return model; }
+    const planned = ganttColumnsForRead(model);
+    if (!planned.start || !planned.end) { return model; }
+    const view = Object.create(model);   // nodes / columns / rootIds は同じもの
+    view.gantt = { ...g, start: planned.start, end: planned.end };
+    return view;
+}
 function viewsOf(doc: LoadedOut): DocViews {
     let v = docViews.get(doc);
     if (!v) {
-        v = { gantt: GanttCore.viewOf(doc.model), unused: null };
+        v = { gantt: GanttCore.viewOf(ganttReadModel(doc.model)), unused: null };
         // 依存関係のある .out だけ、使っていないつながりを正典 analyzeLinks で数える（画面の赤い破線と同じ）
         const anyDeps = Object.keys(doc.model.nodes).some((id) => Gantt.depsOf(doc.model, id).length > 0);
         if (anyDeps) {

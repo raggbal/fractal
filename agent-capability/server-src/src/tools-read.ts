@@ -14,12 +14,10 @@ import { extractCanvasLinks, resolveCanvasLinkFromMd, canvasNoteDirForMd } from 
 import { dbLinkViewOfOut } from '../../../src/shared/outline-relations';
 // @ts-ignore — CJS の素の JS（webview・host と共用。module.exports = api）。canvas の読み方の正典（spec 20261201-1713-canvas）
 import canvasModelCjs from '../../../src/shared/canvas-model.js';
-// @ts-ignore — CJS の素の JS（webview と共用）。ガントチャートの列の割り当て・目盛りの読み方の正典（spec 20261215-2351-mcp-database-gantt D4）
-import OutlinerModelReadCjs from '../../../src/webview/outliner-model.js';
-// @ts-ignore — CJS の素の JS（webview と共用）
+// @ts-ignore — CJS の素の JS（webview と共用）。ガントチャートの目盛りの読み方の正典（spec 20261215-2351-mcp-database-gantt D4 — 列の割り当ては outdoc.ts）
 import OutlinerGanttReadCjs from '../../../src/webview/outliner-gantt.js';
 import { ToolError, findNoteRoot, hashOfBuffer, hashOfFile, requireAbs } from './guard';
-import { MatchMode, NodeView, firstLine, loadOut, nodeCandidate, nodeView, resolveNodeRef, textMatches, truncate } from './outdoc';
+import { MatchMode, NodeView, firstLine, ganttColumnsForRead, loadOut, nodeCandidate, nodeView, resolveNodeRef, textMatches, truncate } from './outdoc';
 import { TreeItem, buildTree, findMdOwner, flattenTree, readStructure } from './notes';
 import { collectMdLinks, headingMatches, scanHeadings } from './md';
 import { runDoctor, statusOf } from './doctor';
@@ -45,8 +43,6 @@ const canvasModel = canvasModelCjs as {
     listFileSrcs(canvas: unknown): string[];
     isSafeFileSrc(src: unknown): boolean;
 };
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const GanttCoreRead: any = (OutlinerModelReadCjs as any).GanttCore;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const GanttRead: any = OutlinerGanttReadCjs;
 
@@ -177,20 +173,15 @@ export async function toolGet(a: GetArgs, opts?: { registeredFolders?: () => Pro
 
 /**
  * ガントチャートの設定（画面と同じ読み方 — spec 20261215-2351 D4）: show = データベースモードの表の右に欄を出すか・scale = 目盛り（正典 scaleOf —
- * 知らない目盛りは画面と同じく日）・start / end / assignee = 欄が使っている今ある列の id（正典 GanttCore.resolveColumns。まだ割り当てていない・
- * 列が無い・担当者が「なし」は null — 欄を出すと足す）
+ * 知らない目盛りは画面と同じく日）・start / end / assignee = 欄が使っている今ある列の id（割り当てた列 — 正典 GanttCore.resolveColumns。欄を
+ * 出しているのにまだ割り当てていなければ画面と同じ決め方 — 正典 planColumns・同じ名前の列 — の今ある列。列が無い・担当者が「なし」は null —
+ * 欄を出すと足す）
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function ganttSettingsView(m: any): Json {
     const g = m.gantt && typeof m.gantt === 'object' && !Array.isArray(m.gantt) ? m.gantt : {};
-    const cols = GanttCoreRead.resolveColumns(m);
-    return {
-        show: g.show === true,
-        scale: GanttRead.ops.scaleOf(m),
-        start: cols.start ? cols.start.id : null,
-        end: cols.end ? cols.end.id : null,
-        assignee: cols.assignee ? cols.assignee.id : null,
-    };
+    const cols = ganttColumnsForRead(m);
+    return { show: g.show === true, scale: GanttRead.ops.scaleOf(m), start: cols.start, end: cols.end, assignee: cols.assignee };
 }
 
 /** ノード木（nodeView の結果）の各ノードに DB リンクの値を付ける（values = 列の id → ノードの id → 相手のノード） */

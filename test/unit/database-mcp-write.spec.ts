@@ -18,6 +18,10 @@
  *   上限・dryRun は contentHash を返さない・"__proto__" の ref
  * - MDB-AC-7: plugin の説明（SKILL.md・references・server の説明文）に fractal_database の op と例があり、「MCP からも書かない」「付け外しできません」が残らない
  *
+ * 2026-12-16 の見直し（下の「2026-12-16 review」の describe）: 選択肢の列への文字の値は画面の貼り付けと同じく区切る・本文が Object.prototype の
+ * 名前のノード・名前が "$" で始まる列 / 選択肢（"$$"）・Date & Time の列の時刻・依存だけで足す列・割り当てていない列の fractal_get・初めて作った
+ * outline.relations は created・match は DB リンクの相手にも・説明。直しを 1 つずつ外すとそれぞれの 1 本が落ちることを確かめた
+ *
  * bundle（agent-capability/plugin/server/server.mjs = npm run compile / node agent-capability/server-src/build.mjs）を子プロセスで起動し、改行区切りの
  * JSON-RPC で話す（canvas-mcp-write.spec.ts と同じ — 本物の bundle を通す）。画面と比べるときは、同じ中身の .out を MCP で書いた結果と、画面で
  * 操作して保存された中身（Outliner.getModel().serialize() / host が書いたファイル）を、新しい id（列・選択肢・つながり）だけ名前に置き換えて比べる。
@@ -226,10 +230,11 @@ async function typeInTextCell(page: Page, nodeId: string, colId: string, text: s
     await page.keyboard.type(text);
     await page.keyboard.press('Escape');
 }
-/** 日付のセルをダブルクリックで入力欄にして、数字を打って Enter（確定） */
+/** 日付のセルをダブルクリックで入力欄にして、今の文字を全部選んで数字を打って Enter（確定） */
 async function typeInDateCell(page: Page, nodeId: string, colId: string, digits: string): Promise<void> {
     await tableCell(page, nodeId, colId).dblclick();
     await expect(tableCell(page, nodeId, colId).locator('input.outliner-cell-date-input')).toBeFocused();
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type(digits);
     await page.keyboard.press('Enter');
 }
@@ -1171,5 +1176,305 @@ test.describe('MDB-AC-7 the plugin documents fractal_database', () => {
             expect(g.json.hint).toContain('fractal_database');
             for (const re of STALE) { expect(g.json.hint).not.toMatch(re); }
         } finally { fresh.close(); }
+    });
+});
+
+// ═══════════════════════════════ 2026-12-16 の見直し（MDB-AC-1 / 2 / 4 / 6 / 7） ═══════════════════════════════
+
+/** 選択肢の列（#未着手・#進行中・#完了）と、本文が Object.prototype の名前のノード・名前が "$" で始まる列のある .out */
+function reviewData(): any {
+    return {
+        version: 1, title: 'Review', rootIds: ['n1', 'n2', 'k1', 'k2', 'k3', 'k4', 'k5'], viewMode: 'database',
+        columns: [
+            { id: 'col_outliner', type: 'outliner', name: 'Outline', width: 300 },
+            { id: 'c_st', type: 'multiselect', name: '状態', width: 200, options: [
+                { id: 'o_todo', label: '#未着手', color: 'red' }, { id: 'o_doing', label: '#進行中', color: 'orange' }, { id: 'o_done', label: '#完了', color: 'yellow' }] },
+            { id: 'c_price', type: 'text', name: '$price', width: 200 },
+            { id: 'c_memo', type: 'text', name: 'メモ', width: 200 },
+        ],
+        nodes: {
+            n1: N('n1', null, [], '設計'),
+            n2: N('n2', null, [], '実装'),
+            k1: N('k1', null, [], 'constructor'),
+            k2: N('k2', null, [], 'toString'),
+            k3: N('k3', null, [], '__proto__'),
+            k4: N('k4', null, [], 'hasOwnProperty'),
+            k5: N('k5', null, [], 'valueOf'),
+        },
+    };
+}
+const REVIEW_COLS = ['col_outliner', 'c_st', 'c_price', 'c_memo'];
+
+/** 選択モードのセルに text/plain を貼る（受け口の paste — 画面の Cmd+V と同じ道） */
+async function pasteIntoSelectedCell(page: Page, nodeId: string, colId: string, text: string): Promise<void> {
+    await tableCell(page, nodeId, colId).click();
+    await expect(tableCell(page, nodeId, colId)).toHaveClass(/is-cell-selected/);
+    await page.evaluate((t) => {
+        const el = document.activeElement as HTMLElement;
+        const ev = new ClipboardEvent('paste', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+        ev.clipboardData!.setData('text/plain', t);
+        el.dispatchEvent(ev);
+    }, text);
+}
+
+test.describe('MDB-AC-1 2026-12-16 review: option text like the paste, nodes named like Object.prototype, names starting with "$"', () => {
+    test.use({ viewport: { width: 1600, height: 800 } });
+
+    test('MDB-AC-1 a text value for a Multi-select cell is split like the screen\'s paste (spaces, ",", "、" — canonical splitOptionText) and matched to the options: the real screen\'s paste of "未着手, 進行中、完了" and set-cell with the same text give the same cell; create: true makes only the missing words (one option each — not "#未着手,-進行中"); a list keeps one name per item; assign takes a text the same way', async ({ page }) => {
+        await bootScreen(page, reviewData(), 'review.out');
+        await countCalls(page, 'db');
+        await pasteIntoSelectedCell(page, 'n1', 'c_st', '未着手, 進行中、完了');
+        await expect.poll(async () => ((await screenSaved(page)).nodes.n1.columnValues || {}).c_st).toEqual(['o_todo', 'o_doing', 'o_done']);
+        expect((await calls(page))['db.optionIdsFromText'] || 0, '画面の貼り付けは正典 optionIdsFromText を通る').toBeGreaterThan(0);
+        const screen = await screenSaved(page);
+
+        const { saved, res, p } = await viaMcp(reviewData(), [{ op: 'set-cell', node: '設計', column: '状態', value: '未着手, 進行中、完了' }], 'review');
+        expect(shape(saved, REVIEW_COLS)).toEqual(shape(screen, REVIEW_COLS));
+        expect(res.results[0]).toMatchObject({ value: ['o_todo', 'o_doing', 'o_done'], changed: true });
+        // create: true は無い語だけを 1 つずつ作る・並びは 1 つずつが名前（空白は -）
+        const r = await ok('fractal_database', { path: p, ops: [
+            { op: 'set-cell', node: '実装', column: '状態', value: '未着手 新規，レビュー', create: true },
+            { op: 'set-cell', node: 'n1', column: '状態', value: ['Big Task'], create: true },
+        ] });
+        const d = readJson(p);
+        const st = d.columns.find((c: any) => c.id === 'c_st');
+        expect(st.options.map((o: any) => o.label)).toEqual(['#未着手', '#進行中', '#完了', '#新規', '#レビュー', '#Big-Task']);
+        expect(st.options.some((o: any) => /,|、|，/.test(o.label))).toBe(false);
+        expect(r.results[0].value).toEqual(['o_todo', st.options[3].id, st.options[4].id]);
+        expect(d.nodes.n1.columnValues.c_st).toEqual([st.options[5].id]);
+        // 無い語は create が無ければ NOT_FOUND（黙って捨てない — 画面の貼り付けは捨てる）
+        expect((await fail('fractal_database', { path: p, ops: [{ op: 'set-cell', node: 'n2', column: '状態', value: '完了, 無い語' }] })).code).toBe('NOT_FOUND');
+        // assign（担当者）も同じ
+        const ga = mkNote('assign', { plan: ganttPlan(true) });
+        const a = await ok('fractal_database', { path: ga.paths.plan, ops: [
+            { op: 'gantt', columnNames: JA_NAMES },
+            { op: 'assign', node: 'Test', assignees: 'ana, bo、ana', create: true },
+        ] });
+        expect(a.results[1]).toMatchObject({ assignees: ['#ana', '#bo'], changed: true });
+    });
+
+    test('MDB-AC-1 nodes whose text is "constructor" / "toString" / "__proto__" / "hasOwnProperty" / "valueOf" are found by their text (not taken as ids from Object.prototype) — set-cell, set-dates and fractal_get node', async () => {
+        const { paths } = mkNote('proto', { r: reviewData() });
+        const p = paths.r;
+        const names = ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf'];
+        const r = await ok('fractal_database', { path: p, ops: names.map((n) => ({ op: 'set-cell', node: n, column: 'メモ', value: `memo ${n}` })) });
+        expect(r.results.map((x: any) => [x.node, x.changed])).toEqual([['k1', true], ['k2', true], ['k3', true], ['k4', true], ['k5', true]]);
+        const d = readJson(p);
+        expect(names.map((n, i) => d.nodes[`k${i + 1}`].columnValues.c_memo)).toEqual(names.map((n) => `memo ${n}`));
+        expect(Object.keys(d.nodes).sort()).toEqual(['k1', 'k2', 'k3', 'k4', 'k5', 'n1', 'n2']);
+        const sd = await ok('fractal_database', { path: p, ops: [
+            { op: 'gantt', columnNames: JA_NAMES },
+            { op: 'set-dates', node: 'constructor', start: '2026-12-01', end: '2026-12-02' },
+            { op: 'set-dates', node: '__proto__', start: '2026-12-03', end: '2026-12-04' },
+            { op: 'add-dep', from: 'constructor', to: '__proto__' },
+        ] });
+        expect(sd.results.slice(1).map((x: any) => x.node || x.to)).toEqual(['k1', 'k3', 'k3']);
+        expect(readJson(p).nodes.k3.gantt).toEqual({ deps: ['k1'] });
+        const g = await ok('fractal_get', { path: p, node: 'toString' });
+        expect(g.focus.id).toBe('k2');
+        expect(g.nodes.map((x: any) => x.id)).toEqual(['k2']);
+    });
+
+    test('MDB-AC-1 a column or option whose name (or id) starts with "$" is written "$$…" ("$$price" = the column named "$price"; "$price" is a ref — without that ref it is NOT_FOUND with the hint); with a ref named "price" in the same call, "$price" is the ref and "$$price" the named column', async () => {
+        const { paths } = mkNote('dollar', { r: reviewData() });
+        const p = paths.r;
+        const miss = await fail('fractal_database', { path: p, ops: [{ op: 'set-cell', node: 'n1', column: '$price', value: '100' }] });
+        expect(miss.code).toBe('NOT_FOUND');
+        expect(miss.message).toContain('$$price');
+        const r = await ok('fractal_database', { path: p, ops: [
+            { op: 'set-cell', node: 'n1', column: '$$price', value: '100' },
+            { op: 'update-column', column: '$$price', width: 260 },
+            { op: 'add-column', ref: 'price', type: 'text', name: '単価', after: '$$price' },
+            { op: 'set-cell', node: 'n2', column: '$price', value: 'ref の列' },
+            { op: 'set-cell', node: 'n2', column: '$$price', value: '200' },
+            { op: 'add-option', column: '状態', label: '$vip', ref: 'v' },
+            { op: 'set-cell', node: 'n2', column: '状態', value: ['$$vip'] },
+        ] });
+        const d = readJson(p);
+        expect(d.nodes.n1.columnValues.c_price).toBe('100');
+        expect(d.nodes.n2.columnValues.c_price).toBe('200');
+        expect(d.nodes.n2.columnValues[r.refs.price]).toBe('ref の列');
+        expect(d.columns.map((c: any) => c.name)).toEqual(['Outline', '状態', '$price', '単価', 'メモ']);
+        expect(d.columns.find((c: any) => c.id === 'c_price').width).toBe(260);
+        expect(r.results[5].label).toBe('#$vip');
+        expect(d.nodes.n2.columnValues.c_st).toEqual([r.refs.v]);
+    });
+});
+
+/** Date & Time の開始日・終了日の列の計画（a → b の依存。ガントの欄を出している） */
+function datetimePlan(): any {
+    return {
+        version: 1, title: 'DT', rootIds: ['a', 'b'], viewMode: 'database', gantt: { show: true, start: 'c_ds', end: 'c_de' },
+        columns: [
+            { id: 'col_outliner', type: 'outliner', name: 'Outline', width: 260 },
+            { id: 'c_ds', type: 'datetime', name: '開始', width: 180 },
+            { id: 'c_de', type: 'datetime', name: '終了', width: 180 },
+        ],
+        nodes: {
+            a: N('a', null, [], 'Design', { columnValues: { c_ds: '2026-12-07T09:30', c_de: '2026-12-09T18:00' } }),
+            b: N('b', null, [], 'Build', { columnValues: { c_ds: '2026-12-10T09:00', c_de: '2026-12-11T18:00' }, gantt: { deps: ['a'] } }),
+        },
+    };
+}
+const DT_COLS = ['col_outliner', 'c_ds', 'c_de'];
+
+test.describe('MDB-AC-2 2026-12-16 review: Date & Time columns and the columns a dependency adds', () => {
+    test.use({ viewport: { width: 1800, height: 800 } });
+
+    test('MDB-AC-2 set-dates on Date & Time Gantt columns writes the time too: typing the start and the end (with times) in the real table and set-dates with the same date-times give the same .out — the later task is pushed the same way, keeping its times; days keeps the times; a date without a time keeps the cell\'s time; a start time after the end on the same day is refused', async ({ page }) => {
+        await bootScreen(page, datetimePlan(), 'dt.out');
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        await typeInDateCell(page, 'a', 'c_ds', '202612080800');
+        await typeInDateCell(page, 'a', 'c_de', '202612102000');
+        const screen = await screenSaved(page);
+        expect(screen.nodes.a.columnValues).toMatchObject({ c_ds: '2026-12-08T08:00', c_de: '2026-12-10T20:00' });
+
+        // 担当者の列はまだ無い — 画面は表示の言語の名前で足す（MCP は columnNames — 説明のとおり先に置く）
+        const { saved, res, p } = await viaMcp(datetimePlan(), [
+            { op: 'gantt', columnNames: JA_NAMES },
+            { op: 'set-dates', node: 'Design', start: '2026-12-08T08:00' },
+            { op: 'set-dates', node: 'Design', end: '2026-12-10T20:00' },
+        ], 'dt');
+        expect(shape(saved, DT_COLS)).toEqual(shape(screen, DT_COLS));
+        expect(saved.nodes.b.columnValues).toEqual({ c_ds: '2026-12-11T09:00', c_de: '2026-12-12T18:00' });   // 後ろへ押した・時刻はそのまま
+        expect(res.results[1]).toMatchObject({ start: '2026-12-08T08:00', end: '2026-12-09T18:00', changed: true });
+        expect(res.results[2]).toMatchObject({ start: '2026-12-08T08:00', end: '2026-12-10T20:00', changed: true, moved: ['b'] });
+        const r = await ok('fractal_database', { path: p, ops: [
+            { op: 'set-dates', node: 'Build', days: 2 },
+            { op: 'set-dates', node: 'Build', start: '2026-12-14', end: '2026-12-15T07:15' },
+            { op: 'set-dates', node: 'Build', start: '2026-12-14 06:05' },
+        ] });
+        expect(r.results.map((x: any) => [x.start, x.end])).toEqual([
+            ['2026-12-13T09:00', '2026-12-14T18:00'], ['2026-12-14T09:00', '2026-12-15T07:15'], ['2026-12-14T06:05', '2026-12-15T07:15'],
+        ]);
+        expect(readJson(p).nodes.b.columnValues).toEqual({ c_ds: '2026-12-14T06:05', c_de: '2026-12-15T07:15' });
+        expect((await fail('fractal_database', { path: p, ops: [{ op: 'set-dates', node: 'Build', start: '2026-12-15T09:00', end: '2026-12-15T08:00' }] })).code).toBe('INVALID');
+        expect((await fail('fractal_database', { path: p, ops: [{ op: 'set-dates', node: 'Build', start: '2026-12-15T25:00' }] })).code).toBe('INVALID');
+        // Date の列は日付だけ（時刻は画面の貼り付けと同じく書かない）
+        const gp = mkNote('dateonly', { plan: ganttPlan(true) });
+        const r2 = await ok('fractal_database', { path: gp.paths.plan, ops: [{ op: 'set-dates', node: 'Test', start: '2026-12-15T09:00', end: '2026-12-16T18:00' }] });
+        expect(r2.results[0]).toMatchObject({ start: '2026-12-15', end: '2026-12-16' });
+        expect(readJson(gp.paths.plan).nodes.c.columnValues).toMatchObject({ c_s: '2026-12-15', c_e: '2026-12-16' });
+    });
+
+    test('MDB-AC-2 a dependency alone (add-dep on an .out without Gantt columns) adds the same columns as the real screen\'s 「ガントチャート」 button — start, end and the assignee (canonical addLink → materialize, the same as linking bars on the screen) — with the names given in columnNames', async ({ page }) => {
+        const plain = () => ({
+            version: 1, title: 'Plain', rootIds: ['x', 'y'], viewMode: 'database',
+            columns: [{ id: 'col_outliner', type: 'outliner', name: 'Outline', width: 260 }],
+            nodes: { x: N('x', null, [], 'X'), y: N('y', null, [], 'Y') },
+        });
+        await bootScreen(page, plain(), 'plain.out');
+        await page.locator('.outliner-gantt-toggle-btn').click();
+        await expect(page.locator('.outliner-gantt')).toHaveCount(1);
+        const screen = await screenSaved(page);
+        const { saved, res } = await viaMcp(plain(), [{ op: 'gantt', columnNames: JA_NAMES }, { op: 'add-dep', from: 'X', to: 'Y' }], 'plain');
+        const cols = (d: any) => d.columns.map((c: any) => [c.id, c.type, c.name, c.width]);
+        expect(cols(saved)).toEqual(cols(screen));
+        expect(cols(saved).map((c: any) => c[2])).toEqual(['Outline', '開始日', '終了日', '担当者']);
+        expect({ start: saved.gantt.start, end: saved.gantt.end, assignee: saved.gantt.assignee }).toEqual({ start: screen.gantt.start, end: screen.gantt.end, assignee: screen.gantt.assignee });
+        expect(saved.nodes.y.gantt).toEqual({ deps: ['x'] });
+        expect(res.columns.added).toEqual(['col_gantt_start', 'col_gantt_end', 'col_gantt_assignee']);
+    });
+});
+
+test.describe('MDB-AC-4 2026-12-16 review: the chart settings of an .out whose columns are not assigned yet', () => {
+    test.use({ viewport: { width: 1800, height: 800 } });
+
+    test('MDB-AC-4 with the chart shown but no columns assigned, fractal_get returns the columns the screen uses (the same names — 開始日 / 終了日 / 担当者 — canonical planColumns) and each node\'s dates from them (an auto parent from its children) — the same as the real screen\'s bars', async ({ page }) => {
+        const data = {
+            version: 1, title: 'Unassigned', rootIds: ['p', 'z'], viewMode: 'database', gantt: { show: true },
+            columns: [
+                { id: 'col_outliner', type: 'outliner', name: 'Outline', width: 260 },
+                { id: 'c_s', type: 'date', name: '開始日', width: 140 },
+                { id: 'c_e', type: 'date', name: '終了日', width: 140 },
+                { id: 'c_w', type: 'multiselect', name: '担当者', width: 160, options: [{ id: 'o_a', label: '@ana', color: 'red' }] },
+            ],
+            nodes: {
+                p: N('p', null, ['a', 'b'], 'Phase'),
+                a: N('a', 'p', [], 'A', { columnValues: { c_s: '2026-12-01', c_e: '2026-12-03', c_w: ['o_a'] } }),
+                b: N('b', 'p', [], 'B', { columnValues: { c_s: '2026-12-04', c_e: '2026-12-05' } }),
+                z: N('z', null, [], 'Z', { columnValues: { c_s: '2026-12-06', c_e: '2026-12-07' } }),
+            },
+        };
+        const { paths } = mkNote('unassigned', { u: data });
+        const g = await ok('fractal_get', { path: paths.u });
+        expect(g.gantt).toEqual({ show: true, scale: 'day', start: 'c_s', end: 'c_e', assignee: 'c_w' });
+        const flat: Record<string, any> = {};
+        const walk = (ns: any[]) => ns.forEach((x) => { flat[x.id] = x; walk(x.children || []); });
+        walk(g.nodes);
+        expect(flat.p.gantt).toMatchObject({ start: '2026-12-01', end: '2026-12-05', parent: 'auto' });
+        expect(flat.p.columnValues).toEqual({ c_s: '2026-12-01', c_e: '2026-12-05' });
+        expect(readJson(paths.u).gantt).toEqual({ show: true });   // 読むだけ（割り当ては書かない）
+        await bootScreen(page, data, 'u.out');
+        for (const id of ['p', 'a', 'b', 'z']) {
+            await expect(barOf(page, id)).toHaveAttribute('data-start', flat[id].gantt.start);
+            await expect(barOf(page, id)).toHaveAttribute('data-end', flat[id].gantt.end);
+        }
+        const screen = await screenSaved(page);
+        expect({ start: screen.gantt.start, end: screen.gantt.end, assignee: screen.gantt.assignee }).toEqual({ start: g.gantt.start, end: g.gantt.end, assignee: g.gantt.assignee });
+    });
+});
+
+test.describe('MDB-AC-6 2026-12-16 review: what the result says about outline.relations', () => {
+    test('MDB-AC-6 the first link-column of a note creates outline.relations and the result lists it in created (with its contentHash); later DB link writes list it in changed', async () => {
+        const m = mkRelNote('relcreated');
+        const relPath = path.join(m.note, 'outline.relations');
+        const r1 = await ok('fractal_database', { path: m.ordersPath, ops: [{ op: 'link-column', ref: 'l', name: '品目', target: '商品' }] });
+        expect(r1.created.map((x: any) => x.absPath)).toContain(relPath);
+        expect(r1.changed.map((x: any) => x.absPath)).not.toContain(relPath);
+        expect(r1.changed.map((x: any) => x.absPath)).toContain(m.productsPath);
+        const r2 = await ok('fractal_database', { path: m.ordersPath, ops: [{ op: 'link', column: '品目', node: 'A-001', targets: ['りんご'] }] });
+        expect(r2.changed.map((x: any) => x.absPath)).toEqual([relPath]);
+        expect(r2.created).toEqual([]);
+    });
+});
+
+test.describe('MDB-AC-7 2026-12-16 review: the descriptions say what the tool does', () => {
+    const PLUGIN = path.join(ROOT, 'agent-capability', 'plugin');
+    const read = (rel: string) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8');
+
+    test('MDB-AC-7 references/database.md and the tool description: columnNames first for the Gantt columns, "$$" for names starting with "$", text values split like the paste, times on Date & Time columns, match also for the DB link targets, created for a new outline.relations, rollbackFailed with FAILED', async () => {
+        const md = read('skills/fractal/references/database.md');
+        const fresh = new McpTestClient({ FRACTAL_TRASH_DIR: trashDir });
+        let desc = '';
+        try {
+            await fresh.init();
+            desc = ((await fresh.request('tools/list', {})).result.tools as any[]).find((t) => t.name === 'fractal_database').description;
+        } finally { fresh.close(); }
+        for (const [name, text] of [['database.md', md], ['description', desc]] as const) {
+            expect(text, `${name}: columnNames`).toMatch(/先に[^。\n]*columnNames/);
+            expect(text, `${name}: $$`).toContain('$$price');
+            expect(text, `${name}: split`).toMatch(/区切る/);
+            expect(text, `${name}: times`).toMatch(/Date & Time の列は時刻も/);
+            expect(text, `${name}: match`).toMatch(/match[^。\n]*(DB リンクの相手|targets)/);
+            expect(text, `${name}: created`).toMatch(/初めて作った `?outline\.relations`? は `?created/);
+            expect(text, `${name}: rollbackFailed`).toContain('rollbackFailed');
+            expect(text, `${name}: FAILED`).not.toMatch(/FAILED`?（書けなかった — 何も変えていない）/);
+        }
+        // 説明の先頭（最初の 2 行）に columnNames を勧める
+        expect(desc.split('\n').slice(0, 2).join('\n')).toContain('columnNames');
+    });
+});
+
+test.describe('MDB-AC-3 2026-12-16 review: match also picks the DB link targets', () => {
+    test('MDB-AC-3 match (prefix / contains) also applies to the other .out (target — the tree item title) and to its nodes (targets): "商" finds 商品.out, "りん" finds りんご; a word that fits two nodes is AMBIGUOUS with the candidates (in this .out and in the other)', async () => {
+        const m = mkRelNote('match');
+        // node「A-00」はこの .out の 3 つに当たる — AMBIGUOUS（match はこの .out のノードにも効く）
+        const amb = await fail('fractal_database', { path: m.ordersPath, match: 'prefix', ops: [
+            { op: 'link-column', ref: 'l', name: '品目', target: '商' },
+            { op: 'link', column: '$l', node: 'A-00', targets: ['りん'] },
+        ] });
+        expect(amb.code).toBe('AMBIGUOUS');
+        const r = await ok('fractal_database', { path: m.ordersPath, match: 'prefix', ops: [
+            { op: 'link-column', ref: 'l', name: '品目', target: '商' },
+            { op: 'link', column: '$l', node: 'A-001', targets: ['りん', 'ぶ'] },
+        ] });
+        expect(r.results[0].target.outId).toBe(path.basename(m.productsPath, '.out'));
+        expect(r.results[1]).toMatchObject({ linked: ['p1', 'p4'], changed: true });
+        const amb2 = await fail('fractal_database', { path: m.ordersPath, match: 'contains', ops: [
+            { op: 'link', column: '品目', node: 'A-002', targets: ['ん'] },   // りんご・みかん
+        ] });
+        expect(amb2.code).toBe('AMBIGUOUS');
+        expect(amb2.candidates.map((x: any) => x.id).sort()).toEqual(['p1', 'p2']);
     });
 });

@@ -844,12 +844,18 @@ var OutlinerModel = (function() {
             if (color !== null && opt.color !== color) { opt.color = color; changed = true; }
             return { ok: true, changed: changed };
         }
-        /** 貼った文字 → 選択肢の id（空白・「,」「、」「，」で区切った語を名前で今ある選択肢に合わせる。合わない語は捨てる。重複なし） */
+        /** 選択肢のセルに貼った文字を語に分ける（空白・「,」「、」「，」で区切る — 空の語は捨てる）。画面の貼り付けと MCP の set-cell / assign の文字の値 */
+        function splitOptionText(text) {
+            var toks = String(text == null ? '' : text).split(/[\s,、，]+/);
+            var out = [];
+            for (var i = 0; i < toks.length; i++) { if (toks[i]) { out.push(toks[i]); } }
+            return out;
+        }
+        /** 貼った文字 → 選択肢の id（splitOptionText の語を名前で今ある選択肢に合わせる。合わない語は捨てる。重複なし） */
         function optionIdsFromText(col, text) {
-            var toks = String(text).split(/[\s,、，]+/);
+            var toks = splitOptionText(text);
             var ids = [];
             for (var i = 0; i < toks.length; i++) {
-                if (!toks[i]) { continue; }
                 var opt = findOptionByLabel(col, toks[i]);
                 if (opt && ids.indexOf(opt.id) < 0) { ids.push(opt.id); }
             }
@@ -1082,6 +1088,7 @@ var OutlinerModel = (function() {
             createOption: createOption,
             deleteOption: deleteOption,
             updateOption: updateOption,
+            splitOptionText: splitOptionText,
             optionIdsFromText: optionIdsFromText,
             toggleCellOption: toggleCellOption,
             addCellOption: addCellOption,

@@ -74,7 +74,7 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 - 「レイヤーを足して」: `{op:"add-layer", name:"<ユーザーの言語の名前 — 例 レイヤー 4>"}`。`name` を省くと英語の `Layer n` になる（画面は表示の言語で名前を付けるが、MCP には言語が分からない）。レイヤーの無いキャンバスでは一番奥のレイヤーも `Layer 1` になるので、合わせるなら続けて `update-layer` で `name` を渡す
 - 「このアイコンをフレームにして」: `{op:"icon-to-frame", ids:[…], color:"<アイコンの主な色 — 例 #ED7100>"}`。画面はアイコンの画像のいちばん多い色を使うが、MCP は画像を描けないので色を求めない — 同じ色にするなら `color` を渡す（渡さなければ既定の色）
 - 「この付箋たちを上で揃えて」「横に等間隔に並べて」: `fractal_get` で揃える items の id を見て `fractal_canvas {path, expectedHash, ops:[{op:"align", ids:[…], edge:"top"}]}`（`edge`: `left` / `hcenter` / `right` / `top` / `vcenter` / `bottom` — 2 つから）・`{op:"distribute", ids:[…], axis:"horizontal"}`（`horizontal` / `vertical` — 3 つから。両端の 2 つは動かさず、間の隙間を同じに）。画面で複数を選んで浮くパネルのボタンを押すのと同じ（基準は ids 全体の範囲・フレームは中身ごと動き、フレームとその中身を一緒に渡したらフレームごと 1 つ・付いた線は付いていく）。座標を自分で計算して `move` するより、こちらを使う
-- 「状態の列を足して選択肢を 未着手・進行中・完了 に」「このタスクを 12/20〜12/27 に」「A が終わったら B」「顧客の .out の A 社と DB リンクでつないで」: `fractal_get {path:<.out>}`（`columns`・各ノードの `columnValues` / `gantt` / `dbLinks`・`contentHash`）→ `fractal_database {path, expectedHash, ops:[…]}`（op と例は references/database.md）
+- 「状態の列を足して選択肢を 未着手・進行中・完了 に」「このタスクを 12/20〜12/27 に」「A が終わったら B」「顧客の .out の A 社と DB リンクでつないで」: `fractal_get {path:<.out>}`（`columns`・各ノードの `columnValues` / `gantt` / `dbLinks`・`contentHash`）→ `fractal_database {path, expectedHash, ops:[…]}`（op と例は references/database.md。ガントの列がまだ無い .out に日付・依存・担当を書くときは先に `{op:"gantt",columnNames:{start:"開始日",end:"終了日",assignee:"担当者"}}` — 渡さないと列の名前が英語になる）
 - 画像を `place` で置くとき、`w` / `h` を省くと画面と同じく元の大きさから決まる（長い辺が 480 より大きければ 480 に・64 より小さければ 64 に）
 
 ## エラーの code

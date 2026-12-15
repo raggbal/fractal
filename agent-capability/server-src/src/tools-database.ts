@@ -72,17 +72,18 @@ const REF_RE = /^[A-Za-z0-9_-]{1,64}$/;
  */
 export const DATABASE_TOOL_DESCRIPTION = [
     'Outliner（.out）の Database（列・セル・選択肢）・ガントチャート（日付・依存関係・親の状態・担当者・欄の設定）・DB リンク（つながりの列・相手のノードの付け外し）を書く。画面と同じ正典の関数を通るので、画面で同じ操作をしたのと同じ中身になる（列の id・幅・選択肢の色の順・後ろのタスクの押し方・自動の親の日付・相手の .out の逆向きの列）。詳しくは skill の references/database.md（fractal_structure の §4 も）。',
-    '対象: path = .out の絶対パス（fractal_get / fractal_resolve の absPath）。ops は順に全部当てるか何も書かない（1 つでも失敗したら .out・相手の .out・outline.relations のどれも変えず、error.opIndex にその番号）。一番上の欄も綴りの違うもの（dryrun など）は断る。expectedHash に .out の contentHash。dryRun で書かずに結果だけ（contentHash は返さない）。返り値: contentHash（次の expectedHash）・refs（ref → 付いた id）・columns（added / changed / removed）・results（op ごと — changed・moved（後ろへ押したノード）・clamped）・changed（書いたファイルと contentHash — 相手の .out・outline.relations も）。',
-    'ノード（node・from・to）はノードの id か本文（既定は完全一致・match で prefix / contains。曖昧なら AMBIGUOUS）。列（column・before・after）は列の id・名前・"$ref"。選択肢（option）は id・名前（#タグの形にそろえて比べる）・"$ref"。日付は YYYY-MM-DD（Date & Time の列は YYYY-MM-DDTHH:MM — 時刻を省くと 00:00）。',
+    'ガントの列（開始日・終了日・担当者）がまだ無い .out に日付・依存関係・担当者を書くとき・欄を出すときは、先に {op:"gantt",columnNames:{start:"開始日",end:"終了日",assignee:"担当者"}}（ユーザーの言語の名前）を置く — 画面は表示の言語の名前で列を足すが、MCP は言語が分からないので、渡さなければ英語（Start date / End date / Assignee）になる。',
+    '対象: path = .out の絶対パス（fractal_get / fractal_resolve の absPath）。ops は順に全部当てるか何も書かない（1 つでも失敗したら .out・相手の .out・outline.relations のどれも変えず、error.opIndex にその番号）。一番上の欄も綴りの違うもの（dryrun など）は断る。expectedHash に .out の contentHash。dryRun で書かずに結果だけ（contentHash は返さない）。返り値: contentHash（次の expectedHash）・refs（ref → 付いた id）・columns（added / changed / removed）・results（op ごと — changed・moved（後ろへ押したノード）・clamped）・changed / created（書いた・作ったファイルと contentHash — 相手の .out・outline.relations も。初めて作った outline.relations は created）。',
+    'ノード（node・from・to・DB リンクの targets）はノードの id か本文（既定は完全一致・match で prefix / contains — DB リンクの相手のノードと相手の .out（target）にも効く。曖昧なら AMBIGUOUS）。列（column・before・after）は列の id・名前・"$ref"。選択肢（option）は id・名前（#タグの形にそろえて比べる）・"$ref"。名前・id が "$" で始まる列・選択肢は "$$" で書く（"$$price" = 名前 "$price" の列 — "$price" は ref）。日付は YYYY-MM-DD（Date & Time の列は YYYY-MM-DDTHH:MM — set-cell は時刻を省くと 00:00）。',
     'op（欄）: add-column（type: text|multiselect|date|datetime・name・before / after（その列の左 / 右 — 省くと末尾）・ref。幅は 200）/ update-column（column・name・width（最小 120）・hidden（DB リンク列だけ）・before / after（並べ替え — outline の列はいつも先頭））/ remove-column（column — 値も消える。outline の列・ガントの欄を出している間の開始日・終了日の列は消せない。DB リンク列は remove-link-column）',
-    '/ set-cell（node・column・value（文字・日付・選択肢は名前か id の並び・DB リンク列は相手のノードの並び）・create（無い選択肢を作る — 画面の一覧の「+ Create」）。ガントの開始日・終了日の列に書くと後ろのタスクを押し、親なら独立になる — 表に打つのと同じ。空の value は clear-cell と同じ）/ clear-cell（node・column）/ add-option（column・label・ref — 色は作った順に red orange yellow green blue purple pink zinc）/ update-option（column・option・label・color）/ remove-option（column・option — どのセルからも外れる）',
+    '/ set-cell（node・column・value（文字・日付・選択肢は名前か id の並び — 1 つずつが選択肢の名前。文字 1 つなら画面の貼り付けと同じく空白・「,」「、」で区切る・DB リンク列は相手のノードの並び）・create（無い選択肢を作る — 画面の一覧の「+ Create」）。ガントの開始日・終了日の列に書くと後ろのタスクを押し、親なら独立になる — 表に打つのと同じ。空の value は clear-cell と同じ）/ clear-cell（node・column）/ add-option（column・label・ref — 色は作った順に red orange yellow green blue purple pink zinc）/ update-option（column・option・label・color）/ remove-option（column・option — どのセルからも外れる）',
     '/ gantt（show（データベースモードの表の右に欄を出す — 開始日・終了日・担当者の列が無ければ足す。同じ名前の列があればそれ）・scale（day|week|month）・start / end（Date / Date & Time の列）・assignee（選択肢の列か null = なし）・columnNames { start, end, assignee }（新しく足す列の名前 — 既定は英語 Start date / End date / Assignee。画面は表示の言語なので、ユーザーの言語に合わせるなら渡す））',
-    '/ set-dates（node・start / end（省いた方は今のまま。親は枠 — 独立になる）か days（ずらす日数 — 親は子と一緒に。前のタスクの終わりより前へは行かない: clamped）— どちらも後ろのタスクを重ならないように押す）/ clear-dates（node — 葉は日付を消す（依存関係は残る）・独立の親は自動に戻す）/ parent-mode（node・mode: auto（子に合わせる）| independent（この日付で独立）| widen（枠を子に合わせて広げる）| align-start | align-end（子の端を親に合わせる））',
-    '/ add-dep（from・to — from が終わったら to を始める。輪・親と子は断る）/ remove-dep（from・to）/ assign（node・assignees（担当者の名前の並び — [] で外す）・create）',
+    '/ set-dates（node・start / end（省いた方は今のまま。親は枠 — 独立になる。Date & Time の列は時刻も YYYY-MM-DDTHH:MM — 省くと今の時刻のまま）か days（ずらす日数 — 親は子と一緒に。前のタスクの終わりより前へは行かない: clamped）— どちらも後ろのタスクを重ならないように押す）/ clear-dates（node — 葉は日付を消す（依存関係は残る）・独立の親は自動に戻す）/ parent-mode（node・mode: auto（子に合わせる）| independent（この日付で独立）| widen（枠を子に合わせて広げる）| align-start | align-end（子の端を親に合わせる））',
+    '/ add-dep（from・to — from が終わったら to を始める。輪・親と子は断る）/ remove-dep（from・to）/ assign（node・assignees（担当者の名前の並び — [] で外す。文字 1 つなら set-cell と同じく区切る）・create）',
     '/ link-column（name・target（同じ note の .out — ツリーの項目の id / 題 / 絶対パス。自分自身もよい）・before / after・ref — 相手の .out に逆向きの列（同じ名前）ができ、自分自身なら同じ .out に 2 列）/ link・unlink（column・node・targets（相手の .out のノードの id か本文の並び））/ remove-link-column（column — つながりごと消す: 相手の逆向きの列と組も。つながりの切れた列・古い形の列はこの列だけ）。DB リンクの組は note の outline.relations（正典の関数だけが書く — 直接書かない）。古い形（1.4.3-rc.14〜17）の DB リンク列は Fractal で開くと新しい形に移る（移すまでは読むだけ）。',
-    'ガントの列がまだ無い .out で日付・依存・担当を書くと、欄を出したときと同じ列ができる。上限（超えたら INVALID）: ops 1000・列の名前 200 字・文字のセル 10 万字・選択肢の名前 200 字・幅 1 万 px・列 500 本・1 列の選択肢 1000・つなぐノード 1 万・days ±36600。',
+    'ガントの列がまだ無い .out で日付・依存・担当を書くと、欄を出したとき・画面でバーをつないだときと同じ列（開始日・終了日・担当者 — 名前は columnNames、無ければ英語）ができる。上限（超えたら INVALID）: ops 1000・列の名前 200 字・文字のセル 10 万字・選択肢の名前 200 字・幅 1 万 px・列 500 本・1 列の選択肢 1000・つなぐノード 1 万・days ±36600。',
     '例 — 状態の列と選択肢: ops [{op:"add-column",ref:"st",type:"multiselect",name:"状態"},{op:"add-option",column:"$st",label:"未着手"},{op:"add-option",column:"$st",label:"進行中"},{op:"add-option",column:"$st",label:"完了"},{op:"set-cell",node:"設計",column:"$st",value:["進行中"]}]。日付と依存: [{op:"gantt",show:true,columnNames:{start:"開始日",end:"終了日",assignee:"担当者"}},{op:"set-dates",node:"設計",start:"2026-12-20",end:"2026-12-27"},{op:"add-dep",from:"設計",to:"実装"}]。DB リンク: [{op:"link-column",ref:"cu",name:"顧客",target:"顧客"},{op:"link",column:"$cu",node:"案件 A",targets:["A 社"]}]。',
-    'エラーの code: CONFLICT（読んだ後に変わった — fractal_get で読み直す）/ NOT_FOUND / AMBIGUOUS / INVALID（引数・画面でもできない操作 — 輪になる依存・消せない列・古い形の DB リンク列への書き込みなど）/ OUTSIDE_NOTES / FAILED。',
+    'エラーの code: CONFLICT（読んだ後に変わった — fractal_get で読み直す）/ NOT_FOUND / AMBIGUOUS / INVALID（引数・画面でもできない操作 — 輪になる依存・消せない列・古い形の DB リンク列への書き込みなど）/ OUTSIDE_NOTES / FAILED（書けなかった — 書いたものは記録から戻す。書いた後にほかで変わったなどで戻せなかったファイルは error.rollbackFailed にパスとわけ）。',
 ].join('\n');
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -207,6 +208,15 @@ function changedColumns(before: Map<string, string>, after: Map<string, string>)
 // op を当てる
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** ref の形（"$名前"）か。"$$" で始まる値は ref でない（頭の "$" 1 つを外した名前・id — 名前が "$" で始まる列・選択肢） */
+function isRefLike(v: string): boolean {
+    return v.length > 1 && v.startsWith('$') && !v.startsWith('$$');
+}
+/** "$$名前" → "$名前"（それ以外はそのまま） */
+function unescapeDollar(v: string): string {
+    return v.startsWith('$$') ? v.slice(1) : v;
+}
+
 /** ガントの列の役（OutlinerGantt の ROLE_KEYS）の名前 */
 const ROLE_NAMES: Record<string, string> = { start: '開始日', end: '終了日', assignee: '担当者' };
 
@@ -266,16 +276,19 @@ class DatabaseOps {
         this.refKinds[name] = kind;
         if (kind === 'option' && columnId) { this.refOptionColumn[name] = columnId; }
     }
-    /** "$名前" の ref（その種類の — 違う種類なら INVALID）。ref でなければ null */
+    /** "$名前" の ref（その種類の — 違う種類なら INVALID）。ref でなければ null。"$$" で始まる値は ref でなく、頭の "$" 1 つを外した名前・id */
     private refOf(v: string, kind: 'column' | 'option', what: string): string | null {
-        if (!v.startsWith('$') || v.length < 2) { return null; }
+        if (!isRefLike(v)) { return null; }
         const name = v.slice(1);
         if (!Object.prototype.hasOwnProperty.call(this.refs, name)) { return null; }
         if (this.refKinds[name] !== kind) { throw new ToolError('INVALID', `${what}「${v}」は ${this.refKinds[name] === 'column' ? '列' : '選択肢'}の ref です`); }
         return this.refs[name];
     }
 
-    /** 列（id・"$ref"・名前 — 名前は完全一致で 1 つだけ。2 つ以上は AMBIGUOUS） */
+    /**
+     * 列（id・"$ref"・名前 — 名前は完全一致で 1 つだけ。2 つ以上は AMBIGUOUS）。名前・id が "$" で始まる列は "$$" で書く（"$$price" = 名前
+     * "$price" の列 — "$price" は ref）
+     */
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     private column(v: unknown, what = 'column'): any {
         const s = String(v ?? '');
@@ -286,12 +299,13 @@ class DatabaseOps {
             if (!c) { throw new ToolError('NOT_FOUND', `${what}「${s}」の列はもうありません（前の op で消した）`, { ref: s }); }
             return c;
         }
-        if (s.startsWith('$') && s.length > 1 && !DB.columnById(this.model, s)) {
-            throw new ToolError('NOT_FOUND', `${what}「${s}」: その ref はまだありません（ref はその op より前の op で付けたものだけ指せる）`, { ref: s });
+        if (isRefLike(s) && !DB.columnById(this.model, s)) {
+            throw new ToolError('NOT_FOUND', `${what}「${s}」: その ref はまだありません（ref はその op より前の op で付けたものだけ指せる。名前が "$" で始まる列は "$${s}" と書く）`, { ref: s });
         }
-        const byId = DB.columnById(this.model, s);
+        const lit = unescapeDollar(s);
+        const byId = DB.columnById(this.model, s) || DB.columnById(this.model, lit);
         if (byId) { return byId; }
-        const byName = cols.filter((c) => c && typeof c.name === 'string' && c.name.trim() === s.trim());
+        const byName = cols.filter((c) => c && typeof c.name === 'string' && c.name.trim() === lit.trim());
         if (byName.length === 1) { return byName[0]; }
         const view = (c: Json) => ({ id: c.id, name: c.name, type: c.type });
         if (byName.length > 1) {
@@ -308,7 +322,10 @@ class DatabaseOps {
         return c;
     }
 
-    /** 選択肢（id・"$ref"・名前 — 名前はタグの形にそろえて大文字小文字を区別せずに — 画面の貼り付けと同じ正典 findOptionByLabel） */
+    /**
+     * 選択肢（id・"$ref"・名前 — 名前はタグの形にそろえて大文字小文字を区別せずに — 画面の貼り付けと同じ正典 findOptionByLabel）。"$$" で始まる値は
+     * 頭の "$" 1 つを外した名前・id（列と同じ）
+     */
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     private option(col: any, v: unknown, what = 'option'): any {
         const s = String(v ?? '');
@@ -318,10 +335,11 @@ class DatabaseOps {
             if (!o) { throw new ToolError('NOT_FOUND', `${what}「${s}」はこの列（${col.name || col.id}）の選択肢ではありません（もう消した・別の列の ref）`, { ref: s }); }
             return o;
         }
-        const o = DB.findOptionById(col, s) || (s.startsWith('$') && s.length > 1 ? null : DB.findOptionByLabel(col, s));
+        const lit = unescapeDollar(s);
+        const o = DB.findOptionById(col, s) || DB.findOptionById(col, lit) || (isRefLike(s) ? null : DB.findOptionByLabel(col, lit));
         if (!o) {
-            if (s.startsWith('$') && s.length > 1) {
-                throw new ToolError('NOT_FOUND', `${what}「${s}」: その ref はまだありません（ref はその op より前の op で付けたものだけ指せる）`, { ref: s });
+            if (isRefLike(s)) {
+                throw new ToolError('NOT_FOUND', `${what}「${s}」: その ref はまだありません（ref はその op より前の op で付けたものだけ指せる。名前が "$" で始まる選択肢は "$${s}" と書く）`, { ref: s });
             }
             throw new ToolError('NOT_FOUND', `${what}「${s}」は列「${col.name || col.id}」の選択肢にありません`, {
                 ref: s, options: (Array.isArray(col.options) ? col.options : []).map((x: Json) => ({ id: x.id, label: x.label })),
@@ -365,10 +383,18 @@ class DatabaseOps {
     private ganttState(): Json {
         return G.ops.stateOf(this.model, { labels: this.labels });
     }
-    private dayOf(v: unknown, what: string): number {
-        const d = GC.parseDay(typeof v === 'string' ? v : '');
-        if (d === null) { throw new ToolError('INVALID', `${what} は YYYY-MM-DD の日付にしてください（${JSON.stringify(v)}）`); }
-        return d;
+    /**
+     * set-dates の日付: YYYY-MM-DD か、時刻付き（YYYY-MM-DDTHH:MM / YYYY-MM-DD HH:MM — Date & Time の列に書く。Date の列は日付だけ — 画面の
+     * 貼り付けと同じ）。{ day（日の番号）, time（'HH:MM' か null）}
+     */
+    private dateTimeOf(v: unknown, what: string): { day: number; time: string | null } {
+        const str = typeof v === 'string' ? v.trim() : '';
+        const m = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2}))?$/.exec(str);
+        const day = m ? GC.parseDay(m[1]) : null;
+        if (!m || day === null || (m[2] !== undefined && (+m[2] > 23 || +m[3] > 59))) {
+            throw new ToolError('INVALID', `${what} は YYYY-MM-DD の日付（Date & Time の列なら時刻も — YYYY-MM-DDTHH:MM）にしてください（${JSON.stringify(v)}）`);
+        }
+        return { day, time: m[2] !== undefined ? `${m[2]}:${m[3]}` : null };
     }
     private day(d: number | null | undefined): string | null { return typeof d === 'number' ? GC.formatDay(d) : null; }
 
@@ -482,7 +508,11 @@ class DatabaseOps {
             }
             return v;
         }
-        if (col.type === 'multiselect') { return this.optionIds(col, Array.isArray(value) ? value : [value], create); }
+        if (col.type === 'multiselect') {
+            // 文字の値は画面の貼り付けと同じく語に分ける（正典 splitOptionText — 空白・「,」「、」「，」）。並びの 1 つずつは選択肢の名前（一覧で
+            // 選ぶ・「+ Create」と同じ — 空白は - になる）
+            return this.optionIds(col, Array.isArray(value) ? value : DB.splitOptionText(String(value ?? '')), create);
+        }
         throw new ToolError('INVALID', `この版が知らない種類の列（${String(col.type)}）には書きません`);
     }
 
@@ -493,11 +523,14 @@ class DatabaseOps {
         for (const raw of values) {
             const s = this.text(raw, 'value', MAX_OPTION_LABEL).trim();
             if (!s) { continue; }
+            const lit = unescapeDollar(s);
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             let opt: any = null;
-            if (this.refOf(s, 'option', 'value') !== null || DB.findOptionById(col, s) || DB.findOptionByLabel(col, s)) { opt = this.option(col, s, 'value'); }
-            else if (s.startsWith('$') && s.length > 1) {
-                throw new ToolError('NOT_FOUND', `value「${s}」: その ref はまだありません（ref はその op より前の op で付けたものだけ指せる）`, { ref: s });
+            if (this.refOf(s, 'option', 'value') !== null || DB.findOptionById(col, s) || DB.findOptionById(col, lit)
+                || (!isRefLike(s) && DB.findOptionByLabel(col, lit))) {
+                opt = this.option(col, s, 'value');
+            } else if (isRefLike(s)) {
+                throw new ToolError('NOT_FOUND', `value「${s}」: その ref はまだありません（ref はその op より前の op で付けたものだけ指せる。名前が "$" で始まる選択肢は "$${s}" と書く）`, { ref: s });
             }
             if (!opt) {
                 if (!create) {
@@ -505,7 +538,7 @@ class DatabaseOps {
                         value: s, options: (Array.isArray(col.options) ? col.options : []).map((x: Json) => ({ id: x.id, label: x.label })),
                     });
                 }
-                opt = DB.createOption(col, s);
+                opt = DB.createOption(col, lit);
                 this.outChanged = true;
             }
             if (ids.indexOf(opt.id) < 0) { ids.push(opt.id); }
@@ -657,12 +690,23 @@ class DatabaseOps {
         this.results.push(res);
     }
 
-    /** ノードのバー・状態（今の model から — 結果に返す） */
+    /** ノードのバー・状態（今の model から — 結果に返す。Date & Time の列は表に出ている値 — 時刻も） */
     private barOf(id: string): Json {
         const st = this.ganttState() as Json;
         const sp = (st.spans as Json)[id] as Json | undefined;
         const mode = Object.prototype.hasOwnProperty.call(st.modes as Json, id) ? (st.modes as Json)[id] : null;
-        return { start: sp ? this.day(sp.start as number) : null, end: sp ? this.day(sp.end as number) : null, ...(mode ? { parent: mode } : {}) };
+        const cols = st.cols as Json;
+        const view = GC.viewOf(this.model);
+        const val = (col: Json | null, day: unknown): string | null => {
+            if (typeof day !== 'number') { return null; }
+            if (col && col.type === 'datetime' && DB.columnById(this.model, col.id)) {
+                const v = DB.shownCellValue(this.model, view, id, col);
+                if (typeof v === 'string' && v && GC.parseDay(v) === day) { return v; }
+                return GC.valueForColumn(col, day, '');
+            }
+            return this.day(day);
+        };
+        return { start: sp ? val(cols.start as Json | null, sp.start) : null, end: sp ? val(cols.end as Json | null, sp.end) : null, ...(mode ? { parent: mode } : {}) };
     }
 
     /** 下見（preview）で日付が変わったノード（id 以外 — 後ろへ押した・一緒に動いた） */
@@ -678,7 +722,9 @@ class DatabaseOps {
     /**
      * set-dates — 画面のバーを引く・動かす・伸ばす（正典 previewDates / previewFrame / previewGroup → commitPreview — 後ろのタスクを押す）。
      * start / end（YYYY-MM-DD — 省いた方は今の日付のまま）: 葉はその日付・親は枠（独立になる — 端のドラッグと同じ。今のバーと同じなら変えない）。
-     * days（ずらす日数）: 葉は長さを保って動かす・親は子孫と一緒に動かす（真ん中のドラッグと同じ — 前のタスクの終わりより前へは行かない: clamped）
+     * Date & Time の列は時刻も書く（YYYY-MM-DDTHH:MM — 省くと今の時刻のまま、無ければ 00:00。予定の計算は日の単位 — 画面と同じ）。
+     * days（ずらす日数）: 葉は長さを保って動かす・親は子孫と一緒に動かす（真ん中のドラッグと同じ — 前のタスクの終わりより前へは行かない: clamped。
+     * 時刻はそのまま）
      */
     private async setDates(op: DatabaseOp, i: number): Promise<void> {
         const id = this.node(op.node);
@@ -692,12 +738,26 @@ class DatabaseOps {
         let r: any;
         let clamped = false;
         const commitOpts: Json | null = isParent && hasRange ? { independent: id, orig: sp ? { start: sp.start, end: sp.end } : null } : null;
+        // Date & Time の列に書く時刻（[列, 日, 'HH:MM']）— 日付を決めたあと、その日の値に時刻を付ける
+        const times: Array<[Json, number, string]> = [];
         if (hasRange) {
             const cur = sp ? { start: sp.start as number, end: sp.end as number } : null;
-            const s = op.start !== undefined ? this.dayOf(op.start, 'start') : cur ? cur.start : null;
-            const e = op.end !== undefined ? this.dayOf(op.end, 'end') : cur ? cur.end : null;
+            const sIn = op.start !== undefined ? this.dateTimeOf(op.start, 'start') : null;
+            const eIn = op.end !== undefined ? this.dateTimeOf(op.end, 'end') : null;
+            const s = sIn ? sIn.day : cur ? cur.start : null;
+            const e = eIn ? eIn.day : cur ? cur.end : null;
             if (s === null || e === null) { throw new ToolError('INVALID', 'このノードにはまだ日付が無いので、start と end の両方を指定してください'); }
             if (s > e) { throw new ToolError('INVALID', `start（${this.day(s)}）が end（${this.day(e)}）より後です`); }
+            const cols = st.cols as Json;
+            const dtCol = (c: unknown) => (c && (c as Json).type === 'datetime' ? c as Json : null);
+            if (sIn && sIn.time && dtCol(cols.start)) { times.push([dtCol(cols.start)!, s, sIn.time]); }
+            if (eIn && eIn.time && dtCol(cols.end)) { times.push([dtCol(cols.end)!, e, eIn.time]); }
+            if (s === e && dtCol(cols.start) && dtCol(cols.end)) {
+                // 同じ日の Date & Time の開始と終了: 開始の時刻が終了より後は断る（省いた方は今の時刻 — 無ければ 00:00）
+                const timeOf = (c: Json, given: string | null) => given || ((/T(\d{2}:\d{2})/.exec(String(DB.getCellValue(this.model, id, c.id, c.type) || '')) || [])[1]) || '00:00';
+                const ts = timeOf(dtCol(cols.start)!, sIn ? sIn.time : null), te = timeOf(dtCol(cols.end)!, eIn ? eIn.time : null);
+                if (ts > te) { throw new ToolError('INVALID', `start（${this.day(s)}T${ts}）が end（${this.day(e)}T${te}）より後です`); }
+            }
             r = isParent ? G.ops.previewFrame(this.model, st, id, { start: s, end: e }) : G.ops.previewDates(this.model, st, id, { start: s, end: e });
         } else {
             const days = Number(op.days);
@@ -713,9 +773,19 @@ class DatabaseOps {
             }
         }
         const moved = this.movedIn(st, r.preview, id);
-        const changed = G.ops.commitPreview(this.model, st, r.preview, commitOpts, this.hooks());
+        let changed = !!G.ops.commitPreview(this.model, st, r.preview, commitOpts, this.hooks());
+        // Date & Time の列の時刻（日は commitPreview が書いた — 正典 valueForColumn の形に時刻を付けて正典 setCellValue で書く）
+        if (times.length) {
+            // 列の割り当てがまだなら日付と同じく書く（commitPreview が書いていれば何もしない）
+            const plan = st.plan as Json;
+            if ((plan.adds as unknown[]).length || Object.keys(plan.pending as Json).length) { G.ops.materialize(this.model, st, this.hooks()); changed = true; }
+        }
+        for (const [col, day, time] of times) {
+            const v = GC.valueForColumn(col, day, 'T' + time);
+            if (DB.getCellValue(this.model, id, col.id, col.type) !== v) { DB.setCellValue(this.model, id, col.id, v); changed = true; }
+        }
         if (changed) { this.outChanged = true; }
-        this.results.push({ op: 'set-dates', index: i, node: id, ...this.barOf(id), changed: !!changed, ...(changed && moved.length ? { moved } : {}), ...(clamped ? { clamped: true } : {}) });
+        this.results.push({ op: 'set-dates', index: i, node: id, ...this.barOf(id), changed, ...(changed && moved.length ? { moved } : {}), ...(clamped ? { clamped: true } : {}) });
     }
 
     /**
@@ -813,7 +883,8 @@ class DatabaseOps {
         if (!ac) { throw new ToolError('INVALID', '担当者の列が「なし」です（gantt の assignee で選択肢の列を選ぶ）'); }
         if (!DB.columnById(this.model, ac.id)) { G.ops.materialize(this.model, st, this.hooks()); this.outChanged = true; }
         const col = DB.columnById(this.model, ac.id);
-        const list = Array.isArray(op.assignees) ? op.assignees : [];
+        // 文字の値は画面の貼り付けと同じく語に分ける（set-cell と同じ — 正典 splitOptionText）
+        const list = Array.isArray(op.assignees) ? op.assignees : DB.splitOptionText(String(op.assignees ?? ''));
         let changed: boolean;
         if (!list.length) {
             changed = !!DB.clearCell(this.model, id, col.id, this.cellDeps()).changed;
@@ -914,7 +985,7 @@ class DatabaseOps {
         if (!clearAll) {
             const sum = info.summary as { nodeIds: Set<string> } | undefined;
             const otherIsSelf = (info.other as Json).outId === this.selfOutId;
-            for (const id of all) { if (otherIsSelf ? !this.model.nodes[id] : !(sum && sum.nodeIds.has(id))) { hidden[id] = true; } }
+            for (const id of all) { if (otherIsSelf ? !Object.prototype.hasOwnProperty.call(this.model.nodes, id) : !(sum && sum.nodeIds.has(id))) { hidden[id] = true; } }
         }
         const ops = Rel.cellEditOps(info.relId, info.side, nodeId, all, want, hidden);
         this.editRelations(ops);

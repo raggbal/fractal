@@ -8,6 +8,7 @@ import { revealMdLinkTarget, runExportMdSelectionBundle, runExportMdSelectionFol
 import { t, getWebviewMessages, initLocale } from './i18n/messages';
 import { SidePanelManager } from './shared/sidePanelManager';
 import { recordSelfWrite, isRecentSelfWrite, clearSelfWrites } from './shared/self-write-registry';
+import { writeFileAtomicSync } from './shared/atomic-write';
 // 外の変更の 3-way（.out — Notes の NotesFileManager・画面の outliner.js と同じ正典。spec 20261215-2351-mcp-database-gantt D6）
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const externalMerge = require('./shared/external-merge');
@@ -48,6 +49,24 @@ import {
     resolveNodeLinkInNote,
 } from './shared/outline-relations-host';
 import { runExportMdToPdf, PdfExportDeps, PdfPanelLike, nodeExecFile } from './shared/pdf-export-host';
+
+/**
+ * VS Code の .out のエディタ 1 枚の、文書・disk・画面のあいだの外の変更の取り込みの状態（spec 20261215-2351-mcp-database-gantt D6 / AC-5 —
+ * L-20261027-stale-model-overwrites-external の VS Code 版）
+ */
+export interface OutExternalState {
+    /** disk にあると分かっている中身（開いた・保存した・取り込んだ・照合で書いた中身）— 照合の 3-way の基準 */
+    diskBase?: string;
+    /** 文書の直前の中身（外の変更の知らせの基準 externalBase） */
+    docShadow: string;
+    /**
+     * 画面へ送った外の変更の知らせ（updateData { externalBase }）の通し番号。画面は見た番号を syncData に付ける（extSeq）。古い番号の
+     * syncData は、画面がまだ取り込んでいない外の変更の前の画面から作った中身 — 当てない（applyOutSyncData）
+     */
+    seq: number;
+    /** 画面を開いた（HTML を作った）ときの seq（syncData に extSeq が無い = まだ知らせを見ていない画面 = この番号） */
+    initSeq: number;
+}
 
 /**
  * FR-PDF-08: md → PDF export の VS Code 依存 deps を組み立てる共有ビルダ。
@@ -197,6 +216,29 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
         const translateLangsSub = onDidChangeTranslateLangs(() => sendTranslateLangFromConfig());
         webviewPanel.onDidDispose(() => translateLangsSub.dispose());
 
+        // --- 外の変更の 3-way（spec 20261215-2351-mcp-database-gantt D6 / AC-5 — L-20261027-stale-model-overwrites-external の .out の VS Code の
+        //     エディタ版）: diskBase = disk にあると分かっている中身（開いたとき・保存したとき・外の変更を取り込んだとき）。文書（document — 画面が
+        //     送った保存していない編集）が diskBase から進んでいる間に外（AI の plugin・別の画面・同期）が .out を書いたら、外の中身で文書を
+        //     置き換えずに 3-way（正典 external-merge.js の mergeOutJson）で混ぜる。docShadow = 文書の直前の中身（画面へ送る外の変更の基準
+        //     externalBase — 画面は送っていない編集とそれで混ぜる）。seq = 画面へ送った外の変更の知らせの通し番号（古い番号の syncData は当てない —
+        //     applyOutSyncData）。画面を作る updateWebview より前に作る（作った画面の番号を覚える）
+        const extState: OutExternalState = { docShadow: document.getText(), seq: 0, initSeq: 0 };
+        if (!document.isDirty) {
+            extState.diskBase = document.getText();
+        } else {
+            vscode.workspace.fs.readFile(document.uri).then(
+                (buf) => { if (extState.diskBase === undefined) { extState.diskBase = new TextDecoder().decode(buf); } },
+                () => { /* 読めなければ混ぜない（今までどおり） */ });
+        }
+        // 文書を書き換える処理（画面の syncData・外の変更の照合）は 1 つずつ（照合が読んでから書くまでの間に syncData が文書を書き換えると、
+        // 照合が古い文書で混ぜた中身で画面の新しい編集を消す）
+        let outQueue: Promise<unknown> = Promise.resolve();
+        const runOutQueued = <T>(fn: () => Promise<T>): Promise<T> => {
+            const p = outQueue.then(fn, fn);
+            outQueue = p.then(() => undefined, () => undefined);
+            return p;
+        };
+
         // --- updateWebview ---
         const updateWebview = () => {
             try {
@@ -214,6 +256,8 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                     return;
                 }
                 const docBaseUri = webviewPanel.webview.asWebviewUri(documentDir).toString();
+                // 作り直した画面はこの中身から始まる（まだ外の変更の知らせを見ていない画面の syncData は extSeq 無し = 今の番号 — applyOutSyncData）
+                extState.initSeq = extState.seq;
                 webviewPanel.webview.html = getOutlinerWebviewContent(
                     webviewPanel.webview,
                     this.context.extensionUri,
@@ -248,24 +292,6 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
 
         // --- 自己編集フラグ (editorProvider.tsと同じパターン) ---
         let isApplyingOwnEdit = false;
-
-        // --- 外の変更の 3-way（spec 20261215-2351-mcp-database-gantt D6 / AC-5 — L-20261027-stale-model-overwrites-external の .out の VS Code の
-        //     エディタ版）: diskBase = disk にあると分かっている中身（開いたとき・保存したとき・外の変更を取り込んだとき）。文書（document — 画面が
-        //     送った保存していない編集）が diskBase から進んでいる間に外（AI の plugin・別の画面・同期）が .out を書いたら、外の中身で文書を
-        //     置き換えずに 3-way（正典 external-merge.js の mergeOutJson）で混ぜる。docShadow = 文書の直前の中身（画面へ送る外の変更の基準
-        //     externalBase — 画面は送っていない編集とそれで混ぜる）
-        const extState: { diskBase?: string; docShadow: string } = { docShadow: document.getText() };
-        if (!document.isDirty) {
-            extState.diskBase = document.getText();
-        } else {
-            vscode.workspace.fs.readFile(document.uri).then(
-                (buf) => { if (extState.diskBase === undefined) { extState.diskBase = new TextDecoder().decode(buf); } },
-                () => { /* 読めなければ混ぜない（今までどおり） */ });
-        }
-        const outReconcileState = {
-            get diskBase(): string | undefined { return extState.diskBase; },
-            setDiskBase: (s: string) => { extState.diskBase = s; },
-        };
 
         // --- サイドパネル管理 (SidePanelManager で共通化) ---
         const sidePanel = new SidePanelManager(
@@ -398,12 +424,8 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
             webviewPanel.webview.onDidReceiveMessage(async (message) => {
                 switch (message.type) {
                     case 'syncData':
-                        try {
-                            isApplyingOwnEdit = true;
-                            await this.applyEdit(document, message.content);
-                        } finally {
-                            isApplyingOwnEdit = false;
-                        }
+                        // 画面がまだ取り込んでいない外の変更がある（古い extSeq）なら当てない — applyOutSyncData
+                        await runOutQueued(() => this.applyOutSyncData(document, webviewPanel, message, (b: boolean) => { isApplyingOwnEdit = b; }, extState));
                         break;
 
                     case 'save':
@@ -2075,35 +2097,15 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
             vscode.workspace.onDidChangeTextDocument((e) => {
                 if (e.document.uri.toString() === document.uri.toString()) {
                     if (e.contentChanges.length === 0) return;
-                    // 文書の直前の中身（外の変更の基準 — 自分の編集でも進める）
-                    const prevText = extState.docShadow;
-                    extState.docShadow = document.getText();
-                    // 自己編集はスキップ (webviewに既に反映済み)
-                    if (isApplyingOwnEdit) return;
-                    // 保存していない編集の無い文書を VS Code が disk から読み直した = disk の中身
-                    if (!document.isDirty) { extState.diskBase = extState.docShadow; }
-                    // 外部変更時にwebviewを更新（基準 externalBase = 変わる前の文書 — 画面はまだ送っていない編集と 3-way で混ぜる）
-                    if (e.contentChanges.length > 0) {
-                        try {
-                            const data = JSON.parse(document.getText());
-                            webviewPanel.webview.postMessage({
-                                type: 'updateData',
-                                data: data,
-                                outFileKey: document.uri.fsPath,
-                                externalBase: prevText,
-                                externalContent: extState.docShadow
-                            });
-                        } catch {
-                            // JSON パースエラーは無視
-                        }
-                    }
+                    // 文書の直前の中身を進め、自分の編集でなければ外の変更として画面へ（handleOutDocumentChange）
+                    this.handleOutDocumentChange(document, webviewPanel, extState, isApplyingOwnEdit);
                 }
             })
         );
-        // 保存した中身 = disk の中身（次の外の変更の 3-way の基準）
+        // 保存した中身 = disk の中身（次の外の変更の 3-way の基準 — handleOutDocumentSaved）
         disposables.push(
             vscode.workspace.onDidSaveTextDocument((d) => {
-                if (d.uri.toString() === document.uri.toString()) { extState.diskBase = d.getText(); }
+                if (d.uri.toString() === document.uri.toString()) { this.handleOutDocumentSaved(extState, d.getText()); }
             })
         );
 
@@ -2119,7 +2121,7 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
         const fileChangeSubscription = fileWatcher.onDidChange(async (uri) => {
             if (uri.toString() === document.uri.toString()) {
                 setTimeout(() => {
-                    void this.reconcileOutExternal(document, webviewPanel, (b: boolean) => { isApplyingOwnEdit = b; }, outReconcileState);
+                    void runOutQueued(() => this.reconcileOutExternal(document, webviewPanel, (b: boolean) => { isApplyingOwnEdit = b; }, extState));
                 }, 100);
             }
         });
@@ -2178,37 +2180,112 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
     }
 
     /**
+     * 画面の syncData を文書に当てる（spec 20261215-2351-mcp-database-gantt D6 / AC-5 — 2026-12-16 の見直し）。画面は、見た外の変更の知らせの
+     * 番号（extSeq — 開いてからまだ知らせを見ていなければ無し = 開いたときの番号 state.initSeq）を付けて送る。今の番号（state.seq）より古い
+     * syncData は、画面がまだ取り込んでいない外の変更（VS Code が disk から読み直した中身・照合で混ぜた中身 — AI の plugin・別の画面・同期）の
+     * 前の画面から作った中身なので、文書を置き換えると外の変更を消す — 当てずに、当てなかったことを画面へ知らせる（syncDataStale）。画面は
+     * その知らせを自分の編集と 3-way で混ぜた中身を、新しい番号で送り直す（outliner.js — Notes の fileChangeId の守りと同じ形。host の側で
+     * 混ぜると、画面があとで同じ知らせを混ぜたときに画面の編集を 2 回重ね、本文の衝突の写しを作る）。state が無ければ今までどおり当てる。
+     * 当てたら true
+     */
+    private async applyOutSyncData(
+        document: vscode.TextDocument,
+        webviewPanel: { webview: { postMessage(msg: any): Thenable<boolean> } },
+        message: { content?: unknown; extSeq?: unknown },
+        setApplying: (b: boolean) => void,
+        state?: OutExternalState
+    ): Promise<boolean> {
+        if (typeof message.content !== 'string') { return false; }
+        if (state) {
+            const seen = (typeof message.extSeq === 'number') ? message.extSeq : state.initSeq;
+            if (seen !== state.seq) {
+                console.log('[Outliner] syncData REJECTED stale extSeq got=', seen, 'expected=', state.seq);
+                webviewPanel.webview.postMessage({ type: 'syncDataStale', extSeq: state.seq });
+                return false;
+            }
+        }
+        setApplying(true);
+        try {
+            await this.applyEdit(document, message.content);
+        } finally {
+            setApplying(false);
+        }
+        return true;
+    }
+
+    /**
+     * 文書が変わった（onDidChangeTextDocument — 中身が変わったとき）。直前の中身（docShadow）を進め、自分の編集でなければ外の変更（VS Code が
+     * disk から読み直した中身・翻訳の保存など host が書いた中身・ほかの拡張機能）として画面へ知らせる — 基準 externalBase = 変わる前の文書・
+     * 通し番号を進める（これより前の番号の syncData は当てない — applyOutSyncData）。保存していない編集の無い文書が変わった = disk の中身
+     * （照合の 3-way の基準 diskBase）
+     */
+    private handleOutDocumentChange(
+        document: vscode.TextDocument,
+        webviewPanel: { webview: { postMessage(msg: any): Thenable<boolean> } },
+        state: OutExternalState,
+        ownEdit: boolean
+    ): void {
+        const prevText = state.docShadow;
+        state.docShadow = document.getText();
+        // 自分の編集（画面の syncData・照合で混ぜた中身）は画面に反映済み
+        if (ownEdit) { return; }
+        if (!document.isDirty) { state.diskBase = state.docShadow; }
+        let data: unknown;
+        try { data = JSON.parse(state.docShadow); } catch { return; }   // 読めない JSON は知らせない（今までどおり）
+        state.seq++;
+        webviewPanel.webview.postMessage({
+            type: 'updateData',
+            data,
+            outFileKey: document.uri.fsPath,
+            externalBase: prevText,
+            externalContent: state.docShadow,
+            extSeq: state.seq,
+        });
+    }
+
+    /** 文書を保存した（onDidSaveTextDocument）: 保存した中身 = disk の中身（照合の 3-way の基準 diskBase） */
+    private handleOutDocumentSaved(state: OutExternalState, text: string): void {
+        state.diskBase = text;
+    }
+
+    /**
      * FR-LV-06 (sprint 20260825-055613 / ADRL-0098): .out の外部変更照合ボディ。
      * FSW onDidChange の inline クロージャから 1:1 抽出した seam（unit 検証用 — instance 状態には
      * 依存しない）。挙動差分は自己書き込み台帳の照合/記録の追加のみ:
      * - disk 内容が台帳にあれば no-op（自己保存の残響 — doc 比較より先に判定。編集中は doc が
      *   disk より先行するため、差分チェックだけだと自己保存を外部編集と誤認して巻き戻す）
      * - 適用に成功した外部内容は記録（直後に自分が save する = 残響イベントも自己書き込み扱い）
+     * spec 20261215-2351-mcp-database-gantt D6 / AC-5（state あり — 本番のエディタ）:
+     * - 文書が基準（state.diskBase — disk にあった中身）から進んでいる = 画面の保存していない編集がある: 外の中身で置き換えずに 3-way で混ぜる
+     *   （正典 external-merge.js — Notes の NotesFileManager と同じ関数。同じノードの本文を両方が変えたら画面の文を残し、外の文は直後の兄弟に）。
+     *   混ぜられない（読めない JSON）ときは今までどおり外の中身
+     * - 混ぜた中身は先に disk へ（tmp + rename）書いてから保存する。VS Code は保存していない編集のある文書を disk から読み直さず、disk の方が
+     *   新しいと保存を断る（document.save() は投げずに false — 知らせだけ出す）。disk を文書と同じ中身にしておくと保存が通る（VS Code は
+     *   中身が同じなら書く — workbench の validateWriteFile）。2026-12-16 の見直し: 前は保存が断られたまま基準だけを混ぜた中身にしていて、
+     *   次の外の書き込みで画面の編集が消えた。保存できなかったときの基準は disk に実際にある中身
+     * - 文書が変わったら画面へ知らせる（基準 = 混ぜる前の文書 = 画面が最後に送った中身・通し番号を進める）
      */
     private async reconcileOutExternal(
         document: vscode.TextDocument,
         webviewPanel: { webview: { postMessage(msg: any): Thenable<boolean> } },
         setApplying: (b: boolean) => void,
-        // spec 20261215-2351-mcp-database-gantt D6 / AC-5: disk にあると分かっている中身（3-way の基準）。無ければ今までどおり外の中身で置き換える
-        state?: { readonly diskBase?: string; setDiskBase(s: string): void }
+        state?: OutExternalState
     ): Promise<void> {
         try {
             const fileContent = await vscode.workspace.fs.readFile(document.uri);
             const newContent = new TextDecoder().decode(fileContent);
-            if (isRecentSelfWrite(document.uri.fsPath, newContent)) { state?.setDiskBase(newContent); return; }
+            if (isRecentSelfWrite(document.uri.fsPath, newContent)) { if (state) { state.diskBase = newContent; } return; }
             const currentContent = document.getText();
+            if (newContent === currentContent) { if (state) { state.diskBase = newContent; } return; }
 
-            if (newContent !== currentContent) {
-                // 文書が基準（disk にあった中身）から進んでいる = 画面の保存していない編集がある: 外の中身で置き換えずに 3-way で混ぜる
-                // （正典 external-merge.js — Notes の NotesFileManager と同じ関数。同じノードの本文を両方が変えたら画面の文を残し、外の文は
-                // 直後の兄弟に）。混ぜられない（読めない JSON）ときは今までどおり外の中身
-                let applied = newContent;
-                const base = state ? state.diskBase : undefined;
-                if (base !== undefined && currentContent !== base) {
-                    const m = externalMerge.mergeOutJson(base, currentContent, newContent);
-                    if (m && typeof m.json === 'string') { applied = m.json; }
-                }
-                setApplying(true);
+            let applied = newContent;
+            const base = state ? state.diskBase : undefined;
+            if (base !== undefined && currentContent !== base) {
+                const m = externalMerge.mergeOutJson(base, currentContent, newContent);
+                if (m && typeof m.json === 'string') { applied = m.json; }
+            }
+            setApplying(true);
+            try {
                 const fullRange = new vscode.Range(
                     document.positionAt(0),
                     document.positionAt(currentContent.length)
@@ -2218,22 +2295,44 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                 await vscode.workspace.applyEdit(edit);
                 // applyEdit 成功「後」に記録（throw 時に未適用内容が台帳に残ると外部編集が反映されない）
                 recordSelfWrite(document.uri.fsPath, applied);
+            } finally {
                 setApplying(false);
-
-                await document.save();
-                state?.setDiskBase(applied);
-
-                try {
-                    const data = JSON.parse(applied);
-                    webviewPanel.webview.postMessage({
-                        type: 'updateData',
-                        data: data,
-                        outFileKey: document.uri.fsPath,
-                        // 基準（画面が最後に送った中身 = 混ぜる前の文書）を付ける — 画面はまだ送っていない編集と 3-way で混ぜる
-                        ...(state ? { externalBase: currentContent, externalContent: applied } : {})
-                    });
-                } catch { /* JSON parse error ignored */ }
             }
+            // 文書の中身（VS Code が持つ形 — 行末など）。disk と違う（混ぜた）なら先に disk へ — 保存が衝突しないように
+            const text = document.getText();
+            let onDisk = newContent;
+            if (state && text !== newContent) {
+                try {
+                    recordSelfWrite(document.uri.fsPath, text);
+                    writeFileAtomicSync(document.uri.fsPath, text);
+                    onDisk = text;
+                } catch (e) {
+                    console.error('[Outliner] could not write the merged .out before saving:', e);
+                }
+            }
+            const saved = await document.save();
+            if (state) { state.diskBase = saved ? document.getText() : onDisk; }
+
+            if (!state) {
+                try {
+                    webviewPanel.webview.postMessage({ type: 'updateData', data: JSON.parse(applied), outFileKey: document.uri.fsPath });
+                } catch { /* JSON parse error ignored */ }
+                return;
+            }
+            // 文書が変わっていない（外の中身はもう文書にある）なら知らせることは無い（番号も進めない — 画面の送った中身はまだ新しい）
+            if (text === currentContent) { return; }
+            let data: unknown;
+            try { data = JSON.parse(text); } catch { return; }
+            state.seq++;
+            webviewPanel.webview.postMessage({
+                type: 'updateData',
+                data,
+                outFileKey: document.uri.fsPath,
+                // 基準（画面が最後に送った中身 = 混ぜる前の文書）— 画面はまだ送っていない編集と 3-way で混ぜる
+                externalBase: currentContent,
+                externalContent: text,
+                extSeq: state.seq,
+            });
         } catch (error) {
             setApplying(false);
             console.error('[Outliner] Error reading file after external change:', error);
