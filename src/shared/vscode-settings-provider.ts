@@ -37,8 +37,8 @@ export function getCurrentTheme(context: vscode.ExtensionContext): ModernTheme {
             // (design/system.md §3.7.1, generator_failures 2026-05-08 教訓)
             const template = t('themeMigrationNotice');
             const message = template
-                .replace('{old}', raw)
-                .replace('{new}', migrated);
+                .replace('{old}', () => raw)
+                .replace('{new}', () => migrated);
             vscode.window.showInformationMessage(message);
             config.update('theme', migrated, vscode.ConfigurationTarget.Global)
                 .then(undefined, () => { /* swallow update errors */ });

@@ -2907,7 +2907,7 @@ var Outliner = (function() {
         if (prepared && prepared.reused && prepared.reused.length) {
             // 値の入っている既にある列を使うときは、初めて使ったときに 1 回知らせる（取り違えていれば「使う列」で変えられる）
             OutlinerGantt.notify((i18n.outlinerGanttUsingColumns || 'Using the existing columns ({columns}). Change them with Columns.')
-                .replace('{columns}', prepared.reused.join(' / ')));
+                .replace('{columns}', function () { return prepared.reused.join(' / '); }));
         }
     }
 
@@ -7528,7 +7528,7 @@ var Outliner = (function() {
         body.className = 'outliner-dbrel-delete-body';
         body.textContent = selfRel
             ? (i18n.outlinerDbRelDeleteSelfBody || 'Both linked columns in this outline and all {count} links are deleted.').replace('{count}', String(count))
-            : (i18n.outlinerDbRelDeleteBody || 'The linked column in "{target}" and all {count} links are deleted too.').replace('{target}', targetName).replace('{count}', String(count));
+            : (i18n.outlinerDbRelDeleteBody || 'The linked column in "{target}" and all {count} links are deleted too.').replace('{target}', function () { return targetName; }).replace('{count}', String(count));
         dialog.appendChild(body);
         var btnRow = document.createElement('div');
         btnRow.className = 'outliner-add-col-buttons';
@@ -7629,7 +7629,7 @@ var Outliner = (function() {
         if (hiddenCols.length) {
             addSeparator();
             hiddenCols.forEach(function (hc) {
-                addItem((i18n.outlinerColumnShow || 'Show "{name}"').replace('{name}', hc.name || ''), function () {
+                addItem((i18n.outlinerColumnShow || 'Show "{name}"').replace('{name}', function () { return hc.name || ''; }), function () {
                     setTableColumnHidden(hc.id, false);
                 }, { className: 'outliner-col-ctx-show' });
             });

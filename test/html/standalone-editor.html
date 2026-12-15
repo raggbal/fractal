@@ -5964,16 +5964,20 @@ function articleToMarkdown(documentClone) {
         var ic = inlineColorCore();
         if (ic) {
             var rawCode = [];
+            var restoreRawCode = function (s) {
+                return s.replace(/\x00RAWCODE(\d+)\x00/g, function (_m, n) { return rawCode[parseInt(n, 10)]; });
+            };
             t = t.replace(/`[^`]+`/g, function (m) {
                 rawCode.push(m);
                 return '\x00RAWCODE' + (rawCode.length - 1) + '\x00';
             });
             t = t.replace(ic.makeColorSpanRe(), function (m, hex, inner) {
                 if (!ic.isSafeColorValue(hex)) { return m; } // 危険な span は文字のまま（parseInline も escape して文字にする）
-                colorTexts.push(escapeLikeEditor(inner));
+                // 色の中の `…` は文字のまま（parseInline と同じく退避の印を戻す — 2026-12-16）
+                colorTexts.push(escapeLikeEditor(restoreRawCode(inner)));
                 return '\x00COLOR' + (colorTexts.length - 1) + '\x00';
             });
-            t = t.replace(/\x00RAWCODE(\d+)\x00/g, function (_m, n) { return rawCode[parseInt(n, 10)]; });
+            t = restoreRawCode(t);
         }
         // (2) parseInline と同じく escape してから印を外す（_ の印の境界は escape 後の文字で決まる）
         var html = escapeLikeEditor(t).replace(/&lt;br&gt;/gi, '<br>');
@@ -6949,7 +6953,9 @@ window.__createSidePanelBridgeMethods = function(postFn) {
                             }
                             var codeHtml = '<code>' + content + '</code>';
                             var placeholder = '\x00CODE' + getNextIndex() + '\x00';
-                            placeholders.push({ placeholder: placeholder, html: codeHtml });
+                            // source = 印に置き換えた元の文字（バッククォートごと）。リンクの URL・画像の alt のように
+                            // <code> にしない所へは元の文字で戻す（editor.js parseInline — 2026-12-16）
+                            placeholders.push({ placeholder: placeholder, html: codeHtml, source: text.substring(openStart, i) });
                             result += placeholder;
                             found = true;
                             break;
@@ -12067,6 +12073,10 @@ class EditorInstance {
 
     function parseInline(text) {
         if (!text) return '';
+        // 置き換えの印（\x00CODE0\x00 など）とぶつかる NUL は先に落とす（DOM も NUL を文字にしない —
+        // 正典 MarkdownLinkParser.inlineMarkdownToText と同じ）
+        text = String(text).replace(/\x00/g, '');
+        if (!text) return '';
 
         // Use placeholders to protect content from further processing
         const placeholders = [];
@@ -12085,6 +12095,9 @@ class EditorInstance {
         const colorPlaceholders = [];
         if (typeof InlineColor !== 'undefined') {
             const rawCode = [];
+            const restoreRawCode = function (s) {
+                return s.replace(/\x00RAWCODE(\d+)\x00/g, function (_, i) { return rawCode[parseInt(i, 10)]; });
+            };
             let t = text.replace(/`[^`]+`/g, function (m) {
                 rawCode.push(m);
                 return '\x00RAWCODE' + (rawCode.length - 1) + '\x00';
@@ -12092,10 +12105,12 @@ class EditorInstance {
             t = t.replace(InlineColor.makeColorSpanRe(), function (_m, hex, inner) {
                 if (!InlineColor.isSafeColorValue(hex)) { return _m; } // 危険色はそのまま（後で escape）
                 var ph = '\x00COLOR' + (colorPlaceholders.length) + '\x00';
-                colorPlaceholders.push('<span style="color:' + hex.trim().toLowerCase() + '">' + escapeHtml(inner) + '</span>');
+                // 色の中の `…` は文字のまま（色の中身は文字だけ）。退避の印を戻してから escape する
+                // （前は戻さず、画面に「RAWCODE0」と出て保存にもそのまま書いていた — 2026-12-16）
+                colorPlaceholders.push('<span style="color:' + hex.trim().toLowerCase() + '">' + escapeHtml(restoreRawCode(inner)) + '</span>');
                 return ph;
             });
-            t = t.replace(/\x00RAWCODE(\d+)\x00/g, function (_, i) { return rawCode[parseInt(i, 10)]; });
+            t = restoreRawCode(t);
             text = t;
         }
 
@@ -12107,7 +12122,17 @@ class EditorInstance {
         // IMPORTANT: Process inline code FIRST to protect code content from other formatting
         // Code spans should not have their contents processed as markdown
         html = parseInlineCode(html, placeholders, () => placeholderIndex++);
-        
+        // コードの印 → 元の文字（バッククォートごと）。リンクの URL・画像の alt / src のように <code> にしない所はこれで戻す
+        // （前は印のまま属性に入り、保存で「CODE0」に化けていた — 2026-12-16）
+        const codeSourceOf = Object.create(null);
+        for (const p of placeholders) {
+            if (p.source !== undefined) { codeSourceOf[p.placeholder] = p.source; }
+        }
+        const restoreCodeSource = function (s) {
+            if (s.indexOf('\x00') === -1) { return s; }
+            return s.replace(/\x00CODE\d+\x00/g, function (m) { return m in codeSourceOf ? codeSourceOf[m] : m; });
+        };
+
         // IMPORTANT: Process images and links SECOND to protect their paths from inline formatting
         // balanced paren 対応 parser で構造化 → end 降順に置換 (index ズレ回避)
         if (typeof MarkdownLinkParser !== 'undefined') {
@@ -12116,16 +12141,18 @@ class EditorInstance {
             var sortedLinks = mdLinks.slice().sort(function(a, b) { return b.end - a.end; });
             for (var li = 0; li < sortedLinks.length; li++) {
                 var ln = sortedLinks[li];
+                // URL はコードにしない（元の文字に戻す）。リンクの文字の中のコードは印のまま — 最後に <code> に戻す
+                var lnUrl = restoreCodeSource(ln.url);
                 if (ln.kind === 'image') {
-                    // link と違い alt が空でもマッチする
-                    var resolvedSrc = resolveImagePath(ln.url);
-                    var imgHtml = '<img src="' + resolvedSrc + '" alt="' + ln.alt + '" data-markdown-path="' + ln.url + '" style="max-width:100%;">';
+                    // link と違い alt が空でもマッチする（alt は属性 = 文字。コードは元の文字に戻す）
+                    var resolvedSrc = resolveImagePath(lnUrl);
+                    var imgHtml = '<img src="' + resolvedSrc + '" alt="' + restoreCodeSource(ln.alt) + '" data-markdown-path="' + lnUrl + '" style="max-width:100%;">';
                     var imgPlaceholder = '\x00IMG' + (placeholderIndex++) + '\x00';
                     placeholders.push({ placeholder: imgPlaceholder, html: imgHtml });
                     html = html.slice(0, ln.start) + imgPlaceholder + html.slice(ln.end);
                 } else if (ln.kind === 'link' && ln.alt.length > 0) {
                     // link は空 text を許容しない (旧 regex 挙動踏襲)
-                    var linkClass = classifyLinkHref(ln.url, ln.isSubpage);
+                    var linkClass = classifyLinkHref(lnUrl, ln.isSubpage);
                     var classAttr = linkClass ? ' class="' + linkClass + '"' : '';
                     // subpage marker `[[]]` は data-subpage で往路フラグを残す (serialize が [[]] に書き戻す)
                     // TASK-19: subpage は draggable（アイコンごと掴んでツリーへ D&D できる）
@@ -12141,25 +12168,25 @@ class EditorInstance {
                         // CSS ::before（テキスト選択・caret 対象外 = アイコンとテキストの間に caret が
                         // 入らず、全選択 cut でアイコン残骸も出ない）。serialize が [📎 text](url) を復元。
                         // drag は ::before アイコンを掴む（subpage TASK-19 と同一機序）。
-                        fileAttachAttr = ' data-is-file-attachment="true" data-markdown-path="' + ln.url + '" draggable="true"';
+                        fileAttachAttr = ' data-is-file-attachment="true" data-markdown-path="' + lnUrl + '" draggable="true"';
                         // 拡張子別アイコン（表示のみ — CSS ::before が attr(data-file-icon) を描く。
                         // glyph の写像は MarkdownLinkParser.fileIconGlyph が単一真実。📎 のときは属性を
                         // 付けず従来クリップ SVG に縮退）
                         if (typeof MarkdownLinkParser !== 'undefined' && MarkdownLinkParser.fileIconGlyph) {
-                            var faGlyph = MarkdownLinkParser.fileIconGlyph(ln.url);
+                            var faGlyph = MarkdownLinkParser.fileIconGlyph(lnUrl);
                             if (faGlyph !== '📎') { fileAttachAttr += ' data-file-icon="' + faGlyph + '"'; }
                         }
                         linkAltHtml = linkAltHtml.replace(/^\s*📎\s*/, '');
                         if (!linkAltHtml) { linkAltHtml = ln.alt; } // alt が 📎 のみの degenerate は原文維持
                     }
-                    var linkHtml = '<a href="' + ln.url + '"' + classAttr + subpageAttr + fileAttachAttr + '>' + linkAltHtml + '</a>';
+                    var linkHtml = '<a href="' + lnUrl + '"' + classAttr + subpageAttr + fileAttachAttr + '>' + linkAltHtml + '</a>';
                     // spec 20261208-1235-canvas-as-attachment D2 / D4: `[[題]](x.canvas)` = その md が持つキャンバス → 絵のカード（1 つの塊 —
                     // contenteditable=false。題は中の文字・絵と「開く」は文字を持たない飾り = 直列化は今までどおり [[題]](x.canvas)）
-                    if (ln.isSubpage && isCanvasEmbedHref(ln.url)) {
-                        linkHtml = canvasEmbedHtml(ln.url, linkAltHtml);
-                    } else if (isCanvasEmbedHref(ln.url) && !fileAttachAttr) {
+                    if (ln.isSubpage && isCanvasEmbedHref(lnUrl)) {
+                        linkHtml = canvasEmbedHtml(lnUrl, linkAltHtml);
+                    } else if (isCanvasEmbedHref(lnUrl) && !fileAttachAttr) {
                         // ふつうのリンク `[題](x.canvas)`（持たない参照 — D4）: 絵は出さず、キャンバスのアイコンだけ
-                        linkHtml = '<a href="' + ln.url + '" class="link-canvas">' + linkAltHtml + '</a>';
+                        linkHtml = '<a href="' + lnUrl + '" class="link-canvas">' + linkAltHtml + '</a>';
                     }
                     var linkPlaceholder = '\x00LINK' + (placeholderIndex++) + '\x00';
                     placeholders.push({ placeholder: linkPlaceholder, html: linkHtml });
@@ -12188,8 +12215,15 @@ class EditorInstance {
         html = html.replace(/~~(.+?)~~/g, '<del>$1</del>');
         
         // Restore placeholders with actual HTML
-        for (const { placeholder, html: replacement } of placeholders) {
-            html = html.replace(placeholder, replacement);
+        // 印は入れ子になる（リンクの文字の中のコード）ので、印が無くなるまで繰り返して戻す。前は前から 1 回ずつ戻し、
+        // リンクの文字の中のコードの印が戻らず「CODE0」と出て、保存にもそのまま書いていた。
+        // 置き換えは関数で渡す（文字列で渡すと、コード・リンクの文字の $& $$ $' $` を replace が置き換えの印として読む
+        // — `$$` が `$` に化けていた）（2026-12-16）
+        const placeholderHtml = Object.create(null);
+        for (const p of placeholders) { placeholderHtml[p.placeholder] = p.html; }
+        const PLACEHOLDER_RE = /\x00(?:CODE|IMG|LINK)\d+\x00/g;
+        for (let pass = 0; pass < 4 && html.search(PLACEHOLDER_RE) !== -1; pass++) {
+            html = html.replace(PLACEHOLDER_RE, function (m) { return m in placeholderHtml ? placeholderHtml[m] : m; });
         }
 
         // sprint 20260724-160000 (TASK-07): 色 placeholder を最後に global 一括復元する。
@@ -12796,8 +12830,9 @@ class EditorInstance {
                 // Restore escaped pipes
                 let result = cell.replace(new RegExp(ESCAPED_PIPE_PLACEHOLDER, 'g'), '|');
                 // Restore code spans
+                // 置き換えは関数で渡す（文字列で渡すとコードの中の $$ $& などを replace が置き換えの印として読む — 2026-12-16）
                 for (const { placeholder, content } of codeSpans) {
-                    result = result.replace(placeholder, content);
+                    result = result.replace(placeholder, () => content);
                 }
                 return result;
             });
@@ -18512,6 +18547,23 @@ class EditorInstance {
     // __testApi.__setSubpageSerialize(false) で無効化できる。本番では常に true。
     let _subpageSerializeEnabled = true;
 
+    // 添付のリンク（[📎 文字](…)）の「文字」。中のコード（<code>）は `x` の印ごと書く（ほかは文字のまま — 2026-12-16）
+    function mdFileLinkText(a) {
+        let out = '';
+        const walk = (n) => {
+            for (const c of n.childNodes) {
+                if (c.nodeType === 3) {
+                    out += c.textContent;
+                } else if (c.nodeType === 1) {
+                    if (c.tagName === 'CODE') { if (c.textContent) { out += wrapInlineCode(c.textContent); } }
+                    else { walk(c); }
+                }
+            }
+        };
+        walk(a);
+        return out;
+    }
+
     /**
      * Collect character-level style information from a DOM node.
      * Each character gets a style set indicating which formatting applies.
@@ -18558,7 +18610,8 @@ class EditorInstance {
 
             if (isFileAttachment) {
                 // File attachment - return as single special entry (like image)
-                const linkText = node.textContent || '';
+                // 文字の中のコード（`x` — parseInline はリンクの文字のコードを <code> にする）は印ごと書き戻す（2026-12-16）
+                const linkText = mdFileLinkText(node);
                 result.push({
                     char: '',
                     styles: new Set(currentStyles),
@@ -18714,15 +18767,28 @@ class EditorInstance {
         }
         
         // Merge adjacent link groups with same href and styles
+        // リンクの文字は「部分」（parts — 文字（色つき）とコード）で持つ。リンクの文字の中のコード（[`x`](u)）は
+        // コードのまま書く（前は文字に混ぜてコードの印が消えていた — 2026-12-16）。コードは色を持たないので、
+        // 色のあるリンクの中のコードでリンクを分けない（文字の部分どうしは今までどおり同じ色のときだけ 1 つのリンク）
         const mergedGroups = [];
         for (const g of groups) {
             const prev = mergedGroups[mergedGroups.length - 1];
-            if (prev && prev.isLink && g.isLink &&
-                prev.href === g.href &&
-                prev.isSubpage === g.isSubpage &&
-                (prev.color || null) === (g.color || null) &&
-                sameStyleSet(prev.styles, g.styles)) {
-                prev.text += g.text;
+            if (g.isLink) {
+                const part = { text: g.text, isCode: !!g.isCode, color: g.isCode ? null : (g.color || null) };
+                if (prev && prev.isLink &&
+                    prev.href === g.href &&
+                    prev.isSubpage === g.isSubpage &&
+                    sameStyleSet(prev.styles, g.styles) &&
+                    (part.isCode || prev.linkColor === undefined || prev.linkColor === part.color)) {
+                    mdAppendLinkPart(prev, part);
+                } else {
+                    g.isCode = false;   // コードかどうかは parts が持つ（リンクの塊はコードの塊と混ぜない）
+                    g.parts = [];
+                    g.linkColor = undefined;
+                    g.text = '';
+                    mdAppendLinkPart(g, part);
+                    mergedGroups.push(g);
+                }
             } else if (prev && prev.isCode && g.isCode &&
                 (prev.color || null) === (g.color || null) &&
                 sameStyleSet(prev.styles, g.styles)) {
@@ -18731,8 +18797,20 @@ class EditorInstance {
                 mergedGroups.push(g);
             }
         }
-        
+
         return mergedGroups;
+    }
+
+    // リンクの塊に文字の部分を足す（同じ種類・同じ色の部分は 1 つにつなぐ）
+    function mdAppendLinkPart(linkGroup, part) {
+        const last = linkGroup.parts[linkGroup.parts.length - 1];
+        if (last && last.isCode === part.isCode && last.color === part.color) {
+            last.text += part.text;
+        } else {
+            linkGroup.parts.push({ text: part.text, isCode: part.isCode, color: part.color });
+        }
+        linkGroup.text += part.text;
+        if (!part.isCode) { linkGroup.linkColor = part.color; }
     }
 
     /**
@@ -18747,12 +18825,11 @@ class EditorInstance {
     }
 
     /**
-     * Apply Markdown formatting to a style group.
-     * @param {Object} group - A group object from groupByStyle
-     * @returns {string} - Markdown formatted string
+     * 塊（group）の中身の md（太字・斜体・取り消し線の印の内側）。
+     * 文字色は最内（色の span は文字だけを包む — ADRL-INLINE-COLOR-ENCODING）。リンクは [文字](URL)（文字の中は色とコード）、
+     * 画像・添付・コードはそのまま 1 つの塊。
      */
-    function applyMarkdownStyle(group) {
-        // Handle special cases first
+    function mdGroupInner(group) {
         if (group.isImage) {
             return '![' + group.alt + '](' + group.src + ')';
         }
@@ -18766,9 +18843,10 @@ class EditorInstance {
         }
 
         if (group.isLink) {
-            // Apply styles to link text, then wrap in link syntax
-            let text = group.text;
-            text = applyInlineStyles(text, group.styles, group.color);
+            const parts = group.parts || [{ text: group.text, isCode: false, color: group.color || null }];
+            const text = parts.map(function (p) {
+                return p.isCode ? wrapInlineCode(p.text) : mdWrapColor(p.text, p.color);
+            }).join('');
             // subpage marker はラウンドトリップで [[]] を保持（劣化防止・INV-1）
             if (group.isSubpage && _subpageSerializeEnabled) {
                 return '[[' + text + ']](' + group.href + ')';
@@ -18787,30 +18865,57 @@ class EditorInstance {
             return '';
         }
 
-        return applyInlineStyles(group.text, group.styles, group.color);
+        return mdWrapColor(group.text, group.color);
+    }
+
+    // リンク・コード・画像・添付（1 つの塊として書くもの）
+    function mdIsAtomGroup(group) {
+        return !!(group.isLink || group.isCode || group.isImage || group.isFileLink);
     }
 
     /**
-     * Apply inline styles (bold, italic, strikethrough) to text.
-     * Order: strikethrough wraps bold wraps italic (outermost to innermost)
-     * @param {string} text - The text to format
-     * @param {Set<string>} styles - Set of style names
-     * @returns {string} - Formatted text
+     * 塊の並び → インラインの md。
+     * 太字・斜体・取り消し線の印は、読み取り（parseInline）と同じ形で書く: 読み取りはコード・リンク・画像を先に 1 つの塊に
+     * してから印を探すので、印はリンク・コード・画像の【外側】に書く（`**[x](u)**`・`**`c`**`）。同じ書式の続きにリンク・
+     * コード・画像が入っていれば、印はその続き全体に 1 回だけ付ける（`**a [x](u) b**`）。
+     * 前はリンクの文字の中に印を書き（`[**x**](u)` — 読み取りはリンクの文字の中の ** を太字にしないので、開き直すと ** が
+     * 文字のまま出た）、コード・画像・添付の太字は落としていた（2026-12-16）。
+     * 文字の塊どうしの並び（色・書式の変わり目）は今までどおり塊ごとに印を付ける（今のファイルの書き方を変えない）。
      */
-    function applyInlineStyles(text, styles, color) {
-        if (!text) return '';
-
-        let result = text;
-
-        // sprint 20260724-160000: 文字色は【最内】（span はプレーンテキストのみを包む）。
-        // parse が色 span 全体を 1 placeholder で protect するため、span 内に md marker（**）を入れると
-        // リテラル化する（<strong> にならない）。span を最内にして marker を外側に出すと、reload 時に
-        // `**` が bold として正常 parse される（ADRL-INLINE-COLOR-ENCODING / design R-1）。
-        if (color && typeof InlineColor !== 'undefined' && InlineColor.isSafeColorValue(color)) {
-            result = InlineColor.wrapColorSpan(result, color);
+    function mdGroupsToMarkdown(groups) {
+        let out = '';
+        let i = 0;
+        while (i < groups.length) {
+            let j = i + 1;
+            while (j < groups.length &&
+                sameStyleSet(groups[j].styles, groups[i].styles) &&
+                (mdIsAtomGroup(groups[j - 1]) || mdIsAtomGroup(groups[j]))) {
+                j++;
+            }
+            let inner = '';
+            for (let k = i; k < j; k++) { inner += mdGroupInner(groups[k]); }
+            out += mdApplyMarkers(inner, groups[i].styles);
+            i = j;
         }
+        return out;
+    }
 
-        // Apply in order: italic (innermost of markers), bold, strikethrough (outermost)
+    // 文字色の span で包む（安全な hex だけ）。
+    // sprint 20260724-160000: 文字色は【最内】（span はプレーンテキストのみを包む）。
+    // parse が色 span 全体を 1 placeholder で protect するため、span 内に md marker（**）を入れると
+    // リテラル化する（<strong> にならない）。span を最内にして marker を外側に出すと、reload 時に
+    // `**` が bold として正常 parse される（ADRL-INLINE-COLOR-ENCODING / design R-1）。
+    function mdWrapColor(text, color) {
+        if (text && color && typeof InlineColor !== 'undefined' && InlineColor.isSafeColorValue(color)) {
+            return InlineColor.wrapColorSpan(text, color);
+        }
+        return text;
+    }
+
+    // 太字・斜体・取り消し線の印（Apply in order: italic (innermost of markers), bold, strikethrough (outermost)）
+    function mdApplyMarkers(text, styles) {
+        if (!text) return '';
+        let result = text;
         if (styles.has('italic')) {
             result = '*' + result + '*';
         }
@@ -18820,7 +18925,6 @@ class EditorInstance {
         if (styles.has('strikethrough')) {
             result = '~~' + result + '~~';
         }
-
         return result;
     }
 
@@ -18833,94 +18937,109 @@ class EditorInstance {
     function mdGetInlineMarkdown(node) {
         // 1. Collect character-level style information
         const chars = collectCharStyles(node);
+        // 2〜4. 文字 → 塊 → md（mdCharsToInlineMarkdown）
+        return mdCharsToInlineMarkdown(chars).trim();
+    }
 
+    // 文字（collectCharStyles の形）→ インラインの md（前後の空白はそのまま）。段落・見出し・リスト・引用の行の正典
+    function mdCharsToInlineMarkdown(chars) {
         // 2. Filter out empty entries (but keep images and file links)
         const filtered = chars.filter(c => c.char !== '' || c.isImage || c.isFileLink);
 
         // 3. Group consecutive characters with same styles
         const groups = groupByStyle(filtered);
-        
-        // 4. Generate minimal Markdown
-        const result = groups.map(g => applyMarkdownStyle(g)).join('');
-        
-        return result.trim();
+
+        // 4. Generate minimal Markdown（印はリンク・コード・画像の外 — mdGroupsToMarkdown）
+        return mdGroupsToMarkdown(groups);
     }
 
     function mdProcessBlockquote(bq) {
         // Process blockquote content and add > to each line
         // IMPORTANT: Preserve empty lines as "> " in markdown
+        const mdLines = mdInlineLines(bq);
+
+        // Keep trailing empty lines - they are intentional user content
+        // Only remove if the blockquote is completely empty
+        if (mdLines.length === 1 && mdLines[0].trim() === '') {
+            return '> \n';
+        }
+
+        // Build markdown with > prefix for each line (including empty lines)
+        return mdLines.map(line => '> ' + line.trim()).join('\n') + '\n';
+    }
+
+    /**
+     * 行に分かれるインラインの中身（引用・コピーした断片）→ 行ごとのインラインの md（前後の空白はそのまま）。
+     * 行の区切りは <br>・文字の改行・div / p（ブラウザが作る行）。行の中身は段落と同じインラインの書き出し
+     * （mdCharsToInlineMarkdown — 太字・斜体・取り消し線・コード・リンク・文字色・画像を残す）。
+     * 前の引用の書き出しは書式の要素を 1 つずつ書き、それ以外（文字色の span）は文字だけにしていた（2026-12-16）
+     */
+    function mdInlineLines(container) {
         // Handle both <br> elements AND actual newline characters in text
-        let lines = [];
-        let currentLine = '';
-        
-        function processBlockquoteContent(node) {
-            if (node.nodeType === 3) {
-                // Text node - check for newline characters
-                const text = node.textContent || '';
-                if (text.includes('\n')) {
-                    // Split by newlines and process each part
-                    const parts = text.split('\n');
-                    for (let i = 0; i < parts.length; i++) {
-                        currentLine += parts[i];
-                        if (i < parts.length - 1) {
-                            // Not the last part, so there was a newline here
-                            lines.push(currentLine);
-                            currentLine = '';
-                        }
-                    }
+        const lines = [];        // 行ごとの文字（collectCharStyles の形）
+        let currentLine = [];
+
+        function pushLine() {
+            lines.push(currentLine);
+            currentLine = [];
+        }
+
+        // 文字を今の行に足す（文字の '\n' は行の区切り）
+        function addChars(chars) {
+            for (const c of chars) {
+                if (c.char === '\n' && !c.isImage && !c.isFileLink) {
+                    pushLine();
                 } else {
-                    currentLine += text;
+                    currentLine.push(c);
                 }
+            }
+        }
+
+        function processLineContent(node) {
+            if (node.nodeType === 3) {
+                // Text node - newline characters split lines
+                addChars(collectCharStyles(node));
             } else if (node.nodeType === 1) {
                 const tag = node.tagName.toLowerCase();
                 if (tag === 'br') {
                     // Line break - push current line (even if empty) and start new line
-                    lines.push(currentLine);
-                    currentLine = '';
+                    pushLine();
                 } else if (tag === 'div' || tag === 'p') {
                     // Block elements created by browser for line breaks
                     // Push current line first (even if empty, to preserve structure)
-                    if (lines.length > 0 || currentLine !== '') {
-                        lines.push(currentLine);
-                        currentLine = '';
+                    if (lines.length > 0 || currentLine.length > 0) {
+                        pushLine();
                     }
                     // Process the div/p content
                     for (const child of node.childNodes) {
-                        processBlockquoteContent(child);
+                        processLineContent(child);
                     }
                     // After processing div/p, push the line
-                    lines.push(currentLine);
-                    currentLine = '';
-                } else if (['strong', 'b', 'em', 'i', 'del', 's', 'strike', 'code', 'a', 'img'].includes(tag)) {
-                    // Inline elements - process them
-                    currentLine += mdProcessNode(node);
+                    pushLine();
                 } else {
-                    // Other elements - process children
-                    for (const child of node.childNodes) {
-                        processBlockquoteContent(child);
+                    // Inline elements（太字・コード・リンク・文字色・画像など）: 段落と同じ文字の集め方。
+                    // 中の <br> は行の区切り（'\n' に替えた写しで集める。写しはコードの親を見る collectCharStyles のため器に入れる）
+                    const holder = document.createElement('span');
+                    holder.appendChild(node.cloneNode(true));
+                    for (const br of Array.from(holder.querySelectorAll('br'))) {
+                        br.replaceWith(document.createTextNode('\n'));
                     }
+                    addChars(collectCharStyles(holder));
                 }
             }
         }
-        
-        for (const child of bq.childNodes) {
-            processBlockquoteContent(child);
+
+        for (const child of container.childNodes) {
+            processLineContent(child);
         }
-        
+
         // Add the last line only if it has content or if there are already lines
         // This prevents double empty lines when blockquote only contains <br>
-        if (currentLine !== '' || lines.length === 0) {
-            lines.push(currentLine);
+        if (currentLine.length > 0 || lines.length === 0) {
+            pushLine();
         }
-        
-        // Keep trailing empty lines - they are intentional user content
-        // Only remove if the blockquote is completely empty
-        if (lines.length === 1 && lines[0].trim() === '') {
-            return '> \n';
-        }
-        
-        // Build markdown with > prefix for each line (including empty lines)
-        return lines.map(line => '> ' + line.trim()).join('\n') + '\n';
+
+        return lines.map((chars) => mdCharsToInlineMarkdown(chars));
     }
 
     function mdProcessTable(table) {
@@ -18982,38 +19101,46 @@ class EditorInstance {
                     } else {
                         // Other inline elements (strong, em, a, img, etc.)
                         // Need to recursively process and escape pipes in non-code parts
-                        cellText += processCellNode(child);
+                        cellText += processCellNode(child, null);
                     }
                 }
             }
             return cellText;
         }
-        
+
         // Recursively process a node, escaping pipes except in code
-        function processCellNode(node) {
+        // color = 外側の文字色。段落の書き出しと同じく色の span は文字だけを包む（最内 — 印 ** は外。コード・画像・添付には
+        // 付けない）。前は span を見ずに文字だけを書き、表のセルの文字色が保存で落ちていた（2026-12-16）
+        function processCellNode(node, color) {
             if (node.nodeType === 3) {
-                return escapePipeInCell(node.textContent);
+                return mdWrapColor(escapePipeInCell(node.textContent), color);
             }
             if (node.nodeType !== 1) return '';
-            
+
             const tag = node.tagName.toLowerCase();
-            
+
             if (tag === 'code') {
                 // Inline code - preserve as-is without escaping
                 // Use appropriate number of backticks based on content
                 return wrapInlineCode(node.textContent);
             }
-            
+
             if (tag === 'br') {
                 return '<br>';
             }
-            
-            // For other elements, process children and wrap with appropriate markdown
-            let innerContent = '';
-            for (const child of node.childNodes) {
-                innerContent += processCellNode(child);
+
+            let childColor = color;
+            if (tag === 'span' && typeof InlineColor !== 'undefined') {
+                const c = InlineColor.extractColorFromStyle(node.getAttribute('style') || '');
+                if (c) { childColor = c; }
             }
-            
+            if (tag === 'a' && node.dataset && node.dataset.isFileAttachment === 'true') {
+                childColor = null; // 添付の文字は色を持たない（段落の書き出しと同じ）
+            }
+
+            // For other elements, process children and wrap with appropriate markdown
+            const innerContent = processCellChildren(node, childColor);
+
             // Apply markdown formatting based on tag
             if (tag === 'strong' || tag === 'b') {
                 return '**' + innerContent + '**';
@@ -19039,10 +19166,32 @@ class EditorInstance {
                 const alt = node.getAttribute('alt') || '';
                 return '![' + alt + '](' + src + ')';
             }
-            
+
             return innerContent;
         }
-        
+
+        // 子を順に書く（隣り合う文字のノードは 1 つにまとめてから文字色で包む）
+        function processCellChildren(node, color) {
+            let out = '';
+            let textRun = '';
+            const flushText = () => {
+                if (textRun) {
+                    out += mdWrapColor(escapePipeInCell(textRun), color);
+                    textRun = '';
+                }
+            };
+            for (const child of node.childNodes) {
+                if (child.nodeType === 3) {
+                    textRun += child.textContent;
+                    continue;
+                }
+                flushText();
+                out += processCellNode(child, color);
+            }
+            flushText();
+            return out;
+        }
+
         // FR-TMG-01 (ADRL-0054): span を持つ table はマーカー + `<`/`^` トークンで emit。
         // グリッド展開(被覆位置 → anchor 参照)を先に作り、被覆位置は同行 anchor なら `<`、
         // 上方 anchor なら `^` を出す(列数は全行一定 = GFM 互換)。
@@ -31454,6 +31603,124 @@ class EditorInstance {
         reader.readAsDataURL(file);
     }
 
+    // 選んだ断片を、選択の中に入っていない外側のインラインの要素（太字・斜体・コード・文字色・リンク…）の殻で包み直した写し。
+    // 文字の中だけを選ぶと cloneContents は外側の要素を落とす（`**全部太字**` の文字を選ぶと文字だけになる）ので、
+    // 選択の共通の祖先からブロック（blockEl）の手前までの要素を、外 → 内の順に殻（子を持たない写し）にして包む
+    function mdWrapFragmentWithInlineAncestors(fragmentDiv, range, blockEl) {
+        const root = document.createElement('div');
+        const chain = [];
+        let n = range.commonAncestorContainer;
+        if (n && n.nodeType === 3) { n = n.parentNode; }
+        while (n && n !== blockEl && n !== editor && n.nodeType === 1) {
+            chain.unshift(n);
+            n = n.parentNode;
+        }
+        if (n !== blockEl) { chain.length = 0; } // ブロックの外（想定外）は包まない
+        let inner = root;
+        for (const el of chain) {
+            const shell = el.cloneNode(false);
+            inner.appendChild(shell);
+            inner = shell;
+        }
+        for (const c of Array.from(fragmentDiv.childNodes)) { inner.appendChild(c.cloneNode(true)); }
+        return root;
+    }
+
+    /**
+     * 段落・リストの項目・見出し・引用・表のセルの「文字を全部」選んだコピー（ブロックの枠は選んでいない — cloneContents は
+     * ブロックの要素を落とした断片を返す）→ ブロックの印（- / 1. / - [x] / # / >）+ 保存（mdProcessNode）と同じインラインの
+     * 書き出し。当たらなければ null（部分の選択・ブロックの外）。
+     * 前は見出し以外は選んだ文字だけを書き、コピーした段落・リストの項目から書式（太字・斜体・取り消し線・コード・文字色）が
+     * 消えていた。リンク・画像を含む選択はブロックの印も落としていた（2026-12-16 — 見出しは 2026-12-15 に直した形と同じ）
+     */
+    function mdFullBlockTextSelectionMd(range, sel, fragmentDiv) {
+        // Find the nearest block-level parent
+        let contextNode = range.startContainer;
+        while (contextNode && contextNode !== editor) {
+            if (contextNode.nodeType === 1) {
+                const t = contextNode.tagName.toLowerCase();
+                if (['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'pre', 'blockquote', 'td', 'th'].includes(t)) {
+                    break;
+                }
+            }
+            contextNode = contextNode.parentNode;
+        }
+        if (!contextNode || contextNode === editor || contextNode.nodeType !== 1) { return null; }
+        const tag = contextNode.tagName.toLowerCase();
+
+        // Get the text content of the context node (excluding nested lists for li)
+        let contextText = '';
+        if (tag === 'li') {
+            // For list items, get text content excluding nested ul/ol
+            for (const child of contextNode.childNodes) {
+                if (child.nodeType === 3) {
+                    contextText += child.textContent;
+                } else if (child.nodeType === 1) {
+                    const childTag = child.tagName.toLowerCase();
+                    if (childTag !== 'ul' && childTag !== 'ol' && childTag !== 'input') {
+                        contextText += child.textContent;
+                    }
+                }
+            }
+        } else {
+            contextText = contextNode.textContent;
+        }
+        contextText = contextText.trim();
+
+        // Check if selection matches the full text content
+        const selectedText = sel.toString();
+        const isFullSelection = selectedText.trim() === contextText;
+        logger.log('Copy - selectedText:', selectedText, 'contextText:', contextText, 'isFullSelection:', isFullSelection);
+        if (!isFullSelection) { return null; }
+
+        if (tag === 'pre') {
+            // Code block: copy as plain text without fences
+            return selectedText;
+        }
+
+        const inlineRoot = mdWrapFragmentWithInlineAncestors(fragmentDiv, range, contextNode);
+        if (tag === 'li') {
+            // Check if it's inside a list and get the proper indent
+            let indent = '';
+            let listParent = contextNode.parentNode;
+            while (listParent && listParent !== editor) {
+                if (listParent.tagName && (listParent.tagName.toLowerCase() === 'ul' || listParent.tagName.toLowerCase() === 'ol')) {
+                    // Check if this list is nested inside another li
+                    if (listParent.parentNode && listParent.parentNode.tagName && listParent.parentNode.tagName.toLowerCase() === 'li') {
+                        indent = '  ' + indent;
+                    }
+                }
+                listParent = listParent.parentNode;
+            }
+            const itemMd = mdGetInlineMarkdown(inlineRoot);
+            // Check for checkbox
+            const checkbox = contextNode.querySelector(':scope > input[type="checkbox"]');
+            if (checkbox) {
+                const checked = checkbox.checked ? 'x' : ' ';
+                return indent + '- [' + checked + '] ' + itemMd;
+            }
+            // Determine marker (- for ul, number for ol)
+            const parentList = contextNode.parentNode;
+            if (parentList && parentList.tagName && parentList.tagName.toLowerCase() === 'ol') {
+                // Find the index of this li in the ol
+                const siblings = Array.from(parentList.children).filter(c => c.tagName && c.tagName.toLowerCase() === 'li');
+                const index = siblings.indexOf(contextNode) + 1;
+                return indent + index + '. ' + itemMd;
+            }
+            return indent + '- ' + itemMd;
+        }
+        if (/^h[1-6]$/.test(tag)) {
+            // 見出しは保存（mdProcessNode）と同じインラインの書き出し（2026-12-15）
+            return '#'.repeat(Number(tag.charAt(1))) + ' ' + mdGetInlineMarkdown(inlineRoot);
+        }
+        if (tag === 'blockquote') {
+            // 引用は保存と同じ書き出し（行ごとに > ）
+            return mdProcessBlockquote(inlineRoot).replace(/\n$/, '');
+        }
+        // 段落・表のセル: インラインの md（行の区切り <br> は改行のまま）
+        return mdInlineLines(inlineRoot).map((l) => l.trim()).join('\n');
+    }
+
     // Copy handler - convert selection to Markdown and set to clipboard
     // 選択範囲 → markdown/HTML シリアライズ（copy/cut 共通 — sprint 20260728-135515）。
     // 従来 cut は mdProcessNode の単純ループを独自に持ち、「先頭テキスト + ネストリスト」の
@@ -31680,111 +31947,20 @@ class EditorInstance {
             
             logger.log('Copy - hasBlockElements:', hasBlockElements ? hasBlockElements.tagName : 'null');
             
-            if (!hasBlockElements) {
-                // Selection is just text - need to check if it's a full element selection or partial
-                const startContainer = range.startContainer;
-                let contextNode = startContainer;
-                
-                // Find the nearest block-level parent
-                while (contextNode && contextNode !== editor) {
-                    if (contextNode.nodeType === 1) {
-                        const tag = contextNode.tagName.toLowerCase();
-                        if (['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'pre', 'blockquote', 'td', 'th'].includes(tag)) {
-                            break;
-                        }
-                    }
-                    contextNode = contextNode.parentNode;
-                }
-                
-                logger.log('Copy - context node:', contextNode ? contextNode.tagName : 'none');
-                
-                // Check if the selection covers the entire text content of the context node
-                const selectedText = sel.toString();
-                let isFullSelection = false;
-                
-                if (contextNode && contextNode !== editor && contextNode.nodeType === 1) {
-                    const tag = contextNode.tagName.toLowerCase();
-                    
-                    // Get the text content of the context node (excluding nested lists for li)
-                    let contextText = '';
-                    if (tag === 'li') {
-                        // For list items, get text content excluding nested ul/ol
-                        for (const child of contextNode.childNodes) {
-                            if (child.nodeType === 3) {
-                                contextText += child.textContent;
-                            } else if (child.nodeType === 1) {
-                                const childTag = child.tagName.toLowerCase();
-                                if (childTag !== 'ul' && childTag !== 'ol' && childTag !== 'input') {
-                                    contextText += child.textContent;
-                                }
-                            }
-                        }
-                    } else {
-                        contextText = contextNode.textContent;
-                    }
-                    contextText = contextText.trim();
-                    
-                    // Check if selection matches the full text content
-                    isFullSelection = selectedText.trim() === contextText;
-                    
-                    logger.log('Copy - selectedText:', selectedText, 'contextText:', contextText, 'isFullSelection:', isFullSelection);
-                    
-                    if (isFullSelection) {
-                        // Full selection - apply context-specific formatting
-                        if (tag === 'li') {
-                            // Check if it's inside a list and get the proper indent
-                            let indent = '';
-                            let listParent = contextNode.parentNode;
-                            while (listParent && listParent !== editor) {
-                                if (listParent.tagName && (listParent.tagName.toLowerCase() === 'ul' || listParent.tagName.toLowerCase() === 'ol')) {
-                                    // Check if this list is nested inside another li
-                                    if (listParent.parentNode && listParent.parentNode.tagName && listParent.parentNode.tagName.toLowerCase() === 'li') {
-                                        indent = '  ' + indent;
-                                    }
-                                }
-                                listParent = listParent.parentNode;
-                            }
-                            
-                            // Check for checkbox
-                            const checkbox = contextNode.querySelector(':scope > input[type="checkbox"]');
-                            if (checkbox) {
-                                const checked = checkbox.checked ? 'x' : ' ';
-                                md = indent + '- [' + checked + '] ' + selectedText;
-                            } else {
-                                // Determine marker (- for ul, number for ol)
-                                const parentList = contextNode.parentNode;
-                                if (parentList && parentList.tagName && parentList.tagName.toLowerCase() === 'ol') {
-                                    // Find the index of this li in the ol
-                                    const siblings = Array.from(parentList.children).filter(c => c.tagName && c.tagName.toLowerCase() === 'li');
-                                    const index = siblings.indexOf(contextNode) + 1;
-                                    md = indent + index + '. ' + selectedText;
-                                } else {
-                                    md = indent + '- ' + selectedText;
-                                }
-                            }
-                        } else if (/^h[1-6]$/.test(tag)) {
-                            // 見出しは保存（mdProcessNode）と同じインラインの書き出し（太字・斜体・取り消し線・コード・文字色を残す。
-                            // 前は選んだ文字だけを書き、コピーした見出しから書式が消えていた — 2026-12-15）
-                            md = '#'.repeat(Number(tag.charAt(1))) + ' ' + mdGetInlineMarkdown(tempDiv);
-                        } else if (tag === 'blockquote') {
-                            // Add > prefix to each line
-                            const lines = selectedText.split('\n');
-                            md = lines.map(line => '> ' + line).join('\n');
-                        } else if (tag === 'pre') {
-                            // Code block: copy as plain text without fences
-                            md = selectedText;
-                        } else {
-                            // Default: just the text
-                            md = selectedText;
-                        }
-                    } else {
-                        // Partial selection - just use plain text
-                        md = selectedText;
-                    }
-                } else {
-                    // No context found, just use the text
-                    md = sel.toString();
-                }
+            // 段落・リストの項目・見出し・引用・表のセルの文字を全部選んだとき（ブロックの枠は選んでいない — リンク・画像を
+            // 含んでいても）: ブロックの印 + 保存と同じインラインの書き出し（mdFullBlockTextSelectionMd — 2026-12-16）
+            const hasRealBlocks = tempDiv.querySelector('p, h1, h2, h3, h4, h5, h6, ul, ol, li, pre, blockquote, table, hr');
+            // リンク・画像を 1 つ丸ごと選んだとき（promoteFullAnchorSelection・画像を選んだ）は今までどおりその塊だけ（ブロックの印を付けない）
+            const singleAtomNode = range.startContainer === range.endContainer && range.startContainer.nodeType === 1 &&
+                range.endOffset - range.startOffset === 1 &&
+                /^(A|IMG)$/.test((range.startContainer.childNodes[range.startOffset] || {}).nodeName || '');
+            const fullBlockMd = (hasRealBlocks || singleAtomNode) ? null : mdFullBlockTextSelectionMd(range, sel, tempDiv);
+
+            if (fullBlockMd !== null) {
+                md = fullBlockMd;
+            } else if (!hasBlockElements) {
+                // Selection is just text: partial selection (or no block context) - just use plain text
+                md = sel.toString();
             } else {
                 // Selection contains block elements - process normally
                 logger.log('Copy - processing block elements, childNodes count:', tempDiv.childNodes.length);

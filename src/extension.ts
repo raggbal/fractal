@@ -72,11 +72,11 @@ async function migrateSettings(context: vscode.ExtensionContext): Promise<void> 
         // 変わった（アップロードし直す）→ 通知。起動の直後はデスクトップ版にまだ note もウィンドウも無いことがあるので少し待つ
         const kept = plan.notices.find((n): n is Extract<MigrationNotice, { kind: 'awsTranslateKeysKept' }> => n.kind === 'awsTranslateKeysKept');
         const renamed = plan.notices.find((n): n is Extract<MigrationNotice, { kind: 'terminologyRenamed' }> => n.kind === 'terminologyRenamed');
-        const renamedText = renamed ? t('settingsMigratedTerminologyRenamed').replace('{name}', renamed.name) : '';
+        const renamedText = renamed ? t('settingsMigratedTerminologyRenamed').replace('{name}', () => renamed.name) : '';
         if (kept) {
             setTimeout(async () => {
                 const open = t('settingsOpenAws');
-                const detail = t('settingsMigratedAwsTranslateKeptDetail').replace('{s3Key}', kept.s3Key).replace('{translateKey}', kept.translateKey);
+                const detail = t('settingsMigratedAwsTranslateKeptDetail').replace('{s3Key}', () => kept.s3Key).replace('{translateKey}', () => kept.translateKey);
                 const pick = await vscode.window.showWarningMessage(t('settingsMigratedAwsTranslateKept'), { modal: true, detail: renamedText ? `${detail}\n\n${renamedText}` : detail }, open);
                 if (pick === open) {
                     await vscode.commands.executeCommand('workbench.action.openSettings', 'fractal.awsAccessKeyId');
@@ -88,7 +88,7 @@ async function migrateSettings(context: vscode.ExtensionContext): Promise<void> 
     } catch (err: any) {
         // 書けなかった（settings.json が壊れているなど）: 次の起動でやり直す。古い設定は新しい設定を書き終えるまで消さない
         console.error('[Fractal] settings migration failed:', err);
-        vscode.window.showWarningMessage(t('settingsMigrationFailed').replace('{error}', err?.message || String(err)));
+        vscode.window.showWarningMessage(t('settingsMigrationFailed').replace('{error}', () => err?.message || String(err)));
     }
 }
 
@@ -264,7 +264,8 @@ export function activate(context: vscode.ExtensionContext) {
             }
             if (!terminology.filePath) {
                 // 登録済みの用語集の名前: アップロードするものは無い（翻訳にはその名前を使う）
-                vscode.window.showInformationMessage(t('terminologyIsName').replace('{name}', terminology.name));
+                const terminologyName = terminology.name;
+                vscode.window.showInformationMessage(t('terminologyIsName').replace('{name}', () => terminologyName));
                 return;
             }
             const { name, filePath } = terminology;

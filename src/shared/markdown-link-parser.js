@@ -325,16 +325,20 @@
         var ic = inlineColorCore();
         if (ic) {
             var rawCode = [];
+            var restoreRawCode = function (s) {
+                return s.replace(/\x00RAWCODE(\d+)\x00/g, function (_m, n) { return rawCode[parseInt(n, 10)]; });
+            };
             t = t.replace(/`[^`]+`/g, function (m) {
                 rawCode.push(m);
                 return '\x00RAWCODE' + (rawCode.length - 1) + '\x00';
             });
             t = t.replace(ic.makeColorSpanRe(), function (m, hex, inner) {
                 if (!ic.isSafeColorValue(hex)) { return m; } // 危険な span は文字のまま（parseInline も escape して文字にする）
-                colorTexts.push(escapeLikeEditor(inner));
+                // 色の中の `…` は文字のまま（parseInline と同じく退避の印を戻す — 2026-12-16）
+                colorTexts.push(escapeLikeEditor(restoreRawCode(inner)));
                 return '\x00COLOR' + (colorTexts.length - 1) + '\x00';
             });
-            t = t.replace(/\x00RAWCODE(\d+)\x00/g, function (_m, n) { return rawCode[parseInt(n, 10)]; });
+            t = restoreRawCode(t);
         }
         // (2) parseInline と同じく escape してから印を外す（_ の印の境界は escape 後の文字で決まる）
         var html = escapeLikeEditor(t).replace(/&lt;br&gt;/gi, '<br>');

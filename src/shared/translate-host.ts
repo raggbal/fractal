@@ -51,7 +51,8 @@ export async function handleTranslateRequest(message: TranslateRequestMessage, d
             terminologyName: terminology.name,
         });
         if (result.terminologyMissing) {
-            deps.notifyInfo?.(t('translateTerminologyMissing').replace('{name}', result.terminologyMissing));
+            const missing = result.terminologyMissing;
+            deps.notifyInfo?.(t('translateTerminologyMissing').replace('{name}', () => missing));
         }
         deps.post({
             type: 'translateResult',

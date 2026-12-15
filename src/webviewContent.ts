@@ -153,8 +153,9 @@ export function getWebviewContent(
 
     const editorScript = fs.readFileSync(editorScriptPath, 'utf8')
         .replace('__DEBUG_MODE__', String(safeConfig.enableDebugLogging ?? false))
-        .replace('__I18N__', JSON.stringify(msg))
-        .replace('__DOCUMENT_BASE_URI__', safeConfig.documentBaseUri || '')
+        // 中身は関数で渡す（文字列で渡すと、ファイルのパス・訳の文字の $& $$ $' などを replace が置き換えの印として読む）
+        .replace('__I18N__', () => JSON.stringify(msg))
+        .replace('__DOCUMENT_BASE_URI__', () => safeConfig.documentBaseUri || '')
         .replace('__IS_OUTLINER_PAGE__', String(safeConfig.isOutlinerPage ?? false))
         .replace('__CONTENT__', `'${base64Content}'`);
 

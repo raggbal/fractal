@@ -4730,7 +4730,7 @@ export class NotesEditorProvider {
                     vscode.window.showInformationMessage(
                         t('sendToLinkedfdDone')
                             .replace('{count}', String(outcome.files))
-                            .replace('{name}', path.basename(root))
+                            .replace('{name}', () => path.basename(root))
                             .replace('{skipped}', String(outcome.skipped)));
                 }
             },
@@ -4862,7 +4862,7 @@ export class NotesEditorProvider {
                     vscode.window.showInformationMessage(
                         t('sendToLinkedfdDone')
                             .replace('{count}', String(outcome.files))
-                            .replace('{name}', path.basename(root))
+                            .replace('{name}', () => path.basename(root))
                             .replace('{skipped}', String(outcome.skipped)));
                 }
             },
@@ -4908,7 +4908,7 @@ export class NotesEditorProvider {
                 await fileManager.deleteTreeFile(id);
                 // spec 20261207-1323 D6: ゴミ箱へ移せなかった（項目が台帳に残った）なら、消していないことを知らせる
                 if (fileManager.getStructure().items[id]) {
-                    vscode.window.showErrorMessage(t('deleteSubjectKept').replace('{name}', title));
+                    vscode.window.showErrorMessage(t('deleteSubjectKept').replace('{name}', () => title));
                 }
                 senderRef.postMessage({
                     type: 'notesFileListChanged',

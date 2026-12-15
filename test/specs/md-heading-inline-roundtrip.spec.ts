@@ -219,7 +219,8 @@ test.describe('見出しの書式の往復（書き出し）', () => {
 
 test('TC-HIR-08 正典 headingText は md エディタの見出しの textContent.trim() と同じ（parseInline との番人）', async ({ page }) => {
     await openEditor(page);
-    // parseInline の既知の不具合（リンクの文字の中の code が CODE0 になる・code / リンクの文字の $& などが置換パターンになる）は含めない
+    // parseInline の既知の不具合だったもの（リンクの文字の中の code が CODE0 になる・code / リンクの文字の $& などが置換パターンになる）は
+    // 2026-12-16 に直し、md-inline-roundtrip.spec.ts TC-MIR-08 が同じ突き合わせをする
     const corpus = [
         INLINE_ALL,
         INLINE_LINKS,

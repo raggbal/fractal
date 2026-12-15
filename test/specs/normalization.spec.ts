@@ -316,7 +316,10 @@ test.describe('《インライン装飾》冗長性正規化', () => {
     });
 
     test('リンク内の装飾が正しく処理される', async ({ page }) => {
-        // <a href="url"><strong>text</strong></a> → [**text**](url)
+        // <a href="url"><strong>text</strong></a> → **[text](url)**
+        // 2026-12-16: 期待を [**text**](url) から変えた。読み取り（parseInline）はリンクの文字の中の ** を太字にしない（文字のまま
+        // 出す）ので、前の期待は開き直すと「**text**」が文字で出る書き方だった（太字のリンクが保存で壊れる不具合そのもの）。
+        // 太字の印はリンクの外に書く（読み取りが太字のリンクとして読む形 — test/specs/md-inline-roundtrip.spec.ts TC-MIR-03 / 04）
         await page.evaluate(() => {
             const editor = document.getElementById('editor');
             editor!.innerHTML = '<p><a href="https://example.com"><strong>text</strong></a></p>';
@@ -324,7 +327,7 @@ test.describe('《インライン装飾》冗長性正規化', () => {
         await page.waitForTimeout(200);
         
         const md = await editor.getMarkdown();
-        expect(md.trim()).toBe('[**text**](https://example.com)');
+        expect(md.trim()).toBe('**[text](https://example.com)**');
     });
 
     test('インラインコードは装飾を無視する', async ({ page }) => {

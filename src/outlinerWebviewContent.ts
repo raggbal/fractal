@@ -170,7 +170,8 @@ export function getOutlinerWebviewContent(
     const editorScript = fs.readFileSync(
         path.join(__dirname, 'webview', 'editor.js'), 'utf8')
         .replace('__DEBUG_MODE__', String(config.enableDebugLogging ?? false))
-        .replace('__I18N__', JSON.stringify(msg))
+        // 中身は関数で渡す（文字列で渡すと、訳の文字の $& $$ $' などを replace が置き換えの印として読む）
+        .replace('__I18N__', () => JSON.stringify(msg))
         .replace('__DOCUMENT_BASE_URI__', '')
         .replace('__IS_OUTLINER_PAGE__', 'true')
         .replace('__CONTENT__', `'(unused)'`);

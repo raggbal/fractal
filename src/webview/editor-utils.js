@@ -138,7 +138,9 @@
                             }
                             var codeHtml = '<code>' + content + '</code>';
                             var placeholder = '\x00CODE' + getNextIndex() + '\x00';
-                            placeholders.push({ placeholder: placeholder, html: codeHtml });
+                            // source = 印に置き換えた元の文字（バッククォートごと）。リンクの URL・画像の alt のように
+                            // <code> にしない所へは元の文字で戻す（editor.js parseInline — 2026-12-16）
+                            placeholders.push({ placeholder: placeholder, html: codeHtml, source: text.substring(openStart, i) });
                             result += placeholder;
                             found = true;
                             break;

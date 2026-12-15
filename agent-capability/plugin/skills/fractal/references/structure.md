@@ -275,6 +275,7 @@ fractal 本体の読み取りは legacy fallback を持つが、**外部ツー�
 - 画像参照 `![alt](path)` のパスは **md ファイルの場所からの相対パス**（フラットでは `images/foo.png`）
 - **subpage リンク**: `[[label]](x.md)` 形式（通常リンクと区別される Fractal 独自記法）。相対 url は `dirname(現md)` 基準で解決。**label に `]` は使えない**（パーサが最初の `]` で label を切る）— 生成時は `]`/`[` を全角 `］`/`［` に置換する（clipper / `fractal_add` の targetMd は自動でやる）
 - **添付リンク**: `[📎 名前](files/名前)`（📎 で始まるリンクだけを Fractal は添付として扱う）。画像は `![](images/..)`。`fractal_attach` の targetMd はこの書式で書く
+- **書式のついたリンク・コード・画像**: 太字・斜体・取り消し線の印はリンク・コード・画像の**外**に書く（`**[文字](url)**`・`` **`code`** ``・`**a [x](url) b**`。Fractal の保存もこの形）。リンクの文字の中の `**` `*` `~~` は書式にならず文字のまま出るので `[**x**](url)` とは書かない。リンクの文字の中で使えるのはコード（`` [`x`](url) ``）と文字色（`[<span style="color:#ef4444">x</span>](url)`）
 - UI の Cleanup（Clean Unused Files）と MCP の後始末は、md のどの書き方の参照も使用中に数える（spec 20261207-1323-cleanup-reference-safety — 📎 の無いリンク・files/ の画像・リンクの中の画像・`<…>`・title・`%xx`・参照スタイル・生の HTML・In-App リンク `fractal://note/…`（id・note の名前に `(1)`・`'` があっても）・大文字小文字 / NFC・NFD の違い）。ほかの登録した note からの In-App リンク・`../<note>/…` のパスと、note の中のユーザーのフォルダ・隠しフォルダの md・HTML（候補にはしない）が使うものも数える。数えきれない note（outline.note・note 直下の .out / canvas・使っている md / HTML が読めない、移行していない古い置き方、知らない種類の項目、作り直した台帳の印・読めなかった台帳の写しがある）では何も消さない（`fractal_doctor` が INFO で理由を出す）
 - md のファイル名・添付名に `[` `]` `?` `#` や対応の取れない括弧があるとリンクが壊れる（`fractal_attach` は `_` に置き換える）
 - subpage は独立 md からも page md からも張れる（`fractal_summary` の md はこれを再帰的に辿る）

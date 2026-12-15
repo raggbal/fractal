@@ -5406,10 +5406,10 @@ var notesFilePanel = (function() {
                         statusEl.textContent = i18n.notesS3CredInvalid || 'Set both the access key ID and the secret access key in Settings, or leave both empty to use your AWS CLI credentials.';
                         statusEl.className = 's3-status error';
                     } else if (data.credentialSource === 'settings') {
-                        statusEl.textContent = (i18n.notesS3CredSettings || 'Using the access key in Settings ({region})').replace('{region}', region);
+                        statusEl.textContent = (i18n.notesS3CredSettings || 'Using the access key in Settings ({region})').replace('{region}', function () { return region; });
                         statusEl.className = 's3-status ok';
                     } else {
-                        statusEl.textContent = (i18n.notesS3CredAwsCli || 'Using your AWS CLI credentials ({region})').replace('{region}', region);
+                        statusEl.textContent = (i18n.notesS3CredAwsCli || 'Using your AWS CLI credentials ({region})').replace('{region}', function () { return region; });
                         statusEl.className = 's3-status ok';
                     }
                 }

@@ -17,7 +17,7 @@ function joinNames(names: string[]): string {
 }
 
 function fill(key: Parameters<typeof t>[0], name: string, count: number): string {
-    return t(key).replace('{name}', name).replace('{count}', String(count));
+    return t(key).replace('{name}', () => name).replace('{count}', String(count));
 }
 
 /**
@@ -38,7 +38,7 @@ export function notifyHtmlAssetResults(items: Array<{ name: string; result: Pick
         void vscode.window.showWarningMessage(fill('htmlAssetsCopyFailed', joinNames(failed.map((x) => x.name)), n));
     }
     if (truncated.length > 0) {
-        void vscode.window.showWarningMessage(t('htmlAssetsTruncated').replace('{name}', joinNames(truncated.map((x) => x.name))));
+        void vscode.window.showWarningMessage(t('htmlAssetsTruncated').replace('{name}', () => joinNames(truncated.map((x) => x.name))));
     }
 }
 
