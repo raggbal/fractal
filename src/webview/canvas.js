@@ -384,8 +384,6 @@
     var EXPORT_DATA_URL_RE = /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/]*={0,2}$/i;
     /** 図形の一覧からドラッグして置くとき、押した所から画面でこれだけ動いたらドラッグ（それまではクリック — 画面の真ん中に置く） */
     var PALETTE_DRAG_THRESHOLD = 4;
-    /** spec 20261207-1143-canvas-icon-libraries D2: 置いたアイコンの大きさ（長い辺の world px — 縦横比は一覧の見本の画像から） */
-    var ICON_ITEM_SIZE = 64;
     /**
      * D4: アイコンの一覧に一度に描く見本の数（数千件でも描くのを待たせない — 残りは検索欄・集で絞る。「リンクを置く」の
      * LINK_PICKER_MAX_ROWS と同じ考え方）
@@ -399,23 +397,6 @@
      */
     var ICON_THUMB_CACHE_MAX_CHARS = 24 * 1024 * 1024;
     var ICON_THUMB_CACHE_MAX_ITEMS = 4000;
-    /**
-     * 名前の頭文字で探すとき（Simple Queue Service → sqs）に外す語（配布元の名前・つなぎの語 — Amazon / AWS などを外した頭文字と、付けた
-     * 頭文字の両方を検索に足す）
-     */
-    var ICON_NAME_VENDOR_WORDS = { amazon: 1, aws: 1, azure: 1, microsoft: 1, google: 1, gcp: 1, oci: 1, oracle: 1 };
-    var ICON_NAME_STOP_WORDS = { and: 1, for: 1, of: 1, the: 1, on: 1, with: 1, to: 1, a: 1, an: 1, in: 1 };
-    /** 頭文字にならないよく使う略称（名前の中にこの語が続いていれば、検索に略称を足す — S3 / EC2 / SSM / MSK / GCE / GKE / AKS / VNet） */
-    var ICON_NAME_ALIASES = [
-        [/\bsimple storage service\b/i, 's3'],
-        [/\belastic compute cloud\b/i, 'ec2'],
-        [/\bsystems manager\b/i, 'ssm'],
-        [/\bmanaged streaming for (?:apache )?kafka\b/i, 'msk'],
-        [/\bcompute engine\b/i, 'gce'],
-        [/\bkubernetes engine\b/i, 'gke'],
-        [/\bkubernetes services?\b/i, 'aks'],
-        [/\bvirtual networks?\b/i, 'vnet']
-    ];
     /**
      * 実行中の箱を動かして離したとき、生存線の点線に吸い付く距離（画面の px — spec 20261207-1142-canvas-shapes-uml D4。正典 CanvasModel.ACTIVATION_SNAP_PX —
      * 画面は倍率で割る: activationSnapTol）
@@ -5930,29 +5911,9 @@
     }
 
     /**
-     * 検索に足す語（名前に略称の無いアイコンも略称で探せる — Amazon Simple Queue Service → sqs）: 名前の語の頭文字（配布元の名前・つなぎの語を
-     * 外したものと、配布元の名前を残したもの — AWS Identity and Access Management → iam・aiam）と、頭文字にならないよく使う略称
-     * （ICON_NAME_ALIASES — Simple Storage Service → s3）
-     */
-    function iconSearchExtras(name) {
-        var bare = '', withVendor = '';
-        String(name || '').split(/[^A-Za-z0-9]+/).forEach(function (w) {
-            var lw = w.toLowerCase();
-            if (!lw || ICON_NAME_STOP_WORDS[lw]) { return; }
-            withVendor += lw.charAt(0);
-            if (!ICON_NAME_VENDOR_WORDS[lw]) { bare += lw.charAt(0); }
-        });
-        var out = [];
-        if (bare.length >= 2) { out.push(bare); }
-        if (withVendor.length >= 2 && withVendor !== bare) { out.push(withVendor); }
-        ICON_NAME_ALIASES.forEach(function (a) { if (a[0].test(name)) { out.push(a[1]); } });
-        return out.join(' ');
-    }
-
-    /**
      * host のアイコンの一覧（canvasIcons）。今の頼みへの返事だけを受ける。見本の印（集の key + 改行 + path — byKey）と検索に使う形（名前・分類・
-     * 集の名前・頭文字と略称 — iconSearchExtras）を作っておく。出せなかった見本の覚えは捨てる（一時的に読めなかっただけかもしれない — 次に
-     * 描いたときに頼み直す）
+     * 集の名前・頭文字と略称 — 正典 CanvasModel.iconSearchText: MCP の fractal_diagram の icons・node.icon と同じ探し方）を作っておく。出せなかった
+     * 見本の覚えは捨てる（一時的に読めなかっただけかもしれない — 次に描いたときに頼み直す）
      */
     function onCanvasIcons(m) {
         if (!m || m.requestId !== S.iconsRequestId) { return; }
@@ -5973,7 +5934,7 @@
             var entry = {
                 lib: ic.lib, path: ic.path, name: name, category: category, ext: ic.ext === 'png' ? 'png' : 'svg',
                 key: key,   // 見本の印（見本の画像の覚え・ドラッグ・Tab の止まる所 — 一覧の番号は使わない）
-                hay: searchKey(name + '\n' + category + '\n' + libs[ic.lib].name + '\n' + iconSearchExtras(name))
+                hay: M.iconSearchText(name, category, libs[ic.lib].name)
             };
             byKey[key] = entry;
             icons.push(entry);
@@ -6097,14 +6058,12 @@
             sb.textContent = msg('canvasIconsOpenSettings', 'Open settings');
             box.appendChild(sb);
         }
-        var terms = searchKey(S.dom.shapesSearch.value).split(/\s+/).filter(function (x) { return !!x; });
+        var terms = M.iconSearchTerms(S.dom.shapesSearch.value);
         var shown = [];
         for (var i = 0; i < data.icons.length; i++) {
             var ic = data.icons[i];
             if (S.iconLibrary && libs[ic.lib].key !== S.iconLibrary) { continue; }
-            var ok = true;
-            for (var j = 0; j < terms.length; j++) { if (ic.hay.indexOf(terms[j]) < 0) { ok = false; break; } }
-            if (ok) { shown.push(i); }
+            if (M.iconMatches(ic.hay, terms)) { shown.push(i); }
         }
         var n = Math.min(shown.length, ICON_PANEL_MAX_TILES);
         var several = !S.iconLibrary && libs.filter(function (l) { return l.status === 'ok' && l.count > 0; }).length > 1;
@@ -6213,13 +6172,13 @@
         return null;
     }
 
-    /** 置くアイコンの大きさ: 長い辺を ICON_ITEM_SIZE に（縦横比は一覧の見本の画像の元の大きさ — 読めていなければ正方形） */
+    /**
+     * 置くアイコンの大きさ: 長い辺を 64 に（縦横比は一覧の見本の画像の元の大きさ — 読めていなければ正方形）。決め方は正典 CanvasModel.iconItemSize
+     *（MCP の fractal_diagram の place-icon と同じ — spec 20261215-2337-canvas-diagram D10）
+     */
     function iconItemSize(key) {
         var tile = iconTileEl(key), img = tile ? tile.querySelector('img') : null;
-        var nw = img ? img.naturalWidth : 0, nh = img ? img.naturalHeight : 0;
-        if (!(nw > 0 && nh > 0)) { return { w: ICON_ITEM_SIZE, h: ICON_ITEM_SIZE }; }
-        var k = ICON_ITEM_SIZE / Math.max(nw, nh);
-        return { w: Math.max(16, Math.round(nw * k)), h: Math.max(16, Math.round(nh * k)) };
+        return M.iconItemSize(img ? img.naturalWidth : 0, img ? img.naturalHeight : 0);
     }
 
     /**

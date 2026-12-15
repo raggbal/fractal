@@ -210,7 +210,8 @@ function opError(i: number, op: CanvasOp, e: unknown): ToolError {
 // 作る（D7 — 画面と同じ関数）
 // ═══════════════════════════════════════════════════════════════════════════
 
-function createCanvas(a: CanvasArgs, root: string, outPath: string | undefined, mdPath: string | undefined): { abs: string; info: Json; lock: 'checked' | 'none' } {
+/** fractal_diagram（tools-diagram.ts — spec 20261215-2337-canvas-diagram D3）も同じ作り方を使う */
+export function createCanvas(a: CanvasArgs, root: string, outPath: string | undefined, mdPath: string | undefined): { abs: string; info: Json; lock: 'checked' | 'none' } {
     if (a.create === 'tree') {
         // 画面のツリーの「新規キャンバス」（notesCreateCanvasFile → NotesFileManager.createCanvasFile）。置き場は fractal_add の createOutliner と同じ
         const lock = checkExpectedHash(path.join(root, 'outline.note'), a.expectedHash);
@@ -261,8 +262,8 @@ function createCanvas(a: CanvasArgs, root: string, outPath: string | undefined, 
 // 変わった id
 // ═══════════════════════════════════════════════════════════════════════════
 
-/** 前と後の中身の item・線・レイヤーの id（added / changed / removed）と、item の並び（重なり順）が変わったか */
-function changedIds(before: Json, after: Json): Json {
+/** 前と後の中身の item・線・レイヤーの id（added / changed / removed）と、item の並び（重なり順）が変わったか（fractal_diagram も同じ形で返す） */
+export function changedIds(before: Json, after: Json): Json {
     const by = (list: unknown) => {
         const m = new Map<string, string>();
         for (const o of Array.isArray(list) ? list : []) { if (o && typeof o === 'object' && (o as Json).id !== undefined) { m.set(String((o as Json).id), JSON.stringify(o)); } }

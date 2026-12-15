@@ -25,6 +25,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { imageKindOf, writeCanvasImageData } from './notes-canvas-host';
+// アイコンの探し方の正典（画面のアイコンの一覧の検索欄と同じ — canvas-model.js の iconSearchText / iconSearchTerms / iconMatches / iconExactMatch）
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const CanvasModel = require('./canvas-model');
 
 const fsp = fs.promises;
 
@@ -643,6 +646,76 @@ export async function listCanvasIconLibraries(raw: unknown, opts?: { homeDir?: s
         }
     }
     return { libraries, icons, omittedLibraries: omitted };
+}
+
+// ── 探す（D4 — 画面のアイコンの一覧の検索欄と同じ探し方。spec 20261215-2337-canvas-diagram: MCP の fractal_diagram の icons・node.icon）──
+
+/** 探して当たったアイコン（library = 集の key — placeCanvasIcon に渡す値・path = 集の中のパス） */
+export interface CanvasIconHit { library: string; libraryName: string; path: string; name: string; category: string; ext: 'svg' | 'png' }
+
+/** 集を指す値（key・画面の名前・フォルダの名前 — 大文字小文字を問わない）に当たる集の番号 */
+function libraryIndexes(list: CanvasIconList, library?: string): Set<number> | null {
+    if (library === undefined || library === null || library === '') { return null; }
+    const q = String(library).toLowerCase();
+    const out = new Set<number>();
+    list.libraries.forEach((L, i) => {
+        if ((L.key && sameKey(L.key, String(library))) || L.name.toLowerCase() === q || (L.key && path.basename(L.key).toLowerCase() === q) || L.configured === library) { out.add(i); }
+    });
+    return out;
+}
+
+/**
+ * 一覧（listCanvasIconLibraries）から query で探す（語を空白で区切り、全部が名前・分類・集の名前・頭文字と略称に含まれるもの — 画面の検索欄と同じ:
+ * 正典 CanvasModel.iconSearchText / iconMatches）。library で集を絞る。並びは一覧の並び（集 → 分類 → 名前）
+ */
+export function searchCanvasIcons(list: CanvasIconList, query: string, opts?: { library?: string }): CanvasIconHit[] {
+    const libs = libraryIndexes(list, opts?.library);
+    const terms: string[] = CanvasModel.iconSearchTerms(query || '');
+    const out: CanvasIconHit[] = [];
+    for (const ic of list.icons) {
+        if (libs && !libs.has(ic.lib)) { continue; }
+        const L = list.libraries[ic.lib];
+        if (!CanvasModel.iconMatches(CanvasModel.iconSearchText(ic.name, ic.category, L.name), terms)) { continue; }
+        out.push({ library: L.key, libraryName: L.name, path: ic.path, name: ic.name, category: ic.category, ext: ic.ext });
+    }
+    return out;
+}
+
+/**
+ * アイコンを 1 つに決める（MCP の fractal_diagram の node.icon）: spec = 探す語（画面の検索欄と同じ探し方 — searchCanvasIcons）か { library, path }
+ * （icons が返した一意の指定）。探す語で 2 つ以上に当たったら、名前・配布元の名前を外した名前・頭文字・略称が語そのものと同じもの（正典
+ * CanvasModel.iconExactMatch）が 1 つならそれ。決まらなければ { error: 'ambiguous' | 'not-found', candidates }（候補は max 個まで）
+ */
+export function resolveCanvasIcon(list: CanvasIconList, spec: string | { library: string; path: string }, opts?: { library?: string; max?: number }):
+    { icon: CanvasIconHit } | { error: 'ambiguous' | 'not-found'; candidates: CanvasIconHit[] } {
+    const max = opts?.max ?? 20;
+    if (spec && typeof spec === 'object') {
+        const i = list.libraries.findIndex((L) => !!L.key && sameKey(L.key, spec.library));
+        const ic = i >= 0 ? list.icons.find((x) => x.lib === i && x.path === spec.path) : undefined;
+        if (ic) {
+            const L = list.libraries[i];
+            return { icon: { library: L.key, libraryName: L.name, path: ic.path, name: ic.name, category: ic.category, ext: ic.ext } };
+        }
+        return { error: 'not-found', candidates: [] };
+    }
+    const q = String(spec || '');
+    const hits = searchCanvasIcons(list, q, { library: opts?.library });
+    if (hits.length === 1) { return { icon: hits[0] }; }
+    if (!hits.length) {
+        // 候補: 語のどれかに当たるもの（綴りの近いものを見せる）
+        const terms: string[] = CanvasModel.iconSearchTerms(q);
+        const near: CanvasIconHit[] = [];
+        for (const t of terms) {
+            for (const h of searchCanvasIcons(list, t, { library: opts?.library })) {
+                if (near.length >= max) { break; }
+                if (!near.some((x) => x.library === h.library && x.path === h.path)) { near.push(h); }
+            }
+        }
+        return { error: 'not-found', candidates: near };
+    }
+    const exact = hits.filter((h) => CanvasModel.iconExactMatch(h.name, q));
+    if (exact.length === 1) { return { icon: exact[0] }; }
+    return { error: 'ambiguous', candidates: (exact.length ? exact : hits).slice(0, max) };
 }
 
 // ── 引き当てる・見本・置く（D2 / D4 / D5）──

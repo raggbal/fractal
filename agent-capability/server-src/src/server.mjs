@@ -30,6 +30,8 @@ import { toolCanvas } from './tools-canvas.ts';
 import { canvasOpsSchema } from './canvas-schema.ts';
 import { toolDatabase, DATABASE_TOOL_DESCRIPTION } from './tools-database.ts';
 import { databaseOpsSchema } from './database-schema.ts';
+import { toolDiagram } from './tools-diagram.ts';
+import { diagramNodesSchema, diagramGroupsSchema, diagramEdgesSchema, diagramCoordSchema, diagramKinds, diagramDirections, diagramRectSchema, diagramMaxSideSchema } from './diagram-schema.ts';
 import { setRegisteredNotesProvider } from './runtime.ts';
 // データモデルの説明の原本は skill の参照 md（1 か所）。fractal_structure はこれを bundle に埋め込んで返す
 import STRUCTURE_MD from '../../plugin/skills/fractal/references/structure.md';
@@ -148,7 +150,7 @@ async function startServer() {
     );
     // 書く tool は一番上の引数も strict（綴りの違う欄 — dryrun・expected_hash など — を黙って捨てて本当に書く・ロック無しで書くことをしない。
     // ops の中は前から strict — canvas-schema.ts。2026-12-15 レビュー 4）
-    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas', 'fractal_database']);
+    const WRITE_TOOLS = new Set(['fractal_add', 'fractal_modify', 'fractal_attach', 'fractal_tree', 'fractal_canvas', 'fractal_diagram', 'fractal_database']);
     const reg = (name, def, handler) => server.registerTool(name,
         WRITE_TOOLS.has(name) && def.inputSchema ? { ...def, inputSchema: z.strictObject(def.inputSchema) } : def, wrap(handler));
 
@@ -425,6 +427,55 @@ async function startServer() {
         },
         annotations: { destructiveHint: true },
     }, async (a) => json(await toolDatabase(a)));
+    // spec 20261215-2337-canvas-diagram D3 / ADR-0023: 図を描く・整える・確かめる・絵で見る・アイコン（並べるのは ELK・見た目の型・正典の関数だけで書く）
+    reg('fractal_diagram', {
+        description: [
+            'キャンバスに綺麗な図を描く。座標は計算しない — 何がどうつながるかを渡すと、Fractal が並べ（ELK）、見た目の型（8px の格子・色の役割・直角の線）で色と大きさを決め、フレーム 1 つにまとめて空いた所に置く。手引きは skill の references/diagram.md（図の種類ごとの作り方・手順・悪い例）。',
+            'op: diagram（kind・nodes・edges・groups・style・direction・name・x / y）/ tidy（frame か ids を並べ直す・揃える — 手で動かした位置は上書き。kind: auto|flow|architecture|tree|mindmap|class|er|cards・direction）/ check（frame か ids か全体の問題: overlap・overflow・edge-crossing・edge-through-item・off-grid・text-too-small — 読むだけ）/ preview（キャンバス全体か frame か rect の AI 用の絵 = PNG の image と、width・height・scale・warnings の文字。maxSide = 長い辺 64〜2048px（既定 2048 — 大きい図は縮める）。読むだけ）/ icons（query・library・limit — 設定 fractal.canvas.iconLibraries のアイコン集を探す。読むだけ）/ place-icon（icon = icons の path か探す語・library・x・y・w・h・label）。',
+            'kind（図の種類）: flow（流れ図 — node.type: process|decision|start|end|data|document|database|note）/ architecture（構成図 — service|database|storage|queue|user|external|note・groups の入れ子 = フレーム）/ tree・mindmap（木・マインドマップ — node.parent か edges）/ sequence（シーケンス図 — nodes = 参加者 participant|actor（左から順）・edges = メッセージ（上から順）type: call|return|async|self）/ timeline（時間の流れ — nodes の順・node.date・type: event|milestone）/ cards（カードの並び — groups = 列）/ class・er（クラス図 / ER 図 — node.attributes・operations（行の並び）・type: class|interface|abstract|enum / entity・edge.type: inherit|implement|compose|aggregate|depend|association / one-to-one|one-to-many|many-to-many）。',
+            'node: { id（その図の中の名前 — 英数字 _ . : -）, label, type, role（primary|secondary|attention|neutral|group — 色の役割）, color, shape（形を指定するとき）, group, parent, icon（アイコン集のアイコンで描く: 探す語 "s3" か icons が返した { library, path }。1 つに決まらなければ書かずに AMBIGUOUS / NOT_FOUND と候補）, attributes, operations, date }。group: { id, label, parent, role, color }。edge: { from, to, label, type, style（solid|dashed|dotted）, arrow（none|end|start|both）, color, role }。',
+            'style: standard（標準）/ soft（やわらか）/ mono（モノクロ）。direction: down|right|up|left（tree・mindmap は both も）。書き込みは fractal_canvas と同じ: path（今あるキャンバス）か create（tree / node / md）・expectedHash・dryRun・layer。全部通るか何も書かない。',
+            '返り値: diagram → ids（node.id → item の id）・groups・edgeIds（edges の番号 → 線の id）・diagram.frame / box・check（問題の一覧 — 0 件が目標）・contentHash。手順: diagram → check を見る → preview（path と frame に diagram.frame）で絵を見る → 直す（tidy・fractal_canvas）→ もう一度 check・preview。',
+        ].join('\n'),
+        inputSchema: {
+            op: z.enum(['diagram', 'tidy', 'check', 'preview', 'icons', 'place-icon']).describe('操作'),
+            path: P('今あるキャンバス（.canvas）の絶対パス（create と排他。check・preview は必須）'),
+            create: z.enum(['tree', 'node', 'md']).describe('新しいキャンバスに描く: tree（noteDir）/ node（note + target）/ md（md）').optional(),
+            noteDir: P('create: "tree" — Notes フォルダ'), parentFolder: T('create: "tree" — ツリーの仮想フォルダ'), after: T('create: "tree" — この項目の直後'),
+            note: P('create: "node" — .out'), target: T('create: "node" — ノード（id か本文）'), md: P('create: "md" — md'), heading: T('create: "md" — 見出し'), mdPosition: MD_POS,
+            title: T('create のキャンバスの題（図の題は name）'), match: MATCH,
+            expectedHash: HASH('path のキャンバス（create は outline.note / .out / md）'), dryRun: DRY,
+            layer: T('新しい item を置くレイヤーの id（"" = 一番奥。省くと画面と同じ今のレイヤー）'),
+            kind: z.enum([...new Set([...diagramKinds, 'auto'])]).describe('diagram: 図の種類 / tidy: 並べ方（auto|flow|architecture|tree|mindmap|class|er|cards）').optional(),
+            style: z.enum(['standard', 'soft', 'mono']).describe('見た目の型（既定 standard）').optional(),
+            direction: z.enum(diagramDirections).describe('向き（既定は種類ごと — flow down・architecture right・tree down・mindmap both・class down・er right）').optional(),
+            name: z.string().max(2000).describe('図の題（外枠のフレームの名前）').optional(),
+            nodes: diagramNodesSchema.describe('ノード（id・label・type・role・group・parent・icon・attributes・operations・date）').optional(),
+            groups: diagramGroupsSchema.describe('グループ（入れ子のフレーム — id・label・parent）').optional(),
+            edges: diagramEdgesSchema.describe('線（from・to・label・type・style・arrow）').optional(),
+            x: diagramCoordSchema.describe('diagram・place-icon: 置く左上（world px — 省くと今の item の右の空いた所）').optional(),
+            y: diagramCoordSchema.describe('diagram・place-icon: 置く左上').optional(),
+            frame: T('tidy・check・preview: 図のフレームの id（その中を見る・描く）'),
+            ids: z.array(z.string().min(1)).max(2000).describe('tidy・check: item の id（フレームは中身ごと）').optional(),
+            maxIssues: z.number().int().min(1).max(1000).describe('check の問題を返す数（既定 200）').optional(),
+            rect: diagramRectSchema.describe('preview: 描く範囲 { x, y, w, h }（world px — frame より先）').optional(),
+            maxSide: diagramMaxSideSchema.describe('preview: PNG の長い辺の上限（px — 既定・上限 2048）').optional(),
+            query: z.string().max(200).describe('icons: 探す語（名前・分類・集の名前・頭文字・略称 — 画面のアイコンの一覧と同じ。空白区切りは全部を含むもの）').optional(),
+            library: z.string().max(4096).describe('icons・place-icon: アイコン集（icons の libraries の library・name）').optional(),
+            limit: z.number().int().min(1).max(500).describe('icons: 返す数（既定 50）').optional(),
+            icon: z.string().min(1).max(4096).describe('place-icon: icons が返した path（library と一緒に）か探す語').optional(),
+            w: z.number().positive().max(100000).describe('place-icon: 幅（省くと画面と同じ — 長い辺 64）').optional(),
+            h: z.number().positive().max(100000).describe('place-icon: 高さ').optional(),
+            label: z.string().max(2000).describe('place-icon: 下に出す名前（省くとアイコンの名前）').optional(),
+        },
+        annotations: { destructiveHint: true },
+    }, async (a) => {
+        const r = await toolDiagram(a);
+        if (!r.image) { return json(r); }
+        // preview: 大きさ・倍率・範囲・警告は文字、絵（PNG）は MCP の image（base64）
+        const { image, ...rest } = r;
+        return { content: [...json(rest).content, { type: 'image', data: image.data, mimeType: image.mimeType }] };
+    });
 
     await server.connect(new StdioServerTransport());
 }

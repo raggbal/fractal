@@ -23,6 +23,7 @@ Fractal のデータはファイル（JSON の台帳 + md + 画像・添付）�
 | 画像・ファイルを添付する（node / md。HTML は参照する画像・ファイルごと） | `fractal_attach` |
 | ツリー（outline.note）の改名・削除・並べ替え・フォルダ・複製・別 note への移動（キャンバスも。画像ごと） | `fractal_tree` |
 | キャンバスの中身を書く（付箋・テキスト・図形・フレーム・リンクカード・画像 / ファイルのカード・線・重なり順・レイヤー・フレームの見た目・写す・揃える・等間隔）・新しいキャンバス（ツリー・ノード・md に） | `fractal_canvas` |
+| キャンバスに図を描く・整える・確かめる・絵（PNG）で見る（構成図・流れ図・木・シーケンス図など — 並べ方・色・線は Fractal が決める。アイコン集のアイコンも） | `fractal_diagram`（手引き: [references/diagram.md](references/diagram.md)） |
 | .out の Database の列・セル・選択肢・ガントチャート（日付・依存関係・親・担当者・欄）・DB リンク（列を作る・つなぐ・外す） | `fractal_database`（[references/database.md](references/database.md)） |
 | 整合性を確かめる（読むだけ） | `fractal_doctor` |
 | **md の本文を書き換える** | **自分の Read / Edit で直接**（下の「md の本文」） |

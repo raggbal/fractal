@@ -13,7 +13,8 @@
 //     frameDefaultFillMix）・ファイルのカード（fileKindOf / fileIcon / formatFileSize）・リンクカードの種類（linkKindLabel / linkKindOfUrl）
 // 近い形にするもの（データを書かない絵なので少しの違いは許す — spec D2）: 色・大きさ・余白は画面の明るいテーマの CSS の値（LIGHT — tokens.css の
 //   light と canvas.css）。影は半透明の角丸の四角 2 枚・破線の縁（CSS の dashed）は線の太さの 2 倍の長さと間隔（Chromium の見た目に合わせた値）。
-//   文字の折り返しは見積もり（estimateTextWidth — 1 つの関数。字の形は測らない。opts.measureText で替えられる）、行の高さ・基準線は CSS の決まり
+//   文字の幅と折り返しは見積もり（estimateTextWidth・wrapLines = 正典 canvas-text-metrics の textWidth・wrapLines — 図を並べる側と同じ。
+//   opts.measureText で替えられる）、行の高さ・基準線は CSS の決まり
 //   （lineBox — 書体の上下は opts.textRuns / fontMetrics から）。地は canvas の地の色（点の模様は描かない）。
 // 🔴 文字・名前・ラベル・URL・フォントの名前は escXmlText / escXmlAttr を通す。色は検査した hex かここで決めた色だけ。画像は base64 の画像の
 //    data URL だけ（isSafeImageHref — 読むのは呼ぶ側: note の中の画像だけ）。
@@ -27,12 +28,15 @@
         if (resolved) { return resolved; }
         var CM = root && root.CanvasModel;
         var P = root && root.NOTES_COLOR_PALETTE;
-        if ((!CM || !P) && typeof require === 'function') {
+        var TM = root && root.CanvasTextMetrics;
+        if ((!CM || !P || !TM) && typeof require === 'function') {
             if (!CM) { CM = require('./canvas-model'); }
             if (!P) { P = require('./notes-color-palette').NOTES_COLOR_PALETTE; }
+            // 文字の幅・全角の字の正典（spec 20261215-2337-canvas-diagram D6 — 図を並べる側・確かめる側と同じ見積もり）
+            if (!TM) { TM = require('./canvas-text-metrics'); }
         }
-        var d = { CM: CM, palette: Array.isArray(P) ? P : [] };
-        if (CM && P) { resolved = d; }
+        var d = { CM: CM, palette: Array.isArray(P) ? P : [], TM: TM };
+        if (CM && P && TM) { resolved = d; }
         return d;
     });
     if (cjs) { module.exports = api; }
@@ -92,104 +96,29 @@
     var DASH_MIN_PX = 1.5;
     var SHADOW_MIN_SCALE = 0.5;
 
-    // ── 文字の幅の見積もり（spec D6 の正典ができるまでの仮 — この 1 つの関数だけを差し替える）──
-
-    /** 全角の字か（漢字・かな・ハングル・全角の記号 — 字の大きさと同じ幅） */
-    function isWideCode(c) {
-        return (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
-            (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || c >= 0x1f000;
-    }
+    // ── 文字の幅の見積もりと折り返し（正典 canvas-text-metrics — spec 20261215-2337-canvas-diagram D6。図を並べる側・確かめる側と同じ見積もり・
+    //    同じ折り返し — 写さない: L-20261027-mcp-mirror-drift）──
 
     /**
-     * 1 行の文字の幅の見積もり（world px）: 全角の字・絵文字は字の大きさ、ほか（英数字・記号・空白）は字の大きさ × 0.55、太字は 1.05 倍。
-     * 文字の幅の正典（spec 20261215-2337-canvas-diagram D6 — 別の担当）ができたらここをそれに替える（opts.measureText で外から渡すこともできる）
+     * 1 行の文字の幅の見積もり（world px — 字の大きさ px・太さ weight。600 以上は太字の表）: 正典 canvas-text-metrics の textWidth（画面の字の字ごとの
+     * 幅の表 — 少し広め）。opts.measureText で外から替えることもできる
      */
     function estimateTextWidth(text, px, weight) {
-        var s = String(text || ''), w = 0;
-        for (var i = 0; i < s.length; i++) {
-            var c = s.codePointAt(i);
-            if (c > 0xffff) { i++; }
-            w += isWideCode(c) ? px : px * 0.55;
-        }
-        return Number(weight) >= 600 ? w * 1.05 : w;
-    }
-
-    // ── 折り返し（white-space: pre-wrap・overflow-wrap: anywhere — .canvas-item-text と同じ決まり）──
-
-    /** 行の頭に来ない字（閉じ括弧・句読点・小さい仮名・長音 — 前の字と一緒に送る） */
-    var NO_START = /^[)\]}>»、。，．・：；？！ー）」』】〕〉》〙〗｝］〟’”‐゠–〜～ヽヾゝゞ々〻ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰ-ㇿ…‥%％,.!?:;]/;
-    /** 行の末に来ない字（開き括弧 — 次の字と一緒に送る） */
-    var NO_END = /^[(\[{<«（「『【〔〈《〘〖｛［〝‘“]$/;
-
-    /** 字の並びを折り返しの単位に（英数字の語・空白の並び・全角の字 1 つずつ — 行の頭 / 末の禁則の字はとなりと一緒） */
-    function tokensOf(text) {
-        var CM = CMod(), gs = CM.graphemeSpans(text), out = [], cur = null, glue = false;
-        for (var i = 0; i < gs.length; i++) {
-            var g = gs[i].s, code = g.codePointAt(0);
-            // 空白（折り返せる所 — ノーブレークスペースは語の一部）・全角の字（どこでも折り返せる）・ほか（語）
-            var kind = /^\s+$/.test(g) && !/[\u00a0\u2007\u202f]/.test(g) ? 'space' : (isWideCode(code) ? 'wide' : 'word');
-            if (cur && NO_START.test(g) && cur.kind !== 'space') { cur.s += g; continue; }   // 行の頭に来ない字は前と一緒
-            if (cur && glue && kind !== 'space') { cur.s += g; cur.kind = kind === 'wide' ? cur.kind : 'word'; glue = NO_END.test(g); continue; }
-            if (cur && kind === cur.kind && kind !== 'wide') { cur.s += g; glue = false; continue; }
-            cur = { s: g, kind: kind };
-            out.push(cur);
-            glue = kind !== 'space' && NO_END.test(g);
-        }
-        return out;
-    }
-
-    /** 1 つの塊を幅 maxW に収まる所で切る（overflow-wrap: anywhere — 書記素の境で） */
-    function splitLong(X, s, maxW, st) {
-        var gs = CMod().graphemeSpans(s), parts = [], cur = '';
-        for (var i = 0; i < gs.length; i++) {
-            var next = cur + gs[i].s;
-            if (cur && X.measure(next, st.px, st.weight) > maxW) { parts.push(cur); cur = gs[i].s; } else { cur = next; }
-        }
-        if (cur) { parts.push(cur); }
-        return parts;
+        return deps().TM.textWidth(text, px, Number(weight) >= 600);
     }
 
     /**
-     * 文字を幅 maxW（world px）で折り返した行の並び（改行はそのまま行を分ける・行の末の空白は描かない・語は空白の所で、全角の字はどこでも、
-     * 1 語が幅より長ければ字の所で切る）。maxW が Infinity なら折り返さない（white-space: pre）。行は maxLines まで
+     * 文字を幅 maxW（world px）で折り返した行の並び（正典 canvas-text-metrics の wrapLines — white-space: pre-wrap・overflow-wrap: anywhere と同じ
+     * 考え。改行はそのまま行を分ける・行の末の空白は描かない）。maxW が Infinity なら折り返さない（white-space: pre）。行は maxLines まで。
+     * X.measure が既定の見積もりでなければ（opts.measureText）その測り方で折る
      */
     function wrapLines(X, text, maxW, st, maxLines) {
-        var lim = maxLines || MAX_LINES, lines = [];
-        var paras = String(text === undefined || text === null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
-        for (var p = 0; p < paras.length && lines.length < lim; p++) {
-            var para = paras[p];
-            if (!isFinite(maxW)) { lines.push(para.replace(/\s+$/, '')); continue; }
-            var toks = tokensOf(para), cur = '', curW = 0;
-            if (!toks.length) { lines.push(''); continue; }
-            for (var t = 0; t < toks.length && lines.length < lim; t++) {
-                var tk = toks[t], w = X.measure(tk.s, st.px, st.weight);
-                if (tk.kind === 'space') { cur += tk.s; curW += w; continue; }   // 空白は行の末にぶら下がる（はみ出しても次の行へ送らない）
-                if (!cur.replace(/\s+/g, '') || curW + w <= maxW + 0.01) {
-                    if (!cur.replace(/\s+/g, '') && w > maxW + 0.01) {
-                        // 行の頭から入らない長い語: 字の所で切る（最後の切れ端は続きの行の頭）
-                        var parts = splitLong(X, tk.s, maxW, st);
-                        for (var k = 0; k < parts.length - 1 && lines.length < lim; k++) { lines.push((cur + parts[k]).replace(/\s+$/, '')); cur = ''; }
-                        cur += parts[parts.length - 1];
-                        curW = X.measure(cur, st.px, st.weight);
-                        continue;
-                    }
-                    cur += tk.s;
-                    curW += w;
-                    continue;
-                }
-                lines.push(cur.replace(/\s+$/, ''));
-                if (w > maxW + 0.01) {
-                    var parts2 = splitLong(X, tk.s, maxW, st);
-                    for (var k2 = 0; k2 < parts2.length - 1 && lines.length < lim; k2++) { lines.push(parts2[k2]); }
-                    cur = parts2[parts2.length - 1];
-                } else {
-                    cur = tk.s;
-                }
-                curW = X.measure(cur, st.px, st.weight);
-            }
-            if (lines.length < lim) { lines.push(cur.replace(/\s+$/, '')); }
-        }
-        return lines;
+        var custom = X.measure !== estimateTextWidth;
+        var lines = deps().TM.wrapLines(text, isFinite(maxW) ? maxW : 0, st.px, Number(st.weight) >= 600, {
+            measure: custom ? function (s) { return X.measure(s, st.px, st.weight); } : undefined,
+            maxLines: maxLines || MAX_LINES
+        });
+        return lines.map(function (l) { return l.text.replace(/\s+$/, ''); });
     }
 
     /** 1 行に収める（text-overflow: ellipsis — 幅を超えたら … が入る所まで） */

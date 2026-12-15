@@ -4829,6 +4829,100 @@
         return { w: w, h: h };
     }
 
+    /** 置くアイコンの大きさ（長い辺の world px — spec 20261207-1143-canvas-icon-libraries D2） */
+    var ICON_ITEM_SIZE = 64;
+    /** アイコンの item の短い辺の最小（world px） */
+    var ICON_MIN_SIDE = 16;
+
+    /**
+     * 置くアイコンの item の大きさ（画面のアイコンの一覧から置く・MCP の fractal_diagram の place-icon の共通 — spec 20261215-2337-canvas-diagram D10）:
+     * 長い辺を ICON_ITEM_SIZE に（縦横比は元の大きさ nw × nh — 画面は見本の画像の naturalWidth / naturalHeight、MCP は写した画像の頭から読んだ
+     * 大きさ）。元の大きさが分からなければ（0）正方形
+     */
+    function iconItemSize(nw, nh) {
+        if (!(nw > 0 && nh > 0)) { return { w: ICON_ITEM_SIZE, h: ICON_ITEM_SIZE }; }
+        var k = ICON_ITEM_SIZE / Math.max(nw, nh);
+        return { w: Math.max(ICON_MIN_SIDE, Math.round(nw * k)), h: Math.max(ICON_MIN_SIDE, Math.round(nh * k)) };
+    }
+
+    // ── アイコンの探し方（spec 20261207-1143-canvas-icon-libraries D4 — 画面のアイコンの一覧の検索欄・MCP の fractal_diagram の icons と node.icon の共通。
+    //    spec 20261215-2337-canvas-diagram で canvas.js から切り出した）──
+
+    /**
+     * 名前の頭文字で探すとき（Simple Queue Service → sqs）に外す語（配布元の名前・つなぎの語 — Amazon / AWS などを外した頭文字と、付けた
+     * 頭文字の両方を検索に足す）
+     */
+    var ICON_NAME_VENDOR_WORDS = { amazon: 1, aws: 1, azure: 1, microsoft: 1, google: 1, gcp: 1, oci: 1, oracle: 1 };
+    var ICON_NAME_STOP_WORDS = { and: 1, for: 1, of: 1, the: 1, on: 1, with: 1, to: 1, a: 1, an: 1, in: 1 };
+    /** 頭文字にならないよく使う略称（名前の中にこの語が続いていれば、検索に略称を足す — S3 / EC2 / SSM / MSK / GCE / GKE / AKS / VNet） */
+    var ICON_NAME_ALIASES = [
+        [/\bsimple storage service\b/i, 's3'],
+        [/\belastic compute cloud\b/i, 'ec2'],
+        [/\bsystems manager\b/i, 'ssm'],
+        [/\bmanaged streaming for (?:apache )?kafka\b/i, 'msk'],
+        [/\bcompute engine\b/i, 'gce'],
+        [/\bkubernetes engine\b/i, 'gke'],
+        [/\bkubernetes services?\b/i, 'aks'],
+        [/\bvirtual networks?\b/i, 'vnet']
+    ];
+
+    /** 文字の一致に使う形（全角・半角をそろえ、大文字小文字を区別しない） */
+    function searchFold(s) {
+        var t = str(s);
+        try { t = t.normalize('NFKC'); } catch (e) { /* noop */ }
+        return t.toLowerCase();
+    }
+
+    /**
+     * 検索に足す語（名前に略称の無いアイコンも略称で探せる — Amazon Simple Queue Service → sqs）: 名前の語の頭文字（配布元の名前・つなぎの語を
+     * 外したものと、配布元の名前を残したもの — AWS Identity and Access Management → iam・aiam）と、頭文字にならないよく使う略称
+     * （ICON_NAME_ALIASES — Simple Storage Service → s3）。空白区切りの文字
+     */
+    function iconSearchExtras(name) {
+        var bare = '', withVendor = '';
+        str(name).split(/[^A-Za-z0-9]+/).forEach(function (w) {
+            var lw = w.toLowerCase();
+            if (!lw || ICON_NAME_STOP_WORDS[lw]) { return; }
+            withVendor += lw.charAt(0);
+            if (!ICON_NAME_VENDOR_WORDS[lw]) { bare += lw.charAt(0); }
+        });
+        var out = [];
+        if (bare.length >= 2) { out.push(bare); }
+        if (withVendor.length >= 2 && withVendor !== bare) { out.push(withVendor); }
+        ICON_NAME_ALIASES.forEach(function (a) { if (a[0].test(str(name))) { out.push(a[1]); } });
+        return out.join(' ');
+    }
+
+    /** アイコン 1 つの検索に当てる文字（名前・分類・集の名前・頭文字と略称 — 画面の一覧と同じ） */
+    function iconSearchText(name, category, libraryName) {
+        return searchFold(str(name) + '\n' + str(category) + '\n' + str(libraryName) + '\n' + iconSearchExtras(name));
+    }
+
+    /** 検索欄の文字 → 語（空白で区切る） */
+    function iconSearchTerms(query) {
+        return searchFold(query).split(/\s+/).filter(function (x) { return !!x; });
+    }
+
+    /** 語が全部、検索に当てる文字に含まれるか（語が無ければ true） */
+    function iconMatches(hay, terms) {
+        for (var i = 0; i < terms.length; i++) { if (hay.indexOf(terms[i]) < 0) { return false; } }
+        return true;
+    }
+
+    /**
+     * 探した語 query にそのものが当たるアイコンか（候補を 1 つに絞る — MCP の node.icon）: 名前・配布元の名前を外した名前・頭文字・略称のどれかが
+     * query と同じ（大文字小文字・全角半角を問わない）
+     */
+    function iconExactMatch(name, query) {
+        var q = searchFold(query).trim();
+        if (!q) { return false; }
+        var n = searchFold(name).trim();
+        if (n === q) { return true; }
+        var bare = n.split(/[^a-z0-9]+/).filter(function (w) { return w && !ICON_NAME_VENDOR_WORDS[w]; }).join(' ');
+        if (bare === q || bare.replace(/\s+/g, '') === q.replace(/\s+/g, '')) { return true; }
+        return iconSearchExtras(name).split(' ').some(function (t) { return !!t && t === q; });
+    }
+
     /**
      * 実行中の箱 it を、近くの生存線の点線（tol world px 以内 — 省けば ACTIVATION_SNAP_PX。正典 lifelineSnap）に吸い付ける（D4 — 置く・つなぐ・
      * 1 つだけ動かすドラッグ）。非表示・ロックのレイヤーの生存線には付けない（isPickable）。箱は点線の上に描く: 同じレイヤーで生存線より奥に
@@ -6238,6 +6332,16 @@
         LAYER_NAME_TEMPLATE: LAYER_NAME_TEMPLATE,
         Z_ORDER_OPS: Z_ORDER_OPS.slice(),
         imageItemSize: imageItemSize,
+        // spec 20261215-2337-canvas-diagram D10: 置くアイコンの大きさ（画面のアイコンの一覧・MCP の place-icon の共通）
+        ICON_ITEM_SIZE: ICON_ITEM_SIZE,
+        iconItemSize: iconItemSize,
+        // アイコンの探し方（画面のアイコンの一覧・MCP の fractal_diagram の共通 — canvas.js から切り出した）
+        searchFold: searchFold,
+        iconSearchExtras: iconSearchExtras,
+        iconSearchText: iconSearchText,
+        iconSearchTerms: iconSearchTerms,
+        iconMatches: iconMatches,
+        iconExactMatch: iconExactMatch,
         snapActivation: snapActivation,
         placeItem: placeItem,
         attachedItemId: attachedItemId,
