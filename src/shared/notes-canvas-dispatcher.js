@@ -285,9 +285,13 @@
             if (msg.type === 'updateData') {
                 if (msg.kind === 'canvas') {
                     if (msg.externalUpdate) {
-                        // D6: 外部変更 — 開いている同じ canvas にだけ渡す（canvas は自分が送った内容と同じなら無視する）
+                        // D6: 外部変更 — 開いている同じ canvas にだけ渡す（canvas は自分が送った内容と同じなら無視する）。spec 20261215-1541-mcp-canvas-write
+                        // D4: baseHash（host がその前に持っていた中身の指紋）も渡す — canvas はそれを基準に、まだ送っていない編集と混ぜる
                         if (filePath && msg.filePath === filePath && hostHandler) {
-                            hostHandler({ type: 'updateData', content: typeof msg.content === 'string' ? msg.content : '' });
+                            hostHandler({
+                                type: 'updateData', content: typeof msg.content === 'string' ? msg.content : '',
+                                baseHash: typeof msg.baseHash === 'string' ? msg.baseHash : undefined
+                            });
                         }
                         return;
                     }

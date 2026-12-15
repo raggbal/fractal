@@ -163,6 +163,9 @@ export function getNotesWebviewContent(
     // spec 20261201-1713-canvas D3: キャンバス（正典 canvas-model → 描画 → 本体 → Notes の面の切替）。
     // notes-color-palette.js（下で先に読む）の後に読む。本番 inline はここ + ハーネス build-standalone-notes.js の両方に要登録
     const canvasModelScript = fs.readFileSync(path.join(__dirname, 'shared', 'canvas-model.js'), 'utf8');
+    // spec 20261215-1541-mcp-canvas-write D4 / D5: キャンバスの 3-way の正典（window.CanvasMerge — 外の変更の取り込み・undo / redo。
+    // external-merge.js は outlinerModelScript で先に読む）。ハーネス build-standalone-notes.js と対
+    const canvasMergeScript = fs.readFileSync(path.join(__dirname, 'shared', 'canvas-merge.js'), 'utf8');
     const canvasRenderScript = fs.readFileSync(path.join(__dirname, 'webview', 'canvas-render.js'), 'utf8');
     const canvasScript = fs.readFileSync(path.join(__dirname, 'webview', 'canvas.js'), 'utf8');
     const canvasCssPath = path.join(__dirname, 'webview', 'canvas.css');
@@ -419,6 +422,7 @@ export function getNotesWebviewContent(
     <script nonce="${nonce}">${notesFilePanelScript}</script>
     <script nonce="${nonce}">${notesMdDispatcherScript}</script>
     <script nonce="${nonce}">${canvasModelScript}</script>
+    <script nonce="${nonce}">${canvasMergeScript}</script>
     <script nonce="${nonce}">${canvasRenderScript}</script>
     <script nonce="${nonce}">${canvasScript}</script>
     <script nonce="${nonce}">${notesCanvasDispatcherScript}</script>

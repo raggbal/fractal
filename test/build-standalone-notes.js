@@ -145,6 +145,9 @@ const notesTabManagerScript = fs.readFileSync(path.join(__dirname, '../src/share
 // spec 20261201-1713-canvas D3: キャンバスの面（正典 canvas-model → 描画 → 本体 → Notes の面の切替）。
 // 本番 notesWebviewContent.ts と同じ実体・同じ順で inline（standalone build は src 変更だけでは反映されない）
 const canvasModelScript = fs.readFileSync(path.join(__dirname, '../src/shared/canvas-model.js'), 'utf-8');
+// spec 20261215-1541-mcp-canvas-write D4 / D5: キャンバスの 3-way の正典（window.CanvasMerge — 外の変更の取り込み・undo / redo。
+// external-merge.js は上の outlinerModelScript で先に読む）
+const canvasMergeScript = fs.readFileSync(path.join(__dirname, '../src/shared/canvas-merge.js'), 'utf-8');
 const canvasRenderScript = fs.readFileSync(path.join(__dirname, '../src/webview/canvas-render.js'), 'utf-8');
 const canvasScript = fs.readFileSync(path.join(__dirname, '../src/webview/canvas.js'), 'utf-8');
 const canvasCss = fs.readFileSync(path.join(__dirname, '../src/webview/canvas.css'), 'utf-8');
@@ -1027,6 +1030,9 @@ const html = `<!DOCTYPE html>
     __CANVAS_MODEL_SCRIPT__
     </script>
     <script>
+    __CANVAS_MERGE_SCRIPT__
+    </script>
+    <script>
     __CANVAS_RENDER_SCRIPT__
     </script>
     <script>
@@ -1371,6 +1377,7 @@ result = safeReplace(result, '__SHORTCUT_HUD_SCRIPT__', shortcutHudScript);
 result = safeReplace(result, '__NOTES_FILE_PANEL_SCRIPT__', radioPillsScript + '\n' + notesFilePanelScript);
 result = safeReplace(result, '__NOTES_MD_DISPATCHER_SCRIPT__', notesMdDispatcherScript);
 result = safeReplace(result, '__CANVAS_MODEL_SCRIPT__', canvasModelScript);
+result = safeReplace(result, '__CANVAS_MERGE_SCRIPT__', canvasMergeScript);
 result = safeReplace(result, '__CANVAS_RENDER_SCRIPT__', canvasRenderScript);
 result = safeReplace(result, '__CANVAS_SCRIPT__', canvasScript);
 result = safeReplace(result, '__NOTES_CANVAS_DISPATCHER_SCRIPT__', notesCanvasDispatcherScript);

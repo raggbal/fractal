@@ -1,6 +1,7 @@
 // canvas — キャンバス（.canvas）の webview 本体（spec 20261201-1713-canvas）
 //
 // 依存: window.CanvasModel（src/shared/canvas-model.js — item / edge の正典）、
+//       window.CanvasMerge（src/shared/canvas-merge.js — 3-way の正典。window.ExternalMerge を使う — 無ければ外の変更は読み直す）、
 //       window.CanvasRender（canvas-render.js）、window.NOTES_COLOR_PALETTE（任意）。
 //
 // 使い方: FractalCanvas.init({ container, host, content, messages, imageBaseUri, initialView, newCanvasDefaults })
@@ -9,7 +10,9 @@
 // ── HOST BRIDGE（webview → host）──
 //   host.saveCanvas(jsonText, baseHash)               編集のたび（debounce 300ms）。readOnly では呼ばない。
 //                                                     baseHash = 元にした中身（最後に読んだ / 送った中身）の CanvasModel.hashText。
-//                                                     host はこれと今の中身が違えば書かずに読み直させる（楽観ロック — 外の変更を消さない）
+//                                                     host はこれと今の中身が違えば（外が先に書いた）正典 CanvasMerge.mergeCanvasText で
+//                                                     混ぜて書き、混ぜた中身を updateData で返す（外の変更を消さない — spec 20261215-1541-
+//                                                     mcp-canvas-write D4。混ぜられないときだけ書かずに読み直させる）
 //   host.resolveCanvasLinks(urls[])                   リンクカードのタイトル・冒頭を引く
 //   host.openLink(url)                                ダブルクリック（既存 openLink — {type:'openLink', href}）。fractal:// だけ（D2）
 //   host.openLinkInNewTab(url)                        Cmd/Ctrl+クリック（無ければ openLink）。fractal:// だけ
@@ -38,7 +41,9 @@
 //   host.setCanvasViewState(view)                     表示位置（任意。ファイルには入れない — D1）
 //   host.onMessage(handler)                           host → webview の受け口
 // ── host → webview（handler に渡る msg.type）──
-//   'updateData'               { content }                   外の変更（自分が送った内容と同じなら無視）
+//   'updateData'               { content, baseHash? }        外の変更（自分が送った内容と同じなら無視）。baseHash = host がその前に持っていた
+//                              中身の指紋 — 画面の編集と 3-way で混ぜる基準（spec 20261215-1541-mcp-canvas-write D4 — 入力中・ドラッグ中・
+//                              保存待ちは画面を書き換えずに待ち、送る中身にだけ重ねる。undo の履歴は消さない — D5。下の「外の変更の取り込み」）
 //   'canvasLinksResolved'      { results:[{url,title,excerpt,kind,missing,viewer?}] }（viewer = ツリーの添付を Fractal のビューアで見られる —
 //                              「サイドパネルで開く」を出す。拡張子の表は host の viewer-target だけ）
 //   'canvasRefreshLinks'       {}                            リンク先が変わったかもしれない → 引き直す（ファイルのカードの実体も）
@@ -185,6 +190,13 @@
     var MAX_SCALE = 4;
     var SAVE_DEBOUNCE_MS = 300;
     var UNDO_LIMIT = 200;
+    /**
+     * spec 20261215-1541-mcp-canvas-write D4: 外の変更を取り込み待ちにしている間、入力・ドラッグ・保存待ちが終わったかを見直す間隔（終わる所 —
+     * 離した・決めた・保存した — でもすぐ見る。どこかの終わりを拾いそこねても、これより遅れずに出す）
+     */
+    var EXTERNAL_RETRY_MS = 120;
+    /** 外の変更の基準を引くために覚える、host と最近やり取りした中身の数（送った・受けた中身 — 正典 CanvasMerge.createRecentTexts） */
+    var EXTERNAL_RECENT_TEXTS = 8;
     var DRAG_THRESHOLD = 3;
     /**
      * spec 20261208-1204-canvas-shift-straighten D4: Shift で押した item・線は、画面でこれだけ動いて初めてドラッグにする（Shift+クリックの
@@ -798,10 +810,16 @@
         // 外から渡された内容（＝ファイルの今の中身）。同じ内容は送らない（echo 防止）
         S.lastSentText = typeof content === 'string' ? content : null;
         if (!S.readOnly && S.lastSentText === null) { S.lastSentText = M.serializeCanvas(S.doc); }
+        rememberText(S.lastSentText);   // 外の変更の基準（spec 20261215-1541-mcp-canvas-write D4 — host が baseHash で指す）
+        // 画面の中身が host の中身（lastSentText）とそろっているときの snapshot（外の変更をそのまま読んでよいか — applyExternal）
+        S.syncedDoc = !S.readOnly && M.isWritable(S.doc) ? M.serializeCanvas(S.doc) : null;
         var keep = {};
         Object.keys(S.selected).forEach(function (id) { if (M.findItem(S.doc, id)) { keep[id] = true; } });
         S.selected = keep;
-        S.selectedEdges = {};
+        // 残っている線も選んだまま（外の変更を取り込んでも選んだ線を外さない — D4。初めて開いたときは何も選んでいない）
+        var keepEdges = {};
+        Object.keys(S.selectedEdges).forEach(function (id) { if (M.findEdge(S.doc, id)) { keepEdges[id] = true; } });
+        S.selectedEdges = keepEdges;
         if (S.readOnly) { setLineMode(false); }   // 読み取り専用では線を引かない（D4）
         updateBanner();
     }
@@ -1190,9 +1208,51 @@
     }
 
     function pushUndo(before) {
-        S.undo.push(before);
-        if (S.undo.length > UNDO_LIMIT) { S.undo.shift(); }
+        pushHistory(S.undo, before);
         S.redo = [];
+    }
+
+    // ── undo / redo の 1 歩（spec 20261215-1541-mcp-canvas-write D5）──
+    //   1 歩 = { before: その 1 歩の前の中身, after: 後の中身 | null }（どちらも snapshot — 正典 serializeCanvas）。after = null は「まだ一番上で、
+    //   この 1 歩のあとに外の変更を取り込んでいない」— 今の中身が後（矢印キーの押し続け・色の選び方の続きもその 1 歩のうち）。次の 1 歩を積む・
+    //   外の変更を取り込む（sealHistory）ときに決める。undo / redo はその 1 歩で変えた所だけを今の中身から戻す: 後のまま（外の変更を取り込んで
+    //   いない）なら前の中身そのもの（今までと同じ）、取り込んだなら正典 CanvasMerge.mergeCanvasText(後, 前, 今) — 外の変更は戻さない。
+    //   外の変更を取り込んでも履歴は消さない（前は読み直すたびに消していた）。redo の 1 歩も同じ形（before = undo の前・after = undo の後）
+
+    /** stack の一番上の 1 歩の後の中身を決める（まだ決めていなければ — text = 今の中身） */
+    function sealTop(stack, text) {
+        var t = stack[stack.length - 1];
+        if (t && t.after === null) { t.after = text; }
+    }
+
+    /** stack に 1 歩（before = その前の中身）を積む。一つ前の 1 歩の後はこの 1 歩の前（外の変更を取り込んでいなければ） */
+    function pushHistory(stack, before) {
+        sealTop(stack, before);
+        stack.push({ before: before, after: null });
+        if (stack.length > UNDO_LIMIT) { stack.shift(); }
+    }
+
+    /**
+     * 一番上の 1 歩の前の中身（続けて同じ 1 歩にしてよいか — 矢印キーの押し続け・色の選び方の続き・貼り付けの取り消し）。外の変更を取り込んだ後の
+     * 1 歩は続けない（null — 続けると、取り込んだ後の変更までその 1 歩の外にこぼれる）
+     */
+    function undoTop() {
+        var t = S.undo[S.undo.length - 1];
+        return t && t.after === null ? t.before : null;
+    }
+
+    /** 外の変更を取り込む前: undo・redo の一番上の 1 歩の後を今の中身に決める（取り込んだ変更をその 1 歩に数えない） */
+    function sealHistory(cur) {
+        var text = typeof cur === 'string' ? cur : snapshot();
+        sealTop(S.undo, text);
+        sealTop(S.redo, text);
+    }
+
+    /** 1 歩を今の中身（cur）から戻した中身（前の中身 / 3-way — 上の説明）。混ぜられなければ前の中身（今までと同じ） */
+    function stepBackText(step, cur) {
+        if (step.after === null || step.after === cur) { return step.before; }
+        var r = mergeCanvasTexts(step.after, step.before, cur);
+        return r ? r.text : step.before;
     }
 
     function restore(text) {
@@ -1212,8 +1272,10 @@
         if (S.readOnly || !S.undo.length) { return; }
         closePopups();
         cancelEdit();
-        S.redo.push(snapshot());
-        restore(S.undo.pop());
+        var step = S.undo.pop();
+        var cur = snapshot();
+        pushHistory(S.redo, cur);
+        restore(stepBackText(step, cur));
         render();
         scheduleSave();
     }
@@ -1222,8 +1284,10 @@
         if (S.readOnly || !S.redo.length) { return; }
         closePopups();
         cancelEdit();
-        S.undo.push(snapshot());
-        restore(S.redo.pop());
+        var step = S.redo.pop();
+        var cur = snapshot();
+        pushHistory(S.undo, cur);
+        restore(stepBackText(step, cur));
         render();
         scheduleSave();
     }
@@ -1240,11 +1304,32 @@
         S.saveTimer = 0;
         if (S.readOnly || !M.isWritable(S.doc)) { return; }
         var text = M.serializeCanvas(S.doc);
-        if (text === S.lastSentText) { return; }
-        // 元にした中身（最後に読んだ / 送った中身）の指紋も送る — host は今の中身と違えば書かない（外の変更を消さない）
-        var baseHash = typeof S.lastSentText === 'string' ? M.hashText(S.lastSentText) : null;
+        // 元にした中身（最後に読んだ / 送った中身 — host が今持っている中身）の指紋も送る。host は今の中身と違えば（外が先に書いた）正典で
+        // 混ぜて書く（外の変更を消さない — spec 20261215-1541-mcp-canvas-write D4）
+        var baseText = S.lastSentText;
+        var q = S.extQueue;
+        if (q) {
+            // 取り込みを待っている外の変更（入力中・ドラッグ中・保存待ちに来た — D4）: 画面は書き換えず、送る中身にだけ重ねる（md の editor.js の
+            // _syncToHost と同じ考え方）。送ったら、待っている取り込みの基準は今の画面（送った中身 = 今の画面 + 外の変更）
+            var m = mergeCanvasTexts(q.base, text, q.content);
+            if (m) {
+                q.base = text;
+                if (sameCanvasTexts(m.text, q.content)) { scheduleExternalApply(0); return; }   // 画面の変更は外の中身にもう入っている
+                q.content = m.text;
+                text = m.text;
+            } else {
+                // 混ぜられない（起きないはず）: 画面の基準のまま送る — host が外の変更と混ぜる（今の画面で外の変更を上書きしない）
+                baseText = q.base;
+            }
+        }
+        if (text === S.lastSentText) { scheduleExternalApply(0); return; }
+        var baseHash = typeof baseText === 'string' ? M.hashText(baseText) : null;
         S.lastSentText = text;
+        rememberText(text);
+        // 送った中身が画面の中身そのものなら、画面は host とそろった（外の変更を重ねて送ったときは、取り込むまでそろっていない）
+        S.syncedDoc = q ? null : text;
         if (S.host && typeof S.host.saveCanvas === 'function') { S.host.saveCanvas(text, baseHash); }
+        scheduleExternalApply(0);
     }
 
     /**
@@ -1725,6 +1810,7 @@
             S.itemCache[ed.id].sig = null; // 次の描画で textContent から作り直す
         }
         if (ed.kind === 'edge' && ed.el.parentNode) { ed.el.parentNode.removeChild(ed.el); }
+        scheduleExternalApply(0);   // 書いている間に来た外の変更を出す（決めた文字の保存の後 — spec 20261215-1541-mcp-canvas-write D4）
         return ed;
     }
 
@@ -2285,7 +2371,7 @@
     function framePickAlive(p) {
         var now = selectedFrames().map(function (it) { return String(it.id); }).sort().join('\n');
         if (now !== p.ids.map(String).sort().join('\n')) { return false; }
-        return !p.top || (S.undo.length > 0 && S.undo[S.undo.length - 1] === p.top);
+        return !p.top || undoTop() === p.top;
     }
 
     /**
@@ -2305,7 +2391,7 @@
         if (!ids.length) { return; }
         var patch = {};
         patch[p.part] = hex;
-        if (p.top && S.undo.length && S.undo[S.undo.length - 1] === p.top) {
+        if (p.top && undoTop() === p.top) {
             if (M.setFrameStyle(S.doc, ids, patch)) { render(); scheduleSave(); }
             return;
         }
@@ -2667,7 +2753,7 @@
         if (!ids.length && !(out.edges && out.edges.length)) { return; }
         S.pasteFallback = {
             at: Date.now(), ids: ids, edgeIds: out.edges || [], clip: clip, pasteCountBefore: countBefore,
-            before: S.undo[S.undo.length - 1], after: snapshot()
+            before: undoTop(), after: snapshot()
         };
     }
 
@@ -2680,7 +2766,7 @@
     function revertFallbackPaste(fb) {
         if (!fb || S.readOnly) { return; }
         cancelInteraction();
-        if (S.undo.length && S.undo[S.undo.length - 1] === fb.before && snapshot() === fb.after) {
+        if (fb.before !== null && undoTop() === fb.before && snapshot() === fb.after) {
             S.undo.pop();
             S.redo = [];
             restore(fb.before);
@@ -7498,6 +7584,7 @@
             updateToolbar();
         }
         updateFloatPanel();   // ドラッグ・範囲選択の後に浮くパネルを戻す（round2 D14）
+        scheduleExternalApply(0);   // 動かしている間に来た外の変更を出す（保存待ちならその後 — spec 20261215-1541-mcp-canvas-write D4）
     }
 
     /**
@@ -7974,7 +8061,7 @@
     function moveByKey(sel, dx, dy, key, repeat) {
         var sig = sel.slice().sort().join('\u0000') + '\u0001' + Object.keys(S.selectedEdges).sort().join('\u0000');
         var km = S.keyMove;
-        if (repeat && km && km.key === key && km.sig === sig && S.undo.length && S.undo[S.undo.length - 1] === km.top) {
+        if (repeat && km && km.key === key && km.sig === sig && km.top !== null && undoTop() === km.top) {
             M.moveItems(S.doc, km.ids, dx, dy);
             if (km.edgeIds.length) { M.moveEdges(S.doc, km.edgeIds, dx, dy); }
             km.total = { dx: km.total.dx + dx, dy: km.total.dy + dy };
@@ -8286,24 +8373,10 @@
     function onHostMessage(m) {
         if (!m || !S) { return; }
         switch (m.type) {
-            case 'updateData': {
-                var content = m.content;
-                if (typeof content === 'string' && content === S.lastSentText) { return; }
-                clearTimeout(S.saveTimer);
-                S.saveTimer = 0;
-                if (S.editing) { endEditDom(); }
-                // 選んだまま変換している途中の文字も捨てる（書いている途中の文字と同じ — 外の変更が勝つ。読み直した中身では書けない
-                // ロック・非表示のレイヤーにあるかもしれない。spec 20261208-1200-canvas-type-to-edit）
-                discardTypeComposition();
-                // 動かしている途中（移動・リサイズ・矢印・範囲選択・パン）はやめる — 続けると古い doc の位置を新しい doc に書き、
-                // pointerup で古い snapshot を undo に積む（次の undo が外の変更を黙って戻す）
-                cancelInteraction();
-                load(content);
-                S.undo = [];
-                S.redo = [];
-                render();
+            case 'updateData':
+                // 外の変更（MCP・AI の plugin・別の画面・同期・host の保存の衝突を混ぜた中身）— 画面の編集と 3-way で混ぜる（spec 20261215-1541 D4）
+                onExternalUpdate(m.content, m.baseHash);
                 break;
-            }
             case 'canvasLinksResolved':
                 onLinksResolved(m.results);
                 break;
@@ -8367,7 +8440,172 @@
         }
     }
 
-    /** ポインタ操作の途中の状態を捨てる（外の変更で doc を読み直すとき） */
+    // ── 外の変更の取り込み（spec 20261215-1541-mcp-canvas-write D4 — L-20261027-stale-model-overwrites-external の守ること）──
+    //   host は外の変更（MCP・AI の plugin・別の画面・同期・host が保存の衝突を混ぜた中身）を updateData { content, baseHash } で送る。
+    //   baseHash = host がその前に持っていた中身（この画面が送った / 受けた中身）の指紋 — その中身を画面にとっての基準にして、画面の今の中身
+    //   （まだ送っていない編集・送った途中の編集）と正典 CanvasMerge.mergeCanvasText(基準, 画面, 外) で混ぜる（無ければ最後に送った / 受けた中身 —
+    //   host が覚えていない印だけの違いなど）。
+    //   - 入力中（付箋・ラベルの文字・変換中・レイヤーの名前）・ドラッグ中（移動・リサイズ・線・範囲選択・パン・一覧の並べ替え）・保存待ちの
+    //     あいだは画面を書き換えない（入力・動きを止めない）: 取り込み待ち（S.extQueue = { base, content }）にして、送る中身にだけ外の変更を
+    //     重ねる（flushSave）。終わったら（externalBusy でなくなったら — 離した・決めた・保存した後）混ぜた中身を画面に出す
+    //   - 自分の保存のはね返り（今送った中身と同じ）は何もしない。混ぜた中身が外の中身と同じなら送り直さない
+    //   - undo / redo の履歴は消さない（D5 — 取り込む前に一番上の 1 歩の後を決める: sealHistory）
+    //   - 混ぜられない（外の中身が読めない・この版より新しい version・空）・画面が読み取り専用 / 開けない・正典が無い・混ぜる途中の失敗のときだけ、
+    //     今までどおり読み直す（入力・動きをやめ、undo を消す — reloadExternal）
+
+    /** 外の変更を待つ（画面を書き換えない）あいだか — 入力中・ドラッグ中・保存待ち */
+    function externalBusy() {
+        return !!(S.editing || S.typeComposing || S.drag || S.miniDrag || S.layerRename || S.layerDrag || S.paletteDrag || S.saveTimer);
+    }
+
+    /** 正典の 3-way（無い・失敗したら null — 呼ぶ側が今までの扱い）。opts = 空のファイル・id の無い中身の既定値（ファイル名の id） */
+    function mergeCanvasTexts(base, ours, theirs) {
+        var CMG = window.CanvasMerge;
+        if (!CMG || typeof CMG.mergeCanvasText !== 'function') { return null; }
+        try {
+            return CMG.mergeCanvasText(typeof base === 'string' ? base : null, ours, theirs, S.newCanvasDefaults || undefined);
+        } catch (e) {
+            console.error('[Canvas] merging an external change failed:', e);
+            return null;
+        }
+    }
+
+    /** 2 つの中身が同じキャンバスか（書き方の違いは同じ — 正典 CanvasMerge.sameCanvasText） */
+    function sameCanvasTexts(a, b) {
+        if (a === b) { return true; }
+        var CMG = window.CanvasMerge;
+        if (!CMG || typeof CMG.sameCanvasText !== 'function') { return false; }
+        try { return !!CMG.sameCanvasText(a, b, S.newCanvasDefaults || undefined); } catch (e) { return false; }
+    }
+
+    /** host とやり取りした中身を覚える（外の変更の基準を baseHash で引く — 正典 CanvasMerge.createRecentTexts） */
+    function rememberText(text) {
+        if (!S.recentTexts && window.CanvasMerge && typeof window.CanvasMerge.createRecentTexts === 'function') {
+            S.recentTexts = window.CanvasMerge.createRecentTexts(EXTERNAL_RECENT_TEXTS);
+        }
+        if (S.recentTexts && typeof text === 'string') { S.recentTexts.remember(text); }
+    }
+
+    /** 外の中身を混ぜられるか（読めて・この版で書けて・空でない） */
+    function mergeableText(content) {
+        if (typeof content !== 'string' || /^\s*$/.test(content)) { return false; }
+        var res = M.parseCanvas(content, S.newCanvasDefaults || undefined);
+        return !!(res.ok && !res.readOnly);
+    }
+
+    /** host から外の変更が来た（updateData） */
+    function onExternalUpdate(content, baseHash) {
+        if (typeof content === 'string' && content === S.lastSentText) { return; }   // 自分の保存のはね返り・同じ中身の 2 度目
+        var known = S.recentTexts && typeof baseHash === 'string' ? S.recentTexts.recall(baseHash) : null;
+        var base = typeof known === 'string' ? known : S.lastSentText;
+        if (!window.CanvasMerge || S.readOnly || S.loadError || !M.isWritable(S.doc) || !mergeableText(content)) {
+            reloadExternal(content);
+            return;
+        }
+        rememberText(content);
+        var q = S.extQueue;
+        if (q) {
+            // 待っている取り込みにさらに外の変更: host の基準が待っている中身なら置き換え、違えば（送った途中の保存の前の中身など）その差を重ねる
+            if (base !== q.content) {
+                var mq = mergeCanvasTexts(base, q.content, content);
+                q.content = mq ? mq.text : content;
+            } else {
+                q.content = content;
+            }
+            S.lastSentText = content;
+            tryApplyQueued();
+            return;
+        }
+        if (externalBusy()) {
+            S.extQueue = { base: base, content: content };
+            S.lastSentText = content;
+            scheduleExternalApply(EXTERNAL_RETRY_MS);
+            return;
+        }
+        applyExternal(base, content);
+    }
+
+    /** 画面に外の中身を出す（入力・ドラッグ・保存待ちでないとき）。base = 画面にとっての基準、content = host の今の中身 */
+    function applyExternal(base, content) {
+        var cur = snapshot();
+        var merged = null;
+        if (base !== S.lastSentText || cur !== S.syncedDoc) {
+            // host の基準が最後に送った中身より前（送った途中の保存がある）・画面にまだ送っていない変更がある: 画面の編集を外の中身に重ねる
+            var r = mergeCanvasTexts(base, cur, content);
+            if (!r) { reloadExternal(content); return; }
+            if (!sameCanvasTexts(r.text, content)) { merged = r; }
+        }
+        showExternal(cur, merged, content);
+    }
+
+    /** 待っていた外の変更を画面に出す（入力・ドラッグ・保存待ちが終わった） */
+    function applyQueued() {
+        var q = S.extQueue;
+        S.extQueue = null;
+        clearTimeout(S.extTimer);
+        S.extTimer = 0;
+        if (!q) { return; }
+        var cur = snapshot();
+        var host = S.lastSentText;
+        var r = mergeCanvasTexts(q.base, cur, q.content);
+        if (!r) { reloadExternal(host); return; }
+        showExternal(cur, sameCanvasTexts(r.text, host) ? null : r, host);
+    }
+
+    /**
+     * 外の変更を画面に出す: undo・redo の一番上の 1 歩の後を決めてから（履歴は消さない — D5）、merged（画面の編集を重ねた中身）か host の中身を
+     * 読む。merged なら host へ送る（host の中身 = content を元に）。入力・選択・表示位置はそのまま（消えた item・線は選択から外す）
+     */
+    function showExternal(cur, merged, content) {
+        sealHistory(cur);
+        load(merged ? merged.text : content);
+        S.lastSentText = content;
+        if (merged) { S.syncedDoc = null; }   // 混ぜた中身は host へ送るまで host とそろっていない（下の flushSave）
+        render();
+        if (merged) {
+            if (merged.conflicts) { console.log('[Canvas] merged an external change into the unsaved edits — conflicts kept both:', merged.conflicts); }
+            flushSave();
+        }
+    }
+
+    /** 混ぜられない外の変更: 今までどおり読み直す（入力・動きをやめ、送っていない編集を捨て、undo を消す — D4 の例外） */
+    function reloadExternal(content) {
+        clearTimeout(S.saveTimer);
+        S.saveTimer = 0;
+        S.extQueue = null;
+        clearTimeout(S.extTimer);
+        S.extTimer = 0;
+        if (S.editing) { endEditDom(); }
+        // 選んだまま変換している途中の文字も捨てる（書いている途中の文字と同じ — 読み直した中身では書けないかもしれない。
+        // spec 20261208-1200-canvas-type-to-edit）
+        discardTypeComposition();
+        // 動かしている途中（移動・リサイズ・矢印・範囲選択・パン）はやめる — 続けると古い doc の位置を新しい doc に書き、
+        // pointerup で古い snapshot を undo に積む（次の undo が外の変更を黙って戻す）
+        cancelInteraction();
+        load(content);
+        S.undo = [];
+        S.redo = [];
+        render();
+    }
+
+    /** 取り込み待ちを delay ms 後に試す（まだ入力・ドラッグ・保存待ちなら待ち直す） */
+    function scheduleExternalApply(delay) {
+        if (!S || !S.extQueue) { return; }
+        clearTimeout(S.extTimer);
+        S.extTimer = setTimeout(function () {
+            if (!S) { return; }
+            S.extTimer = 0;
+            tryApplyQueued();
+        }, delay);
+    }
+
+    function tryApplyQueued() {
+        if (!S || !S.extQueue) { return; }
+        if (externalBusy()) { scheduleExternalApply(EXTERNAL_RETRY_MS); return; }
+        applyQueued();
+    }
+
+    /** ポインタ操作の途中の状態を捨てる（混ぜられない外の変更で doc を読み直すとき・貼り付けの取り消し） */
     function cancelInteraction() {
         S.drag = null;
         S.miniDrag = false;
@@ -8425,6 +8663,7 @@
         if (S.resizeObserver) { S.resizeObserver.disconnect(); }
         if (S.themeObserver) { S.themeObserver.disconnect(); }
         clearTimeout(S.saveTimer);
+        clearTimeout(S.extTimer);   // 取り込み待ちの外の変更は上の flushSave が送る中身に重ねた（spec 20261215-1541-mcp-canvas-write D4）
         S = null;
     }
 
@@ -8455,6 +8694,9 @@
             imageRequests: {}, pasteRequests: {}, reqSeq: 0,
             editing: null, drag: null, clipboard: null, spaceDown: false,
             saveTimer: 0, pasteFallbackTimer: 0, cutFallbackTimer: 0, pendingCut: null, lastSentText: null,
+            // spec 20261215-1541-mcp-canvas-write D4: 取り込みを待っている外の変更 { base: 画面にとっての基準, content: host の中身（送った中身を重ねたもの）}・
+            // 見直しの timer・host と最近やり取りした中身（hash → 中身 — 外の変更の基準を baseHash で引く）
+            extQueue: null, extTimer: 0, recentTexts: null, syncedDoc: null,
             pasteFallback: null,   // Cmd+V の fallback で貼った 1 歩（pasteFallback — 遅れて届いた paste で取り消す）
             listeners: [], miniTransform: null, miniDrag: false,
             connectMenu: null,   // つなぐ先の候補（openConnectMenu — 矢印のハンドル / Cmd+矢印）

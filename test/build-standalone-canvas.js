@@ -4,7 +4,8 @@
  * 使用方法:
  *   node test/build-standalone-canvas.js
  *
- * canvas-model.js（正典）+ canvas-render.js + canvas.js + canvas.css を読み込んで
+ * canvas-model.js（正典）+ external-merge.js・canvas-merge.js（3-way の正典 — spec 20261215-1541-mcp-canvas-write）+ canvas-render.js +
+ * canvas.js + canvas.css を読み込んで
  * test/html/standalone-canvas.html に出力する。
  *
  * テスト API（window.__testApi）:
@@ -47,6 +48,10 @@ const frBaseCss = read('../src/webview/fr-base.css');
 const canvasCss = read('../src/webview/canvas.css');
 const paletteScript = read('../src/shared/notes-color-palette.js');
 const modelScript = read('../src/shared/canvas-model.js');
+// spec 20261215-1541-mcp-canvas-write D4 / D5: キャンバスの 3-way の正典（window.CanvasMerge — 外の変更の取り込み・undo / redo）と、
+// それが使う比べ方・並びの 3-way（window.ExternalMerge）。本番 src/canvasWebviewContent.ts と同じ順
+const externalMergeScript = read('../src/shared/external-merge.js');
+const canvasMergeScript = read('../src/shared/canvas-merge.js');
 const renderScript = read('../src/webview/canvas-render.js');
 const canvasScript = read('../src/webview/canvas.js');
 
@@ -264,6 +269,8 @@ const html = `<!DOCTYPE html>
     <script>__TEST_HOST_BRIDGE__</script>
     <script>__PALETTE_SCRIPT__</script>
     <script>__MODEL_SCRIPT__</script>
+    <script>__EXTERNAL_MERGE_SCRIPT__</script>
+    <script>__CANVAS_MERGE_SCRIPT__</script>
     <script>__RENDER_SCRIPT__</script>
     <script>__CANVAS_SCRIPT__</script>
     <script>
@@ -301,6 +308,8 @@ result = safeReplace(result, '__CANVAS_CSS__', canvasCss);
 result = safeReplace(result, '__TEST_HOST_BRIDGE__', testCanvasHostBridge);
 result = safeReplace(result, '__PALETTE_SCRIPT__', paletteScript);
 result = safeReplace(result, '__MODEL_SCRIPT__', modelScript);
+result = safeReplace(result, '__EXTERNAL_MERGE_SCRIPT__', externalMergeScript);
+result = safeReplace(result, '__CANVAS_MERGE_SCRIPT__', canvasMergeScript);
 result = safeReplace(result, '__RENDER_SCRIPT__', renderScript);
 result = safeReplace(result, '__CANVAS_SCRIPT__', canvasScript);
 result = safeReplace(result, '__JA_MESSAGES__', JSON.stringify(jaMessages).replace(/</g, '\\u003c'));

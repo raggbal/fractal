@@ -449,7 +449,10 @@ test.describe('canvas edit', () => {
         expect(await winKeys(page)).toEqual(['Meta+w', 'Meta+Shift+P', 'F1']);
     });
 
-    test('AC-2: 動かしている途中に外の updateData が届いても、古い位置で上書きせず、外の変更を undo に積まない', async ({ page }) => {
+    // spec 20261215-1541-mcp-canvas-write D4 / D5 で改めた（前の期待: 動かしている途中の外の updateData で動きをやめて外の中身で読み直し、保存せず、undo も
+    // 消す — 「古い位置で上書きしない」ために画面の移動を捨てていた）。今は動きを止めずに待ち、離したあと正典で混ぜる（同じ付箋の位置の衝突は画面の側・
+    // 文字は外の側）。外の変更は undo に積まない（undo は自分の移動だけを戻す）。入力中・変換中・保存待ちは canvas-external-merge.spec.ts MCW-AC-4
+    test('AC-2: 動かしている途中に外の updateData が届いても、動きは止めずに離したあと外の変更と混ぜる（同じ付箋の位置は画面の動かした位置・文字は外の文字）。外の変更は undo に積まない（undo は自分の移動だけを戻す）', async ({ page }) => {
         await setup(page, { version: 1, id: 'c', title: '', items: [{ id: 'a', type: 'sticky', x: 0, y: 0, w: 160, h: 120, text: 'A' }, { id: 'b', type: 'sticky', x: 300, y: 0, w: 160, h: 120, text: 'B' }], edges: [] });
         const a = (await page.locator('.canvas-item[data-id="a"]').boundingBox())!;
         await page.mouse.move(a.x + 20, a.y + 20);
@@ -460,12 +463,17 @@ test.describe('canvas edit', () => {
             { id: 'b', type: 'sticky', x: 300, y: 0, w: 160, h: 120, text: 'B', color: 'yellow' },
         ], edges: [] }, null, 2) + '\n';
         await page.evaluate((c) => (window as any).__testApi.sendHostMessage({ type: 'updateData', content: c }), ext);
+        // 動かしている間は画面を書き換えない（外の文字はまだ出ない）
+        await expect(page.locator('.canvas-item[data-id="a"] .canvas-item-text')).toHaveText('A');
         await page.mouse.move(a.x + 120, a.y + 90, { steps: 3 });
         await page.mouse.up();
-        await page.waitForTimeout(450);
+        await expect(page.locator('.canvas-item[data-id="a"] .canvas-item-text')).toHaveText('外で動かした');
         const doc = await page.evaluate(() => (window as any).__testApi.getDoc());
-        expect(doc.items[0]).toMatchObject({ id: 'a', x: 500, y: 500, text: '外で動かした' });
-        expect(await savesCount(page)).toBe(0);
+        expect(doc.items[0]).toMatchObject({ id: 'a', x: 100, y: 70, text: '外で動かした' });
+        await expect.poll(async () => (await saved(page))?.items?.[0]).toMatchObject({ id: 'a', x: 100, y: 70, text: '外で動かした' });
+        await expect(page.locator('[data-canvas-action="undo"]')).toBeEnabled();
+        await page.locator('[data-canvas-action="undo"]').click();
+        await expect.poll(async () => (await page.evaluate(() => (window as any).__testApi.getDoc())).items[0]).toMatchObject({ id: 'a', x: 0, y: 0, text: '外で動かした' });
         await expect(page.locator('[data-canvas-action="undo"]')).toBeDisabled();
     });
 

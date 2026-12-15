@@ -374,15 +374,19 @@ test.describe('CAA-AC-1 印のあるキャンバスはツリーへ自動で足�
         disk = readJson(cvPath);
         expect(disk.attachment).toBeUndefined();
         expect(disk.items.length).toBe(3);
-        // 中身が本当に変わった外の変更は今までどおり（読み直させる — 印の扱いで外の変更を消さない）
+        // 中身が本当に変わった外の変更は今までどおり外の変更（印の扱いで外の変更を消さない）。spec 20261215-1541-mcp-canvas-write D4 で改めた（前の期待:
+        // 書かずに conflict — 読み直させる）: 正典で混ぜて書く — 外の付箋も古い中身での編集も残り、印は disk のまま（無い）
         const ext = CM.parseCanvas(fs.readFileSync(cvPath, 'utf8')).canvas;
         CM.addItem(ext, 'sticky', { x: 300, y: 0, text: '外で足した' });
         put(cvPath, CM.serializeCanvas(ext));
         const stale = CM.parseCanvas(T3).canvas;
         CM.addItem(stale, 'sticky', { x: 600, y: 0, text: '古い中身での編集' });
         const r = fm.saveCanvasFile(cvPath, CM.serializeCanvas(stale), { baseHash: CM.hashText(T3) });
-        expect(r).toMatchObject({ ok: false, reason: 'conflict' });
-        expect(readJson(cvPath).items.some((it: any) => it.text === '外で足した')).toBe(true);
+        expect(r).toMatchObject({ ok: true, merged: { conflicts: 0 } });
+        disk = readJson(cvPath);
+        expect(disk.items.some((it: any) => it.text === '外で足した')).toBe(true);
+        expect(disk.items.some((it: any) => it.text === '古い中身での編集')).toBe(true);
+        expect(disk.attachment).toBeUndefined();
     });
 });
 

@@ -587,7 +587,10 @@ test.describe('canvas: 選んだまま文字を打つと書き始める（spec 2
         expect(await winKeys(page)).toEqual(['a']);
     });
 
-    test('TTE-AC-2: 変換の途中で付箋のレイヤーが外の変更でロック・非表示になった / 一覧の鍵でロックした: 確定した文字も、閉じたときの変換中の文字も付箋に書かない（ロック・非表示のレイヤーは書けない）。外の変更で読み直したら変換中の文字は捨てる（書いている途中の文字と同じ — 続けて打てば書き始められる）', async ({ page }) => {
+    // spec 20261215-1541-mcp-canvas-write D4 で外の変更の所を改めた（前の期待: 外の変更でロック・非表示になったら選択も受け口も外れて変換中の文字を消し、確定しても・
+    // 閉じても付箋に書かない。ほかの item を動かした外の変更でも変換中の文字は捨てる — 外の変更が来ると読み直していたため）。今は入力中は画面を書き換えない:
+    // 変換は続き、確定した文字は付箋に入り（打ったときに見えていた付箋 — 消さない）、書き終えたら外の変更が出る。一覧の鍵（画面の操作）は今までどおり
+    test('TTE-AC-2: 変換の途中で付箋のレイヤーが外の変更でロック・非表示になっても変換は続き、確定した文字・閉じたときの変換中の文字は付箋に入り、書き終えたら外の変更が出る（入力中は画面を書き換えない — spec 20261215-1541 D4）。ほかの item を動かした外の変更でも変換中の文字は捨てない。一覧の鍵でロックしたときは確定した文字も、閉じたときの変換中の文字も付箋に書かない（ロックのレイヤーは書けない）', async ({ page }) => {
         const layered = (l1: { locked?: boolean; visible?: boolean } = {}, moveT = false) => ({
             ...board(),
             items: board().items.map((it: any) => (it.id === 's' ? { ...it, layer: 'L1' } : moveT && it.id === 't' ? { ...it, x: it.x + 10 } : it)),
@@ -607,38 +610,46 @@ test.describe('canvas: 選んだまま文字を打つと書き始める（spec 2
             return client;
         };
 
-        // 外の変更でロック・非表示: 選択が外れ、受け口からも外れて変換中の文字を消す。確定しても・閉じても付箋に書かない（閉じたときの
-        // 保存は読み直した中身を書き方だけそろえたもの — 付箋の文字はそのまま）
+        // 外の変更でロック・非表示（D4）: 変換は続く（選んだまま・受け口に変換中の文字）。確定した文字は付箋に入り、書き終えたら外の変更が出る
+        // （付箋はロック・非表示のレイヤー — 文字も残る・選択は外れる）。閉じても変換中の文字は付箋に残り、閉じたときの保存は外の変更と両方
         for (const l1 of [{ locked: true }, { visible: false }]) {
-            await setup(page, layered());
-            const client = await startComposing();
-            await update(layered(l1));
-            await expect.poll(async () => (await selection(page)).items).toEqual([]);
-            expect(await receiver(page)).toMatchObject({ focused: false, editable: false, text: '', visible: false });
-            await imeCommit(client, '漢');
-            await page.waitForTimeout(150);
-            expect(await textOf(page, 's')).toBe('S');
-            expect(await editingCount(page)).toBe(0);
-            expect(await page.evaluate(() => (window as any).__testApi.saves.length)).toBe(0);
-            await page.evaluate(() => (window as any).FractalCanvas.destroy());
-            expect((await savedS()) ?? 'S').toBe('S');
+            const layerAfter = l1.locked ? { id: 'L1', locked: true } : { id: 'L1', visible: false };
+            for (const end of ['commit', 'destroy'] as const) {
+                await setup(page, layered());
+                const client = await startComposing();
+                await update(layered(l1));
+                expect(await receiver(page)).toMatchObject({ focused: true, text: 'かん', visible: true });
+                expect((await selection(page)).items).toEqual(['s']);
+                if (end === 'commit') {
+                    await imeCommit(client, '漢');
+                    await expect(editor(page, 's')).toHaveText('S漢');
+                    await page.keyboard.press('Escape');
+                    await expect.poll(async () => (await doc(page)).layers[0]).toMatchObject(layerAfter);
+                    expect(await textOf(page, 's')).toBe('S漢');
+                    await expect.poll(async () => (await selection(page)).items).toEqual([]);
+                    await expect.poll(savedS).toBe('S漢');
+                } else {
+                    await page.evaluate(() => (window as any).FractalCanvas.destroy());
+                    expect(await savedS()).toBe('Sかん');
+                    expect((await saved(page)).layers[0]).toMatchObject(layerAfter);
+                }
+            }
         }
 
-        // 外の変更（付箋のレイヤーはそのまま — ほかの item を動かした）: 変換中の文字は捨てる（付箋に足さない・受け口に残さない）。選んだまま
-        // 受け口に戻り、続けて打てば書き始められる
+        // 外の変更（付箋のレイヤーはそのまま — ほかの item を動かした — D4）: 変換は続き（変換中の文字は捨てない）、確定した文字は付箋に入り、書き終えたら
+        // 外の変更が出る（t が動く）。選んだまま
         await setup(page, layered());
         const client = await startComposing();
         await update(layered({}, true));
-        await expect.poll(async () => (await itemOf(page, 't')).x).toBe(250);
-        expect((await selection(page)).items).toEqual(['s']);
-        expect(await receiver(page)).toMatchObject({ focused: true, editable: true, text: '', visible: false });
-        expect(await textOf(page, 's')).toBe('S');
-        await imeKey(client, 'KeyN');
-        await imeCompose(client, 'に');
-        await imeCommit(client, '二');
-        await expect(editor(page, 's')).toHaveText('S二');
+        expect(await receiver(page)).toMatchObject({ focused: true, text: 'かん', visible: true });
+        expect((await itemOf(page, 't')).x).toBe(240);   // 入力中は画面を書き換えない
+        await imeCommit(client, '漢');
+        await expect(editor(page, 's')).toHaveText('S漢');
         await page.keyboard.press('Escape');
-        await expect.poll(savedS).toBe('S二');
+        await expect.poll(async () => (await itemOf(page, 't')).x).toBe(250);
+        expect(await textOf(page, 's')).toBe('S漢');
+        expect((await selection(page)).items).toEqual(['s']);
+        await expect.poll(savedS).toBe('S漢');
 
         // 一覧の鍵でロック（一覧は押しても focus を取らない — 変換は続く）: 確定しても・閉じても付箋に書かない（ロックは保存する）
         for (const end of ['commit', 'destroy'] as const) {

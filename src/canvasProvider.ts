@@ -23,6 +23,14 @@ import { canonicalPath } from './shared/linkedfd-boundary';
 // 正典（src/shared の手書き JS）。extension.ts の parseFractalLink と同じく require で読む
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const CanvasModel = require('./shared/canvas-model');
+// spec 20261215-1541-mcp-canvas-write D4: 保存の衝突（外が先に書いた）を混ぜる 3-way の正典（S3 / Google Drive の同期・Notes の host・画面と同じ関数）
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const CanvasMerge = require('./shared/canvas-merge');
+
+/** 保存の衝突の基準を引くために覚える、この画面とやり取りした最近の中身の数（送った・受けた中身 — 正典 CanvasMerge.createRecentTexts） */
+const CANVAS_RECENT_TEXTS = 8;
+
+type CanvasMergeFn = (baseText: string | null, oursText: string, theirsText: string, opts?: { id: string }) => { text: string; conflicts: number } | null;
 
 export type { CanvasLinkInfo, CanvasPathLink, CanvasPasteImageTarget };
 
@@ -33,6 +41,8 @@ export interface CanvasProviderDeps {
     resolveLinks?: (urls: string[]) => CanvasLinkInfo[] | Promise<CanvasLinkInfo[]>;
     /** images = 画像のファイルのパスを写す先（この canvas の images/） */
     resolvePastePaths?: (paths: string[], images: CanvasPasteImageTarget) => CanvasPathLink[] | Promise<CanvasPathLink[]>;
+    /** 差し替え（テスト — 混ぜる途中の失敗）。無ければ正典 canvas-merge の mergeCanvasText */
+    mergeCanvasText?: CanvasMergeFn;
 }
 
 /** i18n の文言（webview の表のキー。足りなければ英語の既定） */
@@ -46,6 +56,11 @@ function msgOr(key: string, fallback: string): string {
  *
  * 中身の正典は src/shared/canvas-model.js。リンク・パスの解決と画像の保存は src/shared/notes-canvas-host.ts（Notes と同じ関数）。
  * 保存は .out と同じ applyEdit + self-write ledger。壊れた JSON は webview を起こさずエラーの画面にする（上書きしない）。
+ * spec 20261215-1541-mcp-canvas-write D4: 画面の保存が元にした中身（baseHash）が今の文書と違う（外 — AI の plugin・別の画面・同期 — が先に書いた）
+ * ときは、正典 CanvasMerge.mergeCanvasText(基準, 画面の中身, 今の文書) で混ぜて書き、画面にも混ぜた中身を送る（updateData の baseHash = 画面が
+ * 送った中身 — 画面はまだ送っていない編集とそれで混ぜる）。基準はこの画面とやり取りした最近の中身から hash で引く（無ければ両方が同じ所だけを
+ * 基準 — 正典の null）。混ぜられない（今の文書が読めない・この版より新しい version・混ぜる途中の失敗）ときだけ、書かずに今の文書で読み直させて
+ * 知らせる（今までの扱い）。外の変更を画面へ送るときも baseHash（この host がその前に画面と揃えていた中身）を付ける。
  *
  * undo / redo: canvas の履歴は webview が持つ（canvas.js は処理したキーを VS Code に転送しない）。VS Code 側の 'undo'
  * （Edit メニュー・webview の外の focus からの Cmd+Z）は custom editor の TextDocument を戻すので、戻った文書は
@@ -81,6 +96,9 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
         // 最後に webview と揃えた文書の中身（VS Code の undo で戻されたら、これに書き直す）
         let syncedText = document.getText();
         const stem = path.basename(document.uri.fsPath).replace(/\.canvas$/i, '');
+        // spec 20261215-1541 D4: この画面に送った / から受けた最近の中身（保存の衝突の基準を baseHash で引く）
+        const recent = CanvasMerge.createRecentTexts(CANVAS_RECENT_TEXTS);
+        const mergeCanvasText: CanvasMergeFn = this.deps.mergeCanvasText || CanvasMerge.mergeCanvasText;
 
         const updateWebview = () => {
             try {
@@ -95,6 +113,7 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                     return;
                 }
                 showingBroken = false;
+                recent.remember(content);
                 webviewPanel.webview.html = getCanvasWebviewContent(webviewPanel.webview, content, {
                     theme: getCurrentTheme(this.context),
                     webviewMessages: msgs,
@@ -134,12 +153,24 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
         /** 今の文書が、画面の中身（syncedText）と印のほかは同じか（壊れた画面のときは数えない — 作り直す） */
         const isMarkOnlyChange = (text: string) => !showingBroken && text !== syncedText && !!CanvasModel.sameExceptAttachment(text, syncedText);
 
-        /** 外の変更を webview へ（壊れた画面のときは作り直す — 直っていれば編集できる画面になる） */
+        /**
+         * 外の変更を webview へ（壊れた画面のときは作り直す — 直っていれば編集できる画面になる）。baseHash = その前に画面と揃えていた中身の指紋
+         * （印だけ進めた文書なら画面が元にしている印の前の中身 — markBase）— 画面はそれを基準に、まだ送っていない編集と混ぜる（D4）
+         */
         const pushExternal = () => {
+            const prev = syncedText;
+            const baseHash: string = markBase && markBase.doc === prev ? markBase.hash : CanvasModel.hashText(prev);
             syncedText = document.getText();
             markBase = null;
             if (showingBroken) { updateWebview(); return; }
-            post({ type: 'updateData', content: syncedText });
+            recent.remember(syncedText);
+            post({ type: 'updateData', content: syncedText, baseHash });
+        };
+        /** 混ぜられない保存の衝突（D4 の例外 — 今までの扱い）: 書かずに今の文書で読み直させ、最後の編集を保存しなかったことを知らせる */
+        const reloadStale = (why: string) => {
+            console.warn(`[Canvas] saveCanvas: stale base and cannot merge (${why}) — reloading the webview with the current document`);
+            pushExternal();
+            vscode.window.showInformationMessage(msgOr('canvasReloadedExternal', 'The canvas was changed outside this editor, so it was reloaded. Your last change was not saved.'));
         };
         const setApplying = (b: boolean) => { isApplyingOwnEdit = b; };
 
@@ -151,30 +182,57 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                 switch (message.type) {
                     case 'saveCanvas': {
                         if (typeof message.content !== 'string') { break; }
-                        // D6 / D9: 壊れた JSON・未知の version のファイルは上書きしない（webview が送ってきても拒む）
                         const current = document.getText();
+                        const baseHash: string | null = typeof message.baseHash === 'string' ? message.baseHash : null;
+                        // 楽観ロック: webview が元にした中身（baseHash）が今の文書と違う = 外の変更を取り込む前の編集（外が先に書いた）。
+                        // 印だけの違い（markBase — 画面を読み直さずに文書を進めた）は古い編集に数えない（2026-12-13 レビュー）
+                        const aliasBase = !!markBase && markBase.doc === current && markBase.hash === baseHash;
+                        const stale = baseHash !== null && baseHash !== CanvasModel.hashText(current) && !aliasBase;
+                        // D6 / D9: 壊れた JSON・未知の version のファイルは上書きしない（webview が送ってきても拒む）。外がそうした後に届いた編集は
+                        // 混ぜられない — 今の文書で読み直させて知らせる（spec 20261215-1541 D4 の例外）
                         let curCanvas: object | null = null;
                         if (current.trim()) {
                             const cur = CanvasModel.parseCanvas(current);
-                            if (!cur.ok || cur.readOnly) { break; }
+                            if (!cur.ok || cur.readOnly) {
+                                if (stale) { reloadStale(cur.ok ? 'newer version' : 'unreadable'); }
+                                break;
+                            }
                             curCanvas = cur.canvas;
                         }
                         const next = CanvasModel.parseCanvas(message.content);
                         if (!next.ok || next.readOnly || next.isNew) { break; }
+                        recent.remember(message.content);
                         if (message.content === current) { break; }
-                        // 楽観ロック: webview が元にした中身（baseHash）が今の文書と違う = 外の変更を取り込む前の編集。
-                        // 書くと外の変更を消すので書かずに、今の文書で読み直させる（Notes の saveCanvasFile と同じ）。
-                        // 印だけの違い（markBase — 画面を読み直さずに文書を進めた）は古い編集に数えない（2026-12-13 レビュー）
-                        const aliasBase = !!markBase && markBase.doc === current && markBase.hash === message.baseHash;
-                        if (typeof message.baseHash === 'string' && message.baseHash !== CanvasModel.hashText(current) && !aliasBase) {
-                            console.warn('[Canvas] saveCanvas: stale base — reloading the webview with the current document');
-                            pushExternal();
-                            vscode.window.showInformationMessage(msgOr('canvasReloadedExternal', 'The canvas was changed outside this editor, so it was reloaded. Your last change was not saved.'));
-                            break;
+                        let content: string = message.content;
+                        let contentCanvas: object = next.canvas;
+                        let merged: { text: string; conflicts: number } | null = null;
+                        if (stale) {
+                            // spec 20261215-1541 D4: 読み直して最後の編集を捨てるのでなく、正典で混ぜて書く（基準 = 画面が元にした中身 — この画面と
+                            // やり取りした中身から hash で引く。無ければ null = 両方が同じ所だけ）。画面にも混ぜた中身を送る
+                            const baseText: string | null = recent.recall(baseHash);
+                            try {
+                                merged = mergeCanvasText(baseText, message.content, current, { id: stem });
+                            } catch (e) {
+                                console.error('[Canvas] saveCanvas: merging the external change failed:', e);
+                                merged = null;
+                            }
+                            const mp = merged ? CanvasModel.parseCanvas(merged.text) : null;
+                            if (!merged || !mp || !mp.ok || mp.readOnly) { reloadStale(merged ? 'merged content is not writable' : 'merge failed'); break; }
+                            content = merged.text;
+                            contentCanvas = mp.canvas;
+                            console.log(`[Canvas] saveCanvas: the canvas was changed outside this editor — merged the edit into it (conflicts=${merged.conflicts}, base=${baseText !== null ? 'known' : 'agreement'})`);
                         }
                         // 書く中身の持ち物の印は今の文書の印に合わせる（印は Notes の host の持ち主が変わる操作だけが書く — この保存で消さない・戻さない）
-                        const text: string = CanvasModel.matchAttachmentText(message.content, next.canvas, curCanvas);
+                        const text: string = CanvasModel.matchAttachmentText(content, contentCanvas, curCanvas);
                         if (text === current) {
+                            if (merged) {
+                                // 混ぜても今の文書と同じ（画面の編集は外の変更にもう入っている）: 書かずに、画面をこの中身に揃える（画面の基準 = 送った中身）
+                                syncedText = current;
+                                markBase = null;
+                                recent.remember(current);
+                                post({ type: 'updateData', content: current, baseHash: CanvasModel.hashText(message.content) });
+                                break;
+                            }
                             // 印のほかは今の文書と同じ: 書かない（画面の次の保存はこの中身を元にする — その指紋も古い編集に数えない）
                             markBase = { doc: current, hash: CanvasModel.hashText(message.content) };
                             break;
@@ -186,7 +244,14 @@ export class CanvasProvider implements vscode.CustomTextEditorProvider {
                             isApplyingOwnEdit = false;
                         }
                         syncedText = document.getText();
-                        markBase = text !== message.content ? { doc: syncedText, hash: CanvasModel.hashText(message.content) } : null;
+                        if (merged) {
+                            // 画面へ混ぜた中身（画面は、まだ送っていない編集と、送った中身を基準に混ぜる）
+                            markBase = null;
+                            recent.remember(syncedText);
+                            post({ type: 'updateData', content: syncedText, baseHash: CanvasModel.hashText(message.content) });
+                        } else {
+                            markBase = text !== message.content ? { doc: syncedText, hash: CanvasModel.hashText(message.content) } : null;
+                        }
                         // D6: 編集のたびに自動で保存する
                         await document.save();
                         break;

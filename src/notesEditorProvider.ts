@@ -5504,7 +5504,7 @@ export class NotesEditorProvider {
                     const r = fileManager.reconcileExternalCanvasChange(uri.fsPath);
                     if (!r) { return; }
                     if (fileManager.getCurrentFilePath() === uri.fsPath) {
-                        postCanvasExternalUpdate({ postMessage: (m: unknown) => panel.webview.postMessage(m) }, uri.fsPath, r.content);
+                        postCanvasExternalUpdate({ postMessage: (m: unknown) => panel.webview.postMessage(m) }, uri.fsPath, r.content, r.baseHash);
                     }
                     if (r.titleChanged) { refreshFileListFromWatcher(); }
                 } catch {
@@ -5987,7 +5987,7 @@ export class NotesEditorProvider {
                 // canvas には外部変更として渡す（ledger と違えば読み直す）
                 panel.webview.postMessage({ type: 'sync-applied', data: null });
                 const r = fileManager.reconcileExternalCanvasChange(currentFile);
-                if (r) { postCanvasExternalUpdate({ postMessage: (m: unknown) => panel.webview.postMessage(m) }, currentFile, r.content); }
+                if (r) { postCanvasExternalUpdate({ postMessage: (m: unknown) => panel.webview.postMessage(m) }, currentFile, r.content, r.baseHash); }
             } else if (currentFile && fs.existsSync(currentFile)) {
                 const content = fs.readFileSync(currentFile, 'utf8');
                 try {

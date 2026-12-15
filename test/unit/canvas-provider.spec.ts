@@ -169,13 +169,14 @@ test.describe('AC-10 VS Code の custom editor（fractal.canvas）の host', () 
         expect(env.state.text).toBe(v1);
         expect(env.state.posted.map((m) => m.type)).toEqual(['canvasRedo']);
 
-        // canvas の画面が active でない（同じ文書を text editor で開いて undo した）= 外の変更として読み直させる
+        // canvas の画面が active でない（同じ文書を text editor で開いて undo した）= 外の変更として画面へ送る（spec 20261215-1541-mcp-canvas-write D4:
+        // baseHash = その前に画面と揃えていた中身 — 画面はそれを基準に混ぜる）
         env.panel.active = false;
         env.state.posted.length = 0;
         env.nativeUndo(env.v0, 1);
         await flush();
         expect(env.state.text).toBe(env.v0);
-        expect(env.state.posted).toEqual([{ type: 'updateData', content: env.v0 }]);
+        expect(env.state.posted).toEqual([{ type: 'updateData', content: env.v0, baseHash: CM.hashText(v1) }]);
     });
 
     test('AC-10: 未知の version へ外で書き換えた後の VS Code の undo は、前の中身を蘇らせて上書きさせない（D9）', async () => {
@@ -185,7 +186,7 @@ test.describe('AC-10 VS Code の custom editor（fractal.canvas）の host', () 
         env.state.text = future;
         env.fire(undefined);
         await flush();
-        expect(env.state.posted.pop()).toEqual({ type: 'updateData', content: future });
+        expect(env.state.posted.pop()).toEqual({ type: 'updateData', content: future, baseHash: CM.hashText(env.v0) });   // baseHash: D4
         // VS Code の undo が取り込み前（v0 = 書ける中身）へ戻した
         env.nativeUndo(env.v0, 1);
         await flush();
@@ -196,7 +197,9 @@ test.describe('AC-10 VS Code の custom editor（fractal.canvas）の host', () 
         expect(env.state.text).toBe(future);
     });
 
-    test('AC-10: 保存の楽観ロック — 元にした中身（baseHash）が今の文書と違えば書かずに、今の文書で読み直させる', async () => {
+    // spec 20261215-1541-mcp-canvas-write D4 で改めた（前の期待: 書かずに今の文書で読み直させ、「最後の編集は保存しなかった」を知らせる。今は正典 canvas-merge で
+    // 混ぜて書き、画面に混ぜた中身を送る — 混ぜられないときだけ前の扱い: canvas-external-merge-host.spec.ts MCW-AC-3）
+    test('AC-10: 保存の楽観ロック — 元にした中身（baseHash）が今の文書と違えば（外が先に書いた）、正典で混ぜて書き、画面に混ぜた中身を送る（知らせない — spec 20261215-1541 D4）', async () => {
         const env = await open('canvas-prov-lock-');
         const ext = canvasText({ version: 1, id: 'board', title: '外', items: [{ id: 'e', type: 'sticky', x: 0, y: 0, w: 100, h: 80, text: '外の付箋', color: 'yellow' }], edges: [] });
         env.state.text = ext;   // 取り込み済みの外の変更（webview への updateData はまだ届いていない）
@@ -204,14 +207,18 @@ test.describe('AC-10 VS Code の custom editor（fractal.canvas）の host', () 
         env.state.posted.length = 0;
         const edits0 = env.state.applyEdits;
         await env.state.receive!({ type: 'saveCanvas', content: mine, baseHash: CM.hashText(env.v0) });
-        expect(env.state.applyEdits).toBe(edits0);
-        expect(env.state.text).toBe(ext);
-        expect(env.state.posted).toEqual([{ type: 'updateData', content: ext }]);
-        expect(env.state.infos.length).toBe(1);
+        expect(env.state.applyEdits).toBe(edits0 + 1);
+        const merged = JSON.parse(env.state.text);
+        expect(merged.items.map((it: any) => it.text).sort()).toEqual(['外の付箋', '画面']);   // どちらの変更も消えない
+        expect(merged.title).toBe('外');
+        expect(env.state.posted).toEqual([{ type: 'updateData', content: env.state.text, baseHash: CM.hashText(mine) }]);
+        expect(env.state.infos).toEqual([]);
         // 文書の改行の形が違っても同じ中身なら通す（VS Code は改行を文書の形に直す）
-        env.state.text = ext.replace(/\n/g, '\r\n');
-        await env.state.receive!({ type: 'saveCanvas', content: mine, baseHash: CM.hashText(ext) });
-        expect(env.state.text).toBe(mine);
+        const cur = env.state.text;
+        const mine2 = canvasText({ ...JSON.parse(cur), items: JSON.parse(cur).items.concat([{ id: 'n', type: 'sticky', x: 300, y: 5, w: 100, h: 80, text: '次', color: 'yellow' }]) });
+        env.state.text = cur.replace(/\n/g, '\r\n');
+        await env.state.receive!({ type: 'saveCanvas', content: mine2, baseHash: CM.hashText(cur) });
+        expect(env.state.text).toBe(mine2);
     });
 
     test('AC-10: リンクカードは fractal:// だけ開く（file:// の .app・https は開かない — D2）', async () => {
@@ -341,15 +348,19 @@ test.describe('CAA-AC-1 VS Code 単体の canvas のエディタと持ち物の�
         expect(env.state.text).toBe(v4);
         expect('attachment' in JSON.parse(env.state.text)).toBe(false);
 
-        // 中身が本当に変わった外の変更は今までどおり（読み直させる — 印の扱いで外の変更を消さない）
+        // 中身が本当に変わった外の変更は今までどおり外の変更として画面へ送る（印の扱いで外の変更を消さない）。spec 20261215-1541-mcp-canvas-write D4 で
+        // 改めた（前の期待: そのあとの古い中身を元にした保存は書かずに読み直させて知らせる）: baseHash（その前に画面と揃えていた中身 v4）を付けて送り、
+        // 古い保存は正典で混ぜて書く — 外の変更（s0 の文字・s1〜s4 を消した）も画面の編集（足した s5）も残り、知らせない
         const ext = board(['外']);
         env.state.text = ext;
         env.fire(undefined);
         await flush();
-        expect(reloads(env)).toEqual([{ type: 'updateData', content: ext }]);
+        expect(reloads(env)).toEqual([{ type: 'updateData', content: ext, baseHash: CM.hashText(v4) }]);
         const stale = board(['a', 'b', 'c', 'd', 'e', '古い']);
+        env.state.posted.length = 0;
         await env.state.receive!({ type: 'saveCanvas', content: stale, baseHash: CM.hashText(v4) });
-        expect(env.state.text).toBe(ext);
-        expect(env.state.infos.length).toBe(1);
+        expect(JSON.parse(env.state.text).items.map((it: any) => `${it.id}:${it.text}`)).toEqual(['s0:外', 's5:古い']);
+        expect(env.state.infos).toEqual([]);
+        expect(reloads(env)).toEqual([{ type: 'updateData', content: env.state.text, baseHash: CM.hashText(stale) }]);
     });
 });

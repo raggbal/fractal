@@ -654,7 +654,9 @@ test.describe('canvas in Notes', () => {
         await expect(tile('Virtual Machine')).toBeVisible();
     });
 
-    test('AC-5: 外で書き換えた canvas に、古い中身を元にした画面の編集が届いても外の変更を消さず、画面を外の中身で読み直す（D6 の楽観ロック）', async ({ page }) => {
+    // spec 20261215-1541-mcp-canvas-write D4 で改めた（前の期待: 画面の編集は書かずに外の中身で読み直し、「最後の編集は保存しなかった」を知らせる）。今は host が
+    // 正典 canvas-merge で混ぜて書き、画面も混ぜた中身になる（知らせない）。混ぜられないときだけ前の扱い（canvas-external-merge-host.spec.ts MCW-AC-3）
+    test('AC-5: 外で書き換えた canvas に、古い中身を元にした画面の編集が届いても、外の変更も画面の編集も消さず、host が正典で混ぜて書き、画面も混ぜた中身になる（D6 の楽観ロック → spec 20261215-1541 D4）', async ({ page }) => {
         const env = await boot(page);
         const entry = await createCanvasViaTree(page, env, '共有');
         // 外（MCP の rename・別の画面・同期）が書いた。webview にはまだ届いていない（watcher の前）
@@ -667,17 +669,19 @@ test.describe('canvas in Notes', () => {
         await page.locator('.canvas-container [data-canvas-action="add-shape"][data-shape="rect"]').click();
         await expect.poll(async () => {
             await env.pump();
-            return env.platform.infos.length;
-        }).toBe(1);
-        expect(fs.readFileSync(entry.filePath, 'utf8')).toBe(extText);
+            return JSON.parse(fs.readFileSync(entry.filePath, 'utf8')).items.map((it: any) => it.type).sort();
+        }).toEqual(['shape', 'sticky']);
+        expect(JSON.parse(fs.readFileSync(entry.filePath, 'utf8')).title).toBe('外の名前');
+        expect(env.platform.infos).toEqual([]);
         await expect(page.locator('.canvas-container .canvas-item[data-id="x1"] .canvas-item-text')).toHaveText('外の付箋');
-        await expect(page.locator('.canvas-container .canvas-item')).toHaveCount(1);
-        // 読み直した後の編集は書ける
+        await expect(page.locator('.canvas-container .canvas-item')).toHaveCount(2);
+        // 混ぜた後の編集も書ける（混ぜた中身を元に — 衝突にならない）
         await page.locator('.canvas-container [data-canvas-action="add-shape"][data-shape="rect"]').click();
         await expect.poll(async () => {
             await env.pump();
-            return JSON.parse(fs.readFileSync(entry.filePath, 'utf8')).items.map((it: any) => it.type);
-        }).toEqual(['sticky', 'shape']);
+            return JSON.parse(fs.readFileSync(entry.filePath, 'utf8')).items.map((it: any) => it.type).sort();
+        }).toEqual(['shape', 'shape', 'sticky']);
         expect(JSON.parse(fs.readFileSync(entry.filePath, 'utf8')).title).toBe('外の名前');
+        expect(env.platform.infos).toEqual([]);
     });
 });

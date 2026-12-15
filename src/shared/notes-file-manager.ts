@@ -27,6 +27,13 @@ const mdLinkParser = require('./markdown-link-parser');
 const externalMerge = require('./external-merge');
 // spec 20261201-1713-canvas: canvas の正典（作る・読む・書き出す・画像の src の一覧と書き換え）。host はこれだけを使う（L-20261109-new-out-node-format）
 const canvasModel = require('./canvas-model');
+// spec 20261215-1541-mcp-canvas-write D4: 保存の衝突（外が先に書いた）を混ぜる canvas の 3-way の正典（同期・VS Code のキャンバスのエディタ・画面と同じ関数）
+const canvasMerge = require('./canvas-merge');
+
+/** spec 20261215-1541 D4: エディタとやり取りした canvas の中身を覚える数（保存の衝突の基準を baseHash で引く — 正典 canvas-merge の createRecentTexts） */
+const CANVAS_RECENT_TEXTS = 8;
+/** 同じく、中身を覚えておく canvas の数（最近やり取りしたものから — 古く使った canvas の分は捨てる。基準が無ければ両方が同じ所だけを基準にする） */
+const CANVAS_RECENT_FILES = 4;
 
 /** spec 20261201-1713-canvas: canvas の中身を読む（壊れた JSON・version の無い JSON は ok:false。未知の version は readOnly） */
 export function parseCanvasText(text: string): { ok: boolean; canvas: { id?: string; title?: string; items?: unknown[]; edges?: unknown[] } | null; readOnly: boolean; error?: string } {
@@ -2021,7 +2028,7 @@ export class NotesFileManager {
             this.isDirty = false;
             this.lastJsonString = content;
             this.outDiskBase = content; // AC-6: 開いた中身が基準
-            if (filePath.endsWith('.canvas')) { this.canvasDiskBase.set(path.resolve(filePath), content); } // D6: ledger
+            if (filePath.endsWith('.canvas')) { this.setCanvasLedger(path.resolve(filePath), content); } // D6: ledger
             this.fileChangeId++;
             this.lastOpenError = null;
             return content;
@@ -3159,6 +3166,53 @@ export class NotesFileManager {
     private canvasMarkAlias = new Map<string, { ledger: string; hash: string }>();
 
     /**
+     * spec 20261215-1541-mcp-canvas-write D4: canvas ごとの、エディタとやり取りした最近の中身（ledger に入れた中身 = エディタに渡した・エディタが元に
+     * する中身と、エディタから受けた保存の中身）。保存の衝突（外が先に書いた）を混ぜる基準を、エディタの baseHash で引く（正典 canvas-merge の
+     * createRecentTexts — VS Code のキャンバスのエディタ・画面と同じ）
+     */
+    private canvasRecent = new Map<string, { remember(text: string): void; recall(hash: string | null | undefined): string | null }>();
+
+    private canvasRecentOf(abs: string): { remember(text: string): void; recall(hash: string | null | undefined): string | null } {
+        let r = this.canvasRecent.get(abs);
+        if (r) {
+            this.canvasRecent.delete(abs);   // 最近使った canvas を後ろへ（古く使ったものから捨てる）
+        } else {
+            r = canvasMerge.createRecentTexts(CANVAS_RECENT_TEXTS) as { remember(text: string): void; recall(hash: string | null | undefined): string | null };
+        }
+        this.canvasRecent.set(abs, r);
+        // 覚えるのは最近やり取りした canvas だけ（開いている・開いていた canvas の遅れて届く保存に足りる数 — 大きな canvas の中身をいくつも持たない）
+        while (this.canvasRecent.size > CANVAS_RECENT_FILES) {
+            const oldest = this.canvasRecent.keys().next().value as string;
+            this.canvasRecent.delete(oldest);
+        }
+        return r;
+    }
+
+    /** ledger を text に進める（エディタとやり取りした中身としても覚える — 保存の衝突の基準） */
+    private setCanvasLedger(abs: string, text: string): void {
+        this.canvasDiskBase.set(abs, text);
+        this.canvasRecentOf(abs).remember(text);
+    }
+
+    /** ledger と覚えた中身を捨てる（消した・ほかの note へ移した canvas） */
+    private forgetCanvasLedger(abs: string): void {
+        this.canvasDiskBase.delete(abs);
+        this.canvasRecent.delete(abs);
+    }
+
+    /**
+     * spec 20261215-1541 D4: 開いているエディタが今元にしている中身の指紋（ledger。印だけ進めた ledger は印の前の中身 — canvasMarkAlias）。
+     * 外の変更をエディタへ送るときに baseHash として付ける（エディタはそれを基準に、まだ送っていない編集と混ぜる）。ledger が無ければ null
+     */
+    canvasEditorBaseHash(filePath: string): string | null {
+        const abs = path.resolve(filePath);
+        const base = this.canvasDiskBase.get(abs);
+        if (base === undefined) { return null; }
+        const alias = this.canvasMarkAlias.get(abs);
+        return alias && alias.ledger === base ? alias.hash : (canvasModel.hashText(base) as string);
+    }
+
+    /**
      * canvas の実体パス（<note>/<id>.canvas）。id は外部入力（In-App リンクの canvasId）でもあるので、
      * note 直下の 1 段に clamp する（traversal・サブフォルダは null）。
      */
@@ -3298,7 +3352,7 @@ export class NotesFileManager {
         }
         const base = this.canvasDiskBase.get(abs);
         if (base === undefined || base === disk) {
-            this.canvasDiskBase.set(abs, r.text);
+            this.setCanvasLedger(abs, r.text);
             this.canvasMarkAlias.set(abs, { ledger: r.text, hash: canvasModel.hashText(disk) });
             if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
                 this.lastJsonString = r.text;
@@ -3357,7 +3411,7 @@ export class NotesFileManager {
         const abs = path.resolve(filePath);
         const r = setCanvasTitleAt(abs, title);
         if (!r) { return null; }
-        this.canvasDiskBase.set(abs, r.text);
+        this.setCanvasLedger(abs, r.text);
         const t = canvasTitleFromText(title);
         const it = this.getStructure().items[path.basename(abs, '.canvas')];
         if (it && it.type === 'file' && it.ext === 'canvas' && t && it.title !== t) {
@@ -3376,7 +3430,7 @@ export class NotesFileManager {
     createAttachedCanvasFile(title: string, id?: string | null): { id: string; filePath: string } | null {
         const r = createAttachedCanvasFileAt(this.mainFolderPath, title, id);
         if (!r) { return null; }
-        this.canvasDiskBase.set(path.resolve(r.abs), r.text);
+        this.setCanvasLedger(path.resolve(r.abs), r.text);
         return { id: r.id, filePath: r.abs };
     }
 
@@ -3431,7 +3485,7 @@ export class NotesFileManager {
         const canvas = canvasModel.createCanvas({ id, title: title || 'Untitled' });
         const text: string = canvasModel.serializeCanvas(canvas);
         fs.writeFileSync(filePath, text, 'utf8');
-        this.canvasDiskBase.set(path.resolve(filePath), text);
+        this.setCanvasLedger(path.resolve(filePath), text);
 
         const structure = this.getStructure();
         structure.items[id] = { type: 'file', id, title: title || 'Untitled', ext: 'canvas' };
@@ -3456,15 +3510,26 @@ export class NotesFileManager {
      * - 中身の title を台帳の title へ同期（.out の syncOutTitleToTree と対称）
      * - 楽観ロック（20261027-1700-mcp-full-ops#D3 と同じ考え方 — 外の変更を消さない）: disk が ledger と違う（外が書いて、
      *   watcher がまだ取り込んでいない）か、webview が元にした中身（opts.baseHash = canvas-model.hashText）が ledger と違う
-     *   （取り込み・名前の変更の後に届いた古い編集）なら書かない。reason 'conflict' と disk の中身を返し、ledger を disk に進める
-     *   （呼ぶ側が webview を disk の中身で読み直させる）
+     *   （取り込み・名前の変更の後に届いた古い編集）なら、spec 20261215-1541-mcp-canvas-write D4: 正典 canvas-merge の
+     *   mergeCanvasText(エディタが元にした中身, 保存の中身, disk) で混ぜて書く（基準 = エディタとやり取りした中身を baseHash で引く。baseHash の
+     *   無い呼び手は ledger。見つからなければ null = 両方が同じ所だけを基準）。ok: true と merged（混ぜた中身・衝突の数・エディタの基準 = 保存の
+     *   中身の指紋）を返す — 呼ぶ側がエディタへ送る（エディタはまだ送っていない編集とそれで混ぜる）。混ぜられない（混ぜる途中の失敗）ときだけ
+     *   今までどおり書かない: reason 'conflict' と disk の中身を返し、ledger を disk に進める（呼ぶ側が webview を disk の中身で読み直させる）。
+     *   disk が壊れた・この版より新しい version（disk_broken / disk_read_only — 混ぜられない）も書かず、disk の中身を返して ledger を進める
+     *   （呼ぶ側が読み直させる）
      * - 台帳に無くても note の直下に実体があれば台帳に戻して書く（ensureCanvasRegistered — 外が台帳から外しただけ。
      *   reregistered: true を返すので呼ぶ側はツリーを描き直す）。実体も無ければ 'not_registered'（消した・移した canvas）
      * - spec 20261208-1235-canvas-as-attachment（2026-12-13 の改め）: 持ち物の印（top-level の attachment）は host だけが書く欄 — 書く中身の印は
      *   disk の印に合わせる（エディタが印の前の中身を持っていても、保存で印を消さない・戻さない — withMarkOf）。印だけの違い（host が印を書いた —
      *   この窓・ほかの窓・ほかの NotesFileManager）は外の変更・古い編集に数えない（sameCanvasExceptMark・canvasMarkAlias）
      */
-    saveCanvasFile(filePath: string, content: string, opts?: { baseHash?: string | null }): { ok: boolean; reason?: string; titleChanged: boolean; disk?: string; reregistered?: boolean } {
+    saveCanvasFile(filePath: string, content: string, opts?: { baseHash?: string | null }): {
+        ok: boolean; reason?: string; titleChanged: boolean; disk?: string; reregistered?: boolean;
+        /** spec 20261215-1541 D4: 外が先に書いた中身と混ぜて書いた（text = 書いた中身・conflicts = 両方残した数・baseHash = エディタの基準 = 保存の中身） */
+        merged?: { text: string; conflicts: number; baseHash: string };
+        /** disk を返すとき（読み直させる）の、それまでエディタが元にしていた中身の指紋（updateData の baseHash） */
+        baseHash?: string | null;
+    } {
         const reg = this.ensureCanvasRegistered(filePath);
         if (!reg) { return { ok: false, reason: 'not_registered', titleChanged: false }; }
         const re = reg === 'restored' ? { reregistered: true } : {};
@@ -3478,8 +3543,19 @@ export class NotesFileManager {
         let diskCanvas: object | null = null;
         if (disk !== null && !/^\s*$/.test(disk)) {
             const onDisk = parseCanvasText(disk);
-            if (!onDisk.ok) { return { ok: false, reason: 'disk_broken', titleChanged: false, ...re }; }
-            if (onDisk.readOnly) { return { ok: false, reason: 'disk_read_only', titleChanged: false, ...re }; }
+            if (!onDisk.ok || onDisk.readOnly) {
+                // spec 20261215-1541 D4: 混ぜられない（外が読めない中身・この版より新しい version にした）— 書かずに disk の中身を返す（呼ぶ側が
+                // エディタを読み直させる — 「開けません」・読み取り専用。watcher のはね返りで二重に読み直させない: ledger を disk に進める）
+                const prevHash = this.canvasEditorBaseHash(abs);
+                this.setCanvasLedger(abs, disk);
+                this.canvasMarkAlias.delete(abs);
+                if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
+                    this.lastJsonString = disk;
+                    this.outDiskBase = disk;
+                    this.isDirty = false;
+                }
+                return { ok: false, reason: onDisk.ok ? 'disk_read_only' : 'disk_broken', titleChanged: false, disk, baseHash: prevHash, ...re };
+            }
             diskCanvas = onDisk.canvas;
         }
         const base = this.canvasDiskBase.get(abs);
@@ -3490,7 +3566,29 @@ export class NotesFileManager {
         const text = NotesFileManager.withMarkOf(content, parsed.canvas, diskCanvas);
         if ((diskMoved || staleBase) && disk !== text) {
             if (disk === null) { return { ok: false, reason: 'conflict', titleChanged: false, ...re }; }
-            this.canvasDiskBase.set(abs, disk);
+            // spec 20261215-1541-mcp-canvas-write D4: 外が先に書いた — 読み直して最後の編集を捨てるのでなく、正典で混ぜて書く
+            const editorBase = opts?.baseHash ? this.canvasRecentOf(abs).recall(opts.baseHash) : (base !== undefined ? base : null);
+            const merged = NotesFileManager.mergeCanvasSave(editorBase, content, disk, diskCanvas, path.basename(abs, '.canvas'));
+            if (merged) {
+                if (merged.text !== disk) { fs.writeFileSync(abs, merged.text, 'utf8'); }
+                this.canvasRecentOf(abs).remember(content);
+                this.setCanvasLedger(abs, merged.text);
+                this.canvasMarkAlias.delete(abs);
+                if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
+                    this.lastJsonString = merged.text;
+                    this.outDiskBase = merged.text;
+                    this.isDirty = false;
+                }
+                console.log(`[NotesFileManager] canvas changed outside before save — merged (D4) conflicts=${merged.conflicts} base=${editorBase !== null ? 'known' : 'agreement'}:`, abs);
+                const mergedCanvas = parseCanvasText(merged.text).canvas;
+                return {
+                    ok: true, titleChanged: mergedCanvas ? this.syncCanvasTitleToTree(abs, mergedCanvas.title) : false,
+                    merged: { text: merged.text, conflicts: merged.conflicts, baseHash: canvasModel.hashText(content) as string }, ...re,
+                };
+            }
+            console.warn('[NotesFileManager] canvas changed outside before save and cannot be merged — not written (reload):', abs);
+            const prevHash = this.canvasEditorBaseHash(abs);
+            this.setCanvasLedger(abs, disk);
             if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
                 this.lastJsonString = disk;
                 this.outDiskBase = disk;
@@ -3498,12 +3596,13 @@ export class NotesFileManager {
             }
             const onDisk = parseCanvasText(disk);
             const titleChanged = onDisk.canvas ? this.syncCanvasTitleToTree(abs, onDisk.canvas.title) : false;
-            return { ok: false, reason: 'conflict', titleChanged, disk, ...re };
+            return { ok: false, reason: 'conflict', titleChanged, disk, baseHash: prevHash, ...re };
         }
         if (disk !== text) {
             fs.writeFileSync(abs, text, 'utf8');
         }
-        this.canvasDiskBase.set(abs, text);
+        this.canvasRecentOf(abs).remember(content);   // spec 20261215-1541 D4: エディタの次の保存はこの中身を元にする（衝突の基準）
+        this.setCanvasLedger(abs, text);
         // 印を disk に合わせて書いた: エディタの次の保存はエディタが送った中身（印の前）を元にする — その指紋を古い編集に数えない
         if (text !== content) { this.canvasMarkAlias.set(abs, { ledger: text, hash: canvasModel.hashText(content) }); }
         else { this.canvasMarkAlias.delete(abs); }
@@ -3524,6 +3623,24 @@ export class NotesFileManager {
         return canvasModel.matchAttachmentText(content, contentCanvas, diskCanvas) as string;
     }
 
+    /**
+     * spec 20261215-1541-mcp-canvas-write D4: 保存の衝突を混ぜた中身（正典 canvas-merge の mergeCanvasText(エディタの基準, 保存の中身, disk) — 持ち物の
+     * 印は disk に合わせる: withMarkOf）。混ぜられない（読めない・この版より新しい version・混ぜる途中の失敗）なら null
+     */
+    private static mergeCanvasSave(base: string | null, content: string, disk: string, diskCanvas: object | null, id: string): { text: string; conflicts: number } | null {
+        let m: { text: string; conflicts: number } | null = null;
+        try {
+            m = canvasMerge.mergeCanvasText(base, content, disk, { id }) as { text: string; conflicts: number } | null;
+        } catch (e) {
+            console.error('[NotesFileManager] merging the canvas save with the external change failed:', e);
+            return null;
+        }
+        if (!m) { return null; }
+        const mp = parseCanvasText(m.text);
+        if (!mp.ok || mp.readOnly || !mp.canvas) { return null; }
+        return { text: NotesFileManager.withMarkOf(m.text, mp.canvas, diskCanvas), conflicts: m.conflicts };
+    }
+
     /** canvas の title を台帳へ（変化したら true）。空の title は触らない */
     private syncCanvasTitleToTree(canvasAbs: string, title: unknown): boolean {
         if (typeof title !== 'string' || !title) { return false; }
@@ -3542,8 +3659,10 @@ export class NotesFileManager {
      * spec 20261208-1235-canvas-as-attachment（2026-12-13 の改め）: 持ち物の印（attachment）だけが変わった（ほかの窓・ほかのプロセスの host が md・
      * ノードのものにした / ツリーへ戻した）ときは ledger を進めるだけで null（開いているエディタを読み直さない — 見えるものは同じ・undo を消さない。
      * エディタの次の保存は印の前の中身を元にしている — canvasMarkAlias。書く中身の印は saveCanvasFile が disk に合わせる）
+     * spec 20261215-1541-mcp-canvas-write D4: baseHash = それまでエディタが元にしていた中身の指紋（canvasEditorBaseHash — 呼ぶ側が updateData に
+     * 付ける。エディタはそれを基準に、まだ送っていない編集と混ぜる）
      */
-    reconcileExternalCanvasChange(filePath: string): { content: string; titleChanged: boolean } | null {
+    reconcileExternalCanvasChange(filePath: string): { content: string; titleChanged: boolean; baseHash: string | null } | null {
         // spec 20261208-1235 D7: md・ノードのキャンバス（台帳に無い直下のもの）を開いているときも外の変更を受ける
         if (!this.isNoteCanvasPath(filePath)) { return null; }
         const abs = path.resolve(filePath);
@@ -3551,10 +3670,11 @@ export class NotesFileManager {
         try { disk = fs.readFileSync(abs, 'utf8'); } catch { return null; }
         const base = this.canvasDiskBase.get(abs);
         if (base === disk) { return null; }
+        const baseHash = this.canvasEditorBaseHash(abs);
         if (base !== undefined && NotesFileManager.sameCanvasExceptMark(disk, base)) {
             const prev = this.canvasMarkAlias.get(abs);
             this.canvasMarkAlias.set(abs, { ledger: disk, hash: prev && prev.ledger === base ? prev.hash : canvasModel.hashText(base) });
-            this.canvasDiskBase.set(abs, disk);
+            this.setCanvasLedger(abs, disk);
             if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
                 this.lastJsonString = disk;
                 this.outDiskBase = disk;
@@ -3562,7 +3682,7 @@ export class NotesFileManager {
             }
             return null;
         }
-        this.canvasDiskBase.set(abs, disk);
+        this.setCanvasLedger(abs, disk);
         if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
             this.lastJsonString = disk;
             this.outDiskBase = disk;
@@ -3570,7 +3690,7 @@ export class NotesFileManager {
         }
         const parsed = parseCanvasText(disk);
         const titleChanged = parsed.canvas ? this.syncCanvasTitleToTree(abs, parsed.canvas.title) : false;
-        return { content: disk, titleChanged };
+        return { content: disk, titleChanged, baseHash };
     }
 
     /**
@@ -3801,7 +3921,7 @@ export class NotesFileManager {
 
     /** 取り込んだ canvas を台帳の parentId の index に足す（ledger も書いた中身にする — watcher のはね返りを外部変更と取り違えない） */
     private _registerImportedCanvas(id: string, title: string, parentId: string | null, index: number, dstAbs: string, text: string): string {
-        this.canvasDiskBase.set(path.resolve(dstAbs), text);
+        this.setCanvasLedger(path.resolve(dstAbs), text);
         const structure = this.getStructure();
         structure.items[id] = { type: 'file', id, title, ext: 'canvas' };
         const siblings = parentId && structure.items[parentId]?.type === 'folder'
@@ -3906,7 +4026,7 @@ export class NotesFileManager {
             report.subjectKept = true;
             return newId;
         }
-        this.canvasDiskBase.delete(path.resolve(srcAbs));
+        this.forgetCanvasLedger(path.resolve(srcAbs));
         if (this.currentFilePath && path.resolve(this.currentFilePath) === path.resolve(srcAbs)) {
             this.currentFilePath = null;
             this.isDirty = false;
@@ -3962,7 +4082,7 @@ export class NotesFileManager {
         );
         for (const d of report.trashed) { this.docCache.evict(d); }
         if (lexists(abs)) { report.subjectKept = true; return; }
-        this.canvasDiskBase.delete(abs);
+        this.forgetCanvasLedger(abs);
         if (this.currentFilePath && path.resolve(this.currentFilePath) === abs) {
             this.currentFilePath = null;
             this.isDirty = false;
@@ -4160,7 +4280,7 @@ export class NotesFileManager {
                         parsed.canvas.title = newTitle;
                         const text: string = canvasModel.serializeCanvas(parsed.canvas);
                         writeFileIfChanged(filePath, text);
-                        this.canvasDiskBase.set(path.resolve(filePath), text);
+                        this.setCanvasLedger(path.resolve(filePath), text);
                     }
                 } catch (e) {
                     console.error('[NotesFileManager] renameTitle canvas error:', e);

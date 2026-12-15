@@ -443,7 +443,9 @@ test.describe('AC-7 host: canvas のファイル操作', () => {
         expect(fs.readFileSync(src.fp, 'utf8')).toBe(futureText);
     });
 
-    test('AC-7: 保存の楽観ロック — 外が先に書いた中身・古い中身を元にした編集は書かず、webview を disk の中身で読み直させる', async () => {
+    // spec 20261215-1541-mcp-canvas-write D4 で改めた（前の期待: 書かずに webview を disk の中身で読み直させ、「最後の編集は保存しなかった」を知らせる。
+    // 今は正典 canvas-merge で混ぜて書き、webview にも混ぜた中身を送る — 混ぜられないときだけ前の扱い: canvas-external-merge-host.spec.ts MCW-AC-3）
+    test('AC-7: 保存の楽観ロック — 外が先に書いた中身・古い中身を元にした編集は、正典で混ぜて書き（どちらの変更も消さない）、webview にも混ぜた中身を送る（読み直して最後の編集を捨てない — spec 20261215-1541 D4）', async () => {
         const note = tmp('canvas-lock-');
         const fm = new NotesFileManager(note);
         fm.loadStructure();
@@ -454,6 +456,7 @@ test.describe('AC-7 host: canvas のファイル操作', () => {
         await handleNotesMessage({ type: 'notesCreateCanvasFile', title: 'ボード' }, fm, sender, platform);
         const fp: string = posted.find((m) => m.type === 'updateData').filePath;
         const v0: string = fs.readFileSync(fp, 'utf8');   // webview が開いた中身（= ledger）
+        const ids = (t: string) => JSON.parse(t).items.map((it: any) => `${it.id}:${it.text}`).sort();
 
         // (1) 外（MCP の rename・別の画面・同期）が書いた。watcher はまだ取り込んでいない
         const v1c = JSON.parse(v0); v1c.title = '外で変えた'; v1c.items = [{ id: 'x', type: 'sticky', x: 0, y: 0, w: 100, h: 80, text: '外の付箋', color: 'yellow' }];
@@ -464,28 +467,39 @@ test.describe('AC-7 host: canvas のファイル操作', () => {
         const mineText = CM.serializeCanvas(CM.parseCanvas(JSON.stringify(mine)).canvas);
         posted.length = 0;
         await handleNotesMessage({ type: 'notesSaveCanvas', filePath: fp, content: mineText, baseHash: CM.hashText(v0) }, fm, sender, platform);
-        expect(fs.readFileSync(fp, 'utf8')).toBe(v1);   // 外の変更は消えない
-        const reload = posted.find((m) => m.type === 'updateData');
-        expect(reload).toMatchObject({ kind: 'canvas', externalUpdate: true, filePath: fp, content: v1 });
-        expect(infos.length).toBe(1);
+        const merged = fs.readFileSync(fp, 'utf8');
+        expect(ids(merged)).toEqual(['m:画面の編集', 'x:外の付箋']);   // 外の変更も画面の編集も消えない
+        expect(JSON.parse(merged).title).toBe('外で変えた');
+        const sent = posted.find((m) => m.type === 'updateData');
+        expect(sent).toMatchObject({ kind: 'canvas', externalUpdate: true, filePath: fp, content: merged, baseHash: CM.hashText(mineText) });
+        expect(infos).toEqual([]);
         expect(fm.getStructure().items[path.basename(fp, '.canvas')].title).toBe('外で変えた');   // 台帳の名前も disk に合わせる
-        // 取り込み済み: watcher のはね返りは null（二重に読み直させない）
+        // 自分の書き込み: watcher のはね返りは null（二重に送らない）
         expect(fm.reconcileExternalCanvasChange(fp)).toBeNull();
-        // 読み直した中身（v1）を元にした次の保存は書ける
-        const next = JSON.parse(v1); next.items.push({ id: 'n', type: 'sticky', x: 300, y: 0, w: 100, h: 80, text: '続き', color: 'yellow' });
+        // 混ぜた中身を元にした次の保存は書ける
+        const next = JSON.parse(merged); next.items.push({ id: 'n', type: 'sticky', x: 300, y: 0, w: 100, h: 80, text: '続き', color: 'yellow' });
         const nextText = CM.serializeCanvas(CM.parseCanvas(JSON.stringify(next)).canvas);
-        await handleNotesMessage({ type: 'notesSaveCanvas', filePath: fp, content: nextText, baseHash: CM.hashText(v1) }, fm, sender, platform);
+        await handleNotesMessage({ type: 'notesSaveCanvas', filePath: fp, content: nextText, baseHash: CM.hashText(merged) }, fm, sender, platform);
         expect(fs.readFileSync(fp, 'utf8')).toBe(nextText);
 
-        // (2) host は取り込み済み（ledger = disk）だが、webview の編集は古い中身を元にしている（取り込みの後に届いた保存）
-        const stale = JSON.parse(v1); stale.items = [];
+        // (2) host は取り込み済み（watcher — ledger = disk）だが、webview の編集はその前の中身を元にしている（取り込みの後に届いた保存）
+        const e2 = JSON.parse(nextText); e2.items.push({ id: 'y', type: 'sticky', x: 0, y: 300, w: 100, h: 80, text: '外 2', color: 'yellow' });
+        const ext2 = CM.serializeCanvas(CM.parseCanvas(JSON.stringify(e2)).canvas);
+        fs.writeFileSync(fp, ext2);
+        expect(fm.reconcileExternalCanvasChange(fp)).toMatchObject({ content: ext2, baseHash: CM.hashText(nextText) });
+        const stale = JSON.parse(nextText); stale.items.find((it: any) => it.id === 'n').text = '画面で直した';
         const staleText = CM.serializeCanvas(CM.parseCanvas(JSON.stringify(stale)).canvas);
-        const r = fm.saveCanvasFile(fp, staleText, { baseHash: CM.hashText(v1) });
-        expect(r).toMatchObject({ ok: false, reason: 'conflict', disk: nextText });
-        expect(fs.readFileSync(fp, 'utf8')).toBe(nextText);
+        const r = fm.saveCanvasFile(fp, staleText, { baseHash: CM.hashText(nextText) });
+        expect(r).toMatchObject({ ok: true, merged: { conflicts: 0, baseHash: CM.hashText(staleText) } });
+        expect(ids(fs.readFileSync(fp, 'utf8'))).toEqual(['m:画面の編集', 'n:画面で直した', 'x:外の付箋', 'y:外 2']);
+        // 基準を覚えていない（知らない hash）: 両方が同じ所だけを基準 — 片方にしか無いものは消さない
+        const empty = JSON.parse(v0); empty.items = [];
+        const emptyText = CM.serializeCanvas(CM.parseCanvas(JSON.stringify(empty)).canvas);
+        expect(fm.saveCanvasFile(fp, emptyText, { baseHash: 'unknown-base' })).toMatchObject({ ok: true });
+        expect(ids(fs.readFileSync(fp, 'utf8'))).toEqual(['m:画面の編集', 'n:画面で直した', 'x:外の付箋', 'y:外 2']);
         // baseHash の無い保存（古い呼び手）は disk と ledger が同じなら今までどおり書ける
-        expect(fm.saveCanvasFile(fp, staleText).ok).toBe(true);
-        expect(fs.readFileSync(fp, 'utf8')).toBe(staleText);
+        expect(fm.saveCanvasFile(fp, emptyText).ok).toBe(true);
+        expect(fs.readFileSync(fp, 'utf8')).toBe(emptyText);
     });
 
     test('AC-7: ツリーの clipboard の canvas は linkedfd へ運ばない（失敗ではなく理由付きで外す）。リンクカードの Cmd+クリックは fractal:// だけ開く', async () => {

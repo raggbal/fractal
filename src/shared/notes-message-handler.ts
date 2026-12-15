@@ -724,10 +724,13 @@ function notifyRelationFailure(platform: NotesPlatformActions, reply: Record<str
  */
 function applyCanvasTitle(fileManager: NotesFileManager, sender: NotesSender, abs: string, title: string): void {
     const inNote = fileManager.isNoteCanvasPath(abs);
+    // spec 20261215-1541-mcp-canvas-write D4: 開いているキャンバスにとっては外の変更（サイドパネルの md・ノードの文字から題を変えた）— 書く前に
+    // エディタが元にしていた中身の指紋を取り、それを基準に混ぜさせる（まだ送っていない編集・送った途中の保存を消さない）
+    const prevHash = inNote ? fileManager.canvasEditorBaseHash(abs) : null;
     const r = inNote ? fileManager.setCanvasTitle(abs, title) : setCanvasTitleAt(abs, title);
     if (!r || !r.changed) { return; }
     const cur = fileManager.getCurrentFilePath();
-    if (cur && path.resolve(cur) === path.resolve(abs)) { postCanvasExternalUpdate(sender, abs, r.text); }
+    if (cur && path.resolve(cur) === path.resolve(abs)) { postCanvasExternalUpdate(sender, abs, r.text, prevHash); }
     sender.postMessage({ type: 'canvasFileChanged', filePath: abs });
     if (inNote && fileManager.isRegisteredCanvasPath(abs)) { sendFileListWithStructure(fileManager, sender); }
 }
@@ -762,10 +765,13 @@ function canvasFileCardTarget(fileManager: NotesFileManager, platform: NotesPlat
 
 /**
  * D6: 開いている canvas の外部変更を webview に知らせる（fileChangeId を付けない = ファイル切替ではない。
- * canvas は自分が送った内容と同じなら無視し、違えば読み直して undo を空にする）。壊れた JSON もそのまま渡す（「開けません」）
+ * canvas は自分が送った内容と同じなら無視する）。壊れた JSON もそのまま渡す（「開けません」）。
+ * spec 20261215-1541-mcp-canvas-write D4: baseHash = それまでエディタが元にしていた中身の指紋（NotesFileManager.canvasEditorBaseHash・保存の衝突を
+ * 混ぜたときは保存の中身）— canvas はそれを基準に、まだ送っていない編集と 3-way で混ぜる（入力中・ドラッグ中は画面を書き換えずに待つ。undo は
+ * 消さない）。無ければ canvas は最後に送った / 受けた中身を基準にする
  */
-export function postCanvasExternalUpdate(sender: NotesSender, filePath: string, content: string): void {
-    sender.postMessage({ type: 'updateData', kind: 'canvas', externalUpdate: true, content, filePath });
+export function postCanvasExternalUpdate(sender: NotesSender, filePath: string, content: string, baseHash?: string | null): void {
+    sender.postMessage({ type: 'updateData', kind: 'canvas', externalUpdate: true, content, filePath, ...(typeof baseHash === 'string' && baseHash ? { baseHash } : {}) });
 }
 
 /**
@@ -2110,11 +2116,14 @@ export async function handleNotesMessage(
             if (!r.ok) {
                 console.warn('[NotesMessageHandler] notesSaveCanvas rejected:', r.reason, fp);
                 if (r.reason === 'disk_broken' || r.reason === 'disk_read_only') {
+                    // 外が読めない中身・この版より新しい version にした — 混ぜられない（spec 20261215-1541 D4 の例外）: webview をその中身で読み直させ
+                    //（「開けません」・読み取り専用）、知らせる
+                    if (typeof r.disk === 'string' && fileManager.getCurrentFilePath() === fp) { postCanvasExternalUpdate(sender, fp, r.disk, r.baseHash); }
                     platform.showErrorMessage?.(tOr('canvasCannotOpen', 'This canvas cannot be opened') + ': ' + path.basename(fp));
                 } else if (r.reason === 'conflict' && typeof r.disk === 'string') {
-                    // 楽観ロック: 外（MCP・別の画面・同期）が先に書いた中身を消さない。webview はその中身で読み直す
-                    //（この保存の編集は残らないので知らせる）。開いている canvas が別のファイルへ移っていれば知らせるだけ
-                    if (fileManager.getCurrentFilePath() === fp) { postCanvasExternalUpdate(sender, fp, r.disk); }
+                    // 楽観ロックで混ぜられなかった（混ぜる途中の失敗 — spec 20261215-1541 D4 の例外）: 外（MCP・別の画面・同期）が先に書いた中身を
+                    // 消さない。webview はその中身で読み直す（この保存の編集は残らないので知らせる）。開いている canvas が別のファイルへ移っていれば知らせるだけ
+                    if (fileManager.getCurrentFilePath() === fp) { postCanvasExternalUpdate(sender, fp, r.disk, r.baseHash); }
                     platform.showInformationMessage?.(tOr('canvasReloadedExternal', 'The canvas was changed outside this editor, so it was reloaded. Your last change was not saved.') + ' (' + path.basename(fp) + ')');
                 } else {
                     // 受けなかった（消した・移した canvas / 読めない中身 / 実体が消えた後の古い編集）— 編集が黙って消えないように知らせる
@@ -2123,6 +2132,10 @@ export async function handleNotesMessage(
                 if (r.titleChanged || r.reregistered) { sendFileListWithStructure(fileManager, sender); }
                 break;
             }
+            // spec 20261215-1541-mcp-canvas-write D4: 外（MCP・AI の plugin・別の画面・同期）が先に書いていた — 正典で混ぜて書いた（衝突の数は
+            // NotesFileManager がログに残す）。webview に混ぜた中身を送る（基準 = この保存の中身 — webview はまだ送っていない編集と混ぜる）。
+            // 開いている canvas が別のファイルへ移っていれば送らない（次に開いたときに読む）
+            if (r.merged && fileManager.getCurrentFilePath() === fp) { postCanvasExternalUpdate(sender, fp, r.merged.text, r.merged.baseHash); }
             if (r.titleChanged || r.reregistered) { sendFileListWithStructure(fileManager, sender); }
             // spec 20261208-1235-canvas-as-attachment D10: md の中のこのキャンバスの絵を描き直させる（ほかのタブの md・サイドパネルの md）
             sender.postMessage({ type: 'canvasFileChanged', filePath: fp });
@@ -2521,12 +2534,14 @@ export async function handleNotesMessage(
         }
 
         case 'notesRenameTitle': {
+            // spec 20261215-1541 D4: 開いている canvas にとっては外の変更 — 書く前にエディタが元にしていた中身の指紋（それを基準に混ぜさせる）
+            const canvasBaseHash = isCanvasFilePath(message.filePath) ? fileManager.canvasEditorBaseHash(String(message.filePath)) : null;
             fileManager.renameTitle(message.filePath, message.newTitle);
             sendFileListWithStructure(fileManager, sender);
             // spec 20261201-1713-canvas: 開いている canvas の名前を変えたら、書き換えた中身を canvas に渡す（古い title で上書きさせない）
             if (isCanvasFilePath(message.filePath) && fileManager.getCurrentFilePath() === message.filePath) {
                 try {
-                    postCanvasExternalUpdate(sender, message.filePath, fs.readFileSync(message.filePath, 'utf8'));
+                    postCanvasExternalUpdate(sender, message.filePath, fs.readFileSync(message.filePath, 'utf8'), canvasBaseHash);
                 } catch { /* 読めない — 次の外部変更で */ }
             }
             break;

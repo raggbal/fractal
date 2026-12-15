@@ -7,7 +7,8 @@ import { getNonce } from './webviewContent';
  * キャンバス（.canvas）の VS Code 単体用 webview HTML（spec 20261201-1713-canvas D3）。
  *
  * out/webview・out/shared の canvas の JS / CSS を nonce 付きで inline する（outlinerWebviewContent.ts と同じ作り）。
- * 読み込む順: notes-color-palette.js → canvas-model.js → canvas-render.js → canvas.js → canvas-host-bridge.js → init。
+ * 読み込む順: notes-color-palette.js → canvas-model.js → external-merge.js → canvas-merge.js → canvas-render.js → canvas.js →
+ * canvas-host-bridge.js → init（external-merge.js・canvas-merge.js = 外の変更を混ぜる 3-way の正典 — spec 20261215-1541-mcp-canvas-write D4 / D5）。
  * 本番 inline はここと test/build-standalone-canvas.js の両方に要登録（片方だけだと実機で黙って動かない）。
  */
 
@@ -76,6 +77,8 @@ export function getCanvasWebviewContent(
 
     const paletteScript = read('shared', 'notes-color-palette.js');
     const modelScript = read('shared', 'canvas-model.js');
+    const externalMergeScript = read('shared', 'external-merge.js');
+    const canvasMergeScript = read('shared', 'canvas-merge.js');
     const renderScript = read('webview', 'canvas-render.js');
     const canvasScript = read('webview', 'canvas.js');
     const bridgeScript = read('shared', 'canvas-host-bridge.js');
@@ -102,6 +105,8 @@ export function getCanvasWebviewContent(
     <div id="canvasHost"></div>
     <script nonce="${nonce}">${paletteScript}</script>
     <script nonce="${nonce}">${modelScript}</script>
+    <script nonce="${nonce}">${externalMergeScript}</script>
+    <script nonce="${nonce}">${canvasMergeScript}</script>
     <script nonce="${nonce}">${renderScript}</script>
     <script nonce="${nonce}">${canvasScript}</script>
     <script nonce="${nonce}">${bridgeScript}</script>
