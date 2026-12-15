@@ -363,20 +363,20 @@ MCP でできること（`.canvas` を直接書かない — 中身は `fractal_
 
 ### キャンバスを書く（`fractal_canvas` — spec 20261215-1541-mcp-canvas-write / ADR-0022）
 
-画面と同じ正典（`canvas-model.js` — 画面の 1 歩 `applyChange`・動かすもの `movingItemIds` / `movingEdgeIds`・選べるか `isPickable` も画面と共用）を通るので、画面で同じ操作をしたのと同じ中身になる（線の端の付け直し・フレームの中身・重なり順・レイヤー・`version`・持ち物の印・知らない欄を残す）。
+画面と同じ正典（`canvas-model.js` — 画面の 1 歩 `applyChange`・選べるか `isPickable` と、操作ごとの手順の関数: 置く `placeItem`・動かす `moveSelection`・大きさ `beginResize` / `resizeTo`・消す `removeSelection`・写す `copyFragment`・重なり順 `applyZOrder`・レイヤーへ移す `moveSelectionToLayer`・アイコンをフレームに `iconsToFrames`・レイヤーの一覧 `addLayerOnList` など・画像の大きさ `imageItemSize`。どれも画面が呼ぶのと同じ関数）を通るので、画面で同じ操作をしたのと同じ中身になる（線の端の付け直し・フレームの中身・重なり順・レイヤー・`version`・持ち物の印・知らない欄を残す）。画面に合わせるのに渡すもの: レイヤーの名前（`add-layer` の `name` — 省くと英語の `Layer n`。言語は MCP に分からない）・アイコンのフレームの色（`icon-to-frame` の `color` — 省くと既定の色。画面は画像のいちばん多い色）
 
 - **対象**: `path`（今あるキャンバス）か `create`: `"tree"` + `noteDir`（ツリーに足す — `parentFolder` / `after`、既定はルートの先頭）/ `"node"` + `note`（.out）+ `target`（そのノードの `canvasId` のキャンバス — note の直下・持ち物の印。題はノードの文字の先頭の行）/ `"md"` + `md`（md の note の直下に作り、`heading` / `mdPosition` の所に `[[題]](<canvasId>.canvas)` を入れる）。`title` = 題（既定 `Untitled`）。作ったあとに `ops` を続けて書ける
 - **ops は全部通るか何も書かないか**: 1 つでも失敗（無い id・`LOCKED`・範囲外・形の違う値）すると何も書かず、`error.opIndex` にその番号。写した画像・ファイル・作ったキャンバスも残さない。`expectedHash` に `path` の `contentHash`（create は outline.note / .out / md の `contentHash`）— 違えば `CONFLICT`。`dryRun: true` で書かずに結果だけ
 - **ref**: 新しい item・線・レイヤーに `ref`（英数字・`_`・`-`）を付けると、後の op から `"$名前"` で指せる（`copy` は `refs: { "元の id か $ref": "名前" }`）。返り値の `refs` に名前 → 付いた id
 - **返り値**: `contentHash`（次の `expectedHash`）・`refs`・`items` / `edges` / `layers`（`added` / `changed` / `removed` の id。並びが変われば `items.reordered`）・`results`（op ごと）・`layerNotices`（非表示・ロックのレイヤーへ置いたので戻したとき）・`canvasCreated`（create のとき）
-- **座標**: world px（x は右・y は下が +。`x` / `y` は item の左上 — `fractal_get` の `canvas.items` と同じ）。既定の大きさ: 付箋 160 × 120・テキスト 200 × 40・図形 160 × 100（形ごとに違う — 生存線 120 × 340 など）・フレーム 480 × 320・リンクカード 260 × 104・画像 240 × 180・ファイルのカード 240 × 64
+- **座標**: world px（x は右・y は下が +。`x` / `y` は item の左上 — `fractal_get` の `canvas.items` と同じ）。既定の大きさ: 付箋 160 × 120・テキスト 200 × 40・図形 160 × 100（形ごとに違う — 生存線 120 × 340 など）・フレーム 480 × 320・リンクカード 260 × 104・ファイルのカード 240 × 64・画像は元の大きさから画面と同じ決め方（長い辺が 480 より大きければ 480 に・64 より小さければ 64 に、縦横比のまま — 元の大きさは PNG・JPEG（Exif の向きも）・GIF・WebP・SVG のファイルの頭から読む。読めない形は 240 × 180）
 - **色**: `red` `orange` `amber` `yellow` `lime` `green` `emerald` `teal` `cyan` `sky` `blue` `indigo` `violet` `purple` `fuchsia` `pink` `rose` `slate` `gray` `zinc`（画面のパレット）か `#rrggbb`。フレームの `stroke` / `fill` は `"none"`（線なし / 透明）も。付箋の既定は `yellow`、図形は `blue`
 - **形**（`shape`）: 上の図形の一覧（`rect` … `uml-fork`）
 
 | op | 欄 | 画面の操作 |
 |---|---|---|
 | `add` | `type`（`sticky` / `text` / `shape` / `frame` / `link`）・`x`・`y`・`w`?・`h`?・`text`・`color`・`shape`・`attributes` / `operations`（`uml-class` の区画）・`link`（`fractal://`）か `target`（この note の項目 — ツリーの md・.out・キャンバス・添付の id / 題 / 絶対パス、page md・md のサブページの絶対パス）・`corner` / `stroke` / `fill` / `lineStyle`（frame）・`layer`・`ref` | 置く（フレームはそのレイヤーの一番奥・実行中の箱は近くの生存線に吸い付く） |
-| `place` | `path`（ローカルのファイルの絶対パス）・`x`・`y`・`w`?・`h`?・`layer`・`ref` | ファイルのパスを貼る・落とす（画像 → note の `images/`・20MB まで、ほか → `files/`・50MB まで、登録した note の md・.out → リンクカード。フォルダ・FIFO・名前と違う種類の実体の symlink は置かない） |
+| `place` | `path`（ローカルのファイルの絶対パス）・`x`・`y`・`w`?・`h`?・`layer`・`ref` | ファイルのパスを貼る・落とす（画像 → note の `images/`・20MB まで、ほか → `files/`・50MB まで、登録した note の md・.out → リンクカード。フォルダ・FIFO・名前と違う種類の実体の symlink は置かない）。画像の `w` / `h` を省くと元の大きさから画面と同じ決め方（片方だけ渡すと、もう片方はその決め方の値 — 縦横比を保つなら両方渡す） |
 | `update` | `id`・`text`・`color`・`shape`・`attributes`・`operations`・`label`（アイコンの名前）・`link` / `target`・`corner`・`stroke`・`fill`・`lineStyle`・`icon: null`（角のアイコンを外す） | 文字の編集・色・形・浮くパネル |
 | `move` | `ids`・`edges`（点の端を持つ線）・`dx` / `dy` か `x` / `y`（`ids` の 1 つめの左上） | 矢印キーで動かす（選んだフレームの中に収まっているもの・生存線の実行中の箱も一緒） |
 | `resize` | `id`・`x`・`y`・`w`・`h` | 四隅のハンドル（生存線は付いた線の端・実行中の箱が付いたまま） |
@@ -388,11 +388,11 @@ MCP でできること（`.canvas` を直接書かない — 中身は `fractal_
 | `set-end` | `id`・`which`（`from` / `to`）・`item`（+ `anchor`）か `point` か `on` | 線の端の丸のドラッグ |
 | `bend` | `id`・`manual`・`points`（曲がり点 — 渡すと手動にする。`[]` = 点の無い形） | 線の形（自動 / 手動）・曲がり点 |
 | `reverse` | `edges` | 向きを反対に |
-| `add-layer` | `name`・`above`・`ref` | 一覧の「+」（足したレイヤーがその後の op の既定のレイヤー） |
+| `add-layer` | `name`・`above`・`ref` | 一覧の「+」（足したレイヤーがその後の op の既定のレイヤー）。`name` を省くと画面と同じ決め方の既定の名前だが英語の `Layer n`（画面は表示の言語で「レイヤー n」など — MCP には言語が分からないので、ユーザーの言語に合わせるなら `name` を渡す。レイヤーの無いキャンバスに足すと一番奥の既定のレイヤーも `Layer 1` になる — 合わせるなら `update-layer` の `name`） |
 | `update-layer` | `id`（`""` = 一番奥）・`name`・`visible`・`locked`・`index`（0 = 一番奥） | 名前の変更・目・鍵・並べ替え |
 | `remove-layer` | `id` | レイヤーを消す（中身は 1 つ奥へ。1 枚だけなら消せない） |
 | `to-layer` | `layer`・`ids`・`edges` | レイヤーへ移す（両端とも移す item に付いた線も一緒に） |
-| `icon-to-frame` | `ids`（アイコン）・`color`? | フレームにする（直角・実線・400 × 300・角にアイコン。色を渡さなければ既定の色 — 画面は画像のいちばん多い色） |
+| `icon-to-frame` | `ids`（アイコン）・`color`? | フレームにする（直角・実線・400 × 300・角にアイコン）。色を渡さなければ既定の色 — 画面はアイコンの画像のいちばん多い色を使うが、MCP は画像を描けないので色を求めない。画面と同じ色にするならアイコンの主な色を `color` に渡す |
 
 - **レイヤー**: 新しい item・線は、`layer` を省くと画面と同じ決め方（今のレイヤー — 初めは表示でロックの無いいちばん手前。`add-layer` で足した・`layer` を付けた op の後はそのレイヤー）。`layer` に非表示・ロックのレイヤーを渡すと、画面で選んで置いたときと同じく表示・ロック解除に戻す（`layerNotices`）。非表示・ロックのレイヤーの item・線は変えない（`LOCKED` — 画面でも選べない。ユーザーに確かめてから `update-layer` で外す）
 - **リンクカード**の `link` は In-App リンク（`fractal://`）だけ（画面も `fractal://` だけを開く — web の URL・`file://` は付箋の `text` に書く）

@@ -96,7 +96,7 @@
 //   当たる）ので、何も無い所に当たった点がフレームの中かを world の箱で引く（frameAtWorld — 入れ子は内側・重なり順によらない。非表示・
 //   ロックのレイヤーのフレームは数えない — D2）。そこを押すのは、そのフレームを押したのと同じ（D1 の改め — 図形と同じ・選んでいなくても:
 //   pressItem）: 動かさずに（ドラッグのしきい値の中で）離せばそのフレームを選び、そのままドラッグすれば選んで中に収まっているものごと
-//   動かす（movingIds・1 回の undo）。Shift は item と同じ（足す・選んでいるものは動かさずに離したら外す・ドラッグは横だけ / 縦だけ — 線が
+//   動かす（正典 movingItemIds・1 回の undo）。Shift は item と同じ（足す・選んでいるものは動かさずに離したら外す・ドラッグは横だけ / 縦だけ — 線が
 //   付いていれば線をまっすぐに: spec 20261208-1204-canvas-shift-straighten）。Option（Alt）を押していれば枠の中も何も無い所と同じ:
 //   ドラッグはフレームの中の範囲選択（押した所を囲むフレームは選ばない — 中のものだけ。Shift も押せば足す）・クリックは外す。右クリックは、選んで
 //   いるフレームの中 = そのフレーム（選んだもの）の縦のメニュー、選んでいないフレームの中 = 今までどおり置くものの横のメニュー（選ばない
@@ -171,7 +171,7 @@
 //   - クラスは 3 つの区画（名前 / 属性 / 操作）を別々に書く（startEdit の section — Tab / Shift+Tab で次 / 前の区画）
 //   - 生存線: 下の端のハンドルで点線の長さ（付いた線の端は world の同じ高さ — CanvasModel.resizeLifeline）。線は離した高さに付く
 //     （lifelineAnchors・CanvasModel.anchorAt）。実行中の箱は点線に吸い付き（snapActivation — 生存線より奥なら手前へ）、生存線と一緒に
-//     動き（movingIds）、生存線の幅を変えても点線の上に残る（resizeLifeline）。点線に付いた箱の大きさを変えても真ん中は点線（S.drag.lineOf）。
+//     動き（正典 movingItemIds）、生存線の幅を変えても点線の上に残る（resizeLifeline）。点線に付いた箱の大きさを変えても真ん中は点線（S.drag.lineOf）。
 //     生存線で見えているのは名前の箱と点線（画面で LIFELINE_HIT_PX）だけ — 線の端・候補・ロックの覆いの判定は itemCoversPoint、点線の
 //     当たる所の下の実行中の箱は押せる・つなげる（itemElAt）
 // アイコン（spec 20261207-1143-canvas-icon-libraries — 集を拾う・名前・写すのは host の正典 canvas-icon-libraries）:
@@ -225,7 +225,6 @@
     /** ファイルのカードの実体 1 つの上限（round2 D9: ツリーの添付の取り込みと同じ 50MB — notes-file-panel.js の MAX_ATTACH_BYTES・host の CANVAS_MAX_FILE_BYTES） */
     var MAX_FILE_BYTES = 50 * 1024 * 1024;
     var CLIP_MARKER = 'fractal-canvas-clip:';
-    var IMAGE_MAX_SIDE = 480;
     /** cut / paste のイベントが来ないとき（system clipboard を使えない環境）に中のクリップボードで続けるまでの時間 */
     var CLIPBOARD_FALLBACK_MS = 120;
     /**
@@ -319,8 +318,11 @@
         ['delete'],
         ['more']
     ];
-    /** spec 20261212-1730-canvas-zorder-step-frame-fill D3: 重なり順の操作（ヘッダーの toolbar・浮くパネル・右クリック・キーで同じ並び・同じ関数 — runZOrder） */
-    var Z_OPS = ['front', 'forward', 'backward', 'back'];
+    /**
+     * spec 20261212-1730-canvas-zorder-step-frame-fill D3: 重なり順の操作（ヘッダーの toolbar・浮くパネル・右クリック・キーで同じ並び・同じ関数 — runZOrder。
+     * 一覧は正典 CanvasModel.Z_ORDER_OPS — MCP の order も同じ）
+     */
+    var Z_OPS = M.Z_ORDER_OPS;
     /** 1 つだけを選んでいるときの操作（名前・開く・ラベルは 1 つのもの — 複数を選んだら出さない） */
     var FLOAT_SINGLE_OPS = { rename: 1, open: 1, 'open-tab': 1, 'open-side': 1, 'edge-label': 1 };
     /** 中身を変えない操作（読み取り専用の canvas でも出す — リンクカード・ファイルのカードを開く） */
@@ -398,8 +400,11 @@
         [/\bkubernetes services?\b/i, 'aks'],
         [/\bvirtual networks?\b/i, 'vnet']
     ];
-    /** 実行中の箱を動かして離したとき、生存線の点線に吸い付く距離（画面の px — spec 20261207-1142-canvas-shapes-uml D4） */
-    var ACTIVATION_SNAP_PX = 20;
+    /**
+     * 実行中の箱を動かして離したとき、生存線の点線に吸い付く距離（画面の px — spec 20261207-1142-canvas-shapes-uml D4。正典 CanvasModel.ACTIVATION_SNAP_PX —
+     * 画面は倍率で割る: activationSnapTol）
+     */
+    var ACTIVATION_SNAP_PX = M.ACTIVATION_SNAP_PX;
     /**
      * 生存線の点線の当たる所の幅（画面の px — 倍率によらず一定。canvas.css の .canvas-lifeline-hit と同じ値）。生存線で見えている所の判定
      * （itemCoversPoint — 線の端・候補・ロックの覆い）もこの幅
@@ -1438,10 +1443,9 @@
         return M.activeLayerIndex(info, S);
     }
 
-    /** 線 e の which（'from' | 'to'）の端が付いている item の id（点の端・無い端は ''） */
+    /** 線 e の which（'from' | 'to'）の端が付いている item の id（点の端・無い端は '' — 正典 CanvasModel.attachedItemId） */
     function attachedId(e, which) {
-        var v = e && e[which];
-        return M.isPointEnd(e, which) || v === undefined || v === null || v === '' ? '' : String(v);
+        return M.attachedItemId(e, which);
     }
 
     /**
@@ -1499,22 +1503,17 @@
         return obj ? M.layerIndexOf(M.layerInfo(S.doc), obj) : -1;
     }
 
-    /** 新しいレイヤーの名前（「レイヤー n」— n は今の枚数 + 1 から、同じ名前が無い数） */
-    function nextLayerName(info) {
-        var used = {};
-        info.list.forEach(function (l, i) { used[layerDisplayName(l, i)] = true; });
-        var n = info.list.length + 1;
-        while (used[defaultLayerName(n)]) { n++; }
-        return defaultLayerName(n);
-    }
-
-    function defaultLayerName(n) {
-        return msg('canvasLayerDefaultName', 'Layer {n}').replace('{n}', String(n));
+    /**
+     * レイヤーの既定の名前の形（表示の言語 — 「レイヤー {n}」）。決め方は正典 CanvasModel の defaultLayerName・nextLayerName・layerDisplayName（spec
+     * 20261215-1541-mcp-canvas-write D1 — MCP の add-layer も同じ関数。MCP は言語が分からないので英語の形）
+     */
+    function layerNameTemplate() {
+        return msg('canvasLayerDefaultName', M.LAYER_NAME_TEMPLATE);
     }
 
     /** 一覧・メニューに出すレイヤーの名前（名前が空なら「レイヤー n」— n = 奥からの順） */
     function layerDisplayName(l, index) {
-        return l && l.name ? l.name : defaultLayerName(index + 1);
+        return M.layerDisplayName(l, index, layerNameTemplate());
     }
 
     /** item の中心（world 座標）。位置の欄が数でなければ null（未知の version の中身など） */
@@ -1561,6 +1560,12 @@
 
     // ── item を足す ──
 
+    /**
+     * type の item を world（無ければ見えている所の真ん中）を真ん中にして置く（1 回の undo）。置く 1 歩の中身は正典 CanvasModel.placeItem（spec
+     * 20261215-1541-mcp-canvas-write D1 — MCP の add も同じ関数）: フレームは並びの一番奥（round2 から — placeAtBack。重なり順の操作の sendToBack は
+     * フレームを動かさない: spec 20261212-1730 2026-12-13 の改め 2）、実行中の箱は近くの生存線の点線に吸い付く（D4 — 同じ 1 回の undo）。今のレイヤーへは
+     * change（applyChange）。置いたものを選ぶ
+     */
     function placeNewItem(type, props, world) {
         props = props || {};
         var d = M.defaultSize(type, props);   // 図形は形ごとの大きさ（spec 20261207-1142-canvas-shapes-uml）
@@ -1568,13 +1573,7 @@
         var c = world || viewCenterWorld();
         props.x = Math.round(c.x - w / 2);
         props.y = Math.round(c.y - h / 2);
-        var it = change(function () {
-            var created = M.addItem(S.doc, type, props);
-            // フレームは並びの一番奥（round2 から — 正典 placeAtBack。重なり順の操作の sendToBack はフレームを動かさない: spec 20261212-1730 2026-12-13 の改め 2）
-            if (type === 'frame') { M.placeAtBack(S.doc, [created.id]); }
-            snapActivation(created);   // 実行中の箱は近くの生存線の点線に吸い付く（D4 — 同じ 1 回の undo）
-            return created;
-        });
+        var it = change(function () { return M.placeItem(S.doc, type, props, { snapTol: activationSnapTol() }); });
         if (it) { setSelection([it.id]); }
         return it;
     }
@@ -2124,32 +2123,18 @@
     /**
      * 選んだものを消す（Delete・Cmd+X・浮くパネル — 1 回の undo）。spec 20261207-1141-canvas-layers D4 / D5: 消す item に付いた非表示・
      * ロックのレイヤーの線は消さず、消す item に付いていた端をその場の点にして残す（見えない・選べない線を黙って消さない。ロックの線は
-     * 動かない — 正典 removeItems の keepEdgeIds。点の端なので version 3）。残した本数を知らせる
+     * 動かない — 正典 removeSelection → removeItems の keepEdgeIds。点の端なので version 3）。残した本数を知らせる
      */
     function deleteSelection() {
         var ids = selectedIds(), eids = Object.keys(S.selectedEdges);
         if (!ids.length && !eids.length) { return; }
-        var kept = ids.length ? unpickableEdgesOn(ids) : [];
-        change(function () {
-            if (eids.length) { M.removeEdges(S.doc, eids); }
-            if (ids.length) { M.removeItems(S.doc, ids, { keepEdgeIds: kept }); }
-        });
+        // 消す 1 歩の中身は正典 CanvasModel.removeSelection（spec 20261215-1541-mcp-canvas-write D1 — MCP の remove も同じ関数）
+        var r = change(function () { return M.removeSelection(S.doc, ids, eids); });
+        var kept = r && r.kept ? r.kept : [];
         setSelection([]);
         if (kept.length) {
             showNotice(msg('canvasLayerEdgesKept', '{count} line(s) on hidden or locked layers were kept and detached from what you deleted.').replace('{count}', String(kept.length)));
         }
-    }
-
-    /** ids（消す item）に付いた線のうち、非表示・ロックのレイヤーにあるもの（canPick でない — 選べない・見えない）の id */
-    function unpickableEdgesOn(ids) {
-        var s = Object.create(null), info = M.layerInfo(S.doc), out = [];
-        ids.forEach(function (id) { s[id] = true; });
-        S.doc.edges.forEach(function (e) {
-            if (!e || canPick(info, e)) { return; }
-            var f = attachedId(e, 'from'), t = attachedId(e, 'to');
-            if ((f && s[f]) || (t && s[t])) { out.push(e.id); }
-        });
-        return out;
     }
 
     function setColor(color) {
@@ -2168,9 +2153,12 @@
     //   ヘッダーの toolbar はフレームだけを選んでいると隠し、キーはフレームだけなら外へ通す。フレームとほかの item を一緒に選んでいれば、ほかの item
     //   だけが動く（zOrderTargetIds — 正典の関数もフレームを動かさない）
 
-    /** 重なり順の操作が効く選んだ item の id（items = 選んだ item — 省けば今の選択。フレームは除く — 2026-12-13 の改め 2） */
+    /**
+     * 重なり順の操作が効く選んだ item の id（items = 選んだ item — 省けば今の選択。フレームは除く — 2026-12-13 の改め 2。正典 CanvasModel.zOrderTargetIds —
+     * spec 20261215-1541-mcp-canvas-write D1: MCP の order も同じ関数）
+     */
     function zOrderTargetIds(items) {
-        return (items || selectedItems()).filter(function (it) { return it.type !== 'frame'; }).map(function (it) { return it.id; });
+        return M.zOrderTargetIds(S.doc, (items || selectedItems()).map(function (it) { return it.id; }));
     }
 
     /**
@@ -2189,29 +2177,24 @@
         return { icon: 'back', label: msg('canvasSendToBack', 'Send to back') };
     }
 
-    /** ids の item に op をすると見た目の重なりが変わるか（もう一番手前 / 奥・越える item が無ければ false — 押せない。D5: 同じ描く重なりの組の中で） */
+    /**
+     * ids の item に op をすると見た目の重なりが変わるか（もう一番手前 / 奥・越える item が無ければ false — 押せない。D5: 同じ描く重なりの組の中で。
+     * 正典 CanvasModel.zOrderChanges）
+     */
     function zOrderChanges(op, ids) {
-        if (!ids.length) { return false; }
-        if (op === 'front') { return M.canBringToFront(S.doc, ids); }
-        if (op === 'forward') { return M.canBringForward(S.doc, ids); }
-        if (op === 'backward') { return M.canSendBackward(S.doc, ids); }
-        return M.canSendToBack(S.doc, ids);
+        return M.zOrderChanges(S.doc, op, ids);
     }
 
     /**
      * 選んだ item（フレームは除く — zOrderTargetIds）に op（1 回の undo。見た目が何も変わらなければ何もしない — 並びも変えず undo も積まない:
-     * zOrderChanges。D5 で上下の変わらない組の違う item の後ろへ並びだけ動かして、何も起きない undo を作らない）
+     * zOrderChanges。D5 で上下の変わらない組の違う item の後ろへ並びだけ動かして、何も起きない undo を作らない）。1 歩の中身は正典
+     * CanvasModel.applyZOrder（MCP の order も同じ関数）
      */
     function runZOrder(op) {
         if (!S || S.readOnly || Z_OPS.indexOf(op) < 0) { return; }
         var ids = zOrderTargetIds();
         if (!ids.length || !zOrderChanges(op, ids)) { return; }
-        change(function () {
-            if (op === 'front') { M.bringToFront(S.doc, ids); }
-            else if (op === 'forward') { M.bringForward(S.doc, ids); }
-            else if (op === 'backward') { M.sendBackward(S.doc, ids); }
-            else { M.sendToBack(S.doc, ids); }
-        });
+        change(function () { M.applyZOrder(S.doc, op, ids); });
     }
 
     /** item を動かしている（押してから離すまで）・大きさを変えている途中か（離したときに動かす前の中身を 1 回の undo に積む — finishDirectChange） */
@@ -2514,19 +2497,11 @@
         clearTimeout(job.timer);
         delete S.iconFrameJobs[job.id];
         if (S.readOnly) { return; }
+        // spec 20261212-1730-canvas-zorder-step-frame-fill D4: 作ったフレームはそのレイヤーの一番奥（正典 iconToFrame）。手前のアイコンから順に
+        // 変えると、変えたフレームどうしは元のアイコンの並びのまま（VPC の上に subnet）。1 歩の中身は正典 CanvasModel.iconsToFrames（spec
+        // 20261215-1541-mcp-canvas-write D1 — MCP の icon-to-frame も同じ関数。色は画像のいちばん多い色 — 選ぶ並びは頼んだときのまま）
         var made = change(function () {
-            // spec 20261212-1730-canvas-zorder-step-frame-fill D4: 作ったフレームはそのレイヤーの一番奥（正典 iconToFrame）。手前のアイコンから順に
-            // 変えると、変えたフレームどうしは元のアイコンの並びのまま（VPC の上に subnet）
-            var pos = {};
-            S.doc.items.forEach(function (it, i) { if (it) { pos[it.id] = i; } });
-            var ids = job.ids.slice().sort(function (a, b) { return (pos[b] === undefined ? -1 : pos[b]) - (pos[a] === undefined ? -1 : pos[a]); });
-            var done = ids.filter(function (id) {
-                var it = M.findItem(S.doc, id);
-                if (!M.isIconImage(it)) { return false; }
-                var hex = colors && typeof it.src === 'string' ? colors[it.src] : null;
-                return !!M.iconToFrame(S.doc, id, hex ? { color: hex } : null);
-            });
-            return job.ids.filter(function (id) { return done.indexOf(id) >= 0; });   // 選ぶ並びは頼んだときのまま
+            return M.iconsToFrames(S.doc, job.ids, function (it) { return colors && typeof it.src === 'string' ? colors[it.src] : null; });
         }) || [];
         if (made.length) { setSelection(made, []); }
     }
@@ -2689,11 +2664,11 @@
         change(function () { edges.forEach(function (e) { M.updateEdge(S.doc, e.id, { color: color || null }); }); });
     }
 
-    /** 選んだ矢印だけを消す（線のメニューの「削除」— 選んでいる item は消さない）。1 回の undo */
+    /** 選んだ矢印だけを消す（線のメニューの「削除」— 選んでいる item は消さない）。1 回の undo（正典 CanvasModel.removeSelection の線だけ — MCP の remove の edges と同じ） */
     function deleteSelectedEdges() {
         var eids = Object.keys(S.selectedEdges);
         if (!eids.length) { return; }
-        change(function () { M.removeEdges(S.doc, eids); });
+        change(function () { M.removeSelection(S.doc, [], eids); });
         setSelection(selectedIds(), []);
     }
 
@@ -2722,14 +2697,13 @@
     /**
      * 選んだ item と線を中のクリップボードに写す（消さない — 切り取りの削除は cut イベントの後: onCut）。選んだ線の、写さない item に
      * 付いた端はその場の点にする（spec 20261207-1140-canvas-lines — 正典 extractFragment）。両端とも選んだ item に付いた線のうち、
-     * 非表示・ロックのレイヤーの線は写さない（選べない・見えないものを貼り付けで今のレイヤーに出さない — spec 20261207-1141-canvas-layers D4 / D5）
+     * 非表示・ロックのレイヤーの線は写さない（選べない・見えないものを貼り付けで今のレイヤーに出さない — spec 20261207-1141-canvas-layers D4 / D5）。
+     * 断片は正典 CanvasModel.copyFragment（spec 20261215-1541-mcp-canvas-write D1 — MCP の copy も同じ関数）
      */
     function copySelection() {
         var ids = selectedIds(), eids = Object.keys(S.selectedEdges);
         if (!ids.length && !eids.length) { return null; }
-        var frag = M.extractFragment(S.doc, ids, eids);
-        var info = M.layerInfo(S.doc), edgeById = idMap(S.doc.edges);
-        frag.edges = frag.edges.filter(function (fe) { var e = edgeById[fe.id]; return !!e && canPick(info, e); });
+        var frag = M.copyFragment(S.doc, ids, eids);
         if (!frag.items.length && !frag.edges.length) { return null; }
         S.clipboard = { fragment: frag, text: CLIP_MARKER + JSON.stringify(frag), pasteCount: 0 };
         return S.clipboard;
@@ -2741,7 +2715,7 @@
         if (S.readOnly || (!hasItems && !hasEdges)) { return []; }
         S.clipboard = S.clipboard || { fragment: fragment, pasteCount: 0 };
         S.clipboard.pasteCount = (S.clipboard.pasteCount || 0) + 1;
-        var off = 20 * S.clipboard.pasteCount;
+        var off = M.PASTE_OFFSET * S.clipboard.pasteCount;   // 20 × 貼った回数（MCP の copy の既定のずらしも同じ — 正典 PASTE_OFFSET）
         var pasted = {};
         var ids = change(function () { return M.pasteFragment(S.doc, fragment, off, off, pasted); }) || [];
         var eids = (pasted.edges || []).filter(function (id) { return !!M.findEdge(S.doc, id); });
@@ -3026,17 +3000,12 @@
     }
 
     /**
-     * 画像の item の大きさ（元の大きさ nw × nh から）: 大きい画像は長い辺を IMAGE_MAX_SIDE に、小さすぎる画像は長い辺を 64 にする
-     * （縦横比は保つ）。元の大きさが分からなければ（0）既定の大きさ。貼った画像（data）と画像のファイルのパスの共通
+     * 画像の item の大きさ（元の大きさ nw × nh — 読み込んだ画像の naturalWidth / naturalHeight から）: 正典 CanvasModel.imageItemSize（大きい画像は
+     * 長い辺を 480 に、小さすぎる画像は長い辺を 64 に — 縦横比は保つ。分からなければ既定の大きさ）。貼った画像（data）と画像のファイルのパスの共通。
+     * spec 20261215-1541-mcp-canvas-write D1: MCP の place も同じ関数（画像のファイルの頭から読んだ大きさを渡す）
      */
     function imageItemSize(nw, nh) {
-        var w = M.DEFAULTS.image.w, h = M.DEFAULTS.image.h;
-        if (nw > 0 && nh > 0) {
-            var side = Math.max(nw, nh);
-            var k = side > IMAGE_MAX_SIDE ? IMAGE_MAX_SIDE / side : (side < 64 ? 64 / side : 1);
-            w = Math.max(8, Math.round(nw * k)); h = Math.max(8, Math.round(nh * k));
-        }
-        return { w: w, h: h };
+        return M.imageItemSize(nw, nh);
     }
 
     function sendImage(dataUrl, fileName, nw, nh, world, connect) {
@@ -3398,8 +3367,8 @@
             if (!from) { return null; }
             var pos = t.mode === 'dir' && t.dir ? placeInDirection(from, t.dir, w, h)
                 : { x: Math.round(t.world.x - w / 2), y: Math.round(t.world.y - h / 2) };
-            var it = M.addItem(S.doc, type, Object.assign({}, props, { x: pos.x, y: pos.y }));
-            snapActivation(it);   // D4: 実行中の箱は近くの生存線の点線に吸い付く
+            // 置くのは正典 CanvasModel.placeItem（D4: 実行中の箱は近くの生存線の点線に吸い付く — spec 20261215-1541-mcp-canvas-write D1）
+            var it = M.placeItem(S.doc, type, Object.assign({}, props, { x: pos.x, y: pos.y }), { snapTol: activationSnapTol() });
             M.addEdge(S.doc, from.id, it.id, lifelineAnchors(from, it, t.mode === 'drop' ? t.world : null));
             return it;
         });
@@ -4128,20 +4097,12 @@
      * 選んだ item・線をレイヤーへ移す（1 回の undo。item は移した先の一番手前へ・フレームは一番奥へ・もうそのレイヤーにあるものは
      * そのまま — 正典 moveToLayer）。両端とも移す item に付いた線も一緒に移す（範囲選択・Cmd+A は付いた線を選ばない — コピーの
      * extractFragment と同じ決まり。非表示・ロックのレイヤーの線は動かさない）。非表示・ロックのレイヤーへ移したものは選ばない
-     * （render の pruneSelection）
+     * （render の pruneSelection）。1 歩の中身は正典 CanvasModel.moveSelectionToLayer（spec 20261215-1541-mcp-canvas-write D1 — MCP の to-layer も同じ関数）
      */
     function moveSelectionToLayer(layerId) {
         var ids = selectedIds(), eids = Object.keys(S.selectedEdges);
         if (S.readOnly || (!ids.length && !eids.length) || typeof layerId !== 'string') { return; }
-        var moving = Object.create(null), picked = Object.create(null), info = M.layerInfo(S.doc);
-        ids.forEach(function (id) { moving[id] = true; });
-        eids.forEach(function (id) { picked[id] = true; });
-        S.doc.edges.forEach(function (e) {
-            if (!e || picked[e.id] || !canPick(info, e)) { return; }
-            var f = attachedId(e, 'from'), t = attachedId(e, 'to');
-            if (f && t && moving[f] && moving[t]) { eids.push(e.id); }
-        });
-        change(function () { M.moveToLayer(S.doc, ids, eids, layerId); });
+        change(function () { M.moveSelectionToLayer(S.doc, ids, eids, layerId); });
         renderSelectionClasses();
     }
 
@@ -5345,62 +5306,54 @@
     }
 
     /**
-     * レイヤーを変える操作（1 回の undo）: 暗黙の既定のレイヤーを先に 1 枚にしてから fn（そのとき今選んでいるレイヤーが暗黙の既定の
-     * レイヤーなら、その 1 枚にする）。読み取り専用では何もしない（null）
+     * レイヤーを変える操作（1 回の undo）: fn は正典 CanvasModel の一覧の操作（addLayerOnList・setLayerVisibleOnList・removeLayerOnList… — 暗黙の既定の
+     * レイヤーを先に 1 枚にしてから: layerListChange。そのとき今選んでいるレイヤーが暗黙の既定のレイヤーなら、その 1 枚にする。spec
+     * 20261215-1541-mcp-canvas-write D1 — MCP の add-layer / update-layer / remove-layer も同じ関数）。読み取り専用では何もしない（null）
      */
     function layerOp(fn) {
         if (S.readOnly) { return null; }
         if (S.editing) { commitEdit(); }
-        return change(function () {
-            var implicit = M.layerInfo(S.doc).list[0].implicit;
-            M.ensureLayers(S.doc, defaultLayerName(1));
-            if (implicit && (S.activeLayer === '' || S.activeLayer === null)) { S.activeLayer = S.doc.layers[0].id; }
-            return fn();
-        });
+        return change(fn);
     }
 
     /**
      * 今選んでいるレイヤーにする（新しく置くものの行き先 — D3。ファイルは変えない）。非表示・ロックのレイヤーをわざわざ選んだら、そのまま
-     * にする（置くときに表示・ロック解除に戻して知らせる — activeLayerIndex / 正典 adoptNewIntoLayer）
+     * にする（置くときに表示・ロック解除に戻して知らせる — activeLayerIndex / 正典 adoptNewIntoLayer）。正典 CanvasModel.chooseActiveLayer
+     * （MCP の op の layer も同じ関数）
      */
     function setActiveLayer(id) {
-        var x = infoLayer(M.layerInfo(S.doc), id);
-        if (!x) { return; }
-        S.activeLayer = x.layer.id;
-        S.activeLayerChosen = !!(x.layer.hidden || x.layer.locked);
+        if (!M.chooseActiveLayer(M.layerInfo(S.doc), S, id)) { return; }
         renderLayersPanel();
     }
 
-    /** レイヤーを足す（今選んでいるレイヤーのすぐ手前に「レイヤー n」— 足したレイヤーを選ぶ） */
+    /** レイヤーを足す（今選んでいるレイヤーのすぐ手前に「レイヤー n」— 足したレイヤーを選ぶ。正典 CanvasModel.addLayerOnList） */
     function addLayerFromPanel() {
-        var info = M.layerInfo(S.doc);
-        var name = nextLayerName(info), above = info.list[activeLayerIndex(info)].id;
-        layerOp(function () {
-            var l = M.addLayer(S.doc, { name: name, above: above, defaultName: defaultLayerName(1) });
-            S.activeLayer = l.id;
-            return l;
-        });
+        layerOp(function () { return M.addLayerOnList(S.doc, S, { template: layerNameTemplate() }); });
     }
 
     /**
      * 表示 / 非表示を切り替える（1 回の undo）。今選んでいるレイヤーを非表示にしたら、新しく置くものの行き先は表示でロックの無い
      * いちばん手前のレイヤーへ移る（activeLayerIndex — 隠したレイヤーを関係の無い置き方で表示に戻さない）。
-     * 読み取り専用（新しい版の canvas）では、ファイルを変えずにこの画面の中だけで切り替える（setViewLayerVisible — D4）
+     * 読み取り専用（新しい版の canvas）では、ファイルを変えずにこの画面の中だけで切り替える（setViewLayerVisible — D4）。
+     * 1 歩の中身は正典 CanvasModel.setLayerVisibleOnList（わざわざ選んだ印は、書いている文字を決める前に外す — releaseChosenLayer。今までの順）
      */
     function toggleLayerVisible(id) {
         var x = infoLayer(M.layerInfo(S.doc), id);
         if (!x) { return; }
         if (S.readOnly) { setViewLayerVisible(x.layer, x.layer.hidden); return; }
-        if (S.activeLayer === x.layer.id) { S.activeLayerChosen = false; }
-        layerOp(function () { M.setLayerVisible(S.doc, id, x.layer.hidden); });
+        M.releaseChosenLayer(S.doc, S, id);
+        layerOp(function () { return M.setLayerVisibleOnList(S.doc, S, id, x.layer.hidden, layerNameTemplate()); });
     }
 
-    /** ロックを切り替える（1 回の undo）。今選んでいるレイヤーをロックしたら、行き先は表示でロックの無いいちばん手前へ（toggleLayerVisible と同じ） */
+    /**
+     * ロックを切り替える（1 回の undo）。今選んでいるレイヤーをロックしたら、行き先は表示でロックの無いいちばん手前へ（toggleLayerVisible と同じ —
+     * 正典 CanvasModel.setLayerLockedOnList）
+     */
     function toggleLayerLocked(id) {
         var x = infoLayer(M.layerInfo(S.doc), id);
         if (!x) { return; }
-        if (S.activeLayer === x.layer.id) { S.activeLayerChosen = false; }
-        layerOp(function () { M.setLayerLocked(S.doc, id, !x.layer.locked); });
+        M.releaseChosenLayer(S.doc, S, id);
+        layerOp(function () { return M.setLayerLockedOnList(S.doc, S, id, !x.layer.locked, layerNameTemplate()); });
     }
 
     /**
@@ -5431,41 +5384,37 @@
     }
 
     /**
-     * レイヤーを消す（中身は 1 つ奥のレイヤーへ — 正典 removeLayer。1 枚だけなら消さない）。今選んでいたら中身の行き先を選ぶ。
-     * 消したら true（消せないときは何もしない — キーは外へ通す: onLayersPanelKey）
+     * レイヤーを消す（中身は 1 つ奥のレイヤーへ — 正典 removeLayer。1 枚だけなら消さない）。今選んでいたら中身の行き先を選ぶ（正典
+     * CanvasModel.removeLayerOnList — MCP の remove-layer も同じ関数）。消したら true（消せないときは何もしない — キーは外へ通す: onLayersPanelKey）
      */
     function deleteLayer(id) {
         var info = M.layerInfo(S.doc);
         if (S.readOnly || info.list.length < 2 || !infoLayer(info, id)) { return false; }
-        layerOp(function () {
-            var t = M.removeLayer(S.doc, id);
-            if (t && M.layerInfo(S.doc).index[S.activeLayer] === undefined) { S.activeLayer = t.id; S.activeLayerChosen = false; }
-            return t;
-        });
+        layerOp(function () { return M.removeLayerOnList(S.doc, S, id, layerNameTemplate()); });
         return true;
     }
 
     /**
      * 1 つ手前（delta = +1）/ 奥（-1）へ（Alt+↑↓）。focus は動かしたレイヤーの名前のまま（作り直した行 — renderLayersPanel）。
-     * 動かしたら true（いちばん上 / 下で動かせないときは何もしない — キーは外へ通す）
+     * 動かしたら true（いちばん上 / 下で動かせないときは何もしない — キーは外へ通す）。正典 CanvasModel.moveLayerOnList
      */
     function moveLayerBy(id, delta) {
         var info = M.layerInfo(S.doc), x = infoLayer(info, id);
         if (S.readOnly || !x) { return false; }
         var to = x.index + delta;
         if (to < 0 || to >= info.list.length) { return false; }
-        layerOp(function () { M.moveLayer(S.doc, id, to); });
+        layerOp(function () { return M.moveLayerOnList(S.doc, S, id, to, layerNameTemplate()); });
         return true;
     }
 
-    /** ドラッグで落とした所（gap = 一覧の行の間の位置 — 0 = いちばん上の行の上、n = いちばん下の行の下）へ並べ替える */
+    /** ドラッグで落とした所（gap = 一覧の行の間の位置 — 0 = いちばん上の行の上、n = いちばん下の行の下）へ並べ替える（正典 CanvasModel.moveLayerOnList） */
     function moveLayerToGap(id, gap) {
         var info = M.layerInfo(S.doc), x = infoLayer(info, id), n = info.list.length;
         if (!x) { return; }
         var cur = n - 1 - x.index;
         var pos = gap > cur ? gap - 1 : gap;
         var to = n - 1 - pos;
-        if (to !== x.index) { layerOp(function () { M.moveLayer(S.doc, id, to); }); }
+        if (to !== x.index) { layerOp(function () { return M.moveLayerOnList(S.doc, S, id, to, layerNameTemplate()); }); }
     }
 
     // 名前を変える（その場の入力欄 — Enter で決める・Esc でやめる・外へ focus が出たら決める。IME の変換中は何もしない）
@@ -5500,7 +5449,7 @@
         if (!r) { return; }
         endLayerRename(r);
         var name = String(r.input.value || '').trim();
-        if (name && name !== r.original) { layerOp(function () { M.renameLayer(S.doc, r.id, name); }); } else { renderLayersPanel(); }
+        if (name && name !== r.original) { layerOp(function () { return M.renameLayerOnList(S.doc, S, r.id, name, layerNameTemplate()); }); } else { renderLayersPanel(); }
     }
 
     function cancelLayerRename() {
@@ -6783,9 +6732,9 @@
         var llit = llh && !S.readOnly ? M.findItem(S.doc, llh.getAttribute('data-id')) : null;
         if (llit && M.isLifeline(llit)) {
             e.preventDefault();
-            S.drag = { mode: 'resize', dir: 's', id: llit.id, sx: e.clientX, sy: e.clientY,
-                orig: { x: llit.x, y: llit.y, w: llit.w, h: llit.h }, ends: M.lifelineEndOffsets(S.doc, llit.id), acts: lifelineActsToFollow(llit), before: snapshot(),
-                lineBase: M.captureLineEnds(S.doc) };   // spec 20261211-1333-canvas-line-to-line D3（線に付いた端 — 大きさを変えるたびにここから）
+            // 始めた所（付いた線の端の高さ・一緒に動く実行中の箱・線に付いた端 — spec 20261211-1333-canvas-line-to-line D3: 大きさを変えるたびに
+            // ここから）は正典 CanvasModel.beginResize（spec 20261215-1541-mcp-canvas-write D1 — 変える中身は resizeTo。MCP の resize も同じ関数）
+            S.drag = Object.assign({ mode: 'resize', dir: 's', sx: e.clientX, sy: e.clientY, before: snapshot() }, M.beginResize(S.doc, llit.id));
             capture(e);
             updateFloatPanel();
             return;
@@ -6796,13 +6745,9 @@
             var rit = M.findItem(S.doc, rid);
             if (rit) {
                 e.preventDefault();
-                var onLine = M.activationLifeline(S.doc, rit);
-                S.drag = { mode: 'resize', dir: rh.getAttribute('data-dir'), id: rid, sx: e.clientX, sy: e.clientY,
-                    orig: { x: rit.x, y: rit.y, w: rit.w, h: rit.h }, before: snapshot(), lineBase: M.captureLineEnds(S.doc),
-                    // 生存線は大きさを変えても付いた線の端を world の同じ高さに・付いている実行中の箱を点線の上に（spec 20261207-1142-canvas-shapes-uml D4）
-                    ends: M.isLifeline(rit) ? M.lifelineEndOffsets(S.doc, rid) : null, acts: M.isLifeline(rit) ? lifelineActsToFollow(rit) : null,
-                    // 点線に付いた実行中の箱は、大きさを変える間も真ん中を点線の上に（幅は左右に同じだけ — 生存線から外れない）
-                    lineOf: onLine ? onLine.id : null };
+                // 生存線は大きさを変えても付いた線の端を world の同じ高さに・付いている実行中の箱を点線の上に（spec 20261207-1142-canvas-shapes-uml D4）、
+                // 点線に付いた実行中の箱は、大きさを変える間も真ん中を点線の上に（幅は左右に同じだけ — 生存線から外れない）— 正典 beginResize / resizeTo
+                S.drag = Object.assign({ mode: 'resize', dir: rh.getAttribute('data-dir'), sx: e.clientX, sy: e.clientY, before: snapshot() }, M.beginResize(S.doc, rid));
                 capture(e);
                 updateFloatPanel();   // 大きさを変えている間は浮くパネルを隠す（round2 D14）
                 return;
@@ -6892,7 +6837,7 @@
 
     /**
      * item（id — 文字列）を押した（onPointerDown）: 選んで、動かす drag を始める（ドラッグのしきい値を越えたら選んだものを動かす — 選んだ
-     * フレームは中に収まっているものごと: movingIds。1 回の undo）。フレームの中の何も無い所を押したときも、そのフレームでここ（spec
+     * フレームは中に収まっているものごと: 正典 beginDragMove → movingItemIds。1 回の undo）。フレームの中の何も無い所を押したときも、そのフレームでここ（spec
      * 20261211-0014-canvas-frame-click-select D1 の改め — 図形と同じ）
      *  - Shift なし: 選んでいなければそれだけを選ぶ。選んでいれば選んだまま（両端とも item に付いた線の選択は外す・点の端を持つ線は選んだまま
      *    — 一緒に動かす: spec 20261207-1140-canvas-lines）
@@ -6925,96 +6870,30 @@
     }
 
     /**
-     * 動かす item: 選んだもの + 選んだフレームの中に収まっているもの（非表示・ロックのレイヤーのものはフレームと一緒にも動かさない —
-     * spec 20261207-1141-canvas-layers D4 / D5）。spec 20261207-1142-canvas-shapes-uml D4: 生存線は点線の上の実行中の箱と一緒に動く（線の端は
-     * 付く位置のまま付いていく）。正典 CanvasModel.movingItemIds（spec 20261215-1541-mcp-canvas-write D1 — MCP の fractal_canvas の move も同じ）
+     * 実行中の箱を生存線の点線に吸い付ける近さ（world px — 画面で ACTIVATION_SNAP_PX 以内: 倍率で割る）。吸い付け方は正典
+     * CanvasModel.snapActivation（D4 — 非表示・ロックのレイヤーの生存線には付けない。箱は点線の上に描く: 同じレイヤーで生存線より奥にあれば
+     * 手前へ出す。別のレイヤーの生存線の下の箱は itemElAt が当たったものにする）。置く（placeItem）・動かすドラッグ（dragMoveTo）に渡す
      */
-    function movingIds() {
-        return M.movingItemIds(S.doc, selectedIds());
-    }
-
-    /**
-     * 生存線 l と一緒に動く実行中の箱（点線に付いているもの — 正典 CanvasModel.lifelineActivationIds。非表示・ロックのレイヤーのものは
-     * 動かさない — フレームの中身と同じ）。動かす（movingIds）・大きさを変える（点線の x が動いても付いたまま — resizeLifeline）
-     */
-    function lifelineActsToFollow(l) {
-        return pickableIds(M.lifelineActivationIds(S.doc, l.id), false);
-    }
-
-    /**
-     * 実行中の箱 it を、近くの生存線の点線（画面で ACTIVATION_SNAP_PX 以内 — 正典 CanvasModel.lifelineSnap）に吸い付ける（D4）。
-     * 非表示・ロックのレイヤーの生存線には付けない。箱は点線の上に描く: 同じレイヤーで生存線より奥にあれば手前へ出す（呼ぶ側と同じ
-     * 1 回の undo — 点線の当たる所が箱を覆わない。別のレイヤーの生存線の下の箱は itemElAt が当たったものにする）。変えたら true
-     */
-    function snapActivation(it) {
-        if (!M.isActivation(it)) { return false; }
-        var info = M.layerInfo(S.doc);
-        var sn = M.lifelineSnap(S.doc, it, ACTIVATION_SNAP_PX / S.view.scale, { canUse: function (l) { return canPick(info, l); } });
-        if (!sn) { return false; }
-        var changed = false;
-        if (sn.x !== it.x) { M.updateItem(S.doc, it.id, { x: sn.x }); changed = true; }
-        if (M.layerIndexOf(info, it) === M.layerIndexOf(info, sn.lifeline) && S.doc.items.indexOf(it) < S.doc.items.indexOf(sn.lifeline)) {
-            M.bringToFront(S.doc, [it.id]);
-            changed = true;
-        }
-        return changed;
-    }
-
-    /**
-     * 動かす線（spec 20261207-1140-canvas-lines）: 選んだ線のうち点の端を持つもの + 選んだフレームの中に全体が収まっている自由な線
-     * （非表示・ロックのレイヤーの線は入れない — movingIds と同じ）。動くのは点の端だけ（付いた端は item に付いたまま — item と一緒に動く）。
-     * 正典 CanvasModel.movingEdgeIds（spec 20261215-1541-mcp-canvas-write D1）
-     */
-    function movingEdgeIds() {
-        return M.movingEdgeIds(S.doc, selectedIds(), Object.keys(S.selectedEdges));
+    function activationSnapTol() {
+        return ACTIVATION_SNAP_PX / S.view.scale;
     }
 
     /**
      * 動かす drag を始める（item・線の点の端は押した時の位置から — 線の点は edgeBase。1 回の undo は動かし終えたとき — finishDirectChange）。
      * extra: primary = 押した item（Shift で線をまっすぐにそろえる item — spec 20261208-1204-canvas-shift-straighten D1）、clickEdge・
-     * shiftOff / shiftOffEdge = 動かさずに離したときの選び方（onPointerUp）
+     * shiftOff / shiftOffEdge = 動かさずに離したときの選び方（onPointerUp）。動かすもの・始めた所は正典 CanvasModel.beginDragMove（spec
+     * 20261215-1541-mcp-canvas-write D1 — 動かす中身は dragMoveTo。MCP の move は矢印キーと同じ moveSelection）: 動かす item は選んだもの + 選んだ
+     * フレームの中に収まっているもの（非表示・ロックのレイヤーのものはフレームと一緒にも動かさない — spec 20261207-1141-canvas-layers D4 / D5）・
+     * 生存線は点線の上の実行中の箱と一緒に（spec 20261207-1142-canvas-shapes-uml D4 — 線の端は付く位置のまま付いていく）、動かす線は選んだ線の
+     * うち点の端を持つもの + 選んだフレームの中の自由な線（spec 20261207-1140-canvas-lines — 動くのは点の端だけ）、実行中の箱 1 つだけなら snapAct
      */
     function startMoveDrag(e, extra) {
         S.drag = Object.assign({
-            mode: 'move', sx: e.clientX, sy: e.clientY, started: false, ids: movingIds(), edgeIds: movingEdgeIds(), orig: {}, applied: { dx: 0, dy: 0 },
+            mode: 'move', sx: e.clientX, sy: e.clientY, started: false,
             primary: null, links: null, lockAxis: null,
             // Shift で押した: 押した手の揺れ（Shift+クリック）をドラッグにしない（SHIFT_DRAG_THRESHOLD — spec 20261208-1204-canvas-shift-straighten D4）
             threshold: e.shiftKey ? SHIFT_DRAG_THRESHOLD : DRAG_THRESHOLD
-        }, extra || {});
-        S.drag.ids.forEach(function (mid) {
-            var m = M.findItem(S.doc, mid);
-            if (m) { S.drag.orig[mid] = { x: m.x, y: m.y }; }
-        });
-        S.drag.edgeBase = edgePointBase(S.drag.edgeIds);
-        // 実行中の箱 1 つだけを動かす: 近くの生存線の点線に吸い付く（spec 20261207-1142-canvas-shapes-uml D4 — onPointerMove）
-        var only = S.drag.ids.length === 1 ? M.findItem(S.doc, S.drag.ids[0]) : null;
-        S.drag.snapAct = M.isActivation(only) ? only.id : null;
-    }
-
-    /**
-     * spec 20261211-1333-canvas-line-to-line D4: 動かす線（ids）の線に付いた端の滑り（正典 CanvasModel.settleLineEnds の slide — 付いた端を、
-     * 動かし始めた所 + (dx, dy) にいちばん近い相手の線の上へ。線に付いた端の無い線は settleLineEnds が数えない）
-     */
-    function slideOf(ids, dx, dy) {
-        if (!ids || !ids.length) { return null; }
-        var out = {};
-        ids.forEach(function (id) { out[id] = { dx: dx, dy: dy }; });
-        return out;
-    }
-
-    /** 線（ids）の点の端の今の位置（{ 線の id: { from?, to? } } — CanvasModel.moveEdges の base: 置き直しても端数が積もらない） */
-    function edgePointBase(ids) {
-        var base = {};
-        (ids || []).forEach(function (id) {
-            var e = M.findEdge(S.doc, id);
-            if (!e) { return; }
-            var b = {};
-            ['from', 'to'].forEach(function (w) {
-                if (M.isPointEnd(e, w)) { b[w] = { x: Number(e[w + 'Point'].x), y: Number(e[w + 'Point'].y) }; }
-            });
-            base[id] = b;
-        });
-        return base;
+        }, M.beginDragMove(S.doc, selectedIds(), Object.keys(S.selectedEdges)), extra || {});
     }
 
     // ── Shift でまっすぐにする（spec 20261208-1204-canvas-shift-straighten）──
@@ -7348,25 +7227,16 @@
             } else {
                 d.lockAxis = null;
             }
-            var moved = {};
-            d.ids.forEach(function (id) {
-                var o = d.orig[id];
-                if (o) { M.updateItem(S.doc, id, { x: o.x + dx, y: o.y + dy }); moved[id] = true; }
-            });
+            // 正典 CanvasModel.dragMoveTo（spec 20261215-1541-mcp-canvas-write D1）: item は押した時の位置から、実行中の箱 1 つだけなら点線に吸い付く
+            // （D4 — 離した所がそのまま置く所）。線の点の端（spec 20261207-1140-canvas-lines: 線ごと動かす）も押した時の位置から（Shift で吸い付けた
+            // 端数の分も積もらない）。spec 20261211-1333-canvas-line-to-line: 動かした線の線に付いた端は相手の線に沿って滑り（D4）、ほかの線に付いた端は
+            // 相手の線の両端の動きで決め直す（D3）— どちらも動かし始めたときから
+            var moved = M.dragMoveTo(S.doc, d, dx, dy, { snapTol: activationSnapTol() });
             if (d.snapAct) {
-                snapActivation(M.findItem(S.doc, d.snapAct));   // D4: 点線に吸い付く（離した所がそのまま置く所）
                 // 生存線の点線に吸い付いて横へずれたら、縦にそろえた補助線は出さない（そろっていない）
                 var sa = guides && guides.x !== null ? M.findItem(S.doc, d.snapAct) : null;
                 if (sa && d.orig[sa.id] && sa.x !== d.orig[sa.id].x + dx) { guides.x = null; }
             }
-            // 線の点の端（spec 20261207-1140-canvas-lines: 線ごと動かす）— 押した時の位置から（Shift で吸い付けた端数の分も積もらない）
-            if (d.edgeIds && d.edgeIds.length && (dx !== d.applied.dx || dy !== d.applied.dy)) {
-                M.moveEdges(S.doc, d.edgeIds, dx, dy, d.edgeBase);
-                d.applied = { dx: dx, dy: dy };
-            }
-            // spec 20261211-1333-canvas-line-to-line: 動かした線の線に付いた端は相手の線に沿って滑り（D4）、ほかの線に付いた端は相手の線の
-            // 両端の動きで決め直す（D3）— どちらも動かし始めたときから
-            if (d.lineBase) { M.settleLineEnds(S.doc, d.lineBase, { restart: true, slide: slideOf(d.edgeIds, dx, dy) }); }
             renderPositions(moved);
             showSnapGuides(guides);
         } else if (d.mode === 'resize') {
@@ -7379,24 +7249,13 @@
             if (d.dir.indexOf('w') >= 0) { w = Math.max(MINW, o2.w - rdx); x = o2.x + o2.w - w; }
             if (d.dir.indexOf('n') >= 0) { h = Math.max(MINH, o2.h - rdy); y = o2.y + o2.h - h; }
             var one = {}; one[d.id] = true;
-            if (d.ends) {
-                // 生存線（D4）: 点線の長さは 40〜20000px（上の端を動かすときは下の端をそのまま）。付いた線の端は world の同じ高さ、
-                // 付いている実行中の箱は新しい点線の上（幅を変えて点線の x が動いても付いたまま）
-                var ch = M.clampLifelineHeight(Math.round(h));
-                if (d.dir.indexOf('n') >= 0) { y = o2.y + o2.h - ch; }
-                M.resizeLifeline(S.doc, d.id, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: ch }, d.ends, d.acts || []);
-                (d.acts || []).forEach(function (aid) { one[aid] = true; });
-            } else if (d.lineOf && M.findItem(S.doc, d.lineOf)) {
-                // 点線に付いた実行中の箱（D4）: 真ん中の x は点線のまま（幅は左右に同じだけ変わる — 横にぶれても生存線から外れない。
-                // 幅が変わらない間は x も元のまま — 奇数の幅の丸めで 1px 跳ねない）
-                var line = M.findItem(S.doc, d.lineOf), aw = Math.round(w);
-                var ax = aw === o2.w ? o2.x : Math.round(line.x + line.w / 2 - aw / 2);
-                M.updateItem(S.doc, d.id, { x: ax, y: Math.round(y), w: aw, h: Math.round(h) });
-            } else {
-                M.updateItem(S.doc, d.id, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
-            }
-            // spec 20261211-1333-canvas-line-to-line D3: 大きさを変えた item に付いた線の端が動いた — その線に付いた端を決め直す（変え始めたときから）
-            if (d.lineBase) { M.settleLineEnds(S.doc, d.lineBase, { restart: true }); }
+            // 正典 CanvasModel.resizeTo（spec 20261215-1541-mcp-canvas-write D1 — MCP の resize も同じ関数）: 生存線（D4）は点線の長さを 40〜20000px に
+            // （上の端を動かすときは下の端をそのまま — keepBottom）、付いた線の端は world の同じ高さ・付いている実行中の箱は新しい点線の上（幅を変えて
+            // 点線の x が動いても付いたまま）。点線に付いた実行中の箱（D4）は真ん中の x を点線のまま（幅は左右に同じだけ — 横にぶれても生存線から
+            // 外れない。幅が変わらない間は x も元のまま）。spec 20261211-1333-canvas-line-to-line D3: 大きさを変えた item に付いた線の端が動いた — その線に
+            // 付いた端を決め直す（変え始めたときから）
+            M.resizeTo(S.doc, d, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) }, { keepBottom: d.dir.indexOf('n') >= 0 });
+            if (d.ends) { (d.acts || []).forEach(function (aid) { one[aid] = true; }); }
             renderPositions(one);
         } else if (d.mode === 'connect') {
             var from = M.findItem(S.doc, d.from);
@@ -8066,37 +7925,33 @@
     /**
      * 矢印キーで動かす（round2 D7）。押し続け（keydown の repeat）は最初の 1 回の undo にまとめる — 同じキー・同じ選択（sel）で、最初の 1 回が
      * 今も最後の 1 歩（undo の一番上がそのときの中身）のときだけ。それ以外（押し直し・間にほかの変更）は新しい 1 歩。
-     * 動かすのはポインタで動かすのと同じく、選んだもの + 選んだフレームに収まっているもの（movingIds）。押し続けの間は最初の keydown で
+     * 動かすのはポインタで動かすのと同じく、選んだもの + 選んだフレームに収まっているもの（正典 moveSelection → movingItemIds）。押し続けの間は最初の keydown で
      * 決めたものだけ（動いたフレームに入った item を巻き込まない — ポインタの移動も押した時に決める）
      */
     function moveByKey(sel, dx, dy, key, repeat) {
         var sig = sel.slice().sort().join('\u0000') + '\u0001' + Object.keys(S.selectedEdges).sort().join('\u0000');
         var km = S.keyMove;
         if (repeat && km && km.key === key && km.sig === sig && km.top !== null && undoTop() === km.top) {
-            M.moveItems(S.doc, km.ids, dx, dy);
-            if (km.edgeIds.length) { M.moveEdges(S.doc, km.edgeIds, dx, dy); }
-            km.total = { dx: km.total.dx + dx, dy: km.total.dy + dy };
-            // spec 20261211-1333-canvas-line-to-line D3 / D4: 押し続けも最初の keydown から決め直す（1 回の undo と同じ — 積もらない）。
-            // 線に付いた端の点も今の位置に書き直す（離したときの snapshot が無い — 中身の点を保存まで古いままにしない: 2026-12-11 レビュー）
-            if (km.lineBase) { M.settleLineEnds(S.doc, km.lineBase, { restart: true, points: true, slide: slideOf(km.edgeIds, km.total.dx, km.total.dy) }); }
+            // 正典 CanvasModel.moveBy（spec 20261215-1541-mcp-canvas-write D1）: spec 20261211-1333-canvas-line-to-line D3 / D4: 押し続けも最初の keydown から
+            // 決め直す（1 回の undo と同じ — 積もらない）。線に付いた端の点も今の位置に書き直す（離したときの snapshot が無い — 中身の点を保存まで古い
+            // ままにしない: 2026-12-11 レビュー）
+            M.moveBy(S.doc, km.move, dx, dy);
             render();
             scheduleSave();
             return;
         }
-        var ids = movingIds(), edgeIds = movingEdgeIds();
         var before = snapshot();
-        var lineBase = M.captureLineEnds(S.doc);
-        M.moveItems(S.doc, ids, dx, dy);
-        if (edgeIds.length) { M.moveEdges(S.doc, edgeIds, dx, dy); }   // 線の点の端（付いた端は item と一緒に）
-        // spec 20261211-1333-canvas-line-to-line: 動かした線の線に付いた端は相手の線に沿って滑り（D4）、ほかは相手の線の両端の動きで（D3）
-        if (lineBase) { M.settleLineEnds(S.doc, lineBase, { restart: true, points: true, slide: slideOf(edgeIds, dx, dy) }); }
+        // 正典 CanvasModel.moveSelection（MCP の move も同じ関数）: 動かすもの（movingItemIds / movingEdgeIds — 選んだフレームの中身・生存線の実行中の箱）を
+        // 動かし、線の点の端も（付いた端は item と一緒に）。spec 20261211-1333-canvas-line-to-line: 動かした線の線に付いた端は相手の線に沿って滑り（D4）、
+        // ほかは相手の線の両端の動きで（D3）
+        var mv = M.moveSelection(S.doc, sel, Object.keys(S.selectedEdges), dx, dy);
         // 何も変わらなかった（両端とも線に付いた線を、相手の線の向きと直角に — 縦の線どうしの間のメッセージを → など）: undo を積まない
         // （何も起きない undo を作らない — finishDirectChange と同じ。2026-12-11 レビュー）
         if (snapshot() === before) { S.keyMove = null; render(); return; }
         pushUndo(before);
         render();
         scheduleSave();
-        S.keyMove = { key: key, sig: sig, top: before, ids: ids, edgeIds: edgeIds, lineBase: lineBase, total: { dx: dx, dy: dy } };
+        S.keyMove = { key: key, sig: sig, top: before, move: mv };
     }
 
     /**

@@ -871,6 +871,341 @@ export function imageKindOf(b: Buffer): string | null {
     return head.startsWith('<') && /<svg[\s>]/i.test(head) ? 'svg' : null;
 }
 
+// ── 画像の元の大きさ（spec 20261215-1541-mcp-canvas-write D1 の 2026-12-15 の改め — MCP の place の画像の大きさ）──
+//   画面（webview）は貼った・置いた画像を読み込んで naturalWidth / naturalHeight を正典 CanvasModel.imageItemSize に渡す。MCP の fractal_canvas は
+//   画像を描けないので、ファイルの頭から同じ値（Chromium の naturalWidth / naturalHeight — 2026-12-15 に Chromium で確かめた決め方）を読み、同じ関数に
+//   渡す（canvas-mcp-write.spec.ts の MCW-AC-1 が、同じファイルを本物の画面で読んだ値と比べる）
+
+/** Chromium が SVG の長さを丸めずに持てる上限（これより大きい width / height は上限になる — 2026-12-15 に確かめた値） */
+const SVG_MAX_LENGTH = 33554428;
+/** SVG の名前空間（一番外の要素の名前空間がこれでなければ Chromium は SVG として描かない — onerror） */
+const SVG_NS = 'http://www.w3.org/2000/svg';
+/** 大きさの決まらない SVG の既定の大きさ（CSS の既定の object の大きさ — 300 × 150） */
+const SVG_DEFAULT_SIZE = { w: 300, h: 150 };
+
+/**
+ * 画像の元の大きさ（px）— 画面が読み込んだ画像の naturalWidth / naturalHeight と同じ決め方（Chromium）。中身は描かず、ファイルの頭を読む:
+ *  - PNG: IHDR。最初の IDAT より前の eXIf の向き 5〜8 は縦横を入れ替える
+ *  - JPEG: SOS より前の最初の SOFn。SOS より前の最初の Exif（APP1）の IFD0 の向き（SHORT 1 つ）が 5〜8 なら入れ替える（その Exif に向きが
+ *    無ければ入れ替えない — 次の Exif は見ない）。解像度（dpi）では変えない
+ *  - GIF: 論理画面と最初の画像（左上 + 大きさ）の大きい方
+ *  - WebP: VP8X の canvas・VP8 のフレーム・VP8L の大きさ（Exif の向きは使わない）
+ *  - SVG: 整形式の XML の一番外の svg 要素（SVG の名前空間）の width / height（CSS の長さ — 単位なし・px・in・cm・mm・Q・pt・pc・em / rem（16px、
+ *    font-size の px があればそれ）。% と形の違う値は無いのと同じ、vw などの画面の大きさの単位は 0、負は 0）と viewBox の縦横比
+ *    （preserveAspectRatio="none" なら縦横比なし — 幅と高さの両方が無ければ 300 × 150）。足りない所は既定の大きさ 300 × 150 から（CSS の既定の
+ *    大きさの決め方 — 縦横比があれば、無い方を縦横比から・両方無ければ 300 × 150 に収まる大きさ）。四捨五入
+ * 読めない（ほかの形・壊れた・閉じていない・整形式でない SVG・文字の形で決まる単位 ex / ch / lh / cap・calc()・DTD の実体）は null（呼ぶ側は
+ * 既定の大きさ — imageItemSize(0, 0) = 240 × 180。画面も読めない画像は既定の大きさ）。0 を含む大きさも返す（imageItemSize が既定の大きさにする）
+ */
+export function imageNaturalSize(b: Buffer): { w: number; h: number } | null {
+    try {
+        const kind = imageKindOf(b);
+        if (kind === 'png') { return pngNaturalSize(b); }
+        if (kind === 'jpeg') { return jpegNaturalSize(b); }
+        if (kind === 'gif') { return gifNaturalSize(b); }
+        if (kind === 'webp') { return webpNaturalSize(b); }
+        if (kind === 'svg') { return svgNaturalSize(b); }
+    } catch {
+        return null;
+    }
+    return null;
+}
+
+/** 縦横を入れ替える Exif の向き（5〜8 — 90° 回す・裏返して回す） */
+function swapsAxes(orientation: number): boolean { return orientation >= 5 && orientation <= 8; }
+
+/** TIFF（Exif の中身）の IFD0 の向き（0x0112 — 型 SHORT・数 1 のものだけ。1〜8 のほかは 1）。無い・読めないは 1 */
+function exifOrientation(t: Buffer): number {
+    if (t.length < 8) { return 1; }
+    const order = t.toString('latin1', 0, 2);
+    if (order !== 'II' && order !== 'MM') { return 1; }
+    const le = order === 'II';
+    const u16 = (o: number) => (le ? t.readUInt16LE(o) : t.readUInt16BE(o));
+    const u32 = (o: number) => (le ? t.readUInt32LE(o) : t.readUInt32BE(o));
+    if (u16(2) !== 42) { return 1; }
+    const ifd = u32(4);
+    if (ifd + 2 > t.length) { return 1; }
+    const n = u16(ifd);
+    for (let i = 0; i < n; i++) {
+        const e = ifd + 2 + i * 12;
+        if (e + 12 > t.length) { break; }
+        if (u16(e) === 0x0112 && u16(e + 2) === 3 && u32(e + 4) === 1) {
+            const v = u16(e + 8);
+            return v >= 1 && v <= 8 ? v : 1;
+        }
+    }
+    return 1;
+}
+
+function pngNaturalSize(b: Buffer): { w: number; h: number } | null {
+    if (b.length < 24 || b.toString('latin1', 12, 16) !== 'IHDR') { return null; }
+    const w = b.readUInt32BE(16), h = b.readUInt32BE(20);
+    if (!w || !h) { return null; }
+    let orientation = 1;
+    for (let p = 8; p + 8 <= b.length;) {
+        const len = b.readUInt32BE(p), type = b.toString('latin1', p + 4, p + 8);
+        if (type === 'IDAT' || p + 12 + len > b.length) { break; }
+        if (type === 'eXIf') { orientation = exifOrientation(b.subarray(p + 8, p + 8 + len)); break; }
+        p += 12 + len;
+    }
+    return swapsAxes(orientation) ? { w: h, h: w } : { w, h };
+}
+
+function jpegNaturalSize(b: Buffer): { w: number; h: number } | null {
+    let size: { w: number; h: number } | null = null, orientation = 0;   // 0 = Exif をまだ見ていない
+    let p = 2;
+    while (p + 4 <= b.length) {
+        if (b[p] !== 0xff) { return null; }
+        const m = b[p + 1];
+        if (m === 0xff) { p++; continue; }   // 埋める 0xff
+        if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { p += 2; continue; }   // 長さの無い印
+        if (m === 0xda || m === 0xd9) { break; }   // SOS（この後は画素）・EOI
+        const len = b.readUInt16BE(p + 2);
+        if (len < 2 || p + 2 + len > b.length) { return null; }
+        const seg = b.subarray(p + 4, p + 2 + len);
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+            if (!size && seg.length >= 5) { size = { w: seg.readUInt16BE(3), h: seg.readUInt16BE(1) }; }
+        } else if (m === 0xe1 && orientation === 0 && seg.length >= 6 && seg.toString('latin1', 0, 6) === 'Exif\0\0') {
+            orientation = exifOrientation(seg.subarray(6));
+        }
+        p += 2 + len;
+    }
+    if (!size || !size.w || !size.h) { return null; }
+    return swapsAxes(orientation) ? { w: size.h, h: size.w } : size;
+}
+
+function gifNaturalSize(b: Buffer): { w: number; h: number } | null {
+    if (b.length < 13) { return null; }
+    const sw = b.readUInt16LE(6), sh = b.readUInt16LE(8), flags = b[10];
+    let p = 13 + ((flags & 0x80) ? 3 * (1 << ((flags & 7) + 1)) : 0);
+    while (p < b.length) {
+        const c = b[p];
+        if (c === 0x2c) {   // 最初の画像（左上・大きさ）
+            if (p + 9 > b.length) { return null; }
+            const w = Math.max(sw, b.readUInt16LE(p + 1) + b.readUInt16LE(p + 5)), h = Math.max(sh, b.readUInt16LE(p + 3) + b.readUInt16LE(p + 7));
+            return w && h ? { w, h } : null;
+        }
+        if (c !== 0x21) { return null; }   // 画像の前の終わり・壊れた並び
+        p += 2;   // 拡張の印と種類 → 区切りのブロック（長さ 0 で終わる）
+        for (;;) {
+            if (p >= b.length) { return null; }
+            const n = b[p];
+            p += 1 + n;
+            if (n === 0) { break; }
+        }
+    }
+    return null;
+}
+
+function webpNaturalSize(b: Buffer): { w: number; h: number } | null {
+    if (b.length < 30) { return null; }
+    const type = b.toString('latin1', 12, 16);
+    if (type === 'VP8X') { return { w: b.readUIntLE(24, 3) + 1, h: b.readUIntLE(27, 3) + 1 }; }
+    if (type === 'VP8 ') {
+        if (b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) { return null; }
+        const w = b.readUInt16LE(26) & 0x3fff, h = b.readUInt16LE(28) & 0x3fff;
+        return w && h ? { w, h } : null;
+    }
+    if (type === 'VP8L') {
+        if (b[20] !== 0x2f) { return null; }
+        const bits = b.readUInt32LE(21);
+        return { w: (bits & 0x3fff) + 1, h: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+    return null;
+}
+
+// SVG（XML）を読む — 整形式でない（Chromium が onerror にする）ものは null
+
+const XML_WS = ' \t\r\n';
+const SVG_NUMBER = /[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?/y;
+
+/** 文字・属性の値の & が、決まった実体（lt gt amp quot apos）か文字参照だけか（DTD の実体は読まない — false） */
+function xmlRefsOk(s: string): boolean {
+    for (let i = s.indexOf('&'); i >= 0; i = s.indexOf('&', i + 1)) {
+        if (!/^&(?:lt|gt|amp|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);/.test(s.slice(i, i + 40))) { return false; }
+    }
+    return true;
+}
+
+/** 属性の値の参照を文字に・空白（タブ・改行）を空白に（XML の属性の値の正規化） */
+function xmlAttrValue(raw: string): string {
+    return raw.replace(/&(lt|gt|amp|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);/g, (_m, r: string) => {
+        if (r[0] === '#') { return String.fromCodePoint(r[1] === 'x' ? parseInt(r.slice(2), 16) : parseInt(r.slice(1), 10)); }
+        return ({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" } as Record<string, string>)[r];
+    }).replace(/[\t\r\n]/g, ' ');
+}
+
+/** s の p の開きタグ（`<名前 属性…>` / `/>`）を読む。読めなければ null。end = タグの次の位置 */
+function xmlStartTag(s: string, p: number): { name: string; attrs: Map<string, string>; end: number; empty: boolean } | null {
+    const nm = /[^\s/>=<]+/y;
+    nm.lastIndex = p + 1;
+    const n = nm.exec(s);
+    if (!n) { return null; }
+    let q = nm.lastIndex;
+    const attrs = new Map<string, string>();
+    for (;;) {
+        const before = q;
+        while (q < s.length && XML_WS.includes(s[q])) { q++; }
+        if (q >= s.length) { return null; }
+        if (s[q] === '>') { return { name: n[0], attrs, end: q + 1, empty: false }; }
+        if (s.startsWith('/>', q)) { return { name: n[0], attrs, end: q + 2, empty: true }; }
+        if (q === before) { return null; }   // 属性の前には空白が要る
+        const an = /[^\s=/>"'<]+/y;
+        an.lastIndex = q;
+        const a = an.exec(s);
+        if (!a) { return null; }
+        q = an.lastIndex;
+        while (q < s.length && XML_WS.includes(s[q])) { q++; }
+        if (s[q] !== '=') { return null; }
+        q++;
+        while (q < s.length && XML_WS.includes(s[q])) { q++; }
+        const quote = s[q];
+        if (quote !== '"' && quote !== "'") { return null; }
+        const close = s.indexOf(quote, q + 1);
+        if (close < 0) { return null; }
+        const raw = s.slice(q + 1, close);
+        if (raw.includes('<') || !xmlRefsOk(raw) || attrs.has(a[0])) { return null; }
+        attrs.set(a[0], xmlAttrValue(raw));
+        q = close + 1;
+    }
+}
+
+/** DOCTYPE（中の [ ] と引用の文字も）の次の位置。閉じていなければ -1 */
+function xmlSkipDoctype(s: string, p: number): number {
+    let depth = 0;
+    for (let q = p + 9; q < s.length; q++) {
+        const c = s[q];
+        if (c === '"' || c === "'") { const e = s.indexOf(c, q + 1); if (e < 0) { return -1; } q = e; continue; }
+        if (c === '[') { depth++; } else if (c === ']') { depth--; } else if (c === '>' && depth <= 0) { return q + 1; }
+    }
+    return -1;
+}
+
+/** SVG の文字を最後まで読み、整形式なら一番外の要素（名前・属性）。DTD の内側の宣言があれば internalSubset */
+function xmlRoot(s: string): { name: string; attrs: Map<string, string>; internalSubset: boolean } | null {
+    let p = 0, root: { name: string; attrs: Map<string, string>; internalSubset: boolean } | null = null, subset = false;
+    const stack: string[] = [];
+    while (p < s.length) {
+        const lt = s.indexOf('<', p);
+        const text = s.slice(p, lt < 0 ? s.length : lt);
+        if (text && (stack.length ? !xmlRefsOk(text) && !subset : /[^ \t\r\n]/.test(text))) { return null; }
+        if (lt < 0) { break; }
+        p = lt;
+        if (s.startsWith('<!--', p)) { const e = s.indexOf('-->', p + 4); if (e < 0) { return null; } p = e + 3; continue; }
+        if (s.startsWith('<?', p)) { const e = s.indexOf('?>', p + 2); if (e < 0) { return null; } p = e + 2; continue; }
+        if (s.startsWith('<![CDATA[', p)) {
+            const e = s.indexOf(']]>', p + 9);
+            if (!stack.length || e < 0) { return null; }
+            p = e + 3;
+            continue;
+        }
+        if (s.startsWith('<!DOCTYPE', p)) {
+            if (root) { return null; }
+            const e = xmlSkipDoctype(s, p);
+            if (e < 0) { return null; }
+            subset = s.slice(p, e).includes('[');
+            p = e;
+            continue;
+        }
+        if (s.startsWith('</', p)) {
+            const m = /<\/([^\s/>=<]+)[ \t\r\n]*>/y;
+            m.lastIndex = p;
+            const r = m.exec(s);
+            if (!r || stack.pop() !== r[1]) { return null; }
+            p = m.lastIndex;
+            continue;
+        }
+        const t = xmlStartTag(s, p);
+        if (!t || (!stack.length && root)) { return null; }   // 一番外の要素は 1 つ
+        if (!root) { root = { name: t.name, attrs: t.attrs, internalSubset: subset }; }
+        if (!t.empty) { stack.push(t.name); }
+        p = t.end;
+    }
+    return root && !stack.length ? root : null;
+}
+
+/**
+ * SVG の width / height の CSS の長さ → px（'auto' = 無いのと同じ — 無い・% ・形の違う値）。負は 0・上限は SVG_MAX_LENGTH。読めない単位
+ * （文字の形で決まる ex・ch・lh・cap… / calc() — Chromium は描く文字で決める）は null。fontPx = em / rem の 1（null = 分からない）
+ */
+function svgLength(v: string | undefined, fontPx: number | null): number | 'auto' | null {
+    if (v === undefined) { return 'auto'; }
+    const t = v.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+    if (/^calc\(/i.test(t)) { return null; }
+    const m = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)(%|[a-zA-Z]+)?$/.exec(t);
+    if (!m) { return 'auto'; }
+    const u = (m[2] || '').toLowerCase();
+    const abs: Record<string, number> = { '': 1, px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, pt: 96 / 72, pc: 16 };
+    let k: number;
+    if (u === '%') { return 'auto'; }
+    if (abs[u] !== undefined) { k = abs[u]; }
+    else if (u === 'em' || u === 'rem') { if (fontPx === null) { return null; } k = fontPx; }
+    else if (/^(?:[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max))$/.test(u)) { return 0; }   // 画面の大きさの単位（画像の中では 0）
+    else if (/^(?:r?(?:ex|ch|cap|ic|lh))$/.test(u)) { return null; }   // 描く文字の形で決まる
+    else { return 'auto'; }   // 知らない単位 = 形の違う値
+    const n = Number(m[1]) * k;
+    if (!(n > 0)) { return 0; }
+    return Math.min(n, SVG_MAX_LENGTH);
+}
+
+/** 一番外の svg の font-size（px — em / rem の 1）。無ければ 16、数（と px）でなければ null（分からない） */
+function svgFontPx(attrs: Map<string, string>): number | null {
+    const style = attrs.get('style');
+    const fromStyle = style !== undefined ? /(?:^|;)\s*font-size\s*:\s*([^;]*)/i.exec(style) : null;
+    const v = fromStyle ? fromStyle[1] : attrs.get('font-size');
+    if (v === undefined) { return 16; }
+    const m = /^[ \t\r\n]*((?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)(px)?[ \t\r\n]*$/i.exec(v);
+    return m ? Number(m[1]) : null;
+}
+
+/** viewBox の縦横比（幅 / 高さ — 4 つの数・幅と高さが正のときだけ。区切りは空白・, ）。無い・形の違う値は null */
+function svgViewBoxRatio(v: string | undefined): number | null {
+    if (v === undefined) { return null; }
+    const out: number[] = [];
+    let p = 0;
+    const skipWs = () => { while (p < v.length && XML_WS.includes(v[p])) { p++; } };
+    skipWs();
+    for (let i = 0; i < 4; i++) {
+        SVG_NUMBER.lastIndex = p;
+        const m = SVG_NUMBER.exec(v);
+        if (!m) { return null; }
+        out.push(Number(m[0]));
+        p = SVG_NUMBER.lastIndex;
+        skipWs();
+        if (i < 3 && v[p] === ',') { p++; skipWs(); }
+    }
+    if (p !== v.length) { return null; }
+    return out[2] > 0 && out[3] > 0 ? out[2] / out[3] : null;
+}
+
+function svgNaturalSize(b: Buffer): { w: number; h: number } | null {
+    const text = b.toString('utf8');
+    const root = xmlRoot(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+    if (!root) { return null; }
+    const a = root.attrs;
+    const colon = root.name.indexOf(':');
+    const prefix = colon >= 0 ? root.name.slice(0, colon) : '';
+    if ((colon >= 0 ? root.name.slice(colon + 1) : root.name) !== 'svg' || a.get(prefix ? `xmlns:${prefix}` : 'xmlns') !== SVG_NS) { return null; }
+    // DTD の内側の宣言がある SVG の width / height は実体を使うかもしれない（読まない）
+    if (root.internalSubset && /&[A-Za-z_]/.test(`${a.get('width') ?? ''}${a.get('height') ?? ''}`)) { return null; }
+    const fontPx = svgFontPx(a);
+    const W = svgLength(a.get('width'), fontPx), H = svgLength(a.get('height'), fontPx);
+    if (W === null || H === null) { return null; }
+    const none = /^[ \t\r\n]*none(?:[ \t\r\n]+(?:meet|slice))?[ \t\r\n]*$/.test(a.get('preserveAspectRatio') ?? '');
+    const ratio = none ? null : svgViewBoxRatio(a.get('viewBox'));
+    let w: number, h: number;
+    if (W !== 'auto' && H !== 'auto') { w = W; h = H; }
+    else if (none) { w = SVG_DEFAULT_SIZE.w; h = SVG_DEFAULT_SIZE.h; }
+    else if (W !== 'auto') { w = W; h = ratio ? W / ratio : SVG_DEFAULT_SIZE.h; }
+    else if (H !== 'auto') { h = H; w = ratio ? H * ratio : SVG_DEFAULT_SIZE.w; }
+    else if (ratio) {
+        // 既定の大きさに収まるいちばん大きい箱（contain）
+        const sw = SVG_DEFAULT_SIZE.h * ratio;
+        if (sw <= SVG_DEFAULT_SIZE.w) { w = sw; h = SVG_DEFAULT_SIZE.h; } else { w = SVG_DEFAULT_SIZE.w; h = SVG_DEFAULT_SIZE.w / ratio; }
+    } else { w = SVG_DEFAULT_SIZE.w; h = SVG_DEFAULT_SIZE.h; }
+    return { w: Math.round(w), h: Math.round(h) };
+}
+
 /**
  * spec 20261207-1143-canvas-icon-libraries D8: 同じアイコンの写しを探す（images/ の一覧と、同じ名前の写しのうち大きさが同じものの中身を読む）
  * 時間の上限。手元のディスクなら数 ms（アイコンは 1 つ 2MB まで）。応答しないネットワークのドライブ・iCloud の取り寄せ（中身が手元に無い写し）で

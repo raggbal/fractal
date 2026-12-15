@@ -70,6 +70,9 @@ md の本文は普通の Markdown なので、自分の Read / Edit で直接書
 - 「キャンバスに付箋を 3 つ並べて線でつないで」: `fractal_resolve {query, kind:"item"}`（キャンバス）→ `fractal_get {path}`（今の items の位置・`contentHash`）→ `fractal_canvas {path, expectedHash, ops:[{op:"add",ref:"a",type:"sticky",x:0,y:0,text:"A"},{op:"add",ref:"b",type:"sticky",x:240,y:0,text:"B"},{op:"add",ref:"c",type:"sticky",x:480,y:0,text:"C"},{op:"connect",from:"$a",to:"$b"},{op:"connect",from:"$b",to:"$c"}]}`（座標は world px・左上。空いている所に置く）
 - 「この付箋たちをフレームで囲んで」: `fractal_get` で囲む items の `x` / `y` / `w` / `h` を見て、外側に少し余白を足した箱を `fractal_canvas {path, expectedHash, ops:[{op:"add",type:"frame",x,y,w,h,text:"名前"}]}`（フレームはそのレイヤーの一番奥に置かれ、中に収まった item はフレームと一緒に動く）
 - 「この md に図を描いて」: `fractal_canvas {create:"md", md, title, heading?, expectedHash: <md の contentHash>, ops:[…]}`（md に `[[題]](x.canvas)` が入り、そのキャンバスに ops を書く）
+- 「レイヤーを足して」: `{op:"add-layer", name:"<ユーザーの言語の名前 — 例 レイヤー 4>"}`。`name` を省くと英語の `Layer n` になる（画面は表示の言語で名前を付けるが、MCP には言語が分からない）。レイヤーの無いキャンバスでは一番奥のレイヤーも `Layer 1` になるので、合わせるなら続けて `update-layer` で `name` を渡す
+- 「このアイコンをフレームにして」: `{op:"icon-to-frame", ids:[…], color:"<アイコンの主な色 — 例 #ED7100>"}`。画面はアイコンの画像のいちばん多い色を使うが、MCP は画像を描けないので色を求めない — 同じ色にするなら `color` を渡す（渡さなければ既定の色）
+- 画像を `place` で置くとき、`w` / `h` を省くと画面と同じく元の大きさから決まる（長い辺が 480 より大きければ 480 に・64 より小さければ 64 に）
 
 ## エラーの code
 

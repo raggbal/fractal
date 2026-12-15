@@ -17,6 +17,14 @@
  * 落ちることの確かめ方（2026-12-15）: canvas.js の change / movingIds / pickableIds / activeLayerIndex を切り出す前に戻す → 「画面は切り出した正典を
  * 通る」が落ちる。agent-capability/server-src/src/tools-canvas.ts の move を movingItemIds でなく渡した ids だけ動かすように変える → 「画面の矢印キー
  * と同じ」「同じ並びで直接かけた結果と同じ」が落ちる（戻したら作り直す）
+ * - MCW-AC-1（2026-12-15 の 2 回目の切り出し — 画面の操作の手順は正典の関数 1 つ）: 置く（placeItem）・矢印キーの押し続け（moveSelection → moveBy）・
+ *   ドラッグ（beginDragMove → dragMoveTo）・大きさ（beginResize → resizeTo）・消す（removeSelection）・写す（copyFragment → pasteFragment）・重なり順
+ *   （zOrderTargetIds / zOrderChanges / applyZOrder）・レイヤーへ移す（moveSelectionToLayer）・レイヤーの一覧（…OnList・chooseActiveLayer・既定の名前）・
+ *   アイコンをフレームに（iconsToFrames）・画像の大きさ（imageItemSize + imageNaturalSize）ごとに、本物の画面で同じ操作をして保存された中身と fractal_canvas の
+ *   中身が同じ・画面がその正典の関数を呼ぶ（window.CanvasModel を数える）。画像の元の大きさの読み方は本物の Chromium の naturalWidth と比べる。
+ *   落ちることの確かめ方（2026-12-15）: canvas.js を切り出す前に戻す → 画面の 12 本（呼ぶ数）が落ちる・tools-canvas.ts を前に戻す → 画像の大きさの 2 本が
+ *   落ちる・MCP の copy を extractFragment だけに / remove を keepEdgeIds なしに（手順の写しがずれた形）→ 写す・消すの 4 本が落ちる・imageNaturalSize の
+ *   Exif の向きを外す → 画像の 2 本が落ちる
  */
 import { test, expect, Page } from '@playwright/test';
 import { execFileSync } from 'child_process';
@@ -25,6 +33,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { McpTestClient, MCP_SERVER } from '../utils/mcp-client';
+import { imageNaturalSize } from '../../src/shared/notes-canvas-host';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const CM = require('../../src/shared/canvas-model.js');
@@ -456,17 +465,17 @@ test.describe('MCW-AC-1 本物の画面（standalone-canvas）で同じ操作を
         return { x: vp.x + v.x + p.x * v.scale, y: vp.y + v.y + p.y * v.scale };
     }
 
-    test('MCW-AC-1: 画面は切り出した正典（applyChange・activeLayerIndex・movingItemIds・movingEdgeIds・pickableIds・isPickable）を通る — 置く・矢印キー・範囲選択', async ({ page }) => {
+    test('MCW-AC-1: 画面は切り出した正典（applyChange・activeLayerIndex・placeItem・moveSelection・pickableIds・isPickable）を通る — 置く・矢印キー・範囲選択', async ({ page }) => {
         await openScreen(page, fixtureText());
         await page.evaluate(() => {
             const M = (window as any).CanvasModel, calls: Record<string, number> = ((window as any).__mcwCalls = {});
-            ['applyChange', 'activeLayerIndex', 'movingItemIds', 'movingEdgeIds', 'pickableIds', 'isPickable'].forEach((k) => {
+            ['applyChange', 'activeLayerIndex', 'placeItem', 'moveSelection', 'pickableIds', 'isPickable'].forEach((k) => {
                 const fn = M[k];
                 M[k] = function (this: unknown, ...args: unknown[]) { calls[k] = (calls[k] || 0) + 1; return fn.apply(this, args); };
             });
         });
         const at = await screenOf(page, { x: 700, y: 300 });
-        await page.mouse.dblclick(at.x, at.y);   // 付箋を置く（change → applyChange、今のレイヤー → activeLayerIndex）
+        await page.mouse.dblclick(at.x, at.y);   // 付箋を置く（change → applyChange・placeItem、今のレイヤー → activeLayerIndex）
         await page.keyboard.press('Escape');
         // 範囲選択（pickableIds — アイコンを囲む。表示位置を動かす focusItem の前に — 後だと押す所がミニマップに重なる）
         const a = await screenOf(page, { x: 650, y: 450 }), b = await screenOf(page, { x: 900, y: 600 });
@@ -476,9 +485,9 @@ test.describe('MCW-AC-1 本物の画面（standalone-canvas）で同じ操作を
         await page.mouse.up();
         expect((await page.evaluate(() => (window as any).FractalCanvas.getSelection())).items).toEqual(['icon']);
         await page.evaluate(() => (window as any).FractalCanvas.focusItem('fr'));   // 選ぶ（canPick → isPickable）
-        await page.keyboard.press('ArrowRight');   // 矢印キーで動かす（movingIds → movingItemIds / movingEdgeIds）
+        await page.keyboard.press('ArrowRight');   // 矢印キーで動かす（moveSelection → movingItemIds / movingEdgeIds — 正典の中で）
         const calls = await page.evaluate(() => (window as any).__mcwCalls);
-        for (const k of ['applyChange', 'activeLayerIndex', 'movingItemIds', 'movingEdgeIds', 'pickableIds', 'isPickable']) {
+        for (const k of ['applyChange', 'activeLayerIndex', 'placeItem', 'moveSelection', 'pickableIds', 'isPickable']) {
             expect(calls[k] || 0, `${k} を画面が呼んでいない`).toBeGreaterThan(0);
         }
     });
@@ -520,6 +529,514 @@ test.describe('MCW-AC-1 本物の画面（standalone-canvas）で同じ操作を
         const f = mkNote('ui-remove');
         await ok('fractal_canvas', { path: f.canvasPath, ops: [{ op: 'remove', ids: ['s1'] }] });
         expect(norm(readJson(f.canvasPath))).toEqual(norm(ui));
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MCW-AC-1（2026-12-15 の 2 回目の切り出し）: 画面の操作の手順は正典の関数 1 つ — 本物の画面がそれを呼び、fractal_canvas と同じ中身
+// ═══════════════════════════════════════════════════════════════════════════
+
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+type P = { x: number; y: number };
+
+/** standalone-canvas を fixture で開く（opts.messages = {} なら英語の既定の文 — レイヤーの既定の名前 Layer n） */
+async function openUi(page: Page, text = fixtureText(), opts?: Record<string, unknown>) {
+    await page.goto('/standalone-canvas.html');
+    await page.waitForFunction(() => (window as any).__testApi?.ready);
+    await page.evaluate(([t, o]) => { (window as any).__testApi.initCanvas(t, o || undefined); }, [text, opts || null] as const);
+}
+
+/** 正典の関数（window.CanvasModel — canvas.js の M と同じもの）を呼んだ数を数える */
+async function spyModel(page: Page, names: string[]) {
+    await page.evaluate((ks) => {
+        const M = (window as any).CanvasModel, calls: Record<string, number> = ((window as any).__mcwCalls = {});
+        ks.forEach((k) => {
+            const fn = M[k];
+            if (typeof fn !== 'function') { throw new Error(`CanvasModel.${k} が無い`); }
+            M[k] = function (this: unknown, ...args: unknown[]) { calls[k] = (calls[k] || 0) + 1; return fn.apply(this, args); };
+        });
+    }, names);
+}
+
+async function expectUiCalled(page: Page, names: string[]) {
+    const calls = await page.evaluate(() => (window as any).__mcwCalls || {});
+    for (const k of names) { expect(calls[k] || 0, `画面が正典 ${k} を呼んでいない`).toBeGreaterThan(0); }
+}
+
+/** 画面が保存した中身（保存待ちを今すぐ送ってから — 正典の serializeCanvas の文字） */
+async function uiDoc(page: Page): Promise<any> {
+    await page.evaluate(() => (window as any).__testApi.flushSave());
+    const t = await page.evaluate(() => (window as any).__testApi.getSavedText());
+    return t ? JSON.parse(t) : null;
+}
+const uiNow = (page: Page): Promise<any> => page.evaluate(() => (window as any).FractalCanvas.getDoc());
+const uiItem = async (page: Page, id: string) => (await uiNow(page)).items.find((x: any) => x.id === id) || null;
+
+/** fixture の新しい note に fractal_canvas の ops を当てた中身 */
+async function mcpDoc(ops: any[], text = fixtureText(), name = 'ui-cmp'): Promise<any> {
+    const f = mkNote(name, text);
+    await ok('fractal_canvas', { path: f.canvasPath, ops });
+    return readJson(f.canvasPath);
+}
+
+async function worldToScreen(page: Page, p: P) {
+    const vp = (await page.locator('.canvas-viewport').boundingBox())!;
+    const v = await page.evaluate(() => (window as any).FractalCanvas.getView());
+    return { x: vp.x + v.x + p.x * v.scale, y: vp.y + v.y + p.y * v.scale };
+}
+
+/** 表示を倍率 scale（既定 1 — ポインタの動き = world の動き）・world の左上を viewport の (ox, oy) に */
+async function setUiView(page: Page, ox: number, oy: number, scale = 1) {
+    await page.evaluate(([x, y, s]) => (window as any).FractalCanvas.setView({ x, y, scale: s }), [ox, oy, scale] as const);
+}
+
+async function dragScreen(page: Page, a: P, b: P, steps = 8) {
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move(b.x, b.y, { steps });
+    await page.mouse.up();
+}
+
+/** 要素の真ん中から dx, dy（画面の px）だけドラッグする */
+async function dragElementBy(page: Page, sel: ReturnType<Page['locator']>, dx: number, dy: number) {
+    const bb = (await sel.boundingBox())!;
+    const a = { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 };
+    await dragScreen(page, a, { x: a.x + dx, y: a.y + dy });
+}
+
+// ─── 画像の fixture（PNG・GIF は Node で作る・JPEG・WebP は本物の Chromium の encoder で作る — 画素の中身は大きさに関係しない） ───
+
+const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) { c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } t[n] = c >>> 0; }
+    return t;
+})();
+function crc32(b: Buffer): number { let c = 0xffffffff; for (const x of b) { c = CRC_TABLE[(c ^ x) & 255] ^ (c >>> 8); } return (c ^ 0xffffffff) >>> 0; }
+const u16be = (n: number) => Buffer.from([(n >> 8) & 255, n & 255]);
+const u16le = (n: number) => Buffer.from([n & 255, (n >> 8) & 255]);
+const u32be = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(n >>> 0); return b; };
+function pngChunk(type: string, data: Buffer): Buffer { const td = Buffer.concat([Buffer.from(type, 'latin1'), data]); return Buffer.concat([u32be(data.length), td, u32be(crc32(td))]); }
+/** w × h の PNG（RGB・灰色）。afterIhdr = IHDR の後に入れる chunk（eXIf など）、afterIdat = IDAT の後 */
+function pngOf(w: number, h: number, afterIhdr: Buffer[] = [], afterIdat: Buffer[] = []): Buffer {
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+    const row = Buffer.alloc(1 + w * 3, 0x80); row[0] = 0;
+    const raw = Buffer.concat(Array.from({ length: h }, () => row));
+    return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), pngChunk('IHDR', ihdr), ...afterIhdr,
+        pngChunk('IDAT', require('zlib').deflateSync(raw)), ...afterIdat, pngChunk('IEND', Buffer.alloc(0))]);
+}
+/** TIFF（Exif の中身 — 向き 0x0112 SHORT 1 つ。tag を変えると向きの無い Exif） */
+function tiffOf(orientation: number, le = false, tag = 0x0112): Buffer {
+    const w16 = (n: number) => (le ? u16le(n) : u16be(n));
+    const w32 = (n: number) => { const b = Buffer.alloc(4); if (le) { b.writeUInt32LE(n); } else { b.writeUInt32BE(n); } return b; };
+    return Buffer.concat([Buffer.from(le ? 'II' : 'MM', 'latin1'), w16(42), w32(8), w16(1), w16(tag), w16(3), w32(1), w16(orientation), w16(0), w32(0)]);
+}
+function exifApp1(t: Buffer): Buffer { const body = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), t]); return Buffer.concat([Buffer.from([0xff, 0xe1]), u16be(body.length + 2), body]); }
+/** JPEG の SOI の直後に segs を入れる（Exif の APP1） */
+function jpegWith(jpeg: Buffer, ...segs: Buffer[]): Buffer { return Buffer.concat([jpeg.subarray(0, 2), ...segs, jpeg.subarray(2)]); }
+/** JPEG の SOS の前に seg を入れる（SOF の後の Exif） */
+function jpegBeforeSos(jpeg: Buffer, seg: Buffer): Buffer {
+    for (let p = 2; p + 4 <= jpeg.length;) {
+        if (jpeg[p + 1] === 0xda) { return Buffer.concat([jpeg.subarray(0, p), seg, jpeg.subarray(p)]); }
+        p += 2 + jpeg.readUInt16BE(p + 2);
+    }
+    throw new Error('SOS が無い');
+}
+/** 論理画面 sw × sh・最初の画像 fw × fh（左上 fx, fy）の GIF（2 色・LZW は 2 画素ごとに clear — 3 bit のまま） */
+function gifOf(sw: number, sh: number, fw: number, fh: number, fx = 0, fy = 0): Buffer {
+    const head = Buffer.concat([Buffer.from('GIF89a', 'latin1'), u16le(sw), u16le(sh), Buffer.from([0x80, 0, 0, 255, 0, 0, 0, 0, 255])]);
+    const desc = Buffer.concat([Buffer.from([0x2c]), u16le(fx), u16le(fy), u16le(fw), u16le(fh), Buffer.from([0])]);
+    const codes: number[] = [];
+    for (let i = 0; i < fw * fh; i++) { if (i % 2 === 0) { codes.push(4); } codes.push(0); }
+    codes.push(5);
+    const bytes: number[] = [];
+    let acc = 0, bits = 0;
+    for (const c of codes) { acc |= c << bits; bits += 3; while (bits >= 8) { bytes.push(acc & 255); acc >>= 8; bits -= 8; } }
+    if (bits) { bytes.push(acc & 255); }
+    const blocks: Buffer[] = [];
+    for (let i = 0; i < bytes.length; i += 255) { const s = bytes.slice(i, i + 255); blocks.push(Buffer.from([s.length]), Buffer.from(s)); }
+    return Buffer.concat([head, desc, Buffer.from([2]), ...blocks, Buffer.from([0, 0x3b])]);
+}
+/** WebP の chunk の並び（RIFF の中身）を読み直す / 作り直す — Chromium の VP8X から VP8・VP8L だけの単純な形を作る */
+function webpChunks(b: Buffer): Array<{ t: string; data: Buffer }> {
+    const out: Array<{ t: string; data: Buffer }> = [];
+    for (let p = 12; p + 8 <= b.length;) { const t = b.toString('latin1', p, p + 4), n = b.readUInt32LE(p + 4); out.push({ t, data: b.subarray(p + 8, p + 8 + n) }); p += 8 + n + (n & 1); }
+    return out;
+}
+function webpOf(list: Array<{ t: string; data: Buffer }>): Buffer {
+    const parts: Buffer[] = [];
+    for (const c of list) { const h = Buffer.alloc(8); h.write(c.t, 0, 'latin1'); h.writeUInt32LE(c.data.length, 4); parts.push(h, c.data); if (c.data.length & 1) { parts.push(Buffer.from([0])); } }
+    const body = Buffer.concat(parts), head = Buffer.alloc(12);
+    head.write('RIFF', 0, 'latin1'); head.writeUInt32LE(body.length + 4, 4); head.write('WEBP', 8, 'latin1');
+    return Buffer.concat([head, body]);
+}
+/** 本物の Chromium の canvas で w × h の画像を作る（type = image/jpeg・image/webp。quality 1 の WebP は VP8L） */
+async function encodeInPage(page: Page, w: number, h: number, type: string, quality?: number): Promise<Buffer> {
+    const b64: string = await page.evaluate(([w0, h0, t, q]) => new Promise<string>((res) => {
+        const c = document.createElement('canvas'); c.width = w0 as number; c.height = h0 as number;
+        const g = c.getContext('2d')!; g.fillStyle = '#3a7'; g.fillRect(0, 0, w0 as number, h0 as number);
+        c.toBlob((bl) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.readAsDataURL(bl!); }, t as string, q as number | undefined);
+    }), [w, h, type, quality] as const);
+    return Buffer.from(b64, 'base64');
+}
+const svgOf = (attrs: string, body = '') => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" ${attrs}${body ? `>${body}</svg>` : '/>'}`, 'utf8');
+const mimeOf = (name: string) => (/\.png$/.test(name) ? 'image/png' : /\.jpe?g$/.test(name) ? 'image/jpeg' : /\.gif$/.test(name) ? 'image/gif' : /\.webp$/.test(name) ? 'image/webp' : 'image/svg+xml');
+
+/** 本物の Chromium が読んだ元の大きさ（<img> の naturalWidth / naturalHeight — 画面が貼った画像を測るのと同じ。読めなければ 'error'） */
+async function chromiumNaturalSizes(page: Page, list: Array<[string, Buffer]>): Promise<Record<string, [number, number] | 'error'>> {
+    return page.evaluate(async (xs) => {
+        const out: Record<string, [number, number] | 'error'> = {};
+        for (const [k, url] of xs) {
+            out[k] = await new Promise((res) => {
+                const img = new Image();
+                img.onload = () => res([img.naturalWidth, img.naturalHeight]);
+                img.onerror = () => res('error');
+                img.src = url;
+            });
+        }
+        return out;
+    }, list.map(([k, b]) => [k, `data:${mimeOf(k)};base64,${b.toString('base64')}`] as [string, string]));
+}
+
+test.describe('MCW-AC-1 画面の操作の手順は正典の関数 1 つ — 画面（本物の canvas.js）がそれを呼び、fractal_canvas と同じ中身', () => {
+    test('MCW-AC-1: 置く — ツールバーのフレーム（そのレイヤーの一番奥）・図形の一覧の実行中の箱（生存線の点線に吸い付く）: 画面は正典 placeItem を呼び、fractal_canvas の add と同じ中身', async ({ page }) => {
+        await openUi(page);
+        await spyModel(page, ['placeItem']);
+        await page.locator('[data-canvas-action="add-frame"]').click();
+        await expect.poll(async () => (await uiNow(page)).items.length).toBe(8);
+        await page.keyboard.press('Escape');
+        // 実行中の箱を生存線 ln（点線 x = 100）の近くへ落とす（倍率 1 — 吸い付く近さは画面の 20px = world 20px）
+        await setUiView(page, 300, -300);
+        await page.locator('[data-canvas-action="shapes"]').click();
+        await expect(page.locator('.canvas-shapes')).toBeVisible();
+        const tileEl = page.locator('.canvas-shapes .canvas-shape-tile[data-shape="uml-activation"]');
+        await tileEl.scrollIntoViewIfNeeded();
+        const tb = (await tileEl.boundingBox())!;
+        await dragScreen(page, { x: tb.x + tb.width / 2, y: tb.y + tb.height / 2 }, await worldToScreen(page, { x: 107, y: 760 }), 10);
+        await expect.poll(async () => (await uiNow(page)).items.length).toBe(9);
+        const ui = await uiDoc(page);
+        const fixtureIds = JSON.parse(fixtureText()).items.map((x: any) => x.id);
+        const [frame, act] = ui.items.filter((x: any) => !fixtureIds.includes(x.id)).sort((a: any, b: any) => (a.type === 'frame' ? -1 : 1) - (b.type === 'frame' ? -1 : 1));
+        expect(frame).toMatchObject({ type: 'frame', layer: 'Ltop' });
+        expect(act).toMatchObject({ type: 'shape', shape: 'uml-activation', x: 92, layer: 'Ltop' });   // 真ん中が点線（100）
+        // fractal_canvas: 同じ所に add（実行中の箱は吸い付く前の x — 点線から 15px — を渡しても同じ所に吸い付く）
+        const mcp = await mcpDoc([
+            { op: 'add', type: 'frame', x: frame.x, y: frame.y, text: frame.text },
+            { op: 'add', type: 'shape', shape: 'uml-activation', x: 107, y: act.y },
+        ]);
+        expect(norm(mcp)).toEqual(norm(ui));
+        await expectUiCalled(page, ['placeItem']);
+    });
+
+    test('MCW-AC-1: 矢印キーの押し続け（1 回目 = 正典 moveSelection・押し続け = moveBy — 最初の keydown から決め直す 1 回の undo）= fractal_canvas の move（足した分）', async ({ page }) => {
+        await openUi(page);
+        await spyModel(page, ['moveSelection', 'moveBy']);
+        await page.evaluate(() => (window as any).FractalCanvas.focusItem('fr'));
+        await page.keyboard.down('ArrowRight');   // repeat なし → moveSelection
+        await page.keyboard.down('ArrowRight');   // repeat → moveBy（同じ 1 歩）
+        await page.keyboard.down('ArrowRight');
+        await page.keyboard.up('ArrowRight');
+        await expect.poll(async () => (await uiItem(page, 'fr'))?.x).toBe(30);
+        const ui = await uiDoc(page);
+        expect(ui.items.find((x: any) => x.id === 's2').x).toBe(260);   // ロックのレイヤーの付箋は動かない
+        expect(norm(await mcpDoc([{ op: 'move', ids: ['fr'], dx: 30, dy: 0 }]))).toEqual(norm(ui));
+        await expectUiCalled(page, ['moveSelection', 'moveBy']);
+        // 押し続けは 1 回の undo
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => (await uiItem(page, 'fr'))?.x).toBe(0);
+    });
+
+    test('MCW-AC-1: ドラッグで動かす（正典 beginDragMove → dragMoveTo — フレームの中身・自由な線・線に付いた端も一緒）= fractal_canvas の move', async ({ page }) => {
+        await openUi(page);
+        await setUiView(page, 120, 80);
+        await spyModel(page, ['beginDragMove', 'dragMoveTo']);
+        // フレームの中の何も無い所を押して動かす（押したのはフレーム）
+        const a = await worldToScreen(page, { x: 520, y: 360 });
+        await dragScreen(page, a, { x: a.x + 30, y: a.y + 10 });
+        await expect.poll(async () => (await uiItem(page, 'fr'))?.x).toBe(30);
+        const ui = await uiDoc(page);
+        expect(ui.items.find((x: any) => x.id === 'fr')).toMatchObject({ x: 30, y: 10 });
+        expect(ui.items.find((x: any) => x.id === 's1')).toMatchObject({ x: 70, y: 50 });
+        expect(ui.edges.find((e: any) => e.id === 'eFree')).toMatchObject({ fromPoint: { x: 130, y: 230 } });
+        expect(norm(await mcpDoc([{ op: 'move', ids: ['fr'], dx: 30, dy: 10 }]))).toEqual(norm(ui));
+        await expectUiCalled(page, ['beginDragMove', 'dragMoveTo']);
+    });
+
+    test('MCW-AC-1: 大きさを変える（正典 beginResize → resizeTo — 四隅のハンドル・生存線の下の端（付いた線の端は同じ高さ・実行中の箱は付いたまま）・点線の上の実行中の箱（真ん中は点線））= fractal_canvas の resize', async ({ page }) => {
+        await openUi(page);
+        await spyModel(page, ['beginResize', 'resizeTo']);
+        // 図形 out の右下のハンドル
+        await page.evaluate(() => (window as any).FractalCanvas.focusItem('out'));
+        await setUiView(page, -500, 100);
+        await dragElementBy(page, page.locator('.canvas-resize-handle--se'), 40, 30);
+        await expect.poll(async () => (await uiItem(page, 'out'))?.w).toBe(200);
+        // 生存線 ln の下の端のハンドル
+        await page.evaluate(() => (window as any).FractalCanvas.focusItem('ln'));
+        await setUiView(page, 300, -420);
+        await dragElementBy(page, page.locator('.canvas-lifeline-handle'), 0, 100);
+        await expect.poll(async () => (await uiItem(page, 'ln'))?.h).toBe(440);
+        // 点線の上の実行中の箱 act の右下のハンドル（幅を 10 広げる — 真ん中は点線のまま）
+        await page.evaluate(() => (window as any).FractalCanvas.focusItem('act'));
+        await setUiView(page, 300, -420);
+        await dragElementBy(page, page.locator('.canvas-resize-handle--se'), 10, 20);
+        await expect.poll(async () => (await uiItem(page, 'act'))?.w).toBe(26);
+        const ui = await uiDoc(page);
+        const it = (id: string) => ui.items.find((x: any) => x.id === id);
+        expect(it('out')).toMatchObject({ x: 800, y: 40, w: 200, h: 130 });
+        expect(it('act')).toMatchObject({ x: 87, w: 26, h: 120 });
+        expect(CM.lifelineActivationIds(CM.parseCanvas(JSON.stringify(ui)).canvas, 'ln')).toEqual(['act']);
+        const mcp = await mcpDoc([
+            { op: 'resize', id: 'out', w: 200, h: 130 },
+            { op: 'resize', id: 'ln', h: 440 },
+            { op: 'resize', id: 'act', w: 26, h: 120 },
+        ]);
+        expect(norm(mcp)).toEqual(norm(ui));
+        await expectUiCalled(page, ['beginResize', 'resizeTo']);
+    });
+
+    test('MCW-AC-1: 消す（Delete — 正典 removeSelection: 付いた線は消え、ロックのレイヤーの線は点の端にして残す）・線だけを消す = fractal_canvas の remove', async ({ page }) => {
+        await openUi(page);
+        await spyModel(page, ['removeSelection']);
+        await page.evaluate(() => (window as any).FractalCanvas.focusItem('s1'));
+        await page.keyboard.press('Delete');
+        await expect.poll(async () => (await uiNow(page)).items.some((x: any) => x.id === 's1')).toBe(false);
+        await page.evaluate(() => (window as any).FractalCanvas.focusItem('eFree'));   // 線を選ぶ
+        expect((await page.evaluate(() => (window as any).FractalCanvas.getSelection())).edges).toEqual(['eFree']);
+        await page.keyboard.press('Delete');
+        await expect.poll(async () => (await uiNow(page)).edges.some((e: any) => e.id === 'eFree')).toBe(false);
+        const ui = await uiDoc(page);
+        expect(ui.edges.find((e: any) => e.id === 'eK').fromPoint).toBeDefined();
+        expect(norm(await mcpDoc([{ op: 'remove', ids: ['s1'] }, { op: 'remove', edges: ['eFree'] }]))).toEqual(norm(ui));
+        await expectUiCalled(page, ['removeSelection']);
+    });
+
+    test('MCW-AC-1: 写す・貼る（範囲選択 → Cmd+C → Cmd+V — 正典 copyFragment（ロックのレイヤーの線は写さない）→ pasteFragment・20 ずらす）= fractal_canvas の copy', async ({ page }) => {
+        await openUi(page);
+        await setUiView(page, 80, 120, 0.8);
+        await spyModel(page, ['copyFragment', 'pasteFragment']);
+        // フレームの外から範囲選択（fr・s1・out と、全体が入る点の端の線 — ロックのレイヤーの s2 / eK は選ばない）
+        await dragScreen(page, await worldToScreen(page, { x: -60, y: -60 }), await worldToScreen(page, { x: 990, y: 185 }), 6);
+        const sel = await page.evaluate(() => (window as any).FractalCanvas.getSelection());
+        expect(sel.items.slice().sort()).toEqual(['fr', 'out', 's1']);
+        await page.keyboard.press(`${MOD}+c`);
+        const n0 = (await uiNow(page)).items.length;
+        await page.keyboard.press(`${MOD}+v`);
+        await expect.poll(async () => (await uiNow(page)).items.length).toBe(n0 + 3);
+        const ui = await uiDoc(page);
+        expect(norm(await mcpDoc([{ op: 'copy', ids: sel.items, edges: sel.edges }]))).toEqual(norm(ui));
+        await expectUiCalled(page, ['copyFragment', 'pasteFragment']);
+    });
+
+    test('MCW-AC-1: 重なり順（Cmd+Shift+[ — 正典 zOrderTargetIds / zOrderChanges / applyZOrder）= fractal_canvas の order', async ({ page }) => {
+        await openUi(page);
+        await spyModel(page, ['zOrderTargetIds', 'zOrderChanges', 'applyZOrder']);
+        await page.evaluate(() => (window as any).FractalCanvas.focusItem('act'));
+        await page.keyboard.press(`${MOD}+Shift+BracketLeft`);   // 最背面へ（生存線 ln の奥へ — 見た目が変わる）
+        await expect.poll(async () => { const d = await uiNow(page); return d.items.findIndex((x: any) => x.id === 'act') < d.items.findIndex((x: any) => x.id === 'ln'); }).toBe(true);
+        const ui = await uiDoc(page);
+        expect(norm(await mcpDoc([{ op: 'order', ids: ['act'], to: 'back' }]))).toEqual(norm(ui));
+        await expectUiCalled(page, ['zOrderTargetIds', 'zOrderChanges', 'applyZOrder']);
+    });
+
+    test('MCW-AC-1: レイヤーへ移す（浮くパネル — 正典 moveSelectionToLayer: 両端とも移す item に付いた線も一緒に・ロックのレイヤーの線は動かさない）= fractal_canvas の to-layer', async ({ page }) => {
+        await openUi(page);
+        await spyModel(page, ['moveSelectionToLayer']);
+        await page.locator('.canvas-item[data-id="s1"]').click();
+        await page.locator('.canvas-item[data-id="out"]').click({ modifiers: ['Shift'] });
+        expect((await page.evaluate(() => (window as any).FractalCanvas.getSelection())).items.slice().sort()).toEqual(['out', 's1']);
+        await page.locator('.canvas-float-panel .canvas-float-btn[data-float-op="layer"]').click();
+        await page.locator('.canvas-float-pop .canvas-float-option', { hasText: /^Top$/ }).click();
+        await expect.poll(async () => (await uiItem(page, 's1'))?.layer).toBe('Ltop');
+        const ui = await uiDoc(page);
+        expect(ui.edges.find((e: any) => e.id === 'e1').layer).toBe('Ltop');
+        expect(ui.edges.find((e: any) => e.id === 'eK').layer).toBe('Llock');
+        expect(norm(await mcpDoc([{ op: 'to-layer', layer: 'Ltop', ids: ['s1', 'out'] }]))).toEqual(norm(ui));
+        await expectUiCalled(page, ['moveSelectionToLayer']);
+    });
+
+    test('MCW-AC-1: レイヤーの一覧（+・置く・目・鍵・名前を押して選ぶ・名前の変更・並べ替え・消す — 正典 …OnList・chooseActiveLayer）= fractal_canvas の add-layer / add（layer）/ update-layer / remove-layer。既定の名前は同じ関数（表示が英語なら name を省いても同じ Layer n）', async ({ page }) => {
+        await openUi(page, fixtureText(), { messages: {} });   // 英語の既定の文（レイヤーの既定の名前 Layer {n}）
+        await spyModel(page, ['addLayerOnList', 'setLayerVisibleOnList', 'setLayerLockedOnList', 'renameLayerOnList', 'moveLayerOnList', 'removeLayerOnList', 'releaseChosenLayer', 'chooseActiveLayer', 'layerDisplayName']);
+        const panel = page.locator('.canvas-layers');
+        await expect(panel).toBeVisible();   // ロックのレイヤーがあるので一覧を開いて始まる
+        const row = (name: string) => panel.locator('.canvas-layer-row').filter({ has: page.locator('.canvas-layer-name', { hasText: new RegExp(`^${name}$`) }) });
+        const names = () => panel.locator('.canvas-layer-name').allTextContents();
+        // 1. +（今のレイヤー Top のすぐ手前に Layer 4 — 足したレイヤーを選ぶ）→ 置いた付箋はそこへ
+        await panel.locator('[data-layer-action="add"]').click();
+        await expect.poll(names).toEqual(['Locked', 'Layer 4', 'Top', 'Base']);
+        await setUiView(page, 0, 0);
+        const p1 = await worldToScreen(page, { x: 700, y: 300 });
+        await page.mouse.dblclick(p1.x, p1.y);
+        await page.keyboard.press('Escape');
+        // 2. Top を隠す・Base をロック・Base の名前を押して選ぶ（ロックのレイヤーをわざわざ選ぶ）→ 置くと Base のロックを外す
+        await row('Top').locator('[data-layer-action="visible"]').click();
+        await row('Base').locator('[data-layer-action="lock"]').click();
+        await row('Base').locator('[data-layer-action="select"]').click();
+        const p2 = await worldToScreen(page, { x: 720, y: 460 });
+        await page.mouse.dblclick(p2.x, p2.y);
+        await page.keyboard.press('Escape');
+        // 3. Layer 4 の名前を Notes に・1 つ奥へ（Alt+↓）・Top を消す（中身は 1 つ奥の Base へ）
+        await row('Layer 4').locator('[data-layer-action="select"]').dblclick();
+        await page.keyboard.press(`${MOD}+a`);
+        await page.keyboard.type('Notes');
+        await page.keyboard.press('Enter');
+        await expect.poll(names).toEqual(['Locked', 'Notes', 'Top', 'Base']);
+        await row('Notes').locator('[data-layer-action="select"]').focus();
+        await page.keyboard.press('Alt+ArrowDown');
+        await expect.poll(names).toEqual(['Locked', 'Top', 'Notes', 'Base']);
+        await row('Top').locator('[data-layer-action="delete"]').click();
+        await expect.poll(names).toEqual(['Locked', 'Notes', 'Base']);
+        const ui = await uiDoc(page);
+        const added = ui.items.filter((x: any) => !JSON.parse(fixtureText()).items.some((y: any) => y.id === x.id));
+        expect(added.map((x: any) => x.type)).toEqual(['sticky', 'sticky']);
+        const newLayer = ui.layers.find((l: any) => l.name === 'Notes').id;
+        const mcp = await mcpDoc([
+            { op: 'add-layer', ref: 'L4' },   // name を省く = 画面と同じ既定の名前（英語の表示 — Layer 4）
+            { op: 'add', type: 'sticky', x: added.find((x: any) => x.layer === newLayer).x, y: added.find((x: any) => x.layer === newLayer).y },
+            { op: 'update-layer', id: 'Ltop', visible: false },
+            { op: 'update-layer', id: 'Lbase', locked: true },
+            { op: 'add', type: 'sticky', x: added.find((x: any) => x.layer !== newLayer).x, y: added.find((x: any) => x.layer !== newLayer).y, layer: 'Lbase' },
+            { op: 'update-layer', id: '$L4', name: 'Notes' },
+            { op: 'update-layer', id: '$L4', index: 1 },
+            { op: 'remove-layer', id: 'Ltop' },
+        ]);
+        expect(norm(mcp)).toEqual(norm(ui));
+        expect(mcp.layers.map((l: any) => l.name)).toEqual(['Base', 'Notes', 'Locked']);
+        await expectUiCalled(page, ['addLayerOnList', 'setLayerVisibleOnList', 'setLayerLockedOnList', 'renameLayerOnList', 'moveLayerOnList', 'removeLayerOnList', 'releaseChosenLayer', 'chooseActiveLayer', 'layerDisplayName']);
+    });
+
+    test('MCW-AC-1: レイヤーの既定の名前 — 画面（日本語の表示）は「レイヤー n」、fractal_canvas は言語が分からないので英語の Layer n（同じ決め方 — name を渡せば同じ中身）', async ({ page }) => {
+        await openUi(page);   // 本物の ja の表
+        await page.locator('.canvas-layers [data-layer-action="add"]').click();
+        await expect.poll(async () => ((await uiNow(page)).layers || []).length).toBe(4);
+        const ui = await uiDoc(page);
+        const made = ui.layers.find((l: any) => !['Lbase', 'Ltop', 'Llock'].includes(l.id));
+        expect(made.name).toBe('レイヤー 4');
+        expect(CM.nextLayerName(CM.layerInfo(CM.parseCanvas(fixtureText()).canvas), 'レイヤー {n}')).toBe('レイヤー 4');
+        const plain = await mcpDoc([{ op: 'add-layer' }]);
+        expect(plain.layers.find((l: any) => !['Lbase', 'Ltop', 'Llock'].includes(l.id)).name).toBe('Layer 4');
+        expect(norm(await mcpDoc([{ op: 'add-layer', name: 'レイヤー 4' }]))).toEqual(norm(ui));
+        // レイヤーの無いキャンバスに足すと、一番奥の既定のレイヤーも同じ決め方の 1 枚目（画面は「レイヤー 1」・MCP は Layer 1）
+        const bare = CM.serializeCanvas(CM.fromObject({ version: 1, id: 'board', title: '', items: [{ id: 'a', type: 'sticky', x: 0, y: 0, w: 160, h: 120, text: 'A' }], edges: [] }, { id: 'board' }).canvas);
+        await openUi(page, bare);
+        await page.locator('[data-canvas-action="layers"]').click();
+        await page.locator('.canvas-layers [data-layer-action="add"]').click();
+        await expect.poll(async () => ((await uiNow(page)).layers || []).map((l: any) => l.name)).toEqual(['レイヤー 1', 'レイヤー 2']);
+        expect((await mcpDoc([{ op: 'add-layer' }], bare)).layers.map((l: any) => l.name)).toEqual(['Layer 1', 'Layer 2']);
+    });
+
+    test('MCW-AC-1: アイコンをフレームに（浮くパネル — 正典 iconsToFrames。画面はアイコンの画像のいちばん多い色）= fractal_canvas の icon-to-frame（その色を color に渡す・色が取れないときは渡さない — MCP は画像を描けないので色は求めない）', async ({ page }) => {
+        const GREEN = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#2e7d32"/></svg>').toString('base64');
+        for (const stub of [GREEN, null]) {
+            await openUi(page);
+            await page.evaluate((u) => (window as any).__testApi.setExportImageStubs(u ? { 'images/ec2.svg': u } : {}), stub);
+            await spyModel(page, ['iconsToFrames']);
+            await page.evaluate(() => (window as any).FractalCanvas.focusItem('icon'));
+            await page.locator('.canvas-float-panel .canvas-float-btn[data-float-op="to-frame"]').click();
+            await expect.poll(async () => (await uiItem(page, 'icon'))?.type).toBe('frame');
+            const ui = await uiDoc(page);
+            const fr = ui.items.find((x: any) => x.id === 'icon');
+            if (stub) { expect(fr.color).toBe('#2e7d32'); } else { expect(fr.color).toBeUndefined(); }
+            expect(norm(await mcpDoc([{ op: 'icon-to-frame', ids: ['icon'], ...(fr.color ? { color: fr.color } : {}) }]))).toEqual(norm(ui));
+            await expectUiCalled(page, ['iconsToFrames']);
+        }
+    });
+
+    test('MCW-AC-1: 画像の大きさ — 画面が画像のファイルのパスを貼って元の大きさから決める（正典 imageItemSize）のと、fractal_canvas の place がファイルの頭から読む大きさ（imageNaturalSize）が同じ中身（PNG・JPEG の Exif の向き・GIF・WebP・SVG）', async ({ page }) => {
+        await openUi(page);
+        const jpeg = await encodeInPage(page, 300, 200, 'image/jpeg', 0.9);
+        const webp = await encodeInPage(page, 123, 45, 'image/webp', 0.8);
+        const files: Array<[string, Buffer]> = [
+            ['wide.png', pngOf(1000, 500)],                                  // 長い辺 480 へ縮める
+            ['small.png', pngOf(20, 10)],                                    // 長い辺 64 へ広げる
+            ['turned.jpg', jpegWith(jpeg, exifApp1(tiffOf(6)))],             // Exif の向き 6 → 縦横を入れ替えた 200 × 300
+            ['anim.gif', gifOf(50, 40, 10, 10)],                             // 論理画面 50 × 40
+            ['photo.webp', webp],                                            // VP8X の canvas
+            ['icon8.svg', svgOf('width="8" height="8"')],                    // 8 × 8 → 64 × 64
+            ['ratio.svg', svgOf('viewBox="0 0 64 32"')],                     // 大きさが無い → 既定の 300 × 150 に収まる 2:1
+        ];
+        const dir = fs.mkdtempSync(path.join(tmpRoot, 'img-src-'));
+        for (const [n, b] of files) { put(path.join(dir, n), b); }
+        // 画面: host の代わり（パス → images/ へ写した src）と、imageBaseUri（https://canvas.test/base）の images/ を配る
+        await page.evaluate((list) => (window as any).__testApi.setPathStubs(Object.fromEntries(list.map((n: string) => [`/pick/${n}`, { imageSrc: `images/${n}` }]))), files.map(([n]) => n));
+        const byName = new Map(files);
+        await page.route('https://canvas.test/base/images/**', (route) => {
+            const n = decodeURIComponent(route.request().url().split('/').pop() || '');
+            const b = byName.get(n);
+            return b ? route.fulfill({ status: 200, contentType: mimeOf(n), body: b }) : route.fulfill({ status: 404, body: '' });
+        });
+        await spyModel(page, ['imageItemSize']);
+        await page.locator('.canvas-root').focus();
+        await page.evaluate((t) => {
+            const dt = new DataTransfer();
+            dt.setData('text/plain', t);
+            document.querySelector('.canvas-root')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        }, files.map(([n]) => `/pick/${n}`).join('\n'));
+        await expect.poll(async () => (await uiNow(page)).items.filter((x: any) => x.type === 'image' && x.id !== 'icon').length).toBe(files.length);
+        const ui = await uiDoc(page);
+        const imgs = ui.items.filter((x: any) => x.type === 'image' && x.id !== 'icon');
+        expect(imgs.map((x: any) => [x.src, x.w, x.h])).toEqual([
+            ['images/wide.png', 480, 240], ['images/small.png', 64, 32], ['images/turned.jpg', 200, 300], ['images/anim.gif', 64, 51],
+            ['images/photo.webp', 123, 45], ['images/icon8.svg', 64, 64], ['images/ratio.svg', 300, 150],
+        ]);
+        // fractal_canvas: 同じファイルを同じ所に place（w・h を渡さない — 画面と同じ決め方）
+        const mcp = await mcpDoc(imgs.map((x: any) => ({ op: 'place', path: path.join(dir, x.src.slice('images/'.length)), x: x.x, y: x.y })));
+        expect(norm(mcp)).toEqual(norm(ui));
+        await expectUiCalled(page, ['imageItemSize']);
+    });
+
+    test('MCW-AC-1: 画像の元の大きさの読み方（imageNaturalSize）は Chromium の naturalWidth / naturalHeight と同じ — SVG の長さ・単位・viewBox・preserveAspectRatio・名前空間・整形式でない XML、PNG / JPEG の Exif の向き（最初の Exif だけ・SHORT だけ・SOS より前）、GIF の論理画面と最初の画像、WebP の VP8 / VP8L / VP8X。文字の形で決まる単位などは読まない（null — 既定の大きさ）', async ({ page }) => {
+        await page.goto('/standalone-canvas.html');
+        const jpeg = await encodeInPage(page, 123, 45, 'image/jpeg', 0.9);
+        const vp8x = await encodeInPage(page, 123, 45, 'image/webp', 0.8);
+        const lossless = await encodeInPage(page, 77, 33, 'image/webp', 1);
+        const vp8 = webpChunks(vp8x).find((c) => c.t === 'VP8 ')!, vp8l = webpChunks(lossless).find((c) => c.t === 'VP8L')!;
+        expect(vp8 && vp8l, 'Chromium の WebP の encoder が VP8 / VP8L を出していない').toBeTruthy();
+        const svg = (s: string) => Buffer.from(s, 'utf8');
+        const NS = 'xmlns="http://www.w3.org/2000/svg"';
+        const cases: Array<[string, Buffer]> = [
+            ['p.png', pngOf(123, 45)], ['pO6.png', pngOf(123, 45, [pngChunk('eXIf', tiffOf(6))])], ['pO6late.png', pngOf(123, 45, [], [pngChunk('eXIf', tiffOf(6))])],
+            ['j.jpg', jpeg], ['jO6.jpg', jpegWith(jpeg, exifApp1(tiffOf(6)))], ['jO8le.jpg', jpegWith(jpeg, exifApp1(tiffOf(8, true)))], ['jO3.jpg', jpegWith(jpeg, exifApp1(tiffOf(3)))],
+            ['jO9.jpg', jpegWith(jpeg, exifApp1(tiffOf(9)))], ['jAfterSof.jpg', jpegBeforeSos(jpeg, exifApp1(tiffOf(6)))],
+            ['jFirstNoTag.jpg', jpegWith(jpeg, exifApp1(tiffOf(5, false, 0x0100)), exifApp1(tiffOf(6)))],
+            ['g.gif', gifOf(30, 20, 30, 20)], ['gBig.gif', gifOf(50, 40, 3, 2, 1, 1)], ['gZero.gif', gifOf(0, 0, 7, 5)], ['gOff.gif', gifOf(4, 4, 9, 6, 2, 3)],
+            ['wx.webp', vp8x], ['w8.webp', webpOf([vp8])], ['wl.webp', webpOf([vp8l])],
+            ['s-wh.svg', svg(`<svg ${NS} width="8" height="8"/>`)], ['s-units.svg', svg(`<svg ${NS} width="10mm" height="72pt"/>`)],
+            ['s-in.svg', svg(`<svg ${NS} width="1in" height="2pc"/>`)], ['s-em.svg', svg(`<svg ${NS} width="2em" height="1rem"/>`)],
+            ['s-emfont.svg', svg(`<svg ${NS} font-size="20" width="2em" height="1em"/>`)], ['s-frac.svg', svg(`<svg ${NS} width="10.5" height="0.4"/>`)],
+            ['s-vb.svg', svg(`<svg ${NS} viewBox="0 0 10.5 20.25"/>`)], ['s-vbwide.svg', svg(`<svg ${NS} viewBox="0,0,1000,10"/>`)],
+            ['s-wvb.svg', svg(`<svg ${NS} width="33" viewBox="0 0 10 3"/>`)], ['s-hvb.svg', svg(`<svg ${NS} height="33" viewBox="0 0 10 3"/>`)],
+            ['s-w.svg', svg(`<svg ${NS} width="64"/>`)], ['s-pct.svg', svg(`<svg ${NS} width="50%" height="80" viewBox="0 0 64 32"/>`)],
+            ['s-none.svg', svg(`<svg ${NS} width="64" viewBox="0 0 64 32" preserveAspectRatio="none"/>`)],
+            ['s-nonewh.svg', svg(`<svg ${NS} width="64" height="10" preserveAspectRatio="none slice"/>`)],
+            ['s-bad.svg', svg(`<svg ${NS} width="40." height="0x40"/>`)], ['s-neg.svg', svg(`<svg ${NS} width="-5" height="10"/>`)],
+            ['s-big.svg', svg(`<svg ${NS} width="1e9" height="30"/>`)], ['s-vw.svg', svg(`<svg ${NS} width="10vw" height="30"/>`)],
+            ['s-vbbad.svg', svg(`<svg ${NS} viewBox="0,,0,64,32" width="32"/>`)], ['s-vbadj.svg', svg(`<svg ${NS} viewBox="0-10 64 32" width="32"/>`)],
+            ['s-prolog.svg', svg(`\uFEFF<?xml version="1.0"?>\n<!-- <svg width="9" height="9"/> -->\n<!DOCTYPE svg>\n<svg ${NS} width = "40" height= '30'><![CDATA[ </svg> ]]><title>日本語 &amp; &#169;</title></svg>`)],
+            ['s-nons.svg', svg('<svg width="40" height="30"/>')], ['s-otherns.svg', svg('<svg xmlns="http://example.com/x" width="40" height="30"/>')],
+            ['s-open.svg', svg(`<svg ${NS} width="40" height="30">`)], ['s-mismatch.svg', svg(`<svg ${NS} width="40" height="30"><g></svg>`)],
+            ['s-junk.svg', svg(`<svg ${NS} width="40" height="30"/>junk`)], ['s-amp.svg', svg(`<svg ${NS} width="40" height="30" data-x="a & b"/>`)],
+            ['s-dup.svg', svg(`<svg ${NS} width="40" width="50" height="30"/>`)], ['s-noquote.svg', svg(`<svg ${NS} width=40 height="30"/>`)],
+            ['s-upper.svg', svg(`<svg ${NS} WIDTH="40" HEIGHT="30"/>`)], ['s-entity.svg', svg(`<svg ${NS} width="&#52;0" height="30"/>`)],
+        ];
+        const browser = await chromiumNaturalSizes(page, cases);
+        for (const [name, b] of cases) {
+            const mine = imageNaturalSize(b);
+            const want = browser[name];
+            expect(mine ? [mine.w, mine.h] : 'error', `${name}: Chromium ${JSON.stringify(want)}`).toEqual(want);
+        }
+        // 読まないもの（Chromium は描く文字の形・DTD の実体で決める — MCP は既定の大きさ）: null
+        const unread: Array<[string, Buffer]> = [
+            ['u-ex.svg', svg(`<svg ${NS} width="2ex" height="30"/>`)], ['u-calc.svg', svg(`<svg ${NS} width="calc(10px + 20px)" height="30"/>`)],
+            ['u-dtd.svg', svg(`<!DOCTYPE svg [<!ENTITY w "40">]><svg ${NS} width="&w;" height="30"/>`)],
+        ];
+        const ub = await chromiumNaturalSizes(page, unread);
+        for (const [name, b] of unread) {
+            expect(ub[name], `${name}: Chromium は読める`).not.toBe('error');
+            expect(imageNaturalSize(b), name).toBeNull();
+        }
+        // 読めない大きさは既定の大きさ（画面も読めない画像は 240 × 180）
+        expect(CM.imageItemSize(0, 0)).toEqual({ w: 240, h: 180 });
     });
 });
 
@@ -620,7 +1137,8 @@ test.describe('MCW-AC-2 キャンバスを作る・画像 / ファイル / リ�
         ] });
         const d = readJson(f.canvasPath);
         const it = (ref: string) => d.items.find((x: any) => x.id === r.refs[ref]);
-        expect(it('i1')).toMatchObject({ type: 'image', src: 'images/photo.png', w: 240, h: 180 });
+        // 大きさは画面と同じ決め方（元の 1 × 1 → 長い辺を 64 に — 正典 imageItemSize。画面との比べは MCW-AC-1 の画像の大きさ）
+        expect(it('i1')).toMatchObject({ type: 'image', src: 'images/photo.png', w: 64, h: 64 });
         expect(it('i2')).toMatchObject({ type: 'image', src: 'images/ec2-1.svg', w: 64, h: 64 });
         expect(fs.readFileSync(path.join(f.dir, 'images', 'ec2.svg'), 'utf8')).toBe(SVG);
         expect(it('p1')).toMatchObject({ type: 'file', src: 'files/報告書.pdf', name: '報告書.pdf', size: 10 });

@@ -1,9 +1,11 @@
 /**
  * tools-canvas.ts — fractal_canvas（キャンバス .canvas の中身を書く — spec 20261215-1541-mcp-canvas-write / ADR-0022）
  *
- * - D1 / D2: 書く道は画面と同じ正典の関数だけ（src/shared/canvas-model.js — 画面の 1 歩 applyChange・動かすもの movingItemIds /
- *   movingEdgeIds・選べるか isPickable / pickableIds・今のレイヤー activeLayerIndex は canvas.js から切り出して画面も使う）。op ごとの関数の
- *   並びは画面の操作と同じ（下の「画面の …と同じ」の注）。写しは作らない（L-20261027-mcp-mirror-drift）
+ * - D1 / D2: 書く道は画面と同じ正典の関数だけ（src/shared/canvas-model.js — 画面の 1 歩 applyChange・選べるか isPickable と、操作の手順の
+ *   doc を変える部分: 置く placeItem・動かす moveSelection・大きさ beginResize / resizeTo・消す removeSelection・写す copyFragment → pasteFragment・
+ *   重なり順 zOrderTargetIds / zOrderChanges / applyZOrder・レイヤーへ移す moveSelectionToLayer・アイコンをフレームに iconsToFrames・レイヤーの一覧
+ *   addLayerOnList…・今のレイヤー chooseActiveLayer・画像の大きさ imageItemSize。どれも canvas.js から切り出して画面も呼ぶ）。ここに残すのは引数を
+ *   読んで確かめ、正典の関数を呼ぶ所だけ（関数の呼び出しの並びを写さない — L-20261027-mcp-mirror-drift）
  * - D2: ops は順に全部通すか何も書かない（どれかが失敗したら、写した画像・ファイル・作ったキャンバスも runWrite が片付ける）。新しい item・
  *   線・レイヤーに ref を付けると、後の op から "$ref" で指せる。dryRun は Notes フォルダの写しの上で同じ処理（runWrite）
  * - D3: expectedHash → CONFLICT・tmp に書いて rename（runWrite の withAtomicWrites / atomicWriteFile）・note の中だけ（requireNoteRoot）・
@@ -22,7 +24,7 @@ import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import paletteCjs from '../../../src/shared/notes-color-palette.js';
 // @ts-ignore — CJS（webview と共用）。In-App リンク（fractal://）の作り方・読み方
 import inAppLinkCjs from '../../../src/shared/inapp-link-utils.js';
-import { resolveCanvasPastePaths, listCanvasLinkCandidates } from '../../../src/shared/notes-canvas-host';
+import { resolveCanvasPastePaths, listCanvasLinkCandidates, imageNaturalSize } from '../../../src/shared/notes-canvas-host';
 import type { CanvasPathLink } from '../../../src/shared/notes-canvas-host';
 import { buildCanvasSubpageLink, createAttachedCanvasFileAt, createCanvasForMd } from '../../../src/shared/canvas-attachment';
 import { resolveFilesDir, resolveImagesDir, resolveMdFilesDir, resolveMdImagesDir } from '../../../src/shared/flat-layout';
@@ -45,10 +47,6 @@ const PALETTE: string[] = ((paletteCjs as { NOTES_COLOR_PALETTE?: Array<{ name: 
 
 /** 1 回に受ける op の数の上限（2000 item のキャンバスで 1000 op でも数秒 — 上限は誤った大量の op で止まらないため） */
 export const MAX_CANVAS_OPS = 1000;
-/** 画面の矢印キー（canvas.js の KEY_STEP）・貼り付け（pasteInternal の 20 × 回数）と同じ既定のずらし */
-const COPY_OFFSET = 20;
-/** 画面の実行中の箱を生存線の点線に吸い付ける近さ（canvas.js の ACTIVATION_SNAP_PX — 倍率 100% の world px） */
-const ACTIVATION_SNAP_PX = 20;
 /** ref の名前（"$名前" で指す） */
 const REF_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -324,7 +322,7 @@ class CanvasOps {
         const r = CM.applyChange(this.doc, fn, this.layerState);
         const ad = r.adopted;
         if (ad && (ad.shown || ad.unlocked)) {
-            const name = ad.layer.name || `Layer ${ad.index + 1}`;
+            const name: string = CM.layerDisplayName(ad.layer, ad.index);   // 画面の知らせと同じ名前の決め方（言語は英語の既定 — Layer n）
             this.layerNotices.push({
                 opIndex: i, layerId: ad.layer.id, name, shown: ad.shown, unlocked: ad.unlocked,
                 message: `レイヤー「${name}」を${ad.shown && ad.unlocked ? '表示に戻してロックを外しました' : ad.shown ? '表示に戻しました' : 'ロックを外しました'}（置いたものが見えて選べるように — 画面で選んだレイヤーに置くのと同じ）`,
@@ -367,8 +365,7 @@ class CanvasOps {
         const info = CM.layerInfo(this.doc);
         if (CM.isPickable(info, obj)) { return; }
         const l = CM.layerOf(info, obj);
-        const idx = CM.layerIndexOf(info, obj);
-        const name = l.name || `Layer ${idx + 1}`;
+        const name: string = CM.layerDisplayName(l, CM.layerIndexOf(info, obj));
         const state = l.hidden && l.locked ? '非表示でロック' : l.hidden ? '非表示' : 'ロック';
         throw new ToolError('LOCKED',
             `${what}「${obj.id}」は${state}のレイヤー「${name}」にあるので変えません（画面でも選べません）。変えるなら先に update-layer（id: ${JSON.stringify(l.id)}）で visible: true / locked: false にしてください`,
@@ -413,15 +410,13 @@ class CanvasOps {
         return id;
     }
 
-    /** layer を付けた op: 画面で一覧のそのレイヤーを選ぶのと同じ（setActiveLayer — 非表示・ロックなら置くときに戻す。その後の op の既定もそれ） */
+    /**
+     * layer を付けた op: 画面で一覧のそのレイヤーを選ぶのと同じ（正典 chooseActiveLayer — 画面の setActiveLayer も同じ関数。非表示・ロックなら
+     * 置くときに戻す。その後の op の既定もそれ）
+     */
     private chooseLayer(v: unknown): void {
         if (v === undefined) { return; }
-        const id = this.layerId(v, 'layer');
-        const info = CM.layerInfo(this.doc);
-        const i = id === '' ? 0 : info.index[id];
-        const l = info.list[i];
-        this.layerState.activeLayer = l.id;
-        this.layerState.activeLayerChosen = !!(l.hidden || l.locked);
+        CM.chooseActiveLayer(CM.layerInfo(this.doc), this.layerState, this.layerId(v, 'layer'));
     }
 
     // ── 値の検査 ──
@@ -505,7 +500,10 @@ class CanvasOps {
 
     // ── item ──
 
-    /** add — 画面の placeNewItem と同じ（addItem → フレームは並びの一番奥 placeAtBack → 実行中の箱は近くの生存線に吸い付く。1 回の 1 歩） */
+    /**
+     * add — 画面の placeNewItem と同じ正典 placeItem（フレームは並びの一番奥・実行中の箱は近くの生存線の点線に吸い付く — 倍率 100% の
+     * ACTIVATION_SNAP_PX。1 回の 1 歩 — 今のレイヤーへは applyChange）
+     */
     private async add(op: CanvasOp, i: number): Promise<void> {
         const type = String(op.type);
         if (ADD_TYPES.indexOf(type) < 0) {
@@ -540,36 +538,16 @@ class CanvasOps {
             props.link = op.link !== undefined ? this.fractalLink(op.link) : this.linkForTarget(op.target, op.match);
         }
         this.chooseLayer(op.layer);
-        const it = this.step(() => {
-            const created = CM.addItem(this.doc, type, props);
-            if (type === 'frame') { CM.placeAtBack(this.doc, [created.id]); }
-            this.snapActivation(created);
-            return created;
-        }, i);
+        const it = this.step(() => CM.placeItem(this.doc, type, props), i);
         this.setRef(op.ref, 'item', it.id);
         this.results.push({ op: 'add', index: i, id: it.id, type: it.type, x: it.x, y: it.y, w: it.w, h: it.h, ...(it.layer ? { layer: it.layer } : {}) });
     }
 
     /**
-     * 画面の snapActivation（canvas.js — placeNewItem の同じ 1 歩）と同じ: 実行中の箱を近くの生存線の点線（倍率 100% の ACTIVATION_SNAP_PX —
-     * 正典 lifelineSnap。非表示・ロックのレイヤーの生存線には付けない）に吸い付け、同じレイヤーで生存線より奥なら手前へ
-     */
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    private snapActivation(it: any): void {
-        if (!CM.isActivation(it)) { return; }
-        const info = CM.layerInfo(this.doc);
-        const sn = CM.lifelineSnap(this.doc, it, ACTIVATION_SNAP_PX, { canUse: (l: unknown) => CM.isPickable(info, l) });
-        if (!sn) { return; }
-        if (sn.x !== it.x) { CM.updateItem(this.doc, it.id, { x: sn.x }); }
-        if (CM.layerIndexOf(info, it) === CM.layerIndexOf(info, sn.lifeline) && this.doc.items.indexOf(it) < this.doc.items.indexOf(sn.lifeline)) {
-            CM.bringToFront(this.doc, [it.id]);
-        }
-    }
-
-    /**
      * place — 画面にファイルのパスを貼る・落とすのと同じ（正典 resolveCanvasPastePaths: 画像 → images/（20MB まで・中身が画像のもの）、ほかの
      * ファイル → files/（50MB まで）、登録した note の md・.out → リンクカード。フォルダ・FIFO・名前と違う種類の実体の symlink・登録した note の
-     * キャンバス / ツリーの添付は置かない）→ その item を足す（画面の addImageItems / addFileCards / addLinkCards と同じ 1 歩）
+     * キャンバス / ツリーの添付は置かない）→ その item を足す（画面の addImageItems / addFileCards / addLinkCards と同じ 1 歩 — 正典 placeItem）。
+     * 画像の大きさは画面と同じ正典 imageItemSize（元の大きさ — 写した画像の頭から読む: imageNaturalSize）
      */
     private async place(op: CanvasOp, i: number): Promise<void> {
         const src = requireAbs(op.path, 'path');
@@ -600,6 +578,13 @@ class CanvasOps {
             type = 'link'; props.link = r.link;
         } else if (r && r.imageSrc) {
             type = 'image'; props.src = r.imageSrc;
+            // 大きさ: 画面と同じ正典 imageItemSize（画面は読み込んだ画像の naturalWidth / naturalHeight、ここは写した画像の頭から同じ値を読む —
+            // imageNaturalSize。読めない形は既定の 240 × 180）。渡した w・h はそのまま
+            if (props.w === undefined || props.h === undefined) {
+                const s = CM.imageItemSize(...naturalSizeOf(path.resolve(path.dirname(this.env.canvasPath), r.imageSrc)));
+                if (props.w === undefined) { props.w = s.w; }
+                if (props.h === undefined) { props.h = s.h; }
+            }
         } else if (r && r.fileSrc) {
             type = 'file'; props.src = r.fileSrc; props.name = r.fileName ?? path.basename(src); props.size = r.fileSize;
         } else if (r && (r.imageError || r.fileError)) {
@@ -610,7 +595,7 @@ class CanvasOps {
             throw new ToolError('INVALID', `このファイルはキャンバスに置けません（名前と違う種類の実体を指す symlink・登録した note のキャンバス / ツリーの添付など — 画面の貼り付けでも文字になる）。キャンバス・添付へのリンクは add の type: "link" と target で: ${src}`, { path: src });
         }
         this.chooseLayer(op.layer);
-        const it = this.step(() => CM.addItem(this.doc, type, props), i);
+        const it = this.step(() => CM.placeItem(this.doc, type, props), i);
         this.setRef(op.ref, 'item', it.id);
         this.results.push({ op: 'place', index: i, id: it.id, type, ...(props.src ? { src: props.src } : {}), ...(props.link ? { link: props.link } : {}), x: it.x, y: it.y, w: it.w, h: it.h });
     }
@@ -676,9 +661,9 @@ class CanvasOps {
     }
 
     /**
-     * move — 画面の矢印キーで動かすのと同じ（canvas.js moveByKey）: 動かすもの（正典 movingItemIds — フレームの中身・生存線の実行中の箱・
-     * movingEdgeIds — 点の端を持つ線・フレームの中の自由な線。非表示・ロックのレイヤーのものは入れない）を moveItems / moveEdges で動かし、
-     * 線に付いた端を動かす前から決め直す（settleLineEnds の restart・points・slide）
+     * move — 画面の矢印キーで動かすのと同じ正典 moveSelection（canvas.js moveByKey も同じ関数）: 動かすもの（movingItemIds — フレームの中身・
+     * 生存線の実行中の箱・movingEdgeIds — 点の端を持つ線・フレームの中の自由な線。非表示・ロックのレイヤーのものは入れない）を動かし、線に付いた
+     * 端を動かす前から決め直す
      */
     private async move(op: CanvasOp, i: number): Promise<void> {
         const ids = this.itemIds(op.ids, 'ids');
@@ -695,22 +680,13 @@ class CanvasOps {
             dx = Number(op.dx ?? 0);
             dy = Number(op.dy ?? 0);
         }
-        const moving = CM.movingItemIds(this.doc, ids);
-        const movingEdges = CM.movingEdgeIds(this.doc, ids, eids);
-        const lineBase = CM.captureLineEnds(this.doc);
-        CM.moveItems(this.doc, moving, dx, dy);
-        if (movingEdges.length) { CM.moveEdges(this.doc, movingEdges, dx, dy); }
-        if (lineBase) {
-            const slide: Record<string, { dx: number; dy: number }> = {};
-            movingEdges.forEach((id: string) => { slide[id] = { dx, dy }; });
-            CM.settleLineEnds(this.doc, lineBase, { restart: true, points: true, slide: movingEdges.length ? slide : null });
-        }
-        this.results.push({ op: 'move', index: i, dx, dy, items: moving, edges: movingEdges });
+        const mv = CM.moveSelection(this.doc, ids, eids, dx, dy);
+        this.results.push({ op: 'move', index: i, dx, dy, items: mv.items, edges: mv.edges });
     }
 
     /**
-     * resize — 画面の四隅のハンドル（canvas.js の resize のドラッグ）と同じ: 生存線は付いた線の端を world の同じ高さ・付いている実行中の箱を
-     * 点線の上に（正典 resizeLifeline）、点線に付いた実行中の箱は真ん中を点線の上に、ほかは updateItem。線に付いた端は変える前から決め直す
+     * resize — 画面の四隅のハンドル（canvas.js の resize のドラッグ）と同じ正典 beginResize / resizeTo: 生存線は付いた線の端を world の同じ高さ・
+     * 付いている実行中の箱を点線の上に、点線に付いた実行中の箱は真ん中を点線の上に、ほかは updateItem。線に付いた端は変える前から決め直す
      */
     private async resize(op: CanvasOp, i: number): Promise<void> {
         const it = this.item(op.id);
@@ -720,68 +696,37 @@ class CanvasOps {
             x: op.x !== undefined ? Number(op.x) : it.x, y: op.y !== undefined ? Number(op.y) : it.y,
             w: op.w !== undefined ? this.size(op.w, 'w') : it.w, h: op.h !== undefined ? this.size(op.h, 'h') : it.h,
         };
-        const lineBase = CM.captureLineEnds(this.doc);
-        const onLine = CM.activationLifeline(this.doc, it);
-        if (CM.isLifeline(it)) {
-            const ends = CM.lifelineEndOffsets(this.doc, it.id);
-            const acts = CM.pickableIds(this.doc, CM.lifelineActivationIds(this.doc, it.id), false);
-            CM.resizeLifeline(this.doc, it.id, { x: box.x, y: box.y, w: box.w, h: CM.clampLifelineHeight(box.h) }, ends, acts);
-        } else if (onLine) {
-            // 画面と同じ: 幅が変わらない間は x も元のまま（点線から外れない）、幅が変われば真ん中を点線の上に
-            const ax = box.w === it.w ? it.x : Math.round(onLine.x + onLine.w / 2 - box.w / 2);
-            CM.updateItem(this.doc, it.id, { x: ax, y: box.y, w: box.w, h: box.h });
-        } else {
-            CM.updateItem(this.doc, it.id, box);
-        }
-        if (lineBase) { CM.settleLineEnds(this.doc, lineBase, { restart: true }); }
+        CM.resizeTo(this.doc, CM.beginResize(this.doc, it.id), box);
         const now = CM.findItem(this.doc, it.id);
         this.results.push({ op: 'resize', index: i, id: it.id, x: now.x, y: now.y, w: now.w, h: now.h });
     }
 
     /**
-     * remove — 画面の Delete（canvas.js deleteSelection）と同じ: 線を消し、item を消す（付いていた線も消える。片方が点の線と、消す item に
-     * 付いた非表示・ロックのレイヤーの線は点の端にして残す — 正典 removeItems の keepEdgeIds）。画像・ファイルの実体は消さない
+     * remove — 画面の Delete（canvas.js deleteSelection）と同じ正典 removeSelection: 線を消し、item を消す（付いていた線も消える。片方が点の線と、
+     * 消す item に付いた非表示・ロックのレイヤーの線は点の端にして残す）。画像・ファイルの実体は消さない
      */
     private async remove(op: CanvasOp, i: number): Promise<void> {
         const ids = this.itemIds(op.ids, 'ids');
         const eids = this.edgeIds(op.edges, 'edges');
         if (!ids.length && !eids.length) { throw new ToolError('INVALID', 'remove には ids（item）か edges（線）が要ります'); }
-        const kept = ids.length ? this.unpickableEdgesOn(ids) : [];
         const beforeEdges = new Set<string>(this.doc.edges.map((e: Json) => String(e.id)));
-        this.step(() => {
-            if (eids.length) { CM.removeEdges(this.doc, eids); }
-            if (ids.length) { CM.removeItems(this.doc, ids, { keepEdgeIds: kept }); }
-        }, i);
+        const r: { kept: string[] } = this.step(() => CM.removeSelection(this.doc, ids, eids), i);
         const left = new Set<string>(this.doc.edges.map((e: Json) => String(e.id)));
-        this.results.push({ op: 'remove', index: i, items: ids, edges: [...beforeEdges].filter((id) => !left.has(id)), ...(kept.length ? { keptEdges: kept } : {}) });
-    }
-
-    /** 画面の unpickableEdgesOn（canvas.js）と同じ: ids（消す item）に付いた線のうち、非表示・ロックのレイヤーにあるもの */
-    private unpickableEdgesOn(ids: string[]): string[] {
-        const s = new Set(ids), info = CM.layerInfo(this.doc), out: string[] = [];
-        const attached = (e: Json, w: 'from' | 'to') => (CM.isPointEnd(e, w) || e[w] === undefined || e[w] === null || e[w] === '' ? '' : String(e[w]));
-        for (const e of this.doc.edges) {
-            if (!e || CM.isPickable(info, e)) { continue; }
-            const f = attached(e, 'from'), t = attached(e, 'to');
-            if ((f && s.has(f)) || (t && s.has(t))) { out.push(e.id); }
-        }
-        return out;
+        this.results.push({ op: 'remove', index: i, items: ids, edges: [...beforeEdges].filter((id) => !left.has(id)), ...(r.kept.length ? { keptEdges: r.kept } : {}) });
     }
 
     /**
-     * order — 画面の重なり順（canvas.js runZOrder）と同じ: フレームは動かさない（フレームの上下はいつも自動 — zOrderTargetIds）。見た目が変わらない
-     * ときは何もしない（canBringToFront など）
+     * order — 画面の重なり順（canvas.js runZOrder）と同じ正典 zOrderTargetIds / zOrderChanges / applyZOrder: フレームは動かさない（フレームの上下は
+     * いつも自動）。見た目が変わらないときは何もしない
      */
     private async order(op: CanvasOp, i: number): Promise<void> {
         const ids = this.itemIds(op.ids, 'ids');
         if (!ids.length) { throw new ToolError('INVALID', 'order には ids が要ります'); }
         const to = String(op.to);
-        const fn = to === 'front' ? 'bringToFront' : to === 'back' ? 'sendToBack' : to === 'forward' ? 'bringForward' : to === 'backward' ? 'sendBackward' : null;
-        const can = to === 'front' ? 'canBringToFront' : to === 'back' ? 'canSendToBack' : to === 'forward' ? 'canBringForward' : 'canSendBackward';
-        if (!fn) { throw new ToolError('INVALID', `to は front / back / forward / backward です: ${JSON.stringify(op.to)}`); }
-        const targets = ids.filter((id) => CM.findItem(this.doc, id).type !== 'frame');
-        const changes = targets.length > 0 && CM[can](this.doc, targets);
-        if (changes) { this.step(() => CM[fn](this.doc, targets), i); }
+        if (CM.Z_ORDER_OPS.indexOf(to) < 0) { throw new ToolError('INVALID', `to は ${CM.Z_ORDER_OPS.join(' / ')} です: ${JSON.stringify(op.to)}`); }
+        const targets: string[] = CM.zOrderTargetIds(this.doc, ids);
+        const changes = CM.zOrderChanges(this.doc, to, targets);
+        if (changes) { this.step(() => CM.applyZOrder(this.doc, to, targets), i); }
         this.results.push({
             op: 'order', index: i, to, items: targets, changed: !!changes,
             ...(targets.length < ids.length ? { note: 'フレームの上下はいつも自動（入れ子は外が下・一部だけ重なるのは小さい方が上）なので動かしません' } : {}),
@@ -790,18 +735,17 @@ class CanvasOps {
     }
 
     /**
-     * copy — 画面のコピー・貼り付け（canvas.js copySelection → pasteInternal）と同じ: 正典 extractFragment（選んだ線の、写さない item に付いた端は
-     * その場の点に）から非表示・ロックのレイヤーの線を除き、pasteFragment で dx・dy ずらして貼る（1 回の 1 歩 — 貼ったものは今のレイヤーへ）
+     * copy — 画面のコピー・貼り付け（canvas.js copySelection → pasteInternal）と同じ正典 copyFragment（選んだ線の、写さない item に付いた端は
+     * その場の点に・非表示・ロックのレイヤーの線は写さない）→ pasteFragment で dx・dy（既定 = 画面の 1 回目の貼り付けと同じ PASTE_OFFSET）ずらして
+     * 貼る（1 回の 1 歩 — 貼ったものは今のレイヤーへ）
      */
     private async copy(op: CanvasOp, i: number): Promise<void> {
         const ids = this.itemIds(op.ids, 'ids');
         const eids = this.edgeIds(op.edges, 'edges');
         if (!ids.length && !eids.length) { throw new ToolError('INVALID', 'copy には ids（item）か edges（線）が要ります'); }
-        const frag = CM.extractFragment(this.doc, ids, eids);
-        const keepEdges = new Set(CM.pickableIds(this.doc, frag.edges.map((e: Json) => e.id), true));
-        frag.edges = frag.edges.filter((e: Json) => keepEdges.has(e.id));
-        const dx = op.dx !== undefined ? Number(op.dx) : COPY_OFFSET;
-        const dy = op.dy !== undefined ? Number(op.dy) : COPY_OFFSET;
+        const frag = CM.copyFragment(this.doc, ids, eids);
+        const dx = op.dx !== undefined ? Number(op.dx) : CM.PASTE_OFFSET;
+        const dy = op.dy !== undefined ? Number(op.dy) : CM.PASTE_OFFSET;
         this.chooseLayer(op.layer);
         const pasted: { edges?: string[] } = {};
         const newIds: string[] = this.step(() => CM.pasteFragment(this.doc, frag, dx, dy, pasted), i) || [];
@@ -920,33 +864,19 @@ class CanvasOps {
         this.results.push({ op: 'reverse', index: i, edges: eids });
     }
 
-    // ── レイヤー（画面の右の一覧 — canvas.js の layerOp: 暗黙の既定のレイヤーを先に 1 枚にしてから。1 回の 1 歩） ──
-
-    private layerOp<T>(fn: () => T, i: number): T {
-        return this.step(() => {
-            const implicit = CM.layerInfo(this.doc).list[0].implicit;
-            CM.ensureLayers(this.doc, defaultLayerName(1));
-            if (implicit && (this.layerState.activeLayer === '' || this.layerState.activeLayer === null)) { this.layerState.activeLayer = this.doc.layers[0].id; }
-            return fn();
-        }, i);
-    }
+    // ── レイヤー（画面の右の一覧と同じ正典 addLayerOnList・…OnList — 暗黙の既定のレイヤーを先に 1 枚にしてから: layerListChange。1 回の 1 歩）。
+    //    既定の名前は画面と同じ決め方（nextLayerName）だが、言語は分からないので英語の形（LAYER_NAME_TEMPLATE — Layer n。合わせるなら name を渡す）
 
     /** add-layer — 画面の一覧の「+」（今選んでいるレイヤーのすぐ手前に「Layer n」— 足したレイヤーを選ぶ = その後の op の既定のレイヤー） */
     private async addLayer(op: CanvasOp, i: number): Promise<void> {
-        const info = CM.layerInfo(this.doc);
         const name = op.name !== undefined ? String(op.name).trim() : '';
-        const above = op.above !== undefined ? this.layerId(op.above, 'above') : info.list[CM.activeLayerIndex(info, this.layerState)].id;
-        const l = this.layerOp(() => {
-            const made = CM.addLayer(this.doc, { name: name || nextLayerName(CM.layerInfo(this.doc)), above, defaultName: defaultLayerName(1) });
-            this.layerState.activeLayer = made.id;
-            this.layerState.activeLayerChosen = false;
-            return made;
-        }, i);
+        const above = op.above !== undefined ? this.layerId(op.above, 'above') : undefined;
+        const l = this.step(() => CM.addLayerOnList(this.doc, this.layerState, { name, above }), i);
         this.setRef(op.ref, 'layer', l.id);
         this.results.push({ op: 'add-layer', index: i, id: l.id, name: l.name });
     }
 
-    /** update-layer — 画面の一覧の名前の変更・目（表示 / 非表示）・鍵（ロック）・並べ替え（index — 0 = 一番奥） */
+    /** update-layer — 画面の一覧の名前の変更・目（表示 / 非表示）・鍵（ロック）・並べ替え（index — 0 = 一番奥）を 1 回の 1 歩で */
     private async updateLayer(op: CanvasOp, i: number): Promise<void> {
         const id = this.layerId(op.id, 'id');
         if (op.name === undefined && op.visible === undefined && op.locked === undefined && op.index === undefined) { throw new ToolError('INVALID', 'update-layer に変える欄がありません（name・visible・locked・index）'); }
@@ -956,56 +886,45 @@ class CanvasOps {
         }
         const name = op.name !== undefined ? String(op.name).trim() : undefined;
         if (name !== undefined && !name) { throw new ToolError('INVALID', 'name が空です'); }
-        const sameAsActive = () => this.layerState.activeLayer === (id === '' ? CM.layerInfo(this.doc).list[0].id : id);
-        if ((op.visible !== undefined || op.locked !== undefined) && sameAsActive()) { this.layerState.activeLayerChosen = false; }
-        this.layerOp(() => {
-            const lid = id === '' ? this.doc.layers[0].id : id;
-            if (name !== undefined) { CM.renameLayer(this.doc, lid, name); }
-            if (op.visible !== undefined) { CM.setLayerVisible(this.doc, lid, !!op.visible); }
-            if (op.locked !== undefined) { CM.setLayerLocked(this.doc, lid, !!op.locked); }
-            if (op.index !== undefined) { CM.moveLayer(this.doc, lid, op.index); }
+        // 目・鍵: 今選んでいるレイヤーのわざわざ選んだ印は先に外す（画面の toggleLayerVisible / Locked と同じ順 — 正典 releaseChosenLayer）
+        if (op.visible !== undefined || op.locked !== undefined) { CM.releaseChosenLayer(this.doc, this.layerState, id); }
+        this.step(() => {
+            if (name !== undefined) { CM.renameLayerOnList(this.doc, this.layerState, id, name); }
+            if (op.visible !== undefined) { CM.setLayerVisibleOnList(this.doc, this.layerState, id, !!op.visible); }
+            if (op.locked !== undefined) { CM.setLayerLockedOnList(this.doc, this.layerState, id, !!op.locked); }
+            if (op.index !== undefined) { CM.moveLayerOnList(this.doc, this.layerState, id, op.index); }
         }, i);
         this.results.push({ op: 'update-layer', index: i, id: id === '' ? this.doc.layers[0].id : id });
     }
 
-    /** remove-layer — 画面の一覧の「レイヤーを消す」（中身は 1 つ奥のレイヤーへ — 正典 removeLayer。1 枚だけなら消せない） */
+    /** remove-layer — 画面の一覧の「レイヤーを消す」（正典 removeLayerOnList — 中身は 1 つ奥のレイヤーへ。1 枚だけなら消せない） */
     private async removeLayer(op: CanvasOp, i: number): Promise<void> {
         const id = this.layerId(op.id, 'id');
         if (CM.layerInfo(this.doc).list.length < 2) { throw new ToolError('INVALID', 'レイヤーが 1 枚だけなので消せません（画面と同じ）'); }
-        const t = this.layerOp(() => {
-            const r = CM.removeLayer(this.doc, id === '' ? this.doc.layers[0].id : id);
-            if (r && CM.layerInfo(this.doc).index[this.layerState.activeLayer ?? ''] === undefined) { this.layerState.activeLayer = r.id; this.layerState.activeLayerChosen = false; }
-            return r;
-        }, i);
+        const t = this.step(() => CM.removeLayerOnList(this.doc, this.layerState, id), i);
         this.results.push({ op: 'remove-layer', index: i, id, movedTo: t ? t.id : null });
     }
 
     /**
-     * to-layer — 画面の右クリック・浮くパネルの「レイヤーへ移す」（canvas.js moveSelectionToLayer）: 両端とも移す item に付いた線（選べるもの）も
-     * 一緒に移す（正典 moveToLayer — item は移した先の一番手前へ・フレームは一番奥へ・もうそのレイヤーにあるものはそのまま）
+     * to-layer — 画面の右クリック・浮くパネルの「レイヤーへ移す」と同じ正典 moveSelectionToLayer（canvas.js moveSelectionToLayer も同じ関数）:
+     * 両端とも移す item に付いた線（選べるもの）も一緒に移す（item は移した先の一番手前へ・フレームは一番奥へ・もうそのレイヤーにあるものはそのまま）
      */
     private async toLayer(op: CanvasOp, i: number): Promise<void> {
         const layer = this.layerId(op.layer, 'layer');
         const ids = this.itemIds(op.ids, 'ids');
         const eids = this.edgeIds(op.edges, 'edges');
         if (!ids.length && !eids.length) { throw new ToolError('INVALID', 'to-layer には ids（item）か edges（線）が要ります'); }
-        const moving = new Set(ids), picked = new Set(eids), info = CM.layerInfo(this.doc);
-        const attached = (e: Json, w: 'from' | 'to') => (CM.isPointEnd(e, w) || e[w] === undefined || e[w] === null || e[w] === '' ? '' : String(e[w]));
-        for (const e of this.doc.edges) {
-            if (!e || picked.has(e.id) || !CM.isPickable(info, e)) { continue; }
-            const f = attached(e, 'from'), t = attached(e, 'to');
-            if (f && t && moving.has(f) && moving.has(t)) { eids.push(e.id); }
-        }
-        const n = this.step(() => CM.moveToLayer(this.doc, ids, eids, layer), i);
-        this.results.push({ op: 'to-layer', index: i, layer, items: ids, edges: eids, changed: n });
+        const r: { count: number; edgeIds: string[] } = this.step(() => CM.moveSelectionToLayer(this.doc, ids, eids, layer), i);
+        this.results.push({ op: 'to-layer', index: i, layer, items: ids, edges: r.edgeIds, changed: r.count });
     }
 
     // ── フレーム ──
 
     /**
-     * icon-to-frame — 画面のアイコンの「フレームにする」（canvas.js finishIconFrames）: 手前のアイコンから順に正典 iconToFrame（直角・実線・400 × 300・
-     * 角のアイコン・同じ id・そのレイヤーの一番奥）。色は color（画面は画像のいちばん多い色 — MCP は画素を読まないので、渡さなければ既定の色 =
-     * 画面で色が取れなかったときと同じ）
+     * icon-to-frame — 画面のアイコンの「フレームにする」（canvas.js finishIconFrames）と同じ正典 iconsToFrames: 手前のアイコンから順に iconToFrame
+     * （直角・実線・400 × 300・角のアイコン・同じ id・そのレイヤーの一番奥）。色は color — 画面は画像のいちばん多い色（webview が画像を描いて画素を
+     * 数える — CanvasRender.imageDominantColor）。MCP は画像を描けない（SVG を画素にする道具を持たない）ので同じ色は求めず、渡さなければ既定の色
+     * （画面で色が取れなかったときと同じ）。同じ色にするなら color を渡す（skill の説明）
      */
     private async iconToFrame(op: CanvasOp, i: number): Promise<void> {
         const ids = this.itemIds(op.ids, 'ids');
@@ -1014,27 +933,14 @@ class CanvasOps {
             if (!CM.isIconImage(CM.findItem(this.doc, id))) { throw new ToolError('INVALID', `「${id}」はアイコン（アイコン集から置いた・名前つきの画像）ではありません`); }
         }
         const color = op.color !== undefined ? this.color(op.color, 'color') : null;
-        const done: string[] = this.step(() => {
-            const pos: Record<string, number> = {};
-            this.doc.items.forEach((it: Json, k: number) => { if (it) { pos[String(it.id)] = k; } });
-            const sorted = ids.slice().sort((x, y) => (pos[y] === undefined ? -1 : pos[y]) - (pos[x] === undefined ? -1 : pos[x]));
-            return sorted.filter((id) => !!CM.iconToFrame(this.doc, id, color ? { color } : null));
-        }, i);
-        this.results.push({ op: 'icon-to-frame', index: i, items: ids.filter((id) => done.indexOf(id) >= 0) });
+        const done: string[] = this.step(() => CM.iconsToFrames(this.doc, ids, () => color), i);
+        this.results.push({ op: 'icon-to-frame', index: i, items: done });
     }
 }
 
-/** 画面のレイヤーの既定の名前（canvas.js defaultLayerName — 画面は言語に合わせる。MCP は英語の既定 'Layer {n}'） */
-function defaultLayerName(n: number): string {
-    return `Layer ${n}`;
-}
-
-/** 画面の nextLayerName（canvas.js）と同じ: 「Layer n」（n = 枚数 + 1 から、出ている名前と重ならない数） */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function nextLayerName(info: any): string {
-    const used = new Set<string>();
-    info.list.forEach((l: Json, k: number) => { used.add(String(l.name || defaultLayerName(k + 1))); });
-    let n = info.list.length + 1;
-    while (used.has(defaultLayerName(n))) { n++; }
-    return defaultLayerName(n);
+/** 画像のファイルの元の大きさ [幅, 高さ]（正典 imageNaturalSize — 読めない形・読めないファイルは [0, 0] = imageItemSize の既定の大きさ） */
+function naturalSizeOf(abs: string): [number, number] {
+    let n: { w: number; h: number } | null = null;
+    try { n = imageNaturalSize(fs.readFileSync(abs)); } catch { n = null; }
+    return n ? [n.w, n.h] : [0, 0];
 }
