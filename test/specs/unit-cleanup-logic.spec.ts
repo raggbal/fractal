@@ -122,6 +122,10 @@ test.describe('v7 Cleanup Logic - Static Verification', () => {
             // spec 20261208-1235-canvas-as-attachment（レビュー — MCP の move・別の note の .out へのノードの移動）: ノードのキャンバスを写せなかったとき、
             // この移動が写して作ったもの（carryNodeCanvas の onCreated — NotesFileManager の DstCopyJournal が前から無かったパスだけを知らせる）を巻き戻す
             { file: /\/shared\/notes-ops-core\.ts$/, line: /try \{ fs\.rmSync\(p, \{ recursive: true, force: true \}\); \} catch \{ \/\* 消せなければ残す（孤児 — Clean Unused Files の候補） \*\/ \}/, why: 'ノードのキャンバスを写せず移動をやめたときの、この移動が作った写しの巻き戻し（前から無かったものだけ — 元のユーザーのファイルは消さない）' },
+            // spec 20261216-0347-icon-library-manager D3 / D4: アイコン集の取り込みが自分で作った一時のフォルダ（~/.fractal/icons の中の取り出し先 —
+            // 置き場へ登録できなかったときの、この取り込みが今作った最終のフォルダも）と、置き場（icon-libraries.json）を書くときの一時ファイル
+            { file: /\/shared\/icon-import\.ts$/, line: /try \{ fs\.rmSync\(p, \{ recursive: true, force: true \}\); \} catch \{ \/\* 片付けだけ \*\/ \}/, why: 'アイコン集の取り込みが自分で作った一時の取り出し先と、登録できずにやめたときの今作ったフォルダ（ユーザーのファイルではない — 前の版のフォルダは OS のゴミ箱へ）' },
+            { file: /\/shared\/icon-library-store\.ts$/, line: /try \{ fs\.unlinkSync\(tmp\); \} catch \{ \/\* 片付けだけ \*\/ \}/, why: 'アイコン集の置き場（~/.fractal/icon-libraries.json）を tmp + rename で書くときの一時ファイル（書けなかったときだけ — 自分で作ったもの）' },
             // spec 20261216-0102-mcp-remaining-parity（見直し 3 回目 b の 1）: 開いている画面の使用中の印（~/.fractal/in-use/<pid>.json — 正典 in-use-refs.removeMark の 1 行だけ）
             { file: /\/shared\/in-use-refs\.ts$/, line: /try \{ fs\.unlinkSync\(p\); \} catch \{ \/\* 無い・ほかの process が先に消した \*\/ \}/, why: '開いている画面の使用中の印（~/.fractal/in-use の <pid>.json と書きかけの一時ファイル — Fractal が書いたもの。空になった・終わった・落ちた process の印）' },
         ];
