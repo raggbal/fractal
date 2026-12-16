@@ -727,7 +727,11 @@
             Object.keys(inherited).forEach(function (k) { lo[k] = inherited[k]; });
             lo['elk.padding'] = padOpt(band + top, SP.group, SP.group, SP.group);
             lo['elk.nodeSize.constraints'] = 'MINIMUM_SIZE';
-            lo['elk.nodeSize.minimum'] = '(' + Math.ceil(lw + 2 * SP.group) + ',' + (band + top + SP.group + 16) + ')';
+            // 縦（DOWN / UP）では、ELK の layered は中で縦横を入れ替えて並べ、子を持つノード（INCLUDE_CHILDREN）の nodeSize.minimum を入れ替えずに
+            // 使う（2026-12-17 に確かめた — 下向きの構成図でグループの幅が名前より狭くなった: (225,112) を渡すと w 112・h 225 で返る）。縦では入れ替えて渡す
+            var minW = Math.ceil(lw + 2 * SP.group), minH = band + top + SP.group + 16;
+            var vertical = root.layoutOptions['elk.direction'] === 'DOWN' || root.layoutOptions['elk.direction'] === 'UP';
+            lo['elk.nodeSize.minimum'] = vertical ? '(' + minH + ',' + minW + ')' : '(' + minW + ',' + minH + ')';
             var node = { id: 'g:' + gid, children: [], edges: [], layoutOptions: lo };
             elkNode['g:' + gid] = node;
             (g.parent ? ensureGroup(g.parent).children : root.children).push(node);
@@ -1204,7 +1208,79 @@
         });
         var w = ST.snapUp(Math.max(got.w, 2 * SP.diagram + 1)), h = ST.snapUp(Math.max(got.h, 2 * SP.diagram + 1));
         plan.frame = { x: 0, y: 0, w: w, h: h, text: spec.name };
+        detourFrameLabels(plan, dir, boxes, gLabel);
         return plan;
+    }
+
+    /** フレームの名前を避ける線を試す数の上限（1 つ試すごとに plan を確かめる — scorePlan） */
+    var LABEL_DETOUR_MAX = 24;
+
+    /**
+     * 縦（下向き・上向き）の図で、フレームの名前（枠の上の帯 — 画面・check と同じ正典 TM.itemTextBlocks）を縦に横切ってそのフレームの中へ入る・
+     * 中から出る線を、名前の右を回る形にする（2026-12-17 — 下向きの構成図で、左寄りの中の item へ上から入る線がグループの名前を横切った。縦では
+     * 線がいつも枠の上の辺を通る）。名前の外の点 → 名前の上で右へ（名前の右端 + 8）→ 枠の中（枠の上の辺と中の item の間）へ → 元の縦の線へ戻る。
+     * 確かめ（check と同じ判定 — planScore）の問題が減るときだけ使う（減らなければ ELK の線のまま — check が返す）
+     */
+    function detourFrameLabels(plan, dir, boxes, gLabel) {
+        if ((dir !== 'down' && dir !== 'up') || !plan.groups.length) { return; }
+        var bands = [];
+        plan.groups.forEach(function (g) {
+            var b = boxes[g.key];
+            if (!b || !gLabel[g.key]) { return; }
+            var t = TM.itemTextBlocks({ type: 'frame', x: b.x, y: b.y, w: b.w, h: b.h, text: gLabel[g.key] })[0];
+            if (t && t.text && t.box) { bands.push({ G: b, L: t.box }); }
+        });
+        if (!bands.length) { return; }
+        var pointOf = function (box, an) { return box && an ? { x: box.x + an.x * box.w, y: box.y + an.y * box.h } : null; };
+        var base = null, tries = 0;
+        plan.edges.forEach(function (pe) {
+            if (tries >= LABEL_DETOUR_MAX || pe.toPoint) { return; }
+            var s = pointOf(boxes[pe.from], pe.fromAnchor), e = pointOf(boxes[pe.to], pe.toAnchor);
+            if (!s || !e) { return; }
+            var P = [s].concat(pe.points.map(function (q) { return { x: q.x, y: q.y }; }), [e]);
+            var Q = detourPath(P, bands);
+            if (!Q) { return; }
+            if (base === null) { base = planScore(plan).problems; }
+            tries++;
+            var keep = pe.points;
+            pe.points = Q.slice(1, -1);
+            var now = planScore(plan).problems;
+            if (now < base) { base = now; } else { pe.points = keep; }
+        });
+    }
+
+    /**
+     * P（端から端の直角の折れ線）の縦の区間で、フレームの名前の帯（bands の L — 枠 G のすぐ上）を外から枠の中へ横切る最初のものを、名前の右を回る
+     * 形にした点の並び（端は動かさない）。回れない（名前の右に枠の中の余地が無い・枠の上の辺と中の点の間が狭い・端のすぐ上が名前）なら null
+     */
+    function detourPath(P, bands) {
+        for (var i = 0; i + 1 < P.length; i++) {
+            var a = P[i], b = P[i + 1];
+            if (Math.abs(a.x - b.x) > 0.5) { continue; }
+            var x = a.x, top = Math.min(a.y, b.y), bot = Math.max(a.y, b.y);
+            for (var k = 0; k < bands.length; k++) {
+                var L = bands[k].L, G = bands[k].G;
+                if (x <= L.x || x >= L.x + L.w || !(top < L.y && bot > G.y + 1)) { continue; }
+                var aOut = a.y < b.y;   // a が名前の上（外）・b が枠の中（下向きに入る）。逆なら中から上へ出る
+                var O = aOut ? a : b, I = aOut ? b : a;
+                var oIsEnd = aOut ? i === 0 : i + 1 === P.length - 1;
+                var x2 = ST.snapUp(L.x + L.w + 8);
+                if (x2 > G.x + G.w - 8) { return null; }
+                var gapIn = I.y - G.y;
+                if (gapIn < 16) { return null; }
+                var yIn = G.y + Math.max(8, Math.min(24, Math.round(gapIn / 2)));
+                var yA = O.y, seq = [];
+                if (oIsEnd) {
+                    yA = L.y - 12;
+                    if (yA - O.y < 8) { return null; }
+                    seq.push({ x: x, y: yA });
+                }
+                seq.push({ x: x2, y: yA }, { x: x2, y: yIn }, { x: x, y: yIn });
+                if (!aOut) { seq.reverse(); }
+                return roundPath(P.slice(0, i + 1).concat(seq, P.slice(i + 1)));
+            }
+        }
+        return null;
     }
 
     /** 並べたノード 1 つの plan の形（item を作る欄） */
@@ -1360,7 +1436,11 @@
     /** plan を空のキャンバスに置いて確かめた問題の数と、交わった線（plan の線の key → true） */
     function scorePlan(plan) {
         var scratch = CM.createCanvas({ id: 'score' });
-        var res = applyPlan(scratch, plan, { x: 0, y: 0, state: { activeLayer: null, activeLayerChosen: false } });
+        // アイコンのノードも置いて数える（中身は使わない — 箱・名前だけ。2026-12-17: 前は写したアイコンを渡さず、アイコンのノードとその線を
+        // 飛ばして数えていた — アイコンの図ではフレームの名前を横切る線などが数えに入らなかった）
+        var iconItems = Object.create(null);
+        plan.nodes.forEach(function (n) { if (n.type === 'image') { iconItems[n.key] = { src: 'images/score.svg', label: n.label || '', icon: { library: 'score', path: 'score.svg' } }; } });
+        var res = applyPlan(scratch, plan, { x: 0, y: 0, state: { activeLayer: null, activeLayerChosen: false }, iconItems: iconItems });
         var keyOf = Object.create(null);
         res.edges.forEach(function (e) { keyOf[e.id] = e.key; });
         var r = CHK.checkCanvas(scratch, { maxIssues: 100000 });

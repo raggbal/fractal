@@ -1640,6 +1640,41 @@ function withNodeIcons(spec: any, icons: Record<string, string>): any {
     return s;
 }
 
+/** 別の会話で AI が渡した構成図（Direct Connect 経由の完全閉域 — 2026-12-16。direction は渡していなかった） */
+const DC_DIAGRAM: any = {"kind": "architecture", "name": "Direct Connect 経由の完全閉域 Web アプリケーションの構成", "groups": [{"id": "onp", "label": "オンプレミス（社内ネットワーク）"}, {"id": "aws", "label": "AWS Cloud"}, {"id": "vpc", "label": "VPC（IGW・NAT なし）", "parent": "aws"}, {"id": "app", "label": "Private subnet（アプリ）", "parent": "vpc"}, {"id": "data", "label": "Private subnet（データ）", "parent": "vpc"}, {"id": "ep", "label": "VPC エンドポイント", "parent": "vpc"}], "nodes": [{"id": "u", "label": "社内の利用者", "type": "user", "group": "onp"}, {"id": "dns", "label": "社内 DNS", "group": "onp", "role": "neutral"}, {"id": "rt", "label": "カスタマールーター", "group": "onp", "role": "neutral"}, {"id": "dx", "icon": "direct connect", "label": "Direct Connect", "group": "aws"}, {"id": "dxgw", "icon": "direct connect", "label": "Direct Connect Gateway", "group": "aws"}, {"id": "tgw", "icon": "transit gateway", "label": "Transit Gateway", "group": "aws"}, {"id": "res", "icon": "route 53 resolver", "label": "Route 53 Resolver（Inbound）", "group": "vpc"}, {"id": "phz", "icon": "route 53", "label": "プライベートホストゾーン", "group": "aws"}, {"id": "alb", "icon": "elastic load balancing", "label": "内部 ALB", "group": "app"}, {"id": "ecs", "icon": "fargate", "label": "ECS on Fargate", "group": "app"}, {"id": "db", "icon": "aurora", "label": "Aurora", "group": "data"}, {"id": "vpce_s3", "icon": "s3", "label": "S3（Gateway エンドポイント）", "group": "ep"}, {"id": "vpce_ecr", "icon": "ecr", "label": "ECR（Interface）", "group": "ep"}, {"id": "vpce_cw", "icon": "cloudwatch", "label": "CloudWatch Logs（Interface）", "group": "ep"}], "edges": [{"from": "u", "to": "rt", "label": "HTTPS"}, {"from": "u", "to": "dns", "label": "名前解決", "style": "dashed"}, {"from": "dns", "to": "rt", "style": "dashed"}, {"from": "rt", "to": "dx", "label": "専用線"}, {"from": "dx", "to": "dxgw", "label": "Transit VIF"}, {"from": "dxgw", "to": "tgw"}, {"from": "tgw", "to": "res", "label": "DNS 転送", "style": "dashed"}, {"from": "res", "to": "phz", "style": "dashed"}, {"from": "tgw", "to": "alb", "label": "HTTPS"}, {"from": "alb", "to": "ecs"}, {"from": "ecs", "to": "db", "label": "SQL"}, {"from": "ecs", "to": "ep", "label": "AWS API"}]};
+
+test.describe('DGM-AC-1（2026-12-17）: 縦に並べた構成図のグループの名前', () => {
+    test('DGM-AC-1: 下向き・上向きの構成図 — グループの枠は名前より狭くならず（縦では ELK が最小の大きさの縦横を入れ替えて使う）、線はフレームの名前を横切らない（名前の右を回る）。アイコンあり・なしの両方で check の overflow・edge-through-item が 0', async () => {
+        test.setTimeout(180_000);
+        writeIconStore([['AWS', mkGroupIconLib('vert')]]);
+        // アイコンあり: 集にあるアイコン（Fargate・Aurora・Elastic Load Balancing・S3）だけ残す（ほかは名前だけのノード）
+        const HAVE = ['fargate', 'aurora', 'elastic load balancing', 's3'];
+        const specOf = (withIcons: boolean) => {
+            const s = JSON.parse(JSON.stringify(DC_DIAGRAM));
+            for (const n of s.nodes) { if (!withIcons || !HAVE.includes(String(n.icon))) { delete n.icon; } }
+            return s;
+        };
+        for (const withIcons of [false, true]) {
+            for (const direction of ['down', 'up']) {
+                const what = `${direction}・${withIcons ? 'アイコンあり' : 'アイコンなし'}`;
+                const n = mkNote(`vert-${direction}-${withIcons ? 'i' : 'p'}`);
+                const r = await dgm({ op: 'diagram', path: n.canvasPath, ...specOf(withIcons), direction });
+                expect(r.diagram.direction, what).toBe(direction);
+                const doc = JSON.parse(fs.readFileSync(n.canvasPath, 'utf8'));
+                const groups = Object.values(r.groups as Record<string, string>).map((id) => doc.items.find((it: any) => it.id === id));
+                expect(groups.length, what).toBe(DC_DIAGRAM.groups.length);
+                for (const f of groups) {
+                    const lw = TM.textWidth(TM.oneLine(f.text), TM.FONT.frameLabel.px, true) + 2 * TM.FRAME_LABEL_PAD_X;
+                    expect(f.w, `${what}: ${f.text} の枠の幅 ${f.w} が名前 ${Math.round(lw)} より狭い`).toBeGreaterThanOrEqual(lw);
+                }
+                if (withIcons) { expect(groups.filter((f: any) => f.icon).length, what).toBeGreaterThanOrEqual(4); }
+                const bad = (r.check.issues || []).filter((i: any) => i.kind === 'overflow' || i.kind === 'edge-through-item');
+                expect(bad.map((i: any) => i.message), what).toEqual([]);
+            }
+        }
+    });
+});
+
 test.describe('DGM-AC-8: グループのアイコンフレーム', () => {
     // この試験の置き場（グループのアイコンのある集）を残さない — ほかの試験の構成図のグループ（VPC・Private subnet）に角のアイコンを付けない
     test.afterEach(() => resetIconStore());
