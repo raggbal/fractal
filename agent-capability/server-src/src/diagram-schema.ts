@@ -17,13 +17,17 @@ const LABEL = z.string().max(2000);
 const LINES = z.union([z.array(z.string().max(2000)).max(200), z.string().max(20000)]);
 const COORD = z.number().min(-10_000_000).max(10_000_000);
 
+/** アイコンの指定（探す語か、icons が返した { library, path }） */
+const ICON = z.union([z.string().min(1).max(200), z.strictObject({ library: z.string().min(1).max(4096), path: z.string().min(1).max(4096) })]);
+
 const node = z.strictObject({
     id: ID, label: LABEL.optional(), type: z.string().max(32).optional(), role: z.enum(list(D.ROLES)).optional(),
     color: z.string().max(16).optional(), shape: z.string().max(32).optional(), group: ID.optional(), parent: ID.optional(),
-    icon: z.union([z.string().min(1).max(200), z.strictObject({ library: z.string().min(1).max(4096), path: z.string().min(1).max(4096) })]).optional(),
+    icon: ICON.optional(),
     attributes: LINES.optional(), operations: LINES.optional(), date: z.string().max(200).optional(),
 });
-const group = z.strictObject({ id: ID, label: LABEL.optional(), parent: ID.optional(), role: z.enum(list(D.ROLES)).optional(), color: z.string().max(16).optional() });
+// icon: 角のアイコン（アイコンフレーム — ユーザー依頼 2026-12-16）。false = 名前から自動で付けない
+const group = z.strictObject({ id: ID, label: LABEL.optional(), parent: ID.optional(), role: z.enum(list(D.ROLES)).optional(), color: z.string().max(16).optional(), icon: z.union([ICON, z.literal(false)]).optional() });
 const edge = z.strictObject({
     from: ID, to: ID, label: LABEL.optional(), type: z.string().max(32).optional(), style: z.enum(list(D.EDGE_STYLES)).optional(),
     arrow: z.enum(list(D.ARROWS)).optional(), color: z.string().max(16).optional(), role: z.enum(list(D.ROLES)).optional(),

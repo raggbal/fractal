@@ -733,6 +733,216 @@ export function resolveCanvasIcon(list: CanvasIconList, spec: string | { library
     return { error: 'ambiguous', candidates: hits.slice(0, max) };
 }
 
+// ── グループの名前からアイコンフレームのアイコンを探す（ユーザー依頼 2026-12-16 — MCP の fractal_diagram の図のグループ）──
+//   アイコン集のアイコンを使う図で、グループ（フレーム）の名前に合うアイコンがどの集にでもあれば、アイコンフレームにする（呼ぶ側 tools-diagram が
+//   決める — 図のノードのどれかが集のアイコンを使っているとき）。控えめに（違うアイコンを付けるより付けない方がよい）: 置き場の全部の集のアイコンの
+//   名前・別名を、グループの名前の「芯」と比べる。決まらなければ null（呼ぶ側は今のフレームのまま — 断らない）
+
+/**
+ * 名前の頭の会社の名前（アイコンの名前・グループの芯の両方で、無くても同じ — 長い方から）と、その会社（ほかの会社の名前どうしは同じにしない —
+ * "Azure Cloud" は AWS の "AWS Cloud" にしない）
+ */
+const GROUP_ICON_VENDORS: Array<[string, string]> = [
+    ['amazon web services', 'aws'], ['amazon', 'aws'], ['aws', 'aws'],
+    ['microsoft azure', 'azure'], ['azure', 'azure'], ['microsoft', 'azure'],
+    ['google cloud platform', 'google'], ['google cloud', 'google'], ['gcp', 'google'], ['google', 'google'],
+];
+
+/**
+ * 会社によらない言葉の別名（英語・日本語 — 芯の形で書く。どの集のアイコンにも効く: アイコンの名前の芯・名前の後ろの略語がこのどれかなら、同じ並びの
+ * ほかの言葉でも当たる）。'cloud'・'account' は AWS の "AWS Cloud"・"AWS Account"（会社の名前を除いた芯）の日本語
+ */
+const GROUP_ICON_CONCEPTS: string[][] = [
+    ['vpc', 'virtual private cloud'],
+    ['virtual network', 'vnet', '仮想ネットワーク'],
+    ['subnet', 'サブネット'],
+    ['private subnet', 'プライベートサブネット', 'プライベート サブネット'],
+    ['public subnet', 'パブリックサブネット', 'パブリック サブネット'],
+    ['region', 'リージョン'],
+    ['resource group', 'リソースグループ', 'リソース グループ'],
+    ['subscription', 'サブスクリプション'],
+    ['management group', '管理グループ'],
+    ['network security group', 'nsg', 'ネットワークセキュリティグループ', 'ネットワーク セキュリティ グループ'],
+    ['corporate data center', 'data center', 'on premises', 'オンプレミス', 'データセンター'],
+    ['auto scaling group', 'auto scaling', 'オートスケーリンググループ'],
+    ['cloud', 'クラウド'],
+    ['account', 'アカウント'],
+];
+
+/** 当たったアイコンが 2 つ以上のとき先にする分類（AWS の Architecture Group Icons — グループ（フレーム）の角のアイコン） */
+const GROUP_ICON_CATEGORY_RE = /group/i;
+
+/** 別名の後ろに付けてよい短い印（芯の形 — a・1・1a・az a（az-a）など英数と区切りの 6 文字まで） */
+const GROUP_ICON_TAG_RE = /^[a-z0-9]+(?: [a-z0-9]+)*$/;
+const GROUP_ICON_TAG_MAX = 6;
+/** 別名の後ろに付けてよい IPv4 のアドレスの範囲（"vpc 10.0.0.0/16"・"public subnet 10.0.1.0/24" — 構成図のグループの名前によくある形） */
+const GROUP_ICON_CIDR_RE = /^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?$/;
+/** 頭の会社の名前を除いた残りの下限（字 — これより短ければ除かない: Azure の "Azure A" を "a" にしない — "A"・"Subnet A" に当てない） */
+const GROUP_ICON_MIN_PART = 3;
+
+/** 英語の語の単数（"groups" = "group"・"policies" = "policy"・"addresses" = "address"。4 字より短い語・ss / us / is で終わる語・日本語はそのまま） */
+function singularWord(w: string): string {
+    if (!/^[a-z][a-z0-9]*$/.test(w) || w.length < 4 || !w.endsWith('s') || /(?:ss|us|is)$/.test(w)) { return w; }
+    if (/ies$/.test(w) && w.length > 4) { return w.slice(0, -3) + 'y'; }
+    if (/(?:sses|xes|zes|ches|shes)$/.test(w)) { return w.slice(0, -2); }
+    return w.slice(0, -1);
+}
+
+/** 比べる形の 1 段目: NFKC（全角の英数字・括弧・空白を半角に）→（dropParens なら（…）・(...) の中を除く — 入れ子は内から）→ 小文字 → 英数字とほかの文字（日本語）の境目に空白（"本番VPC" = "本番 vpc"）→ 空白・- _（ダッシュも）を 1 つの空白に */
+function foldGroupText(text: string, dropParens: boolean): string {
+    let t = String(text || '').normalize('NFKC');
+    for (let i = 0; dropParens && i < 8; i++) {
+        const u = t.replace(/\([^()]*\)/g, ' ');
+        if (u === t) { break; }
+        t = u;
+    }
+    t = t.toLowerCase();
+    t = t.replace(/([a-z0-9])(?=[^\x00-\x7f])/g, '$1 ').replace(/([^\x00-\x7f])(?=[a-z0-9])/g, '$1 ');
+    return t.replace(/[\s\-_\u2010-\u2015]+/g, ' ').trim();
+}
+
+/** 頭の会社の名前を除いた芯（語は単数に）と、その会社（無ければ null）。名前が会社の名前だけ（"google cloud"・"aws"）なら除かない */
+function groupCoreOf(folded: string): { core: string; vendor: string | null } {
+    let core = folded, vendor: string | null = null;
+    for (const [p, v] of GROUP_ICON_VENDORS) {
+        if (folded === p) { vendor = v; break; }
+        if (folded.startsWith(p + ' ')) {
+            vendor = v;
+            if (folded.length - p.length - 1 >= GROUP_ICON_MIN_PART) { core = folded.slice(p.length + 1); }
+            break;
+        }
+    }
+    return { core: core.split(' ').map(singularWord).join(' '), vendor };
+}
+
+/**
+ * グループの名前の「芯」（比べる形 — 純粋な関数）: NFKC → （…）・(...) の中を除く → 小文字 → 英数字と日本語の境目に空白 → 空白・- _ を 1 つの空白に →
+ * 頭の会社の名前を除く（"AWS Cloud" = "cloud"。名前が会社の名前だけならそのまま）→ 英語の語は単数（"Resource Groups" = "resource group"）
+ */
+export function groupIconCore(text: string): string {
+    return groupCoreOf(foldGroupText(text, true)).core;
+}
+
+/** 会社によらない言葉の別名の引き当て（芯の形 → その並び） */
+const GROUP_CONCEPT_OF: Map<string, string[]> = (() => {
+    const m = new Map<string, string[]>();
+    for (const list of GROUP_ICON_CONCEPTS) {
+        const forms = list.map((x) => groupCoreOf(foldGroupText(x, false)).core);
+        for (const f of forms) { m.set(f, forms); }
+    }
+    return m;
+})();
+
+/**
+ * 名前の後ろの略語（"Virtual private cloud VPC" → vpc・"Web Application Firewall Policies(WAF)" → waf — 2〜6 字の大文字・数字）が、前の語の頭文字
+ * （の初め）と同じなら、略語と前の語を別名に（"Spot VMSS" の VMSS は Spot の頭文字でないので別名にしない）。元の名前の大文字で見る
+ */
+function acronymAliases(name: string): string[] {
+    const raw = String(name || '').normalize('NFKC').trim();
+    const m = /^(.*\S)\s*\(([A-Z][A-Z0-9]{1,5})\)$/.exec(raw) || /^(.*\S)[\s_-]+([A-Z][A-Z0-9]{1,5})$/.exec(raw);
+    if (!m) { return []; }
+    const words = groupCoreOf(foldGroupText(m[1], true)).core.split(' ').filter(Boolean);
+    const initials = words.map((w) => w[0]).join('');
+    const abbr = m[2].toLowerCase();
+    if (!words.length || !initials.startsWith(abbr)) { return []; }
+    return [abbr, words.join(' ')];
+}
+
+/** この版の芯の形で、名前が「… Dark」（明るい地の図のための暗い版ではない方を使う — AWS の Architecture Group Icons） */
+function isDarkIconName(name: string): boolean {
+    return /(?:^| )dark$/.test(foldGroupText(name, false));
+}
+
+/**
+ * 芯 core が name（アイコンの名前・別名の芯）に当たる強さ: 3 = 同じ・2 = 別名 + 空白 + 短い印・IPv4 の範囲（"private subnet a"・"vpc 1"・
+ * "public subnet az a"・"リージョン a"（リージョンA）・"vpc 10.0.0.0/16"）・1 = 前の語 + 別名で終わる（英語は空白の後 — "本番 vpc"・"tokyo region"。
+ * 日本語の別名は芯がその別名で終わる — "東京リージョン"）・0 = 当たらない（"vpc エンドポイント"・"vpc lattice" — 後ろにほかの語が続く）
+ */
+function groupNameLevel(core: string, name: string): number {
+    if (!name || !core) { return 0; }
+    if (core === name) { return 3; }
+    const ascii = /^[\x00-\x7f]*$/.test(name);
+    if (core.startsWith(name + ' ')) {
+        const tag = core.slice(name.length + 1);
+        if ((tag.length <= GROUP_ICON_TAG_MAX && GROUP_ICON_TAG_RE.test(tag)) || GROUP_ICON_CIDR_RE.test(tag)) { return 2; }
+    }
+    if (core.length > name.length && (ascii ? core.endsWith(' ' + name) : core.endsWith(name))) { return 1; }
+    return 0;
+}
+
+/** matchGroupIcon の opts: usage = 図のノードのアイコンに使った集ごとの数（集の key → 数 — いちばん多い集のアイコンを先にする） */
+export interface GroupIconMatchOptions { usage?: Record<string, number> }
+
+/**
+ * 一覧のアイコンの比べる形（芯・会社・別名 — 一覧ごとに 1 回だけ作る: 1 つの図のグループの数だけ同じ一覧を見る）。partials = 印・前の語の付いた
+ * グループの名前に当ててよい名前（グループのアイコンの分類のアイコン・会社によらない言葉の別名・2 語からの名前 — 1 語のふつうの名前 "Cache"・
+ * "Groups" は名前がぴったり同じときだけ: "Redis cache"・"Group A" に付けない）
+ */
+interface GroupIconForm { core: string; vendor: string | null; aliases: string[]; partials: string[]; skip: boolean }
+const groupIconForms = new WeakMap<CanvasIconList, GroupIconForm[]>();
+
+function groupIconFormsOf(list: CanvasIconList): GroupIconForm[] {
+    const got = groupIconForms.get(list);
+    if (got) { return got; }
+    const libVendor = list.libraries.map((L) => groupCoreOf(foldGroupText(L.name || '', false)).vendor);
+    const forms = list.icons.map((ic): GroupIconForm => {
+        const own = groupCoreOf(foldGroupText(ic.name, false));
+        if (!own.core || isDarkIconName(ic.name)) { return { core: '', vendor: null, aliases: [], partials: [], skip: true }; }
+        const acr = acronymAliases(ic.name);
+        const aliases = new Set<string>(acr);
+        for (const f of [own.core, ...acr]) { for (const x of GROUP_CONCEPT_OF.get(f) || []) { aliases.add(x); } }
+        aliases.delete(own.core);
+        const groupCat = GROUP_ICON_CATEGORY_RE.test(ic.category);
+        const partials = [own.core, ...aliases].filter((x) => groupCat || GROUP_CONCEPT_OF.has(x) || x.indexOf(' ') > 0);
+        // 頭の会社の名前（アイコンの名前に無ければ集の名前 — AWS・Azure・Google Cloud）
+        return { core: own.core, vendor: own.vendor || libVendor[ic.lib], aliases: Array.from(aliases), partials, skip: false };
+    });
+    groupIconForms.set(list, forms);
+    return forms;
+}
+
+/**
+ * グループの名前 label から、角のアイコン（アイコンフレーム）にするアイコンを 1 つ探す（純粋な関数 — 読むのは一覧だけ）。候補は置き場の全部の集の
+ * アイコン（名前が「… Dark」のものは除く — 同じ名前の Dark でない方）。名前の芯（groupIconCore — 頭の会社の名前を除き、英語は単数）を、アイコンの
+ * 名前の芯・名前の後ろの略語（acronymAliases）・会社によらない言葉の別名（GROUP_ICON_CONCEPTS）と比べる（groupNameLevel）。名前とアイコンの
+ * 頭に違う会社の名前があれば当てない（集の名前 AWS・Azure・Google Cloud も会社とみなす — "Google Cloud" に AWS Cloud を付けない）。空なら null。
+ * 印・前の語の付いた名前（1）に当てるのは partials（グループのアイコンの分類・会社によらない言葉・2 語からの名前）だけ。usage（ノードのアイコンに
+ * 使った集）があれば、使っていない集のアイコンは名前・別名がぴったり同じとき（3・2）だけ当てる。
+ * 当たったアイコンが 2 つ以上なら、(a) usage のいちばん多い集 (b) 分類が /group/i (c) 名前がぴったり同じ（3 — 別名 2・印や前の語つき 1 より先）
+ * (d) 置き場の並びで先の集、の順で 1 つに。同じ集の同じ名前（分類違いの同じアイコン）は一覧の並びで先のもの。それでも違うアイコンが残れば
+ * null（"region vpc" — 決められないほど同じなら付けない。AMBIGUOUS にしない）
+ */
+export function matchGroupIcon(list: CanvasIconList, label: string, opts?: GroupIconMatchOptions): CanvasIconHit | null {
+    const want = groupCoreOf(foldGroupText(label, true));
+    if (!want.core) { return null; }
+    const usage = opts && opts.usage ? opts.usage : {};
+    // ノードのアイコンに使った集があれば、使っていない集のアイコンは名前・別名がぴったり同じときだけ（印・前の語の付いた名前でほかの会社の
+    // アイコンを付けない — AWS の図の "Group A" に Azure の Groups を付けない）
+    const used = Object.keys(usage).some((k) => Number(usage[k]) > 0);
+    const forms = groupIconFormsOf(list);
+    type Found = { icon: CanvasIcon; key: string; score: number[] };
+    const found: Found[] = [];
+    list.icons.forEach((ic, i) => {
+        const f = forms[i];
+        // 頭の会社の名前が違えば当てない（"Azure Cloud" に AWS の "AWS Cloud" を付けない）
+        if (f.skip || (want.vendor && f.vendor && want.vendor !== f.vendor)) { return; }
+        let level = groupNameLevel(want.core, f.core) === 3 ? 3 : 0;
+        if (!level && f.aliases.some((a) => groupNameLevel(want.core, a) === 3)) { level = 2; }
+        const L = list.libraries[ic.lib];
+        if (!level && (!used || Number(usage[L.key]) > 0) && f.partials.some((a) => groupNameLevel(want.core, a))) { level = 1; }
+        if (!level) { return; }
+        found.push({ icon: ic, key: f.core, score: [Number(usage[L.key]) || 0, GROUP_ICON_CATEGORY_RE.test(ic.category) ? 1 : 0, level, -ic.lib] });
+    });
+    if (!found.length) { return null; }
+    const cmp = (a: number[], b: number[]) => { for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) { return b[i] - a[i]; } } return 0; };
+    const best = found.reduce((m, f) => (cmp(f.score, m.score) < 0 ? f : m));
+    const top = found.filter((f) => cmp(f.score, best.score) === 0);
+    if (top.some((f) => f.key !== top[0].key)) { return null; }
+    const ic = top[0].icon;
+    const L = list.libraries[ic.lib];
+    return { library: L.key, libraryName: L.name, path: ic.path, name: ic.name, category: ic.category, ext: ic.ext };
+}
+
 // ── 引き当てる・見本・置く（D2 / D4 / D5）──
 
 /** 集のフォルダからの相対パスとして読める形か（/ 区切り・空の段・`.`・`..`・絶対パス・\・制御文字は不可 — webview から来た値） */

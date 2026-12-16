@@ -7,7 +7,7 @@
 1. **何を描くか決める**: 図の種類（`kind`）・ノード（`nodes`）・線（`edges`）・グループ（`groups`）。ノードの文字は短く（名詞か「動詞＋目的語」— 1 行 15 字くらいまで。長い説明はノードの外に書く）。ノード・グループの `id` は英数字と `_ . : -`（頭の `__` は Fractal が使うので使えない）。
    - op ごとに使う引数だけを渡す（ほかの op の引数 — tidy の `x`・`style`、preview の `dryRun`、diagram の `frame` など — を渡すと何もせずに `INVALID` と、その op の引数の一覧が返る）。
 2. **置き場所**: 今あるキャンバスなら `fractal_get` で読んだ `contentHash` を `expectedHash` に付けて `path`。新しく作るなら `create: "tree" | "node" | "md"`（`fractal_canvas` と同じ）。
-3. **描く**: `fractal_diagram {op:"diagram", path, expectedHash, kind, name, nodes, edges, groups, style?, direction?}`。返り値の `ids`（node.id → item の id）・`groups`（グループの id → フレームの id）・`edgeIds`・`diagram.frame`（図のフレーム）・`diagram.direction`（並べた向き）・`check`・`contentHash` を次に使う（増えた item・線は数だけ — `items.added`。軸の点・実行中の箱など ids に無いものは `items.extra`）。
+3. **描く**: `fractal_diagram {op:"diagram", path, expectedHash, kind, name, nodes, edges, groups, style?, direction?}`。返り値の `ids`（node.id → item の id）・`groups`（グループの id → フレームの id）・`groupIcons`（アイコンフレームにしたグループ — 下の「アイコンフレーム」）・`edgeIds`・`diagram.frame`（図のフレーム）・`diagram.direction`（並べた向き）・`check`・`contentHash` を次に使う（増えた item・線は数だけ — `items.added`。軸の点・実行中の箱など ids に無いものは `items.extra`）。
    - 並べるのは Fractal の中（読んでから書くまでの間に画面で保存・同期された中身は上書きせず `CONFLICT` — 読み直してやり直す）。線の多い図・大きな図で並べるのに 20 秒を超えると止めて `INVALID`（`reason: "layout-timeout"` — 図を分ける）。
 4. **check を見る**: 返り値の `check.issues` が 0 件なら次へ。問題があれば下の「check の問題と直し方」。
 5. **絵で見る**: `fractal_diagram {op:"preview", path, frame}`（AI 用の絵 — 読むだけ。キャンバスは変えない）。
@@ -25,6 +25,14 @@
 - 文字の大きさは item の種類で決まる 3 段（題 = フレームの名前・本文 14px・線のラベル 12px）。字の大きさは変えられない — 大きく見せたいなら文字を短くする。
 - 線は直角（並べた線の通り道を曲がり点で持つ）。同じ辺に入る線は辺に沿って分かれる（ひし形・雲・人の形は頂点・真ん中の 1 か所）。線のラベルは短く（「はい」「いいえ」「HTTPS」「1 : N」 — ラベルは線の長さの真ん中に出る）。
 - グループ（`groups`）はフレームの入れ子（`parent` で 3 段くらいまで）。深さごとに色が変わる。グループの名前は枠の上に出る（改行は空白にして 1 行）。
+- **アイコンフレーム**（グループの角のアイコン）: グループのフレームの左上の角の中に小さなアイコン（32 × 32）を置き、直角・実線・アイコンのいちばん多い色で塗る（画面のアイコンの右クリック「フレームにする」と同じ形）。中身はアイコンの下から並ぶ（アイコンに重ならない — `tidy` でも）。
+  - ノードのどれかが `icon`（アイコン集のアイコン）を使う図では、`icon` を渡さなくても、グループの名前に合うアイコンが置き場のどの集（AWS・Azure・Google Cloud・自分で足した集）にでもあれば自動で付く（図の種類は問わない。ノードに `icon` の無い図 — 図形だけ — には付けない）。例: `AWS Cloud`・`VPC`・`Private subnet`・`Public subnet`・`Region`・`AWS Account`・`Auto Scaling group`・`オンプレミス`・`データセンター`（AWS のグループのアイコン）、`Resource group`・`Subscription`・`Management group`・`Virtual network`・`Subnet`・`Network security group`（Azure）。
+  - 名前の比べ方: 名前の（…）の中は見ない（`VPC（IGW・NAT なし）` = VPC）。頭の会社の名前（Amazon・AWS・Azure・Microsoft・Google Cloud・Google）は無くても同じ（`Azure Virtual Network` = `Virtual Networks`）。英語の単数と複数は同じ（`Resource group` = `Resource Groups`）。名前の後ろの略語も別名（`Virtual private cloud VPC` = `VPC`）。日本語の別名（`リソースグループ`・`サブスクリプション`・`管理グループ`・`仮想ネットワーク`・`サブネット`・`プライベートサブネット`・`パブリックサブネット`・`リージョン`・`ネットワークセキュリティグループ`・`オンプレミス`・`データセンター`・`クラウド`・`アカウント`）。後ろの短い印（`Private subnet A`・`Subnet 1a`）・アドレスの範囲（`VPC 10.0.0.0/16`）・前の語（`本番 VPC`・`東京リージョン`）は付いてよい。後ろにほかの語が続く名前（`VPC エンドポイント` — その名前のアイコンがあればそれ）・`… Dark` のアイコン・ほかの会社の名前のアイコン（`Azure Cloud`・`Google Cloud` に AWS の AWS Cloud）は付けない。
+  - いくつかのアイコンが当たるときは (1) ノードのアイコンにいちばん多く使った集 (2) グループのアイコンの分類（AWS の Architecture Group Icons）(3) 名前がぴったり同じもの（別名より先）(4) 置き場の並びで先の集、の順で 1 つ（AWS の図の `Private subnet` は AWS の Private subnet・Azure の図なら Azure の Subnet）。決められなければ付けない（断らない — 今までのフレーム）。
+  - 自分で選ぶなら `group.icon` に探す語（`"private subnet"`）か `icons` が返した `{"library": …, "path": …}`（`node.icon` と同じ決め方 — 1 つに決まらなければ何も書かずに `AMBIGUOUS` / `NOT_FOUND` と `error.groups[].candidates`）。ほかの図の種類（flow・cards など）でも渡せば付く（自動は architecture だけ）。
+  - 付けないなら `group.icon: false`（名前が当たっても今までのフレーム）。
+  - 色は `color` / `role` を渡せばそれ、無ければアイコンのいちばん多い色（画面の「フレームにする」と同じ数え方 — 白・灰色に近い色は除く: `AWS Cloud`・`Corporate data center` のアイコンは灰色に近いので型のグループの色のまま）。`style: "mono"` は灰色のまま（角のアイコンだけ色つき）。
+  - 返り値の `groupIcons`（グループの id → `name`・`library`・`path`・`auto`（名前から自動で付いた）・`iconColor`（アイコンの色 — `null` = 型のグループの色））で、どのグループにどのアイコンが付いたかが分かる。違うアイコンが付いたら `group.icon` で選び直すか `false`。
 - 線の `from`・`to` にはグループの `id` も書ける（グループのフレームの辺に付く — 横向きは辺の真ん中あたり、縦向きはフレームの名前を避けた所。中のノードどうしの線とは離して引く）。グループ → 自分の中のノードの線は流れの入る辺の枠（右向きなら左・下向きなら上）から、中のノード → 自分のグループの線は流れの出る辺の枠へ、まっすぐ引く。
 
 ## 図の種類ごとの作り方
@@ -50,6 +58,7 @@
   2. ノードに `icon: "s3"`（探す語）か、`icons` が返した `{"library": …, "path": …}`（一意の指定 — `library` は `icons` の `library` か `libraryName`（AWS など）。`path` だけでも 1 つの集にしか無ければ当たる）を付ける。探す語に 2 つ以上当たったら、語そのものと同じ名前（名前・配布元の名前を外した名前・略称 — `s3` → Amazon Simple Storage Service。Amazon Simple Storage Service Bucket などより短い）のうち、いちばん短い名前のものを使う。`label` を省くとアイコンの名前（長い名前は 2 行に折る）。
   3. 1 つに決まらないと何も書かずに `AMBIGUOUS`（候補 2 つ以上）/ `NOT_FOUND` が返る — `error.nodes[].candidates` から選んだ `{library, path}` を渡し直す。
   同じアイコンは note の中の 1 つの写しを使い回す。アイコンのノードも線・グループ・check・tidy でほかのノードと同じに扱う。1 つだけ置くなら `op:"place-icon"`（`icon` と `library`・`x`・`y`）。
+- **グループはアイコンフレームになる**: ノードに `icon` を付けた図では、`AWS Cloud`・`VPC`・`Private subnet` などの名前のグループは、合うアイコンがアイコン集にあれば角のアイコンつきのフレームになる（上の「見た目の決まり」のアイコンフレーム — 渡さなくてよい。付けないなら `icon: false`）。下の例の 3 つのグループも AWS の集があればそうなる。
 ```json
 {"op":"diagram","kind":"architecture","name":"Web アプリの構成","groups":[
  {"id":"aws","label":"AWS Cloud"},{"id":"vpc","label":"VPC","parent":"aws"},{"id":"pri","label":"Private subnet","parent":"vpc"}],
@@ -101,6 +110,7 @@
 ## 整える（tidy）
 
 - `fractal_diagram {op:"tidy", path, expectedHash, frame}`（図のフレームの中を全部）か `ids`（item の id — フレームは中身ごと）。今の文字・形・色・線のまま、並べ直し・大きさを文字に合わせ直し・格子に乗せ・線を直角の通り道にする（手で動かした位置は上書き）。
+- 角のアイコンを持つフレーム（アイコンフレーム — 図の外枠も）は、中身をアイコンの下に並べる（フレームの見た目は変えない）。
 - `kind` は `auto`（既定 — 形から決める）か `flow`・`architecture`・`tree`・`mindmap`・`class`・`er`・`cards`。`direction` を省くと今の線の向き。線でつながっていない item も並ぶ（カードの並び・別のかたまり）。端が点の線（片方が item に付かない線）は、付いた item と一緒に動く。開始・終了・同期バー（名前を箱の外に描く形）は大きさを変えない。シーケンス図・時間の流れは断る — `diagram` で作り直す。
 - 並べ直している間にキャンバスが変われば（画面の保存・同期）書かずに `CONFLICT` — もう一度 tidy。
 

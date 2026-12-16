@@ -97,9 +97,28 @@
     // ═══════════════════════════════════════════════════════════════════════
 
     /**
+     * アイコンの指定（ノード・グループの icon）: 探す語（"s3" など — 呼ぶ側がアイコン集から 1 つに決める）→ { query }・{ library, path }（icons が
+     * 返した一意の指定）→ { library, path }・allowFalse（グループ）なら false（名前から自動で付けない — ユーザー依頼 2026-12-16）→ false。
+     * 無い → null。ほかの形は INVALID（黙って捨てない）
+     */
+    function iconSpec(v, what, allowFalse) {
+        if (v === undefined || v === null) { return null; }
+        if (v === false && allowFalse) { return false; }
+        if (typeof v === 'string') {
+            if (!v.trim() || v.length > 200) { throw invalid(what + ' の icon（探す語）が空か長すぎます'); }
+            return { query: v.trim() };
+        }
+        if (typeof v === 'object' && typeof v.library === 'string' && typeof v.path === 'string' && v.library && v.path) {
+            return { library: v.library, path: v.path };
+        }
+        throw invalid(what + ' の icon は探す語（"s3" など）か { library, path }（fractal_diagram の icons で探した値）' + (allowFalse ? 'か false（名前から自動で付けない）' : '') + 'です');
+    }
+
+    /**
      * 図の引数を確かめて整える（知らない種類・type・役割・色・形、無い id を指す線・グループ、id の重なり、グループの輪・深すぎる入れ子は INVALID —
      * 黙って直さない）。返す形: { kind, style, direction, name, nodes: [{ id, label, type, role, color, shape, group, icon, attributes, operations,
-     * date, order }], groups: [{ id, label, parent, role, color, depth }], edges: [{ id, from, to, label, type, style, arrow, color, role }] }
+     * date, order }], groups: [{ id, label, parent, role, color, icon, depth }], edges: [{ id, from, to, label, type, style, arrow, color, role }] }。
+     * グループの icon（角のアイコン — アイコンフレーム: ユーザー依頼 2026-12-16）= { query } | { library, path } | false（自動で付けない）| null（渡していない）
      */
     function normalizeDiagram(spec) {
         var s = spec && typeof spec === 'object' ? spec : {};
@@ -158,7 +177,7 @@
             if (!g || typeof g !== 'object') { throw invalid('groups[' + i + '] はオブジェクトです'); }
             return {
                 id: takeId(g.id, 'groups[' + i + ']'), label: label(g.label, 'groups[' + i + ']'), parent: g.parent === undefined || g.parent === null ? null : str(g.parent),
-                role: role(g.role, 'groups[' + i + ']'), color: color(g.color, 'groups[' + i + ']'), depth: 0, order: i
+                role: role(g.role, 'groups[' + i + ']'), color: color(g.color, 'groups[' + i + ']'), icon: iconSpec(g.icon, 'groups[' + i + ']', true), depth: 0, order: i
             };
         });
         var gById = Object.create(null);
@@ -189,17 +208,7 @@
             var grp = n.group === undefined || n.group === null ? null : str(n.group);
             if (grp !== null && !gById[grp]) { throw invalid(what + ' の group "' + grp + '" がありません（groups の id）'); }
             // icon: 探す語（"s3" など — 呼ぶ側が設定のアイコン集から 1 つに決める）か { library, path }（icons が返した一意の指定）
-            var icon = null;
-            if (n.icon !== undefined && n.icon !== null) {
-                if (typeof n.icon === 'string') {
-                    if (!n.icon.trim() || n.icon.length > 200) { throw invalid(what + ' の icon（探す語）が空か長すぎます'); }
-                    icon = { query: n.icon.trim() };
-                } else if (typeof n.icon === 'object' && typeof n.icon.library === 'string' && typeof n.icon.path === 'string' && n.icon.library && n.icon.path) {
-                    icon = { library: n.icon.library, path: n.icon.path };
-                } else {
-                    throw invalid(what + ' の icon は探す語（"s3" など）か { library, path }（fractal_diagram の icons で探した値）です');
-                }
-            }
+            var icon = iconSpec(n.icon, what, false);
             var parent = n.parent === undefined || n.parent === null ? null : str(n.parent);
             return {
                 id: takeId(n.id, what), label: label(n.label, what), type: type, role: role(n.role, what), color: color(n.color, what),
@@ -636,6 +645,14 @@
 
     function padOpt(t, l, b, r) { return '[top=' + t + ',left=' + l + ',bottom=' + b + ',right=' + r + ']'; }
 
+    /**
+     * グループ（フレーム）の内側の上の余白: 角のアイコンを持つグループ（アイコンフレーム — cornerIcon）は SP.iconTop（左上の角の中の 32 × 32 の
+     * アイコンに中身が重ならない — ユーザー依頼 2026-12-16）、ほかは SP.group。グループを並べる道（ELK のグループ・カードの列）は全部これを使う
+     */
+    function groupTop(g) { return g && g.cornerIcon ? Math.max(SP.group, SP.iconTop) : SP.group; }
+    /** 図の外枠の内側の上の余白（外枠が角のアイコンを持つ — tidy で並べ直すアイコンフレーム: spec.outerIcon — なら SP.iconTop） */
+    function outerTop(spec) { return spec && spec.outerIcon ? Math.max(SP.diagram, SP.iconTop) : SP.diagram; }
+
     /** ELK layered の設定（間隔は型の SPACING — 格子の倍数） */
     function layeredOptions(dir, hasGroups, extra) {
         var o = {
@@ -686,6 +703,8 @@
     function layeredGraph(spec, prep, dir, rootExtra, decisionSides) {
         var hasGroups = spec.groups.length > 0;
         var root = { id: 'root', layoutOptions: layeredOptions(dir, hasGroups, rootExtra), children: [], edges: [] };
+        // 外枠が角のアイコンを持つ（tidy で並べ直すアイコンフレーム）: 中身をアイコンの下から（ユーザー依頼 2026-12-16）
+        if (spec.outerIcon) { root.layoutOptions['elk.padding'] = padOpt(outerTop(spec), SP.diagram, SP.diagram, SP.diagram); }
         // グループ（子を持つノード）の中も同じ間隔・並べ方（ELK は子の並べ方を子を持つノード自身の設定で読む — 書かないと既定の狭い間隔になる）
         // （INCLUDE_CHILDREN では、並びの順・輪の切り方などは根の設定だけ — 子を持つノードに書くと ELK が断る。間隔・向き・線の形・ラベルだけを写す）
         var inherited = {};
@@ -702,12 +721,13 @@
             if (elkNode['g:' + gid]) { return elkNode['g:' + gid]; }
             var g = gById[gid];
             var band = g.label ? SP.labelBand : 0;
+            var top = groupTop(g);
             var lw = frameLabelWidth(g.label);
             var lo = {};
             Object.keys(inherited).forEach(function (k) { lo[k] = inherited[k]; });
-            lo['elk.padding'] = padOpt(band + SP.group, SP.group, SP.group, SP.group);
+            lo['elk.padding'] = padOpt(band + top, SP.group, SP.group, SP.group);
             lo['elk.nodeSize.constraints'] = 'MINIMUM_SIZE';
-            lo['elk.nodeSize.minimum'] = '(' + Math.ceil(lw + 2 * SP.group) + ',' + (band + 2 * SP.group + 16) + ')';
+            lo['elk.nodeSize.minimum'] = '(' + Math.ceil(lw + 2 * SP.group) + ',' + (band + top + SP.group + 16) + ')';
             var node = { id: 'g:' + gid, children: [], edges: [], layoutOptions: lo };
             elkNode['g:' + gid] = node;
             (g.parent ? ensureGroup(g.parent).children : root.children).push(node);
@@ -1149,7 +1169,7 @@
             boxes[g.id] = box;
             shift[g.id] = { x: 0, y: 0 };
             gLabel[g.id] = g.label || '';
-            plan.groups.push({ key: g.id, x: box.x, y: box.y, w: box.w, h: box.h, text: g.label, color: ST.groupColor(th, g), depth: g.depth });
+            plan.groups.push({ key: g.id, x: box.x, y: box.y, w: box.w, h: box.h, text: g.label, color: ST.groupColor(th, g), depth: g.depth, cornerIcon: !!g.cornerIcon });
         });
         spec.nodes.forEach(function (n) {
             var b = got.nodes['n:' + n.id], p = prep.nodes[n.id];
@@ -1471,7 +1491,7 @@
             var order = Object.create(null);
             spec.edges.forEach(function (e, i) { order[e.id] = i; });
             plan.edges.sort(function (a, b) { return order[a.key] - order[b.key]; });
-            return normalizeOrigin(plan);
+            return normalizeOrigin(plan, outerTop(spec));
         });
     }
 
@@ -1481,11 +1501,11 @@
         return x2 > b.x + 2 && x1 < b.x + b.w - 2 && y2 > b.y + 2 && y1 < b.y + b.h - 2;
     }
 
-    /** plan の中身の外接矩形を、図の外枠の余白の所（SP.diagram）へ寄せ、外枠の大きさを決める */
-    function normalizeOrigin(plan) {
+    /** plan の中身の外接矩形を、図の外枠の余白の所（左 SP.diagram・上 top — 省けば SP.diagram: outerTop）へ寄せ、外枠の大きさを決める */
+    function normalizeOrigin(plan, top) {
         var b = planBounds(plan);
         if (!b) { plan.frame = { x: 0, y: 0, w: 320, h: 200, text: plan.name }; return plan; }
-        shiftPlan(plan, SP.diagram - ST.snapDown(b.minX), SP.diagram - ST.snapDown(b.minY));
+        shiftPlan(plan, SP.diagram - ST.snapDown(b.minX), (top > 0 ? top : SP.diagram) - ST.snapDown(b.minY));
         var b2 = planBounds(plan);
         plan.frame = { x: 0, y: 0, w: ST.snapUp(b2.maxX + SP.diagram), h: ST.snapUp(b2.maxY + SP.diagram), text: plan.name };
         return plan;
@@ -1728,7 +1748,8 @@
         var cardsIn = function (gid) { return spec.nodes.filter(function (c) { return c.group === gid; }); };
         var place = function (g, x, y) {
             var band = g.label ? SP.labelBand : 0;
-            var innerX = x + SP.group, cy = y + band + SP.group;
+            var top = groupTop(g);
+            var innerX = x + SP.group, cy = y + band + top;
             var w = cw;
             cardsIn(g.id).forEach(function (c) { var h = hOf(c); plan.nodes.push(card(c, innerX, cy, h)); cy += h + 16; });
             var any = cardsIn(g.id).length > 0;
@@ -1741,9 +1762,9 @@
                 any = true;
             });
             var gw = Math.max(w, frameLabelWidth(g.label)) + 2 * SP.group, gh = cy - y + SP.group;
-            if (!any) { gh = band + 2 * SP.group + 32; }
+            if (!any) { gh = band + top + SP.group + 32; }
             var box = { x: x, y: y + band, w: stepUp(gw), h: ST.snapUp(gh - band) };
-            plan.groups.push({ key: g.id, x: box.x, y: box.y, w: box.w, h: box.h, text: g.label, color: ST.groupColor(th, g), depth: g.depth });
+            plan.groups.push({ key: g.id, x: box.x, y: box.y, w: box.w, h: box.h, text: g.label, color: ST.groupColor(th, g), depth: g.depth, cornerIcon: !!g.cornerIcon });
             return { w: box.w, y2: box.y + box.h };
         };
         var tops = spec.groups.filter(function (g) { return !g.parent; });
@@ -1761,7 +1782,7 @@
             plan.edges.push({ key: e.id, from: e.from, to: e.to, label: e.look.label, fromEnd: e.look.fromEnd, toEnd: e.look.toEnd, style: e.look.style, width: e.look.width, color: e.look.color, route: 'elbow', points: [], fromAnchor: null, toAnchor: null });
         });
         if (!spec.nodes.length && !spec.groups.length) { plan.frame = { x: 0, y: 0, w: 320, h: 200, text: spec.name }; return plan; }
-        return normalizeOrigin(plan);
+        return normalizeOrigin(plan, outerTop(spec));
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -1781,8 +1802,22 @@
     }
 
     /**
+     * 角のアイコンを付けるグループ（アイコンフレーム — ユーザー依頼 2026-12-16）に印を付ける: cornerIcon（並べるときに内側の上の余白を広げる —
+     * groupTop）・iconColor（アイコンのいちばん多い色 #rrggbb — groupColor が color・role の次に使う）。groupIcons = { [グループの id]: { color } }
+     * （呼ぶ側がアイコン集から 1 つに決めて読んだアイコン — color は取れなければ null）
+     */
+    function markGroupIcons(spec, groupIcons) {
+        spec.groups.forEach(function (g) {
+            var gi = groupIcons && hasOwn(groupIcons, g.id) ? groupIcons[g.id] : null;
+            g.cornerIcon = !!gi;
+            g.iconColor = gi && typeof gi.color === 'string' && /^#[0-9a-f]{6}$/i.test(gi.color) ? gi.color : null;
+        });
+    }
+
+    /**
      * 図を並べる: spec（normalizeDiagram の前の引数でよい）→ Promise<plan>。plan の座標は図の外枠の左上が 0, 0（world px — 格子に乗る）。
-     * opts: layout（ELK の layout(graph) と同じ形の関数 — 段に並べる種類に要る）・icons（{ [ノードの id]: { w, h } } — アイコンの画像の大きさ）
+     * opts: layout（ELK の layout(graph) と同じ形の関数 — 段に並べる種類に要る）・icons（{ [ノードの id]: { w, h } } — アイコンの画像の大きさ）・
+     * groupIcons（{ [グループの id]: { color } } — 角のアイコンを付けるグループ: markGroupIcons。plan のそのグループは cornerIcon: true）
      */
     function planDiagram(input, opts) {
         var o = opts || {};
@@ -1791,6 +1826,7 @@
         var p;
         try {
             var th = ST.theme(spec.style);
+            markGroupIcons(spec, o.groupIcons);
             var prep = prepareNodes(spec, th, o);
             spec.edges.forEach(function (e) { e.look = edgeLook(spec.kind, e, th); });
             var needsElk = ['flow', 'architecture', 'class', 'er', 'tree', 'mindmap'].indexOf(spec.kind) >= 0 && spec.nodes.length > 0;
@@ -1820,8 +1856,21 @@
     }
 
     /**
+     * アイコンフレームの見た目（ユーザー依頼 2026-12-16 — 画面の「フレームにする」と同じ形: 正典 iconToFrame — 直角・実線・色・角のアイコン
+     * { src, library, path }。型が角丸・破線でも）を setFrameStyle の形に。ic = { src, icon: { library, path } }（呼ぶ側が集から写したアイコン）
+     */
+    function iconFrameStyleOf(color, ic) {
+        var icon = { src: ic.src };
+        if (ic.icon) { icon.library = ic.icon.library; icon.path = ic.icon.path; }
+        var st = { corner: 'square', lineStyle: 'solid', icon: icon };
+        if (color) { st.color = color; }
+        return st;
+    }
+
+    /**
      * plan をキャンバス doc に置く（正典 applyChange の 1 歩 — 増えた item・線は今のレイヤーへ: state = { activeLayer, activeLayerChosen }）。
-     * opts: x・y（図の外枠の左上 — world）・state・iconItems（{ [ノードの key]: { src, label, icon } } — 集から写したアイコン）。
+     * opts: x・y（図の外枠の左上 — world）・state・iconItems（{ [ノードの key]: { src, label, icon } } — 集から写したアイコン）・groupIcons
+     * （{ [グループの key]: { src, icon } } — 角のアイコン: plan の cornerIcon のグループをアイコンフレームに — iconFrameStyleOf。無ければ型のフレーム）。
      * 返り値: { frame（外枠の id）, nodes: { key → item の id }, groups: { key → フレームの id }, edges: [{ key, id }], adopted（applyChange の adopted）, skipped }
      */
     function applyPlan(doc, plan, opts) {
@@ -1835,7 +1884,8 @@
             out.frame = f.id;
             plan.groups.slice().sort(function (a, b) { return a.depth - b.depth; }).forEach(function (g) {
                 var gi = CM.placeItem(doc, 'frame', { x: ox + g.x, y: oy + g.y, w: g.w, h: g.h, text: g.text || '' });
-                CM.setFrameStyle(doc, [gi.id], frameStyleOf(th.group, g.color));
+                var gic = g.cornerIcon && o.groupIcons && hasOwn(o.groupIcons, g.key) ? o.groupIcons[g.key] : null;
+                CM.setFrameStyle(doc, [gi.id], gic ? iconFrameStyleOf(g.color, gic) : frameStyleOf(th.group, g.color));
                 out.groups[g.key] = gi.id;
             });
             plan.nodes.forEach(function (n) {
@@ -2077,10 +2127,13 @@
         // 図の入力（今の item のまま — 文字・形・色）と、文字に合わせた大きさ
         var depthOf = function (id) { var d = 0, p = m.groupOf[id]; while (p) { d++; p = m.groupOf[p]; } return d; };
         // 向きは今の線の向き（か渡した向き）のまま — 構成図は並べ方の設定・遠回りの線の向きを試す（diagram と同じ planLayeredBest）
-        var spec = { kind: kind, style: 'standard', direction: direction, directionGiven: true, name: m.outer ? str(m.outer.text) : '', nodes: [], groups: [], edges: [], __normalized: true };
+        // 角のアイコンを持つフレーム（アイコンフレーム — 外枠も）は、中身をアイコンの下から（diagram と同じ余白 — groupTop / outerTop: ユーザー依頼
+        // 2026-12-16。フレームの見た目は変えない）
+        var hasCornerIcon = function (f) { return !!CM.frameStyle(f).icon; };
+        var spec = { kind: kind, style: 'standard', direction: direction, directionGiven: true, name: m.outer ? str(m.outer.text) : '', nodes: [], groups: [], edges: [], outerIcon: !!m.outer && hasCornerIcon(m.outer), __normalized: true };
         var prep = { nodes: Object.create(null), tree: null };
         framesIt.forEach(function (f, i) {
-            spec.groups.push({ id: String(f.id), label: str(f.text), parent: m.groupOf[String(f.id)], role: null, color: null, depth: depthOf(String(f.id)), order: i });
+            spec.groups.push({ id: String(f.id), label: str(f.text), parent: m.groupOf[String(f.id)], role: null, color: null, depth: depthOf(String(f.id)), order: i, cornerIcon: hasCornerIcon(f) });
         });
         nodesIt.forEach(function (it, i) {
             var id = String(it.id);

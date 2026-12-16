@@ -23,6 +23,8 @@ import { fileURLToPath } from 'node:url';
 import { initWasm, Resvg } from '@resvg/resvg-wasm';
 // @ts-ignore — CJS の素の JS（webview・host と共用。module.exports = api）
 import svgRenderCjs from '../../../src/shared/canvas-svg-render.js';
+// @ts-ignore — CJS の素の JS（正典 — アイコンのいちばん多い色の数え方）
+import canvasModelCjs from '../../../src/shared/canvas-model.js';
 // @ts-ignore — CJS（webview と共用）。In-App リンク（fractal://）の読み方
 import inAppLinkCjs from '../../../src/shared/inapp-link-utils.js';
 import { imageNaturalSize, readCanvasExportImages, resolveCanvasFiles, resolveCanvasLinks } from '../../../src/shared/notes-canvas-host';
@@ -36,6 +38,8 @@ import { defaultFamilyOf, fontMetricsOf, loadPreviewFonts, makeTextRuns } from '
 const SR: any = svgRenderCjs;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const InAppLink: any = inAppLinkCjs;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CM: any = canvasModelCjs;
 
 /** PNG の長い辺の上限（px — spec D7）。maxSide はこれより大きくしても 2048 */
 export const PREVIEW_MAX_SIDE = 2048;
@@ -117,6 +121,52 @@ function ensureResvg(): Promise<void> {
         wasmReady.catch(() => { wasmReady = null; });
     }
     return wasmReady;
+}
+
+// ─── アイコンのいちばん多い色（アイコンフレームの色 — ユーザー依頼 2026-12-16）─────────
+
+/** 色を数えるのに画素にするアイコンの画素の数の上限（これより多い PNG は数えない — 色なし。アイコンは数十〜数百 px） */
+const ICON_COLOR_MAX_PIXELS = 16_000_000;
+
+/**
+ * アイコン（集から読んだ SVG / PNG の中身）のいちばん多い色 '#rrggbb' | null — 画面の「フレームにする」と同じ数え方（canvas-render.js の
+ * imageDominantColor: 画像を長い辺 CanvasModel.DOMINANT_SAMPLE_PX まで — 小さなアイコンは元の大きさ — の画素にして、正典
+ * CanvasModel.dominantColorOfPixels で数える）。画面は canvas に描き、ここは resvg で描く（画素は resvg の掛けた透明度を戻して画面の getImageData と
+ * 同じ形に）。SVG が描けなければ中の fill / stroke / stop-color の色を数える（正典 svgDominantColor — 画面も画素を読めないときは同じ）。PNG が描け
+ * なければ・画素が多すぎれば null（= 型のグループの色）
+ */
+export async function iconDominantColor(buffer: Buffer, ext: 'svg' | 'png'): Promise<string | null> {
+    const fallback = () => (ext === 'svg' ? CM.svgDominantColor(buffer.toString('utf8')) : null);
+    try {
+        const nat = imageNaturalSize(buffer);
+        const sample = Number(CM.DOMINANT_SAMPLE_PX) || 64;
+        const nw = nat && nat.w > 0 ? nat.w : sample, nh = nat && nat.h > 0 ? nat.h : sample;
+        if (nw * nh > ICON_COLOR_MAX_PIXELS) { return fallback(); }
+        const k = Math.min(1, sample / Math.max(nw, nh));
+        const w = Math.max(1, Math.round(nw * k)), h = Math.max(1, Math.round(nh * k));
+        // 画面の drawImage(img, 0, 0, w, h) と同じ大きさ（縦横を w × h に合わせる）
+        const svg = ext === 'svg'
+            ? buffer
+            : `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${w}" height="${h}"><image width="${w}" height="${h}" preserveAspectRatio="none" xlink:href="data:image/png;base64,${buffer.toString('base64')}"/></svg>`;
+        await ensureResvg();
+        const r = new Resvg(svg, { fitTo: ext === 'svg' ? { mode: 'width', value: w } : { mode: 'original' }, font: { fontBuffers: [] }, shapeRendering: 2, imageRendering: 0 });
+        try {
+            const img = r.render();
+            try {
+                const px = img.pixels;
+                const data = new Uint8ClampedArray(px.length);
+                for (let i = 0; i + 3 < px.length; i += 4) {
+                    const a = px[i + 3];
+                    // resvg の画素は透明度を掛けた形（premultiplied）— 画面の getImageData（掛けていない形）に戻す
+                    if (a > 0 && a < 255) { data[i] = px[i] * 255 / a; data[i + 1] = px[i + 1] * 255 / a; data[i + 2] = px[i + 2] * 255 / a; } else { data[i] = px[i]; data[i + 1] = px[i + 1]; data[i + 2] = px[i + 2]; }
+                    data[i + 3] = a;
+                }
+                return CM.dominantColorOfPixels(data);
+            } finally { img.free(); }
+        } finally { r.free(); }
+    } catch {
+        return fallback();
+    }
 }
 
 // ─── 警告 ───────────────────────────────────────────

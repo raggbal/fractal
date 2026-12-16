@@ -27,9 +27,11 @@
     /**
      * 間隔（world px — どれも格子の倍数）: node = 同じ段の兄弟の間・layer = 段の間・edge = 線と item の間・edgeEdge = 平行な線の間・
      * group = グループ（フレーム）の内側の余白・diagram = 図の外枠の内側の余白・labelBand = フレームの名前の帯（枠の上に描く 13px の名前 +
-     * 4px — canvas.css の .canvas-frame-label。入れ子のフレームの名前は外のフレームの中に入る）・gap = 図とほかの item の間（空いた所に置くとき）
+     * 4px — canvas.css の .canvas-frame-label。入れ子のフレームの名前は外のフレームの中に入る）・gap = 図とほかの item の間（空いた所に置くとき）・
+     * iconTop = 角のアイコンを持つフレーム（アイコンフレーム — 左上の角の中に 32 × 32 のアイコン: canvas.css の .canvas-frame-badge）の内側の上の
+     * 余白（アイコン 32 + 16 — 中身がアイコンに重ならない。格子の倍数 — グループの内側の上・図の外枠の内側の上の余白の代わり: ユーザー依頼 2026-12-16）
      */
-    var SPACING = { node: 32, layer: 64, edge: 16, edgeEdge: 16, group: 24, diagram: 32, labelBand: 24, gap: 96 };
+    var SPACING = { node: 32, layer: 64, edge: 16, edgeEdge: 16, group: 24, diagram: 32, labelBand: 24, gap: 96, iconTop: 48 };
 
     /**
      * 文字に合わせた大きさ（world px）: 幅は minW〜maxW（文字がそれより長ければ maxW で折り返す）・高さは minH から。padX / padY = 図形の文字の
@@ -83,10 +85,14 @@
     /** 役割 role の色の名前（知らない役割は null） */
     function roleColor(th, role) { return th && th.colors && Object.prototype.hasOwnProperty.call(th.colors, role) ? th.colors[role] : null; }
 
-    /** グループの色: color > role の色 > 入れ子の深さ depth の色（型の groupColors） */
+    /**
+     * グループの色: color > role の色 > 角のアイコンの色（iconColor — アイコンのいちばん多い色: ユーザー依頼 2026-12-16。モノクロの型は使わない —
+     * 灰色だけの型のまま）> 入れ子の深さ depth の色（型の groupColors）
+     */
     function groupColor(th, g) {
         if (g && g.color) { return g.color; }
         if (g && g.role) { return roleColor(th, g.role); }
+        if (g && g.iconColor && !(th && th.name === 'mono')) { return g.iconColor; }
         var list = th && th.groupColors && th.groupColors.length ? th.groupColors : [roleColor(th, 'group')];
         return list[Math.max(0, (g && g.depth) || 0) % list.length];
     }

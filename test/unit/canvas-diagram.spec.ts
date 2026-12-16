@@ -16,6 +16,10 @@
  *   集が無い・読めない・設定が無いときはわけを返す。ここの試験は設定を書いたら一時の HOME の置き場を消す（writeSettings — 次の呼び出しで移る）
  * - DGM-AC-5 TC-PERF-01: 200 ノードの図を 2 秒以内に並べる。並べる部品（ELK）は別のスレッド（ほかの tool はすぐ返る）・時間の上限で止める
  * - DGM-AC-6: ELK のライセンスの写しが plugin にある・ELK は MCP の bundle にだけ入る・skill の手引き（図の種類ごとの作り方・見た目の決まり・手順・悪い例）
+ * - DGM-AC-8（ユーザー依頼 2026-12-16）: グループのアイコンフレーム — ノードが集のアイコンを使う図のグループは、置き場の全部の集から名前で角の
+ *   アイコン（正典 matchGroupIcon — 会社の名前・単数と複数・略語・日本語の別名・いくつか当たればノードのアイコンの集が先）・group.icon を渡せば
+ *   それ・false は付けない・直角・実線・アイコンのいちばん多い色（画面と同じ数え方 — canvas-model.js）。中身は角のアイコンに重ならない（ELK の
+ *   グループ・カードの列・tidy・外枠がアイコンフレームの tidy）。AWS・Azure の集。説明（tool・skill）
  *
  * bundle（agent-capability/plugin/server/server.mjs = npm run compile / node agent-capability/server-src/build.mjs）を子プロセスで起動し、改行区切りの
  * JSON-RPC で話す（canvas-mcp-write.spec.ts と同じ — 本物の bundle を通す）。設定のファイルは HOME を一時フォルダにして置く（本物の設定は読まない）。
@@ -38,7 +42,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
 import { McpTestClient, MCP_SERVER } from '../utils/mcp-client';
-import { listCanvasIconLibraries, searchCanvasIcons } from '../../src/shared/canvas-icon-libraries';
+import { listCanvasIconLibraries, matchGroupIcon, searchCanvasIcons } from '../../src/shared/canvas-icon-libraries';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const CM = require('../../src/shared/canvas-model.js');
@@ -48,6 +52,10 @@ const TM = require('../../src/shared/canvas-text-metrics.js');
 const CHK = require('../../src/shared/canvas-diagram-check.js');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const SR = require('../../src/shared/canvas-svg-render.js');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const ST = require('../../src/shared/canvas-diagram-style.js');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const DGM = require('../../src/shared/canvas-diagram.js');
 const ROOT = path.resolve(__dirname, '../..');
 
 let tmpRoot: string;
@@ -1498,3 +1506,581 @@ test.describe('DGM-AC-6', () => {
     });
 });
 
+// ─── DGM-AC-8: グループのアイコンフレーム（ユーザー依頼 2026-12-16）─────────────
+//
+// 図のグループ（フレーム）は、アイコンがあればアイコンフレーム（角のアイコン・直角・実線・アイコンのいちばん多い色 — 画面の「フレームにする」と
+// 同じ形: 正典 iconToFrame / setFrameStyle）。group.icon（探す語・{ library, path }）を渡せばそれ、ノードのどれかが集のアイコンを使う図（種類は
+// 問わない）で渡していなければ、置き場の全部の集から名前で自動で（正典 matchGroupIcon — 控えめに・見つからなければ今のフレーム）。並べるときは
+// 中身を角のアイコンの下から（ELK のグループ・カードの列・tidy・外枠がアイコンフレームの tidy）。色の数え方は画面と同じ正典（canvas-model.js の
+// dominantColorOfPixels — MCP は resvg で画素にする: canvas-png の iconDominantColor）
+
+/** AWS のグループのアイコンと同じ形の SVG（Architecture-Group-Icons の 40 × 40 — 1 色の地 + 白の絵） */
+const GROUP_SVG = (bg: string, fg = '#FFFFFF') => `<?xml version="1.0" encoding="UTF-8"?>\n<svg width="40px" height="40px" viewBox="0 0 40 40" version="1.1" xmlns="http://www.w3.org/2000/svg"><g stroke="none" stroke-width="1" fill="none" fill-rule="evenodd"><rect fill="${bg}" x="0" y="0" width="40" height="40"></rect><path d="M10,10 L30,10 L30,30 L10,30 Z M13,13 L13,27 L27,27 L27,13 Z" fill="${fg}"></path></g></svg>`;
+/** Azure のアイコンと同じ形の SVG（18 × 18・色つき — 大きな地の色 bg と、数の多い小さな点 dot: 書かれた回数は dot が多く、画素は bg が多い） */
+const AZURE_SVG = (bg: string, dot: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18"><rect x="0.5" y="0.5" width="17" height="17" rx="1" fill="${bg}"/><circle cx="4" cy="4" r="1.2" fill="${dot}"/><circle cx="9" cy="4" r="1.2" fill="${dot}"/><circle cx="14" cy="4" r="1.2" fill="${dot}"/><path d="M4 9h10v5H4z" fill="#ffffff"/></svg>`;
+
+/** AWS の Architecture Group Icons のうち Dark でない 13 個（ファイル名の頭 → 地の色 — 2026-12-16 にユーザーの集で見た色）。ほかに Dark が 2 個 */
+const AWS_GROUP_ICONS: Record<string, string> = {
+    'AWS-Account': '#E7157B', 'AWS-Cloud': '#242F3E', 'AWS-Cloud-logo': '#242F3E', 'AWS-IoT-Greengrass-Deployment': '#7AA116',
+    'Auto-Scaling-group': '#ED7100', 'Corporate-data-center': '#7D8998', 'EC2-instance-contents': '#ED7100', 'Private-subnet': '#00A4A6',
+    'Public-subnet': '#7AA116', 'Region': '#00A4A6', 'Server-contents': '#7D8998', 'Spot-Fleet': '#ED7100', 'Virtual-private-cloud-VPC': '#8C4FFF',
+};
+/** 灰色に近い地の色（いちばん多い色が取れない — 型のグループの色） */
+const GRAYISH = ['#242F3E', '#7D8998'];
+const GROUP_DIR = 'Architecture-Group-Icons_x';
+/** Azure の配布物と同じ形（Azure_Public_Service_Icons/Icons/<分類>/<番号>-icon-service-<名前>.svg）のアイコン（path → 地の色・点の色） */
+const AZURE_ICONS: Record<string, [string, string]> = {
+    'networking/10061-icon-service-Virtual-Networks.svg': ['#1490DF', '#86D633'],
+    'networking/02742-icon-service-Subnet.svg': ['#0078D4', '#50E6FF'],
+    'networking/10067-icon-service-Network-Security-Groups.svg': ['#1F56A3', '#9CEBFF'],
+    'general/10007-icon-service-Resource-Groups.svg': ['#32BEDD', '#949494'],
+    'general/10002-icon-service-Subscriptions.svg': ['#FEA11B', '#FFD70F'],
+    'general/10011-icon-service-Management-Groups.svg': ['#42A3E9', '#37C2B1'],
+    'general/10786-icon-service-Cache.svg': ['#E62323', '#FFFFFF'],
+    'identity/10223-icon-service-Groups.svg': ['#0078D4', '#FFFFFF'],
+    'other/99001-icon-service-Azure-A.svg': ['#773ADC', '#FFFFFF'],
+    'compute/10021-icon-service-Virtual-Machine.svg': ['#0078D4', '#FFFFFF'],
+    'containers/10023-icon-service-Kubernetes-Services.svg': ['#326CE5', '#FFFFFF'],
+    'databases/10130-icon-service-SQL-Database.svg': ['#0078D4', '#FFFFFF'],
+};
+const AZURE_DIR = 'Azure_Public_Service_Icons/Icons';
+
+/** AWS の配布物と同じ形のアイコン集（グループのアイコン 15 個 + PNG の写し・サービスのアイコン）の絶対パス */
+function mkGroupIconLib(name: string): string {
+    const lib = path.join(tmpRoot, 'icons-grp-' + name, 'aws-x');
+    for (const [n, color] of Object.entries(AWS_GROUP_ICONS)) { put(path.join(lib, GROUP_DIR, `${n}_32.svg`), GROUP_SVG(color)); }
+    put(path.join(lib, GROUP_DIR, 'AWS-Cloud_32_Dark.svg'), GROUP_SVG('#FFFFFF', '#242F3E'));
+    put(path.join(lib, GROUP_DIR, 'AWS-Cloud-logo_32_Dark.svg'), GROUP_SVG('#FFFFFF', '#242F3E'));
+    // 本物の集は SVG と PNG の両方（大きさ違いと同じくまとめ、SVG を使う）
+    put(path.join(lib, GROUP_DIR, 'Private-subnet_32.png'), bigBlankPng(40, 40));
+    const svc = 'Architecture-Service-Icons_x';
+    put(path.join(lib, svc, 'Arch_Containers/64/Arch_AWS-Fargate_64.svg'), SVG(64, 64, '#ED7100'));
+    put(path.join(lib, svc, 'Arch_Database/64/Arch_Amazon-Aurora_64.svg'), SVG(64, 64, '#C925D1'));
+    put(path.join(lib, svc, 'Arch_Networking-Content-Delivery/64/Arch_Elastic-Load-Balancing_64.svg'), SVG(64, 64, '#8C4FFF'));
+    put(path.join(lib, svc, 'Arch_Networking-Content-Delivery/64/Arch_Amazon-Virtual-Private-Cloud_64.svg'), SVG(64, 64, '#8C4FFF'));
+    put(path.join(lib, svc, 'Arch_Storage/64/Arch_Amazon-Simple-Storage-Service_64.svg'), SVG(64, 64, '#7AA116'));
+    return lib;
+}
+
+/** Azure の配布物と同じ形のアイコン集の絶対パス */
+function mkAzureIconLib(name: string): string {
+    const lib = path.join(tmpRoot, 'icons-az-' + name, 'azure-x');
+    for (const [rel, [bg, dot]] of Object.entries(AZURE_ICONS)) { put(path.join(lib, AZURE_DIR, rel), AZURE_SVG(bg, dot)); }
+    return lib;
+}
+
+/** 置き場 ~/.fractal/icon-libraries.json（一時の HOME）にアイコン集を登録する（[名前, パス]。空 = 集が無い — 前の設定からも移さない） */
+function writeIconStore(libs: Array<[string, string]>): void {
+    put(path.join(home, '.fractal', 'icon-libraries.json'), JSON.stringify({ version: 1, libraries: libs.map(([name, p], i) => ({ id: `lib-grp-${i}`, name, path: p })) }, null, 2));
+}
+
+/** 角のアイコンの箱（画面の .canvas-frame-badge・AI 用の絵 — 縁 1.5px の内側の 32 × 32。左上から 33.5 × 33.5） */
+const cornerBox = (f: any) => ({ x: f.x, y: f.y, w: 1.5 + Math.min(32, f.w - 3), h: 1.5 + Math.min(32, f.h - 3) });
+const boxHit = (a: any, b: any) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+/**
+ * 2 つの色（#rrggbb | null）がほぼ同じか（成分ごとに tol まで — 画面の canvas と MCP の resvg は縁のなめらかにした画素が少し違い、まとまりの平均が
+ * 1〜2 ずれる。null どうしは同じ）
+ */
+function nearColor(a: string | null, b: string | null, tol = 4): boolean {
+    if (a === null || b === null) { return a === b; }
+    const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+    const x = rgb(a), y = rgb(b);
+    return x.every((v, i) => Math.abs(v - y[i]) <= tol);
+}
+/** check の読めなくする問題（error — 重なり・はみ出し・item を横切る線）の数（線の交差・遠回りは warning — 見直しの見本の図は交差が残る） */
+const errorsOf = (chk: any) => (chk.counts.overlap || 0) + (chk.counts.overflow || 0) + (chk.counts['edge-through-item'] || 0);
+
+/**
+ * アイコンフレームの角のアイコンに重なるもの: 中の item の箱と文字（アイコンの名前・入れ子のフレームの名前も — 正典 itemTextBlocks）と、角のアイコンの
+ * 中を通る線（正典 edgeGeometries の形）。空 = 重ならない
+ */
+function cornerIconHits(doc: any): string[] {
+    const bad: string[] = [];
+    const geos = CM.edgeGeometries(doc);
+    for (const f of doc.items.filter((it: any) => it.type === 'frame' && CM.frameStyle(it).icon)) {
+        const box = cornerBox(f);
+        for (const id of CM.itemsInRect(doc, { x: f.x, y: f.y, w: f.w, h: f.h }, true)) {
+            if (id === f.id) { continue; }
+            const it = CM.findItem(doc, id);
+            const parts = [{ x: it.x, y: it.y, w: it.w, h: it.h }].concat(TM.itemTextBlocks(it).filter((t: any) => t.text && t.box.w > 0).map((t: any) => ({ x: t.box.x, y: t.box.y, w: t.box.w, h: t.box.h || 0 })));
+            if (parts.some((b: any) => boxHit(b, box))) { bad.push(`「${f.text}」の角のアイコン ← ${it.type}「${it.text || it.label || it.id}」${JSON.stringify({ x: it.x, y: it.y, w: it.w, h: it.h })}`); }
+        }
+        const inner = { x: box.x + 1, y: box.y + 1, w: box.w - 2, h: box.h - 2 };
+        for (const e of doc.edges) {
+            const pts = geos[e.id] ? CM.edgePathPoints(geos[e.id], 8) : [];
+            for (let i = 0; i + 1 < pts.length; i++) {
+                const seg = { x: Math.min(pts[i].x, pts[i + 1].x), y: Math.min(pts[i].y, pts[i + 1].y), w: Math.abs(pts[i + 1].x - pts[i].x) || 0.01, h: Math.abs(pts[i + 1].y - pts[i].y) || 0.01 };
+                if (boxHit(seg, inner)) { bad.push(`「${f.text}」の角のアイコンを線 ${e.id} が通る`); break; }
+            }
+        }
+    }
+    return bad;
+}
+
+/** ユーザーの groups（2026-12-16 — 別の会話で AI が渡した値）とノード（探す語のアイコン） */
+const USER_ARCH: any = {
+    kind: 'architecture', name: '社内システムの構成',
+    groups: [{ id: 'onp', label: 'オンプレミス（社内ネットワーク）' }, { id: 'aws', label: 'AWS Cloud' }, { id: 'vpc', label: 'VPC（IGW・NAT なし）', parent: 'aws' },
+        { id: 'app', label: 'Private subnet（アプリ）', parent: 'vpc' }, { id: 'data', label: 'Private subnet（データ）', parent: 'vpc' }, { id: 'ep', label: 'VPC エンドポイント', parent: 'vpc' }],
+    nodes: [
+        { id: 'user', label: '社内の利用者', type: 'user', group: 'onp' },
+        { id: 'alb', label: '内部 ALB', icon: 'elastic load balancing', group: 'app' },
+        { id: 'svc', label: '業務アプリ', icon: 'fargate', group: 'app' },
+        { id: 'db', label: 'Aurora', icon: 'aurora', group: 'data' },
+        { id: 's3ep', label: 'S3 ゲートウェイ', group: 'ep' },
+        { id: 's3', label: 'S3', icon: 's3', group: 'aws' },
+    ],
+    edges: [{ from: 'user', to: 'alb', label: 'VPN' }, { from: 'alb', to: 'svc' }, { from: 'svc', to: 'db', label: 'SQL' }, { from: 'svc', to: 's3ep' }, { from: 's3ep', to: 's3' }],
+};
+
+/** 図の入力の写しに、ノードのアイコンを足す（{ ノードの id: 探す語 } — 名前から自動で付けるのはノードが集のアイコンを使う図だけ） */
+function withNodeIcons(spec: any, icons: Record<string, string>): any {
+    const s = JSON.parse(JSON.stringify(spec));
+    for (const n of s.nodes) { if (icons[n.id]) { n.icon = icons[n.id]; } }
+    return s;
+}
+
+test.describe('DGM-AC-8: グループのアイコンフレーム', () => {
+    // この試験の置き場（グループのアイコンのある集）を残さない — ほかの試験の構成図のグループ（VPC・Private subnet）に角のアイコンを付けない
+    test.afterEach(() => resetIconStore());
+
+    test('DGM-AC-8: ノードがアイコンを使う図のグループは名前から角のアイコン（アイコンフレーム）に — ユーザーの groups で AWS Cloud・VPC・Private subnet ×2・オンプレミスに角のアイコン（写した src・library・path）・直角・実線・アイコンの色（VPC #8C4FFF・Private subnet #00A4A6。AWS Cloud・Corporate data center は灰色に近いので型のグループの色）。「VPC エンドポイント」には付けない', async () => {
+        test.setTimeout(60000);
+        const lib = mkGroupIconLib('user');
+        writeIconStore([['AWS', lib]]);
+        const n = mkNote('grp-user');
+        // dryRun: 同じ返り値で、何も書かない・写さない
+        const dry = await dgm({ op: 'diagram', path: n.canvasPath, dryRun: true, ...USER_ARCH });
+        expect(Object.keys(dry.groupIcons).sort()).toEqual(['app', 'aws', 'data', 'onp', 'vpc']);
+        expect(fs.existsSync(path.join(n.dir, 'images'))).toBe(false);
+        const r = await dgm({ op: 'diagram', path: n.canvasPath, expectedHash: hashOf(n.canvasPath), ...USER_ARCH });
+        expect(r.check.total, JSON.stringify(r.check.issues.slice(0, 5))).toBe(0);
+        const d = readDoc(n.canvasPath);
+        const fr = (g: string) => CM.findItem(d, r.groups[g]);
+        const th = ST.theme('standard');
+        const depth: Record<string, number> = { onp: 0, aws: 0, vpc: 1, app: 2, data: 2, ep: 2 };
+        const want: Record<string, { file: string; name: string }> = {
+            onp: { file: 'Corporate-data-center', name: 'Corporate data center' }, aws: { file: 'AWS-Cloud', name: 'AWS Cloud' },
+            vpc: { file: 'Virtual-private-cloud-VPC', name: 'Virtual private cloud VPC' }, app: { file: 'Private-subnet', name: 'Private subnet' }, data: { file: 'Private-subnet', name: 'Private subnet' },
+        };
+        for (const [g, w] of Object.entries(want)) {
+            const f = fr(g);
+            const rel = `${GROUP_DIR}/${w.file}_32.svg`;
+            expect(f, g).toMatchObject({ type: 'frame', corner: 'square', lineStyle: 'solid', icon: { library: path.basename(lib), path: rel } });
+            expect(Object.keys(f.icon), `${g}: 角のアイコンは画面の「フレームにする」と同じ形`).toEqual(['src', 'library', 'path']);
+            // 写した画像（note の images/ — 中身は集のファイルと同じ）
+            expect(f.icon.src).toMatch(/^images\//);
+            expect(fs.readFileSync(path.join(n.dir, f.icon.src)).equals(fs.readFileSync(path.join(lib, rel))), `${g} の写し`).toBe(true);
+            // 色: アイコンのいちばん多い色。灰色に近いアイコン（AWS Cloud・Corporate data center）は型のグループの色（入れ子の深さ）
+            const bg = AWS_GROUP_ICONS[w.file];
+            const iconColor = GRAYISH.includes(bg) ? null : bg.toLowerCase();
+            expect(f.color, g).toBe(iconColor || ST.groupColor(th, { depth: depth[g] }));
+            expect(r.groupIcons[g], g).toEqual({ name: w.name, library: lib, libraryName: 'AWS', path: rel, auto: true, iconColor });
+        }
+        expect(fr('vpc').color.toUpperCase()).toBe('#8C4FFF');
+        expect(fr('app').color.toUpperCase()).toBe('#00A4A6');
+        // 同じアイコンは 1 つの写しを使い回す（2 つの Private subnet）・Dark のアイコンは使わない
+        expect(fr('app').icon.src).toBe(fr('data').icon.src);
+        const images = fs.readdirSync(path.join(n.dir, 'images'));
+        expect(images.filter((x) => /Private-subnet/.test(x))).toEqual(['Private-subnet_32.svg']);
+        expect(images.filter((x) => /Dark/.test(x))).toEqual([]);
+        // 「VPC エンドポイント」は付けない（ふつうのグループのフレーム — 型のグループの色）
+        expect(fr('ep').icon).toBeUndefined();
+        expect(fr('ep')).toMatchObject({ corner: 'square', lineStyle: 'solid', color: ST.groupColor(th, { depth: depth.ep }) });
+        expect(Object.keys(r.groupIcons).sort()).toEqual(['app', 'aws', 'data', 'onp', 'vpc']);
+        // ノードのアイコン（探す語）は今までどおり
+        expect(CM.findItem(d, r.ids.svc)).toMatchObject({ type: 'image', label: '業務アプリ', icon: { path: 'Architecture-Service-Icons_x/Arch_Containers/64/Arch_AWS-Fargate_64.svg' } });
+        // 中身は角のアイコンに重ならない（tidy の後も — 見た目は変えない）
+        expect(cornerIconHits(d)).toEqual([]);
+        const t = await dgm({ op: 'tidy', path: n.canvasPath, frame: r.diagram.frame });
+        expect(t.check.total, JSON.stringify(t.check.issues.slice(0, 5))).toBe(0);
+        const d2 = readDoc(n.canvasPath);
+        expect(cornerIconHits(d2)).toEqual([]);
+        for (const g of Object.keys(want)) { expect(CM.findItem(d2, r.groups[g]).icon, g).toEqual(fr(g).icon); }
+        // ノードにアイコンの無い図（図形だけ）は自動で付けない（同じグループでも）
+        const plain = mkNote('grp-plain');
+        const rp = await dgm({ op: 'diagram', path: plain.canvasPath, ...withNodeIcons({ ...USER_ARCH, nodes: USER_ARCH.nodes.map((x: any) => ({ ...x, icon: undefined })) }, {}) });
+        expect(rp.groupIcons).toBeUndefined();
+        expect(readDoc(plain.canvasPath).items.filter((it: any) => it.type === 'frame' && it.icon)).toEqual([]);
+    });
+
+    test('DGM-AC-8: グループの名前の決まり（正典 matchGroupIcon — 純粋な関数）: 付く例・付かない例・会社の名前・単数と複数・名前の後ろの略語・日本語の別名・Dark を選ばない・いくつか当たったときの順（ノードのアイコンの集 → グループの分類 → 名前がぴったり → 置き場の順）', async () => {
+        const aws = mkGroupIconLib('match'), az = mkAzureIconLib('match');
+        const list = await listCanvasIconLibraries([{ id: 'a', name: 'AWS', path: aws }, { id: 'z', name: 'Azure', path: az }]);
+        const use = (k: string, n = 3) => ({ usage: { [k]: n } });
+        const nameOf = (label: string, opts?: any) => { const h = matchGroupIcon(list, label, opts); return h ? `${h.libraryName}: ${h.name}` : null; };
+        // AWS の図（ノードのアイコンは AWS の集）
+        const awsYes: Array<[string, string]> = [
+            ['Private subnet A', 'Private subnet'], ['本番 VPC', 'Virtual private cloud VPC'], ['東京リージョン', 'Region'], ['Public subnet (AZ-a)', 'Public subnet'],
+            ['VPC（IGW・NAT なし）', 'Virtual private cloud VPC'], ['オンプレミス（社内ネットワーク）', 'Corporate data center'], ['Private subnet（データ）', 'Private subnet'],
+            ['AWS Cloud', 'AWS Cloud'], ['ＡＷＳ Ｃｌｏｕｄ', 'AWS Cloud'], ['Cloud', 'AWS Cloud'], ['AWSアカウント', 'AWS Account'], ['Public subnet 1a', 'Public subnet'],
+            ['Public subnet AZ-a', 'Public subnet'], ['VPC 10.0.0.0/16', 'Virtual private cloud VPC'], ['本番VPC', 'Virtual private cloud VPC'], ['Tokyo Region', 'Region'],
+            ['AWS Region', 'Region'], ['On-premises', 'Corporate data center'], ['データセンター', 'Corporate data center'], ['Auto Scaling', 'Auto Scaling group'],
+            ['プライベートサブネット', 'Private subnet'], ['パブリック サブネット', 'Public subnet'], ['Spot Fleet', 'Spot Fleet'], ['AWS Cloud logo', 'AWS Cloud logo'],
+            ['virtual-private-cloud', 'Virtual private cloud VPC'], ['Amazon VPC', 'Virtual private cloud VPC'], ['Private subnet', 'Private subnet'],
+        ];
+        for (const [label, want] of awsYes) { expect(nameOf(label, use(aws)), label).toBe('AWS: ' + want); }
+        // 付けない: 後ろにほかの語が続く・別名でない・違うアイコンが 2 つ当たる（region と vpc）・会社の名前だけ・ほかの会社の名前・空。使っていない集
+        // （Azure）のアイコンは名前がぴったり同じときだけ（印・前の語の付いた "Subnet A" に Azure の Subnet を付けない）
+        const awsNo = ['VPC エンドポイント', 'VPC Lattice', 'VPC endpoint', 'フロントエンド', 'AWS', 'Google Cloud', 'Region VPC', 'オンプレミス環境', 'Azure Cloud', 'AWS Subnet', 'Subnet A', 'Group A', 'Redis cache', '', '   '];
+        for (const label of awsNo) { expect(nameOf(label, use(aws)), label).toBeNull(); }
+        // Azure の図（ノードのアイコンは Azure の集）: 会社の名前は無くても同じ・単数と複数・日本語の別名・短い印
+        const azYes: Array<[string, string]> = [
+            ['Resource group（本番）', 'Resource Groups'], ['Virtual network', 'Virtual Networks'], ['Subnet A', 'Subnet'], ['サブスクリプション', 'Subscriptions'],
+            ['Subscription', 'Subscriptions'], ['管理グループ', 'Management Groups'], ['仮想ネットワーク', 'Virtual Networks'], ['リソースグループ', 'Resource Groups'],
+            ['ネットワークセキュリティグループ', 'Network Security Groups'], ['Azure Virtual Network', 'Virtual Networks'], ['Virtual networks', 'Virtual Networks'],
+            ['Spoke VNet', 'Virtual Networks'], ['サブネット', 'Subnet'], ['Prod resource group', 'Resource Groups'],
+            // (a) ノードのアイコンにいちばん多く使った集: Azure の図の Private subnet は Azure の Subnet（AWS の Private subnet より先）
+            ['Private subnet', 'Subnet'],
+        ];
+        for (const [label, want] of azYes) { expect(nameOf(label, use(az)), label).toBe('Azure: ' + want); }
+        // 1 語のふつうの名前（Cache・Groups）は名前がぴったり同じときだけ・短い名前（Azure A の "a"）は印の付いた名前に当てない・会社の名前の違い
+        for (const label of ['Redis cache', 'Group A', 'A', 'AWS Subnet', 'Azure A', 'VPC エンドポイント']) { expect(nameOf(label, use(az)), label).toBe(label === 'Azure A' ? 'Azure: Azure A' : null); }
+        expect(nameOf('Cache', use(az))).toBe('Azure: Cache');
+        // 使っていない集（AWS）でも名前・別名がぴったり同じならそれ（Azure の図の VPC は AWS のグループのアイコン — Azure に VPC は無い）
+        expect(nameOf('VPC', use(az))).toBe('AWS: Virtual private cloud VPC');
+        expect(nameOf('本番 VPC', use(az)), '使っていない集は印・前の語の付いた名前に当てない').toBeNull();
+        // ノードのアイコンの集が決まらない（usage なし）: (b) グループの分類のアイコン（AWS の Private subnet）が先
+        expect(nameOf('Private subnet')).toBe('AWS: Private subnet');
+        // (b) グループの分類が先: サービスのアイコン Amazon Virtual Private Cloud（名前がぴったり）よりグループのアイコン
+        expect(matchGroupIcon(list, 'Amazon Virtual Private Cloud', use(aws))!.path).toBe(`${GROUP_DIR}/Virtual-private-cloud-VPC_32.svg`);
+        expect(matchGroupIcon(list, 'VPC', use(aws))!.path).toBe(`${GROUP_DIR}/Virtual-private-cloud-VPC_32.svg`);
+        // (c) 名前がぴったり同じものが別名より先（同じ集・同じ分類）
+        const own = path.join(tmpRoot, 'icons-grp-own', 'MyIcons');
+        put(path.join(own, 'Network', 'VPC.svg'), SVG(32, 32, '#123456'));
+        put(path.join(own, 'Network', 'Virtual-Private-Cloud.svg'), SVG(32, 32, '#654321'));
+        const ownList = await listCanvasIconLibraries([{ id: 'o', name: 'Mine', path: own }]);
+        expect(matchGroupIcon(ownList, 'VPC')!.name).toBe('VPC');
+        expect(matchGroupIcon(ownList, 'Virtual private cloud')!.name).toBe('Virtual Private Cloud');
+        // (d) 同じアイコンが 2 つの集に（ノードのアイコンの数が同じ）: 置き場の並びで先の集。ノードのアイコンが多い集があればそちら
+        const aws2 = mkGroupIconLib('match2');
+        const two = await listCanvasIconLibraries([{ id: 'b', name: 'AWS 2', path: aws2 }, { id: 'a', name: 'AWS', path: aws }]);
+        expect(matchGroupIcon(two, 'VPC')!.library).toBe(aws2);
+        expect(matchGroupIcon(two, 'VPC', use(aws))!.library).toBe(aws);
+        // Dark のアイコンは選ばない（同じ名前の Dark でない方）
+        expect(list.icons.filter((ic) => /Dark/.test(ic.name)).map((ic) => ic.name).sort()).toEqual(['AWS Cloud Dark', 'AWS Cloud logo Dark']);
+        for (const label of ['AWS Cloud', 'AWS Cloud Dark', 'AWS Cloud logo Dark', 'AWS Cloud（Dark）']) {
+            expect(matchGroupIcon(list, label, use(aws))!.path, label).toMatch(/^Architecture-Group-Icons_x\/AWS-Cloud(-logo)?_32\.svg$/);
+        }
+        // グループのアイコンの無い集（サービスのアイコンだけ）では VPC に付けない
+        const svcOnly = await listCanvasIconLibraries([mkIconLib('match-svc')]);
+        expect(matchGroupIcon(svcOnly, 'VPC')).toBeNull();
+    });
+
+    test('DGM-AC-8: group.icon を渡す（探す語・{ library, path } — 流れ図・カードの並びでも）・1 つに決まらなければ何も書かずに AMBIGUOUS / NOT_FOUND と候補（error.groups）・icon: false は付けない・ノードにアイコンの無い図は自動で付けない・型と色の決まり・読めないアイコン', async () => {
+        test.setTimeout(60000);
+        const lib = mkGroupIconLib('pin');
+        writeIconStore([['AWS', lib]]);
+        // 探す語・{ library, path }（流れ図のグループでも）。ノードがアイコンを使う流れ図は、渡していないグループも名前から（VPC）
+        const n = mkNote('grp-pin');
+        const r = await dgm({
+            op: 'diagram', path: n.canvasPath, kind: 'flow', name: '流れ',
+            groups: [{ id: 'g1', label: '受付', icon: 'private subnet' }, { id: 'g2', label: '処理', icon: { library: 'AWS', path: `${GROUP_DIR}/Region_32.svg` } }, { id: 'g3', label: 'VPC' }, { id: 'g4', label: '記録' }],
+            nodes: [{ id: 'a', label: '受け付ける', group: 'g1' }, { id: 'b', label: '処理する', group: 'g2' }, { id: 'c', label: '記録する', icon: 'fargate', group: 'g3' }, { id: 'd', label: '残す', group: 'g4' }],
+            edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'c', to: 'd' }],
+        });
+        expect(r.check.total, JSON.stringify(r.check.issues.slice(0, 5))).toBe(0);
+        const d = readDoc(n.canvasPath);
+        expect(CM.findItem(d, r.groups.g1)).toMatchObject({ corner: 'square', lineStyle: 'solid', color: '#00a4a6', icon: { path: `${GROUP_DIR}/Private-subnet_32.svg` } });
+        expect(CM.findItem(d, r.groups.g2).icon).toMatchObject({ path: `${GROUP_DIR}/Region_32.svg` });
+        expect(CM.findItem(d, r.groups.g3).icon).toMatchObject({ path: `${GROUP_DIR}/Virtual-private-cloud-VPC_32.svg` });
+        expect(CM.findItem(d, r.groups.g4).icon, '名前に合うアイコンが無い').toBeUndefined();
+        expect(r.groupIcons).toEqual({
+            g1: expect.objectContaining({ name: 'Private subnet', auto: false }), g2: expect.objectContaining({ name: 'Region', auto: false, iconColor: '#00a4a6' }),
+            g3: expect.objectContaining({ name: 'Virtual private cloud VPC', auto: true }),
+        });
+        expect(cornerIconHits(d)).toEqual([]);
+        // ノードにアイコンの無い図は自動で付けない（構成図の VPC でも）
+        const p0 = mkNote('grp-noicon');
+        const rp = await dgm({ op: 'diagram', path: p0.canvasPath, kind: 'architecture', groups: [{ id: 'v', label: 'VPC' }], nodes: [{ id: 'a', group: 'v' }] });
+        expect(rp.groupIcons).toBeUndefined();
+        expect(CM.findItem(readDoc(p0.canvasPath), rp.groups.v).icon).toBeUndefined();
+        // 1 つに決まらない・見つからない: 何も書かない・写さない（error.groups の候補）
+        const m = mkNote('grp-amb');
+        const h0 = hashOf(m.canvasPath);
+        const amb = await fail('fractal_diagram', { op: 'diagram', path: m.canvasPath, kind: 'architecture', groups: [{ id: 'g', label: 'A', icon: 'subnet' }, { id: 'h', label: 'B', icon: 'zzzz-nothing' }], nodes: [{ id: 'a', group: 'g' }] });
+        expect(amb.code).toBe('AMBIGUOUS');
+        expect(amb.nodes).toBeUndefined();
+        const byGroup = Object.fromEntries(amb.groups.map((x: any) => [x.group, x]));
+        expect(byGroup.g.error).toBe('ambiguous');
+        expect(byGroup.g.candidates.map((x: any) => x.name).sort()).toEqual(['Private subnet', 'Public subnet']);
+        expect(byGroup.g.candidates[0]).toEqual(expect.objectContaining({ library: lib, path: expect.any(String) }));
+        expect(byGroup.h.error).toBe('not-found');
+        const nf = await fail('fractal_diagram', { op: 'diagram', path: m.canvasPath, kind: 'architecture', groups: [{ id: 'h', label: 'B', icon: 'zzzz-nothing' }] });
+        expect(nf.code).toBe('NOT_FOUND');
+        expect(nf.message).toMatch(/group\.icon: false/);
+        expect(hashOf(m.canvasPath)).toBe(h0);
+        expect(fs.existsSync(path.join(m.dir, 'images'))).toBe(false);
+        // 候補の { library, path } を渡し直せば描ける
+        const r2 = await dgm({ op: 'diagram', path: m.canvasPath, kind: 'architecture', groups: [{ id: 'g', label: 'A', icon: { library: byGroup.g.candidates[0].library, path: byGroup.g.candidates[0].path } }], nodes: [{ id: 'a', group: 'g' }] });
+        expect(CM.findItem(readDoc(m.canvasPath), r2.groups.g).icon.path).toBe(byGroup.g.candidates[0].path);
+        // icon: false は付けない（名前が当たっても）。形の違う icon は INVALID（何も書かない — 引数の形・正典 normalizeDiagram の両方）
+        const f = mkNote('grp-false');
+        const rf = await dgm({ op: 'diagram', path: f.canvasPath, kind: 'architecture', groups: [{ id: 'v', label: 'VPC', icon: false }, { id: 's', label: 'Private subnet', parent: 'v' }], nodes: [{ id: 'a', icon: 'fargate', group: 's' }] });
+        const df = readDoc(f.canvasPath);
+        expect(CM.findItem(df, rf.groups.v).icon).toBeUndefined();
+        expect(CM.findItem(df, rf.groups.s).icon).toMatchObject({ path: `${GROUP_DIR}/Private-subnet_32.svg` });
+        expect(Object.keys(rf.groupIcons)).toEqual(['s']);
+        const hf = hashOf(f.canvasPath);
+        for (const bad of [true, 0, { library: lib }, '']) {
+            const e = await c.call('fractal_diagram', { op: 'diagram', path: f.canvasPath, kind: 'architecture', groups: [{ id: 'v', label: 'VPC', icon: bad }] });
+            expect(e.isError, JSON.stringify(bad)).toBe(true);
+            expect(() => DGM.normalizeDiagram({ kind: 'architecture', groups: [{ id: 'v', label: 'VPC', icon: bad }] }), JSON.stringify(bad)).toThrow(/icon/);
+        }
+        expect(hashOf(f.canvasPath)).toBe(hf);
+        // カードの並び: ノードにアイコンが無ければ自動で付けない・渡せば付く（列の中のカードは角のアイコンの下から）
+        const cd = mkNote('grp-cards');
+        const rc = await dgm({ op: 'diagram', path: cd.canvasPath, kind: 'cards', groups: [{ id: 'todo', label: 'VPC' }, { id: 'done', label: '完了', icon: 'spot fleet' }], nodes: [{ id: 'a', label: 'A', group: 'todo' }, { id: 'b', label: 'B', group: 'done' }, { id: 'c', label: 'C', group: 'done' }] });
+        expect(rc.check.total, JSON.stringify(rc.check.issues.slice(0, 5))).toBe(0);
+        const dc = readDoc(cd.canvasPath);
+        expect(CM.findItem(dc, rc.groups.todo).icon).toBeUndefined();
+        expect(CM.findItem(dc, rc.groups.done).icon).toMatchObject({ path: `${GROUP_DIR}/Spot-Fleet_32.svg` });
+        expect(offGrid(dc)).toEqual([]);
+        expect(cornerIconHits(dc)).toEqual([]);
+        // 型: やわらか（角丸・破線のグループ）でもアイコンフレームは直角・実線。モノクロは灰色のまま（角のアイコンだけ色つき）
+        for (const style of ['soft', 'mono']) {
+            const s = mkNote('grp-' + style);
+            const rs = await dgm({ op: 'diagram', path: s.canvasPath, kind: 'architecture', style, groups: [{ id: 'v', label: 'VPC' }, { id: 'x', label: '運用', parent: 'v' }], nodes: [{ id: 'a', icon: 'fargate', group: 'x' }] });
+            const ds = readDoc(s.canvasPath);
+            const v = CM.findItem(ds, rs.groups.v), x = CM.findItem(ds, rs.groups.x);
+            expect(v, style).toMatchObject({ corner: 'square', lineStyle: 'solid', icon: { path: `${GROUP_DIR}/Virtual-private-cloud-VPC_32.svg` } });
+            expect(v.color, style).toBe(style === 'mono' ? ST.groupColor(ST.theme('mono'), { depth: 0 }) : '#8c4fff');
+            if (style === 'soft') { expect([x.corner, x.lineStyle], 'アイコンの無いグループは型のまま（角丸・破線）').toEqual([undefined, undefined]); }
+            expect(cornerIconHits(ds), style).toEqual([]);
+        }
+        // AI が渡した color・role はアイコンの色より先
+        const c2 = mkNote('grp-color');
+        const rcol = await dgm({ op: 'diagram', path: c2.canvasPath, kind: 'architecture', groups: [{ id: 'v', label: 'VPC', color: 'red' }, { id: 'p', label: 'Private subnet', parent: 'v', role: 'attention' }], nodes: [{ id: 'a', icon: 'fargate', group: 'p' }] });
+        const dcol = readDoc(c2.canvasPath);
+        expect(CM.findItem(dcol, rcol.groups.v)).toMatchObject({ color: 'red', icon: { path: `${GROUP_DIR}/Virtual-private-cloud-VPC_32.svg` } });
+        expect(CM.findItem(dcol, rcol.groups.p).color).toBe(ST.roleColor(ST.theme('standard'), 'attention'));
+        // 名前から自動で決めたアイコンが読めない（権限）: 付けずに描く（断らない）。渡した group.icon が読めなければ断る（ノードの icon と同じ）
+        const lockedLib = mkGroupIconLib('locked');
+        const locked = path.join(lockedLib, GROUP_DIR, 'Private-subnet_32.svg');
+        writeIconStore([['AWS', lockedLib]]);
+        fs.chmodSync(locked, 0o000);
+        try {
+            const u = mkNote('grp-unreadable');
+            const ru = await dgm({ op: 'diagram', path: u.canvasPath, kind: 'architecture', groups: [{ id: 'v', label: 'VPC' }, { id: 's', label: 'Private subnet', parent: 'v' }], nodes: [{ id: 'a', icon: 'fargate', group: 's' }] });
+            expect(Object.keys(ru.groupIcons)).toEqual(['v']);
+            expect(CM.findItem(readDoc(u.canvasPath), ru.groups.s).icon).toBeUndefined();
+            expect((await fail('fractal_diagram', { op: 'diagram', path: u.canvasPath, kind: 'architecture', groups: [{ id: 's', label: 'x', icon: 'private subnet' }] })).code).toBe('FAILED');
+        } finally {
+            fs.chmodSync(locked, 0o644);
+        }
+        // アイコン集が無い: ノードにアイコンの無い図はそのまま描ける。渡した group.icon は集が無ければ断る（ノードの icon と同じ — わけ付き）
+        writeIconStore([]);
+        const e0 = mkNote('grp-none');
+        const rn = await dgm({ op: 'diagram', path: e0.canvasPath, kind: 'architecture', groups: [{ id: 'v', label: 'VPC' }], nodes: [{ id: 'a', group: 'v' }] });
+        expect(rn.groupIcons).toBeUndefined();
+        expect((await fail('fractal_diagram', { op: 'diagram', path: e0.canvasPath, kind: 'architecture', groups: [{ id: 'v', label: 'VPC', icon: 'vpc' }] })).code).toBe('NOT_FOUND');
+    });
+
+    test('DGM-AC-8: どのノードの箱も、そのグループの角のアイコン（左上の 32 × 32）に重ならない — 右向き・下向き・向きを試す構成図・崩してから tidy・外枠がアイコンフレームの tidy（段に並べる・カードの並び・マインドマップ）・中のフレームがアイコンフレームの tidy', async () => {
+        test.setTimeout(120000);
+        const lib = mkGroupIconLib('overlap');
+        writeIconStore([['AWS', lib]]);
+        // 見直しの見本（AWS Cloud ⊃ VPC 10.0.0.0/16 ⊃ Public subnet・Private subnet ×2 と、運用・監視 — 線の交差の warning は残る）と、3 段の入れ子の
+        // 30 ノード（Cloud ⊃ VPC ⊃ Private subnet）。どちらもノードにアイコンを足す（名前から自動で付けるのはノードが集のアイコンを使う図）
+        const big = withNodeIcons(ARCH_BIG, { s3: 's3', aurora: 'aurora' });
+        const nested = withNodeIcons(genArchitecture(30), { n0: 'fargate', n12: 'aurora' });
+        const cases: Array<[string, any, string[]]> = [
+            ['見本・右向き', { ...big, direction: 'right' }, ['app', 'aws', 'data', 'pub', 'vpc']],
+            ['見本・向きを試す', big, ['app', 'aws', 'data', 'pub', 'vpc']],
+            ['入れ子・下向き', { ...nested, direction: 'down' }, ['g0', 'g1', 'g2']],
+            ['入れ子・右向き', { ...nested, direction: 'right' }, ['g0', 'g1', 'g2']],
+        ];
+        for (const [direction, spec, withIcon] of cases) {
+            const n = mkNote('grp-ov');
+            const r = await dgm({ op: 'diagram', path: n.canvasPath, ...spec });
+            expect(errorsOf(r.check), `${direction}: ${JSON.stringify(r.check.issues.filter((i: any) => i.severity === 'error').slice(0, 5))}`).toBe(0);
+            expect(Object.keys(r.groupIcons).sort(), direction).toEqual(withIcon);
+            const d = readDoc(n.canvasPath);
+            expect(cornerIconHits(d), direction).toEqual([]);
+            expect(offGrid(d)).toEqual([]);
+            // 崩す: ノードをいちばん小さい囲むフレームの左上の角（角のアイコンの上）へ動かしてから tidy
+            const frames = Object.values(r.groups).map((id: any) => CM.findItem(d, id));
+            const within = (o: any, i: any) => i.x >= o.x && i.y >= o.y && i.x + i.w <= o.x + o.w && i.y + i.h <= o.y + o.h;
+            const ops: any[] = [];
+            for (const id of Object.values(r.ids) as string[]) {
+                const it = CM.findItem(d, id);
+                const fr = frames.filter((x: any) => within(x, it)).sort((a: any, b: any) => a.w * a.h - b.w * b.h)[0];
+                if (fr) { ops.push({ op: 'move', ids: [id], dx: fr.x + 4 - it.x, dy: fr.y + 4 - it.y }); }
+            }
+            const w = await ok('fractal_canvas', { path: n.canvasPath, ops });
+            expect(cornerIconHits(readDoc(n.canvasPath)).length, '崩した図は角のアイコンに重なる').toBeGreaterThan(0);
+            const t = await dgm({ op: 'tidy', path: n.canvasPath, expectedHash: w.contentHash, frame: r.diagram.frame });
+            expect(errorsOf(t.check), `${direction} tidy: ${JSON.stringify(t.check.issues.filter((i: any) => i.severity === 'error').slice(0, 5))}`).toBe(0);
+            expect(cornerIconHits(readDoc(n.canvasPath)), `${direction} tidy`).toEqual([]);
+        }
+        // 外枠がアイコンフレーム（画面の「フレームにする」で作ったフレームに図形を入れたもの）: tidy は中身をアイコンの下から（段に並べる — 縦の鎖は
+        // 左上の角から並ぶ・カードの並び・マインドマップ — 左右に広げて外枠に合わせる道）
+        const iconOf = (file: string) => ({ src: `images/${file}_32.svg`, library: 'aws-x', path: `${GROUP_DIR}/${file}_32.svg` });
+        const shape = (id: string, x: number, text: string) => ({ id, type: 'shape', shape: 'rect', x, y: 8, w: 128, h: 48, text });
+        const outerCases: Array<[string, any[]]> = [
+            ['auto', [{ id: 'ab', from: 'a', to: 'b' }, { id: 'ac', from: 'a', to: 'c' }]],
+            ['flow', [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }]],
+            ['cards', []],
+            ['mindmap', [{ id: 'ab', from: 'a', to: 'b' }, { id: 'ac', from: 'a', to: 'c' }]],
+        ];
+        for (const [kind, edges] of outerCases) {
+            const o = mkNote('grp-outer-' + kind, {
+                version: 2,
+                items: [
+                    { id: 'F', type: 'frame', x: 0, y: 0, w: 480, h: 300, text: 'AWS Cloud', corner: 'square', lineStyle: 'solid', icon: iconOf('AWS-Cloud') },
+                    shape('a', 8, 'API'), shape('b', 160, 'DB'), shape('c', 320, 'Cache'),
+                ],
+                edges,
+            });
+            expect(cornerIconHits(readDoc(o.canvasPath)).length, '崩した図は重なる').toBeGreaterThan(0);
+            const to = await dgm({ op: 'tidy', path: o.canvasPath, frame: 'F', ...(kind === 'flow' ? { kind: 'flow', direction: 'down' } : { kind }) });
+            expect(to.check.total, `${kind}: ${JSON.stringify(to.check.issues)}`).toBe(0);
+            const dout = readDoc(o.canvasPath);
+            expect(cornerIconHits(dout), kind).toEqual([]);
+            expect(CM.findItem(dout, 'F').icon, 'tidy は見た目を変えない').toEqual(iconOf('AWS-Cloud'));
+        }
+        // 中のフレームがアイコンフレーム（ふつうのフレームの図を tidy）
+        const q = mkNote('grp-inner', {
+            version: 2,
+            items: [
+                { id: 'G', type: 'frame', x: 0, y: 0, w: 640, h: 400, text: '図' },
+                { id: 'V', type: 'frame', x: 40, y: 40, w: 400, h: 300, text: 'VPC', corner: 'square', lineStyle: 'solid', color: '#8c4fff', icon: iconOf('Virtual-private-cloud-VPC') },
+                { id: 'a', type: 'shape', shape: 'rect', x: 44, y: 44, w: 128, h: 48, text: 'App' },
+                { id: 'b', type: 'shape', shape: 'rect', x: 240, y: 44, w: 128, h: 48, text: 'Worker' },
+                { id: 'u', type: 'shape', shape: 'rect', x: 480, y: 60, w: 128, h: 48, text: 'User' },
+            ],
+            edges: [{ id: 'ua', from: 'u', to: 'a' }, { id: 'ab', from: 'a', to: 'b' }],
+        });
+        expect(cornerIconHits(readDoc(q.canvasPath)).length).toBeGreaterThan(0);
+        const tq = await dgm({ op: 'tidy', path: q.canvasPath, frame: 'G' });
+        expect(tq.check.total, JSON.stringify(tq.check.issues)).toBe(0);
+        expect(cornerIconHits(readDoc(q.canvasPath))).toEqual([]);
+    });
+
+    test('DGM-AC-8: アイコンのいちばん多い色は画面と同じ — 正典 canvas-model.js（画面の canvas-render は呼ぶだけ）・MCP も画素にして数える（AWS のグループのアイコンの形・Azure の色の多いアイコンで、画面の「フレームにする」の色と同じ）', async ({ page }) => {
+        test.setTimeout(60000);
+        await page.goto('/standalone-canvas.html');
+        await page.waitForFunction(() => (window as any).__testApi?.ready);
+        // 確かめるアイコン: AWS のグループのアイコン 13 個（1 色の地 + 白の絵）・Dark・Azure の形（地の色の画素が多く、点の色が多く書かれている —
+        // 中の色を数えるだけだと点の色になる）
+        const lib = path.join(tmpRoot, 'icons-grp-color', 'mixed');
+        const icons: Array<{ rel: string; text: string }> = [];
+        for (const [n, bg] of Object.entries(AWS_GROUP_ICONS)) { icons.push({ rel: `Groups/${n}.svg`, text: GROUP_SVG(bg) }); }
+        icons.push({ rel: 'Groups/Cloud-Dark-Variant.svg', text: GROUP_SVG('#FFFFFF', '#242F3E') });
+        icons.push({ rel: 'Azure/Virtual-Networks.svg', text: AZURE_SVG('#1490DF', '#86D633') }, { rel: 'Azure/Management-Groups.svg', text: AZURE_SVG('#42A3E9', '#37C2B1') });
+        // 半ば透明な地（画面の getImageData は透明度を掛けていない色 — MCP の resvg の画素は掛けた形なので戻してから数える）
+        icons.push({ rel: 'Groups/Translucent.svg', text: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#E7157B" fill-opacity="0.85"/></svg>' });
+        for (const ic of icons) { put(path.join(lib, ic.rel), ic.text); }
+        put(path.join(lib, 'Services', 'Arch_AWS-Fargate_64.svg'), SVG(64, 64, '#ED7100'));
+        writeIconStore([['Mixed', lib]]);
+        const screen: Record<string, string | null> = await page.evaluate(async (list) => {
+            const R = (window as any).CanvasRender;
+            const out: Record<string, string | null> = {};
+            for (const s of list) { out[s.rel] = await R.imageDominantColor('data:image/svg+xml;base64,' + btoa(s.text)); }
+            return out;
+        }, icons);
+        // 画面の色: AWS のアイコンは地の色（灰色に近い地は null）・Azure の形は地の色（点の色でない）
+        for (const [n, bg] of Object.entries(AWS_GROUP_ICONS)) { expect(screen[`Groups/${n}.svg`], n).toBe(GRAYISH.includes(bg) ? null : bg.toLowerCase()); }
+        expect(nearColor(screen['Azure/Virtual-Networks.svg'], '#1490df'), String(screen['Azure/Virtual-Networks.svg'])).toBe(true);
+        expect(nearColor(screen['Groups/Translucent.svg'], '#e7157b'), String(screen['Groups/Translucent.svg'])).toBe(true);
+        expect(CM.svgDominantColor(AZURE_SVG('#1490DF', '#86D633')), '中の色を数えるだけだと点の色（画面と違う）').toBe('#86d633');
+        // MCP: 渡した group.icon のアイコンフレームの色 = 画面の色（取れなければ型のグループの色）
+        const n = mkNote('grp-color-mcp');
+        const r = await dgm({
+            op: 'diagram', path: n.canvasPath, kind: 'cards',
+            groups: icons.map((ic, i) => ({ id: 'g' + i, label: 'G' + i, icon: { library: 'Mixed', path: ic.rel } })),
+            nodes: icons.map((_ic, i) => ({ id: 'n' + i, label: 'N' + i, group: 'g' + i })),
+        });
+        const d = readDoc(n.canvasPath);
+        icons.forEach((ic, i) => {
+            const f = CM.findItem(d, r.groups['g' + i]);
+            const got = r.groupIcons['g' + i].iconColor;
+            expect(nearColor(got, screen[ic.rel]), `${ic.rel}: MCP ${got} / 画面 ${screen[ic.rel]}`).toBe(true);
+            expect(f.color, ic.rel).toBe(got || ST.groupColor(ST.theme('standard'), { depth: 0 }));
+        });
+        // AWS のグループのアイコンの形は画面とぴったり同じ（1 色の地）
+        Object.keys(AWS_GROUP_ICONS).forEach((nm) => {
+            const i = icons.findIndex((ic) => ic.rel === `Groups/${nm}.svg`);
+            expect(r.groupIcons['g' + i].iconColor, nm).toBe(screen[`Groups/${nm}.svg`]);
+        });
+        // 画面の口（R.dominantColorOfPixels / R.svgDominantColor）は正典 CanvasModel の関数を呼ぶ（写しを持たない）
+        const delegated = await page.evaluate(() => {
+            const M = (window as any).CanvasModel, R = (window as any).CanvasRender;
+            const keep = { px: M.dominantColorOfPixels, svg: M.svgDominantColor };
+            M.dominantColorOfPixels = () => '#010203';
+            M.svgDominantColor = () => '#040506';
+            try { return { px: R.dominantColorOfPixels(new Uint8ClampedArray(4)), svg: R.svgDominantColor('<svg/>') }; } finally { M.dominantColorOfPixels = keep.px; M.svgDominantColor = keep.svg; }
+        });
+        expect(delegated).toEqual({ px: '#010203', svg: '#040506' });
+        // 中の色の読み方（画素を読めないときの戻り — DOM に頼らない: MCP でも同じ）: #rgb・rgb() の数と %・透明に近い色は数えない・灰色に近い色だけなら取れない
+        expect(CM.svgDominantColor('<svg><rect fill="rgb(100%, 0%, 0%)"/></svg>')).toBe('#ff0000');
+        expect(CM.svgDominantColor('<svg><rect fill="rgb(0 164 166)"/><rect fill="#FFF"/></svg>')).toBe('#00a4a6');
+        expect(CM.svgDominantColor('<svg><rect fill="rgba(255, 0, 0, 0.4)"/><path style="fill:#7AA116"/></svg>')).toBe('#7aa116');
+        expect(CM.svgDominantColor('<svg><rect fill="#242F3E"/><path fill="#FFFFFF"/></svg>')).toBeNull();
+    });
+
+    test('DGM-AC-8: Azure の集のアイコンを使う図 — "Resource group（本番）"・"Virtual network"・"Subnet A"・"サブスクリプション" に Azure のアイコン。AWS と Azure の両方の集があるときは、ノードのアイコンに多く使った集のもの（AWS の図の VPC・Private subnet は AWS のグループのアイコン、Azure の図の Private subnet は Azure の Subnet）。ノードにアイコンの無い図には付けない', async () => {
+        test.setTimeout(60000);
+        const aws = mkGroupIconLib('az-aws'), az = mkAzureIconLib('az');
+        writeIconStore([['AWS', aws], ['Azure', az]]);
+        const azRel = (rel: string) => `${AZURE_DIR}/${rel}`;
+        // Azure の図
+        const n = mkNote('grp-azure');
+        const r = await dgm({
+            op: 'diagram', path: n.canvasPath, kind: 'architecture', name: 'Azure の構成',
+            groups: [{ id: 'sub', label: 'サブスクリプション' }, { id: 'rg', label: 'Resource group（本番）', parent: 'sub' }, { id: 'vnet', label: 'Virtual network', parent: 'rg' },
+                { id: 'sa', label: 'Subnet A', parent: 'vnet' }, { id: 'sp', label: 'Private subnet', parent: 'vnet' }, { id: 'ep', label: 'VPC エンドポイント', parent: 'vnet' },
+                { id: 'ga', label: 'Group A', parent: 'rg' }, { id: 'rc', label: 'Redis cache', parent: 'rg' }],
+            nodes: [{ id: 'vm', label: 'Web VM', icon: 'virtual machine', group: 'sa' }, { id: 'aks', label: 'AKS', icon: 'kubernetes services', group: 'sp' },
+                { id: 'sql', label: 'SQL', icon: 'sql database', group: 'rg' }, { id: 'pe', label: 'Private Endpoint', group: 'ep' }, { id: 'm', label: 'メンバー', group: 'ga' }, { id: 'k', label: 'Redis', group: 'rc' }],
+            edges: [{ from: 'vm', to: 'aks' }, { from: 'aks', to: 'sql' }, { from: 'vm', to: 'pe' }],
+        });
+        expect(errorsOf(r.check), JSON.stringify(r.check.issues.slice(0, 5))).toBe(0);
+        const d = readDoc(n.canvasPath);
+        const want: Record<string, string> = {
+            sub: 'general/10002-icon-service-Subscriptions.svg', rg: 'general/10007-icon-service-Resource-Groups.svg', vnet: 'networking/10061-icon-service-Virtual-Networks.svg',
+            sa: 'networking/02742-icon-service-Subnet.svg', sp: 'networking/02742-icon-service-Subnet.svg',
+        };
+        for (const [g, rel] of Object.entries(want)) {
+            expect(CM.findItem(d, r.groups[g]), g).toMatchObject({ corner: 'square', lineStyle: 'solid', icon: { library: path.basename(az), path: azRel(rel) } });
+            expect(r.groupIcons[g], g).toMatchObject({ libraryName: 'Azure', path: azRel(rel), auto: true });
+            // 色: 画素のいちばん多い色（地の色 — 書かれた回数の多い点の色でない）
+            const col = CM.findItem(d, r.groups[g]).color;
+            expect(nearColor(col, AZURE_ICONS[rel][0].toLowerCase()), `${g}: ${col}`).toBe(true);
+        }
+        expect(Object.keys(r.groupIcons).sort(), '"VPC エンドポイント"・"Group A"・"Redis cache" には付けない').toEqual(['rg', 'sa', 'sp', 'sub', 'vnet']);
+        expect(cornerIconHits(d)).toEqual([]);
+        // AWS の図（同じ 2 つの集）: VPC・Private subnet は AWS のグループのアイコン
+        const m = mkNote('grp-aws-both');
+        const ra = await dgm({
+            op: 'diagram', path: m.canvasPath, kind: 'architecture',
+            groups: [{ id: 'vpc', label: 'VPC' }, { id: 'sp', label: 'Private subnet', parent: 'vpc' }, { id: 'sa', label: 'Subnet A', parent: 'vpc' }],
+            nodes: [{ id: 'app', icon: 'fargate', group: 'sp' }, { id: 'db', icon: 'aurora', group: 'sp' }, { id: 'x', label: 'x', group: 'sa' }],
+            edges: [{ from: 'app', to: 'db' }],
+        });
+        const dm = readDoc(m.canvasPath);
+        expect(CM.findItem(dm, ra.groups.vpc).icon).toMatchObject({ library: path.basename(aws), path: `${GROUP_DIR}/Virtual-private-cloud-VPC_32.svg` });
+        expect(CM.findItem(dm, ra.groups.sp).icon).toMatchObject({ library: path.basename(aws), path: `${GROUP_DIR}/Private-subnet_32.svg` });
+        // 使っていない集（Azure）のアイコンは名前・別名がぴったり同じときだけ（"Subnet A" に Azure の Subnet を付けない）
+        expect(CM.findItem(dm, ra.groups.sa).icon).toBeUndefined();
+        expect(Object.keys(ra.groupIcons).sort()).toEqual(['sp', 'vpc']);
+        // Azure の図の VPC: Azure に合うアイコンが無ければ、ほかの集の名前がぴったり同じもの（AWS のグループのアイコン）
+        const v = mkNote('grp-az-vpc');
+        const rv = await dgm({ op: 'diagram', path: v.canvasPath, kind: 'architecture', groups: [{ id: 'vpc', label: 'VPC' }], nodes: [{ id: 'vm', icon: 'virtual machine', group: 'vpc' }] });
+        expect(rv.groupIcons.vpc).toMatchObject({ libraryName: 'AWS', name: 'Virtual private cloud VPC' });
+        // ノードにアイコンの無い図には付けない（2 つの集があっても）
+        const p = mkNote('grp-az-plain');
+        const rp = await dgm({ op: 'diagram', path: p.canvasPath, kind: 'architecture', groups: [{ id: 'rg', label: 'Resource group' }, { id: 'vpc', label: 'VPC' }], nodes: [{ id: 'a', group: 'rg' }, { id: 'b', group: 'vpc' }] });
+        expect(rp.groupIcons).toBeUndefined();
+        expect(readDoc(p.canvasPath).items.filter((it: any) => it.icon)).toEqual([]);
+    });
+
+    test('DGM-AC-8: 説明 — tool の説明・引数の形・skill の手引き（グループの節）に group.icon の渡し方・ノードがアイコンを使う図は名前から自動で付くこと・icon: false で付けないこと・返り値の groupIcons', async () => {
+        const list = await c.request('tools/list');
+        const t = list.result.tools.find((x: any) => x.name === 'fractal_diagram');
+        for (const k of ['icon（角のアイコン = アイコンフレーム', 'ノードのどれかが icon を使う図では、渡さなくても置き場のどの集にでも名前に合うアイコンがあれば自動で付く', 'false = 付けない', 'groupIcons']) { expect(t.description, k).toContain(k); }
+        expect(JSON.stringify(t.inputSchema.properties.groups), 'groups[].icon（文字・{ library, path }・false）').toMatch(/"icon"/);
+        const guide = fs.readFileSync(path.join(ROOT, 'agent-capability/plugin/skills/fractal/references/diagram.md'), 'utf8');
+        for (const k of ['**アイコンフレーム**', '`group.icon: false`', '`icon` を渡さなくても、グループの名前に合うアイコンが置き場のどの集', '頭の会社の名前', '英語の単数と複数は同じ', '名前の後ろの略語も別名', 'ノードのアイコンにいちばん多く使った集', '`VPC エンドポイント`', '`groupIcons`', '`error.groups[].candidates`']) { expect(guide, k).toContain(k); }
+    });
+});

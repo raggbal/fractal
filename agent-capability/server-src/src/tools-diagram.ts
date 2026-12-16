@@ -3,7 +3,10 @@
  *
  * op:
  *  - diagram: ノード・グループ・線と、図の種類（kind）・見た目の型（style）・向き（direction）を受けて、並べて色を付け、フレーム 1 つにまとめて空いた所に
- *    置く（正典 src/shared/canvas-diagram.js）。node.icon はアイコン集から写して置く（place-icon と同じ正典）。返り値に check（正典 canvas-diagram-check.js）
+ *    置く（正典 src/shared/canvas-diagram.js）。node.icon はアイコン集から写して置く（place-icon と同じ正典）。返り値に check（正典 canvas-diagram-check.js）。
+ *    グループはアイコンがあればアイコンフレーム（角のアイコン・直角・実線・アイコンのいちばん多い色 — 画面の「フレームにする」と同じ形: ユーザー依頼
+ *    2026-12-16）: group.icon を渡せばそれ（node.icon と同じ決め方）、渡していなければ、ノードのどれかが集のアイコンを使う図（図の種類は問わない）で
+ *    グループの名前から自動で（正典 matchGroupIcon — 置き場の全部の集から控えめに・見つからなければ今のフレーム）。group.icon: false は付けない
  *  - tidy: 今ある図（frame）・指定した item（ids）を並べ直す・揃える（手で動かした位置は上書き — 正典 planTidy / applyTidy）
  *  - check: 重なり・はみ出し・線の交差・item を横切る線・遠回りの線・格子からのずれ・小さすぎる文字（読むだけ）
  *  - preview: キャンバス全体・フレーム（frame）・範囲（rect）の AI 用の絵（PNG — 正典 canvas-png.ts の renderCanvasPng。読むだけ）。返り値の image を
@@ -36,7 +39,7 @@ import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import diagramCjs from '../../../src/shared/canvas-diagram.js';
 // @ts-ignore — CJS の素の JS（正典）
 import checkCjs from '../../../src/shared/canvas-diagram-check.js';
-import { listCanvasIconLibraries, loadCanvasIconLibraries, readCanvasIcon, resolveCanvasIcon, searchCanvasIcons, writeCanvasIcon } from '../../../src/shared/canvas-icon-libraries';
+import { listCanvasIconLibraries, loadCanvasIconLibraries, matchGroupIcon, readCanvasIcon, resolveCanvasIcon, searchCanvasIcons, writeCanvasIcon } from '../../../src/shared/canvas-icon-libraries';
 import type { CanvasIconData, CanvasIconHit, CanvasIconList } from '../../../src/shared/canvas-icon-libraries';
 import type { IconLibraryEntry } from '../../../src/shared/icon-library-store';
 import { findSameCanvasImageData, imageNaturalSize } from '../../../src/shared/notes-canvas-host';
@@ -49,7 +52,7 @@ import { finish, noteRootOfNotesDir, openFm } from './tools-write';
 import { CanvasArgs, MAX_CANVAS_EDGES, MAX_CANVAS_ITEMS, MAX_CANVAS_NAME, changedIds, createCanvas, writeCanvasIfUnchanged } from './tools-canvas';
 // spec 20261216-0347-icon-library-manager D7: 置き場の様子・集が無いわけ・移す元の様子（fractal_icon_libraries と同じ返し方）
 import { iconLibrariesReason, iconStoreOut, legacySettingsOut } from './tools-icon-libraries';
-import { renderCanvasPng } from './canvas-png';
+import { iconDominantColor, renderCanvasPng } from './canvas-png';
 import type { CanvasPngRect } from './canvas-png';
 
 type Json = Record<string, unknown>;
@@ -445,31 +448,77 @@ function checkSummary(res: Json): Json {
 
 // ── diagram ──
 
-/** ノードの icon を 1 つに決めて読む（並べる前 — 書かない。決まらなければ何も書かずに AMBIGUOUS / NOT_FOUND と候補） */
+/** 角のアイコンを付けるグループ（アイコンフレーム — ユーザー依頼 2026-12-16）: 集のアイコン・読んだ中身・いちばん多い色・名前から自動で決めたか */
+interface GroupIcon { hit: CanvasIconHit; ic: ReadIcon; color: string | null; auto: boolean }
+
+/**
+ * アイコンフレームの色にするアイコンのいちばん多い色（画面の「フレームにする」と同じ数え方 — 画素にして正典 CanvasModel.dominantColorOfPixels:
+ * canvas-png の iconDominantColor。取れなければ null — 型のグループの色）
+ */
+function iconColorOf(ic: ReadIcon): Promise<string | null> {
+    return iconDominantColor(ic.data.buffer, ic.data.ext);
+}
+
+/**
+ * ノードの icon・グループの icon（角のアイコン）を 1 つに決めて読む（並べる前 — 書かない）。渡した icon（探す語・{ library, path }）は画面の
+ * アイコンの一覧と同じ探し方（正典 resolveCanvasIcon）— 決まらなければ何も書かずに AMBIGUOUS / NOT_FOUND と候補（error.nodes / error.groups）。
+ * ノードのどれかが集のアイコンを使う図（図の種類は問わない — ユーザー依頼 2026-12-16）では、icon を渡していない（false でない）グループを名前から
+ * 自動で探す（正典 matchGroupIcon — 置き場の全部の集から控えめに。いくつか当たれば、ノードのアイコンにいちばん多く使った集のものを先に。決まらない・
+ * 読めないときは付けない — 断らない）。ノードにアイコンの無い図（図形だけ）は自動で付けない
+ */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function resolveNodeIcons(spec: any): Promise<{ sizes: Record<string, { w: number; h: number }>; read: Record<string, ReadIcon> }> {
+async function resolveIcons(spec: any): Promise<{ sizes: Record<string, { w: number; h: number }>; read: Record<string, ReadIcon>; groups: Record<string, GroupIcon> }> {
     const sizes: Record<string, { w: number; h: number }> = {};
     const read: Record<string, ReadIcon> = {};
+    const groups: Record<string, GroupIcon> = {};
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const withIcon = spec.nodes.filter((n: any) => !!n.icon);
-    if (!withIcon.length) { return { sizes, read }; }
-    const libs = iconLibrariesOrFail();
-    const list: CanvasIconList = await listCanvasIconLibraries(libs);
-    // 先に全部を 1 つに決める（画面のアイコンの一覧と同じ探し方: 正典 resolveCanvasIcon）
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const failed: any[] = [];
+    const pinned = spec.groups.filter((g: any) => !!g.icon);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const auto = withIcon.length ? spec.groups.filter((g: any) => g.icon === null && !!g.label) : [];
+    if (!withIcon.length && !pinned.length) { return { sizes, read, groups }; }
+    // 渡した icon があればアイコン集が要る（無ければわけ付きで断る）
+    const libs: IconLibraryEntry[] = iconLibrariesOrFail();
+    const list: CanvasIconList = await listCanvasIconLibraries(libs);
+    // 先に渡したものを全部 1 つに決める（画面のアイコンの一覧と同じ探し方: 正典 resolveCanvasIcon）
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const failedNodes: any[] = [], failedGroups: any[] = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const picked: Array<{ n: any; hit: CanvasIconHit }> = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const pickedGroups: Array<{ g: any; hit: CanvasIconHit; auto: boolean }> = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requestOf = (icon: any) => (icon.query !== undefined ? icon.query : { library: icon.library, path: icon.path });
     for (const n of withIcon) {
-        const req = n.icon.query !== undefined ? n.icon.query : { library: n.icon.library, path: n.icon.path };
+        const req = requestOf(n.icon);
         const r = resolveCanvasIcon(list, req);
-        if ('error' in r) { failed.push({ node: n.id, icon: req, error: r.error, candidates: r.candidates.map(iconOut) }); } else { picked.push({ n, hit: r.icon }); }
+        if ('error' in r) { failedNodes.push({ node: n.id, icon: req, error: r.error, candidates: r.candidates.map(iconOut) }); } else { picked.push({ n, hit: r.icon }); }
     }
-    if (failed.length) {
-        const amb = failed.some((f) => f.error === 'ambiguous');
+    for (const g of pinned) {
+        const req = requestOf(g.icon);
+        const r = resolveCanvasIcon(list, req);
+        if ('error' in r) { failedGroups.push({ group: g.id, icon: req, error: r.error, candidates: r.candidates.map(iconOut) }); } else { pickedGroups.push({ g, hit: r.icon, auto: false }); }
+    }
+    if (failedNodes.length || failedGroups.length) {
+        const amb = failedNodes.concat(failedGroups).some((f) => f.error === 'ambiguous');
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const why = (f: any, who: string) => `${who}: ${JSON.stringify(f.icon)} → ${f.error === 'ambiguous' ? '候補 ' + f.candidates.length + ' 個' : '見つかりません'}`;
+        const parts = failedNodes.map((f) => why(f, f.node)).concat(failedGroups.map((f) => why(f, 'グループ ' + f.group)));
+        const what = failedNodes.length && failedGroups.length ? 'ノード・グループのアイコン' : (failedNodes.length ? 'ノードのアイコン' : 'グループのアイコン');
+        const where = [failedNodes.length ? 'error.nodes[].candidates' : '', failedGroups.length ? 'error.groups[].candidates' : ''].filter(Boolean).join('・');
+        const into = [failedNodes.length ? 'node.icon' : '', failedGroups.length ? 'group.icon' : ''].filter(Boolean).join('・');
         throw new ToolError(amb ? 'AMBIGUOUS' : 'NOT_FOUND',
-            `ノードのアイコンが 1 つに決まりません（${failed.map((f) => `${f.node}: ${JSON.stringify(f.icon)} → ${f.error === 'ambiguous' ? '候補 ' + f.candidates.length + ' 個' : '見つかりません'}`).join(' / ')}）。書いていません。候補（error.nodes[].candidates）の { library, path } をそのまま node.icon に渡すか、語を足して絞ってください`,
-            { nodes: failed });
+            `${what}が 1 つに決まりません（${parts.join(' / ')}）。書いていません。候補（${where}）の { library, path } をそのまま ${into} に渡すか、語を足して絞ってください`
+            + (failedGroups.length ? '（グループに角のアイコンを付けないなら group.icon: false）' : ''),
+            { ...(failedNodes.length ? { nodes: failedNodes } : {}), ...(failedGroups.length ? { groups: failedGroups } : {}) });
+    }
+    // 名前から自動で（決まらなければ付けない）。いくつか当たれば、ノードのアイコンにいちばん多く使った集のもの
+    const usage: Record<string, number> = {};
+    for (const { hit } of picked) { usage[hit.library] = (usage[hit.library] || 0) + 1; }
+    for (const g of auto) {
+        const hit = matchGroupIcon(list, g.label, { usage });
+        if (hit) { pickedGroups.push({ g, hit, auto: true }); }
     }
     const memo = new Map<string, ReadIcon>();
     for (const { n, hit } of picked) {
@@ -478,26 +527,54 @@ async function resolveNodeIcons(spec: any): Promise<{ sizes: Record<string, { w:
         sizes[n.id] = { w: ic.w, h: ic.h };
         read[n.id] = ic;
     }
-    return { sizes, read };
+    for (const { g, hit, auto: byName } of pickedGroups) {
+        let ic: ReadIcon;
+        try {
+            ic = await readIcon(libs, hit, memo);
+        } catch (e) {
+            if (byName) { continue; }   // 自動で決めたアイコンが読めない: 付けない（今のフレーム — 断らない）
+            throw e;
+        }
+        groups[g.id] = { hit, ic, color: await iconColorOf(ic), auto: byName };
+    }
+    return { sizes, read, groups };
+}
+
+/** 返り値の groupIcons（アイコンフレームにしたグループ: どの集のどのアイコンか・名前から自動で決めたか・アイコンの色 — null = 型のグループの色） */
+function groupIconsOut(groups: Record<string, GroupIcon>): Json {
+    const out: Json = {};
+    for (const id of Object.keys(groups)) {
+        const g = groups[id];
+        out[id] = { name: g.hit.name, library: g.hit.library, libraryName: g.hit.libraryName, path: g.hit.path, auto: g.auto, iconColor: g.color };
+    }
+    return out;
 }
 
 async function opDiagram(a: DiagramArgs): Promise<Json> {
     targetOf(a);   // 対象の引数を先に確かめる（違えば並べない）
     const spec = D.normalizeDiagram({ kind: a.kind, style: a.style, direction: a.direction, name: a.name, nodes: a.nodes, groups: a.groups, edges: a.edges });
     spec.__normalized = true;
-    // 並べる（書き込みの枠の外 — キャンバスは読まない。アイコンは読むだけ）
-    const icons = await resolveNodeIcons(spec);
-    const plan = await D.planDiagram(spec, { layout: makeLayout({ nodes: spec.nodes.length, edges: spec.edges.length }), icons: icons.sizes });
+    // 並べる（書き込みの枠の外 — キャンバスは読まない。アイコンは読むだけ）。角のアイコンを付けるグループは、並べるときに内側の上の余白を広げ
+    // （中身がアイコンに重ならない）、色をアイコンのいちばん多い色に（AI が渡した color・role が先 — 正典 groupColor）
+    const icons = await resolveIcons(spec);
+    const groupIcons: Record<string, { color: string | null }> = {};
+    for (const id of Object.keys(icons.groups)) { groupIcons[id] = { color: icons.groups[id].color }; }
+    const plan = await D.planDiagram(spec, { layout: makeLayout({ nodes: spec.nodes.length, edges: spec.edges.length }), icons: icons.sizes, groupIcons });
     return writeCanvas(a, async (_a, env) => {
-        // 並べ終わってから写す（並べている間に止められても images/ に写しを残さない）
+        // 並べ終わってから写す（並べている間に止められても images/ に写しを残さない）。同じ中身は 1 つの写しを使い回す（ノードとグループでも）
         const iconItems: Record<string, Json> = {};
+        const groupIconItems: Record<string, Json> = {};
         const copied = new Map<CanvasIconData, { src: string; label: string; icon: { library: string; path: string } }>();
         for (const id of Object.keys(icons.read)) {
             const c = await copyIcon(env, icons.read[id], copied);
             iconItems[id] = { src: c.src, label: c.label, icon: c.icon };
         }
+        for (const id of Object.keys(icons.groups)) {
+            const c = await copyIcon(env, icons.groups[id].ic, copied);
+            groupIconItems[id] = { src: c.src, icon: c.icon };
+        }
         const at = a.x !== undefined || a.y !== undefined ? { x: Number(a.x ?? 0), y: Number(a.y ?? 0) } : D.freeSpot(env.doc);
-        const res = D.applyPlan(env.doc, plan, { x: at.x, y: at.y, state: env.state, iconItems });
+        const res = D.applyPlan(env.doc, plan, { x: at.x, y: at.y, state: env.state, iconItems, groupIcons: groupIconItems });
         const ids: Record<string, string> = {};
         Object.keys(res.nodes).forEach((k) => { if (!k.startsWith('__')) { ids[k] = res.nodes[k]; } });
         const edgeIds: Record<string, string> = {};
@@ -509,6 +586,7 @@ async function opDiagram(a: DiagramArgs): Promise<Json> {
         return {
             diagram: { kind: spec.kind, style: spec.style, direction: plan.direction || spec.direction, frame: res.frame, box: { x: frame.x, y: frame.y, w: frame.w, h: frame.h }, nodes: spec.nodes.length, edges: spec.edges.length, groups: spec.groups.length },
             ids, groups: res.groups, edgeIds,
+            ...(Object.keys(icons.groups).length ? { groupIcons: groupIconsOut(icons.groups) } : {}),
             ...(res.skipped.length ? { skipped: res.skipped } : {}),
             ...(res.adopted && (res.adopted.shown || res.adopted.unlocked) ? { layerNotice: { layerId: res.adopted.layer.id, shown: res.adopted.shown, unlocked: res.adopted.unlocked } } : {}),
             check: checkSummary(check),

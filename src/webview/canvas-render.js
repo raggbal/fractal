@@ -945,87 +945,16 @@
     }
 
     // ── アイコンのいちばん多い色（spec 20261211-1911-canvas-frame-style-icon-frame D4 — 「フレームにする」の色）──
-    //   host が読んだ画像（data URL — 同じ origin なので canvas が汚れず画素を読める。webview の画像の URL は別 origin で読めない）を小さな canvas に
-    //   描いて数える: 白・透明・灰色に近い色（黒も）を除き、近い色をまとめた（成分ごとに 16 段）中でいちばん画素の多いまとまりの平均の色。白に近い
-    //   淡い色（DOMINANT_PALE_LUMINANCE — 白の地で線・中の 12% が見えない）は、ほかの色の画素が十分あればそちらのまとまりを選ぶ（淡い色しか無い
-    //   ときだけ淡い色）。色の画素が少なすぎる（白黒・灰色だけのアイコン）なら null（= 既定の色）。画素を読めない SVG（読み込めない・canvas が
-    //   汚れた）は中の fill / stroke / stop-color の色を数える（書かれた回数 — 面積は分からない。淡い色は同じく後回し）
+    //   数え方（白・透明・灰色に近い色を除く・近い色をまとめる・淡い色は後回し・SVG の中の色）は正典 CanvasModel.dominantColorOfPixels /
+    //   svgDominantColor（MCP の fractal_diagram のグループのアイコンフレームも同じ関数 — ユーザー依頼 2026-12-16 に canvas-model.js へ切り出した。
+    //   ここに写さない）。ここは画面だけの所: host が読んだ画像（data URL — 同じ origin なので canvas が汚れず画素を読める。webview の画像の URL は
+    //   別 origin で読めない）を小さな canvas に描いて画素を読む（読めない SVG は中の色を数える）
 
-    /** 数える画像の大きさ（長い辺の画素 — 小さなアイコンは元の大きさのまま） */
-    var DOMINANT_SAMPLE_PX = 64;
-    /** これより透明な画素は数えない（縁のなめらかにした所 — 色が背景の透明と混ざる） */
-    var DOMINANT_MIN_ALPHA = 200;
-    /** いちばん大きい成分といちばん小さい成分の差がこれより小さい = 灰色に近い（白・黒も） */
-    var DOMINANT_MIN_CHROMA = 40;
-    /** どの成分もこれ以上 = 白に近い */
-    var DOMINANT_WHITE_MIN = 225;
-    /** 色の画素が不透明な画素のこの割合より少なければ「色が取れない」（灰色のアイコンの小さな色の点・縁の端数） */
-    var DOMINANT_MIN_SHARE = 0.02;
-    /**
-     * 相対輝度（WCAG — 0〜1）がこれより大きい色 = 白に近い淡い色（白の地とのコントラストが 1.6 : 1 に届かない — 明るいテーマで線も中の 12% も
-     * ほとんど見えない。例 Azure の #c8e6fb・#50e6ff。AWS のアイコン 1842 件の色はどれも 0.3 以下で変わらない — 2026-12-11 に数えた）。ほかの色の
-     * 画素が DOMINANT_MIN_SHARE あればそちらを選ぶ
-     */
-    var DOMINANT_PALE_LUMINANCE = 0.6;
+    /** 画素（RGBA の並び）でいちばん多い色 '#rrggbb' | null（正典 CanvasModel.dominantColorOfPixels） */
+    function dominantColorOfPixels(data) { return window.CanvasModel.dominantColorOfPixels(data); }
 
-    /** 白・灰色（黒も）に近くない色か（0〜255 の成分） */
-    function isColorfulRgb(r, g, b) {
-        var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-        return mx - mn >= DOMINANT_MIN_CHROMA && mn < DOMINANT_WHITE_MIN;
-    }
-
-    /** 白に近い淡い色か（0〜255 の成分 — 相対輝度が DOMINANT_PALE_LUMINANCE より大きい） */
-    function isPaleRgb(r, g, b) {
-        var lin = function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
-        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) > DOMINANT_PALE_LUMINANCE;
-    }
-
-    /**
-     * 画素（RGBA の並び — getImageData の data）でいちばん多い色 '#rrggbb'（白・透明・灰色に近い色を除く。淡い色はほかの色の画素が十分あれば
-     * 後回し — まとまりの淡さはまとまりの真ん中の色で決める）。取れなければ null
-     */
-    function dominantColorOfPixels(data) {
-        var buckets = Object.create(null), opaque = 0, colorful = 0, strong = 0, best = null, bestStrong = null;
-        for (var i = 0; i + 3 < data.length; i += 4) {
-            if (data[i + 3] < DOMINANT_MIN_ALPHA) { continue; }
-            opaque++;
-            var r = data[i], g = data[i + 1], b = data[i + 2];
-            if (!isColorfulRgb(r, g, b)) { continue; }
-            colorful++;
-            var k = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-            var c = buckets[k] || (buckets[k] = { n: 0, r: 0, g: 0, b: 0, pale: isPaleRgb(((r >> 4) << 4) + 8, ((g >> 4) << 4) + 8, ((b >> 4) << 4) + 8) });
-            c.n++; c.r += r; c.g += g; c.b += b;
-            if (!best || c.n > best.n) { best = c; }
-            if (!c.pale) {
-                strong++;
-                if (!bestStrong || c.n > bestStrong.n) { bestStrong = c; }
-            }
-        }
-        var min = Math.max(1, opaque * DOMINANT_MIN_SHARE);
-        if (!best || colorful < min) { return null; }
-        var pick = bestStrong && strong >= min ? bestStrong : best;
-        return '#' + hex2(pick.r / pick.n) + hex2(pick.g / pick.n) + hex2(pick.b / pick.n);
-    }
-
-    /**
-     * SVG の文字の中の色（fill / stroke / stop-color の #hex・rgb()）でいちばん多く書かれている色（白・透明・灰色に近い色を除く。淡い色はほかの
-     * 色があれば後回し）。無ければ null
-     */
-    function svgDominantColor(text) {
-        var counts = Object.create(null), best = null, bestStrong = null, m;
-        var re = /(?:fill|stroke|stop-color)\s*[:=]\s*["']?\s*(#[0-9a-f]{6}\b|#[0-9a-f]{3}\b|rgba?\([^)]*\))/gi;
-        var s = String(text || '');
-        while ((m = re.exec(s)) !== null) {
-            var c = parseCssColor(m[1]);
-            if (!c || c.a < 0.5) { continue; }
-            var r = parseInt(c.hex.slice(1, 3), 16), g = parseInt(c.hex.slice(3, 5), 16), b = parseInt(c.hex.slice(5, 7), 16);
-            if (!isColorfulRgb(r, g, b)) { continue; }
-            counts[c.hex] = (counts[c.hex] || 0) + 1;
-            if (!best || counts[c.hex] > counts[best]) { best = c.hex; }
-            if (!isPaleRgb(r, g, b) && (!bestStrong || counts[c.hex] > counts[bestStrong])) { bestStrong = c.hex; }
-        }
-        return bestStrong || best;
-    }
+    /** SVG の文字の中の色でいちばん多く書かれている色 '#rrggbb' | null（正典 CanvasModel.svgDominantColor） */
+    function svgDominantColor(text) { return window.CanvasModel.svgDominantColor(text); }
 
     /**
      * 画像（data URL）のいちばん多い色 '#rrggbb' | null（Promise — 失敗しても reject しない）。SVG は画素を読めなければ中の色を数える
@@ -1040,8 +969,9 @@
             var img = new Image();
             img.onload = function () {
                 try {
-                    var nw = img.naturalWidth || DOMINANT_SAMPLE_PX, nh = img.naturalHeight || DOMINANT_SAMPLE_PX;
-                    var k = Math.min(1, DOMINANT_SAMPLE_PX / Math.max(nw, nh));
+                    var sample = window.CanvasModel.DOMINANT_SAMPLE_PX;
+                    var nw = img.naturalWidth || sample, nh = img.naturalHeight || sample;
+                    var k = Math.min(1, sample / Math.max(nw, nh));
                     var w = Math.max(1, Math.round(nw * k)), h = Math.max(1, Math.round(nh * k));
                     var cv = document.createElement('canvas');
                     cv.width = w; cv.height = h;
