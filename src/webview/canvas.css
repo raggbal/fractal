@@ -189,6 +189,9 @@
     line-height: 1.4;
 }
 .canvas-item--editing .canvas-item-text { cursor: text; user-select: text; -webkit-user-select: text; }
+/* 2026-12-17 ユーザー指摘: 編集中は文字が空でもカーソルが見える幅を持つ（図形の文字の欄は真ん中寄せの flex の子 — 空だと幅 0 になり、Enter で編集に
+   入った直後・全部消した後にカーソルが描かれず、編集が終わったように見えた） */
+.canvas-item--editing .canvas-item-text { min-width: 2px; }
 
 .canvas-item--sticky {
     padding: 12px;

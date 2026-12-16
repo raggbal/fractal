@@ -392,6 +392,31 @@ test.describe('canvas: 選んだまま文字を打つと書き始める（spec 2
         await expect(editor(page, 's')).toHaveText('S漢');
     });
 
+    test('TTE-AC-2（2026-12-17 ユーザー指摘）: 文字の無い付箋・テキスト・図形（四角・丸・ひし形）を選んで Enter で書き始めると、空のままでもカーソルの見える幅がある（図形の文字の欄は真ん中寄せ — 前は幅 0 でカーソルが描かれず、編集が終わったように見えた）。打って全部消した後も同じ', async ({ page }) => {
+        const kinds: Array<[string, any]> = [
+            ['sticky', { type: 'sticky', w: 160, h: 120, color: 'yellow' }],
+            ['text', { type: 'text', w: 200, h: 40 }],
+            ['rect', { type: 'shape', shape: 'rect', w: 160, h: 100, color: 'blue' }],
+            ['ellipse', { type: 'shape', shape: 'ellipse', w: 160, h: 100, color: 'blue' }],
+            ['diamond', { type: 'shape', shape: 'diamond', w: 160, h: 100, color: 'blue' }],
+        ];
+        for (const [kind, base] of kinds) {
+            await setup(page, { version: 3, id: 'c', title: '', items: [{ id: 'x', x: 200, y: 160, text: '', ...base }], edges: [] });
+            await page.evaluate(() => (window as any).FractalCanvas.focusItem('x'));
+            await page.keyboard.press('Enter');
+            const ed = page.locator('.canvas-item--editing .canvas-item-text');
+            await expect(ed, kind).toBeFocused();
+            const width = () => ed.evaluate((el) => el.getBoundingClientRect().width);
+            expect(await width(), `${kind}: Enter の直後`).toBeGreaterThanOrEqual(2);
+            await page.keyboard.type('ab');
+            await page.keyboard.press('Backspace');
+            await page.keyboard.press('Backspace');
+            await expect(ed, kind).toBeFocused();
+            expect(await width(), `${kind}: 全部消した後`).toBeGreaterThanOrEqual(2);
+            await page.keyboard.press('Escape');
+        }
+    });
+
     test('TTE-AC-2: 選んだままでも、スペースはパン（書き始めない — IME が先に受けるスペースも）・Delete / Backspace は選んだものを消す・Enter は今までどおり書き始める（カーソルは末尾）・Esc は選択を外す・L は線を引くモード（IME を通らない L。IME が受けた L はほかの文字と同じく変換として末尾に入る — ピンインの lai → 来）', async ({ page }) => {
         await setup(page, board());
         await recordWindowKeys(page);
