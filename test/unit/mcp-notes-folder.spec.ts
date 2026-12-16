@@ -962,7 +962,7 @@ test.describe('MRP-AC-7 見直し 1: ゴミ箱は全部通ってから（2 段 �
 });
 
 test.describe('MRP-AC-5 見直し 2 / 3 / C: リンクしてよい所だけ（link-folder・relink-folder と fractal_folder が同じ確かめ — 実体のパスで比べる）', () => {
-    test('MRP-AC-5 link-folder は、note のフォルダ自身・親・中（大文字小文字・NFC / NFD を変えた書き方も）・ホームとそれを含むフォルダ・秘密の置き場とそれを含むフォルダ・~/.fractal・~/Library・ホームの直下の隠しフォルダ・システムのフォルダ・ほかのノートの中・登録したノートを含むフォルダを断る（何も書かない）', async () => {
+    test('MRP-AC-5 link-folder は、note のフォルダ自身・親・中（大文字小文字・NFC / NFD を変えた書き方も）・ホームとそれを含むフォルダ・秘密の置き場とそれを含むフォルダ・~/.fractal・~/Library（iCloud Drive・~/Library/CloudStorage の中は通す）・ホームの直下の隠しフォルダ・システムのフォルダ・ほかのノートの中・登録したノートを含むフォルダを断る（何も書かない）', async () => {
         const wrap = mkdir('lk-wrap');
         const note = path.join(wrap, 'note');
         put(path.join(note, 'outline.note'), JSON.stringify({ version: 1, noteTitle: 'n', rootIds: [], items: {} }, null, 2));
@@ -975,7 +975,7 @@ test.describe('MRP-AC-5 見直し 2 / 3 / C: リンクしてよい所だけ（li
         const projects = mkdir('lk-projects');
         const regNote = path.join(projects, 'noteR');
         put(path.join(regNote, 'outline.note'), JSON.stringify({ version: 1, rootIds: [], items: {} }));
-        for (const d of ['.ssh', '.config/gcloud', '.claude', 'Library/Mobile Documents/com~apple~CloudDocs/Docs']) { fs.mkdirSync(path.join(home, d), { recursive: true }); }
+        for (const d of ['.ssh', '.config/gcloud', '.claude', 'Library/Preferences/app', 'Library/Mobile Documents/com~apple~CloudDocs/Docs', 'Library/CloudStorage/Dropbox/Docs']) { fs.mkdirSync(path.join(home, d), { recursive: true }); }
         const undo = registerNotesForCli([note, regNote]);
         try {
             const cases: Array<[string, string, string]> = [
@@ -997,7 +997,8 @@ test.describe('MRP-AC-5 見直し 2 / 3 / C: リンクしてよい所だけ（li
                 cases.push(['note の親（大文字）', upperLast(wrap), 'ancestor']);
                 cases.push(['note の親（NFD）', nfcWrap.normalize('NFD'), 'ancestor']);
                 cases.push(['ホーム（大文字）', upperLast(home), 'home']);
-                cases.push(['~/Library の中（iCloud Drive も）', path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs', 'Docs'), 'library']);
+                cases.push(['~/Library の中（アプリの設定）', path.join(home, 'Library', 'Preferences', 'app'), 'library']);
+                cases.push(['~/Library/CloudStorage そのもの', path.join(home, 'Library', 'CloudStorage'), 'library']);
                 cases.push(['/Applications', '/Applications', 'system']);
             }
             for (const [label, folderPath, reason] of cases) {
@@ -1007,6 +1008,13 @@ test.describe('MRP-AC-5 見直し 2 / 3 / C: リンクしてよい所だけ（li
                 expect(e.code, `${label} → ${JSON.stringify(e)}`).toBe('INVALID');
                 expect(e.reason, label).toBe(reason);
                 expect(hashOf(path.join(self, 'outline.note')), label).toBe(h);
+            }
+            // 対照: iCloud Drive・~/Library/CloudStorage の中のフォルダは利用者の文書の置き場なのでリンクできる（2026-12-16 — ~/Documents と同じ）
+            if (IS_MAC) {
+                for (const cloud of [path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs', 'Docs'), path.join(home, 'Library', 'CloudStorage', 'Dropbox', 'Docs')]) {
+                    const rc = await ok('fractal_tree', { noteDir: note, op: 'link-folder', folderPath: cloud });
+                    expect(rc.folderPath, cloud).toBe(cloud);
+                }
             }
             // 対照: ふつうのフォルダはリンクできる・relink-folder も同じ確かめ
             const okDir = mkdir('lk-ok');

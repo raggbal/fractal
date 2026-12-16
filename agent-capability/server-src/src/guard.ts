@@ -962,7 +962,11 @@ export async function folderPlaceProblem(
     const tail = '。リンクするなら、ユーザーが Fractal の画面から（New link folder）自分でしてください';
     if (process.platform === 'darwin') {
         const lib = pathKey(path.join(homeReal, 'Library'));
-        if (placeWithin(lib, key) || placeWithin(key, lib)) { return no('INVALID', 'library', `~/Library（アプリの設定・データの置き場）の中・それを含むフォルダ（${shown}）は plugin からはリンクしません${tail}`); }
+        // iCloud Drive（~/Library/Mobile Documents）と ~/Library/CloudStorage（Dropbox・OneDrive・Google Drive など）の中は、利用者の文書の
+        // 置き場（~/Documents と同じ）なので通す。そのもの・それを含むフォルダ（~/Library など）は今までどおり断る
+        const userCloud = [path.join(homeReal, 'Library', 'Mobile Documents'), path.join(homeReal, 'Library', 'CloudStorage')].map((p) => pathKey(p));
+        const inUserCloud = userCloud.some((c) => placeWithin(c, key) && c !== key);
+        if (!inUserCloud && (placeWithin(lib, key) || placeWithin(key, lib))) { return no('INVALID', 'library', `~/Library（アプリの設定・データの置き場）の中・それを含むフォルダ（${shown}）は plugin からはリンクしません（iCloud Drive・~/Library/CloudStorage の中のフォルダは通す）${tail}`); }
     }
     const relHome = path.relative(homeReal, real);
     if (relHome && !relHome.startsWith('..') && !path.isAbsolute(relHome) && relHome.split(path.sep)[0].startsWith('.')) {
