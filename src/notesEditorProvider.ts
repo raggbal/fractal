@@ -261,11 +261,13 @@ interface SyncAllReport {
  *  - adoptGlobal: 全体の同期先での最初の同期・「全体の同期先に合わせる」（D1）— 最後まで同期できたら、その同期先（同じ名前で「別のノート」に
  *    したら <名前>-N）を outline.note に書く（S3 にするときは Drive のフォルダを外す）
  *  - flushWebview・report: ManualSyncOptions と同じ（すべて同期）
+ *  - firstSendApproved: この PC で初めて送る行き先（D9）をもう確かめた（すべて同期がまとめて聞いた — confirmFirstSendAll）。1 つずつは聞かない
  */
 interface StartSyncOptions {
     adoptGlobal?: boolean;
     flushWebview?: boolean;
     report?: SyncAllReport;
+    firstSendApproved?: boolean;
 }
 
 /**
@@ -989,6 +991,101 @@ export class NotesEditorProvider {
         return pick === same ? 'same' : pick === different ? 'different' : 'cancel';
     }
 
+    /** D9 の行き先の見せ方: S3 = s3://<バケット>/<パス>/ */
+    private s3FirstSendWhere(bucketPath: string): string {
+        return `s3://${normalizeS3BucketPath(bucketPath)}/`;
+    }
+
+    /** D9 の行き先の見せ方: Google Drive = マイドライブ › Fractal › <名前>（i18n） */
+    private gdriveFirstSendWhere(name: string): string {
+        return fillText(t('syncFirstSendGDriveWhere'), { name });
+    }
+
+    /**
+     * spec 20261216-0102-mcp-remaining-parity D9: この PC で初めて送る行き先（そのノートと同期先の組に同期の基準がまだ無い — sync-base）へは、
+     * 手動の同期でも送る前に行き先を出して確かめる（モーダル — 閉じたら送らない）。誰が同期先を決めたか（自分・ほかの PC・AI の fractal_notes）に
+     * 関係なく。同じ名前の確かめ（askSameName — こちらも行き先を出す）を出すときは呼ばない（1 回で済ませる）。すべて同期は先にまとめて聞く
+     * （confirmFirstSendAll → start.firstSendApproved）。まとめて聞けなかったノート（調べた後で相手が変わった）は 1 つずつ — ノートの名前つきで。
+     * true = 送ってよい
+     */
+    private async confirmFirstSend(where: string, start: StartSyncOptions): Promise<boolean> {
+        if (start.firstSendApproved) { return true; }
+        const send = t('syncFirstSendButton');
+        const text = fillText(t('syncFirstSendMessage'), { location: where });
+        const message = start.report ? fillText(t('syncAllAboutNote'), { name: start.report.name, text }) : text;
+        const pick = await vscode.window.showWarningMessage(message, { modal: true, detail: t('syncFirstSendDetail') }, send);
+        return pick === send;
+    }
+
+    /** D9 で送らなかった（確かめを閉じた）— 手動の同期の取り消しと同じ形（何も送っていない・作っていない） */
+    private firstSendDeclined(sender: NotesSender): AutoSyncOutcome {
+        try { sender.postMessage({ type: 'notesS3Progress', phase: 'cancelled', message: '' }); } catch { /* 閉じた panel */ }
+        return { status: 'cancelled' };
+    }
+
+    /**
+     * D9（すべて同期）: 当てはまるノートを一覧（名前と行き先）にして 1 回だけ聞く（モーダル）。true = 送ってよい（一覧のノートを同期する）/
+     * false = 一覧のノートは送らずに飛ばす（ほかのノートは同期する）
+     */
+    private async confirmFirstSendAll(list: Array<{ name: string; where: string }>): Promise<boolean> {
+        const MAX_LINES = 12;
+        const lines = list.slice(0, MAX_LINES).map((x) => fillText(t('syncFirstSendAllLine'), { name: x.name, location: x.where }));
+        if (list.length > MAX_LINES) { lines.push(fillText(t('syncFirstSendAllMore'), { count: String(list.length - MAX_LINES) })); }
+        const send = t('syncFirstSendButton');
+        const message = fillText(t('syncFirstSendAllMessage'), { count: String(list.length) });
+        const pick = await vscode.window.showWarningMessage(message, { modal: true, detail: `${lines.join('\n')}\n\n${t('syncFirstSendAllDetail')}` }, send);
+        return pick === send;
+    }
+
+    /**
+     * D9（すべて同期の前に調べる）: そのノートの実効の同期先（syncNoteForAll と同じ決め方）が、この PC で初めて送る行き先なら、その見せ方
+     * （s3://… / マイドライブ › Fractal › …）。同期の基準がある・同じ名前の確かめを出す（相手にもう中身のあるノートがある — そちらで聞く）・同期先が
+     * 無い・使えない（同期の道がわけを出す）・調べられなかった（そのノートの同期の道が 1 つずつ確かめる）は null。driveNotes = Drive のノートの
+     * 一覧（すべて同期の間に 1 回だけ取る）
+     */
+    private async firstSendTargetFor(note: string, fractal: string | undefined, cache: { driveNotes?: DriveNoteFolder[] }): Promise<string | null> {
+        try {
+            let isDir = false;
+            try { isDir = fs.statSync(note).isDirectory(); } catch { isDir = false; }
+            if (!isDir || await this.needsFlatMigration(note)) { return null; }
+            const global = this.globalSyncFor(note, fractal);
+            const eff = effectiveSyncLocation(readNoteSyncLocation(note), global, (target) => this.globalLocationOf(note, target, global));
+            if (eff.source === 'none') { return null; }
+            let s3Path: string | null = null;
+            let linked: { id: string; name: string } | null = null;
+            if (eff.source === 'note') {
+                if (eff.location.kind === 's3') { s3Path = eff.location.bucketPath; } else { linked = eff.location.folder; }
+            } else {
+                const gl = eff.location;
+                if (!gl.usable || await this.globalLocationProblem(gl)) { return null; }
+                if (gl.kind === 's3') { s3Path = gl.bucketPath; }
+            }
+            if (s3Path !== null) {
+                if (s3SyncBaseEstablished(note, s3Path) || this.s3SyncTarget(s3Path, note).problem()) { return null; }
+                if (fractalS3Location(s3Path)) {
+                    const s3 = createS3(readAwsSettings((k) => vscode.workspace.getConfiguration('fractal').get(k)));
+                    if (needsSameNameQuestion({ established: false, remoteHasNote: await s3LocationHasObjects(s3, s3Path) })) { return null; }
+                }
+                return this.s3FirstSendWhere(s3Path);
+            }
+            if (this.googleDrive().problem()) { return null; }
+            const api: DriveApi = await this.googleDrive().api();
+            if (linked) {
+                if (gdriveSyncBaseEstablished(note, linked.id) || await driveNoteFolderHasContent(api, linked.id)) { return null; }
+                return this.gdriveFirstSendWhere(linked.name);
+            }
+            const name = path.basename(note);
+            if (!cache.driveNotes) { cache.driveNotes = await listDriveNotes(api); }
+            const same = cache.driveNotes.find((n) => n.name === name);
+            if (!same) { return this.gdriveFirstSendWhere(name); }
+            if (gdriveSyncBaseEstablished(note, same.id) || await driveNoteFolderHasContent(api, same.id)) { return null; }
+            return this.gdriveFirstSendWhere(same.name);
+        } catch (e) {
+            console.warn('[Notes] could not check where this note goes for the first time:', note, e);
+            return null;
+        }
+    }
+
     /**
      * S3 の手動の同期（Tools タブの「S3 同期」— 入力欄のパスで。保存は「保存」のボタン: ADR-0017）。`…/Fractal/<名前>` の同期先に、同じ名前の
      * ノートがもうあって（中身がある）、この note・同期先の基準が無いときは、勝手に混ぜずに聞く（D7。note がそのパスを outline.note に持っていても
@@ -997,12 +1094,15 @@ export class NotesEditorProvider {
      * 空いている名前で同期する（入力欄もそのパスにする — notesS3UseBucketPath。保存しない — 開き直すと既定の同期先がそのパスになる:
      * defaultS3BucketPathFor。保存したパスがほかの端末の別のノートの場所だったときだけ、同期できたら <名前>-2 に書き換える）。
      * spec 20261214-1335-sync-global-defaults: start.adoptGlobal = 全体の同期先での最初の同期・全体の同期先に合わせる（D1 — 最後まで同期できたら、
-     * 使った同期先をノートに書く）・start.flushWebview = すべて同期（D6 — 画面の保存待ちも書き出す）。終わったら結果を返す（すべて同期が数える）
+     * 使った同期先をノートに書く）・start.flushWebview = すべて同期（D6 — 画面の保存待ちも書き出す）。終わったら結果を返す（すべて同期が数える）。
+     * spec 20261216-0102-mcp-remaining-parity D9: この PC で初めて送る行き先（この組の同期の基準が無い）は、同じ名前の確かめを出さないときに
+     * 送る前に行き先を出して確かめる（confirmFirstSend — 閉じたら送らない）
      */
     private async startS3ManualSync(bucketPath: string, sender: NotesSender, fileManager: NotesFileManager, folderPath: string, start: StartSyncOptions = {}): Promise<AutoSyncOutcome> {
         let use = bucketPath;
         let op: 'sync' | 'localDeleteAndDownload' = 'sync';
         let opts: ManualSyncOptions = {};
+        let askedSameName = false;
         const loc = fractalS3Location(bucketPath);
         const first = this.s3SyncTarget(bucketPath, folderPath);
         // 設定のまちがい（キーが片方だけ）は同期の道が知らせる
@@ -1013,6 +1113,7 @@ export class NotesEditorProvider {
                     const s3 = createS3(readAwsSettings((k) => vscode.workspace.getConfiguration('fractal').get(k)));
                     const remoteHasNote = await s3LocationHasObjects(s3, bucketPath);
                     if (needsSameNameQuestion({ established, remoteHasNote })) {
+                        askedSameName = true;
                         const next = freeNoteFolderName(loc.name, await listS3NoteNames(s3, loc));
                         // 保存待ちの編集を書き出してから「作ったばかりか」を見る（F3 — 打ってすぐ同期を押した内容を受け取りで消さない）
                         await this.flushNoteSaves(folderPath, fileManager);
@@ -1048,6 +1149,11 @@ export class NotesEditorProvider {
                 return { status: 'failed', reason: message };
             }
         }
+        // D9: この PC で初めて送る行き先（この組の同期の基準が無い）なら、送る前に行き先を出して確かめる。同じ名前の確かめを出したときは聞かない
+        // （そちらも行き先を出す — 1 回で）。設定のまちがい（キーが片方だけ）は同期の道が知らせる
+        if (!askedSameName && !first.problem() && !s3SyncBaseEstablished(folderPath, use)) {
+            if (!(await this.confirmFirstSend(this.s3FirstSendWhere(use), start))) { return this.firstSendDeclined(sender); }
+        }
         const finalPath = use;
         if (start.adoptGlobal) {
             // D1: 全体の同期先での最初の同期・全体の同期先に合わせる — 最後まで同期できたら、使った同期先（同じ名前で「別のノート」にしたら
@@ -1070,7 +1176,9 @@ export class NotesEditorProvider {
      * 同期の前に書き、開いていないノートでは NotesFileManager の読み込みが台帳を書き直した）。止まったあとのやり直しは、中身の無い同じ名前の
      * フォルダなら聞かずに使い、途中まで入っていれば同じ名前の確かめ（同じノート → 混ぜる）。
      * spec 20261214-1335-sync-global-defaults: 全体の同期先（Drive）での最初の同期・全体の同期先に合わせるもこの道（D1 — 同期先を書くのは上と
-     * 同じ時）。start.flushWebview = すべて同期（D6 — 画面の保存待ちも書き出す）。終わったら結果を返す（すべて同期が数える）
+     * 同じ時）。start.flushWebview = すべて同期（D6 — 画面の保存待ちも書き出す）。終わったら結果を返す（すべて同期が数える）。
+     * spec 20261216-0102-mcp-remaining-parity D9: この PC で初めて送る行き先（基準の無い組 — 中身の無いフォルダ・まだ無いフォルダ）は、同じ名前の
+     * 確かめを出さないときに、送る前（フォルダを作る前）に行き先を出して確かめる（閉じたら何も作らない・送らない）
      */
     private async startGDriveSync(sender: NotesSender, fileManager: NotesFileManager, folderPath: string, start: StartSyncOptions = {}): Promise<AutoSyncOutcome> {
         const flush: ManualSyncOptions = { ...(start.flushWebview ? { flushWebview: true } : {}), ...(start.report ? { report: start.report } : {}) };
@@ -1107,6 +1215,8 @@ export class NotesEditorProvider {
             let notes: DriveNoteFolder[] | null = null;
             if (linked) {
                 if (!(await driveNoteFolderHasContent(api, linked.id))) {
+                    // D9: 基準の無い組（中身の無い Drive のフォルダ — 同じ名前の確かめは出さない）— 送る前に行き先を出して確かめる
+                    if (!(await this.confirmFirstSend(this.gdriveFirstSendWhere(linked.name), start))) { return this.firstSendDeclined(sender); }
                     return this.runGDriveManual('sync', sender, fileManager, folderPath, flush);
                 }
                 candidate = linked;
@@ -1115,11 +1225,18 @@ export class NotesEditorProvider {
                 notes = await listDriveNotes(api);
                 const same = notes.find((n) => n.name === name);
                 if (!same) {
+                    // D9: 初めての行き先 — Drive にフォルダを作る前に確かめる（断ったら何も作らない・送らない）
+                    if (!(await this.confirmFirstSend(this.gdriveFirstSendWhere(name), start))) { return this.firstSendDeclined(sender); }
                     const made = await createDriveNoteFolder(api, name);
                     folder = { id: made.id, name: made.name };
                     linkNow = true;
-                } else if (gdriveSyncBaseEstablished(folderPath, same.id) || !(await driveNoteFolderHasContent(api, same.id))) {
-                    // 前に同期した・中身の無い（前に作って最初の同期が止まった）同じ名前のフォルダ — 聞かずに使う
+                } else if (gdriveSyncBaseEstablished(folderPath, same.id)) {
+                    // 前に同期した同じ名前のフォルダ — 聞かずに使う
+                    folder = { id: same.id, name: same.name };
+                    linkNow = true;
+                } else if (!(await driveNoteFolderHasContent(api, same.id))) {
+                    // 中身の無い（前に作って最初の同期が止まった）同じ名前のフォルダ — 同じ名前の確かめは出さずに使う。初めて送るので行き先は確かめる（D9）
+                    if (!(await this.confirmFirstSend(this.gdriveFirstSendWhere(same.name), start))) { return this.firstSendDeclined(sender); }
                     folder = { id: same.id, name: same.name };
                     linkNow = true;
                 } else {
@@ -1600,7 +1717,9 @@ export class NotesEditorProvider {
      * L-20261105-batch-path-invariants）で同期する。開いているノートは手動の同期と同じく画面を止め、開いていないノートは画面なしで（開かない）。
      * 同期先の無いノートは、全体が有効なら全体の同期先で最初の同期（同じ名前があれば 1 つずつ聞く・最後まで同期できたら outline.note に書く）、
      * 無効なら飛ばす。1 つの失敗で残りを止めない。途中でやめられる（進み具合の知らせの取り消し — 今のノートの同期は最後まで、残りは同期しない）。
-     * 最後に結果（同期した・飛ばした・失敗 — 名前つき）を知らせ、返す
+     * 最後に結果（同期した・飛ばした・失敗 — 名前つき）を知らせ、返す。
+     * spec 20261216-0102-mcp-remaining-parity D9: この PC から初めて送る行き先のノートは、始める前にまとめて 1 回聞く（一覧に名前と行き先 —
+     * 同じ名前の確かめを出すノートは除く）。断ったら一覧のノートは送らずに飛ばし、結果に出す
      */
     public async syncAllNotes(targets: readonly string[], opts: { fractal?: string } = {}): Promise<SyncAllEntry[]> {
         if (this.syncAllRunning) {
@@ -1627,6 +1746,18 @@ export class NotesEditorProvider {
             await vscode.window.withProgress(
                 { location: vscode.ProgressLocation.Notification, title: t('syncAllTitle'), cancellable: true },
                 async (progress, token) => {
+                    // spec 20261216-0102 D9: この PC から初めて送る行き先のノートは、送る前にまとめて 1 回聞く（一覧に名前と行き先。同じ名前の確かめを
+                    // 出すノートは除く — そのノートの同期の道で聞く）。断ったら一覧のノートは送らずに飛ばす（結果に出す）— ほかのノートは同期する
+                    const firstSend: Array<{ note: string; name: string; where: string }> = [];
+                    const cache: { driveNotes?: DriveNoteFolder[] } = {};
+                    for (const note of notes) {
+                        if (token && token.isCancellationRequested) { break; }
+                        const where = await this.firstSendTargetFor(note, opts.fractal, cache);
+                        if (where) { firstSend.push({ note, name: this.noteLabelOf(note), where }); }
+                    }
+                    let approved = false;
+                    if (firstSend.length > 0 && !(token && token.isCancellationRequested)) { approved = await this.confirmFirstSendAll(firstSend); }
+                    const asked = new Set(firstSend.map((x) => x.note));
                     for (let i = 0; i < notes.length; i++) {
                         const note = notes[i];
                         const name = this.noteLabelOf(note);
@@ -1634,8 +1765,13 @@ export class NotesEditorProvider {
                             results.push({ note, name, status: 'notRun' });
                             continue;
                         }
+                        if (asked.has(note) && !approved) {
+                            results.push({ note, name, status: 'skipped', reason: t('syncFirstSendDeclined') });
+                            progress.report({ increment: 100 / notes.length });
+                            continue;
+                        }
                         progress.report({ message: fillText(t('syncAllProgress'), { index: String(i + 1), total: String(notes.length), name }) });
-                        results.push(await this.syncOneOfAll(note, name, opts.fractal));
+                        results.push(await this.syncOneOfAll(note, name, opts.fractal, asked.has(note)));
                         progress.report({ increment: 100 / notes.length });
                     }
                 },
@@ -1656,7 +1792,7 @@ export class NotesEditorProvider {
      * 結果に入れる（最後のまとめにノートの名前つきで — 2026-12-14 のレビュー）。消すのを止めた・確かめを閉じたノートは「止めた」（同期したに
      * 数えない）
      */
-    private async syncOneOfAll(note: string, name: string, fractal?: string): Promise<SyncAllEntry> {
+    private async syncOneOfAll(note: string, name: string, fractal?: string, firstSendApproved = false): Promise<SyncAllEntry> {
         const report: SyncAllReport = { name, notices: [] };
         const entryOf = (status: SyncAllEntry['status'], reason?: string): SyncAllEntry => {
             const details = report.notices.filter((n) => n.text && n.text !== reason);
@@ -1674,7 +1810,7 @@ export class NotesEditorProvider {
             const own = open ? null : new NotesFileManager(note);
             const fileManager = open ? open.fileManager : own as NotesFileManager;
             try {
-                const outcome = await this.syncNoteForAll(note, sender, fileManager, !!open, report, fractal);
+                const outcome = await this.syncNoteForAll(note, sender, fileManager, !!open, report, fractal, firstSendApproved);
                 if ('skip' in outcome) { return entryOf('skipped', outcome.skip); }
                 // 消すかどうかの確かめを閉じた（「そのまま」— 決めるまで消さずに止めた）— ほかは同期したが、まだ決めることがある
                 if (outcome.status === 'ok') { return outcome.heldDeletes ? entryOf('held', t('syncAllHeldDeletes')) : entryOf('synced'); }
@@ -1695,9 +1831,10 @@ export class NotesEditorProvider {
      * 同期先 → 無し: D1）。全体の同期先が使えなければ同期しない（わけ）。同期先の無いノートは飛ばす
      */
     private async syncNoteForAll(
-        note: string, sender: NotesSender, fileManager: NotesFileManager, isOpen: boolean, report: SyncAllReport, fractal?: string,
+        note: string, sender: NotesSender, fileManager: NotesFileManager, isOpen: boolean, report: SyncAllReport, fractal?: string, firstSendApproved = false,
     ): Promise<AutoSyncOutcome | { skip: string }> {
-        const flush: StartSyncOptions = isOpen ? { flushWebview: true, report } : { report };
+        // firstSendApproved = 初めて送る行き先を、すべて同期の前にまとめて確かめた（D9 — 1 つずつは聞かない）
+        const flush: StartSyncOptions = { ...(isOpen ? { flushWebview: true } : {}), report, ...(firstSendApproved ? { firstSendApproved: true } : {}) };
         // Fractal の設定の画面から — その Fractal の設定で（Notes に出している Fractal にも入っているノートでも: 2 回目のレビュー 7）
         const global = this.globalSyncFor(note, fractal);
         const eff = effectiveSyncLocation(readNoteSyncLocation(note), global, (target) => this.globalLocationOf(note, target, global));

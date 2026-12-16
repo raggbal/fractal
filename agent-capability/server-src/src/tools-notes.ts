@@ -81,7 +81,7 @@ export const notesToolDef = {
         'ops（順に全部当てるか何も書かない）: add（note = ノートのフォルダの絶対パス — 末尾に足す。before = このノートの前に・position: first。実体のパス（大文字小文字・Unicode の書き方もディスクのとおり）で足す。もうあれば足さない — before / position があれば置き場だけ動かす（already: true・moved）。ホームとそれを含むフォルダ・ルート・~/.fractal・秘密の置き場 — ~/.ssh など — とそれを含むフォルダは足さない）/ remove（note — 一覧から外すだけ。フォルダは消さない）/ move（notes: [並べ替えるノート] を before の前へ・無ければ末尾 / position: first — 画面のドラッグと同じ）/',
         'sync（その Fractal の同期の設定 — enabled・target: s3|gdrive（同期先をまだ持たないノートの既定）・autoSync（この Fractal の自動同期）・s3Location（`バケット` か `バケット/フォルダ` — 同期先の無いノートの既定は `<置き場所>/Fractal/<フォルダ名>`。"" で外す。使えない形は INVALID））/',
         'note-sync（ノートの同期先 — outline.note。note = ノートのフォルダ・expectedHash = その outline.note の contentHash（fractal_list_notes / fractal_get）。s3 = S3 のパス（`バケット/…` — Google Drive からも S3 に切り替わる。Drive のファイルは消さない）か gdrive: null（Google Drive の同期先を外す — S3 のパスがあればそれに戻る））。',
-        '新しい同期先・Fractal の同期先は、この PC で一度手で（画面の同期のボタン・すべて同期で）同期するまで自動では同期しない（同期の基準は「ノートと同期先の組」ごと）。返り値の note-sync の established = その組をこの PC でもう同期したか。',
+        '新しい同期先・Fractal の同期先は、この PC で一度手で（画面の同期のボタン・すべて同期で）同期するまで自動では同期しない（同期の基準は「ノートと同期先の組」ごと）。手で同期するときも、この PC から初めて送る行き先なら、画面が送る前に行き先（s3://… / マイドライブ › Fractal › …）を出してユーザーに確かめる（すべて同期はまとめて 1 回 — 断ったノートは送らない）。返り値の note-sync の established = その組をこの PC でもう同期したか。',
         'しないこと（わけ）: 同期そのものの実行と Google Drive のフォルダにつなぐ（ログインの情報が VS Code・デスクトップ版の中にある）・ノートごとの自動同期の上書きと Fractal List への登録（その PC の保存場所 — 動いている間に外から書けない）。ユーザーに画面で頼む。',
         `expectedHash = fractal の一覧の contentHash（違えば CONFLICT）。dryRun で書かずに結果だけ。上限: ops ${MAX_NOTES_OPS}・一覧のノート ${MAX_REGISTRY_NOTES}・S3 のパス ${MAX_S3_PATH} 字。`,
         '例: {fractal:"/Users/me/.fractal/default.fractal", expectedHash, ops:[{op:"add", note:"/Users/me/notes/work"}, {op:"sync", enabled:true, target:"s3", s3Location:"my-bucket"}]} / {ops:[{op:"note-sync", note:"/Users/me/notes/work", s3:"my-bucket/Fractal/work", expectedHash:"<outline.note の contentHash>"}]}',
@@ -435,7 +435,7 @@ async function applyOp(op: NotesOp, list: string | null, w: (p: string) => strin
             return {
                 op: 'note-sync', note: realNote, previous: locationView(prevLoc), location: syncLocationView(loc, rawLedger(note)), established,
                 autoSync: established ? 'この PC でこの組はもう同期しているので、自動同期がオンなら自動で同期します' : AUTO_SYNC_RULE,
-                ...(changedLoc && locStr ? { firstSync: established ? undefined : '最初の同期は Fractal の画面のこのノートの同期のボタンで（同じ名前のノートが同期先にあれば、そこで聞かれます）' } : {}),
+                ...(changedLoc && locStr ? { firstSync: established ? undefined : '最初の同期は Fractal の画面のこのノートの同期のボタンで（この PC から初めて送る行き先なので、送る前に行き先を出して確かめます。同じ名前のノートが同期先にあれば、そこで聞かれます）' } : {}),
                 ...lockNote(lock),
             };
         }

@@ -256,6 +256,16 @@ export interface Messages {
   syncAllHeldList: string;  // names（止めた — わけつき: 消すのを止めた・確かめを閉じた）
   syncAllHeldDeletes: string;  // 止めたわけ: 消すかどうかの確かめを閉じた（決めるまで消さない）
   syncAllAboutNote: string;  // name・text（すべて同期の間の確かめ・まとめに入れるノートごとの知らせ — どのノートの話か）
+  // spec 20261216-0102-mcp-remaining-parity D9: この PC から初めて送る行き先（同期の基準の無いノートと同期先の組）へ送る前の確かめ
+  syncFirstSendMessage: string;     // location（s3://…/ か syncFirstSendGDriveWhere）
+  syncFirstSendDetail: string;      // 初めての行き先は誰が決めても確かめる・行き先に入れる人は読める
+  syncFirstSendButton: string;      // ボタン: 送る
+  syncFirstSendGDriveWhere: string; // name（マイドライブ › Fractal › name）
+  syncFirstSendAllMessage: string;  // count（すべて同期 — まとめて 1 回）
+  syncFirstSendAllLine: string;     // name・location（一覧の 1 行）
+  syncFirstSendAllMore: string;     // count（一覧に出しきれなかった数）
+  syncFirstSendAllDetail: string;   // 閉じたら一覧のノートは送らずに飛ばす
+  syncFirstSendDeclined: string;    // すべて同期の結果のわけ（送っていない）
   syncUnsavedChanges: string;  // 同期の前: VS Code のエディタで保存していない文書がある（確かめの見出し）
   syncUnsavedChangesDetail: string;  // count
   syncUnsavedSave: string;  // ボタン

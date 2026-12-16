@@ -61,6 +61,11 @@ export interface DialogAnswers {
     quickPick?: (items: any[], options: Msg | undefined) => any;
     openDialog?: (options: Msg | undefined) => string | undefined;
     inputBox?: (options: Msg | undefined) => string | undefined;
+    /**
+     * spec 20261216-0102-mcp-remaining-parity D9: この PC から初めて送る行き先の確かめ（モーダル・ボタン「送る」1 つ — 手動の同期・すべて同期）に
+     * いつも同じに答える（true = 送る / false = 閉じる）。決めなければ message の答え（無ければ閉じる）。確かめそのものを試さない試験が使う
+     */
+    firstSend?: boolean;
 }
 
 export interface ShownMessage {
@@ -68,6 +73,16 @@ export interface ShownMessage {
     text: string;
     options: Msg | undefined;
     items: string[];
+}
+
+/** D9 の確かめのボタン（読み込んだ provider と同じ i18n の文 — h.load が言語をそろえる） */
+function firstSendButton(): string | null {
+    try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        return require('../../src/i18n/messages').t('syncFirstSendButton');
+    } catch {
+        return null;
+    }
 }
 
 /** 偽の vscode（設定は config・SecretStorage は secrets）と偽の context */
@@ -89,6 +104,9 @@ export function makeProviderHost(config: Record<string, unknown>, trashDir: stri
         const items = (options ? rest.slice(1) : rest).map((x) => String(x));
         const shown: ShownMessage = { level, text: String(m), options, items };
         h.messages.push(shown);
+        if (h.answers.firstSend !== undefined && options && options.modal && items.length === 1 && items[0] === firstSendButton()) {
+            return Promise.resolve(h.answers.firstSend ? items[0] : undefined);
+        }
         return Promise.resolve(h.answers.message ? h.answers.message(level, shown.text, options, items) : undefined);
     };
     class Emitter<T> {

@@ -28,6 +28,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { McpTestClient, MCP_SERVER } from '../utils/mcp-client';
+import { S3Client } from '@aws-sdk/client-s3';
+import { FakeS3 } from '../utils/fake-s3';
+import { FakeDrive } from '../utils/fake-drive';
+import { makeProviderHost, type FakePanel, type Msg, type ShownMessage } from '../utils/notes-provider-host';
+import { s3SyncBaseEstablished } from '../../src/notes-s3-sync';
+import { gdriveSyncBaseEstablished } from '../../src/notes-gdrive-sync';
+import { t as i18n, initLocale as initI18n } from '../../src/i18n/messages';
 
 const ROOT = path.resolve(__dirname, '../..');
 const SRC_PREFIX = path.join(ROOT, 'src') + path.sep;
@@ -1267,6 +1274,250 @@ test.describe('MRP-AC-5 見直し 5 / B: 秘密の置き場のファイルは、
                 expect(e.code, `${p} ${dryRun} → ${JSON.stringify(e).slice(0, 300)}`).toBe('INVALID');
                 expect(e.reason, p).toBe('secret-path');
                 expect(snapshotDir(m.note), p).toEqual(mb);
+            }
+        }
+    });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MRP-AC-4 見直し 6 / D9: この PC で初めて送る同期先へは、手動の同期・すべて同期でも送る前に行き先を出して確かめる
+// （本物の NotesEditorProvider を偽の vscode で — test/utils/notes-provider-host。S3 は偽の S3・Drive は偽の Drive。本物の AWS・Google には出ない）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 本物の AWS に出ない番人（偽の S3 へ向けている間だけ send を差し替える） */
+const realS3Send = S3Client.prototype.send;
+const guardS3Send = () => { throw new Error('a real AWS call was attempted in a unit test'); };
+
+/** メモリの中の Memento（VS Code の globalState と同じ口） */
+function memState() {
+    const data = new Map<string, unknown>();
+    return {
+        get: (k: string, d?: unknown) => (data.has(k) ? JSON.parse(JSON.stringify(data.get(k))) : d),
+        update: async (k: string, v: unknown) => { if (v === undefined) { data.delete(k); } else { data.set(k, JSON.parse(JSON.stringify(v))); } },
+        keys: () => Array.from(data.keys()),
+        setKeysForSync: () => undefined,
+    };
+}
+
+/** 本物の provider（HOME はこの試験の一時の HOME — 同期の基準 ~/.fractal/sync-base もそこ） */
+async function withSyncProvider(config: Record<string, unknown>, run: (x: { h: any; provider: any }) => Promise<void>): Promise<void> {
+    const h = makeProviderHost(config, mkdir('d9-trash'), mkdir('d9-storage'));
+    h.context.globalState = memState();
+    (S3Client.prototype as any).send = guardS3Send;
+    try {
+        const { NotesEditorProvider } = h.load('../../src/notesEditorProvider');
+        const provider = new NotesEditorProvider(h.context);
+        await run({ h, provider });
+    } finally {
+        h.dispose();
+        S3Client.prototype.send = realS3Send;
+    }
+}
+const routeToFakeS3 = (fake: FakeS3) => { (S3Client.prototype as any).send = function (cmd: unknown) { return fake.send(cmd); }; };
+
+/** Drive にログインした provider（SecretStorage にログインの情報・偽の token の端点・偽の Drive） */
+const DRIVE_CLIENT_ID = 'own-client.apps.googleusercontent.com';
+async function signInFakeDrive(h: any, provider: any, drive: FakeDrive): Promise<void> {
+    const { GoogleDriveAccount } = h.load('../../src/gdrive-account');
+    h.secretMap.set('fractal.googleDrive.signIn', JSON.stringify({ v: 1, clientId: DRIVE_CLIENT_ID, refreshToken: 'refresh-1', scope: 'https://www.googleapis.com/auth/drive.file' }));
+    const tokenFetch = async () => new Response(JSON.stringify({ access_token: drive.token, expires_in: 3600, token_type: 'Bearer' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    provider.setGoogleDriveAccount(new GoogleDriveAccount(h.context, { oauth: { endpoints: { tokenUrl: 'https://oauth2.example.test/token' }, fetch: tokenFetch }, driveFetch: drive.fetch }));
+}
+
+/** D9 の確かめ（モーダル・ボタン 1 つ「送る」）— 1 つのノート（single）とすべて同期のまとめ（all） */
+function firstSendQuestions(h: any, kind: 'single' | 'all') {
+    return (h.messages as ShownMessage[]).filter((m) => m.options && m.options.modal && m.items.length === 1 && m.items[0] === i18n('syncFirstSendButton')
+        && (kind === 'all') === String(m.options.detail || '').includes(i18n('syncFirstSendAllDetail')));
+}
+const sameNameQs = (h: any) => (h.messages as ShownMessage[]).filter((m) => m.options && m.options.modal && m.items.length === 2 && m.items[0] === i18n('syncSameNameSame'));
+/** 確かめに答える（firstSend = D9 で送る・sameName = 同じ名前の確かめの答え。無ければ閉じる） */
+function answerSync(h: any, o: { firstSend: boolean; sameName?: 'same' | 'different' }): void {
+    h.answers.message = (_level: string, _text: string, options: any, items: string[]) => {
+        if (!options || !options.modal) { return undefined; }
+        if (items.length === 1 && items[0] === i18n('syncFirstSendButton')) { return o.firstSend ? items[0] : undefined; }
+        if (items.length === 2 && items[0] === i18n('syncSameNameSame') && o.sameName) { return o.sameName === 'same' ? items[0] : items[1]; }
+        return undefined;
+    };
+}
+/** 手動の同期が終わった（終わり・失敗・取り消し）notesS3Progress */
+async function syncDone(fp: FakePanel, from: number): Promise<Msg> {
+    let done: Msg | undefined;
+    await expect.poll(() => {
+        done = fp.posted.slice(from).find((m) => m.type === 'notesS3Progress' && (m.phase === 'complete' || m.phase === 'error' || m.phase === 'cancelled'));
+        return !!done;
+    }, { timeout: 15_000 }).toBe(true);
+    return done!;
+}
+const s3KeysUnder = (fake: FakeS3, prefix: string) => fake.keys().filter((k) => k.startsWith(prefix)).sort();
+
+test.describe('MRP-AC-4 見直し 6 / D9: この PC で初めて送る同期先は、手動の同期・すべて同期でも送る前に行き先を確かめる', () => {
+    test.beforeAll(() => { initI18n('en', 'en'); });
+
+    test('MRP-AC-4 AI（fractal_notes の note-sync）が決めた S3 の同期先: 手動の同期は送る前に行き先（s3://…/）を出して聞く — 閉じたら送らない・送るで送る・基準ができた後は聞かない。相手に同じ名前のノートがあれば同じ名前の確かめだけ（1 回）', async () => {
+        test.setTimeout(120_000);
+        const fake = new FakeS3();
+        const note = mkNote('d9-s3');
+        put(path.join(note, 'memo.md'), '# memo\n');
+        await ok('fractal_notes', { ops: [{ op: 'note-sync', note, s3: 'test-bucket/team/d9' }] });
+        await withSyncProvider({}, async ({ h, provider }) => {
+            routeToFakeS3(fake);
+            const fp: FakePanel = h.queuePanel();
+            await provider.openNotesFolder(note);
+            // 閉じる（答えない）— 送らない・基準もできない
+            const n0 = fp.posted.length;
+            await fp.send({ type: 'notesS3Sync', bucketPath: 'test-bucket/team/d9' });
+            expect((await syncDone(fp, n0)).phase).toBe('cancelled');
+            const q0 = firstSendQuestions(h, 'single');
+            expect(q0.length).toBe(1);
+            expect(q0[0].text).toContain('s3://test-bucket/team/d9/');
+            expect(q0[0].level).toBe('warning');
+            expect(s3KeysUnder(fake, 'team/d9/')).toEqual([]);
+            expect(fake.callsOf('PutObject').length).toBe(0);
+            expect(s3SyncBaseEstablished(note, 'test-bucket/team/d9')).toBe(false);
+            // 送る — 送る（基準ができる）
+            answerSync(h, { firstSend: true });
+            const n1 = fp.posted.length;
+            await fp.send({ type: 'notesS3Sync', bucketPath: 'test-bucket/team/d9' });
+            expect((await syncDone(fp, n1)).phase).toBe('complete');
+            expect(firstSendQuestions(h, 'single').length).toBe(2);
+            expect(fake.text('team/d9/memo.md')).toBe('# memo\n');
+            expect(s3SyncBaseEstablished(note, 'test-bucket/team/d9')).toBe(true);
+            // 基準ができた後は聞かない
+            put(path.join(note, 'memo.md'), '# memo\n\nedited\n');
+            answerSync(h, { firstSend: false });
+            const n2 = fp.posted.length;
+            await fp.send({ type: 'notesS3Sync', bucketPath: 'test-bucket/team/d9' });
+            expect((await syncDone(fp, n2)).phase).toBe('complete');
+            expect(firstSendQuestions(h, 'single').length).toBe(2);
+            expect(fake.text('team/d9/memo.md')).toBe('# memo\n\nedited\n');
+
+            // 相手（ほかの PC）に同じ名前のノートがある `…/Fractal/<名前>` — 同じ名前の確かめ（行き先も出す）だけ。D9 の確かめは重ねない
+            fake.putText('Fractal/shared/outline.note', JSON.stringify({ version: 1, rootIds: [], items: {} }, null, 2));
+            fake.putText('Fractal/shared/theirs.md', '# theirs\n');
+            const other = mkNote('d9-s3-same');
+            put(path.join(other, 'mine.md'), '# mine\n');
+            await ok('fractal_notes', { ops: [{ op: 'note-sync', note: other, s3: 'test-bucket/Fractal/shared' }] });
+            const fp2: FakePanel = h.queuePanel();
+            await provider.openNotesFolder(other);
+            answerSync(h, { firstSend: false, sameName: 'same' });
+            const before = firstSendQuestions(h, 'single').length;
+            const n3 = fp2.posted.length;
+            await fp2.send({ type: 'notesS3Sync', bucketPath: 'test-bucket/Fractal/shared' });
+            expect((await syncDone(fp2, n3)).phase).toBe('complete');
+            expect(sameNameQs(h).length).toBe(1);
+            expect(firstSendQuestions(h, 'single').length, '同じ名前の確かめのあとに D9 を重ねない').toBe(before);
+            expect(fake.text('Fractal/shared/mine.md')).toBe('# mine\n');
+        });
+    });
+
+    test('MRP-AC-4 Google Drive: 同期先をまだ持たないノートの「Google Drive 同期」は、Drive にフォルダを作る前に行き先（マイドライブ › Fractal › 名前）を出して聞く — 閉じたら何も作らず送らない・送るで作って送る・基準ができた後は聞かない', async () => {
+        test.setTimeout(120_000);
+        const drive = new FakeDrive();
+        const note = mkNote('d9-gd');
+        put(path.join(note, 'memo.md'), '# drive\n');
+        const name = path.basename(note);
+        await withSyncProvider({ 'googleDrive.clientId': DRIVE_CLIENT_ID }, async ({ h, provider }) => {
+            await signInFakeDrive(h, provider, drive);
+            const fp: FakePanel = h.queuePanel();
+            await provider.openNotesFolder(note);
+            const folders = () => [...drive.files.values()].filter((f) => f.name === name && !f.trashed);
+            const n0 = fp.posted.length;
+            await fp.send({ type: 'notesGDriveStart' });
+            expect((await syncDone(fp, n0)).phase).toBe('cancelled');
+            const q0 = firstSendQuestions(h, 'single');
+            expect(q0.length).toBe(1);
+            expect(q0[0].text).toContain(`My Drive › Fractal › ${name}`);
+            expect(folders(), '閉じたら Drive にフォルダを作らない').toEqual([]);
+            expect(readJson(path.join(note, 'outline.note')).googleDriveFolder).toBeUndefined();
+            answerSync(h, { firstSend: true });
+            const n1 = fp.posted.length;
+            await fp.send({ type: 'notesGDriveStart' });
+            expect((await syncDone(fp, n1)).phase).toBe('complete');
+            await expect.poll(() => readJson(path.join(note, 'outline.note')).googleDriveFolder?.name, { timeout: 5_000 }).toBe(name);
+            const folder = readJson(path.join(note, 'outline.note')).googleDriveFolder;
+            expect(drive.text(drive.find(folder.id, 'memo.md')!.id)).toBe('# drive\n');
+            expect(gdriveSyncBaseEstablished(note, folder.id)).toBe(true);
+            // 基準ができた後は聞かない
+            put(path.join(note, 'memo.md'), '# drive\n\nedited\n');
+            answerSync(h, { firstSend: false });
+            const n2 = fp.posted.length;
+            await fp.send({ type: 'notesGDriveSync' });
+            expect((await syncDone(fp, n2)).phase).toBe('complete');
+            expect(firstSendQuestions(h, 'single').length).toBe(2);
+            expect(drive.text(drive.find(folder.id, 'memo.md')!.id)).toBe('# drive\n\nedited\n');
+        });
+    });
+
+    test('MRP-AC-4 すべて同期: 初めて送る行き先のノートは、始める前にまとめて 1 回聞く（一覧に名前と行き先 — 基準のあるノート・同じ名前の確かめを出すノートは入れない）。閉じたらそのノートは送らずに飛ばして結果に出し、ほかは同期する。送るで送り、その後は聞かない', async () => {
+        test.setTimeout(120_000);
+        const fake = new FakeS3();
+        const [A, B, C, D] = ['d9-all-a', 'd9-all-b', 'd9-all-c', 'd9-all-d'].map((n) => {
+            const dir = mkNote(n);
+            put(path.join(dir, 'memo.md'), `# ${n}\n`);
+            return dir;
+        });
+        const bucketOf = (x: string) => `test-bucket/all/${path.basename(x)}`;
+        await ok('fractal_notes', { ops: [A, B, C].map((x) => ({ op: 'note-sync', note: x, s3: bucketOf(x) })) });
+        // D: 相手（ほかの PC）に同じ名前のノートがある — 同じ名前の確かめ（すべて同期の間に 1 つずつ）で聞く
+        fake.putText('Fractal/dshared/outline.note', JSON.stringify({ version: 1, rootIds: [], items: {} }, null, 2));
+        fake.putText('Fractal/dshared/theirs.md', '# theirs\n');
+        await ok('fractal_notes', { ops: [{ op: 'note-sync', note: D, s3: 'test-bucket/Fractal/dshared' }] });
+        await withSyncProvider({}, async ({ h, provider }) => {
+            routeToFakeS3(fake);
+            // B は前に 1 回同期した（基準がある）
+            answerSync(h, { firstSend: true });
+            expect((await provider.syncAllNotes([B])).map((r: any) => r.status)).toEqual(['synced']);
+            expect(firstSendQuestions(h, 'all').length).toBe(1);
+            expect(s3SyncBaseEstablished(B, bucketOf(B))).toBe(true);
+            // 閉じる — A・C は送らずに飛ばす（まとめて 1 回だけ聞く）・B は同期・D は同じ名前の確かめだけ（同じノート）
+            answerSync(h, { firstSend: false, sameName: 'same' });
+            put(path.join(B, 'memo.md'), '# d9-all-b\n\nedited\n');
+            const r1 = await provider.syncAllNotes([A, B, C, D]);
+            const all1 = firstSendQuestions(h, 'all');
+            expect(all1.length, 'まとめて 1 回').toBe(2);
+            expect(firstSendQuestions(h, 'single').length, '1 つずつは聞かない').toBe(0);
+            // 一覧はノートの名前（画面に出す名前 — noteTitle）と行き先
+            const detail = String(all1[1].options!.detail);
+            expect(detail).toContain(`d9-all-a → s3://${bucketOf(A)}/`);
+            expect(detail).toContain(`d9-all-c → s3://${bucketOf(C)}/`);
+            expect(detail).not.toContain('d9-all-b');
+            expect(detail).not.toContain('d9-all-d');
+            expect(all1[1].text).toContain('2');
+            expect(r1.map((r: any) => [path.basename(r.note), r.status, r.reason ?? null])).toEqual([
+                [path.basename(A), 'skipped', i18n('syncFirstSendDeclined')],
+                [path.basename(B), 'synced', null],
+                [path.basename(C), 'skipped', i18n('syncFirstSendDeclined')],
+                [path.basename(D), 'synced', null],
+            ]);
+            expect(sameNameQs(h).length).toBe(1);
+            for (const x of [A, C]) { expect(s3KeysUnder(fake, `all/${path.basename(x)}/`), x).toEqual([]); }
+            expect(fake.text(`all/${path.basename(B)}/memo.md`)).toBe('# d9-all-b\n\nedited\n');
+            // 送る — A・C も送る（まとめて 1 回）
+            answerSync(h, { firstSend: true });
+            const r2 = await provider.syncAllNotes([A, B, C]);
+            expect(r2.map((r: any) => r.status)).toEqual(['synced', 'synced', 'synced']);
+            expect(firstSendQuestions(h, 'all').length).toBe(3);
+            for (const x of [A, C]) { expect(fake.text(`all/${path.basename(x)}/memo.md`), x).toBe(`# ${path.basename(x).replace(/-\d+$/, '')}\n`); }
+            // その後は聞かない（どれも基準がある）
+            const r3 = await provider.syncAllNotes([A, B, C]);
+            expect(r3.map((r: any) => r.status)).toEqual(['synced', 'synced', 'synced']);
+            expect(firstSendQuestions(h, 'all').length).toBe(3);
+            expect(firstSendQuestions(h, 'single').length).toBe(0);
+        });
+    });
+
+    test('MRP-AC-4 確かめの文は 7 つの言語にあり（英語のままではない — ボタンは除く）、{…} の名前がそろう', () => {
+        const keys = ['syncFirstSendMessage', 'syncFirstSendDetail', 'syncFirstSendButton', 'syncFirstSendGDriveWhere', 'syncFirstSendAllMessage', 'syncFirstSendAllLine', 'syncFirstSendAllMore', 'syncFirstSendAllDetail', 'syncFirstSendDeclined'];
+        const vars = (s: string) => (s.match(/\{[a-zA-Z]+\}/g) || []).sort().join(',');
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const en: Record<string, string> = require('../../src/i18n/locales/en').messages;
+        for (const loc of ['ja', 'es', 'fr', 'ko', 'zh-cn', 'zh-tw']) {
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const msgs: Record<string, string> = require(`../../src/i18n/locales/${loc}`).messages;
+            for (const k of keys) {
+                expect(typeof msgs[k], `${loc}.${k}`).toBe('string');
+                expect(vars(msgs[k]), `${loc}.${k}`).toBe(vars(en[k]));
+                if (!['syncFirstSendAllLine'].includes(k)) { expect(msgs[k], `${loc}.${k} は英語のままではない`).not.toBe(en[k]); }
             }
         }
     });

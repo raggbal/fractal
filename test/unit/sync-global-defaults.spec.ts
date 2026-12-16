@@ -164,6 +164,8 @@ async function withProvider(
     const home = mkTmp('home');
     process.env.HOME = home;
     const h = makeProviderHost(config, mkTmp('trash'), mkTmp('storage'));
+    // spec 20261216-0102 D9: この PC から初めて送る行き先の確かめには「送る」と答える（確かめそのものは mcp-notes-folder の MRP-AC-4 が試す）
+    h.answers.firstSend = true;
     const state = opts.state || memento();
     h.context.globalState = state;
     try {
