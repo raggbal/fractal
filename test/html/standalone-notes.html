@@ -84950,7 +84950,7 @@ if (typeof module !== 'undefined' && module.exports) {
 //
 // 右クリック（round2 D4 / D5）: 線の上 = 線のメニュー（矢印・向き・線の種類・太さ・色・ラベル・削除）、ほか = 置くものの横のメニュー。
 //   何も無い所（spec 20261208-1213-canvas-empty-context-insert D1 / D2）: 右クリックした所に、浮くパネルと同じ見た目の横のボタン（付箋・
-//   テキスト・四角・丸・ひし形・図形…・画像・ファイル・リンクを置く…）。選ぶと右クリックした所を真ん中にして今のレイヤーに置いて選ぶ
+//   テキスト・四角・丸・ひし形・図形…・フレーム・線・画像・ファイル・リンクを置く… — フレームと線は 2026-12-16 ユーザー依頼）。選ぶと右クリックした所を真ん中にして今のレイヤーに置いて選ぶ
 //   （付箋・テキストはそのまま文字の入力・1 回の undo。図形… = 図形の一覧で選ぶ形 / 画像・ファイル = 選ぶ画面 / リンク = リンクのポップアップ
 //   の後に同じ所へ）。←→・Home / End・Enter・Esc でも選べ、出ている間のキーはメニューだけが受ける（openCanvasMenu — 右クリックの
 //   メニューと同じ口: openContextMenu の bar）。レイヤーが 2 枚からの item の上は今までどおり「リンクを置く…」+「レイヤーへ移す」
@@ -85131,7 +85131,10 @@ if (typeof module !== 'undefined' && module.exports) {
      * 何も無い所の右クリックの横のメニューの並び（spec 20261208-1213-canvas-empty-context-insert D1 — 群の間に区切り。kind はつなぐ候補の
      * connectChoices の kind）
      */
-    var INSERT_MENU_GROUPS = [['sticky', 'text'], ['rect', 'ellipse', 'diamond', 'shapes'], ['image', 'file', 'link']];
+    // 2026-12-16 ユーザー依頼: フレームと線も（フレーム = ツールバーの「フレーム」と同じ・線 = 右クリックした所を真ん中にした横の線 — placeFreeLine）
+    var INSERT_MENU_GROUPS = [['sticky', 'text'], ['rect', 'ellipse', 'diamond', 'shapes'], ['frame', 'line'], ['image', 'file', 'link']];
+    /** 右クリックの「線」で置く線の長さ（world） */
+    var NEW_LINE_LENGTH = 160;
 
     // 浮くパネル（round2 D14）
     /**
@@ -85352,6 +85355,10 @@ if (typeof module !== 'undefined' && module.exports) {
         openSide: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }], ['path', { d: 'M15 3v18' }]],
         // spec 20261207-1140-canvas-lines: ツールバーの「線」（両端に点のある線）・候補の「線だけ」（先の空いた線）・線の形（直線・折れ線・曲線）
         lineTool: [['circle', { cx: '5', cy: '19', r: '2' }], ['path', { d: 'm6.5 17.5 11-11' }], ['circle', { cx: '19', cy: '5', r: '2' }]],
+        // フレーム（Lucide square-dashed — 点線の四角。ツールバー・右クリックのメニューで同じ icon）
+        frame: [['path', { d: 'M5 3a2 2 0 0 0-2 2' }], ['path', { d: 'M19 3a2 2 0 0 1 2 2' }], ['path', { d: 'M21 19a2 2 0 0 1-2 2' }], ['path', { d: 'M5 21a2 2 0 0 1-2-2' }],
+            ['path', { d: 'M9 3h1' }], ['path', { d: 'M9 21h1' }], ['path', { d: 'M14 3h1' }], ['path', { d: 'M14 21h1' }], ['path', { d: 'M3 9v1' }], ['path', { d: 'M21 9v1' }],
+            ['path', { d: 'M3 14v1' }], ['path', { d: 'M21 14v1' }]],
         line: [['path', { d: 'M4 20 15.5 8.5' }], ['circle', { cx: '18', cy: '6', r: '3' }]],
         routeStraight: [['path', { d: 'M4 20 20 4' }]],
         routeElbow: [['path', { d: 'M4 19h8V5h8' }]],
@@ -85453,7 +85460,7 @@ if (typeof module !== 'undefined' && module.exports) {
         iconBtn('add-shape', 'rect', msg('canvasAddRect', 'Rectangle'), { 'data-shape': 'rect', 'data-edit': '1' });
         iconBtn('add-shape', 'ellipse', msg('canvasAddEllipse', 'Ellipse'), { 'data-shape': 'ellipse', 'data-edit': '1' });
         iconBtn('add-shape', 'diamond', msg('canvasAddDiamond', 'Diamond'), { 'data-shape': 'diamond', 'data-edit': '1' });
-        btn('add-frame', '⬚', msg('canvasAddFrame', 'Frame'), { 'data-edit': '1' });
+        iconBtn('add-frame', 'frame', msg('canvasAddFrame', 'Frame'), { 'data-edit': '1' });
         btn('add-image', '🖼', msg('canvasAddImage', 'Image'), { 'data-edit': '1' });
         btn('add-file', '📎', msg('canvasAddFile', 'File'), { 'data-edit': '1' });
         // spec 20261207-1140-canvas-lines D4: 線を引くモード（L キーでも。押した状態 = aria-pressed）
@@ -88933,13 +88940,16 @@ if (typeof module !== 'undefined' && module.exports) {
     function insertMenuEntries(t) {
         var byKind = {};
         connectChoices(false).forEach(function (c) { byKind[c.kind] = c; });
+        // フレーム・線はつなぐ候補には無い（右クリックの横のメニューだけ — 2026-12-16 ユーザー依頼）
+        byKind.frame = { kind: 'frame', type: 'frame', label: msg('canvasAddFrame', 'Frame') };
+        byKind.line = { kind: 'line', label: msg('canvasAddLine', 'Line'), icon: 'lineTool' };
         var out = [];
         INSERT_MENU_GROUPS.forEach(function (g, gi) {
             if (gi) { out.push({ sep: true }); }
             g.forEach(function (kind) {
                 var c = byKind[kind];
                 // リンクは右クリックの「リンクを置く…」と同じ id（縦のメニュー・round2 D5 と同じ操作）
-                out.push({ id: kind === 'link' ? 'place-link' : 'insert-' + kind, icon: kind, label: c.label, action: function () { chooseInsert(c, t); } });
+                out.push({ id: kind === 'link' ? 'place-link' : 'insert-' + kind, icon: c.icon || kind, label: c.label, action: function () { chooseInsert(c, t); } });
             });
         });
         return out;
@@ -88957,9 +88967,22 @@ if (typeof module !== 'undefined' && module.exports) {
         if (c.kind === 'shapes') { startShapePick(t); return; }
         if (c.kind === 'link') { openLinkPicker(t); return; }
         if (c.kind === 'image' || c.kind === 'file') { pickFilesFor(t, c.kind); return; }
-        var created = placeNewItem(c.type, c.shape ? { shape: c.shape } : {}, t.world);
+        if (c.kind === 'line') { placeFreeLine(t.world); S.dom.root.focus({ preventScroll: true }); return; }
+        var created = placeNewItem(c.type, c.kind === 'frame' ? { text: msg('canvasFrameDefaultName', 'Frame') } : c.shape ? { shape: c.shape } : {}, t.world);
         if (created && (c.type === 'sticky' || c.type === 'text')) { startEdit(created.id); return; }
         S.dom.root.focus({ preventScroll: true });   // 続けて Delete・矢印・Cmd+Z が置いたものに効く
+    }
+
+    /**
+     * 右クリックの「線」（2026-12-16 ユーザー依頼）: world（右クリックした所）を真ん中にした横の線（NEW_LINE_LENGTH — 両端は何にも付かない点。端の丸を
+     * ドラッグして item・線に付ける）を今のレイヤーに置いて選ぶ（1 回の undo — 線を引くモードの線と同じ正典 addEdge・同じ既定の矢じり）
+     */
+    function placeFreeLine(world) {
+        var c = world || viewCenterWorld();
+        var x = Math.round(c.x), y = Math.round(c.y), half = NEW_LINE_LENGTH / 2;
+        var edge = change(function () { return M.addEdge(S.doc, null, null, { fromPoint: { x: x - half, y: y }, toPoint: { x: x + half, y: y } }); });
+        if (edge) { setSelection([], [edge.id]); }
+        return edge;
     }
 
     // ── レイヤーへ移す（spec 20261207-1141-canvas-layers D3 — 右クリック・浮くパネル）──
@@ -91307,6 +91330,40 @@ if (typeof module !== 'undefined' && module.exports) {
         };
     }
 
+    /**
+     * ツールバーの「付箋」「テキスト」「四角」「丸」「ひし形」「フレーム」もドラッグで置ける（2026-12-16 ユーザー依頼 — 図形の一覧の見本と同じ道:
+     * 押して PALETTE_DRAG_THRESHOLD 動いたら見本の枠を出し、落とした所を真ん中にして置く。押しただけは今までどおり click で画面の真ん中に）。
+     * ボタン → 置くもの（type・props — click と同じ: onToolbarClick）。ほかのボタンは null
+     */
+    function toolbarDragItem(b) {
+        var a = b && b.getAttribute('data-canvas-action');
+        if (a === 'add-sticky') { return { type: 'sticky', props: {} }; }
+        if (a === 'add-text') { return { type: 'text', props: {} }; }
+        if (a === 'add-shape') { return { type: 'shape', props: { shape: b.getAttribute('data-shape') || 'rect' } }; }
+        if (a === 'add-frame') { return { type: 'frame', props: { text: msg('canvasFrameDefaultName', 'Frame') } }; }
+        return null;
+    }
+
+    function onToolbarPointerDown(e) {
+        if (!S || e.button !== 0 || S.readOnly) { return; }
+        var b = e.target && e.target.closest ? e.target.closest('[data-canvas-action]') : null;
+        var item = b && !b.disabled && S.dom.toolbar.contains(b) ? toolbarDragItem(b) : null;
+        if (!item) { return; }
+        endPaletteDrag();   // 前のドラッグが離されずに終わっていたら見本を残さない
+        S.paletteDrag = { item: item, sx: e.clientX, sy: e.clientY, moved: false, ghost: null, canceled: false };
+    }
+
+    /** ツールバーのボタンから落とした: world を真ん中にして置いて選ぶ（click と同じ — 付箋・テキストはそのまま文字の入力。線を引くモードはやめる） */
+    function placeToolbarItem(item, world) {
+        if (S.editing) { commitEdit(); }
+        setLineMode(false);
+        var props = {};
+        Object.keys(item.props).forEach(function (k) { props[k] = item.props[k]; });
+        var it = placeNewItem(item.type, props, world);
+        if (it && (item.type === 'sticky' || item.type === 'text')) { startEdit(it.id); return; }
+        S.dom.root.focus({ preventScroll: true });
+    }
+
     /** ドラッグの途中の Esc: 置かずにやめる（離すまで覚えておき、離した後の click も「置く」にしない — onPaletteDragUp） */
     function cancelPaletteDrag() {
         var d = S && S.paletteDrag;
@@ -91323,7 +91380,7 @@ if (typeof module !== 'undefined' && module.exports) {
         if (!d.moved) {
             if (Math.abs(e.clientX - d.sx) < PALETTE_DRAG_THRESHOLD && Math.abs(e.clientY - d.sy) < PALETTE_DRAG_THRESHOLD) { return; }
             d.moved = true;
-            var size = d.icon !== null && d.icon !== undefined ? iconItemSize(d.icon) : M.defaultSize('shape', { shape: d.shape });
+            var size = d.item ? M.defaultSize(d.item.type, d.item.props) : d.icon !== null && d.icon !== undefined ? iconItemSize(d.icon) : M.defaultSize('shape', { shape: d.shape });
             d.ghost = el('div', 'canvas-shape-ghost');
             d.ghost.style.width = Math.round(size.w * S.view.scale) + 'px';
             d.ghost.style.height = Math.round(size.h * S.view.scale) + 'px';
@@ -91339,11 +91396,13 @@ if (typeof module !== 'undefined' && module.exports) {
         var d = S && S.paletteDrag;
         if (!d) { return; }
         endPaletteDrag();
-        if (!d.moved && !d.canceled) { return; }   // クリック — click で置く（onShapesPanelClick）
-        // 離した後の click（見本の上で離したとき）を「置く」にしない
-        S.suppressShapeClick = true;
-        setTimeout(function () { if (S) { S.suppressShapeClick = false; } }, 0);
+        if (!d.moved && !d.canceled) { return; }   // クリック — click で置く（onShapesPanelClick・onToolbarClick）
+        // 離した後の click（見本・ツールバーのボタンの上で離したとき）を「置く」にしない
+        var flag = d.item ? 'suppressToolbarClick' : 'suppressShapeClick';
+        S[flag] = true;
+        setTimeout(function () { if (S) { S[flag] = false; } }, 0);
         if (d.canceled || e.type !== 'pointerup' || !inCanvasArea(e.clientX, e.clientY)) { return; }
+        if (d.item) { placeToolbarItem(d.item, toWorld(e.clientX, e.clientY)); return; }
         if (d.icon !== null && d.icon !== undefined) { chooseIcon(d.icon, toWorld(e.clientX, e.clientY)); }
         else { chooseShape(d.shape, toWorld(e.clientX, e.clientY)); }
         S.dom.root.focus({ preventScroll: true });
@@ -93063,6 +93122,7 @@ if (typeof module !== 'undefined' && module.exports) {
     // ── ツールバー ──
 
     function onToolbarClick(e) {
+        if (S.suppressToolbarClick) { S.suppressToolbarClick = false; return; }   // ボタンからドラッグして、ボタンの上で離した（onPaletteDragUp）
         var swatch = e.target.closest && e.target.closest('.canvas-color-swatch');
         if (swatch) {
             setColor(swatch.getAttribute('data-color'));
@@ -93519,8 +93579,9 @@ if (typeof module !== 'undefined' && module.exports) {
             // spec 20261207-1142-canvas-shapes-uml D2（どれもファイルには入れない）
             shapesOpen: false,   // 左の図形の一覧を開いているか（setShapesPanelOpen）
             shapePick: null,     // つなぐ候補の「図形…」で形を選んでいる { target, opened }（startShapePick）
-            paletteDrag: null,   // 図形の一覧の見本のドラッグ { shape, sx, sy, moved, ghost }（onShapesPanelPointerDown）
+            paletteDrag: null,   // 図形の一覧の見本・ツールバーのボタンのドラッグ { shape | icon | item, sx, sy, moved, ghost }（onShapesPanelPointerDown・onToolbarPointerDown）
             suppressShapeClick: false,   // 見本のドラッグを離した直後の click を「置く」にしない
+            suppressToolbarClick: false,   // ツールバーのボタンのドラッグを離した直後の click を「置く」にしない（2026-12-16）
             shapeRoving: null,   // 図形の一覧の Tab の止まる見本の印（setShapeRoving — 形の値・'icon:' + アイコンの番号）
             // spec 20261207-1143-canvas-icon-libraries D4（どれもファイルには入れない）
             paletteTab: 'shapes',   // 図形の一覧のタブ（'shapes' | 'icons' — setPaletteTab）
@@ -93578,6 +93639,7 @@ if (typeof module !== 'undefined' && module.exports) {
         // root は overflow: hidden でもスクロールはできる（変換中の文字・カーソルを見せようとしたブラウザが動かす）— いつも 0 に戻す
         on(S.dom.root, 'scroll', function () { if (S && (S.dom.root.scrollTop || S.dom.root.scrollLeft)) { S.dom.root.scrollTop = 0; S.dom.root.scrollLeft = 0; } });
         on(S.dom.toolbar, 'click', onToolbarClick);
+        on(S.dom.toolbar, 'pointerdown', onToolbarPointerDown);   // 付箋・テキスト・四角・丸・ひし形・フレームのドラッグ（2026-12-16）
         // spec 20261213-2155-canvas-export-whole D1: 「書き出し」のボタンは Enter・Space・↓ でメニューを開く（canvas の受け口より先 — onExportButtonKey）。
         // Space の keyup の既定（ボタンの click）は止める — keydown で開いたメニューを keyup の click で閉じない
         on(S.dom.exportBtn, 'keydown', onExportButtonKey);
