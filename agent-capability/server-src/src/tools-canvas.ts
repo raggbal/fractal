@@ -24,7 +24,7 @@ import canvasModelCjs from '../../../src/shared/canvas-model.js';
 import paletteCjs from '../../../src/shared/notes-color-palette.js';
 // @ts-ignore — CJS（webview と共用）。In-App リンク（fractal://）の作り方・読み方
 import inAppLinkCjs from '../../../src/shared/inapp-link-utils.js';
-import { resolveCanvasPastePaths, listCanvasLinkCandidates, imageNaturalSize, noteCanvasPasteTarget } from '../../../src/shared/notes-canvas-host';
+import { resolveCanvasPastePaths, listCanvasLinkCandidates, imageNaturalSize, noteCanvasPasteTarget, readCanvasExportImages } from '../../../src/shared/notes-canvas-host';
 import type { CanvasPathLink, CanvasPasteImageTarget } from '../../../src/shared/notes-canvas-host';
 import { buildCanvasSubpageLink, createAttachedCanvasFileAt, createCanvasForMd } from '../../../src/shared/canvas-attachment';
 import { resolveFilesDir, resolveImagesDir, resolveMdFilesDir, resolveMdImagesDir } from '../../../src/shared/flat-layout';
@@ -35,6 +35,7 @@ import { MatchMode, loadOut, resolveNodeRef, saveOut } from './outdoc';
 import { findMdOwner, readStructure, resolveTreeItem } from './notes';
 import { MdPosition, insertBlock } from './md';
 import { WriteCtx, runWrite } from './runtime';
+import { iconDominantColor } from './canvas-png';
 import { finish, noteRootOfNotesDir, openFm, treePlacement } from './tools-write';
 
 type Json = Record<string, unknown>;
@@ -997,9 +998,10 @@ class CanvasOps {
 
     /**
      * icon-to-frame — 画面のアイコンの「フレームにする」（canvas.js finishIconFrames）と同じ正典 iconsToFrames: 手前のアイコンから順に iconToFrame
-     * （直角・実線・400 × 300・角のアイコン・同じ id・そのレイヤーの一番奥）。色は color — 画面は画像のいちばん多い色（webview が画像を描いて画素を
-     * 数える — CanvasRender.imageDominantColor）。MCP は画像を描けない（SVG を画素にする道具を持たない）ので同じ色は求めず、渡さなければ既定の色
-     * （画面で色が取れなかったときと同じ）。同じ色にするなら color を渡す（skill の説明）
+     * （直角・実線・400 × 300・角のアイコン・同じ id・そのレイヤーの一番奥）。色は color を渡せばそれ、渡さなければ画面と同じくアイコンの画像の
+     * いちばん多い色（2026-12-17: 前は MCP では求めず既定の色だった — fractal_diagram のアイコンフレームと同じ、正典 readCanvasExportImages で note の中の
+     * 画像だけを読み、resvg で画素にして正典 dominantColorOfPixels で数える: canvas-png の iconDominantColor）。読めない・色が取れなければ既定の色
+     * （画面で色が取れなかったときと同じ）
      */
     private async iconToFrame(op: CanvasOp, i: number): Promise<void> {
         const ids = this.itemIds(op.ids, 'ids');
@@ -1008,8 +1010,30 @@ class CanvasOps {
             if (!CM.isIconImage(CM.findItem(this.doc, id))) { throw new ToolError('INVALID', `「${id}」はアイコン（アイコン集から置いた・名前つきの画像）ではありません`); }
         }
         const color = op.color !== undefined ? this.color(op.color, 'color') : null;
-        const done: string[] = this.step(() => CM.iconsToFrames(this.doc, ids, () => color), i);
+        const colors = color ? null : await this.iconColors(ids);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const done: string[] = this.step(() => CM.iconsToFrames(this.doc, ids, (it: any) => color || (colors && colors.get(String(it.src))) || null), i);
         this.results.push({ op: 'icon-to-frame', index: i, items: done });
+    }
+
+    /**
+     * アイコンの画像（item.src）ごとのいちばん多い色（画面の「フレームにする」と同じ数え方）。読むのは本物の note の中の画像だけ（dryRun でも — 読むだけ。
+     * 正典 readCanvasExportImages: `..`・絶対パス・symlink で外へ出る src は読まない・大きさの上限つき）
+     */
+    private async iconColors(ids: string[]): Promise<Map<string, string>> {
+        const out = new Map<string, string>();
+        const srcs = Array.from(new Set(ids.map((id) => CM.findItem(this.doc, id)).filter((it) => it && typeof it.src === 'string').map((it) => String(it.src))));
+        if (!srcs.length) { return out; }
+        const real = (p: string) => path.join(this.env.realRoot, path.relative(this.env.root, p));
+        const noteDir = this.env.realRoot;
+        const read = await readCanvasExportImages(real(this.env.canvasPath), [noteDir, resolveMdImagesDir(noteDir)], srcs);
+        for (const r of read) {
+            const m = r.dataUrl ? /^data:image\/(svg\+xml|png);base64,(.*)$/i.exec(r.dataUrl) : null;
+            if (!m) { continue; }
+            const hex = await iconDominantColor(Buffer.from(m[2], 'base64'), m[1].toLowerCase() === 'png' ? 'png' : 'svg');
+            if (hex) { out.set(r.src, hex); }
+        }
+        return out;
     }
 
     // ── 揃える・等間隔（2026-12-15 — 画面の複数を選んだときの浮くパネルと同じ正典 alignItems / distributeItems。1 回の 1 歩 — 画面の change と同じ

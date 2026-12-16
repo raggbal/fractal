@@ -943,8 +943,16 @@ test.describe('MCW-AC-1 画面の操作の手順は正典の関数 1 つ — 画
         expect((await mcpDoc([{ op: 'add-layer' }], bare)).layers.map((l: any) => l.name)).toEqual(['Layer 1', 'Layer 2']);
     });
 
-    test('MCW-AC-1: アイコンをフレームに（浮くパネル — 正典 iconsToFrames。画面はアイコンの画像のいちばん多い色）= fractal_canvas の icon-to-frame（その色を color に渡す・色が取れないときは渡さない — MCP は画像を描けないので色は求めない）', async ({ page }) => {
-        const GREEN = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#2e7d32"/></svg>').toString('base64');
+    test('MCW-AC-1: アイコンをフレームに（浮くパネル — 正典 iconsToFrames。画面はアイコンの画像のいちばん多い色）= fractal_canvas の icon-to-frame（color を省けば画面と同じくその画像のいちばん多い色 — 2026-12-17。読めない画像は既定の色・color を渡せばその色）', async ({ page }) => {
+        const GREEN_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#2e7d32"/></svg>';
+        const GREEN = 'data:image/svg+xml;base64,' + Buffer.from(GREEN_SVG).toString('base64');
+        /** 画像を中身（null = 無い）にした note で fractal_canvas の ops */
+        const mcpWithImage = async (ops: any[], svg: string | null) => {
+            const f = mkNote('ui-cmp-icon');
+            if (svg === null) { fs.rmSync(path.join(f.dir, 'images', 'ec2.svg')); } else { put(path.join(f.dir, 'images', 'ec2.svg'), svg); }
+            await ok('fractal_canvas', { path: f.canvasPath, ops });
+            return readJson(f.canvasPath);
+        };
         for (const stub of [GREEN, null]) {
             await openUi(page);
             await page.evaluate((u) => (window as any).__testApi.setExportImageStubs(u ? { 'images/ec2.svg': u } : {}), stub);
@@ -955,9 +963,20 @@ test.describe('MCW-AC-1 画面の操作の手順は正典の関数 1 つ — 画
             const ui = await uiDoc(page);
             const fr = ui.items.find((x: any) => x.id === 'icon');
             if (stub) { expect(fr.color).toBe('#2e7d32'); } else { expect(fr.color).toBeUndefined(); }
-            expect(norm(await mcpDoc([{ op: 'icon-to-frame', ids: ['icon'], ...(fr.color ? { color: fr.color } : {}) }]))).toEqual(norm(ui));
+            // 同じ画像（画面が読めた中身 / 読めない）なら、color を渡さなくても同じ中身
+            expect(norm(await mcpWithImage([{ op: 'icon-to-frame', ids: ['icon'] }], stub ? GREEN_SVG : null))).toEqual(norm(ui));
             await expectUiCalled(page, ['iconsToFrames']);
         }
+        // color を渡せばその色（画像の色より先）
+        const given = (await mcpWithImage([{ op: 'icon-to-frame', ids: ['icon'], color: 'violet' }], GREEN_SVG)).items.find((x: any) => x.id === 'icon');
+        expect(given.color).toBe('violet');
+        // note の外を指す src は読まない（既定の色）
+        const outside = mkNote('ui-cmp-icon-out', fixtureText().replace('"images/ec2.svg"', '"../outside.svg"'));
+        put(path.join(path.dirname(outside.dir), 'outside.svg'), GREEN_SVG);
+        await ok('fractal_canvas', { path: outside.canvasPath, ops: [{ op: 'icon-to-frame', ids: ['icon'] }] });
+        const outFr = readJson(outside.canvasPath).items.find((x: any) => x.id === 'icon');
+        expect(outFr.type).toBe('frame');
+        expect(outFr.color).toBeUndefined();
     });
 
     test('MCW-AC-1: 画像の大きさ — 画面が画像のファイルのパスを貼って元の大きさから決める（正典 imageItemSize）のと、fractal_canvas の place がファイルの頭から読む大きさ（imageNaturalSize）が同じ中身（PNG・JPEG の Exif の向き・GIF・WebP・SVG）', async ({ page }) => {
