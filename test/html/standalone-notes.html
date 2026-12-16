@@ -85012,8 +85012,8 @@ if (typeof module !== 'undefined' && module.exports) {
 //     線にならないもの（揺れの短い線・item から自分の中の点へ — degenerateLine）・ミニマップの上 / viewport の外で離したもの
 //     （inCanvasArea）は引かない。モードの間は端の丸を出さない（前の線の端から続けて引ける）
 //   - 線を 1 本選ぶと両端に丸（CanvasRender.renderSelectionOverlay）。丸のドラッグで付け直し（item の上で離す）・引きはがし
-//     （何も無い所で離す）— 1 回の undo（D5）。押した所から画面で EDGE_END_DRAG_THRESHOLD 離れるまでは変えない・元の item の
-//     すぐ外で離したら付いたまま・もう片方の端の item の上では変えない（edgeEndPreview）。点の端を持つ線は線ごとドラッグ・
+//     （何も無い所で離す）— 1 回の undo（D5）。押した所から画面で EDGE_END_DRAG_THRESHOLD 動くまでは変えない（動き始めたら端は押した所から
+//     動いた分だけ — 少しだけずらせる: 2026-12-17）・元の item のすぐ外で離したら付いたまま・もう片方の端の item の上では変えない（edgeEndPreview）。点の端を持つ線は線ごとドラッグ・
 //     矢印キーで動かせ、範囲選択で全体が入ると選ぶ
 //   - 線の形（直線・折れ線・曲線）は浮くパネルと右クリックで選ぶ（D6）
 // 線を線につなぐ（spec 20261211-1333-canvas-line-to-line — 形・決め直しは正典 CanvasModel の「── 線に付く端 ──」）:
@@ -85089,10 +85089,11 @@ if (typeof module !== 'undefined' && module.exports) {
      */
     var SHIFT_DRAG_THRESHOLD = 8;
     /**
-     * spec 20261207-1140-canvas-lines D5: 端の丸は、押した所（と元の端）から画面でこれだけ離れて初めて付け直し・引きはがしにする
-     * （丸は item の縁の上にあり、押しただけの揺れ・item を動かそうと掴んだ手元で付き方を変えない）
+     * spec 20261207-1140-canvas-lines D5: 端の丸は、押した所から画面でこれだけ動いて初めてドラッグにする（押しただけの揺れで付き方を変えない）。
+     * 動き始めたら、端は押した所から動いた分だけ動く（edgeEndPreview — 2026-12-17 ユーザー指摘: 前は 8px 動くまで変えず、超えたらポインタの所へ
+     * 飛んだので、付いた所を少しだけずらせなかった）
      */
-    var EDGE_END_DRAG_THRESHOLD = 8;
+    var EDGE_END_DRAG_THRESHOLD = 3;
     /** D5: 端の丸を、元の端が付いていた item の箱のすぐ外（画面でこれだけ以内）で離したら、その item に付けたまま（縁に丸めた割合） */
     var EDGE_END_STICK = 8;
     /**
@@ -92145,9 +92146,9 @@ if (typeof module !== 'undefined' && module.exports) {
 
     /**
      * 端の丸のドラッグ（D5）: 今の点 (cx, cy) で離したときの線を、doc を変えずに写しで作る（離すまでの見た目・離したときの付け替え）。
-     * 次のときは変えない（change: false — 元の端のまま）: viewport の外・ミニマップの上（inCanvasArea）・押した所か元の端から画面で
-     * EDGE_END_DRAG_THRESHOLD 未満（押しただけの揺れ — 丸は item の縁の上にある）・線にならない（もう片方の端の item の上・その箱の中の
-     * 点・短すぎる — degenerateLine）。元の端が付いていた item のすぐ外で離したら、その item に付いたまま（lineEndAt の stickId）。
+     * 端は押した所から動いた分だけ動く（丸のどこを押したかのずれを持ち越す — 2026-12-17 ユーザー指摘: 前は押した所・元の端から 8px 離れるまで
+     * 変えず、超えるとポインタの所へ飛んだ）。次のときは変えない（change: false — 元の端のまま）: 押した所へ戻した・viewport の外・ミニマップの上
+     * （inCanvasArea）・線にならない（もう片方の端の item の上・その箱の中の点・短すぎる — degenerateLine）。元の端が付いていた item のすぐ外で離したら、その item に付いたまま（lineEndAt の stickId）。
      * shift（spec 20261208-1204-canvas-shift-straighten D3）: もう片方の端の基準の点（手動の線は隣の曲がり点 — 見えている端の区間の向こう: 正典
      * edgeEndNeighbor・spec 20261211-1925-canvas-line-bend-points D3）から見た角度を 0°・45°・90°… に吸い付けた点で離したのと同じ（押しただけの
      * 揺れはポインタのままで見る）。
@@ -92160,12 +92161,14 @@ if (typeof module !== 'undefined' && module.exports) {
         var e = M.findEdge(S.doc, d.id);
         if (!e) { return null; }
         var keep = { doc: S.doc, end: null, change: false };
-        var near = function (px, py, x, y) { return Math.sqrt((px - x) * (px - x) + (py - y) * (py - y)) < EDGE_END_DRAG_THRESHOLD; };
-        if (near(cx, cy, d.sx, d.sy)) { return keep; }
+        var mdx = cx - d.sx, mdy = cy - d.sy;
+        if (Math.abs(mdx) < 0.5 && Math.abs(mdy) < 0.5) { return keep; }   // 押した所へ戻した
+        cx = d.ex + mdx;
+        cy = d.ey + mdy;
         var ref = shift ? M.edgeEndNeighbor(S.doc, e, d.which) : null;
         var at = shift ? snapAngleWorld(ref, toWorld(cx, cy)) : null;
         if (at) { var ac = toClient(at); cx = ac.x; cy = ac.y; }
-        if (!inCanvasArea(cx, cy) || near(cx, cy, d.ex, d.ey)) { return keep; }
+        if (!inCanvasArea(cx, cy)) { return keep; }
         var idOf = function (w) { var v = e[w]; return M.isPointEnd(e, w) || v === undefined || v === null || v === '' ? null : String(v); };
         var end = lineEndAt(cx, cy, idOf(d.which === 'from' ? 'to' : 'from'), idOf(d.which), at,
             { alt: !!alt, exclude: d.exclude, ray: at ? { ref: ref } : null, cache: d.snap });
