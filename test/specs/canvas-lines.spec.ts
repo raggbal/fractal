@@ -424,16 +424,46 @@ test.describe('canvas の線（spec 20261207-1140-canvas-lines）', () => {
         await expect(handles(page)).toHaveCount(0);
     });
 
-    test('LN-AC-4: 端の丸を押して少し（画面で 8px 未満）ずらして離しても・元の端へ戻して離しても線は変わらない（付け替わらない・外れない・保存もしない）。元の item のすぐ外で離すと付いたまま（縁の割合）、離れると外れる。もう片方の端のフレームの中（item ではない所）で離しても変えない', async ({ page }) => {
+    test('LN-AC-4（2026-12-17 ユーザー指摘）: 付いた端を少しだけずらせる — 丸のどこを押しても、動き始めたら端はポインタと同じだけ動く（動かし始めに押した所へ飛ばない）。離すとその所に付く（1 回の undo）', async ({ page }) => {
+        await setup(page, canvasOf([shape('a', 100, 100), shape('b', 500, 140)], [{ id: 'e', from: 'a', to: 'b', fromAnchor: { x: 1, y: 0.6 }, toAnchor: { x: 0, y: 0.6 } }]));
+        await clickEdge(page, 'e');
+        await expect(handles(page)).toHaveCount(2);
+        const start = (await pathPoints(page, 'e'))[0];
+        const hb = (await handleOf(page, 'from').boundingBox())!;
+        // 丸の中心より 4px 下を押して、1px ずつ上へ
+        const px = hb.x + hb.width / 2, py = hb.y + hb.height / 2 + 4;
+        await page.mouse.move(px, py);
+        await page.mouse.down();
+        const ys: number[] = [];
+        for (let i = 1; i <= 10; i++) {
+            await page.mouse.move(px, py - i);
+            ys.push(Math.round((await pathPoints(page, 'e'))[0].y));
+        }
+        // 3px までは押しただけの揺れ（変えない）。そこからは端が押した所から動いた分だけ（1px ずつ — 飛ばない）
+        expect(ys).toEqual([start.y, start.y, start.y - 3, start.y - 4, start.y - 5, start.y - 6, start.y - 7, start.y - 8, start.y - 9, start.y - 10]);
+        // 少し戻して（7px 上）離す: そこに付く
+        await page.mouse.move(px, py - 7);
+        await page.mouse.up();
+        await expect.poll(async () => Math.round((await pathPoints(page, 'e'))[0].y)).toBe(start.y - 7);
+        const e = await edgeOf(page, 'e');
+        expect(e.from).toBe('a');
+        expect(e.fromAnchor.x).toBe(1);
+        expect(Math.round(100 + e.fromAnchor.y * 100)).toBe(start.y - 7);
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => (await edgeOf(page, 'e')).fromAnchor).toMatchObject({ x: 1, y: 0.6 });
+    });
+
+    test('LN-AC-4: 端の丸を押して少し（画面で 3px 未満）揺らして離しても・押した所へ戻して離しても線は変わらない（付け替わらない・外れない・保存もしない）。元の item のすぐ外で離すと付いたまま（縁の割合）、離れると外れる。もう片方の端のフレームの中（item ではない所）で離しても変えない', async ({ page }) => {
         await setup(page, canvasOf([shape('a', 100, 100), shape('b', 500, 100)], [{ id: 'e', from: 'a', to: 'b' }]));
         const ORIG = { id: 'e', from: 'a', to: 'b' };
         const saves = () => page.evaluate(() => (window as any).__testApi.saves.length);
         await clickEdge(page, 'e');
         await expect(handles(page)).toHaveCount(2);
-        // 丸は b の左の縁の上（半分が箱の外・半分が中）。外側の半分を押して左へ・内側の半分を押して右へ、3〜7px だけ動かして離す
+        // 丸は b の左の縁の上（半分が箱の外・半分が中）。外側の半分・内側の半分を押して、3px 未満だけ揺らして離す（2026-12-17: 前は 8px 未満 —
+        // 動き始めたら端は押した所から動いた分だけ動くので、少しだけずらせる: 下の「少しだけずらす」）
         const hb = (await handleOf(page, 'to').boundingBox())!;
         const hc = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
-        for (const [ox, dx, dy] of [[-3, -3, 0], [-4, -7, 1], [3, 4, 0], [2, 6, -2], [0, -5, 4]]) {
+        for (const [ox, dx, dy] of [[-3, -2, 0], [-4, -1, 1], [3, 2, 0], [2, 1, -2], [0, -1, 2]]) {
             await page.mouse.move(hc.x + ox, hc.y);
             await page.mouse.down();
             await page.mouse.move(hc.x + ox + dx, hc.y + dy, { steps: 3 });
@@ -443,12 +473,12 @@ test.describe('canvas の線（spec 20261207-1140-canvas-lines）', () => {
         expect(await edgeOf(page, 'e')).toEqual(ORIG);
         expect(await saves()).toBe(0);
         expect(await selection(page)).toEqual({ items: [], edges: ['e'] });
-        // 大きく動かしても（形は付いてくる）、元の端へ戻して離せば変えない
+        // 大きく動かしても（形は付いてくる）、押した所へ戻して離せば変えない
         await page.mouse.move(hc.x, hc.y);
         await page.mouse.down();
         await page.mouse.move(hc.x - 120, hc.y + 200, { steps: 6 });
         expect((await pathPoints(page, 'e')).slice(-1)[0]).not.toEqual({ x: 500, y: 150 });
-        await page.mouse.move(hc.x + 2, hc.y - 2, { steps: 6 });
+        await page.mouse.move(hc.x, hc.y, { steps: 6 });
         await page.mouse.up();
         await page.waitForTimeout(400);
         expect(await edgeOf(page, 'e')).toEqual(ORIG);
