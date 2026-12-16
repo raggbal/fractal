@@ -3213,16 +3213,42 @@ class EditorInstance {
             return { tag: 'blockquote', html: parseInline(quoteMatch[1]), consumed: true };
         }
 
-        // Code block start (3+ backticks or tildes)
-        const codeBlockMatch = text.match(REGEX.codeBlock);
-        if (codeBlockMatch) {
-            const fenceLen = codeBlockMatch[1].length;
-            const fenceChar = codeBlockMatch[1][0];
-            return { tag: 'pre', html: '', codeBlock: true, lang: (codeBlockMatch[2] || '').trim(), consumed: true, fenceLength: fenceLen, fenceChar: fenceChar };
+        // Code block start (3+ backticks or tildes) — 正典の開きの決まり（` の列の後ろに ` がある行は段落 — 2026-12-17）
+        const codeBlockOpen = mdCodeFenceOpen(text);
+        if (codeBlockOpen) {
+            return { tag: 'pre', html: '', codeBlock: true, lang: codeBlockOpen.info.trim(), consumed: true, fenceLength: codeBlockOpen.length, fenceChar: codeBlockOpen.char };
         }
 
         // Regular paragraph
         return { tag: 'p', html: parseInline(text), consumed: false };
+    }
+
+    // 囲みのコードの開き・閉じの行（正典 MarkdownLinkParser — host の目次・H1・MCP の見出しも同じ決まりで読む。2026-12-17）。
+    // 正典が無い所（読み込みの失敗）は前の決まり（行の頭の ``` / ~~~ は全部開き）
+    function mdCodeFenceOpen(line) {
+        if (typeof MarkdownLinkParser !== 'undefined' && MarkdownLinkParser.codeFenceOpen) {
+            return MarkdownLinkParser.codeFenceOpen(line);
+        }
+        const m = /^(`{3,}|~{3,})(.*)$/.exec(line);
+        return m ? { char: m[1].charAt(0), length: m[1].length, info: m[2], indent: 0 } : null;
+    }
+    function mdIsCodeFenceClose(line, fenceChar, fenceLength) {
+        if (typeof MarkdownLinkParser !== 'undefined' && MarkdownLinkParser.isCodeFenceClose) {
+            return MarkdownLinkParser.isCodeFenceClose(line, { char: fenceChar, length: fenceLength });
+        }
+        const m = /^(`{3,}|~{3,})\s*$/.exec(line);
+        return !!m && m[1].charAt(0) === fenceChar && m[1].length >= fenceLength;
+    }
+    // 行ごとに、囲みのコードの行（開き・中・閉じ）か（目次など md から見出しを読む所 — 正典 codeFenceLineFlags）
+    function mdCodeFenceLineFlags(lines) {
+        if (typeof MarkdownLinkParser !== 'undefined' && MarkdownLinkParser.codeFenceLineFlags) {
+            return MarkdownLinkParser.codeFenceLineFlags(lines);
+        }
+        let inCode = false;
+        return lines.map(function (l) {
+            if (l.startsWith('```')) { inCode = !inCode; return true; }
+            return inCode;
+        });
     }
 
     // 属性の値に入れる文字（escape 済み — & < > は済んでいる）の " を &quot; にする。前は " で属性が切れていた（2026-12-16）
@@ -3244,6 +3270,7 @@ class EditorInstance {
         // 正典 MarkdownLinkParser.inlineMarkdownToText と同じ）
         text = String(text).replace(/\x00/g, '');
         if (!text) return '';
+        const sourceText = text;   // 書き出しと突き合わせる元の md（太字・斜体の組み方を選ぶとき — 下）
 
         // Use placeholders to protect content from further processing
         const placeholders = [];
@@ -3383,24 +3410,20 @@ class EditorInstance {
         }
         
         // Now process inline formatting (bold, italic, etc.)
-        // Bold + Italic
-        html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
-        // Only match ___ when not surrounded by word characters (to avoid matching in filenames)
-        html = html.replace(/(^|[^\w])___([^_]+)___([^\w]|$)/g, '$1<strong><em>$2</em></strong>$3');
-        
-        // Bold
-        html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-        // Only match __ when not surrounded by word characters
-        html = html.replace(/(^|[^\w])__([^_]+)__([^\w]|$)/g, '$1<strong>$2</strong>$3');
-        
-        // Italic
-        html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-        // Only match _ when not surrounded by word characters (to avoid matching in filenames like file_name_test.png)
-        html = html.replace(/(^|[^\w])_([^_]+)_([^\w]|$)/g, '$1<em>$2</em>$3');
-        
-        // Strikethrough
-        html = html.replace(/~~(.+?)~~/g, '<del>$1</del>');
-        
+        // 太字・斜体・取り消し線（正規表現の順 — 前からの読み取り）。_ の印で書いたものは data-md-underscore を付ける（書き出しが _ のまま
+        // 書く — 前は `_x_` を `*x*` に書き換えていた。属性の名前・値に _ を入れない — あとの _ の正規表現が属性の中を拾わないように）
+        const emphasisSource = html;
+        html = mdEmphasisRegexPasses(emphasisSource);
+        // 1 行に *** がある行は、正規表現の読み取りが印を取り違えることがある（***x**y* — 斜体の中の太字が同じ所で始まる・*** が 2 つ）。
+        // そのときは CommonMark の組み方（editor-utils.js emphasizeAsteriskRuns）でも読み、書き出し（保存と同じ）が元の md に戻るほうを使う。
+        // 前の読み取りで元に戻る行・どちらでも戻らない行は前の読み取りのまま（今のファイルの読み方を変えない）。画面の文字（どの印が文字の
+        // まま残るか）が同じときだけ選ぶ — 見出しの文字の正典 headingText（前の読み取りの文字）と同じ文字のまま（2026-12-17）
+        let emphasisAlt = null;
+        if (/\*{3,}/.test(emphasisSource) && typeof window.__editorUtils.emphasizeAsteriskRuns === 'function') {
+            const alt = mdUnderscoreAndStrikePasses(window.__editorUtils.emphasizeAsteriskRuns(emphasisSource));
+            if (alt !== html && mdStripEmphasisTags(alt) === mdStripEmphasisTags(html)) { emphasisAlt = alt; }
+        }
+
         // Restore placeholders with actual HTML
         // 印は入れ子になる（リンクの文字の中のコード）ので、印が無くなるまで繰り返して戻す。前は前から 1 回ずつ戻し、
         // リンクの文字の中のコードの印が戻らず「CODE0」と出て、保存にもそのまま書いていた。
@@ -3409,21 +3432,88 @@ class EditorInstance {
         const placeholderHtml = Object.create(null);
         for (const p of placeholders) { placeholderHtml[p.placeholder] = p.html; }
         const PLACEHOLDER_RE = /\x00(?:CODE|IMG|LINK)\d+\x00/g;
-        for (let pass = 0; pass < 4 && html.search(PLACEHOLDER_RE) !== -1; pass++) {
-            html = html.replace(PLACEHOLDER_RE, function (m) { return m in placeholderHtml ? placeholderHtml[m] : m; });
+        const finish = function (h) {
+            for (let pass = 0; pass < 4 && h.search(PLACEHOLDER_RE) !== -1; pass++) {
+                h = h.replace(PLACEHOLDER_RE, function (m) { return m in placeholderHtml ? placeholderHtml[m] : m; });
+            }
+            // sprint 20260724-160000 (TASK-07): 色 placeholder を最後に global 一括復元する。
+            // code/link/img/bold の復元後に行うことで、link/img HTML の中にネストした色 token も解決される
+            // （\x00COLOR<idx>\x00 は escape/regex で変化しないので安全に一括 replace できる）。
+            if (colorPlaceholders.length) {
+                h = h.replace(/\x00COLOR(\d+)\x00/g, function (_, i) {
+                    var rep = colorPlaceholders[parseInt(i, 10)];
+                    return rep !== undefined ? rep : '';
+                });
+            }
+            return h;
+        };
+        html = finish(html);
+        if (emphasisAlt !== null) {
+            const altHtml = finish(emphasisAlt);
+            // 選んだ組み方は md の行ごとに覚える（同じ行の 2 回目 — 保存の確かめの読み直しなど — は書き出しを回さない）
+            const choiceKey = (_subpageSerializeEnabled !== false ? '1' : '0') + sourceText;
+            if (!_mdEmphasisChoice) { _mdEmphasisChoice = new Map(); }
+            let useAlt = _mdEmphasisChoice.get(choiceKey);
+            if (useAlt === undefined) {
+                useAlt = !mdInlineHtmlWritesBack(html, sourceText) && mdInlineHtmlWritesBack(altHtml, sourceText);
+                if (_mdEmphasisChoice.size >= 2000) { _mdEmphasisChoice.clear(); }
+                _mdEmphasisChoice.set(choiceKey, useAlt);
+            }
+            if (useAlt) { html = altHtml; }
         }
-
-        // sprint 20260724-160000 (TASK-07): 色 placeholder を最後に global 一括復元する。
-        // code/link/img/bold の復元後に行うことで、link/img HTML の中にネストした色 token も解決される
-        // （\x00COLOR<idx>\x00 は escape/regex で変化しないので安全に一括 replace できる）。
-        if (colorPlaceholders.length) {
-            html = html.replace(/\x00COLOR(\d+)\x00/g, function (_, i) {
-                var rep = colorPlaceholders[parseInt(i, 10)];
-                return rep !== undefined ? rep : '';
-            });
-        }
-
         return html;
+    }
+    // var: init() の読み取り（この行より前）でも使えるように
+    var _mdEmphasisChoice = null;
+
+    // 太字・斜体・取り消し線の正規表現の読み取り（前からの読み取り — *** → ___ → ** → __ → * → _ → ~~ の順）。
+    // _ の印の要素には data-md-underscore を付ける（書き出しが _ のまま書く）
+    function mdEmphasisRegexPasses(html) {
+        // Bold + Italic
+        html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+        // Only match ___ when not surrounded by word characters (to avoid matching in filenames)
+        html = html.replace(/(^|[^\w])___([^_]+)___([^\w]|$)/g, '$1<strong data-md-underscore=""><em data-md-underscore="">$2</em></strong>$3');
+        // Bold
+        html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+        // Only match __ when not surrounded by word characters
+        html = html.replace(/(^|[^\w])__([^_]+)__([^\w]|$)/g, '$1<strong data-md-underscore="">$2</strong>$3');
+        // Italic
+        html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
+        // Only match _ when not surrounded by word characters (to avoid matching in filenames like file_name_test.png)
+        html = html.replace(/(^|[^\w])_([^_]+)_([^\w]|$)/g, '$1<em data-md-underscore="">$2</em>$3');
+        // Strikethrough
+        html = html.replace(/~~(.+?)~~/g, '<del>$1</del>');
+        return html;
+    }
+
+    // * を組んだあとの _ と ~~（mdEmphasisRegexPasses の _ と ~~ と同じ正規表現・同じ順）
+    function mdUnderscoreAndStrikePasses(html) {
+        html = html.replace(/(^|[^\w])___([^_]+)___([^\w]|$)/g, '$1<strong data-md-underscore=""><em data-md-underscore="">$2</em></strong>$3');
+        html = html.replace(/(^|[^\w])__([^_]+)__([^\w]|$)/g, '$1<strong data-md-underscore="">$2</strong>$3');
+        html = html.replace(/(^|[^\w])_([^_]+)_([^\w]|$)/g, '$1<em data-md-underscore="">$2</em>$3');
+        html = html.replace(/~~(.+?)~~/g, '<del>$1</del>');
+        return html;
+    }
+
+    // 太字・斜体・取り消し線のタグを外した文字（2 つの組み方で、どの印が文字のまま残るかを比べる）
+    function mdStripEmphasisTags(html) {
+        return html.replace(/<\/?(?:strong|em|del)(?: data-md-underscore="")?>/g, '');
+    }
+
+    // インラインの HTML（parseInline が作ったもの）を書き出すと、元の md（前後の空白を除く）に戻るか。書き出しは 2 つの書き方
+    // （入れ子・塊ごと — mdInlineWritingsOf）のどちらか。書き出しの確かめ（mdNestedRoundTrips — 中で parseInline を呼ぶ）を通らないので、
+    // 読み取りの選び方は書き出しの確かめに左右されない（同じ md はいつも同じ読み方）
+    function mdInlineHtmlWritesBack(html, source) {
+        try {
+            const tpl = document.createElement('template');
+            tpl.innerHTML = '<span>' + html + '</span>';
+            const root = tpl.content.firstChild;
+            if (!root) { return false; }
+            const want = String(source).trim();
+            return mdInlineWritingsOf(root).indexOf(want) !== -1;
+        } catch (e) {
+            return false;
+        }
     }
 
     function renderFromMarkdown() {
@@ -3907,6 +3997,8 @@ class EditorInstance {
         
         // Stack to track list nesting: [{type: 'ul'|'ol', indent: number}]
         let listStack = [];
+        // 今の項目の続きの行の書き出しの字下げ（{ defaultIndent } — 続きの行の元の字下げを <br data-md-indent> に持つかの目安）
+        let currentLiCont = null;
 
         // sprint 20260729-000358: ol の開始番号保持。リストを新規に開くとき（= 先頭 li）のみ
         // parsed.number を参照し、valid（1〜9桁の正整数）かつ 1 以外なら <ol start="N"> を出す。
@@ -4175,9 +4267,7 @@ class EditorInstance {
             if (inLiBlock) {
                 const trimmed = line.trim();
                 if (inLiBlock.type === 'fence') {
-                    const closeMatch = trimmed.match(/^(\`{3,}|~{3,})\s*$/);
-                    if (closeMatch && closeMatch[1][0] === inLiBlock.fenceChar
-                        && closeMatch[1].length >= inLiBlock.fenceLen) {
+                    if (mdIsCodeFenceClose(trimmed, inLiBlock.fenceChar, inLiBlock.fenceLen)) {
                         html += flushInLiBlock();
                         continue;
                     }
@@ -4189,9 +4279,9 @@ class EditorInstance {
                     {
                         const lnIndent = line.match(/^(\s*)/)[1].length;
                         if (trimmed !== '' && lnIndent < inLiBlock.indent) {
-                            // 開始 fence をテキスト継続行として復元 + 回収済み行を返却
-                            const fenceTxt = '```'.slice(0, inLiBlock.fenceLen)
-                                + (inLiBlock.lang || '');
+                            // 開始 fence をテキスト継続行として復元 + 回収済み行を返却（開きの行の文字のまま — 前は ``` + 言語に
+                            // 作り直していて、~~~・4 つ以上の列・言語の後ろの文字が変わっていた）
+                            const fenceTxt = inLiBlock.openText;
                             html += '<br>' + parseInline(fenceTxt);
                             for (const rl of inLiBlock.lines) {
                                 html += '<br>' + parseInline(rl.trim());
@@ -4221,20 +4311,15 @@ class EditorInstance {
             }
 
             // Handle code blocks (\`\`\`+ or ~~~+)
-            // Match opening/closing fence: 3+ backticks or tildes
-            const fenceMatch = line.match(/^(\`{3,}|~{3,})(.*)?$/);
-            if (fenceMatch) {
-                const fenceStr = fenceMatch[1];
-                const fenceLen = fenceStr.length;
-                const fenceCharacter = fenceStr[0];
-                
+            // 開き・閉じの行は正典（MarkdownLinkParser.codeFenceOpen / isCodeFenceClose — host の目次・H1・MCP の見出しと同じ決まり）。
+            // ` の列の後ろに ` がある行は開きではない（CommonMark — 段落の頭のインラインのコード ``` a`b``c ``` は段落のまま。
+            // 前は ``` で始まる行を全部開きにしていて、開き直すとコードブロックになっていた — 2026-12-17）
+            const fenceOpen = inCodeBlock ? null : mdCodeFenceOpen(line);
+            const fenceClose = inCodeBlock && mdIsCodeFenceClose(line, codeFenceChar, codeFenceLength);
+            if (fenceOpen || fenceClose) {
                 if (inCodeBlock) {
-                    // Check if this is a valid closing fence:
-                    // - Same character type as opening
-                    // - At least as many characters as opening fence
-                    // - No language specifier (just fence or whitespace after)
-                    const afterFence = fenceMatch[2] || '';
-                    if (fenceCharacter === codeFenceChar && fenceLen >= codeFenceLength && afterFence.trim() === '') {
+                    // Valid closing fence: same character type as opening, at least as many characters, nothing but whitespace after
+                    {
                         // Valid closing fence
                         // The line processing loop appends '\n' to every line, so the
                         // raw codeContent always has one extra trailing '\n'.
@@ -4280,10 +4365,6 @@ class EditorInstance {
                         codeFenceLength = 0;
                         codeFenceChar = '';
                         continue;
-                    } else {
-                        // Not a valid closing fence, treat as code content
-                        codeContent += line + '\n';
-                        continue;
                     }
                 } else {
                     // Opening fence
@@ -4300,9 +4381,9 @@ class EditorInstance {
                     // Close any open lists before starting code block
                     html += closeAllLists();
                     inCodeBlock = true;
-                    codeFenceLength = fenceLen;
-                    codeFenceChar = fenceCharacter;
-                    codeLang = (fenceMatch[2] || '').trim();
+                    codeFenceLength = fenceOpen.length;
+                    codeFenceChar = fenceOpen.char;
+                    codeLang = fenceOpen.info.trim();
                     continue;
                 }
             }
@@ -4470,6 +4551,14 @@ class EditorInstance {
                         }
                     }
                 }
+                // 続きの行の字下げを持つかの目安: 書き出しはこの項目の印を 2 × 深さの空白 + 印（- / 1. / - [ ]）で書き、続きの行を
+                // 印の幅で字下げする。元の項目の行がその字下げのとき（書き出しで項目の行が変わらないとき）だけ、続きの行の元の字下げを持つ
+                const liDepthIndent = 2 * (listStack.length - 1);
+                const liMarkerWidth = parsed.listType === 'ol' ? String(parsed.number).length + 2
+                    : (parsed.html.indexOf('<input type="checkbox"') === 0 ? 6 : 2);
+                const liRawIndent = (line.match(/^(\s*)/) || ['', ''])[1];
+                currentLiCont = /^ *$/.test(liRawIndent) && liRawIndent.length === liDepthIndent
+                    ? { defaultIndent: liDepthIndent + liMarkerWidth } : null;
             } else {
                 // Handle empty lines specially when in a list
                 if (line.trim() === '' && listStack.length > 0) {
@@ -4533,13 +4622,16 @@ class EditorInstance {
                         // 0-indent fence はこの分岐に到達しない(deepestIndent+1 未満)ため
                         // 既存の closeAllLists 解釈は 1 ケースも変わらない(TC-ILB-14)。
                         const contTrimmed = line.trim();
-                        const liFence = contTrimmed.match(/^(\`{3,}|~{3,})(\w*)\s*$/);
+                        // 開きの決まりは本文の囲みと同じ正典（言語は ` 以外なら何でも — 前は英数字だけで、` c++`・`js"x` の言語の
+                        // コードブロックは開き直すとリストの文字になっていた。` の列の後ろに ` があればインラインのコード — 2026-12-17）
+                        const liFence = mdCodeFenceOpen(contTrimmed);
                         if (liFence) {
                             inLiBlock = {
                                 type: 'fence',
-                                lang: liFence[2] || '',
-                                fenceChar: liFence[1][0],
-                                fenceLen: liFence[1].length,
+                                lang: liFence.info.trim(),
+                                fenceChar: liFence.char,
+                                fenceLen: liFence.length,
+                                openText: contTrimmed,
                                 lines: [],
                                 indent: contIndentMatch[1].length,
                             };
@@ -4558,7 +4650,13 @@ class EditorInstance {
                         // 行モデル(再オープン③): ブロック直後の <br> は「空行」を作る。
                         // md 上でブロックの次の行(空行なし)は br を挟まず直付きにする
                         // (serialize 側 mdProcessListItemWithBlocks も直付きで emit = 対称)。
-                        const brPrefix = /(<\/pre>|<\/blockquote>)$/.test(html) ? '' : '<br>';
+                        // 続きの行の字下げ（空白の数）が書き出しの字下げ（印の幅）と違えば <br> に持つ（書き出しが同じ字下げで書く —
+                        // mdProcessListItem。前は印の幅で書き直していて、`- [ ] タスク` の続きの行の 2 つの空白が保存で 6 つになっていた —
+                        // 2026-12-17）。項目の行の字下げを書き出しが変える（4 つの空白の入れ子など）ときは持たない（続きの行も書き出しの字下げ）
+                        const contIndentAttr = (currentLiCont && /^ +$/.test(contIndentMatch[1]) &&
+                            contIndentMatch[1].length !== currentLiCont.defaultIndent)
+                            ? ' data-md-indent="' + contIndentMatch[1].length + '"' : '';
+                        const brPrefix = /(<\/pre>|<\/blockquote>)$/.test(html) ? '' : '<br' + contIndentAttr + '>';
                         html += brPrefix + parseInline(line.trim());
                         continue;
                     }
@@ -9494,7 +9592,8 @@ class EditorInstance {
                     codeContent += '\n';
                 }
                 // Determine fence length: if content contains triple backticks, use more backticks
-                const fence = getCodeFence(codeContent);
+                // （言語に ` があれば ~~~ — ``` の後ろの ` は囲みの開きにならない。正典 codeFenceOpen と同じ決まり）
+                const fence = getCodeFence(codeContent, lang);
                 return fence + lang + '\n' + codeContent + fence + '\n';
             case 'ul':
                 let ulContent = '';
@@ -9670,7 +9769,7 @@ class EditorInstance {
         // This properly normalizes redundant formatting tags
         // sprint 20260806-035923 (FR-LC-03): li 直下の <br>（テキストを伴う項目内改行 = 継続行）は
         // マーカー text に置換してから inline 変換し、後で行分割する（<br> のみの空 li は従来どおり）。
-        const LC_BR = '\u0000LCBR\u0000';
+        // 印 \u0000LCBR<字下げ>\u0000 — 読み取りが <br data-md-indent> に持った続きの行の字下げ（空白の数。無ければ空）
         let liForMd = li;
         const directBrs = Array.from(li.childNodes).filter(
             (c) => c.nodeType === 1 && c.tagName === 'BR');
@@ -9679,7 +9778,8 @@ class EditorInstance {
             liForMd = li.cloneNode(true);
             for (const b of Array.from(liForMd.childNodes)) {
                 if (b.nodeType === 1 && b.tagName === 'BR') {
-                    liForMd.replaceChild(document.createTextNode(LC_BR), b);
+                    const ind = b.getAttribute('data-md-indent') || '';
+                    liForMd.replaceChild(document.createTextNode('\u0000LCBR' + (/^\d{1,3}$/.test(ind) ? ind : '') + '\u0000'), b);
                 }
             }
         }
@@ -9695,8 +9795,17 @@ class EditorInstance {
         }
 
         // 継続行の分割: マーカー位置で行に割り、2 行目以降は「マーカー幅スペース」でインデント
-        //（html-md-converter.js:153 listItem の継続行形式と対称）
-        const lcParts = trimmedText.split(LC_BR).map(t => t.trim()).filter((t, i) => t !== '' || i === 0);
+        //（html-md-converter.js:153 listItem の継続行形式と対称）。読んだ md の続きの行の字下げ（data-md-indent）があれば、
+        // それが続きの行として読める深さ（項目の字下げ + 2 以上）のときはその字下げのまま（開いて保存しただけで字下げを変えない）
+        const lcSplit = trimmedText.split(/\u0000LCBR(\d*)\u0000/);
+        const lcParts = [];
+        const lcIndents = [];
+        for (let pi = 0; pi < lcSplit.length; pi += 2) {
+            const part = lcSplit[pi].trim();
+            if (part === '' && pi !== 0) { continue; }
+            lcParts.push(part);
+            lcIndents.push(pi === 0 ? '' : lcSplit[pi - 1]);
+        }
         const headText = lcParts[0] || '';
         let markerPrefix;
         if (checkbox) {
@@ -9709,7 +9818,9 @@ class EditorInstance {
         if (lcParts.length > 1) {
             const contIndent = ' '.repeat(markerPrefix.length - indent.length) ;
             for (let ci = 1; ci < lcParts.length; ci++) {
-                result += indent + contIndent + lcParts[ci] + '\n';
+                const kept = lcIndents[ci] === '' ? -1 : Number(lcIndents[ci]);
+                const pad = kept >= indent.length + 2 ? ' '.repeat(kept) : indent + contIndent;
+                result += pad + lcParts[ci] + '\n';
             }
         }
 
@@ -9737,7 +9848,8 @@ class EditorInstance {
 
     // subpage serialize フラグ（既定 true）。テストで counterfactual（subpage 分岐を切って [] 劣化を実証）用に
     // __testApi.__setSubpageSerialize(false) で無効化できる。本番では常に true。
-    let _subpageSerializeEnabled = true;
+    // var・!== false で読む: 読み取り（parseInline）が書き出しで確かめる行は init() の中（この行より前）でも書き出しを呼ぶ（2026-12-17）
+    var _subpageSerializeEnabled = true;
 
     // 添付のリンク（[📎 文字](…)）の「文字」。中のコード（<code>）は `x` の印ごと書く（ほかは文字のまま — 2026-12-16）
     function mdFileLinkText(a) {
@@ -9937,13 +10049,22 @@ class EditorInstance {
      * @param {Array} chars - Array of character objects from collectCharStyles
      * @returns {Array<{text: string, styles: Set<string>, isLink: boolean, href: string, isImage: boolean, src: string, alt: string, isCode: boolean}>}
      */
-    function groupByStyle(chars) {
+    // 太字・斜体を _ の印で読んだ要素（読み取りが _ / __ / ___ の要素に付ける data-md-underscore）の組み: 'b'（太字）・'i'（斜体）
+    function mdUnderscoreKey(styles, els) {
+        if (!els) { return ''; }
+        const u = function (el) { return !!(el && el.hasAttribute && el.hasAttribute('data-md-underscore')); };
+        return (styles.has('bold') && u(els.bold) ? 'b' : '') + (styles.has('italic') && u(els.italic) ? 'i' : '');
+    }
+
+    // splitUnderscore: _ の印の要素と * の印の要素を別の塊にする（_ のまま書くとき — mdCharsToInlineMarkdown）
+    function groupByStyle(chars, splitUnderscore) {
         if (chars.length === 0) return [];
-        
+
         const groups = [];
         let currentGroup = null;
-        
+
         for (const c of chars) {
+            const uKey = splitUnderscore ? mdUnderscoreKey(c.styles, c.els) : '';
             // Check if this character can be merged with current group
             const canMerge = currentGroup &&
                 !c.isImage && !currentGroup.isImage &&
@@ -9951,7 +10072,8 @@ class EditorInstance {
                 !c.isLink && !currentGroup.isLink &&
                 !c.isCode && !currentGroup.isCode &&
                 (c.color || null) === (currentGroup.color || null) &&   // sprint 20260724-160000: 色境界で分割
-                sameStyleSet(c.styles, currentGroup.styles);
+                sameStyleSet(c.styles, currentGroup.styles) &&
+                uKey === currentGroup.uKey;
 
             if (canMerge) {
                 currentGroup.text += c.char;
@@ -9964,6 +10086,7 @@ class EditorInstance {
                 currentGroup = {
                     text: (c.isImage || c.isFileLink) ? '' : c.char,
                     styles: c.styles,
+                    uKey: uKey,
                     // 塊の最初・最後の文字の書式の要素（隣の塊と同じ要素の書式かを見る — mdSegStylesContinue）
                     firstEls: c.els || null,
                     lastEls: c.els || null,
@@ -9999,7 +10122,7 @@ class EditorInstance {
                 if (prev && prev.isLink &&
                     prev.href === g.href &&
                     prev.isSubpage === g.isSubpage &&
-                    sameStyleSet(prev.styles, g.styles) &&
+                    sameStyleSet(prev.styles, g.styles) && prev.uKey === g.uKey &&
                     (part.isCode || prev.linkColor === undefined || prev.linkColor === part.color)) {
                     mdAppendLinkPart(prev, part);
                     prev.lastEls = g.lastEls;
@@ -10013,7 +10136,7 @@ class EditorInstance {
                 }
             } else if (prev && prev.isCode && g.isCode &&
                 (prev.color || null) === (g.color || null) &&
-                sameStyleSet(prev.styles, g.styles)) {
+                sameStyleSet(prev.styles, g.styles) && prev.uKey === g.uKey) {
                 prev.text += g.text;
                 prev.lastEls = g.lastEls;
             } else {
@@ -10071,7 +10194,7 @@ class EditorInstance {
                 return p.isCode ? wrapInlineCode(p.text) : mdWrapColor(p.text, p.color);
             }).join('');
             // subpage marker はラウンドトリップで [[]] を保持（劣化防止・INV-1）
-            if (group.isSubpage && _subpageSerializeEnabled) {
+            if (group.isSubpage && _subpageSerializeEnabled !== false) {
                 return '[[' + text + ']](' + group.href + ')';
             }
             return '[' + text + '](' + group.href + ')';
@@ -10118,7 +10241,7 @@ class EditorInstance {
         while (i < groups.length) {
             let j = i + 1;
             while (j < groups.length &&
-                sameStyleSet(groups[j].styles, groups[i].styles) &&
+                sameStyleSet(groups[j].styles, groups[i].styles) && groups[j].uKey === groups[i].uKey &&
                 (mdIsAtomGroup(groups[j - 1]) || mdIsAtomGroup(groups[j]))) {
                 j++;
             }
@@ -10126,7 +10249,8 @@ class EditorInstance {
             for (let k = i; k < j; k++) { inner += mdGroupInner(groups[k]); }
             segs.push({
                 inner: inner, styles: groups[i].styles, breakBefore: !!groups[i].breakBefore,
-                firstEls: groups[i].firstEls || null, lastEls: groups[j - 1].lastEls || null
+                firstEls: groups[i].firstEls || null, lastEls: groups[j - 1].lastEls || null,
+                uKey: groups[i].uKey || ''
             });
             i = j;
         }
@@ -10150,10 +10274,17 @@ class EditorInstance {
             if (allowNested) {
                 while (m < segs.length && mdSegStylesContinue(segs[m - 1], segs[m]).length > 0) { m++; }
             }
-            out += (m - k > 1) ? mdNestedRunMarkdown(segs.slice(k, m)) : mdApplyMarkers(segs[k].inner, segs[k].styles);
+            out += (m - k > 1) ? mdNestedRunMarkdown(segs.slice(k, m)) : mdApplyMarkers(segs[k].inner, segs[k].styles, segs[k].uKey);
             k = m;
         }
         return out;
+    }
+
+    // 書式の印（_ の印で読んだ要素は _ / __ — uKey の 'b'・'i'。取り消し線は ~~）
+    function mdMarkOf(style, uKey) {
+        if (style === 'bold') { return uKey && uKey.indexOf('b') !== -1 ? '__' : '**'; }
+        if (style === 'italic') { return uKey && uKey.indexOf('i') !== -1 ? '_' : '*'; }
+        return '~~';
     }
 
     // 区切り a の終わりから区切り b の始まりへ、同じ要素のまま続く書式（太字・斜体・取り消し線）。
@@ -10169,7 +10300,6 @@ class EditorInstance {
     // 同じだけ続くものは 1 つの塊と同じ順（取り消し線が外 → 太字 → 斜体が内 — mdApplyMarkers）
     function mdNestedRunMarkdown(run) {
         const ORDER = ['strikethrough', 'bold', 'italic'];
-        const MARK = { strikethrough: '~~', bold: '**', italic: '*' };
         const continues = function (t, s) { return mdSegStylesContinue(run[t - 1], run[t]).indexOf(s) !== -1; };
         const runEnd = function (t, s) {
             let u = t;
@@ -10178,6 +10308,7 @@ class EditorInstance {
         };
         let out = '';
         let stack = [];   // 開いている書式（外 → 内）
+        let marks = [];   // 開いたときの印（閉じも同じ印 — 同じ要素の _ / *）
         for (let t = 0; t < run.length; t++) {
             if (!run[t].inner) { continue; }
             const styles = run[t].styles;
@@ -10186,15 +10317,21 @@ class EditorInstance {
             if (t > 0) {
                 while (keep < stack.length && continues(t, stack[keep])) { keep++; }
             }
-            for (let x = stack.length - 1; x >= keep; x--) { out += MARK[stack[x]]; }
+            for (let x = stack.length - 1; x >= keep; x--) { out += marks[x]; }
             stack = stack.slice(0, keep);
+            marks = marks.slice(0, keep);
             const opening = ORDER.filter(function (s) { return styles.has(s) && stack.indexOf(s) === -1; })
                 .map(function (s) { return { style: s, end: runEnd(t, s) }; })
                 .sort(function (a, b) { return (b.end - a.end) || (ORDER.indexOf(a.style) - ORDER.indexOf(b.style)); });
-            for (const o of opening) { out += MARK[o.style]; stack.push(o.style); }
+            for (const o of opening) {
+                const mk = mdMarkOf(o.style, run[t].uKey);
+                out += mk;
+                stack.push(o.style);
+                marks.push(mk);
+            }
             out += run[t].inner;
         }
-        for (let x = stack.length - 1; x >= 0; x--) { out += MARK[stack[x]]; }
+        for (let x = stack.length - 1; x >= 0; x--) { out += marks[x]; }
         return out;
     }
 
@@ -10271,15 +10408,18 @@ class EditorInstance {
         return text;
     }
 
-    // 太字・斜体・取り消し線の印（Apply in order: italic (innermost of markers), bold, strikethrough (outermost)）
-    function mdApplyMarkers(text, styles) {
+    // 太字・斜体・取り消し線の印（Apply in order: italic (innermost of markers), bold, strikethrough (outermost)）。
+    // uKey: _ の印で読んだ要素（'b' — __・'i' — _。無ければ ** / *）
+    function mdApplyMarkers(text, styles, uKey) {
         if (!text) return '';
         let result = text;
         if (styles.has('italic')) {
-            result = '*' + result + '*';
+            const mi = mdMarkOf('italic', uKey);
+            result = mi + result + mi;
         }
         if (styles.has('bold')) {
-            result = '**' + result + '**';
+            const mb = mdMarkOf('bold', uKey);
+            result = mb + result + mb;
         }
         if (styles.has('strikethrough')) {
             result = '~~' + result + '~~';
@@ -10300,10 +10440,9 @@ class EditorInstance {
         return mdCharsToInlineMarkdown(chars).trim();
     }
 
-    // 文字（collectCharStyles の形）→ インラインの md（前後の空白はそのまま）。段落・見出し・リスト・引用の行の正典
-    function mdCharsToInlineMarkdown(chars) {
-        // 2. Filter out empty entries (but keep images and file links)
-        // 中身の無い書式の要素の印（isBarrier）は落とし、次の文字に「ここで入れ子を切る」（breakBefore）を付ける
+    // 2. Filter out empty entries (but keep images and file links)
+    // 中身の無い書式の要素の印（isBarrier）は落とし、次の文字に「ここで入れ子を切る」（breakBefore）を付ける
+    function mdFilterChars(chars) {
         const filtered = [];
         let pendingBreak = false;
         for (const c of chars) {
@@ -10313,18 +10452,40 @@ class EditorInstance {
                 filtered.push(c);
             }
         }
+        return filtered;
+    }
 
-        // 3. Group consecutive characters with same styles
-        const groups = groupByStyle(filtered);
+    // 文字（collectCharStyles の形）→ インラインの md（前後の空白はそのまま）。段落・見出し・リスト・引用の行の正典
+    function mdCharsToInlineMarkdown(chars) {
+        const filtered = mdFilterChars(chars);
 
-        // 4. Generate minimal Markdown（印はリンク・コード・画像の外 — mdSegmentsOf・mdSegmentsToMarkdown）
+        // 3〜4. 塊 → md（印はリンク・コード・画像の外 — mdSegmentsOf・mdSegmentsToMarkdown）
+        // _ の印で読んだ要素（`_x_`・`__x__`）は _ のまま書く（前は * に書き換えていた — 2026-12-17）。_ で書いた形は読み直して同じ文字・
+        // 書式・同じ md に戻るときだけ使う（_ は前後が英数字だと印にならない — `a_x_b` などは今までどおり *）
+        const segsU = mdSegmentsOf(groupByStyle(filtered, true));
+        if (_mdNestedRoundTripChecking) { return mdSegmentsToMarkdown(segsU, true); }
+        if (segsU.some(function (s) { return !!s.uKey; })) {
+            const flatU = mdSegmentsToMarkdown(segsU, false);
+            if (mdSegmentsContinueAnywhere(segsU)) {
+                const nestedU = mdSegmentsToMarkdown(segsU, true);
+                if (nestedU !== flatU && mdNestedRoundTrips(nestedU, filtered)) { return nestedU; }
+            }
+            if (mdNestedRoundTrips(flatU, filtered)) { return flatU; }
+        }
+        // _ の無い行・_ のままでは戻らない行（今までどおり — 印は * ・同じ書式の隣の塊はまとめる）
         // 同じ要素の書式が隣の塊へ続く所があれば入れ子の書き方も作り、読み直して同じ文字・書式・同じ md に戻るときだけ使う
-        const segs = mdSegmentsOf(groups);
-        if (_mdNestedRoundTripChecking) { return mdSegmentsToMarkdown(segs, true); }
+        const segs = mdSegmentsOf(groupByStyle(filtered, false));
         const flat = mdSegmentsToMarkdown(segs, false);
         if (!mdSegmentsContinueAnywhere(segs)) { return flat; }
         const nested = mdSegmentsToMarkdown(segs, true);
         return (nested !== flat && mdNestedRoundTrips(nested, filtered)) ? nested : flat;
+    }
+
+    // インラインの md の書き方 2 つ（確かめの形 — 入れ子・_ の印をそのまま使う / 塊ごと）。読み取りが太字・斜体の組み方を選ぶとき、
+    // 書き出しが元の md に戻るかを見る（parseInline → mdInlineHtmlWritesBack）
+    function mdInlineWritingsOf(node) {
+        const segs = mdSegmentsOf(groupByStyle(mdFilterChars(collectCharStyles(node)), true));
+        return [mdSegmentsToMarkdown(segs, true).trim(), mdSegmentsToMarkdown(segs, false).trim()];
     }
 
     function mdProcessBlockquote(bq) {
@@ -10482,6 +10643,29 @@ class EditorInstance {
             return cellText;
         }
 
+        // _ の印で書いて読み直せるか（中に _ が無く、すぐ外の文字が英数字・_ でない — 読み取り (^|[^\w])_([^_]+)_([^\w]|$) と同じ）。
+        // 外か中にも _ の印の要素がある入れ子（___x___ など）は今までどおり *（セルの書き出しは要素ごとに印を書くので、_ の印どうしが
+        // 隣り合うと読み取りが組を取り違える）
+        function cellUnderscoreMarkOk(node, innerContent, allowedInner) {
+            if (innerContent.indexOf('_') !== -1 || !innerContent) { return false; }
+            const innerU = node.querySelectorAll('[data-md-underscore]');
+            if (innerU.length > (allowedInner ? 1 : 0) || (innerU.length === 1 && innerU[0] !== allowedInner)) { return false; }
+            for (let a = node.parentNode; a && a.nodeType === 1 && !/^(TD|TH)$/.test(a.tagName); a = a.parentNode) {
+                if (a.hasAttribute('data-md-underscore')) { return false; }
+            }
+            const sideChar = function (n, toPrev) {
+                for (let s = toPrev ? n.previousSibling : n.nextSibling; s; s = toPrev ? s.previousSibling : s.nextSibling) {
+                    const t = s.textContent || '';
+                    if (t) { return toPrev ? t.charAt(t.length - 1) : t.charAt(0); }
+                }
+                // 兄弟が無ければ親（書式の要素）の外 — セルの端まで
+                const p = n.parentNode;
+                if (p && p.nodeType === 1 && !/^(TD|TH)$/.test(p.tagName)) { return sideChar(p, toPrev); }
+                return '';
+            };
+            return !/\w/.test(sideChar(node, true)) && !/\w/.test(sideChar(node, false));
+        }
+
         // Recursively process a node, escaping pipes except in code
         // color = 外側の文字色。段落の書き出しと同じく色の span は文字だけを包む（最内 — 印 ** は外。コード・画像・添付には
         // 付けない）。前は span を見ずに文字だけを書き、表のセルの文字色が保存で落ちていた（2026-12-16）
@@ -10512,21 +10696,32 @@ class EditorInstance {
                 childColor = null; // 添付の文字は色を持たない（段落の書き出しと同じ）
             }
 
+            // ___x___（_ の印の太字の中が丸ごと _ の印の斜体 — 読み取りの ___ の形）はそのまま ___ で書く
+            if (tag === 'strong' && node.hasAttribute('data-md-underscore') && node.childNodes.length === 1 &&
+                node.firstChild.nodeType === 1 && node.firstChild.tagName === 'EM' && node.firstChild.hasAttribute('data-md-underscore')) {
+                const emInner = processCellChildren(node.firstChild, childColor);
+                if (cellUnderscoreMarkOk(node, emInner, node.firstChild)) { return '___' + emInner + '___'; }
+            }
+
             // For other elements, process children and wrap with appropriate markdown
             const innerContent = processCellChildren(node, childColor);
 
             // Apply markdown formatting based on tag
+            // _ の印で読んだ要素（data-md-underscore）は _ / __ のまま（段落と同じ — 2026-12-17）。_ が印になる所だけ
+            // （中に _ が無く、前後が英数字でない — 読み取りの正規表現と同じ）。ほかは今までどおり * / **
+            const underscore = (tag === 'strong' || tag === 'em') && node.hasAttribute('data-md-underscore') &&
+                cellUnderscoreMarkOk(node, innerContent);
             if (tag === 'strong' || tag === 'b') {
-                return '**' + innerContent + '**';
+                return underscore ? '__' + innerContent + '__' : '**' + innerContent + '**';
             } else if (tag === 'em' || tag === 'i') {
-                return '*' + innerContent + '*';
+                return underscore ? '_' + innerContent + '_' : '*' + innerContent + '*';
             } else if (tag === 'del' || tag === 's' || tag === 'strike') {
                 return '~~' + innerContent + '~~';
             } else if (tag === 'a') {
                 // BUG-FIX: documentBaseUri 経由で相対化（行き先 = URL + title — 段落の書き出しと同じ）
                 const href = resolveLinkRefForCopy(node) + mdLinkTitleOf(node);
                 // subpage marker はテーブルセル内でも [[]] を保持（INV-1）
-                if (node.dataset && node.dataset.subpage === 'true' && _subpageSerializeEnabled) {
+                if (node.dataset && node.dataset.subpage === 'true' && _subpageSerializeEnabled !== false) {
                     return '[[' + innerContent + ']](' + href + ')';
                 }
                 // TASK-05: 📎 file リンクマーカーもセル内で復元（DOM には出さない）
@@ -21265,11 +21460,11 @@ class EditorInstance {
         if (!sidePanelToc) return;
         var lines = markdown.split('\n');
         var toc = [];
-        var inCodeBlock = false;
+        // 囲みのコードの行は正典（本文の描き方・host の目次と同じ決まり — 段落の頭の ``` a`b``c ``` は囲みではない）
+        var fenced = mdCodeFenceLineFlags(lines);
         for (var i = 0; i < lines.length; i++) {
             var line = lines[i];
-            if (line.startsWith('```')) { inCodeBlock = !inCodeBlock; continue; }
-            if (inCodeBlock) continue;
+            if (fenced[i]) continue;
             var match = line.match(/^(#{1,6})\s+(.+)$/);
             if (match) {
                 // 見出しの文字（書式の印を外す — toc-utils.ts extractToc と同じ正典 headingText。md の見出しは書式ごと保存する）

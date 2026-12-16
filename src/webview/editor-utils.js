@@ -162,18 +162,22 @@
         return result;
     }
 
-    function getCodeFence(content) {
-        var backtickMatches = content.match(/\`+/g);
-        var maxBackticks = 0;
-        if (backtickMatches) {
-            for (var k = 0; k < backtickMatches.length; k++) {
-                if (backtickMatches[k].length > maxBackticks) {
-                    maxBackticks = backtickMatches[k].length;
+    // コードブロックの囲みの列。中のいちばん長い列より 1 つ長く（3 つ以上）。言語に ` があれば ~ の列で囲む（CommonMark — ` の列の後ろに
+    // ` がある行は囲みの開きではない。md の読み取り（正典 codeFenceOpen）も同じなので、``` で書くと開き直したときにコードブロックで
+    // なくなる — 2026-12-17）
+    function getCodeFence(content, lang) {
+        var ch = (lang && String(lang).indexOf('`') !== -1) ? '~' : '`';
+        var runMatches = content.match(ch === '~' ? /~+/g : /\`+/g);
+        var maxRun = 0;
+        if (runMatches) {
+            for (var k = 0; k < runMatches.length; k++) {
+                if (runMatches[k].length > maxRun) {
+                    maxRun = runMatches[k].length;
                 }
             }
         }
-        var fenceLength = Math.max(3, maxBackticks + 1);
-        return '\`'.repeat(fenceLength);
+        var fenceLength = Math.max(3, maxRun + 1);
+        return ch.repeat(fenceLength);
     }
 
     // インラインのコードの書き出し。中に ` があれば、中の ` の列のどれとも長さの違う、いちばん短い列で囲む
@@ -195,6 +199,113 @@
 
         var fence = '`'.repeat(fenceLength);
         return fence + ' ' + content + ' ' + fence;
+    }
+
+    // ===== 太字・斜体の * の組み方（2026-12-17）=====
+    // CommonMark の組み方（process emphasis — 閉じの印から近い開きを探す・中側の印から使う・3 の倍数の決まり）で * の列を <strong> / <em> に
+    // する。editor.js parseInline が、前の読み取り（*** → ** → * の順の正規表現）が書き出しと同じ md に戻らない行（***x**y* — 斜体の中の太字が
+    // 同じ所で始まる・1 行に *** が 2 つある行）だけに使う（どちらを使うかは parseInline が決める）。
+    // 印の左右（left / right-flanking）は CommonMark のとおり。どちらでもない列（両側が空白など）は開きにも閉じにもなれる（前の読み取りは
+    // 空白に関わらず組にしていた — 書き出しの `**a **` も読めるように）。
+    // 入力は parseInline の途中の html（escape 済み・コード / リンク / 画像 / 色は \x00…\x00 の印・<br>）。印は文字 1 つ（英字と同じ）、<br> は空白
+    var EMPHASIS_PUNCT_RE = /[\p{P}\p{S}]/u;
+    function emphasizeAsteriskRuns(html) {
+        if (html.indexOf('*') === -1) { return html; }
+        // 1. 文字の塊・* の列
+        var nodes = [];
+        var buf = '';
+        var i = 0;
+        while (i < html.length) {
+            var ch = html.charAt(i);
+            if (ch === '*') {
+                var j = i;
+                while (j < html.length && html.charAt(j) === '*') { j++; }
+                if (buf) { nodes.push({ t: 'text', s: buf }); buf = ''; }
+                nodes.push({ t: 'delim', n: j - i, orig: j - i, start: i, end: j });
+                i = j;
+                continue;
+            }
+            if (ch === '\x00') {
+                var close = html.indexOf('\x00', i + 1);
+                if (close === -1) { buf += html.slice(i); break; }
+                buf += html.slice(i, close + 1);
+                i = close + 1;
+                continue;
+            }
+            buf += ch;
+            i++;
+        }
+        if (buf) { nodes.push({ t: 'text', s: buf }); }
+        // 2. 列の左右の文字 → 開き / 閉じになれるか
+        var classOf = function (c) {
+            if (/\s/.test(c)) { return 'ws'; }
+            return EMPHASIS_PUNCT_RE.test(c) ? 'punct' : 'other';
+        };
+        var before = function (at) {
+            if (at <= 0) { return 'ws'; }
+            if (html.charAt(at - 1) === '\x00') { return 'other'; }
+            if (html.slice(at - 4, at) === '<br>') { return 'ws'; }
+            var lo = html.charCodeAt(at - 1);
+            return classOf((lo >= 0xDC00 && lo <= 0xDFFF && at >= 2) ? html.slice(at - 2, at) : html.charAt(at - 1));
+        };
+        var after = function (at) {
+            if (at >= html.length) { return 'ws'; }
+            if (html.charAt(at) === '\x00') { return 'other'; }
+            if (html.slice(at, at + 4) === '<br>') { return 'ws'; }
+            return classOf(String.fromCodePoint(html.codePointAt(at)));
+        };
+        var stack = [];
+        for (var d = 0; d < nodes.length; d++) {
+            var nd = nodes[d];
+            if (nd.t !== 'delim') { continue; }
+            var b = before(nd.start);
+            var a = after(nd.end);
+            var lf = a !== 'ws' && (a !== 'punct' || b === 'ws' || b === 'punct');
+            var rf = b !== 'ws' && (b !== 'punct' || a === 'ws' || a === 'punct');
+            nd.canOpen = lf || !rf;
+            nd.canClose = rf || !lf;
+            stack.push(nd);
+        }
+        // 3. 閉じの列ごとに、近い開きの列と組にする（中側の印から 2 つ = 太字・1 つ = 斜体）
+        var ci = 0;
+        while (ci < stack.length) {
+            var closer = stack[ci];
+            if (!closer.canClose || closer.n === 0) { ci++; continue; }
+            var found = -1;
+            for (var oi = ci - 1; oi >= 0; oi--) {
+                var op = stack[oi];
+                if (!op.canOpen || op.n === 0) { continue; }
+                var oddMatch = (closer.canOpen || op.canClose) && closer.orig % 3 !== 0 && (op.orig + closer.orig) % 3 === 0;
+                if (!oddMatch) { found = oi; break; }
+            }
+            if (found < 0) {
+                if (!closer.canOpen) { stack.splice(ci, 1); } else { ci++; }
+                continue;
+            }
+            var opener = stack[found];
+            var use = (closer.n >= 2 && opener.n >= 2) ? 2 : 1;
+            opener.n -= use;
+            closer.n -= use;
+            var from = nodes.indexOf(opener);
+            var to = nodes.indexOf(closer);
+            var inner = nodes.splice(from + 1, to - from - 1);
+            nodes.splice(from + 1, 0, { t: use === 2 ? 'strong' : 'em', kids: inner });
+            stack.splice(found + 1, ci - found - 1);   // 間の列は文字のまま
+            ci = found + 1;
+            if (opener.n === 0) { stack.splice(found, 1); ci--; }
+            if (closer.n === 0) { stack.splice(ci, 1); }
+        }
+        var render = function (list) {
+            var out = '';
+            for (var r = 0; r < list.length; r++) {
+                var x = list[r];
+                if (x.t === 'text') { out += x.s; }
+                else if (x.t === 'delim') { out += new Array(x.n + 1).join('*'); }
+                else { out += '<' + x.t + '>' + render(x.kids) + '</' + x.t + '>'; }
+            }
+            return out;
+        };
+        return render(nodes);
     }
 
     // Strip vscode-resource URI prefix from image paths
@@ -539,6 +650,7 @@
         parseInlineCode: parseInlineCode,
         getCodeFence: getCodeFence,
         wrapInlineCode: wrapInlineCode,
+        emphasizeAsteriskRuns: emphasizeAsteriskRuns,
         cleanImageSrc: cleanImageSrc,
         getHighlightPatterns: getHighlightPatterns,
         normalizeMultiLineTableCells: normalizeMultiLineTableCells,

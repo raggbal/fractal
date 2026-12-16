@@ -8,7 +8,7 @@
  */
 
 // MV3 service worker: 共有 lib を importScripts で読み込む（global = self）。note の解決は popup と同じ lib/folder-registry.js
-importScripts('lib/i18n-messages.js', 'lib/i18n.js', 'lib/idb.js', 'lib/fractal-list.js', 'lib/folder-registry.js', 'lib/flat-layout-mirror.js', 'lib/clipper-core.js', 'lib/data-url-image-extractor.js', 'lib/clip-writer.js');
+importScripts('lib/i18n-messages.js', 'lib/i18n.js', 'lib/idb.js', 'lib/fractal-list.js', 'lib/markdown-link-parser.js', 'lib/folder-registry.js', 'lib/flat-layout-mirror.js', 'lib/clipper-core.js', 'lib/data-url-image-extractor.js', 'lib/clip-writer.js');
 
 console.log('[Fractal Clipper] SW loaded at', new Date().toISOString());
 

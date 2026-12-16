@@ -13312,10 +13312,9 @@ var Outliner = (function() {
         // 開いた時点では反映しない（FR: 編集時のみ）ため、現在の先頭 H1 で初期化して差分検知の基準にする。
         _lastSidePanelH1 = (function() {
             var lines = String(markdown || '').split('\n');
-            var inCode = false;
+            var fenced = mdCodeFenceLineFlags(lines);
             for (var i = 0; i < lines.length; i++) {
-                if (lines[i].startsWith('```')) { inCode = !inCode; continue; }
-                if (inCode) { continue; }
+                if (fenced[i]) { continue; }
                 var m = lines[i].match(/^#\s+(.+)$/);
                 // updateSidePanelTocFromMarkdown の firstH1 と同じ読み方（閉じ # ・書式の印を外した文字）。
                 // 違う読み方だと、開いただけで差分ありとみなして node の文字を書き換える
@@ -13732,6 +13731,19 @@ var Outliner = (function() {
         return String(inline || '').trim();
     }
 
+    // 行ごとに、囲みのコードの行（開き・中・閉じ）か（正典 MarkdownLinkParser.codeFenceLineFlags — md エディタの描き方・host の目次・H1 と
+    // 同じ決まり。段落の頭のインラインのコード ``` a`b``c ``` は囲みではない — 2026-12-17）
+    function mdCodeFenceLineFlags(lines) {
+        if (typeof MarkdownLinkParser !== 'undefined' && MarkdownLinkParser.codeFenceLineFlags) {
+            return MarkdownLinkParser.codeFenceLineFlags(lines);
+        }
+        var inCode = false;
+        return lines.map(function (l) {
+            if (l.startsWith('```')) { inCode = !inCode; return true; }
+            return inCode;
+        });
+    }
+
     // FR-TH-05 (★review it.2): H1 テキスト抽出を md-h1-utils.parseAtxH1Text と同一ポリシーにする。
     // 末尾の閉じ `#` 列は「直前に空白がある時だけ」剥がす（`# C#`→`C#` 保持 / `# Title #`→`Title` 剥がし）。
     // 書式の印も外した見出しの文字を返す（md-h1-utils と同じ — node の文字に印を混ぜない）。
@@ -13753,11 +13765,10 @@ var Outliner = (function() {
         var toc = [];
         var firstH1 = null;
         var lines = markdown.split('\n');
-        var inCodeBlock = false;
+        var fenced = mdCodeFenceLineFlags(lines);
         for (var k = 0; k < lines.length; k++) {
             var line = lines[k];
-            if (line.startsWith('```')) { inCodeBlock = !inCodeBlock; continue; }
-            if (inCodeBlock) { continue; }
+            if (fenced[k]) { continue; }
             var match = line.match(/^(#{1,6})\s+(.+)$/);
             if (match) {
                 // TOC 表示は見出しの文字（書式の印を外す — toc-utils.ts extractToc と同じ正典）。

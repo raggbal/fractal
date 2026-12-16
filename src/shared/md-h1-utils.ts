@@ -11,7 +11,10 @@
 //   *Text   … その文字（parseAtxH1Text / parseAtxHeadingText / extractFirstH1 はこちら）
 import * as fs from 'fs';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const mdInlineText: { headingText(inline: string): string } = require('./markdown-link-parser');
+const mdInlineText: {
+    headingText(inline: string): string;
+    codeFenceLineFlags(lines: string[], maxIndent?: number): boolean[];
+} = require('./markdown-link-parser');
 
 /**
  * 見出しの中身（インラインの md）→ 見出しの文字（印を外し、前後の空白を落とす）。
@@ -19,6 +22,16 @@ const mdInlineText: { headingText(inline: string): string } = require('./markdow
  */
 export function headingTextOf(inline: string): string {
     return mdInlineText.headingText(String(inline ?? ''));
+}
+
+/**
+ * 行ごとに、囲みのコード（``` / ~~~）の行（開き・中・閉じ）なら true。md エディタが囲みのコードに描く行と同じ
+ * （正典 markdown-link-parser.js codeFenceLineFlags — webview の目次・MCP の見出しも同じ）。
+ * ` の列の後ろに ` がある行（段落の頭のインラインのコード ``` a`b``c ```）は開きではない。前は「``` で始まる行」で切り替えていて、
+ * その行の後ろの見出し・H1 を囲みの中とみなしていた（2026-12-17）
+ */
+export function codeFenceLineFlags(lines: string[], maxIndent = 0): boolean[] {
+    return mdInlineText.codeFenceLineFlags(lines, maxIndent);
 }
 
 /**
@@ -96,16 +109,15 @@ export function parseAtxHeadingText(line: string): string | null {
 
 /**
  * 本文に最初に現れる H1（`# 見出し`）の文字を返す（書式の印は外す）。
- * コードブロック（``` フェンス）内の `#` は見出しとみなさない。
+ * コードブロック（``` / ~~~ フェンス — 正典 codeFenceLineFlags）内の `#` は見出しとみなさない。
  * 見つからなければ null。
  */
 export function extractFirstH1(md: string): string | null {
     const lines = md.split('\n');
-    let inCode = false;
-    for (const line of lines) {
-        if (line.startsWith('```')) { inCode = !inCode; continue; }
-        if (inCode) { continue; }
-        const text = parseAtxH1Text(line);
+    const fenced = codeFenceLineFlags(lines);
+    for (let i = 0; i < lines.length; i++) {
+        if (fenced[i]) { continue; }
+        const text = parseAtxH1Text(lines[i]);
         if (text !== null) { return text; }
     }
     return null;
@@ -125,10 +137,9 @@ export function extractFirstH1(md: string): string | null {
  */
 export function setFirstH1(md: string, title: string): string {
     const lines = md.split('\n');
-    let inCode = false;
+    const fenced = codeFenceLineFlags(lines);
     for (let i = 0; i < lines.length; i++) {
-        if (lines[i].startsWith('```')) { inCode = !inCode; continue; }
-        if (inCode) { continue; }
+        if (fenced[i]) { continue; }   // 囲みのコードの中は見出しではない（正典 codeFenceLineFlags）
         const existing = parseAtxH1Inline(lines[i]);
         if (existing !== null) {
             // 冪等: 同値（中身か文字が title と同じ）なら書き換えない

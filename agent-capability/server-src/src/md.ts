@@ -4,7 +4,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { extractFirstH1, headingTextOf, parseAtxHeadingInline } from '../../../src/shared/md-h1-utils';
+import { codeFenceLineFlags, extractFirstH1, headingTextOf, parseAtxHeadingInline } from '../../../src/shared/md-h1-utils';
 import { ToolError } from './guard';
 import { MatchMode, textMatches, truncate } from './outdoc';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -23,17 +23,18 @@ export function headingMatches(h: Heading, ref: string, match: MatchMode): boole
     return textMatches(h.text, ref, match) || (match === 'exact' && h.inline !== h.text && textMatches(h.inline, ref, 'exact'));
 }
 
-/** 見出し一覧（``` / ~~~ フェンスの中は見出しにしない。中身は正典 parseAtxHeadingInline・文字は正典 headingTextOf） */
+/**
+ * 見出し一覧（``` / ~~~ フェンスの中は見出しにしない — 正典 codeFenceLineFlags。字下げの囲み（リストの項目の中）も 3 つの空白まで数える。
+ * ` の列の後ろに ` がある行（段落の頭のインラインのコード）は囲みではない — md エディタと同じ。中身は正典 parseAtxHeadingInline・文字は正典 headingTextOf）
+ */
 export function scanHeadings(body: string): Heading[] {
     const lines = body.split('\n');
     const out: Heading[] = [];
     const stack: Heading[] = [];
-    let fence: string | null = null;
+    const fenced = codeFenceLineFlags(lines, 3);
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i].replace(/\r$/, '');
-        const f = line.match(/^ {0,3}(```|~~~)/);
-        if (f) { if (!fence) { fence = f[1]; } else if (line.trimStart().startsWith(fence)) { fence = null; } continue; }
-        if (fence) { continue; }
+        if (fenced[i]) { continue; }
         const m = line.match(/^ {0,3}(#{1,6})[ \t]/);
         if (!m) { continue; }
         const inline = parseAtxHeadingInline(line);

@@ -94,13 +94,15 @@ test.describe('《太字》正規化', () => {
         await editor.focus();
     });
 
-    test('__ → ** に正規化', async ({ page }) => {
+    // 2026-12-17: __ の印は __ のまま書く（開いて保存しただけで md の文字を変えない — md-inline-roundtrip.spec TC-MIR-22）。
+    // 前は ** に書き換えていた
+    test('__ は __ のまま', async ({ page }) => {
         await editor.setMarkdown('これは__太字__です');
         await page.waitForTimeout(200);
-        
+
         const md = await editor.getMarkdown();
-        expect(md).toContain('**太字**');
-        expect(md).not.toContain('__太字__');
+        expect(md).toContain('__太字__');
+        expect(md).not.toContain('**太字**');
     });
 });
 
@@ -115,13 +117,14 @@ test.describe('《斜体》正規化', () => {
         await editor.focus();
     });
 
-    test('_ → * に正規化', async ({ page }) => {
+    // 2026-12-17: _ の印は _ のまま書く（md-inline-roundtrip.spec TC-MIR-22）。前は * に書き換えていた
+    test('_ は _ のまま', async ({ page }) => {
         await editor.setMarkdown('これは_斜体_です');
         await page.waitForTimeout(200);
-        
+
         const md = await editor.getMarkdown();
-        expect(md).toContain('*斜体*');
-        expect(md).not.toContain('_斜体_');
+        expect(md).toContain('_斜体_');
+        expect(md).not.toContain('*斜体*');
     });
 });
 

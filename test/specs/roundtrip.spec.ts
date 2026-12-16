@@ -60,36 +60,36 @@ test.describe('Round-trip変換', () => {
         expect(result).toContain('- アイテム3');
     });
 
-    test('《太字》のRound-trip（正規化）', async ({ page }) => {
+    test('《太字》のRound-trip（__ のまま）', async ({ page }) => {
         // 入力: __ を使用
         const markdown = '__太字テキスト__';
-        
+
         await page.evaluate((md) => {
             (window as any).__testApi.setMarkdown(md);
         }, markdown);
-        
+
         const result = await page.evaluate(() => {
             return (window as any).__testApi.getMarkdown();
         });
-        
-        // 出力: ** に正規化
-        expect(result).toContain('**太字テキスト**');
+
+        // 出力: __ のまま（2026-12-17 — 開いて保存しただけで md の文字を変えない。前は ** に書き換えていた — md-inline-roundtrip.spec TC-MIR-22）
+        expect(result).toContain('__太字テキスト__');
     });
 
-    test('《斜体》のRound-trip（正規化）', async ({ page }) => {
+    test('《斜体》のRound-trip（_ のまま）', async ({ page }) => {
         // 入力: _ を使用
         const markdown = '_斜体テキスト_';
-        
+
         await page.evaluate((md) => {
             (window as any).__testApi.setMarkdown(md);
         }, markdown);
-        
+
         const result = await page.evaluate(() => {
             return (window as any).__testApi.getMarkdown();
         });
-        
-        // 出力: * に正規化
-        expect(result).toContain('*斜体テキスト*');
+
+        // 出力: _ のまま（2026-12-17 — 前は * に書き換えていた — md-inline-roundtrip.spec TC-MIR-22）
+        expect(result).toContain('_斜体テキスト_');
     });
 
     test('《コードブロック》のRound-trip（言語タグ保持）', async ({ page }) => {

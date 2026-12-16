@@ -25,6 +25,8 @@
 
     const req = typeof require === 'function' ? require : null; // node（spec）だけ。拡張では lib を先に読み込む
     const List = global.FractalList || (req && req('./fractal-list.js'));
+    // md の読み取りの決まり（本体の正典の写し — scripts/copy-clipper-libs.js。popup・options・background が先に読み込む）
+    const LinkParser = global.MarkdownLinkParser || (req && req('./markdown-link-parser.js'));
 
     /** registered folders を取得 (空配列なら未登録) */
     async function listFolders() {
@@ -321,14 +323,14 @@
      *  正典 src/shared/md-h1-utils.ts extractFirstH1/parseAtxH1Text の 1:1 ミラー:
      *  - 行頭 0-3 スペース + `# `（`#` 1 個 = H1 のみ）
      *  - 閉じ `#` 列は「空白前置時のみ」剥がす（`# C#` → `C#`、`# Title #` → `Title`）
-     *  - ``` フェンス内はスキップ */
+     *  - ``` / ~~~ フェンス内はスキップ（正典 markdown-link-parser.js の codeFenceLineFlags そのもの — lib/markdown-link-parser.js は
+     *    本体の写し（scripts/copy-clipper-libs.js）。` の列の後ろに ` がある行は段落の頭のインラインのコードで、開きではない） */
     function extractFirstH1FromMd(md) {
         const lines = String(md || '').split('\n');
-        let inCode = false;
-        for (const rawLine of lines) {
-            const line = rawLine.replace(/\r$/, '');
-            if (line.startsWith('```')) { inCode = !inCode; continue; }
-            if (inCode) continue;
+        const fenced = LinkParser.codeFenceLineFlags(lines);
+        for (let i = 0; i < lines.length; i++) {
+            if (fenced[i]) continue;
+            const line = lines[i].replace(/\r$/, '');
             const m = line.match(/^ {0,3}#[ \t]+(.*)$/);
             if (!m) continue;
             let text = m[1].replace(/[ \t]+$/, '');

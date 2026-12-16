@@ -396,6 +396,46 @@
         return inlineMarkdownToText(inline).trim();
     }
 
+    // ── 囲みのコード（``` / ~~~）の行（2026-12-17）────────────────────────────────────────────────
+    // md エディタ（editor.js markdownToHtmlFragment）が囲みのコードにする行の決まりの正典（webview / host / MCP 共通 — 目次・H1・
+    // 見出しの一覧・抜き出し・リンクの複製の所も、同じ行を囲みのコードと読む）:
+    //   開き: 行の頭の ` か ~ の 3 つ以上の列 + 後ろ（言語など）。` の列の後ろに ` があれば開きではない（CommonMark の info string の
+    //         決まり — 段落の頭のインラインのコード ``` a`b``c ``` は囲みのコードにしない）
+    //   閉じ: 開きと同じ文字で開き以上の長さの列だけの行（後ろは空白だけ）
+    //   字下げ: md エディタの本文の囲みは字下げ無し（maxIndent 0 — 既定）。字下げの囲み（リストの項目の中）も数える所は maxIndent 3
+    // 前は「``` で始まる行」で開き・閉じを切り替えていて、` と `` の両方を含むコードを段落の頭に置くと開き直すとコードブロックになり、
+    // 目次・H1 はその後ろの見出しを囲みの中とみなしていた（2026-12-17）
+    var FENCE_OPEN_RE = /^( *)(`{3,}|~{3,})(.*)$/;
+    var FENCE_CLOSE_RE = /^( *)(`{3,}|~{3,})\s*$/;
+    /** 囲みのコードの開きの行なら { char, length, info（後ろの文字のまま）, indent }、でなければ null */
+    function codeFenceOpen(line, maxIndent) {
+        var m = FENCE_OPEN_RE.exec(String(line == null ? '' : line).replace(/\r$/, ''));
+        if (!m || m[1].length > (maxIndent || 0)) { return null; }
+        if (m[2].charAt(0) === '`' && m[3].indexOf('`') !== -1) { return null; }
+        return { char: m[2].charAt(0), length: m[2].length, info: m[3], indent: m[1].length };
+    }
+    /** open（codeFenceOpen の返り値）の囲みを閉じる行か */
+    function isCodeFenceClose(line, open, maxIndent) {
+        if (!open) { return false; }
+        var m = FENCE_CLOSE_RE.exec(String(line == null ? '' : line).replace(/\r$/, ''));
+        return !!m && m[1].length <= (maxIndent || 0) && m[2].charAt(0) === open.char && m[2].length >= open.length;
+    }
+    /** 行ごとに、囲みのコードの行（開き・中・閉じ）なら true。閉じの無い開きは文書の終わりまで（md エディタと同じ） */
+    function codeFenceLineFlags(lines, maxIndent) {
+        var out = [];
+        var open = null;
+        for (var i = 0; i < lines.length; i++) {
+            if (open) {
+                out.push(true);
+                if (isCodeFenceClose(lines[i], open, maxIndent)) { open = null; }
+                continue;
+            }
+            open = codeFenceOpen(lines[i], maxIndent);
+            out.push(!!open);
+        }
+        return out;
+    }
+
     // ── md のリンクの Duplicate の複製を入れる所（2026-12-16 — spec 20261216-0102-mcp-remaining-parity 見直し 3 回目 b の 4）──────────────
     // md エディタ（editor.js の duplicateLinkEntityResult — 右クリックの Duplicate）と MCP の fractal_attach duplicate-link が同じ関数で決めて md に
     // 入れる（写さない — editor はこの md を描き直す。undo と同じ道）。決まり（前の editor が DOM で入れていた所 — 元のリンクに一番近い li / p / 見出しの
@@ -436,21 +476,9 @@
         }
         return { lines: lines, starts: starts };
     }
-    /** 囲みのコード（``` / ~~~）の中の行 */
+    /** 囲みのコード（``` / ~~~）の中の行（リストの項目の中の字下げの囲みも — 正典 codeFenceLineFlags） */
     function dupFencedLines(lines) {
-        var inFence = false, fenceChar = '', fenceLen = 0;
-        var out = [];
-        for (var i = 0; i < lines.length; i++) {
-            var m = /^\s{0,3}(`{3,}|~{3,})/.exec(lines[i]);
-            if (!inFence) {
-                if (m) { inFence = true; fenceChar = m[1].charAt(0); fenceLen = m[1].length; out.push(true); continue; }
-                out.push(false);
-                continue;
-            }
-            out.push(true);
-            if (m && m[1].charAt(0) === fenceChar && m[1].length >= fenceLen && lines[i].trim() === m[1]) { inFence = false; }
-        }
-        return out;
+        return codeFenceLineFlags(lines, 3);
     }
     /** 行の中のインラインのコード（` の列 — replaceInlineCodeLikeEditor と同じ切り方）の [start, end) */
     function dupInlineCodeRanges(line) {
@@ -597,6 +625,9 @@
         fileIconGlyph: fileIconGlyph,
         inlineMarkdownToText: inlineMarkdownToText,
         headingText: headingText,
+        codeFenceOpen: codeFenceOpen,
+        isCodeFenceClose: isCodeFenceClose,
+        codeFenceLineFlags: codeFenceLineFlags,
         visibleLinkTokens: visibleLinkTokens,
         findVisibleLink: findVisibleLink,
         fileLinkMarkdown: fileLinkMarkdown,

@@ -4,7 +4,7 @@
  * Pure functions for extracting headings from Markdown text.
  * Separated from SidePanelManager to enable unit testing without vscode dependency.
  */
-import { headingTextOf } from './md-h1-utils';
+import { codeFenceLineFlags, headingTextOf } from './md-h1-utils';
 
 export interface TocItem {
     level: number;
@@ -25,10 +25,11 @@ export interface TocItem {
 export function extractToc(markdown: string): TocItem[] {
     const lines = markdown.split('\n');
     const toc: TocItem[] = [];
-    let inCodeBlock = false;
-    for (const line of lines) {
-        if (line.startsWith('```')) { inCodeBlock = !inCodeBlock; continue; }
-        if (inCodeBlock) continue;
+    // 囲みのコードの行は正典 codeFenceLineFlags（md エディタの描き方と同じ — 段落の頭の ``` a`b``c ``` は囲みではない）
+    const fenced = codeFenceLineFlags(lines);
+    for (let i = 0; i < lines.length; i++) {
+        if (fenced[i]) { continue; }
+        const line = lines[i];
         const match = line.match(/^(#{1,6})\s+(.+)$/);
         if (match) {
             const text = headingTextOf(match[2]);

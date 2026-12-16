@@ -1020,7 +1020,9 @@ function strikethrough (turndownService) {
   turndownService.addRule('strikethrough', {
     filter: ['del', 's', 'strike'],
     replacement: function (content) {
-      return '~' + content + '~'
+      // Fractal: ~~x~~（md エディタの書き出し・styledStrikethrough と同じ形）。元の plugin は ~x~ で、Fractal の md の読み取りは
+      // ~~ だけを取り消し線にするので、貼った <del> の印が文字のまま出ていた（2026-12-17）
+      return '~~' + content + '~~'
     }
   });
 }
@@ -1815,7 +1817,14 @@ function addCustomRules(turndownService) {
             if (!text) text = node.textContent || content || '';
             lang = (lang || '').split(/\s+/)[0] || '';
             if (['hljs', 'nohighlight', 'shiki'].indexOf(lang) !== -1) lang = '';
-            return '\n\n```' + lang + '\n' + text.replace(/\n$/, '') + '\n```\n\n';
+            // 囲みの列は md エディタの書き出し（editor-utils.js getCodeFence）と同じ: 中のいちばん長い列より長く（3 つ以上）・言語に ` が
+            // あれば ~。前は ``` 決め打ちで、中に ``` の行があるコードを貼ると囲みがそこで閉じていた（2026-12-17）
+            var fenceChar = lang.indexOf('`') !== -1 ? '~' : '`';
+            var fenceRuns = text.match(fenceChar === '~' ? /~+/g : /`+/g) || [];
+            var fenceLen = 3;
+            for (var fr = 0; fr < fenceRuns.length; fr++) { if (fenceRuns[fr].length + 1 > fenceLen) fenceLen = fenceRuns[fr].length + 1; }
+            var fence = new Array(fenceLen + 1).join(fenceChar);
+            return '\n\n' + fence + lang + '\n' + text.replace(/\n$/, '') + '\n' + fence + '\n\n';
         }
     });
 

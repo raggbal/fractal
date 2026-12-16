@@ -125,7 +125,10 @@
                 if (il.kind === 'link' && il.alt.length > 0) {
                     var ilClass = classifyLinkHref(il.url);
                     var ilClassAttr = ilClass ? ' class="' + ilClass + '"' : '';
-                    var ilTag = '<a href="' + il.url + '"' + ilClassAttr + ' title="' + il.url + '">' + il.alt + '</a>';
+                    // 属性の値（html は & < > を escape 済み）の " も escape する。前は URL に " があると href・title が " で切れていた
+                    // （[c](u"v) の href が u に、title の残りが別の属性になっていた — md エディタの mdAttrQuote と同じ。2026-12-17）
+                    var ilUrlAttr = il.url.replace(/"/g, '&quot;');
+                    var ilTag = '<a href="' + ilUrlAttr + '"' + ilClassAttr + ' title="' + ilUrlAttr + '">' + il.alt + '</a>';
                     linkPlaceholders.push(ilTag);
                     html = html.slice(0, il.start) + '\x00LINK' + (linkPlaceholders.length - 1) + '\x00' + html.slice(il.end);
                 } else if (il.kind === 'image') {

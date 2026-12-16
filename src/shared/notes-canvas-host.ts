@@ -29,7 +29,7 @@ import { fileURLToPath } from 'url';
 import * as flatLayout from './flat-layout';
 import { safeResolveUnderDir } from './path-safety';
 import { canonicalPath } from './linkedfd-boundary';
-import { extractFirstH1, headingTextOf } from './md-h1-utils';
+import { codeFenceLineFlags, extractFirstH1, headingTextOf } from './md-h1-utils';
 import { parseDataUrl, generateUniqueImageName } from './data-url-image-extractor';
 import { isImageFileName, isViewerTarget, VIEWER_SIZE_LIMIT } from './viewer-target';
 import { extractAllAssetRefs } from './paste-asset-handler';
@@ -157,12 +157,12 @@ function readText(p: string | null): string | null {
 /** md の冒頭（最初の H1 と見出し記号・コードフェンス・画像を除いた最初の数行） */
 export function mdExcerpt(md: string): string {
     const out: string[] = [];
-    let inCode = false;
     let skippedH1 = false;
-    for (const raw of md.split(/\r?\n/)) {
-        if (raw.startsWith('```')) { inCode = !inCode; continue; }
-        if (inCode) { continue; }
-        const line = raw.trim();
+    const rawLines = md.split(/\r?\n/);
+    const fenced = codeFenceLineFlags(rawLines);   // 囲みのコードの行（正典 — md エディタの描き方と同じ）
+    for (let i = 0; i < rawLines.length; i++) {
+        if (fenced[i]) { continue; }
+        const line = rawLines[i].trim();
         if (!line) { continue; }
         if (!skippedH1 && /^#\s/.test(line)) { skippedH1 = true; continue; }
         const isHeading = /^#{1,6}\s+/.test(line);

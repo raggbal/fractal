@@ -10,6 +10,15 @@ VSCode と直接通信しません — ブラウザの **File System Access API*
 
 ---
 
+## v0.6.3 で何が変わったか
+
+- **リンクの中の太字・斜体・取り消し線** — `<a><b>x</b></a>` を `[**x**](u)`（Fractal で開くと `**` が文字のまま出る）ではなく `**[x](u)**` で保存する（Google Docs の太字の span も）。Fractal 本体の貼り付けと同じ形
+- **取り消し線** — `<del>` / `<s>` / `<strike>` を `~x~`（Fractal では `~` が文字のまま出る）ではなく `~~x~~` で保存する
+- **コードブロック** — 中に ``` の行があるコードは、それより長い列で囲む（前は ``` で囲み、そこで閉じていた）
+- **見出しのない表・結合したセルの表** — Fractal 本体の貼り付けと同じ印（`<!-- fractal-headerless-table -->` など）で保存する
+- **保存先の md の題（H1）** — 囲みのコードの行は Fractal 本体と同じ決まりで読む（段落の頭のインラインのコード ``` a`b``c ``` の後ろの H1 も読む・`~~~` の中は読まない）
+- HTML → md の変換（lib/html-md-converter.js）と md の読み取り（lib/markdown-link-parser.js）は Fractal 本体のファイルの写しにした（本体の直しがそのまま届く）
+
 ## v0.6.2 で何が変わったか
 
 - **操作は黄色い枠にまとめた** — note の一覧の行には状態（✓ 保存できます / まだ有効ではありません / もう一度許可が要ります / このコンピューターにはありません）だけを出し、行ごとの「有効にする…」をなくした。フォルダを選ぶ「選ぶ…」と、許可が切れたときの「もう一度許可」は、黄色い枠にフォルダごとに 1 つ
@@ -136,7 +145,7 @@ Site: <siteName>  (同上)
 
 ```
 chrome-extension/
-├── manifest.json              # Chrome 拡張 manifest v3 (v0.6.2)
+├── manifest.json              # Chrome 拡張 manifest v3 (v0.6.3)
 ├── background.js              # service worker（quick clip = Alt+Shift+F）
 ├── popup.html / popup.js      # ツールバーポップアップ (note + 保存先の選択 + clip 実行)
 ├── options.html / options.js  # 設定 UI（.fractal・note の有効化と ★・言語）
@@ -149,7 +158,9 @@ chrome-extension/
 │   ├── clipper-core.js        # node 追加 + page MD 組立 (DOM 非依存)
 │   ├── flat-layout-mirror.js  # 保存先の決め方（本体 flat-layout.ts のミラー）
 │   ├── data-url-image-extractor.js # data: 画像を images/ に実体化
-│   ├── html-md-converter.js   # Fractal の HTML→MD 変換（Turndown + GFM + 独自 rule）
+│   ├── html-md-converter.js   # Fractal の HTML→MD 変換（Turndown + GFM + 独自 rule）— 本体 src/webview/html-md-converter.js の写し
+│   ├── markdown-link-parser.js # md の読み取りの決まり（囲みのコードの行など）— 本体 src/shared/markdown-link-parser.js の写し
+│   │                          #   （この 2 つは直接直さない。本体を直して node scripts/copy-clipper-libs.js — npm run compile も写す）
 │   ├── Readability.js         # Mozilla Readability (記事抽出)
 │   └── i18n.js / i18n-messages.js # 表示の英語 / 日本語
 └── README.md                  # このファイル
