@@ -261,13 +261,14 @@ interface SyncAllReport {
  *  - adoptGlobal: 全体の同期先での最初の同期・「全体の同期先に合わせる」（D1）— 最後まで同期できたら、その同期先（同じ名前で「別のノート」に
  *    したら <名前>-N）を outline.note に書く（S3 にするときは Drive のフォルダを外す）
  *  - flushWebview・report: ManualSyncOptions と同じ（すべて同期）
- *  - firstSendApproved: この PC で初めて送る行き先（D9）をもう確かめた（すべて同期がまとめて聞いた — confirmFirstSendAll）。1 つずつは聞かない
+ *  - firstSendApproved: この PC で初めて送る行き先（D9）のうち、すべて同期がまとめて確かめた行き先の見せ方（confirmFirstSendAll）。同じ行き先なら
+ *    1 つずつは聞かない（確かめた後で行き先が変わったら — AI が同期先を書き換えたなど — 聞き直す）
  */
 interface StartSyncOptions {
     adoptGlobal?: boolean;
     flushWebview?: boolean;
     report?: SyncAllReport;
-    firstSendApproved?: boolean;
+    firstSendApproved?: string;
 }
 
 /**
@@ -1005,11 +1006,12 @@ export class NotesEditorProvider {
      * spec 20261216-0102-mcp-remaining-parity D9: この PC で初めて送る行き先（そのノートと同期先の組に同期の基準がまだ無い — sync-base）へは、
      * 手動の同期でも送る前に行き先を出して確かめる（モーダル — 閉じたら送らない）。誰が同期先を決めたか（自分・ほかの PC・AI の fractal_notes）に
      * 関係なく。同じ名前の確かめ（askSameName — こちらも行き先を出す）を出すときは呼ばない（1 回で済ませる）。すべて同期は先にまとめて聞く
-     * （confirmFirstSendAll → start.firstSendApproved）。まとめて聞けなかったノート（調べた後で相手が変わった）は 1 つずつ — ノートの名前つきで。
+     * （confirmFirstSendAll → start.firstSendApproved = 確かめた行き先）。まとめて聞けなかったノート（調べた後で相手が変わった）・確かめた後で行き先が
+     * 変わったノート（AI が同期先を書き換えたなど）は 1 つずつ — ノートの名前つきで。
      * true = 送ってよい
      */
     private async confirmFirstSend(where: string, start: StartSyncOptions): Promise<boolean> {
-        if (start.firstSendApproved) { return true; }
+        if (start.firstSendApproved !== undefined && start.firstSendApproved === where) { return true; }
         const send = t('syncFirstSendButton');
         const text = fillText(t('syncFirstSendMessage'), { location: where });
         const message = start.report ? fillText(t('syncAllAboutNote'), { name: start.report.name, text }) : text;
@@ -1757,7 +1759,7 @@ export class NotesEditorProvider {
                     }
                     let approved = false;
                     if (firstSend.length > 0 && !(token && token.isCancellationRequested)) { approved = await this.confirmFirstSendAll(firstSend); }
-                    const asked = new Set(firstSend.map((x) => x.note));
+                    const asked = new Map(firstSend.map((x) => [x.note, x.where] as const));
                     for (let i = 0; i < notes.length; i++) {
                         const note = notes[i];
                         const name = this.noteLabelOf(note);
@@ -1771,7 +1773,7 @@ export class NotesEditorProvider {
                             continue;
                         }
                         progress.report({ message: fillText(t('syncAllProgress'), { index: String(i + 1), total: String(notes.length), name }) });
-                        results.push(await this.syncOneOfAll(note, name, opts.fractal, asked.has(note)));
+                        results.push(await this.syncOneOfAll(note, name, opts.fractal, asked.get(note)));
                         progress.report({ increment: 100 / notes.length });
                     }
                 },
@@ -1792,7 +1794,7 @@ export class NotesEditorProvider {
      * 結果に入れる（最後のまとめにノートの名前つきで — 2026-12-14 のレビュー）。消すのを止めた・確かめを閉じたノートは「止めた」（同期したに
      * 数えない）
      */
-    private async syncOneOfAll(note: string, name: string, fractal?: string, firstSendApproved = false): Promise<SyncAllEntry> {
+    private async syncOneOfAll(note: string, name: string, fractal?: string, firstSendApproved?: string): Promise<SyncAllEntry> {
         const report: SyncAllReport = { name, notices: [] };
         const entryOf = (status: SyncAllEntry['status'], reason?: string): SyncAllEntry => {
             const details = report.notices.filter((n) => n.text && n.text !== reason);
@@ -1831,10 +1833,10 @@ export class NotesEditorProvider {
      * 同期先 → 無し: D1）。全体の同期先が使えなければ同期しない（わけ）。同期先の無いノートは飛ばす
      */
     private async syncNoteForAll(
-        note: string, sender: NotesSender, fileManager: NotesFileManager, isOpen: boolean, report: SyncAllReport, fractal?: string, firstSendApproved = false,
+        note: string, sender: NotesSender, fileManager: NotesFileManager, isOpen: boolean, report: SyncAllReport, fractal?: string, firstSendApproved?: string,
     ): Promise<AutoSyncOutcome | { skip: string }> {
-        // firstSendApproved = 初めて送る行き先を、すべて同期の前にまとめて確かめた（D9 — 1 つずつは聞かない）
-        const flush: StartSyncOptions = { ...(isOpen ? { flushWebview: true } : {}), report, ...(firstSendApproved ? { firstSendApproved: true } : {}) };
+        // firstSendApproved = すべて同期の前にまとめて確かめた、初めて送る行き先（D9 — 同じ行き先なら 1 つずつは聞かない）
+        const flush: StartSyncOptions = { ...(isOpen ? { flushWebview: true } : {}), report, ...(firstSendApproved !== undefined ? { firstSendApproved } : {}) };
         // Fractal の設定の画面から — その Fractal の設定で（Notes に出している Fractal にも入っているノートでも: 2 回目のレビュー 7）
         const global = this.globalSyncFor(note, fractal);
         const eff = effectiveSyncLocation(readNoteSyncLocation(note), global, (target) => this.globalLocationOf(note, target, global));

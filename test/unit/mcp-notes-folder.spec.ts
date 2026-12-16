@@ -34,6 +34,7 @@ import { FakeDrive } from '../utils/fake-drive';
 import { makeProviderHost, type FakePanel, type Msg, type ShownMessage } from '../utils/notes-provider-host';
 import { s3SyncBaseEstablished } from '../../src/notes-s3-sync';
 import { gdriveSyncBaseEstablished } from '../../src/notes-gdrive-sync';
+import { writeNoteSyncLocation } from '../../src/note-sync-location';
 import { t as i18n, initLocale as initI18n } from '../../src/i18n/messages';
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -1503,6 +1504,46 @@ test.describe('MRP-AC-4 見直し 6 / D9: この PC で初めて送る同期先�
             expect(r3.map((r: any) => r.status)).toEqual(['synced', 'synced', 'synced']);
             expect(firstSendQuestions(h, 'all').length).toBe(3);
             expect(firstSendQuestions(h, 'single').length).toBe(0);
+        });
+    });
+
+    test('MRP-AC-4 すべて同期: まとめて確かめた後で行き先が変わったノート（AI が同期先を書き換えたなど）は、確かめた行き先として送らず、そのノートで新しい行き先を聞き直す — 閉じたらどちらにも送らない。変わらないノートは聞き直さない', async () => {
+        test.setTimeout(120_000);
+        const fake = new FakeS3();
+        const [E, F] = ['d9-moved-e', 'd9-moved-f'].map((n) => {
+            const dir = mkNote(n);
+            put(path.join(dir, 'memo.md'), `# ${n}\n`);
+            return dir;
+        });
+        const bucketOf = (x: string) => `test-bucket/moved/${path.basename(x)}`;
+        const movedE = 'test-bucket/elsewhere/d9-moved-e';
+        await ok('fractal_notes', { ops: [E, F].map((x) => ({ op: 'note-sync', note: x, s3: bucketOf(x) })) });
+        await withSyncProvider({}, async ({ h, provider }) => {
+            routeToFakeS3(fake);
+            h.answers.message = (_level: string, _text: string, options: any, items: string[]) => {
+                if (!options || !options.modal || items.length !== 1 || items[0] !== i18n('syncFirstSendButton')) { return undefined; }
+                if (String(options.detail || '').includes(i18n('syncFirstSendAllDetail'))) {
+                    // まとめての確かめに「送る」と答える間に、E の同期先が書き換わる
+                    writeNoteSyncLocation(E, { kind: 's3', bucketPath: movedE });
+                    return items[0];
+                }
+                return undefined; // 1 つずつの聞き直しは閉じる
+            };
+            const r = await provider.syncAllNotes([E, F]);
+            const all = firstSendQuestions(h, 'all');
+            expect(all.length).toBe(1);
+            expect(String(all[0].options!.detail)).toContain(`d9-moved-e → s3://${bucketOf(E)}/`);
+            // E は新しい行き先で聞き直す（ノートの名前つき）— 閉じたので送らない
+            const single = firstSendQuestions(h, 'single');
+            expect(single.length, '行き先が変わった E だけ聞き直す').toBe(1);
+            expect(single[0].text).toContain(`s3://${movedE}/`);
+            expect(single[0].text).toContain('d9-moved-e');
+            const byNote = new Map(r.map((x: any) => [path.basename(x.note), x.status]));
+            expect(byNote.get(path.basename(E))).not.toBe('synced');
+            expect(byNote.get(path.basename(F))).toBe('synced');
+            expect(s3KeysUnder(fake, 'elsewhere/'), '新しい行き先へは送らない').toEqual([]);
+            expect(s3KeysUnder(fake, `moved/${path.basename(E)}/`), '確かめた古い行き先へも送らない').toEqual([]);
+            expect(fake.text(`moved/${path.basename(F)}/memo.md`)).toBe('# d9-moved-f\n');
         });
     });
 
