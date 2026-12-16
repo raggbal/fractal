@@ -1,7 +1,7 @@
 /**
  * gdrive-bundle — Google Drive 同期の入った拡張機能の大きさと、デスクトップ版にも入ること（spec 20261214-0000-gdrive-sync AC-5 / D3）
  *
- * GDS-AC-5: out/extension.js（node esbuild.js）が TC-SDK-32 の上限（4.0MB — 2026-12-14 に 3.75MB から 3.85MB、2026-12-16 に 4.0MB へ上げた: bundle-smoke.spec.ts）の中。Google のログインは公式のライブラリ（google-auth-library の
+ * GDS-AC-5: out/extension.js（node esbuild.js）が TC-SDK-32 の上限（4.25MB — 2026-12-14 に 3.75MB から 3.85MB、2026-12-16 に 4.0MB・4.25MB へ上げた: bundle-smoke.spec.ts）の中。Google のログインは公式のライブラリ（google-auth-library の
  *           OAuth2Client だけ — index・gcp-metadata・gtoken は入れない）、Drive の操作は REST（@googleapis/drive・googleapis-common は入れない）、
  *           gaxios の node-fetch・polyfill・proxy の agent はバンドルに入れない。Fractal のクライアントの番号は作るときに環境変数から入れ、入れない版には
  *           何も残らない。デスクトップ版: 同じバンドルを shim で起こすと Google Drive のコマンドがあり、safeStorage の暗号の secrets が起動し直しても
@@ -17,7 +17,7 @@ import { buildSettingsSchema, findField } from '../../electron/src/main/settings
 const ROOT = path.resolve(__dirname, '../..');
 const BUNDLE = path.join(ROOT, 'out', 'extension.js');
 const SHIM_DIR = path.join(ROOT, 'electron', 'src', 'vscode-shim');
-const LIMIT = 4.0 * 1024 * 1024;
+const LIMIT = 4.25 * 1024 * 1024;
 
 test.setTimeout(180_000);
 
@@ -30,7 +30,7 @@ function envWithoutClient(extra: Record<string, string> = {}): NodeJS.ProcessEnv
 }
 
 test.describe.serial('GDS-AC-5 拡張機能の大きさとデスクトップ版', () => {
-    test('GDS-AC-5 bundle: 上限（TC-SDK-32 の 4.0MB）の中。Google のログインは google-auth-library の OAuth2Client だけ・Drive は REST・gaxios の node-fetch / polyfill / proxy の agent は入れない。Fractal のクライアントは作るときに入れ、入れない版には残らない', async () => {
+    test('GDS-AC-5 bundle: 上限（TC-SDK-32 の 4.25MB）の中。Google のログインは google-auth-library の OAuth2Client だけ・Drive は REST・gaxios の node-fetch / polyfill / proxy の agent は入れない。Fractal のクライアントは作るときに入れ、入れない版には残らない', async () => {
         // 作るときに入れる（環境変数）。esbuild.js の設定（buildOptions — 環境変数を読む）で、out/ でなく一時のファイルへ作る — bundle-smoke
         // （TC-SDK-30〜33）も同じ時に out/extension.js を作り直すので、4 並列で回すと番号を入れた版が上書きされてから読むことがあった
         const injectedFile = path.join(os.tmpdir(), `gds-ac5-injected-${process.pid}.js`);

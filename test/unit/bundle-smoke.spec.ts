@@ -7,7 +7,7 @@
  * TC-SDK-30: バンドルを vscode stub つきで require → activate/deactivate が export され throw しない
  * TC-SDK-31: R2 番人 — バンドル環境で initLocale('ja') → messages と webviewMessages の両方が ja 実値
  *            （英語 fallback でない。variable require のままだとバンドルで locale 解決失敗 = RED）
- * TC-SDK-32: バンドルサイズ ≤ 4.0MB（NFR-SDK-03。spec 20261119-1746 で 3MB → 3.25MB、2026-12-09 に 3.75MB、2026-12-14 に 3.85MB、2026-12-16 に 4.0MB へ上げた）
+ * TC-SDK-32: バンドルサイズ ≤ 4.0MB（NFR-SDK-03。spec 20261119-1746 で 3MB → 3.25MB、2026-12-09 に 3.75MB、2026-12-14 に 3.85MB、2026-12-16 に 4.0MB・4.25MB へ上げた）
  * TC-SDK-33: バンドルに external の `require("vscode")` が残存する
  *            （@aws-sdk 同梱 assert は呼び出し側置換〔TASK-04/05〕後に効くため、
  *             本 TASK 時点では extension.ts が SDK を import しておらず存在しない。
@@ -165,7 +165,7 @@ test.describe('D. bundle-smoke (esbuild 実行後の out/extension.js)', () => {
         );
     });
 
-    test('TC-SDK-32: バンドルサイズ ≤ 4.0MB (NFR-SDK-03)', () => {
+    test('TC-SDK-32: バンドルサイズ ≤ 4.25MB (NFR-SDK-03)', () => {
         const stat = fs.statSync(BUNDLE_PATH);
         // 上限の目的は大きな依存（AWS SDK のクライアント等、数百 KB〜MB）の紛れ込みを止めること。
         // spec 20261119-1746-html-asset-import で HTML の参照先を運ぶ正典（約 17KB）が入り 3MB を超えたため 3.25MB に上げた。
@@ -178,8 +178,11 @@ test.describe('D. bundle-smoke (esbuild 実行後の out/extension.js)', () => {
         // 2026-12-16: 画面と plugin が同じ正典を使う作り（ADR-0022 — キャンバスの手順・外の変更の 3-way・図形と線の形の計算を
         // canvas-model へ切り出した・md の往復の直し）で 3.86MB になったため 4.0MB に上げた（自前のコードの増加 — 新しい依存は無い。
         // 2 回目・3 回目でも正典が増える分の余裕。数百 KB の依存の紛れ込みは今までどおり止まる — ユーザー確認 2026-12-16）
-        const LIMIT = 4.0 * 1024 * 1024;
-        expect(stat.size, `out/extension.js が ${(stat.size / 1024 / 1024).toFixed(2)}MB で 4.0MB 超`).toBeLessThanOrEqual(
+        // 2026-12-16（同じ日の 2 回目）: 3 回目の正典・アイコン集の画面と取り込み（zip を開く部品・利用規約の同意）・初めて送る同期先の確かめ
+        // （7 つの言語の文）で 4.0MB の残りが 3KB になったため 4.25MB に上げた（新しい大きな依存は無い — zip の伸張は D4 で足した小さい fflate の Inflate だけ。
+        // いちばん大きいのは前からの pdfjs-dist 約 1.7MB — 本体の外へ出す案は採らなかった。残りは約 250KB — ユーザー確認 2026-12-16）
+        const LIMIT = 4.25 * 1024 * 1024;
+        expect(stat.size, `out/extension.js が ${(stat.size / 1024 / 1024).toFixed(2)}MB で 4.25MB 超`).toBeLessThanOrEqual(
             LIMIT
         );
     });
