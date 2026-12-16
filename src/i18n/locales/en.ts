@@ -791,6 +791,7 @@ export const webviewMessages = {
   // spec 20261207-1140-canvas-lines: 線の道具・線だけ・線の形・線の端の丸
   canvasLineTool: 'Line (L)',
   canvasLineOnly: 'Line only',
+  canvasAddLine: 'Line',
   canvasEdgeRoute: 'Line shape',
   canvasEdgeRouteStraight: 'Straight',
   canvasEdgeRouteElbow: 'Elbow',

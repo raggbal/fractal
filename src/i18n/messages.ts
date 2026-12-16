@@ -782,6 +782,7 @@ export interface WebviewMessages {
   // spec 20261207-1140-canvas-lines: ツールバーの「線」（L キー）・候補の「線だけ」・線の形（直線・折れ線・曲線）・線の端の丸の tooltip
   canvasLineTool: string;
   canvasLineOnly: string;
+  canvasAddLine: string;  // 何も無い所の右クリックの「線」（右クリックした所に線を置く — 2026-12-16 ユーザー依頼）
   canvasEdgeRoute: string;
   canvasEdgeRouteStraight: string;
   canvasEdgeRouteElbow: string;

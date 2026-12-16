@@ -39,8 +39,9 @@ const setCandidates = (page: Page, list: unknown[]) => page.evaluate((l) => (win
 /** 何も無い所の右クリックの横のメニュー（右クリックのメニューの口 — data-menu-kind="canvas"・bar） */
 const menu = (page: Page) => page.locator('.canvas-context-menu[data-menu-kind="canvas"]');
 const menuBtn = (page: Page, id: string) => menu(page).locator(`[data-canvas-menu="${id}"]`);
-const ITEM_IDS = ['insert-sticky', 'insert-text', 'insert-rect', 'insert-ellipse', 'insert-diamond', 'insert-shapes', 'insert-image', 'insert-file', 'place-link'];
-const LABELS = ['付箋', 'テキスト', '四角', '丸', 'ひし形', '図形…', '画像', 'ファイル', 'リンクを置く…'];
+// 2026-12-16 ユーザー依頼: フレームと線を足した（図形… の後の群）
+const ITEM_IDS = ['insert-sticky', 'insert-text', 'insert-rect', 'insert-ellipse', 'insert-diamond', 'insert-shapes', 'insert-frame', 'insert-line', 'insert-image', 'insert-file', 'place-link'];
+const LABELS = ['付箋', 'テキスト', '四角', '丸', 'ひし形', '図形…', 'フレーム', '線', '画像', 'ファイル', 'リンクを置く…'];
 
 /** window の keydown（bubble）を記録する = VS Code の webview の転送・Notes の document の受け口に届くキー（修飾キーだけは数えない） */
 async function recordWindowKeys(page: Page) {
@@ -149,7 +150,7 @@ test.describe('何も無い所の右クリックのメニュー（spec 20261208-
             expect(tops[i][0]).toBeGreaterThan(tops[i - 1][0] + 20);
         }
         expect(await m.evaluate((n) => Array.from(n.children).map((c) => (c.classList.contains('canvas-float-sep') ? '|' : c.getAttribute('data-canvas-menu')))))
-            .toEqual(['insert-sticky', 'insert-text', '|', 'insert-rect', 'insert-ellipse', 'insert-diamond', 'insert-shapes', '|', 'insert-image', 'insert-file', 'place-link']);
+            .toEqual(['insert-sticky', 'insert-text', '|', 'insert-rect', 'insert-ellipse', 'insert-diamond', 'insert-shapes', '|', 'insert-frame', 'insert-line', '|', 'insert-image', 'insert-file', 'place-link']);
         // 浮くパネルと同じ見た目（角・地・縁・影・余白・並び）とボタン（28 × 28・角・icon 16px・休みの色）
         expect(await look('.canvas-context-menu[data-menu-kind="canvas"]')).toEqual(panelLook);
         expect(await buttonLook('.canvas-context-menu [data-canvas-menu="insert-text"]')).toEqual(panelButton);
@@ -239,6 +240,44 @@ test.describe('何も無い所の右クリックのメニュー（spec 20261208-
         }
         // 保存も元の中身（置いて戻しただけ）
         await expect.poll(async () => norm((await saved(page))?.items)).toBe(original);
+    });
+
+    test('ECI-AC-1: フレーム・線（2026-12-16 ユーザー依頼）: フレームは右クリックした所を真ん中にして既定の大きさ・名前で今のレイヤーに置いて選ぶ（ツールバーの「フレーム」と同じ icon）。線は右クリックした所を真ん中にした横の線（両端は点 — 何にも付かない）を置いて選ぶ。どちらも 1 回の undo で消える', async ({ page }) => {
+        await setup(page, canvasOf([shape('a', 40, 40)], [], [lay('L1', '背景'), lay('L2', '前面')]));
+        const original = norm((await doc(page)).items);
+        // フレーム
+        let before = await itemIds(page);
+        await rightClickWorld(page, { x: 600, y: 400 });
+        // ツールバーの「フレーム」と同じ icon（点線の四角）
+        const iconOf = (sel: string) => page.locator(sel).evaluate((b) => Array.from(b.querySelectorAll('svg path')).map((p) => p.getAttribute('d')).join(' '));
+        expect(await iconOf('.canvas-context-menu [data-canvas-menu="insert-frame"]')).toBe(await iconOf('.canvas-toolbar [data-canvas-action="add-frame"]'));
+        expect(await iconOf('.canvas-context-menu [data-canvas-menu="insert-line"]')).toBe(await iconOf('.canvas-toolbar [data-canvas-action="line-tool"]'));
+        await menuBtn(page, 'insert-frame').click();
+        await expect(menu(page)).toHaveCount(0);
+        const made = await added(page, before);
+        expect(made).toHaveLength(1);
+        expect(made[0]).toMatchObject({ type: 'frame', text: 'フレーム', w: 480, h: 320, layer: 'L2' });
+        expect(centerOf(made[0])).toEqual({ x: 600, y: 400 });
+        expect(await selection(page)).toEqual({ items: [made[0].id], edges: [] });
+        expect(await rootFocused(page)).toBe(true);
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => norm((await doc(page)).items)).toBe(original);
+        // 線
+        before = await itemIds(page);
+        await rightClickWorld(page, { x: 500, y: 300 });
+        await menuBtn(page, 'insert-line').click();
+        await expect(menu(page)).toHaveCount(0);
+        expect(await added(page, before)).toEqual([]);
+        const edges = (await doc(page)).edges;
+        expect(edges).toHaveLength(1);
+        expect(edges[0]).toMatchObject({ fromPoint: { x: 420, y: 300 }, toPoint: { x: 580, y: 300 }, layer: 'L2' });
+        expect(edges[0].from).toBeUndefined();
+        expect(edges[0].to).toBeUndefined();
+        expect(await selection(page)).toEqual({ items: [], edges: [edges[0].id] });
+        expect(await rootFocused(page)).toBe(true);
+        await page.keyboard.press(`${MOD}+z`);
+        await expect.poll(async () => (await doc(page)).edges.length).toBe(0);
+        expect(norm((await doc(page)).items)).toBe(original);
     });
 
     test('ECI-AC-1: 図形… は図形の一覧で選んだ形を、画像・ファイルは選んだファイルを、リンクを置く… はポップアップで選んだリンクを、右クリックした所を真ん中にして置いて選ぶ（つながない・1 回の undo）。図形の一覧は置く形を選ぶ案内で、Esc でやめると何も置かない', async ({ page }) => {

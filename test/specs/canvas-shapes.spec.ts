@@ -283,6 +283,76 @@ test.describe('canvas の図形の一覧と UML（spec 20261207-1142-canvas-shap
         await expect(tb).toHaveAttribute('aria-pressed', 'false');
     });
 
+    test('SH-AC-2（2026-12-16 ユーザー依頼）: ツールバーの付箋・テキスト・四角・丸・ひし形・フレームも、図形の見本と同じくドラッグで落とした所を真ん中にして置く（見本の枠・1 回の undo）。付箋・テキストはそのまま文字の入力。置けない所で離す・Esc では置かない。押しただけは今までどおり画面の真ん中', async ({ page }) => {
+        await setup(page, { version: 1, id: 'c', title: '', items: [], edges: [] });
+        const tool = (sel: string) => page.locator(`.canvas-toolbar ${sel}`);
+        const cases: Array<[string, any, P]> = [
+            ['[data-canvas-action="add-sticky"]', { type: 'sticky', color: 'yellow', w: 160, h: 120 }, { x: 300, y: 240 }],
+            ['[data-canvas-action="add-text"]', { type: 'text', w: 200, h: 40 }, { x: 500, y: 300 }],
+            ['[data-canvas-action="add-shape"][data-shape="rect"]', { type: 'shape', shape: 'rect', color: 'blue', w: 160, h: 100 }, { x: 420, y: 360 }],
+            ['[data-canvas-action="add-shape"][data-shape="ellipse"]', { type: 'shape', shape: 'ellipse', w: 160, h: 100 }, { x: 640, y: 260 }],
+            ['[data-canvas-action="add-shape"][data-shape="diamond"]', { type: 'shape', shape: 'diamond', w: 160, h: 100 }, { x: 360, y: 420 }],
+            ['[data-canvas-action="add-frame"]', { type: 'frame', text: 'フレーム', w: 480, h: 320 }, { x: 600, y: 400 }],
+        ];
+        for (const [sel, want, at] of cases) {
+            const to = await screenOf(page, at);
+            const hb = (await tool(sel).boundingBox())!;
+            await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+            await page.mouse.down();
+            await page.mouse.move(to.x, to.y, { steps: 8 });
+            // 見本の枠（置くものの大きさ — 倍率 1）
+            await expect(page.locator('.canvas-shape-ghost'), sel).toBeVisible();
+            const gb = (await page.locator('.canvas-shape-ghost').boundingBox())!;
+            expect(Math.round(gb.width), sel).toBe(want.w);
+            expect(Math.round(gb.height), sel).toBe(want.h);
+            await page.mouse.up();
+            await expect(page.locator('.canvas-shape-ghost')).toHaveCount(0);
+            const items = (await doc(page)).items;
+            expect(items, sel).toHaveLength(1);
+            expect(items[0], sel).toMatchObject(want);
+            expect({ x: items[0].x + items[0].w / 2, y: items[0].y + items[0].h / 2 }, sel).toEqual(at);
+            expect(await selection(page), sel).toEqual({ items: [items[0].id], edges: [] });
+            if (want.type === 'sticky' || want.type === 'text') {
+                await expect(page.locator('.canvas-item--editing .canvas-item-text'), sel).toBeFocused();
+                await page.keyboard.press('Escape');
+            } else {
+                await expect(page.locator('.canvas-item--editing'), sel).toHaveCount(0);
+                expect(await rootFocused(page), sel).toBe(true);
+            }
+            await page.keyboard.press(`${MOD}+z`);   // 置いたのは 1 回の undo
+            await expect.poll(async () => (await doc(page)).items.length, sel).toBe(0);
+        }
+        // 置けない所（ツールバーの上）で離したら置かない・ボタンの上で離しても click で置かない
+        const sb = (await tool('[data-canvas-action="add-sticky"]').boundingBox())!;
+        const mid = await screenOf(page, { x: 400, y: 300 });
+        await page.mouse.move(sb.x + sb.width / 2, sb.y + sb.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(mid.x, mid.y, { steps: 6 });
+        await expect(page.locator('.canvas-shape-ghost')).toBeVisible();
+        await page.mouse.move(sb.x + sb.width / 2, sb.y + sb.height / 2, { steps: 6 });
+        await expect(page.locator('.canvas-shape-ghost')).toBeHidden();
+        await page.mouse.up();
+        await expect(page.locator('.canvas-shape-ghost')).toHaveCount(0);
+        expect((await doc(page)).items).toEqual([]);
+        // Esc でやめる（離しても置かない）
+        await page.mouse.move(sb.x + sb.width / 2, sb.y + sb.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(mid.x, mid.y, { steps: 6 });
+        await expect(page.locator('.canvas-shape-ghost')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.canvas-shape-ghost')).toHaveCount(0);
+        await page.mouse.up();
+        expect((await doc(page)).items).toEqual([]);
+        // 押しただけは今までどおり画面の真ん中に置く
+        await tool('[data-canvas-action="add-frame"]').click();
+        const c = await viewCenter(page);
+        const placed = (await doc(page)).items;
+        expect(placed).toHaveLength(1);
+        expect(placed[0]).toMatchObject({ type: 'frame' });
+        expect(Math.abs(placed[0].x + placed[0].w / 2 - c.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(placed[0].y + placed[0].h / 2 - c.y)).toBeLessThanOrEqual(1);
+    });
+
     test('SH-AC-2: つなぐ候補の「図形…」で一覧が「つなぐ図形を選ぶ」になり、選んだ形をその所に置いて元からつなぐ（1 回の undo）。Cmd+矢印の候補・ドラッグで落とした所でも。Esc・一覧の外を押すと何もしない', async ({ page }) => {
         await setup(page, canvasOf([{ id: 'a', type: 'sticky', x: 100, y: 100, w: 160, h: 120, text: 'A', color: 'yellow' }]));
         const temp = page.locator('.canvas-edge-temp');
