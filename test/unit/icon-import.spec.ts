@@ -224,6 +224,54 @@ test.describe('ICL-AC-3 ダウンロードして取り込む（偽のページ�
         expect(ICON_PAGE_MAX_BYTES).toBe(5 * 1024 * 1024);
     });
 
+    test('ICL-AC-3 つながらなかったとき（接続の時間切れ・切れた — fetch の cause.code）は少し待って 1 回だけやり直す: 1 回目だけなら取り込める・2 回とも失敗ならわけ（fetch-failed — 中身の文つき）とページ。HTTP のエラー・ほかの失敗（証明書など）はやり直さない。待っている間に止めたら止まる', async () => {
+        const z = awsZip('07312026');
+        const ZIP = AWS_ZIP('07312026');
+        const connectErr = () => Object.assign(new TypeError('fetch failed'), {
+            cause: Object.assign(new Error('Connect Timeout Error (attempted address: d1.awsstatic.com:443, timeout: 10000ms)'), { name: 'ConnectTimeoutError', code: 'UND_ERR_CONNECT_TIMEOUT' }),
+        });
+        const certErr = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('unable to verify the first certificate'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }) });
+        /** zip を fails 回だけ失敗させる（err）偽のウェブ */
+        const flaky = (fails: number, err: () => Error, zipRoute: object = { body: z, headers: zipHeaders(z) }, onFail?: () => void) => {
+            const web = fakeIconWeb({ [AWS_PAGE_URL]: { body: awsPage([ZIP]) }, [ZIP]: zipRoute as any });
+            let left = fails;
+            const calls: string[] = [];
+            const fetch = async (url: string, init: any) => {
+                calls.push(url);
+                if (url === ZIP && left > 0) { left--; if (onFail) { onFail(); } throw err(); }
+                return web.fetch(url, init);
+            };
+            return { fetch: fetch as any, calls };
+        };
+        // 1 回目だけつながらない → やり直して取り込める
+        let e = env();
+        let w = flaky(1, connectErr);
+        expect(await importVendorIcons('aws', { home: e.home, env: {}, fetch: w.fetch, timeouts: { retryMs: 30 } })).toMatchObject({ ok: true, status: 'imported', version: '07312026' });
+        expect(w.calls).toEqual([AWS_PAGE_URL, ZIP, ZIP]);
+        // 2 回ともつながらない → わけとページ（やり直しは 1 回だけ）・何も書かない
+        e = env();
+        w = flaky(2, connectErr);
+        const r = await importVendorIcons('aws', { home: e.home, env: {}, fetch: w.fetch, lang: 'ja', timeouts: { retryMs: 30 } });
+        expect(r).toMatchObject({ ok: false, reason: 'fetch-failed', vendor: 'aws', page: 'https://aws.amazon.com/jp/architecture/icons/' });
+        expect((r as any).detail).toContain('Connect Timeout Error');
+        expect(w.calls).toEqual([AWS_PAGE_URL, ZIP, ZIP]);
+        expect(untouched(e)).toBe(true);
+        expect(leftovers(e.root)).toEqual([]);
+        // ほかの失敗（証明書）・HTTP のエラーはやり直さない
+        w = flaky(1, certErr);
+        expect(await importVendorIcons('aws', { home: e.home, env: {}, fetch: w.fetch, timeouts: { retryMs: 30 } })).toMatchObject({ ok: false, reason: 'fetch-failed' });
+        expect(w.calls).toEqual([AWS_PAGE_URL, ZIP]);
+        w = flaky(0, connectErr, { status: 503, body: 'busy' });
+        expect(await importVendorIcons('aws', { home: e.home, env: {}, fetch: w.fetch, timeouts: { retryMs: 30 } })).toMatchObject({ ok: false, reason: 'http-error' });
+        expect(w.calls).toEqual([AWS_PAGE_URL, ZIP]);
+        // 待っている間に止めた（画面の閉じる・取り消し）→ やり直さずに止まる
+        const ac = new AbortController();
+        w = flaky(1, connectErr, undefined, () => { setTimeout(() => ac.abort(), 20); });
+        expect(await importVendorIcons('aws', { home: e.home, env: {}, fetch: w.fetch, signal: ac.signal, timeouts: { retryMs: 2000 } })).toMatchObject({ ok: false, reason: 'cancelled' });
+        expect(w.calls).toEqual([AWS_PAGE_URL, ZIP]);
+        expect(untouched(e)).toBe(true);
+    });
+
     test('ICL-AC-3 決まったホストだけ（リダイレクトの先も）: その会社のホストの中のリダイレクトは追う。外のホスト・http・名前とパスワードつき・違うポート・6 回を超えるリダイレクトは断る（外のホストへは頼まない）', async () => {
         const e = env();
         const z = awsZip('07312026');

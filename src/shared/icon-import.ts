@@ -14,7 +14,8 @@
  *    の名前で足す）。前の版のフォルダは、~/.fractal/icons の中で Fractal が取り込んだもので、ほかの集が使っていなければ OS のゴミ箱へ（trash を
  *    渡されたときだけ — 無ければ残す）
  * 失敗したら（見つからない・落とせない・時間切れ・決まったホストの外へのリダイレクト・大きすぎる・壊れた zip）わけを返す（画面はわけを出してページを開く・
- * AI はページの URL を伝える）。一時のフォルダは消す。自動のやり直しはしない（押し直せばよい）。
+ * AI はページの URL を伝える）。一時のフォルダは消す。自動のやり直しは、つながらなかったとき（TCP・TLS・名前の引き — CONNECT_FAILURE_CODES）に 1 回だけ
+ * （2026-12-16: services.google.com への接続が 10 秒で切れた — 一時的なことが多い）。ほかの失敗（HTTP のエラー・時間切れ・中身）はやり直さない（押し直せばよい）。
  * 待ち時間: ページ 30 秒・zip 10 分（どちらも 60 秒何も届かなければ止める）。同じ取り込みは同時に 1 本（busy）。
  *
  * zip から取り込む（D6・D7）: ファイルの名前が各社の zip の形（Icon-package_<版>…zip・Azure_Public_Service_Icons_V<番号>.zip）ならその会社の集として
@@ -67,7 +68,7 @@ export interface IconImportDeps extends IconLibraryStoreOptions {
     /** 止める（画面の閉じる・取り消し） */
     signal?: AbortSignal;
     /** 試験用の待ち時間 */
-    timeouts?: { pageMs?: number; zipMs?: number; idleMs?: number };
+    timeouts?: { pageMs?: number; zipMs?: number; idleMs?: number; retryMs?: number };
 }
 
 export type IconImportReason =
@@ -124,6 +125,25 @@ function checkUrl(raw: string, hosts: string[]): { ok: true; url: string } | { o
     return { ok: true, url: u.toString() };
 }
 
+/** つながらなかった（TCP・TLS・名前の引き — undici の fetch の cause.code）。1 回だけやり直す */
+const CONNECT_FAILURE_CODES = new Set(['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE']);
+const CONNECT_RETRY_MS = 1000;
+function isConnectFailure(e: unknown): boolean {
+    const cause = e && typeof e === 'object' ? (e as { cause?: unknown }).cause : undefined;
+    const code = cause && typeof cause === 'object' ? (cause as { code?: unknown }).code : undefined;
+    return typeof code === 'string' && CONNECT_FAILURE_CODES.has(code);
+}
+
+/** ms 待つ（signal で止まったら false） */
+function waitUnlessAborted(ms: number, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) { return Promise.resolve(false); }
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(true); }, ms);
+        const onAbort = () => { clearTimeout(timer); resolve(false); };
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
+}
+
 function abortReason(signal: AbortSignal | undefined, timedOut: { v: boolean }): IconImportReason {
     if (timedOut.v) { return 'timeout'; }
     if (signal && signal.aborted) { return 'cancelled'; }
@@ -157,11 +177,21 @@ async function fetchAllowed(start: string, o: { hosts: string[]; maxBytes: numbe
         };
         try {
             bumpIdle();
+            const call = () => doFetch(url, { redirect: 'manual', signal: ac.signal, headers: { 'user-agent': USER_AGENT, accept: o.accept } });
             let res: IconFetchResponse;
             try {
-                res = await doFetch(url, { redirect: 'manual', signal: ac.signal, headers: { 'user-agent': USER_AGENT, accept: o.accept } });
+                res = await call();
             } catch (e) {
-                return { ok: false, reason: abortReason(deps.signal, timedOut), detail: errText(e), url };
+                // つながらなかった（一時的なことが多い）: 少し待って 1 回だけやり直す。止めた・時間切れ・ほかの失敗はやり直さない
+                const retry = abortReason(deps.signal, timedOut) === 'fetch-failed' && isConnectFailure(e)
+                    && await waitUnlessAborted(deps.timeouts?.retryMs ?? CONNECT_RETRY_MS, ac.signal);
+                if (!retry) { return { ok: false, reason: abortReason(deps.signal, timedOut), detail: errText(e), url }; }
+                bumpIdle();
+                try {
+                    res = await call();
+                } catch (e2) {
+                    return { ok: false, reason: abortReason(deps.signal, timedOut), detail: errText(e2), url };
+                }
             }
             if ([301, 302, 303, 307, 308].includes(res.status)) {
                 const loc = res.headers.get('location');
