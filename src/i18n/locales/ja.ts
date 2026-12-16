@@ -229,6 +229,7 @@ export const messages = {
   syncUnsavedDiscard: '捨てて続ける',
   syncUnsavedCancel: '同期をやめる',
   fractalSettingsTitle: 'Fractal の設定 — {name}',
+  fractalSettingsClose: '閉じる',
   fractalSettingsSync: '同期',
   fractalSettingsEnabled: 'この Fractal のノートを同期する',
   fractalSettingsOn: 'オン',
@@ -262,6 +263,7 @@ export const messages = {
   fractalSettingsNoFractal: 'まだ Fractal がありません。先に Fractal List で .fractal を作るか足してください。',
   // spec 20261216-0347-icon-library-manager: アイコン集の画面
   iconLibrariesTitle: 'アイコン集',
+  iconLibrariesClose: '閉じる',
   iconLibrariesIntro: 'キャンバスの「図形 › アイコン」に出す SVG・PNG のアイコンのフォルダです。一覧はこの PC の {file} にあり、VS Code・デスクトップ版・AI（MCP）が同じものを使います。',
   iconLibrariesMine: 'アイコン集の一覧',
   iconLibrariesEmpty: 'まだアイコン集がありません。SVG・PNG のアイコンのフォルダを足すか、下で AWS・Azure・Google Cloud のアイコンをダウンロードするか、zip から取り込んでください。',

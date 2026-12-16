@@ -229,6 +229,7 @@ export const messages = {
   syncUnsavedDiscard: '捨棄並繼續',
   syncUnsavedCancel: '取消同步',
   fractalSettingsTitle: 'Fractal 設定 — {name}',
+  fractalSettingsClose: '關閉',
   fractalSettingsSync: '同步',
   fractalSettingsEnabled: '同步此 Fractal 的筆記',
   fractalSettingsOn: '開',
@@ -262,6 +263,7 @@ export const messages = {
   fractalSettingsNoFractal: '還沒有 Fractal。請先在 Fractal List 中建立或加入 .fractal。',
   // spec 20261216-0347-icon-library-manager: アイコン集の画面
   iconLibrariesTitle: '圖示庫',
+  iconLibrariesClose: '關閉',
   iconLibrariesIntro: '在畫布的「圖形 › 圖示」中顯示的 SVG / PNG 圖示資料夾。清單儲存在這台電腦的 {file} 中，VS Code、桌面版和 AI（MCP）使用同一份清單。',
   iconLibrariesMine: '圖示庫清單',
   iconLibrariesEmpty: '還沒有圖示庫。請加入 SVG / PNG 圖示資料夾，或在下方下載 AWS、Azure 或 Google Cloud 的圖示，或從 zip 匯入。',

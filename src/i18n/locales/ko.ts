@@ -229,6 +229,7 @@ export const messages = {
   syncUnsavedDiscard: '버리고 계속',
   syncUnsavedCancel: '동기화 취소',
   fractalSettingsTitle: 'Fractal 설정 — {name}',
+  fractalSettingsClose: '닫기',
   fractalSettingsSync: '동기화',
   fractalSettingsEnabled: '이 Fractal 의 노트를 동기화',
   fractalSettingsOn: '켜기',
@@ -262,6 +263,7 @@ export const messages = {
   fractalSettingsNoFractal: '아직 Fractal 이 없습니다. 먼저 Fractal List 에서 .fractal 을 만들거나 추가하세요.',
   // spec 20261216-0347-icon-library-manager: アイコン集の画面
   iconLibrariesTitle: '아이콘 모음',
+  iconLibrariesClose: '닫기',
   iconLibrariesIntro: '캔버스의 도형 › 아이콘에 나오는 SVG / PNG 아이콘 폴더입니다. 목록은 이 PC 의 {file} 에 있으며 VS Code·데스크톱 앱·AI(MCP)가 같은 목록을 씁니다.',
   iconLibrariesMine: '아이콘 모음 목록',
   iconLibrariesEmpty: '아직 아이콘 모음이 없습니다. SVG / PNG 아이콘 폴더를 추가하거나, 아래에서 AWS·Azure·Google Cloud 아이콘을 다운로드하거나, zip 에서 가져오세요.',

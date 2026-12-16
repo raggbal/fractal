@@ -2,7 +2,7 @@
  * iconLibraryManager.ts — アイコン集の画面の中身（host 側 — spec 20261216-0347-icon-library-manager D6 / D3 / D5）。vscode に触らない
  * （VS Code・デスクトップ版の画面の口は iconLibraryPanel.ts。試験は偽の口でこの class を動かし、本物の HTML（iconLibraryManagerHtml.ts）とつなぐ）。
  *
- * 画面 → host: iconLibrariesReady / iconLibrariesAddFolder / iconLibrariesRename { id, name } / iconLibrariesRemove { id } /
+ * 画面 → host: iconLibrariesReady / iconLibrariesClose（閉じる — host が画面を閉じる）/ iconLibrariesAddFolder / iconLibrariesRename { id, name } / iconLibrariesRemove { id } /
  *   iconLibrariesMove { id, delta } / iconLibrariesImportZip / iconLibrariesVendor { vendor, action: page | terms | import | accept | decline }
  * host → 画面: iconLibrariesState（IconLibraryManagerState）・iconLibrariesProgress（取り込みの進み具合）
  *
@@ -48,11 +48,13 @@ export interface IconLibraryManagerHost {
     notify?(kind: 'ok' | 'info' | 'error', text: string): void;
     /** 画面の言語（既定 getLocale()） */
     lang?(): string;
+    /** 画面の「閉じる」— 画面を閉じて、開く前の画面（キャンバス・Notes など）に戻す（VS Code はタブ・デスクトップ版は窓の中の画面を閉じる） */
+    close?(): void;
 }
 
 /** 画面の文（host が t() で決めて渡す — {…} は画面が埋める） */
 export type IconLibraryManagerTexts = Record<
-    'title' | 'intro' | 'mine' | 'empty' | 'nameAria' | 'moveUp' | 'moveDown' | 'remove' | 'addFolder' | 'importZip'
+    'title' | 'close' | 'intro' | 'mine' | 'empty' | 'nameAria' | 'moveUp' | 'moveDown' | 'remove' | 'addFolder' | 'importZip'
     | 'count' | 'statusMissing' | 'statusNotFolder' | 'statusUnreadable' | 'statusInvalid' | 'statusEmpty' | 'statusTruncated'
     | 'vendors' | 'vendorsHint' | 'openPage' | 'download' | 'terms' | 'importedAt' | 'notImported'
     | 'termsConfirm' | 'termsRead' | 'termsAccept' | 'termsDecline' | 'termsAcceptedAt'
@@ -109,7 +111,7 @@ function tx(key: keyof Messages, vars: Record<string, string | number> = {}): st
 
 export function iconLibraryManagerTexts(): IconLibraryManagerTexts {
     return {
-        title: t('iconLibrariesTitle'), intro: t('iconLibrariesIntro'), mine: t('iconLibrariesMine'), empty: t('iconLibrariesEmpty'),
+        title: t('iconLibrariesTitle'), close: t('iconLibrariesClose'), intro: t('iconLibrariesIntro'), mine: t('iconLibrariesMine'), empty: t('iconLibrariesEmpty'),
         nameAria: t('iconLibrariesNameAria'),
         moveUp: t('iconLibrariesMoveUp'), moveDown: t('iconLibrariesMoveDown'), remove: t('iconLibrariesRemove'),
         addFolder: t('iconLibrariesAddFolder'), importZip: t('iconLibrariesImportZip'), count: t('iconLibrariesCount'),
@@ -297,6 +299,10 @@ export class IconLibraryManager {
         switch (m.type) {
             case 'iconLibrariesReady':
                 break;
+            case 'iconLibrariesClose':
+                // 閉じる（取り込みの途中なら、結果は host の通知へ — sayResult）
+                if (this.host.close) { this.host.close(); }
+                return;
             case 'iconLibrariesAddFolder': {
                 const picked = await this.host.pickFolder(t('iconLibrariesPickFolderTitle'), t('iconLibrariesPickFolder'));
                 if (!picked) { return; }

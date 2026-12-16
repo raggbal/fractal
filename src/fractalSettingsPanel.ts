@@ -63,6 +63,7 @@ function titleOf(name: string): string {
 function texts(name: string): FractalSettingsTexts {
     return {
         title: titleOf(name),
+        close: t('fractalSettingsClose'),
         syncSection: t('fractalSettingsSync'),
         enabled: t('fractalSettingsEnabled'),
         on: t('fractalSettingsOn'),
@@ -222,6 +223,12 @@ export class FractalSettingsPanels implements vscode.Disposable {
     private async receive(file: string, raw: unknown): Promise<void> {
         const m = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
         switch (m.type) {
+            case 'fractalSettingsClose': {
+                // 閉じる — VS Code はタブ・デスクトップ版は窓の中の画面を閉じて、開く前の画面に戻る
+                const panel = this.panels.get(file);
+                if (panel) { try { panel.dispose(); } catch { /* もう無い */ } }
+                return;
+            }
             case 'fractalSettingsReady': {
                 const focus = this.pendingFocus.get(file);
                 this.pendingFocus.delete(file);

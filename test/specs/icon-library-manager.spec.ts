@@ -71,6 +71,7 @@ async function openManager(page: Page, home: string, lang: string, o: { folders?
     const folders = (o.folders || []).slice();
     const zips = (o.zips || []).slice();
     let pending: Promise<unknown> = Promise.resolve();
+    const closed: number[] = [];
     const core = new IconLibraryManager({
         storeOptions: () => ({ home, env: {}, legacyFiles: false }),
         pickFolder: async () => folders.shift(),
@@ -79,6 +80,7 @@ async function openManager(page: Page, home: string, lang: string, o: { folders?
         post: (m) => { pending = pending.then(() => page.evaluate((x) => window.postMessage(x, '*'), m as any)).catch(() => undefined); },
         fetch: o.fetch,
         lang: () => lang,
+        close: () => { closed.push(Date.now()); },
     });
     const received: any[] = [];
     await page.exposeFunction('__iconLibrariesToHost', async (m: any) => { received.push(m); await core.receive(m); });
@@ -86,12 +88,31 @@ async function openManager(page: Page, home: string, lang: string, o: { folders?
     const fakeApi = `<script nonce="n0nce">window.acquireVsCodeApi = function () { return { postMessage: function (m) { window.__iconLibrariesToHost(m); }, getState: function () { return null; }, setState: function () {} }; };</script>`;
     await page.setContent(html.replace('<script type="application/json"', `${fakeApi}<script type="application/json"`));
     await expect(page.locator('.il-vendor')).toHaveCount(3);   // host の様子が届いて描いた
-    return { core, opened, received, flush: () => pending };
+    return { core, opened, received, closed, flush: () => pending };
 }
 const rowNames = (page: Page) => page.locator('#ilList .il-name').evaluateAll((xs) => xs.map((x) => (x as HTMLInputElement).value));
 const row = (page: Page, i: number) => page.locator('#ilList .il-row').nth(i);
 
 test.describe('ICL-AC-2 アイコン集の画面', () => {
+    test('ICL-AC-2 閉じる: 見出しの横の「閉じる」（画面の言語）で host が画面を閉じる（VS Code はタブ・デスクトップ版は窓の中の画面 — 開く前のキャンバスなどに戻る）。置き場が壊れていても押せる', async ({ page }) => {
+        const { home, file } = homeWithIcons();
+        const m = await openManager(page, home, 'ja');
+        const close = page.locator('#ilClose');
+        await expect(close).toHaveText('閉じる');
+        await expect(close).toBeEnabled();
+        await close.click();
+        await expect.poll(() => m.closed.length).toBe(1);
+        expect(m.received.filter((x) => x.type === 'iconLibrariesClose')).toEqual([{ type: 'iconLibrariesClose' }]);
+        // 置き場が壊れていても閉じられる（変える部品は押せない）
+        put(file, '{ broken');
+        await m.core.post();
+        await expect(page.locator('#ilStore')).toBeVisible();
+        await expect(page.locator('#ilAddFolder')).toBeDisabled();
+        await expect(close).toBeEnabled();
+        await close.click();
+        await expect.poll(() => m.closed.length).toBe(2);
+    });
+
     test('ICL-AC-2 足す・名前・並べ替え・外すが置き場に書かれ、画面の一覧・AI（MCP）の一覧・キャンバスのアイコンの一覧が同じ並び・名前になる。同じフォルダは断る（知らせ）', async ({ page }) => {
         const h = homeWithIcons();
         process.env.HOME = h.home;

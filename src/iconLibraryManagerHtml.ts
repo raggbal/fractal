@@ -28,7 +28,9 @@ body { font-family: var(--fr-font-sans, -apple-system, BlinkMacSystemFont, "Sego
   color: var(--fr-color-text-primary); background: var(--fr-color-bg-app); }
 .il-page { max-width: 760px; padding: 18px 20px 28px; }
 .il-page [hidden] { display: none !important; }
+.il-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .il-title { margin: 0; font-size: var(--fr-text-md, 15px); font-weight: 600; }
+.il-close { flex: none; }
 .il-intro, .il-hint { margin: 4px 0 0; font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-secondary); overflow-wrap: anywhere; }
 .il-banner { margin-top: 10px; padding: 8px 10px; border-radius: var(--fr-radius-sm, 6px); background: var(--fr-color-danger-soft, rgba(204,68,68,.1));
   color: var(--fr-color-danger, #c44); font-size: var(--fr-text-sm, 12px); overflow-wrap: anywhere; }
@@ -235,6 +237,7 @@ const PAGE_JS = `(function () {
     renderVendors();
     if (!busy()) { $('ilProgress').textContent = ''; $('ilProgress').hidden = true; }
   }
+  $('ilClose').addEventListener('click', function () { send({ type: 'iconLibrariesClose' }); });
   $('ilAddFolder').addEventListener('click', function () { send({ type: 'iconLibrariesAddFolder' }); });
   $('ilImportZip').addEventListener('click', function () { send({ type: 'iconLibrariesImportZip' }); });
   window.addEventListener('message', function (e) {
@@ -270,7 +273,10 @@ ${parts.BUTTON_CSS}${parts.TOOLS_SECTION_CSS}${parts.INPUT_CSS}${PAGE_CSS}</styl
 </head>
 <body>
 <main class="il-page">
-  <h1 class="il-title" id="ilTitle">${esc(t.title)}</h1>
+  <div class="il-head">
+    <h1 class="il-title" id="ilTitle">${esc(t.title)}</h1>
+    <button type="button" class="file-panel-btn il-close" id="ilClose">${esc(t.close)}</button>
+  </div>
   <p class="il-intro" id="ilIntro"></p>
   <div class="il-banner" id="ilStore" role="alert" hidden></div>
   <div class="il-notice" id="ilNotice" role="status" aria-live="polite" hidden></div>

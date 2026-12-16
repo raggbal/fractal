@@ -229,6 +229,7 @@ export const messages = {
   syncUnsavedDiscard: 'Ignorer et continuer',
   syncUnsavedCancel: 'Annuler la synchronisation',
   fractalSettingsTitle: 'Réglages du Fractal — {name}',
+  fractalSettingsClose: 'Fermer',
   fractalSettingsSync: 'Synchronisation',
   fractalSettingsEnabled: 'Synchroniser les notes de ce Fractal',
   fractalSettingsOn: 'Activée',
@@ -262,6 +263,7 @@ export const messages = {
   fractalSettingsNoFractal: 'Il n’y a pas encore de Fractal. Créez ou ajoutez d’abord un .fractal dans la Fractal List.',
   // spec 20261216-0347-icon-library-manager: アイコン集の画面
   iconLibrariesTitle: 'Bibliothèques d’icônes',
+  iconLibrariesClose: 'Fermer',
   iconLibrariesIntro: 'Dossiers d’icônes SVG / PNG affichés dans un canevas sous Formes › Icônes. La liste est conservée sur cet ordinateur dans {file} ; VS Code, l’application de bureau et l’IA (MCP) utilisent la même liste.',
   iconLibrariesMine: 'Bibliothèques d’icônes',
   iconLibrariesEmpty: 'Aucune bibliothèque d’icônes pour l’instant. Ajoutez un dossier d’icônes SVG / PNG, téléchargez ci-dessous les icônes AWS, Azure ou Google Cloud, ou importez un zip.',

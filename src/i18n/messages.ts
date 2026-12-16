@@ -273,6 +273,7 @@ export interface Messages {
   syncUnsavedCancel: string;  // ボタン
   // spec 20261214-1335-sync-global-defaults（2026-12-14 の改め）: 「Fractal の設定」の画面（Fractal List の行・Notes の見出しの ⚙）
   fractalSettingsTitle: string;  // 「Fractal の設定」の画面の見出し（name）
+  fractalSettingsClose: string;  // 〃 閉じるボタン（画面を閉じて、開く前の画面に戻る）
   fractalSettingsSync: string;  // 〃 同期の見出し
   fractalSettingsEnabled: string;  // 〃 有効・無効
   fractalSettingsOn: string;  // 〃 pill
@@ -306,6 +307,7 @@ export interface Messages {
   fractalSettingsNoFractal: string;  // 〃 Fractal がまだ無い（コマンド）
   // spec 20261216-0347-icon-library-manager D6 / D3 / D5: アイコン集の画面（iconLibraryManager.ts — host の t()。{…} は画面・host が埋める）
   iconLibrariesTitle: string;  // アイコン集の画面の見出し（タブの名前）
+  iconLibrariesClose: string;  // 〃 閉じるボタン（画面を閉じて、開く前の画面 — キャンバスなど — に戻る）
   iconLibrariesIntro: string;  // 〃 説明（file = 置き場のファイル）
   iconLibrariesMine: string;  // 〃 一覧の見出し
   iconLibrariesEmpty: string;  // 〃 集が無いとき

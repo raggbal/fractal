@@ -56,6 +56,9 @@ test('ICL-AC-2 デスクトップ版（本物のバンドルを shim の上で�
     expect(r.opened).toEqual(['https://aws.amazon.com/architecture/icons/']);
     // もう一度開くと同じ画面を前に出す（2 つ目を作らない）
     expect(r.panelsAfterReopen).toBe(1);
+    // 画面の「閉じる」で、拡張機能が画面を閉じる（窓は開く前の画面に戻る）。次に開くと新しい画面
+    expect(r.closedByButton).toBe(true);
+    expect(r.panelsAfterClose).toEqual([true, false]);
 });
 
 /** 子プロセス（HOME = 一時）: 本物のバンドルを shim の上で動かし、アイコン集の画面を開いて操作する */
@@ -101,11 +104,17 @@ function put(f, c) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writ
   await ext.api.commands.executeCommand('fractal.manageIconLibraries');
   await sleep(100);
   const panelsAfterReopen = host.records.panels.filter((p) => p.init.viewType === 'fractal.iconLibraries').length;
+  const panelsBeforeClose = host.records.panels.filter((p) => p.init.viewType === 'fractal.iconLibraries').map((p) => ({ viewType: p.init.viewType, title: p.init.title }));
+  doc.getElementById('ilClose').click();
+  const closedByButton = !!(await waitFor(() => rec.destroyed, 5000));
+  await ext.api.commands.executeCommand('fractal.manageIconLibraries');
+  await waitFor(() => host.records.panels.filter((p) => p.init.viewType === 'fractal.iconLibraries').length === 2, 5000);
+  const panelsAfterClose = host.records.panels.filter((p) => p.init.viewType === 'fractal.iconLibraries').map((p) => p.destroyed);
   clearInterval(feed);
   const store = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.fractal', 'icon-libraries.json'), 'utf8'));
   const result = {
-    errors, panels: host.records.panels.filter((p) => p.init.viewType === 'fractal.iconLibraries').map((p) => ({ viewType: p.init.viewType, title: p.init.title })),
-    firstRows, migratedMessage, rowsAfterAdd, store, opened: host.records.openExternal.slice(), panelsAfterReopen,
+    errors, panels: panelsBeforeClose,
+    firstRows, migratedMessage, rowsAfterAdd, store, opened: host.records.openExternal.slice(), panelsAfterReopen, closedByButton, panelsAfterClose,
   };
   for (const p of ext.controller.panels()) p.dispose();
   await ext.deactivate();

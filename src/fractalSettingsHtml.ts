@@ -38,6 +38,7 @@ function radioPillsScript(): string {
 /** 画面の文（host が t() で決めて渡す — {…} は画面が埋める） */
 export interface FractalSettingsTexts {
     title: string;
+    close: string;            // 閉じるボタン（画面を閉じて、開く前の画面に戻る）
     syncSection: string;
     enabled: string;
     on: string;
@@ -96,7 +97,9 @@ body { font-family: var(--fr-font-sans, -apple-system, BlinkMacSystemFont, "Sego
   color: var(--fr-color-text-primary); background: var(--fr-color-bg-app); }
 .fs-page { max-width: 460px; padding: 18px 20px 28px; }
 .fs-page [hidden] { display: none !important; }
+.fs-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .fs-name { margin: 0; font-size: var(--fr-text-md, 15px); font-weight: 600; overflow-wrap: anywhere; }
+.fs-close { flex: none; }
 .fs-file { margin-top: 2px; font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-tertiary); overflow-wrap: anywhere; }
 .fs-page .file-panel-tools-section { margin: 16px 0 0; padding: 10px 0 0; border-top: 1px solid var(--fr-color-divider, rgba(128,128,128,.2)); }
 .fs-page .s3-panel-section { padding: 7px 0; }
@@ -145,6 +148,7 @@ const PAGE_JS = `(function () {
   wire('fsEnabled', 'enabled', function (v) { return v === 'on'; });
   wire('fsTarget', 'target', function (v) { return v === 'gdrive' ? 'gdrive' : 's3'; });
   wire('fsAuto', 'autoSync', function (v) { return v === 'on'; });
+  $('fsClose').addEventListener('click', function () { send({ type: 'fractalSettingsClose' }); });
   $('fsDriveSettings').addEventListener('click', function () { send({ type: 'fractalSettingsOpenSetting', key: 'googleDrive.clientId' }); });
   $('fsDelayChange').addEventListener('click', function () { send({ type: 'fractalSettingsOpenSetting', key: 's3AutoSyncDelay' }); });
   $('fsSignIn').addEventListener('click', function () { $('fsSignIn').disabled = true; send({ type: 'fractalSettingsSignIn' }); });
@@ -274,7 +278,10 @@ ${SYNC_PARTS.BUTTON_CSS}${SYNC_PARTS.SYNC_SECTION_CSS}${SYNC_PARTS.TOOLS_SECTION
 </head>
 <body>
 <main class="fs-page">
-  <h1 class="fs-name" id="fsName"></h1>
+  <div class="fs-head">
+    <h1 class="fs-name" id="fsName"></h1>
+    <button type="button" class="file-panel-btn fs-close" id="fsClose">${esc(t.close)}</button>
+  </div>
   <div class="fs-file" id="fsFile"></div>
   <div class="s3-status error" id="fsError" hidden></div>
   <section class="file-panel-tools-section">

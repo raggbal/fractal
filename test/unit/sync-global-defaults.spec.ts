@@ -1530,7 +1530,7 @@ function wireFractalResolver(h: any, provider: any, folders: any): void {
 function fractalTexts(name: string, tr: (k: any) => string = t): FractalSettingsTexts {
     const k = (x: string) => tr(x);
     return {
-        title: k('fractalSettingsTitle').split('{name}').join(name), syncSection: k('fractalSettingsSync'), enabled: k('fractalSettingsEnabled'), on: k('fractalSettingsOn'),
+        title: k('fractalSettingsTitle').split('{name}').join(name), close: k('fractalSettingsClose'), syncSection: k('fractalSettingsSync'), enabled: k('fractalSettingsEnabled'), on: k('fractalSettingsOn'),
         off: k('fractalSettingsOff'), target: k('fractalSettingsTarget'), offNote: k('fractalSettingsOffNote'), s3Location: k('fractalSettingsS3Location'),
         s3Placeholder: k('fractalSettingsS3Placeholder'), s3Save: k('fractalSettingsS3Save'), s3Where: k('fractalSettingsS3Where'), s3Empty: k('fractalSettingsS3Empty'),
         s3Invalid: k('fractalSettingsS3Invalid'), driveWhere: k('fractalSettingsDriveWhere'), driveSignedIn: k('fractalSettingsDriveSignedIn'),
@@ -1778,6 +1778,44 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
         }, { state });
     });
 
+    test('SGD-AC-5 「Fractal の設定」の画面の「閉じる」: 見出しの横のボタン（画面の言語）で host が画面を閉じる（VS Code はタブ・デスクトップ版は窓の中の画面 — 開く前の画面に戻る）。次に開くと新しい画面', async ({ page }) => {
+        // 画面: 押すと host に閉じるを頼む
+        const fakeApi = `<script nonce="n0nce">window.__posted = []; window.acquireVsCodeApi = function () { return { postMessage: function (m) { window.__posted.push(m); }, getState: function () { return null; }, setState: function () {} }; };</script>`;
+        const ja = require('../../src/i18n/locales/ja').messages;
+        const html = buildFractalSettingsHtml({ nonce: 'n0nce', lang: 'ja', theme: 'light', designCss: '', texts: fractalTexts('work', (k: string) => ja[k]) });
+        await page.setContent(html.replace('<script type="application/json"', `${fakeApi}<script type="application/json"`));
+        await expect(page.locator('#fsClose')).toHaveText('閉じる');
+        await page.locator('#fsClose').click();
+        expect((await page.evaluate(() => (window as any).__posted.splice(0))).filter((m: Msg) => m.type === 'fractalSettingsClose')).toEqual([{ type: 'fractalSettingsClose' }]);
+        // host: その画面を閉じる
+        const state = memento();
+        await withProvider({}, async ({ h, provider }) => {
+            const dir = mkTmp('fr-close');
+            const work = writeFractal(dir, 'work', [makeNote('fr-c1', 'one')]);
+            const folders = folderProviderOf(h, state, [work], work);
+            wireFractalResolver(h, provider, folders);
+            const { FractalSettingsPanels } = h.load('../../src/fractalSettingsPanel');
+            const notes = { syncAllNotes: async () => [], openNoteFromRemote: async () => undefined, isSyncAllRunning: () => false, onGlobalSyncChanged: () => undefined };
+            const drive = { status: async () => ({ available: false, clientSource: 'none', signedIn: false, signingIn: false }), signIn: async () => undefined, signOut: async () => undefined, onDidChange: () => ({ dispose: () => undefined }) };
+            const panels = new FractalSettingsPanels(h.context, { folders, notes, googleDrive: () => drive });
+            const fp: FakePanel = h.queuePanel();
+            panels.open(work);
+            let disposed = false;
+            fp.panel.onDidDispose(() => { disposed = true; });
+            expect(panels.openFiles()).toEqual([work]);
+            await fp.send({ type: 'fractalSettingsClose' });
+            await expect.poll(() => disposed).toBe(true);
+            expect(panels.openFiles()).toEqual([]);
+            // 次に開くと新しい画面
+            const fp2: FakePanel = h.queuePanel();
+            panels.open(work);
+            expect(panels.openFiles()).toEqual([work]);
+            expect(fp2.panel.webview.html).toContain('id="fsClose"');
+            fp2.dispose();
+            panels.dispose();
+        }, { state });
+    });
+
     test('SGD-AC-5 「Fractal の設定」の画面（本物のブラウザ）: 有効・同期先（S3 / Google Drive — S3 の場所・ログイン）・自動同期・秒数・すべて同期・開くを出し、押すと host に頼む。読めない .fractal は変えられない。文字は textContent', async ({ page }) => {
         // webview の acquireVsCodeApi の代わり（画面の script の前に、同じ nonce で — CSP はそのまま）
         const fakeApi = `<script nonce="n0nce">window.__posted = []; window.acquireVsCodeApi = function () { return { postMessage: function (m) { window.__posted.push(m); }, getState: function () { return null; }, setState: function () {} }; };</script>`;
@@ -1856,11 +1894,11 @@ test.describe('SGD 2026-12-14 の改め: 全体 = Fractal', () => {
         const ROOT = path.resolve(__dirname, '../..');
         const LOCALES = ['en', 'ja', 'es', 'fr', 'ko', 'zh-cn', 'zh-tw'];
         const keys = Object.keys(fractalTexts('x')).length;
-        expect(keys).toBe(31);   // 2026-12-15 の改め: S3 の置き場所の欄（5）・オフのときの添え書き（1）を足し、既定のバケットのボタンと「無い」の文（2）を外した
+        expect(keys).toBe(32);   // 2026-12-15 の改め: S3 の置き場所の欄（5）・オフのときの添え書き（1）を足し、既定のバケットのボタンと「無い」の文（2）を外した。2026-12-16: 閉じるボタン（1）を足した
         const holes = (x: string) => (x.match(/\{[a-z]+\}/g) || []).sort().join(',');
         const en: Record<string, string> = require('../../src/i18n/locales/en').messages;
         const fsKeys = Object.keys(en).filter((k) => k.startsWith('fractalSettings'));
-        expect(fsKeys.length).toBe(32);
+        expect(fsKeys.length).toBe(33);   // 2026-12-16: 閉じるボタン（fractalSettingsClose）を足した
         for (const loc of LOCALES.filter((l) => l !== 'en')) {
             const m: Record<string, string> = require(`../../src/i18n/locales/${loc}`).messages;
             for (const k of fsKeys) {

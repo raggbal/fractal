@@ -95,6 +95,7 @@ export class IconLibraryPanel implements vscode.Disposable {
                 token.onCancellationRequested(() => ac.abort());
                 return task((text) => progress.report({ message: text }), ac.signal);
             })),
+            close: () => { try { panel.dispose(); } catch { /* もう無い */ } },
             notify: (kind, text) => {
                 if (kind === 'error') { void vscode.window.showErrorMessage(text); } else { void vscode.window.showInformationMessage(text); }
             },
