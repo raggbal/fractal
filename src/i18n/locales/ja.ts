@@ -641,6 +641,7 @@ export const webviewMessages = {
   outlinerMakeCanvas: 'キャンバスにする',
   outlinerRemoveCanvas: 'キャンバスを外す',
   outlinerOpenCanvas: 'キャンバスを開く',
+  outlinerCopyCanvasPath: 'キャンバスのパスをコピー',
   outlinerOpenCanvasInNewTab: 'キャンバスを新しいタブで開く',
   outlinerOpenFile: 'ファイルを開く',
   outlinerRemoveFile: 'ファイル添付を解除',

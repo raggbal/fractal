@@ -594,6 +594,7 @@ export const webviewMessages = {
   outlinerMakeCanvas: 'Transformer en canevas',
   outlinerRemoveCanvas: 'Retirer le canevas',
   outlinerOpenCanvas: 'Ouvrir le canevas',
+  outlinerCopyCanvasPath: 'Copier le chemin du canevas',
   outlinerOpenCanvasInNewTab: 'Ouvrir le canevas dans un nouvel onglet',
   outlinerAddSibling: 'Ajouter un nœud frère',
   outlinerAddChild: 'Ajouter un nœud enfant',

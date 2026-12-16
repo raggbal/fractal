@@ -594,6 +594,7 @@ export const webviewMessages = {
   outlinerMakeCanvas: '캔버스로 만들기',
   outlinerRemoveCanvas: '캔버스 떼어내기',
   outlinerOpenCanvas: '캔버스 열기',
+  outlinerCopyCanvasPath: '캔버스 경로 복사',
   outlinerOpenCanvasInNewTab: '캔버스를 새 탭에서 열기',
   outlinerAddSibling: '형제 노드 추가',
   outlinerAddChild: '자식 노드 추가',

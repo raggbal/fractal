@@ -641,6 +641,7 @@ export const webviewMessages = {
   outlinerMakeCanvas: 'Make Canvas',
   outlinerRemoveCanvas: 'Remove Canvas',
   outlinerOpenCanvas: 'Open Canvas',
+  outlinerCopyCanvasPath: 'Copy Canvas Path',
   outlinerOpenCanvasInNewTab: 'Open canvas in new tab',
   outlinerOpenFile: 'Open File',
   outlinerRemoveFile: 'Remove File',

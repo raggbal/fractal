@@ -594,6 +594,7 @@ export const webviewMessages = {
   outlinerMakeCanvas: 'Convertir en lienzo',
   outlinerRemoveCanvas: 'Quitar el lienzo',
   outlinerOpenCanvas: 'Abrir lienzo',
+  outlinerCopyCanvasPath: 'Copiar ruta del lienzo',
   outlinerOpenCanvasInNewTab: 'Abrir el lienzo en una nueva pestaña',
   outlinerAddSibling: 'Agregar nodo hermano',
   outlinerAddChild: 'Agregar nodo hijo',

@@ -665,6 +665,7 @@ export interface WebviewMessages {
   outlinerMakeCanvas: string;
   outlinerRemoveCanvas: string;
   outlinerOpenCanvas: string;
+  outlinerCopyCanvasPath: string;  // キャンバスのノードの右クリック「キャンバスのパスをコピー」（.canvas の絶対パス — 2026-12-17 ユーザー依頼）
   outlinerOpenCanvasInNewTab: string;
   // 〃 D6 / D10: md の Cmd+/ の「キャンバス: キャンバスを足す」と、md の中のキャンバスの絵（題・空・開けない・開くのボタン）
   commandPaletteCanvas: string;

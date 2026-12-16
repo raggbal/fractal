@@ -65778,7 +65778,8 @@ var Outliner = (function() {
         if (selectedNodeIds.size > 0) {
             var selectedPageIds = [];
             var selectedFileNodeIds = [];
-            var selectedPathEntries = []; // document order の {kind:'page',pageId}|{kind:'file',nodeId}
+            var selectedPathEntries = []; // document order の {kind:'page',pageId}|{kind:'file',nodeId}|{kind:'canvas',nodeId}
+            var selectedCanvasEntries = []; // キャンバスのノードだけ（「キャンバスのパスをコピー」— 2026-12-17）
             var sortedSelectedIds = model.getFlattenedIds(true).filter(function(id) {
                 return selectedNodeIds.has(id);
             });
@@ -65790,6 +65791,7 @@ var Outliner = (function() {
                 } else if (n && OutlinerModel.canvasIdOf(n)) {
                     // spec 20261208-1235-canvas-as-attachment（レビュー F7）: キャンバスのノードも Copy Path に（host がノードの欄から解く）
                     selectedPathEntries.push({ kind: 'canvas', nodeId: id });
+                    selectedCanvasEntries.push({ kind: 'canvas', nodeId: id });
                 } else if (n && n.filePath) {
                     selectedFileNodeIds.push(id);
                     selectedPathEntries.push({ kind: 'file', nodeId: id });
@@ -65806,6 +65808,14 @@ var Outliner = (function() {
             if (selectedFileNodeIds.length > 0) {
                 addMenuItem(contextMenuEl, i18n.outlinerCopyFilePath || 'Copy File Path', function() {
                     host.copyAttachedFilePaths(selectedFileNodeIds);
+                    hideContextMenu();
+                });
+                addedCopyGroup = true;
+            }
+            // 2026-12-17 ユーザー依頼: キャンバスのノードも md・ファイルと同じく専用の「キャンバスのパスをコピー」（.canvas の絶対パス — 選んだキャンバスだけ）
+            if (selectedCanvasEntries.length > 0 && host.copyNodePaths) {
+                addMenuItem(contextMenuEl, i18n.outlinerCopyCanvasPath || 'Copy Canvas Path', function() {
+                    host.copyNodePaths(selectedCanvasEntries);
                     hideContextMenu();
                 });
                 addedCopyGroup = true;
@@ -65875,6 +65885,13 @@ var Outliner = (function() {
                 if (host.revealPageInOS) { host.revealPageInOS(nodeId); }
                 hideContextMenu();
             });
+            // 2026-12-17 ユーザー依頼: 「キャンバスのパスをコピー」（md の「md パスをコピー」・ファイルの「ファイルパスをコピー」と同じ — 選んでいても出す）
+            if (host.copyNodePaths) {
+                addMenuItem(contextMenuEl, i18n.outlinerCopyCanvasPath || 'Copy Canvas Path', function() {
+                    host.copyNodePaths([{ kind: 'canvas', nodeId: nodeId }]);
+                    hideContextMenu();
+                });
+            }
             if (selectedNodeIds.size === 0 && host.copyNodePaths) {
                 addMenuItem(contextMenuEl, i18n.outlinerCopyPath || 'Copy Path', function() {
                     host.copyNodePaths([{ kind: 'canvas', nodeId: nodeId }]);

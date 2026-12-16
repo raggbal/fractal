@@ -312,6 +312,11 @@
         copyAttachedFilePaths: function(nodeIds) {
             api.postMessage({ type: 'copyAttachedFilePaths', nodeIds: nodeIds });
         },
+        // FR-OCM-01: page / file / キャンバスの混ざったパスのコピー（outliner-host-bridge と同じ口 — 2026-12-17: Notes にだけ無く、右クリックの
+        // 「パスをコピー」「キャンバスのパスをコピー」が出なかった。host は notes-message-handler の copyNodePaths）
+        copyNodePaths: function(entries) {
+            api.postMessage({ type: 'copyNodePaths', entries: entries });
+        },
         // llms.txt 風 subtree コピー (MD pages)
         copyLlmsTxtMdTree: function(tree) {
             api.postMessage({ type: 'copyLlmsTxtMdTree', tree: tree });

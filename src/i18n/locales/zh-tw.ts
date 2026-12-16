@@ -594,6 +594,7 @@ export const webviewMessages = {
   outlinerMakeCanvas: '轉為畫布',
   outlinerRemoveCanvas: '移除畫布',
   outlinerOpenCanvas: '開啟畫布',
+  outlinerCopyCanvasPath: '複製畫布路徑',
   outlinerOpenCanvasInNewTab: '在新分頁開啟畫布',
   outlinerAddSibling: '新增兄弟節點',
   outlinerAddChild: '新增子節點',
