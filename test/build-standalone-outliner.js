@@ -213,6 +213,10 @@ const testOutlinerHostBridge = `
             window.__testApi.messages.push({ type: 'copyPagePaths', pageIds: pageIds });
         },
         // FR-OL-COPYPATH-1: file 添付ノードの絶対 path コピー (テストモック)
+        // キャンバスのノードの「キャンバスのパスをコピー」（本番 outliner-host-bridge.js と同じ — 2026-12-17）
+        copyCanvasPaths: function(nodeIds) {
+            window.__testApi.messages.push({ type: 'copyNodePaths', entries: (nodeIds || []).map(function(id) { return { kind: 'canvas', nodeId: id }; }) });
+        },
         copyAttachedFilePath: function(nodeId) {
             window.__testApi.messages.push({ type: 'copyAttachedFilePath', nodeId: nodeId });
         },

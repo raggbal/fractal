@@ -1,7 +1,7 @@
 /**
  * notes-host-bridge-parity.spec.ts — Notes の試験の画面の host の口の写し（test/build-standalone-notes.js の「テスト用 HostBridge モック」）にある口は、
- * 本番の Notes の webview の host を作るファイルにもある（L-20260817-g03 の再発 — 2026-12-17: copyNodePaths が写しにだけあり、本番の Notes では
- * Outliner の右クリックの「パスをコピー」「キャンバスのパスをコピー」が出なかった。画面の試験は写しを通るので通っていた）。
+ * 本番の Notes の webview の host を作るファイルにもある（L-20260817-g03 の再発 — 2026-12-17: copyNodePaths が写しにだけあり、試験は本番の Notes に
+ * 無い「パスをコピー」の項目を見て通っていた。Notes には出さないことにして写しから外し、キャンバスのパスは copyCanvasPaths の口で写す）。
  * 名前だけの静的な比べ（本番の口は notes-host-bridge.js と、そこへ畳み込む口・画面の組み立ての中の口に分かれている）。
  */
 import { test, expect } from '@playwright/test';
@@ -45,7 +45,7 @@ test('Notes の試験の画面の host の口の写しにある口は、本番�
     const mock = objectMethodNames(mockSrc.slice(start, end));
     const real = new Set<string>();
     for (const f of REAL) { for (const n of definedNames(fs.readFileSync(path.join(ROOT, f), 'utf8'))) { real.add(n); } }
-    expect(mock.has('copyNodePaths'), '写しに copyNodePaths がある（この試験が見ている形）').toBe(true);
+    expect(mock.has('copyCanvasPaths'), '写しに copyCanvasPaths がある（この試験が見ている形）').toBe(true);
     const missing = Array.from(mock).filter((n) => !real.has(n) && !TEST_ONLY.includes(n)).sort();
     expect(missing, '写しにだけある口（本番の Notes の口にも足すか、試験だけの道具なら TEST_ONLY へ）').toEqual([]);
     // 写しにだけあってよい口は、本当に本番のどこからも呼ばれない

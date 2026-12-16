@@ -86,21 +86,17 @@ test('TC-OCM-02 file 添付 node ×2 選択 → Copy File Path → copyAttachedF
     expect(hit[0].nodeIds).toEqual(['f1', 'f2']);
 });
 
-test('TC-OCM-03 page + file 混在選択 → Copy Path → copyNodePaths entries が document order', async ({ page }) => {
+test('TC-OCM-03 page + file 混在選択（Notes）→ Copy Md Path と Copy File Path だけ（page / file の混ざった Copy Path は Notes に出さない — 本番の Notes の口に無い・ユーザーの判断 2026-12-17）', async ({ page }) => {
     await initTree(page);
     await shiftSelect(page, 'p1', 'f2'); // p1..f2 の範囲選択 = p1, f1, f2
-    const r = await openMenu(page, 'f1', 'Copy Path');
-    expect(r.clicked).toBe(true);
-    const hit = r.msgs.filter((m: any) => m.type === 'copyNodePaths');
-    expect(hit.length).toBe(1);
-    expect(hit[0].entries).toEqual([
-        { kind: 'page', pageId: 'pg1' },
-        { kind: 'file', nodeId: 'f1' },
-        { kind: 'file', nodeId: 'f2' },
-    ]);
+    const r = await openMenu(page, 'f1');
+    expect(r.labels.some((l: string) => l.startsWith('Copy Md Path'))).toBe(true);
+    expect(r.labels.some((l: string) => l.startsWith('Copy File Path'))).toBe(true);
+    expect(r.labels.some((l: string) => l.startsWith('Copy Path'))).toBe(false);
+    expect(r.msgs.filter((m: any) => m.type === 'copyNodePaths')).toEqual([]);
 });
 
-test('TC-OCM-11（2026-12-17 ユーザー依頼）キャンバスのノード: 「Copy Canvas Path」（md の Copy Md Path・ファイルの Copy File Path と同じ — 選んでいなくても）→ copyNodePaths の canvas。複数を選んだら上のまとまりにも出て、選んだキャンバスだけ', async ({ page }) => {
+test('TC-OCM-11（2026-12-17 ユーザー依頼）キャンバスのノード: 「Copy Canvas Path」（md の Copy Md Path・ファイルの Copy File Path と同じ — 選んでいなくても）→ host の copyNodePaths の canvas。複数を選んだら上のまとまりにも出て、選んだキャンバスだけ', async ({ page }) => {
     const tree = JSON.parse(JSON.stringify(TREE));
     tree.rootIds.splice(1, 0, 'c1', 'c2');
     tree.nodes.c1 = { id: 'c1', parentId: null, children: [], text: 'canvas 1', canvasId: 'cv1', tags: [] };
@@ -109,11 +105,11 @@ test('TC-OCM-11（2026-12-17 ユーザー依頼）キャンバスのノード: �
     await page.waitForFunction(() => (window as any).__testApi?.initOutliner !== undefined);
     await page.evaluate((d) => { (window as any).__testApi.initOutliner(d); }, tree);
     await page.waitForSelector('.outliner-node[data-id="c1"]');
-    // 1 つ（選んでいない）: キャンバスの項目と Copy Path
+    // 1 つ（選んでいない）: キャンバスの項目だけ（Notes には page / file の混ざった Copy Path は出さない）
     let r = await openMenu(page, 'c1', 'Copy Canvas Path');
     expect(r.clicked).toBe(true);
     expect(r.labels.filter((l: string) => l.startsWith('Copy Canvas Path')).length).toBe(1);
-    expect(r.labels.some((l: string) => l.startsWith('Copy Path'))).toBe(true);
+    expect(r.labels.some((l: string) => l.startsWith('Copy Path'))).toBe(false);
     let hit = r.msgs.filter((m: any) => m.type === 'copyNodePaths');
     expect(hit.length).toBe(1);
     expect(hit[0].entries).toEqual([{ kind: 'canvas', nodeId: 'c1' }]);

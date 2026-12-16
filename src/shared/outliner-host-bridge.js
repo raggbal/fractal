@@ -115,6 +115,10 @@
         copyNodePaths: function(entries) {
             api.postMessage({ type: 'copyNodePaths', entries: entries });
         },
+        // キャンバスのノードの「キャンバスのパスをコピー」（2026-12-17 ユーザー依頼 — host は copyNodePaths の canvas の道）
+        copyCanvasPaths: function(nodeIds) {
+            api.postMessage({ type: 'copyNodePaths', entries: (nodeIds || []).map(function(id) { return { kind: 'canvas', nodeId: id }; }) });
+        },
         // llms.txt 風 subtree コピー (MD pages)
         copyLlmsTxtMdTree: function(tree) {
             api.postMessage({ type: 'copyLlmsTxtMdTree', tree: tree });

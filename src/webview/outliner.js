@@ -12050,9 +12050,9 @@ var Outliner = (function() {
                 addedCopyGroup = true;
             }
             // 2026-12-17 ユーザー依頼: キャンバスのノードも md・ファイルと同じく専用の「キャンバスのパスをコピー」（.canvas の絶対パス — 選んだキャンバスだけ）
-            if (selectedCanvasEntries.length > 0 && host.copyNodePaths) {
+            if (selectedCanvasEntries.length > 0 && host.copyCanvasPaths) {
                 addMenuItem(contextMenuEl, i18n.outlinerCopyCanvasPath || 'Copy Canvas Path', function() {
-                    host.copyNodePaths(selectedCanvasEntries);
+                    host.copyCanvasPaths(selectedCanvasEntries.map(function(e) { return e.nodeId; }));
                     hideContextMenu();
                 });
                 addedCopyGroup = true;
@@ -12123,9 +12123,9 @@ var Outliner = (function() {
                 hideContextMenu();
             });
             // 2026-12-17 ユーザー依頼: 「キャンバスのパスをコピー」（md の「md パスをコピー」・ファイルの「ファイルパスをコピー」と同じ — 選んでいても出す）
-            if (host.copyNodePaths) {
+            if (host.copyCanvasPaths) {
                 addMenuItem(contextMenuEl, i18n.outlinerCopyCanvasPath || 'Copy Canvas Path', function() {
-                    host.copyNodePaths([{ kind: 'canvas', nodeId: nodeId }]);
+                    host.copyCanvasPaths([nodeId]);
                     hideContextMenu();
                 });
             }

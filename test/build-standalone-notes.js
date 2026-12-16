@@ -362,8 +362,10 @@ const testNotesHostBridge = `
         copyAttachedFilePaths: function(nodeIds) {
             window.__testApi.messages.push({ type: 'copyAttachedFilePaths', nodeIds: nodeIds });
         },
-        copyNodePaths: function(entries) {
-            window.__testApi.messages.push({ type: 'copyNodePaths', entries: entries });
+        // 本番の Notes の口（notes-host-bridge.js）と同じ: page / file の混ざった「パスをコピー」の口（copyNodePaths）は無い（2026-12-17 — 写しにだけ
+        // あって、本番の Notes に無い項目を試験していた）。キャンバスのノードの「キャンバスのパスをコピー」の口
+        copyCanvasPaths: function(nodeIds) {
+            window.__testApi.messages.push({ type: 'copyNodePaths', entries: (nodeIds || []).map(function(id) { return { kind: 'canvas', nodeId: id }; }) });
         },
         // FR-OCM-02 (sprint 20260818-183407): llms 3 種（本番 outliner-host-bridge.js のミラー）
         copyLlmsTxtMdTree: function(tree) {
