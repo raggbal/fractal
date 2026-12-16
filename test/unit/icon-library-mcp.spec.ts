@@ -6,6 +6,8 @@
  *   reorder-libraries・remove-library（フォルダは消さない）・import-library（zip — 手元の zip の正典の取り込み）。書いた置き場は画面・キャンバスの
  *   アイコンの一覧と同じ（正典 loadCanvasIconLibraries）。置き場がまだ無いときは VS Code の仲間・デスクトップ版の settings.json の前の設定から移す
  *   （移す元の読み方は正典 icon-library-legacy-settings — 前に fractal_diagram が設定を読んでいた icon-settings.ts から移した）
+ * - ICL-AC-5 D8: まだ利用規約に同意していない会社の import-library は断る（何も落とさない・わけ = 画面で同意してから）。AI は同意を書けない（同意の欄は
+ *   strict で断る・同意を書く関数は MCP の bundle に入っていない）。手元の zip は同意なしで取り込める
  * - ICL-AC-5（fractal_diagram — 同じ置き場）: fractal_diagram の icons・place-icon も同じ置き場を読む（足す・名前・並べ替え・外すがすぐ効く・置き場が
  *   できた後は前の設定を読まない・壊れた置き場はわけを返して置かない）
  * - ICL-AC-5（各社から — 同じ決まり）: MCP の op の関数（server-src/src/tools-icon-libraries.ts）を偽のページと zip で（_setIconFetchForTest — 本物の通信を
@@ -18,7 +20,8 @@ import * as path from 'path';
 import { McpTestClient, MCP_SERVER } from '../utils/mcp-client';
 import { loadCanvasIconLibraries, listCanvasIconLibraries, _clearIconLibraryCache } from '../../src/shared/canvas-icon-libraries';
 import { legacyIconSettingsFiles } from '../../src/shared/icon-library-legacy-settings';
-import { iconLibraryStoreFile, importedIconsRoot } from '../../src/shared/icon-library-store';
+import { iconLibraryStoreFile, importedIconsRoot, acceptIconVendorTerms } from '../../src/shared/icon-library-store';
+import { iconVendorTermsUrl } from '../../src/shared/icon-vendors';
 import { _setIconFetchForTest } from '../../src/shared/icon-import';
 import { buildZip, svgIcon } from '../utils/icon-zip-builder';
 import { fakeIconWeb, AWS_PAGE_URL, AWS_ZIP, awsPage } from '../utils/fake-icon-web';
@@ -227,6 +230,50 @@ test.describe('ICL-AC-5 AI（MCP）のアイコン集', () => {
         }
     });
 
+    test('ICL-AC-5 D8 本物の MCP: まだ利用規約に同意していない会社の import-library は断る（何も落とさない・わけ = 画面で同意してから・規約のページ）。AI は同意を書けない（同意の欄を渡しても断る・同意を書く関数は MCP の bundle に入っていない）。画面で同意した会社は vendors[].termsAccepted に出る。手元の zip は同意なしで取り込める', async () => {
+        expect(fs.existsSync(MCP_SERVER), 'plugin/server/server.mjs が無い（npm run compile か node agent-capability/server-src/build.mjs）').toBe(true);
+        const home = tmp('iclm-terms-');
+        const c = new McpTestClient({ HOME: home, FRACTAL_TRASH_DIR: tmp('iclm-terms-trash-'), APPDATA: '', XDG_CONFIG_HOME: '', FRACTAL_USER_DATA: '' });
+        await c.init();
+        try {
+            const call = (args: object) => c.call('fractal_icon_libraries', args);
+            const l0 = (await call({ op: 'libraries', lang: 'ja' })).json;
+            expect(l0.vendors.map((v: any) => [v.vendor, v.termsAccepted])).toEqual([['aws', false], ['azure', false], ['google-cloud', false]]);
+            for (const vendor of ['aws', 'azure', 'google-cloud']) {
+                const r = await call({ op: 'import-library', vendor, lang: 'ja' });
+                expect(r.isError, `${vendor} は断るはず → ${r.text.slice(0, 300)}`).toBe(true);
+                expect(r.json.error).toMatchObject({ code: 'INVALID', reason: 'terms-not-accepted', vendor, terms: iconVendorTermsUrl(vendor as any, 'ja') });
+                expect(r.json.error.message).toMatch(/利用規約に同意/);
+                expect(r.json.error.message).toMatch(/画面/);
+            }
+            // AI が同意を一緒に渡しても断る（一番上の引数は strict — 黙って捨てて取り込まない）
+            for (const extra of [{ acceptTerms: true }, { termsAccepted: true }, { agree: true }]) {
+                const r = await call({ op: 'import-library', vendor: 'aws', ...extra });
+                expect(r.isError, JSON.stringify(extra)).toBe(true);
+            }
+            expect(fs.existsSync(iconLibraryStoreFile(home)), 'AI の道は同意も置き場も書かない').toBe(false);
+            // 手元の zip（ユーザーが落としたもの）は同意なしで取り込める — 同意は書かない
+            const zipFile = put(path.join(home, 'Downloads', 'Icon-package_07312026.5846e92413caa21490223536cc97f1269e44fa92.zip'), awsZip('07312026'));
+            const zr = await call({ op: 'import-library', zip: zipFile });
+            expect(zr.isError, zr.text.slice(0, 300)).toBe(false);
+            expect(zr.json).toMatchObject({ status: 'imported', vendor: 'aws' });
+            expect(JSON.parse(fs.readFileSync(iconLibraryStoreFile(home), 'utf8')).termsAccepted).toBeUndefined();
+            // 画面で同意した（画面の「利用規約に同意して取り込む」と同じ正典）会社は termsAccepted に出る
+            expect(acceptIconVendorTerms('azure', iconVendorTermsUrl('azure', 'ja'), { home, env: {}, now: () => new Date('2026-12-16T06:00:00.000Z') }).ok).toBe(true);
+            const l1 = (await call({ op: 'libraries' })).json;
+            expect(l1.vendors.map((v: any) => [v.vendor, v.termsAccepted, v.termsAcceptedAt ?? null])).toEqual([['aws', false, null], ['azure', true, '2026-12-16T06:00:00.000Z'], ['google-cloud', false, null]]);
+            // 同意したままほかの op で書いても同意は残る
+            await call({ op: 'rename-library', library: 'AWS', name: 'AWS Icons' });
+            expect(JSON.parse(fs.readFileSync(iconLibraryStoreFile(home), 'utf8')).termsAccepted.azure).toMatchObject({ acceptedAt: '2026-12-16T06:00:00.000Z' });
+        } finally {
+            c.close();
+        }
+        // AI の道（MCP の bundle・op の関数）には同意を書く関数が無い（使わない — 入っていない）
+        expect(fs.readFileSync(MCP_SERVER, 'utf8')).not.toContain('acceptIconVendorTerms');
+        const toolSrc = fs.readFileSync(path.resolve(__dirname, '../../agent-capability/server-src/src/tools-icon-libraries.ts'), 'utf8');
+        expect(toolSrc).not.toMatch(/acceptIconVendorTerms|termsAccepted\s*[=:]\s*\{/);
+    });
+
     test('ICL-AC-5 各社から取り込む（MCP の op の関数 — 偽のページと zip）: 取り込む・最新です・見つからないときはわけとページ（error.page）・決まったホストの外へのリダイレクトは断る（同じ決まり）', async () => {
         const home = tmp('iclm-vendor-');
         process.env.HOME = home;
@@ -249,6 +296,13 @@ test.describe('ICL-AC-5 AI（MCP）のアイコン集', () => {
         const z = awsZip('07312026');
         let web = fakeIconWeb({ [AWS_PAGE_URL]: { body: awsPage([AWS_ZIP('07312026')]) }, [AWS_ZIP('07312026')]: { body: z } });
         setFetch(web.fetch);
+        // D8: まだ利用規約に同意していない会社は断る（何も取りに行かない・同意を書かない）
+        const refused = await toolIconLibraries({ op: 'import-library', vendor: 'aws', lang: 'ja' }).catch((e: any) => e);
+        expect(refused).toMatchObject({ code: 'INVALID', details: { reason: 'terms-not-accepted', vendor: 'aws', terms: 'https://aws.amazon.com/jp/trademark-guidelines/' } });
+        expect(web.calls).toEqual([]);
+        expect(fs.existsSync(iconLibraryStoreFile(home)), 'AI は同意を書かない').toBe(false);
+        // ユーザーが画面で同意した（画面の「利用規約に同意して取り込む」と同じ正典）→ その会社だけ取り込める
+        for (const v of ['aws', 'azure'] as const) { expect(acceptIconVendorTerms(v, iconVendorTermsUrl(v, 'ja'), { home, env: {} }).ok).toBe(true); }
         const r1 = await toolIconLibraries({ op: 'import-library', vendor: 'aws' });
         expect(r1).toMatchObject({ ok: true, status: 'imported', version: '07312026', library: { name: 'AWS' } });
         expect(r1.libraries.map((x: any) => x.name)).toEqual(['AWS']);

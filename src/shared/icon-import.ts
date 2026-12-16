@@ -3,6 +3,8 @@
  * MCP が同じ関数を通る。vscode 非依存）
  *
  * D3（ボタンを押したとき・AI が頼んだときだけ — 裏で勝手に確かめに行かない）:
+ * 0. D8: その会社の利用規約に同意していなければ断る（terms-not-accepted — 何も取りに行かない。同意は会社ごとに置き場の termsAccepted に、画面で
+ *    「利用規約に同意して取り込む」を押したときだけ書く — icon-library-store の acceptIconVendorTerms。AI は同意を書かない）
  * 1. 各社のページ（英語 — icon-vendors の discoveryUrl）を https で取り、決まった形で zip のリンクを探す（無ければ not-found とページ）
  * 2. 版（AWS 07312026・Azure V25）が置き場の版と同じか古く、フォルダもあれば「最新です」（zip を落とさない）。Google Cloud はリンクに版が無いので、
  *    落とした中身の sha256 の頭を版にして比べる
@@ -21,10 +23,10 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ICON_VENDORS, compareIconVendorVersions, findIconVendorZips, iconVendorOfZipName, iconVendorPageUrl, type IconVendorId } from './icon-vendors';
+import { ICON_VENDORS, compareIconVendorVersions, findIconVendorZips, iconVendorOfZipName, iconVendorPageUrl, iconVendorTermsUrl, type IconVendorId } from './icon-vendors';
 import { extractIconZip, ICON_ZIP_MAX_BYTES, type IconZipError, type IconZipSkipReason } from './icon-zip';
 import {
-    findImportedIconLibrary, importedIconsRoot, loadIconLibraries, sourceOf, upsertImportedIconLibrary,
+    findImportedIconLibrary, iconVendorTermsAcceptance, importedIconsRoot, loadIconLibraries, sourceOf, upsertImportedIconLibrary,
     type IconLibraryEntry, type IconLibrarySource, type IconLibraryStoreOptions,
 } from './icon-library-store';
 import { iconLibraryNameOf } from './icon-library-names';
@@ -69,6 +71,7 @@ export interface IconImportDeps extends IconLibraryStoreOptions {
 }
 
 export type IconImportReason =
+    | 'terms-not-accepted'
     | 'busy' | 'store-invalid' | 'store-unreadable' | 'store-read-only' | 'write-failed' | 'too-many-libraries'
     | 'not-found' | 'fetch-failed' | 'http-error' | 'timeout' | 'cancelled' | 'not-https' | 'redirect-outside'
     | 'too-large' | 'not-zip' | 'corrupt' | 'unsupported' | 'too-many' | 'too-big-total' | 'no-icons'
@@ -92,6 +95,8 @@ export interface IconImportFail {
     vendor?: string;
     /** そのときに開く（伝える）各社のページ（画面の言語） */
     page?: string;
+    /** D8: terms-not-accepted のとき、その会社の利用規約のページ（画面の言語） */
+    terms?: string;
     /** 落とせなかった URL */
     url?: string;
 }
@@ -352,6 +357,11 @@ export async function importVendorIcons(vendorId: IconVendorId, deps: IconImport
     try {
         const bad = storeProblem(deps);
         if (bad) { return { ...bad, vendor: vendorId, page }; }
+        // D8: その会社の利用規約にまだ同意していなければ、何も取りに行かない（同意は画面の「利用規約に同意して取り込む」だけが書く —
+        // AI（MCP）の取り込みも同じこの関数を通るので、同意の無い会社は断る）。手元の zip（importIconZipFile）は同意を聞かない
+        if (!iconVendorTermsAcceptance(loadIconLibraries(deps), vendorId)) {
+            return { ok: false, reason: 'terms-not-accepted', vendor: vendorId, page, terms: iconVendorTermsUrl(vendorId, deps.lang || 'en') };
+        }
         const t = deps.timeouts || {};
         const pageMs = t.pageMs ?? ICON_PAGE_TIMEOUT_MS, zipMs = t.zipMs ?? ICON_ZIP_TIMEOUT_MS, idleMs = t.idleMs ?? ICON_FETCH_IDLE_MS;
         if (deps.onProgress) { deps.onProgress({ phase: 'page', url: v.discoveryUrl }); }

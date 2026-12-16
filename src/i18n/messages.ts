@@ -361,6 +361,13 @@ export interface Messages {
   iconLibrariesFailCancelled: string;  // 〃
   iconLibrariesFailZipMissing: string;  // 〃
   iconLibrariesProgressTitle: string;  // 〃 VS Code の進み具合の通知の見出し（vendor）
+  iconLibrariesTermsConfirm: string;  // D8: 初めて取り込むときの利用規約の確かめ（vendor）
+  iconLibrariesTermsRead: string;  // 〃 規約のページを開くボタン
+  iconLibrariesTermsAccept: string;  // 〃 同意して取り込むボタン
+  iconLibrariesTermsDecline: string;  // 〃 やめるボタン
+  iconLibrariesTermsAcceptedAt: string;  // 〃 各社の行の様子（date）
+  iconLibrariesTermsDeclined: string;  // 〃 やめたときの知らせ（vendor）
+  iconLibrariesFailTermsNotAccepted: string;  // 〃 同意していないので落とさなかった（vendor）
   // 〃 2 回目のレビュー: .fractal を書けない（7 つの言語 — Fractal の設定の画面で書くとき）・Fractal の同期先に合わせたことをほかの PC へ知らせる
   registryWriteFailed: string;  // .fractal を書けなかった（file・reason）
   registryReadOnly: string;  // そのわけ: 読み取り専用のファイル（書かずに断った）

@@ -17,7 +17,7 @@
 import * as path from 'node:path';
 import { listCanvasIconLibraries, loadCanvasIconLibraries } from '../../../src/shared/canvas-icon-libraries';
 import {
-    addIconLibrary, removeIconLibrary, renameIconLibrary, reorderIconLibraries, sourceOf, iconLibraryDisplayName, expandHome,
+    addIconLibrary, removeIconLibrary, renameIconLibrary, reorderIconLibraries, sourceOf, iconLibraryDisplayName, expandHome, iconVendorTermsAcceptance,
     ICON_LIBRARY_STORE_MAX_LIBRARIES, type IconLibraryEntry, type IconLibraryStoreFailure, type IconLibraryStoreOptions, type IconLibraryStoreRead,
 } from '../../../src/shared/icon-library-store';
 import { importIconZipFile, importVendorIcons, type IconImportResult } from '../../../src/shared/icon-import';
@@ -110,8 +110,11 @@ async function listOut(lang: string): Promise<Json> {
     const vendors = ICON_VENDOR_IDS.map((id) => {
         const lib = libraries.find((e) => { const s = sourceOf(e); return !!s && s.vendor === id; });
         const s = lib ? sourceOf(lib) : null;
+        // D8: ユーザーが画面でその会社の利用規約に同意したか（していなければ import-library の vendor は断る — AI は同意を書かない）
+        const accepted = iconVendorTermsAcceptance(store, id);
         return {
             vendor: id, name: ICON_VENDORS[id].name, page: iconVendorPageUrl(id, lang), terms: iconVendorTermsUrl(id, lang),
+            termsAccepted: !!accepted, ...(accepted ? { termsAcceptedAt: accepted.acceptedAt } : {}),
             ...(lib && s ? { imported: { library: lib.id, version: s.version, importedAt: s.importedAt } } : {}),
         };
     });
@@ -175,8 +178,17 @@ function importOut(r: IconImportResult): Json {
         'store-invalid': ['INVALID', '置き場が壊れているので変えません'], 'store-unreadable': ['FAILED', '置き場を読めません'],
         'store-read-only': ['READ_ONLY', '置き場が読み取り専用か、新しい版の Fractal のものです'], busy: ['FAILED', 'いま同じ取り込みをしています'],
         'zip-missing': ['NOT_FOUND', 'zip のファイルが見つかりません'], 'zip-not-file': ['INVALID', 'zip はファイルではありません'],
+        // D8: 利用規約に同意していない会社からは取り込まない（AI は同意を書かない — ユーザーに画面で同意してもらう）
+        'terms-not-accepted': ['INVALID', 'その会社の利用規約にユーザーがまだ同意していないので、取り込みません（何も落としていません）'],
     };
     const [code, message] = why[r.reason] || ['FAILED', r.reason];
+    if (r.reason === 'terms-not-accepted') {
+        const name = r.vendor && isIconVendorId(r.vendor) ? ICON_VENDORS[r.vendor].name : String(r.vendor || '');
+        throw new ToolError(code,
+            `${name} の${message}。ユーザーに Fractal のアイコン集の画面（キャンバスの 図形 › アイコン の「管理…」か、コマンド「アイコン集を管理…」）で ${name} の「ダウンロードして取り込む」を押し、`
+            + `「利用規約に同意して取り込む」で同意してもらってください（同意は画面だけ — AI からはできません）。利用規約: ${r.terms || ''}。ユーザーが自分で落とした zip なら import-library の zip で取り込めます。`,
+            { reason: r.reason, ...(r.vendor ? { vendor: r.vendor } : {}), ...(r.terms ? { terms: r.terms } : {}), ...(r.page ? { page: r.page } : {}) });
+    }
     const page = r.page ? ` ユーザーに ${r.page} を開いて zip をダウンロードしてもらい、import-library の zip で取り込めます。` : '';
     throw new ToolError(code, `${message}${r.detail ? `: ${r.detail}` : ''}。${page}`, {
         reason: r.reason, ...(r.vendor ? { vendor: r.vendor } : {}), ...(r.page ? { page: r.page } : {}), ...(r.url ? { url: r.url } : {}), ...(r.detail ? { detail: r.detail } : {}),
@@ -244,11 +256,13 @@ export async function toolIconLibraries(a: IconLibraryArgs): Promise<Json> {
 export const ICON_LIBRARIES_TOOL_DESCRIPTION = [
     'キャンバスのアイコン集（AWS・Azure・Google Cloud などの SVG / PNG のアイコンのフォルダ）を見る・足す・名前を変える・外す・並べ替える・各社から取り込む。',
     'PC に 1 つの置き場 ~/.fractal/icon-libraries.json（VS Code・デスクトップ版のアイコン集の画面と同じもの — 画面のキャンバスのアイコンの一覧と同じ並び・名前）。',
-    'op: libraries（見る: store・libraries[{ id, name, path, status, count, source?, iconLibrary }]・vendors[{ vendor, name, page, terms, imported? }]）',
+    'op: libraries（見る: store・libraries[{ id, name, path, status, count, source?, iconLibrary }]・vendors[{ vendor, name, page, terms, termsAccepted, termsAcceptedAt?, imported? }]）',
     '/ add-library（path = フォルダの絶対パスか ~/…・name? — 省くと今の決め方の名前: AWS・Azure の公式の配布物はその名前、ほかはフォルダの名前）',
     '/ rename-library（library = id・名前・パス、name — 空なら今の決め方の名前に戻す。ほかの集と同じ名前は断る）/ remove-library（library — 一覧から外すだけ。フォルダは消さない）',
     '/ reorder-libraries（order = 集の並び — 渡した集をその順で先頭に）/ import-library（vendor: aws | azure | google-cloud — 各社のページを https で取り、決まった形の zip を落として',
     '~/.fractal/icons/<vendor>-<版>/ に SVG・PNG だけ取り出す。版が同じか古ければ up-to-date（落とさない）。落とすのはその会社のホストだけ（リダイレクトも）・100MB まで。',
     'あるいは zip = 手元の zip の絶対パス）。見つからない・落とせないときは error.page（そのページ — ユーザーに開いてもらい、落とした zip を zip で渡す）。',
-    '使う前に各社の利用規約（vendors[].terms）をユーザーに確かめてもらう。置いたアイコンの icon.library はフォルダの名前（iconLibrary — 名前を変えても前のアイコンとの対応は崩れない）。lang でページの言語（既定 en）。',
+    'vendor の取り込みは、ユーザーが Fractal のアイコン集の画面でその会社の利用規約に同意していること（vendors[].termsAccepted）— まだなら何も落とさずに断る',
+    '（error.reason: terms-not-accepted・error.terms = 規約のページ。ユーザーに画面の「ダウンロードして取り込む」→「利用規約に同意して取り込む」で同意してもらう。AI は同意できない）。',
+    '手元の zip（ユーザーが落としたもの）は同意を聞かない。置いたアイコンの icon.library はフォルダの名前（iconLibrary — 名前を変えても前のアイコンとの対応は崩れない）。lang でページの言語（既定 en）。',
 ].join('\n');

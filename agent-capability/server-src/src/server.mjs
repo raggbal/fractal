@@ -592,7 +592,7 @@ async function startServer() {
             op: z.enum(ICON_LIBRARY_OPS).describe('libraries / add-library / rename-library / remove-library / reorder-libraries / import-library'),
             path: P('add-library: アイコンのフォルダ（絶対パスか ~/…）'), name: z.string().max(1000).describe('add-library / rename-library: 名前（空 = 今の決め方）').optional(),
             library: T('rename / remove: 集（id・名前・パス）'), order: z.array(z.string().max(4096)).max(100).describe('reorder-libraries: 集の並び').optional(),
-            vendor: z.enum(['aws', 'azure', 'google-cloud']).describe('import-library: 各社').optional(), zip: P('import-library: 手元の zip の絶対パス（vendor の代わり）'),
+            vendor: z.enum(['aws', 'azure', 'google-cloud']).describe('import-library: 各社（ユーザーが画面でその会社の利用規約に同意していること — まだなら断る）').optional(), zip: P('import-library: 手元の zip の絶対パス（vendor の代わり — 同意は聞かない）'),
             lang: z.enum(['en', 'ja', 'es', 'fr', 'ko', 'zh-cn', 'zh-tw']).describe('ページ・利用規約の URL の言語（既定 en）').optional(),
         },
         annotations: { destructiveHint: true, openWorldHint: true },

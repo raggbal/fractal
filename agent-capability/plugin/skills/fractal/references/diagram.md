@@ -46,7 +46,7 @@
 - 線は左から右へ流れる向きで渡す（利用者 → 入口 → アプリ → データ）。非同期は `type: "async"`（破線）。
 - `direction` を省くと、右向き・下向きの両方と並べ方の設定をいくつか試し、問題（重なり・はみ出し・線が item を横切る・交差・遠回り）の少ないものを使う（同じなら右向き。右向きがとても細長いときは下向き）。使った向きは返り値の `diagram.direction`。
 - **アイコンで描く**: 登録したアイコン集（AWS・Azure・Google Cloud など — PC に 1 つの置き場 `~/.fractal/icon-libraries.json`。画面のアイコンの一覧と同じもの。見る・足す・各社から取り込むのは `fractal_icon_libraries`）があれば、ノードに `icon` を付けるとそのアイコン（下に名前）で描く。
-  1. `fractal_diagram {op:"icons", query:"s3"}` で探す（名前・分類・集の名前・頭文字・略称 — 画面のアイコンの一覧と同じ探し方。`sqs`・`ec2`・`iam` も当たる）。`configured: false` なら `reason` をユーザーに伝える（アイコン集を足す — フォルダなら `fractal_icon_libraries` の `add-library`、AWS・Azure・Google Cloud なら利用規約をユーザーに確かめてから `import-library`。ユーザーはキャンバスの 図形 › アイコン の「アイコン集を足す…」からも足せる）。
+  1. `fractal_diagram {op:"icons", query:"s3"}` で探す（名前・分類・集の名前・頭文字・略称 — 画面のアイコンの一覧と同じ探し方。`sqs`・`ec2`・`iam` も当たる）。`configured: false` なら `reason` をユーザーに伝える（アイコン集を足す — フォルダなら `fractal_icon_libraries` の `add-library`、AWS・Azure・Google Cloud なら `import-library` — ユーザーがアイコン集の画面でその会社の利用規約に同意していなければ断られるので、そのときは画面の「ダウンロードして取り込む」で同意してもらう。ユーザーはキャンバスの 図形 › アイコン の「アイコン集を足す…」からも足せる）。
   2. ノードに `icon: "s3"`（探す語）か、`icons` が返した `{"library": …, "path": …}`（一意の指定 — `library` は `icons` の `library` か `libraryName`（AWS など）。`path` だけでも 1 つの集にしか無ければ当たる）を付ける。探す語に 2 つ以上当たったら、語そのものと同じ名前（名前・配布元の名前を外した名前・略称 — `s3` → Amazon Simple Storage Service。Amazon Simple Storage Service Bucket などより短い）のうち、いちばん短い名前のものを使う。`label` を省くとアイコンの名前（長い名前は 2 行に折る）。
   3. 1 つに決まらないと何も書かずに `AMBIGUOUS`（候補 2 つ以上）/ `NOT_FOUND` が返る — `error.nodes[].candidates` から選んだ `{library, path}` を渡し直す。
   同じアイコンは note の中の 1 つの写しを使い回す。アイコンのノードも線・グループ・check・tidy でほかのノードと同じに扱う。1 つだけ置くなら `op:"place-icon"`（`icon` と `library`・`x`・`y`）。

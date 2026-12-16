@@ -8,6 +8,9 @@
  *   決まったホストの外へのリダイレクト・https でない行き先・100MB を超える zip（Content-Length でも読んだ量でも）・壊れた zip・時間切れを断る（一時の
  *   フォルダを残さない・置き場を変えない）・置き場が壊れていたら取りに行かない・同じ取り込みは同時に 1 本・zip のファイルから取り込む（各社の名前の zip は
  *   その会社の版として・ほかは zip の名前の集）
+ * - ICL-AC-3 D8: 利用規約にまだ同意していない会社からは何も取りに行かない（terms-not-accepted・規約のページ）・同意は会社ごとに置き場の termsAccepted に
+ *   （知らない欄を残す）・手元の zip は同意を聞かない。ほかの試験の一時の HOME は、先に 3 社に同意した置き場（env — 画面で同意したのと同じ
+ *   acceptIconVendorTerms）から始め、「何も書かない」は「置き場が同意を書いたときのまま」で確かめる
  * 偽のページと zip（test/utils/fake-icon-web.ts）だけで回す — 本物の通信を試験に入れない。HOME は一時のフォルダ（home を渡す）。
  */
 import { test, expect } from '@playwright/test';
@@ -15,8 +18,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { importVendorIcons, importIconZipFile, ICON_PAGE_MAX_BYTES } from '../../src/shared/icon-import';
-import { findIconVendorZips, iconVendorPageUrl, iconVendorTermsUrl, compareIconVendorVersions, iconVendorOfZipName, isIconVendorLink } from '../../src/shared/icon-vendors';
-import { loadIconLibraries, importedIconsRoot, iconLibraryStoreFile, addIconLibrary } from '../../src/shared/icon-library-store';
+import { findIconVendorZips, iconVendorPageUrl, iconVendorTermsUrl, compareIconVendorVersions, iconVendorOfZipName, isIconVendorLink, ICON_VENDOR_IDS } from '../../src/shared/icon-vendors';
+import {
+    loadIconLibraries, importedIconsRoot, iconLibraryStoreFile, addIconLibrary, acceptIconVendorTerms, iconVendorTermsAcceptance,
+} from '../../src/shared/icon-library-store';
 import { listCanvasIconLibraries, _clearIconLibraryCache } from '../../src/shared/canvas-icon-libraries';
 import { ICON_ZIP_MAX_BYTES } from '../../src/shared/icon-zip';
 import { buildZip, svgIcon, TINY_PNG } from '../utils/icon-zip-builder';
@@ -54,14 +59,25 @@ const googleZips = (tag: string) => ({
 });
 const zipHeaders = (b: Buffer) => ({ 'content-type': 'application/zip', 'content-length': String(b.length) });
 
-/** 偽の HOME・偽のゴミ箱（前の版のフォルダ — 消さずに記録して退避） */
-function env() {
+/**
+ * 偽の HOME・偽のゴミ箱（前の版のフォルダ — 消さずに記録して退避）。spec 20261216-0347-icon-library-manager D8: 各社から取り込むには先に利用規約への
+ * 同意が要るので、既定では 3 社に同意した置き場から始める（画面の「利用規約に同意して取り込む」と同じ acceptIconVendorTerms — agree: false で同意なし）。
+ * agreed = そのときの置き場の中身（「何も書かない」は untouched で — 置き場が同意を書いたときのままか）
+ */
+function env(o: { agree?: boolean } = {}) {
     const home = tmp('icx-home-');
     const trashDir = tmp('icx-trash-');
     const trashed: string[] = [];
     const trash = async (p: string) => { trashed.push(p); fs.renameSync(p, path.join(trashDir, `${trashed.length}-${path.basename(p)}`)); };
-    return { home, trashed, trash, root: importedIconsRoot(home), file: iconLibraryStoreFile(home) };
+    const file = iconLibraryStoreFile(home);
+    if (o.agree !== false) {
+        for (const v of ICON_VENDOR_IDS) { expect(acceptIconVendorTerms(v, iconVendorTermsUrl(v, 'en'), { home, env: {} }).ok).toBe(true); }
+    }
+    const agreed = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    return { home, trashed, trash, root: importedIconsRoot(home), file, agreed };
 }
+/** 置き場が env を作ったときのまま（同意だけ — 取り込みが何も書いていない） */
+const untouched = (e: { file: string; agreed: string | null }) => (fs.existsSync(e.file) ? fs.readFileSync(e.file, 'utf8') : null) === e.agreed;
 const leftovers = (root: string) => (fs.existsSync(root) ? fs.readdirSync(root).filter((n) => n.startsWith('.import-')) : []);
 
 test.describe('ICL-AC-3 ダウンロードして取り込む（偽のページと zip）', () => {
@@ -202,7 +218,7 @@ test.describe('ICL-AC-3 ダウンロードして取り込む（偽のページ�
             const web = fakeIconWeb(routes);
             const r = await importVendorIcons('aws', { home: e.home, env: {}, fetch: web.fetch, lang: 'ja', timeouts });
             expect(r, what).toMatchObject({ ok: false, reason, vendor: 'aws', page: 'https://aws.amazon.com/jp/architecture/icons/' });
-            expect(fs.existsSync(e.file), what).toBe(false);
+            expect(untouched(e), what).toBe(true);
             expect(leftovers(e.root), what).toEqual([]);
         }
         expect(ICON_PAGE_MAX_BYTES).toBe(5 * 1024 * 1024);
@@ -238,7 +254,7 @@ test.describe('ICL-AC-3 ダウンロードして取り込む（偽のページ�
             const r = await importVendorIcons('aws', { home: e2.home, env: {}, fetch: w.fetch });
             expect(r, what).toMatchObject({ ok: false, reason });
             expect(w.calls, what).toEqual([AWS_PAGE_URL, AWS_ZIP('01012027')]);   // 外へは頼まない
-            expect(fs.existsSync(e2.file), what).toBe(false);
+            expect(untouched(e2), what).toBe(true);
         }
         // リダイレクトが続きすぎる
         const loop: Record<string, any> = { [AWS_PAGE_URL]: { status: 302, headers: { location: 'https://aws.amazon.com/r0' } } };
@@ -269,7 +285,7 @@ test.describe('ICL-AC-3 ダウンロードして取り込む（偽のページ�
             expect(r.ok, what).toBe(false);
             expect(reasons, what).toContain((r as any).reason);
             expect(leftovers(e.root), what).toEqual([]);
-            expect(fs.existsSync(e.file), what).toBe(false);
+            expect(untouched(e), what).toBe(true);
             expect(fs.existsSync(path.join(e.root, 'aws-07312026')), what).toBe(false);
         }
     });
@@ -316,5 +332,55 @@ test.describe('ICL-AC-3 ダウンロードして取り込む（偽のページ�
         expect(await importIconZipFile(path.join(files, 'nope.zip'), { home: e.home, env: {} })).toMatchObject({ ok: false, reason: 'zip-missing' });
         expect(await importIconZipFile(files, { home: e.home, env: {} })).toMatchObject({ ok: false, reason: 'zip-not-file' });
         expect(await importIconZipFile('relative.zip', { home: e.home, env: {} })).toMatchObject({ ok: false, reason: 'zip-missing' });
+    });
+
+    test('ICL-AC-3 D8: 利用規約にまだ同意していない会社からは何も取りに行かない（terms-not-accepted・規約のページ — 画面の言語・置き場も作らない）。同意は会社ごと（AWS に同意しても Azure・Google Cloud は断る）に置き場の termsAccepted に覚える（一番上と termsAccepted の中の知らない欄・ほかの会社の同意は残す・取り込んだ後も残る）。形の違う同意は同意していない。手元の zip は同意なしで取り込める（同意を書かない）', async () => {
+        const e = env({ agree: false });
+        expect(e.agreed).toBeNull();
+        const z = awsZip('07312026');
+        const web = fakeIconWeb({ [AWS_PAGE_URL]: { body: awsPage([AWS_ZIP('07312026')]) }, [AWS_ZIP('07312026')]: { body: z, headers: zipHeaders(z) } });
+        const r0 = await importVendorIcons('aws', { home: e.home, env: {}, fetch: web.fetch, lang: 'ja' });
+        expect(r0).toEqual({ ok: false, reason: 'terms-not-accepted', vendor: 'aws', page: 'https://aws.amazon.com/jp/architecture/icons/', terms: 'https://aws.amazon.com/jp/trademark-guidelines/' });
+        expect(web.calls, 'ページも頼まない').toEqual([]);
+        expect(fs.existsSync(e.file), '置き場も作らない').toBe(false);
+        // 知らない欄（一番上・termsAccepted の中）とほかの会社の同意を残して、AWS の同意を覚える
+        fs.mkdirSync(path.dirname(e.file), { recursive: true });
+        const other = { acceptedAt: '2026-01-01T00:00:00.000Z', url: 'https://example.com/terms', note: 'keep' };
+        fs.writeFileSync(e.file, JSON.stringify({ version: 1, libraries: [], futureField: { a: 1 }, termsAccepted: { 'other-co': other } }));
+        const a = acceptIconVendorTerms('aws', iconVendorTermsUrl('aws', 'ja'), { home: e.home, env: {}, now: () => new Date('2026-12-16T05:00:00.000Z') });
+        expect(a.ok).toBe(true);
+        const awsConsent = { acceptedAt: '2026-12-16T05:00:00.000Z', url: 'https://aws.amazon.com/jp/trademark-guidelines/' };
+        let doc = JSON.parse(fs.readFileSync(e.file, 'utf8'));
+        expect(doc.futureField).toEqual({ a: 1 });
+        expect(doc.termsAccepted).toEqual({ 'other-co': other, aws: awsConsent });
+        expect(iconVendorTermsAcceptance(loadIconLibraries({ home: e.home, env: {} }), 'aws')).toEqual(awsConsent);
+        expect(iconVendorTermsAcceptance(loadIconLibraries({ home: e.home, env: {} }), 'azure')).toBeNull();
+        // 同意した会社だけ取り込める
+        expect(await importVendorIcons('aws', { home: e.home, env: {}, fetch: web.fetch })).toMatchObject({ ok: true, status: 'imported', vendor: 'aws' });
+        expect(web.calls).toEqual([AWS_PAGE_URL, AWS_ZIP('07312026')]);
+        web.calls.length = 0;
+        expect(await importVendorIcons('azure', { home: e.home, env: {}, fetch: web.fetch })).toMatchObject({ ok: false, reason: 'terms-not-accepted', vendor: 'azure', terms: iconVendorTermsUrl('azure', 'en') });
+        expect(await importVendorIcons('google-cloud', { home: e.home, env: {}, fetch: web.fetch })).toMatchObject({ ok: false, reason: 'terms-not-accepted', vendor: 'google-cloud' });
+        expect(web.calls).toEqual([]);
+        // 取り込んだ後も同意・知らない欄は残る（次からは聞かない）
+        doc = JSON.parse(fs.readFileSync(e.file, 'utf8'));
+        expect(doc.termsAccepted).toEqual({ 'other-co': other, aws: awsConsent });
+        expect(doc.futureField).toEqual({ a: 1 });
+        expect(doc.libraries.map((x: any) => x.name)).toEqual(['AWS']);
+        // 形の違う同意（acceptedAt が文字でない・値が文字）は同意していない
+        for (const bad of [{ acceptedAt: 1 }, 'yes', null, [], { url: 'x' }]) {
+            const e3 = env({ agree: false });
+            fs.mkdirSync(path.dirname(e3.file), { recursive: true });
+            fs.writeFileSync(e3.file, JSON.stringify({ version: 1, libraries: [], termsAccepted: { aws: bad } }));
+            expect(await importVendorIcons('aws', { home: e3.home, env: {}, fetch: web.fetch }), JSON.stringify(bad)).toMatchObject({ ok: false, reason: 'terms-not-accepted' });
+        }
+        expect(await importVendorIcons('aws', { home: e.home, env: {}, fetch: web.fetch, lang: 'ja' }).then((r) => r.ok)).toBe(true);
+        expect(acceptIconVendorTerms('../evil', 'x', { home: e.home, env: {} })).toMatchObject({ ok: false });
+        // 手元の zip はユーザーが自分で落としたもの — 同意を聞かない・同意を書かない
+        const e2 = env({ agree: false });
+        const zf = path.join(tmp('icx-zipfile-'), 'Azure_Public_Service_Icons_V25.zip');
+        fs.writeFileSync(zf, azureZip(25));
+        expect(await importIconZipFile(zf, { home: e2.home, env: {} })).toMatchObject({ ok: true, status: 'imported', vendor: 'azure', version: 'V25' });
+        expect(JSON.parse(fs.readFileSync(e2.file, 'utf8')).termsAccepted, '手元の zip は同意を書かない').toBeUndefined();
     });
 });

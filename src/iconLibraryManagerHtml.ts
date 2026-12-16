@@ -4,6 +4,8 @@
  *
  * - 名前・フォルダ・↑↓・× の一覧（名前は欄で直す — Enter / 欄を離れたときに書く・Esc で戻す。空にすると今の決め方の名前に戻る）・「フォルダを足す…」・
  *   「zip から取り込む…」・各社の行（ページを開く・ダウンロードして取り込む・利用規約 — 開くのは host。URL は見せるだけ: title）
+ * - D8: host が聞いた会社（state.confirmTerms）の行に、利用規約の確かめ（文・「利用規約を読む」・「利用規約に同意して取り込む」・「やめる」 — Esc でも
+ *   やめる）を出す。開いたときの focus は「利用規約を読む」（同意のボタンに置かない — Enter の打ち間違いで同意しない）
  * - host から来た文字（名前・パス・わけ）は textContent で入れる。CSP は自分の nonce の style と script だけ（外へは何も読まない・画像も無い）
  * - 置き場が壊れている・読めない・新しい版のときは上にわけを出し、変える部品を押せない形にする（ページ・利用規約は開ける）
  */
@@ -53,6 +55,10 @@ body { font-family: var(--fr-font-sans, -apple-system, BlinkMacSystemFont, "Sego
 .il-vendor-name { font-weight: 600; }
 .il-vendor-status { font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-tertiary); }
 .il-vendor-buttons { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.il-terms-confirm { grid-column: 1 / -1; margin-top: 4px; padding: 8px 10px; border-radius: var(--fr-radius-sm, 6px);
+  border: 1px solid var(--fr-color-border-strong, rgba(128,128,128,.35)); background: var(--fr-color-bg-elevated, transparent); }
+.il-terms-text { margin: 0 0 8px; font-size: var(--fr-text-sm, 12px); overflow-wrap: anywhere; }
+.il-terms-accept { font-weight: 600; }
 .il-progress { margin-top: 8px; font-size: var(--fr-text-xs, 11px); color: var(--fr-color-text-secondary); }
 .file-panel-btn:disabled, .file-panel-search-input:disabled { opacity: .5; cursor: default; }
 .file-panel-btn:disabled:hover { background-image: none; }
@@ -168,16 +174,45 @@ const PAGE_JS = `(function () {
           b.addEventListener('click', function () { send({ type: 'iconLibrariesVendor', vendor: v.id, action: x[0] }); });
           bs.appendChild(b);
         });
-        row.appendChild(name); row.appendChild(st); row.appendChild(bs);
+        // D8: 利用規約の確かめ（host が聞いたときだけ出す）
+        var conf = el('div', 'il-terms-confirm', { role: 'group' });
+        conf.hidden = true;
+        var ct = el('p', 'il-terms-text');
+        var cb = el('div', 'il-vendor-buttons');
+        [['read-terms', 'terms', 'il-terms-read', T.termsRead], ['accept', 'accept', 'il-terms-accept', T.termsAccept], ['decline', 'decline', 'il-terms-decline', T.termsDecline]].forEach(function (x) {
+          var b = button(x[2], x[3], { 'data-action': x[0] });
+          b.addEventListener('click', function () { send({ type: 'iconLibrariesVendor', vendor: v.id, action: x[1] }); });
+          cb.appendChild(b);
+        });
+        conf.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape') { e.preventDefault(); send({ type: 'iconLibrariesVendor', vendor: v.id, action: 'decline' }); }
+        });
+        conf.appendChild(ct); conf.appendChild(cb);
+        row.appendChild(name); row.appendChild(st); row.appendChild(bs); row.appendChild(conf);
         box.appendChild(row);
       }
-      row.querySelector('.il-vendor-status').textContent = v.imported ? fill(T.importedAt, { version: v.imported.version, date: v.imported.importedAt }) : T.notImported;
+      var stText = v.imported ? fill(T.importedAt, { version: v.imported.version, date: v.imported.importedAt }) : T.notImported;
+      if (v.termsAcceptedAt) stText += ' · ' + fill(T.termsAcceptedAt, { date: v.termsAcceptedAt });
+      row.querySelector('.il-vendor-status').textContent = stText;
       // 開く先（host がこの会社の決まった URL を開く — 見せるだけ）
-      row.querySelector('[data-action="page"]').title = v.page;
-      row.querySelector('[data-action="terms"]').title = v.terms;
-      var imp = row.querySelector('[data-action="import"]');
+      row.querySelector('.il-vendor-page').title = v.page;
+      row.querySelector('.il-vendor-terms').title = v.terms;
+      var imp = row.querySelector('.il-vendor-import');
       imp.disabled = off;
       imp.setAttribute('aria-busy', state.busy.vendor === v.id ? 'true' : 'false');
+      // D8: この会社の利用規約を聞いている（開いたときだけ「利用規約を読む」に focus — 同意のボタンには置かない）
+      var conf2 = row.querySelector('.il-terms-confirm');
+      var asking = state.confirmTerms === v.id;
+      var opened = asking && conf2.hidden;
+      var closed = !asking && !conf2.hidden;
+      var hadFocus = conf2.contains(document.activeElement);
+      conf2.hidden = !asking;
+      conf2.setAttribute('aria-label', fill(T.termsAccept, {}) + ' — ' + v.name);
+      conf2.querySelector('.il-terms-text').textContent = fill(T.termsConfirm, { vendor: v.name });
+      conf2.querySelector('.il-terms-read').title = v.terms;
+      conf2.querySelector('.il-terms-accept').disabled = off;
+      if (opened) conf2.querySelector('.il-terms-read').focus();
+      if (closed && hadFocus) imp.focus();
     });
   }
   function render() {

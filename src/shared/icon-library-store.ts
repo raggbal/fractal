@@ -2,7 +2,8 @@
  * icon-library-store — アイコン集の置き場の正典（spec 20261216-0347-icon-library-manager D1 / D2 / D7 — ADR-0012・ADR-0022）
  *
  * PC に 1 つの置き場 `~/.fractal/icon-libraries.json`:
- *   { "version": 1, "libraries": [{ "id", "name", "path", "source"?: { "vendor", "version", "url", "importedAt" } }] }
+ *   { "version": 1, "libraries": [{ "id", "name", "path", "source"?: { "vendor", "version", "url", "importedAt" } }],
+ *     "termsAccepted"?: { "<会社>": { "acceptedAt", "url" } } }   ← D8: 各社の利用規約への同意（画面で同意したときだけ書く）
  * VS Code（拡張機能）・デスクトップ版・AI（MCP）が同じものを読み書きする（vscode 非依存 — どれもこのファイルの関数だけを通る）。
  * 取り込んだアイコンは `~/.fractal/icons/<vendor>-<version>/`（icon-import.ts）。
  *
@@ -569,5 +570,46 @@ export function upsertImportedIconLibrary(
         const entry: IconLibraryEntry = { id: newLibraryId(doc), name: uniqueIconLibraryName(input.name, libs.map(iconLibraryDisplayName)), path: input.path, source: src };
         doc.libraries.push(entry);
         return { entry, created: true };
+    });
+}
+
+// ── 利用規約への同意（D8）──
+
+/** D8: ある会社の利用規約への同意（置き場の一番上の termsAccepted の 1 つ — 知らない欄はそのまま） */
+export interface IconVendorTermsAcceptance {
+    /** 同意した時（ISO 8601） */
+    acceptedAt: string;
+    /** そのとき画面に添えた利用規約のページ（画面の言語） */
+    url: string;
+    [key: string]: unknown;
+}
+
+/** 会社の id の形（icon-vendors の id — aws / azure / google-cloud。知らない id でも形が合えば読む・書く） */
+const VENDOR_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/**
+ * D8: その会社の利用規約に同意しているか（置き場の "termsAccepted": { "<会社>": { "acceptedAt", "url" } } — acceptedAt が文字のものだけ）。
+ * 置き場が無い・壊れている・読めないときは同意していない（null）
+ */
+export function iconVendorTermsAcceptance(store: { doc: IconLibraryStoreDoc }, vendor: string): IconVendorTermsAcceptance | null {
+    const all = store && store.doc ? store.doc.termsAccepted : undefined;
+    if (!all || typeof all !== 'object' || Array.isArray(all) || typeof vendor !== 'string' || !Object.prototype.hasOwnProperty.call(all, vendor)) { return null; }
+    const a = (all as Record<string, unknown>)[vendor];
+    if (!a || typeof a !== 'object' || Array.isArray(a)) { return null; }
+    const at = (a as Record<string, unknown>).acceptedAt;
+    return typeof at === 'string' && at ? a as IconVendorTermsAcceptance : null;
+}
+
+/**
+ * D8: 利用規約に同意したことを会社ごとに置き場に覚える（次からは聞かない）。呼ぶのは画面で「利用規約に同意して取り込む」を押したときだけ —
+ * AI（MCP）の道からは呼ばない（AI は同意を書かない）。同じ会社の前の同意は置き換え、ほかの会社の同意・termsAccepted の中と行の知らない欄は残す
+ */
+export function acceptIconVendorTerms(vendor: string, url: string, opts: IconLibraryStoreOptions & { now?: () => Date } = {}): MutateResult<{ acceptance: IconVendorTermsAcceptance }> {
+    if (typeof vendor !== 'string' || !VENDOR_ID_RE.test(vendor)) { return { ok: false, error: 'not-found', detail: String(vendor) }; }
+    return mutateStore(opts, (doc) => {
+        const prev = doc.termsAccepted && typeof doc.termsAccepted === 'object' && !Array.isArray(doc.termsAccepted) ? doc.termsAccepted as Record<string, unknown> : {};
+        const acceptance: IconVendorTermsAcceptance = { acceptedAt: (opts.now ? opts.now() : new Date()).toISOString(), url: typeof url === 'string' ? url.slice(0, MAX_PATH) : '' };
+        doc.termsAccepted = { ...prev, [vendor]: acceptance };
+        return { acceptance };
     });
 }

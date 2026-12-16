@@ -3,8 +3,12 @@
  * （VS Code・デスクトップ版の画面の口は iconLibraryPanel.ts。試験は偽の口でこの class を動かし、本物の HTML（iconLibraryManagerHtml.ts）とつなぐ）。
  *
  * 画面 → host: iconLibrariesReady / iconLibrariesAddFolder / iconLibrariesRename { id, name } / iconLibrariesRemove { id } /
- *   iconLibrariesMove { id, delta } / iconLibrariesImportZip / iconLibrariesVendor { vendor, action: page | terms | import }
+ *   iconLibrariesMove { id, delta } / iconLibrariesImportZip / iconLibrariesVendor { vendor, action: page | terms | import | accept | decline }
  * host → 画面: iconLibrariesState（IconLibraryManagerState）・iconLibrariesProgress（取り込みの進み具合）
+ *
+ * D8（利用規約）: 「ダウンロードして取り込む」で、その会社の利用規約にまだ同意していなければ落とさずに state.confirmTerms でその会社を聞く（画面は
+ * 規約のページを開くボタン・「利用規約に同意して取り込む」・「やめる」を出す）。同意（accept — host が聞いた会社だけ受ける）を置き場に会社ごとに覚えて
+ * から取り込む（acceptIconVendorTerms → importVendorIcons）。やめたら（decline）何も落とさない。次からは聞かない。zip から取り込むは聞かない
  *
  * - 置き場を読む・書くのは正典 icon-library-store だけ（足す・名前・外す・並べ替え）。集の様子（見つからない・アイコンの数）は画面のアイコンの一覧と
  *   同じ正典 listCanvasIconLibraries。取り込みは正典 icon-import（各社・zip）
@@ -17,8 +21,8 @@ import * as path from 'path';
 import { t, getLocale, type Messages } from './i18n/messages';
 import { listCanvasIconLibraries, type CanvasIconLibrary } from './shared/canvas-icon-libraries';
 import {
-    addIconLibrary, loadIconLibraries, moveIconLibrary, readIconLibraryStore, removeIconLibrary, renameIconLibrary, sourceOf, iconLibraryDisplayName,
-    ICON_LIBRARY_STORE_MAX_LIBRARIES, type IconLibraryStoreFailure, type IconLibraryStoreOptions, type IconLibraryStoreRead,
+    acceptIconVendorTerms, addIconLibrary, iconVendorTermsAcceptance, loadIconLibraries, moveIconLibrary, readIconLibraryStore, removeIconLibrary, renameIconLibrary,
+    sourceOf, iconLibraryDisplayName, ICON_LIBRARY_STORE_MAX_LIBRARIES, type IconLibraryStoreFailure, type IconLibraryStoreOptions, type IconLibraryStoreRead,
 } from './shared/icon-library-store';
 import { importIconZipFile, importVendorIcons, type IconFetch, type IconImportProgress, type IconImportResult } from './shared/icon-import';
 import { ICON_VENDORS, ICON_VENDOR_IDS, iconVendorPageUrl, iconVendorTermsUrl, isIconVendorId, type IconVendorId } from './shared/icon-vendors';
@@ -51,6 +55,7 @@ export type IconLibraryManagerTexts = Record<
     'title' | 'intro' | 'mine' | 'empty' | 'nameAria' | 'moveUp' | 'moveDown' | 'remove' | 'addFolder' | 'importZip'
     | 'count' | 'statusMissing' | 'statusNotFolder' | 'statusUnreadable' | 'statusInvalid' | 'statusEmpty' | 'statusTruncated'
     | 'vendors' | 'vendorsHint' | 'openPage' | 'download' | 'terms' | 'importedAt' | 'notImported'
+    | 'termsConfirm' | 'termsRead' | 'termsAccept' | 'termsDecline' | 'termsAcceptedAt'
     | 'busyPage' | 'busyDownload' | 'busyDownloadNoTotal' | 'busyExtract' | 'max',
     string>;
 
@@ -74,6 +79,8 @@ export interface IconLibraryManagerVendor {
     page: string;
     terms: string;
     imported?: { libraryId: string; version: string; importedAt: string };
+    /** D8: 利用規約に同意した日（同意していなければ無い — 次の取り込みで聞く） */
+    termsAcceptedAt?: string;
 }
 
 export interface IconLibraryManagerState {
@@ -84,6 +91,8 @@ export interface IconLibraryManagerState {
     vendors: IconLibraryManagerVendor[];
     /** 取り込んでいる会社（vendor の id）・zip */
     busy: { vendor?: IconVendorId; zip?: boolean };
+    /** D8: 利用規約に同意して取り込むかを聞いている会社（画面はその行に規約のリンク・「利用規約に同意して取り込む」・「やめる」を出す） */
+    confirmTerms?: IconVendorId;
     /** 最後にしたことの知らせ（textContent で出す） */
     notice?: { kind: 'ok' | 'info' | 'error'; text: string };
     max: number;
@@ -108,6 +117,8 @@ export function iconLibraryManagerTexts(): IconLibraryManagerTexts {
         statusInvalid: t('iconLibrariesStatusInvalid'), statusEmpty: t('iconLibrariesStatusEmpty'), statusTruncated: t('iconLibrariesStatusTruncated'),
         vendors: t('iconLibrariesVendors'), vendorsHint: t('iconLibrariesVendorsHint'), openPage: t('iconLibrariesOpenPage'),
         download: t('iconLibrariesDownload'), terms: t('iconLibrariesTerms'), importedAt: t('iconLibrariesImportedAt'), notImported: t('iconLibrariesNotImported'),
+        termsConfirm: t('iconLibrariesTermsConfirm'), termsRead: t('iconLibrariesTermsRead'), termsAccept: t('iconLibrariesTermsAccept'),
+        termsDecline: t('iconLibrariesTermsDecline'), termsAcceptedAt: t('iconLibrariesTermsAcceptedAt'),
         busyPage: t('iconLibrariesBusyPage'), busyDownload: t('iconLibrariesBusyDownload'), busyDownloadNoTotal: t('iconLibrariesBusyDownloadNoTotal'),
         busyExtract: t('iconLibrariesBusyExtract'), max: t('iconLibrariesMax'),
     };
@@ -170,6 +181,7 @@ export function importResultText(r: IconImportResult): string {
     const vendor = vendorName(r.vendor);
     const detail = r.detail || '';
     switch (r.reason) {
+        case 'terms-not-accepted': return tx('iconLibrariesFailTermsNotAccepted', { vendor });
         case 'not-found': return tx('iconLibrariesFailNotFound', { vendor });
         case 'fetch-failed': return tx('iconLibrariesFailFetch', { vendor, detail });
         case 'http-error': return tx('iconLibrariesFailHttp', { vendor, detail });
@@ -201,6 +213,8 @@ export class IconLibraryManager {
     private busy: { vendor?: IconVendorId; zip?: boolean } = {};
     private notice: IconLibraryManagerState['notice'];
     private disposed = false;
+    /** D8: 利用規約に同意して取り込むかを聞いている会社（同意 — accept — はこの会社のときだけ受ける） */
+    private confirmTerms?: IconVendorId;
 
     constructor(private readonly host: IconLibraryManagerHost) {}
 
@@ -239,15 +253,18 @@ export class IconLibraryManager {
         const vendors: IconLibraryManagerVendor[] = ICON_VENDOR_IDS.map((id) => {
             const lib = store.libraries.find((e) => { const s = sourceOf(e); return !!s && s.vendor === id; });
             const s = lib ? sourceOf(lib) : null;
+            const accepted = iconVendorTermsAcceptance(store, id);
             return {
                 id, name: ICON_VENDORS[id].name, page: iconVendorPageUrl(id, lang), terms: iconVendorTermsUrl(id, lang),
                 ...(lib && s ? { imported: { libraryId: lib.id, version: String(s.version || ''), importedAt: dateOf(String(s.importedAt || '')) } } : {}),
+                ...(accepted ? { termsAcceptedAt: dateOf(accepted.acceptedAt) } : {}),
             };
         });
         return {
             type: 'iconLibrariesState', lang,
             store: { file: store.file, displayFile: tildePath(store.file, home), status: store.status, readOnly: store.readOnly, message: storeMessage(store, home) },
-            libraries, vendors, busy: { ...this.busy }, ...(this.notice ? { notice: this.notice } : {}), max: ICON_LIBRARY_STORE_MAX_LIBRARIES,
+            libraries, vendors, busy: { ...this.busy }, ...(this.confirmTerms ? { confirmTerms: this.confirmTerms } : {}),
+            ...(this.notice ? { notice: this.notice } : {}), max: ICON_LIBRARY_STORE_MAX_LIBRARIES,
         };
     }
 
@@ -326,7 +343,27 @@ export class IconLibraryManager {
                     await this.openVendor(vendor, m.action);
                     return;
                 }
-                if (m.action !== 'import' || this.busy.vendor) { return; }
+                if (m.action === 'decline') {
+                    // D8: 同意しない — 何も落とさない
+                    if (this.confirmTerms !== vendor) { return; }
+                    this.confirmTerms = undefined;
+                    this.say('info', tx('iconLibrariesTermsDeclined', { vendor: ICON_VENDORS[vendor].name }));
+                    break;
+                }
+                if ((m.action !== 'import' && m.action !== 'accept') || this.busy.vendor) { return; }
+                if (m.action === 'accept') {
+                    // D8: 同意は、画面で聞いた会社のときだけ受けて置き場に覚える（聞いていない会社の accept は受けない）
+                    if (this.confirmTerms !== vendor) { return; }
+                    this.confirmTerms = undefined;
+                    const a = acceptIconVendorTerms(vendor, iconVendorTermsUrl(vendor, this.lang()), this.opts());
+                    if (!a.ok) { this.failed(a); break; }
+                } else if (!iconVendorTermsAcceptance(loadIconLibraries(this.opts()), vendor)) {
+                    // D8: まだ同意していない — 落とさずに、この会社の利用規約に同意して取り込むかを聞く
+                    this.confirmTerms = vendor;
+                    this.say('info', '');
+                    break;
+                }
+                if (this.confirmTerms === vendor) { this.confirmTerms = undefined; }
                 this.busy.vendor = vendor;
                 await this.post();
                 try {

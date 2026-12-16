@@ -6,6 +6,8 @@
  *   並べ替え（↑↓）・外す（×）・同じフォルダは断る・各社の行（ページを開く・利用規約 — 画面の言語の URL を host が開く・ダウンロードして取り込む — 偽の
  *   ページと zip・最新です・見つからないときはわけとページ）。どれも置き場 ~/.fractal/icon-libraries.json に書かれ、AI の一覧（MCP の fractal_icon_libraries
  *   の libraries）・キャンバスのアイコンの一覧（本物の host が置き場から読む）が同じ並び・名前になる
+ * - ICL-AC-2 D8: 初めて取り込む会社は、落とす前に「利用規約に同意して取り込む」を確かめる（規約のページを開くボタン・やめる / Esc は何も落とさない・
+ *   同意は会社ごとに置き場に覚えて次からは聞かない・聞いていない会社の同意は受けない）
  * - ICL-AC-2（キャンバスのアイコンの一覧から開く）: VS Code のキャンバスのエディタの webview（test/html/standalone-canvas.html — 本物の canvas.js）と
  *   Notes（standalone-notes.html + 本物の handleNotesMessage）で、集が無ければ「アイコン集を足す…」・あれば「管理…」→ host にアイコン集の画面を頼む。
  *   画面で足した集が、開いているキャンバスの一覧に入る（canvasIconsChanged → 頼み直し — 本物の host が置き場から返す）
@@ -177,11 +179,12 @@ test.describe('ICL-AC-2 アイコン集の画面', () => {
             { type: 'iconLibrariesVendor', vendor: 'google-cloud', action: 'page' }, { type: 'iconLibrariesVendor', vendor: 'google-cloud', action: 'terms' },
         ]);
         await expect(vendor('aws').locator('.il-vendor-status')).toHaveText('まだ取り込んでいません');
-        // ダウンロードして取り込む
+        // ダウンロードして取り込む（spec 20261216-0347-icon-library-manager D8: 初めての会社は利用規約に同意してから — 下の D8 の試験）
         await vendor('aws').locator('[data-action="import"]').click();
+        await vendor('aws').locator('[data-action="accept"]').click();
         await expect(page.locator('#ilNotice')).toHaveText('AWS（版 07312026）を取り込みました — アイコンのファイル 1 個。', { timeout: 15_000 });
         const today = new Date().toISOString().slice(0, 10);
-        await expect(vendor('aws').locator('.il-vendor-status')).toHaveText(`版 07312026・${today} に取り込み`);
+        await expect(vendor('aws').locator('.il-vendor-status')).toHaveText(`版 07312026・${today} に取り込み · ${today} に利用規約に同意`);
         await expect.poll(() => rowNames(page)).toEqual(['AWS']);
         await expect(row(page, 0).locator('.il-path')).toHaveText(['~', '.fractal', 'icons', 'aws-07312026'].join(path.sep));
         expect(fs.existsSync(path.join(importedIconsRoot(h.home), 'aws-07312026', 'Architecture-Service-Icons_07312026', 'Arch_Compute', '64', 'Arch_AWS-Lambda_64.svg'))).toBe(true);
@@ -190,9 +193,70 @@ test.describe('ICL-AC-2 アイコン集の画面', () => {
         expect(web.calls.filter((u) => u === AWS_ZIP('07312026'))).toHaveLength(1);
         // 見つからない: わけを出してページ（画面の言語）を開く
         await vendor('google-cloud').locator('[data-action="import"]').click();
+        await vendor('google-cloud').locator('[data-action="accept"]').click();
         await expect(page.locator('#ilNotice')).toHaveText('Google Cloud のページにアイコンの zip が見つかりません（ページの形が変わったかもしれません）。 Google Cloud のページを開きました — そこで zip をダウンロードし、「zip から取り込む…」で取り込んでください。');
         expect(m.opened[m.opened.length - 1]).toBe('https://cloud.google.com/icons?hl=ja');
         expect(storeNames(h.file)).toEqual(['AWS']);
+    });
+
+    test('ICL-AC-2 D8: 初めて取り込む会社は、落とす前に画面で「利用規約に同意して取り込む」を確かめる（規約のページを開くボタンつき — 画面の言語の URL を host が開く・focus は同意のボタンに置かない）。やめる（ボタン・Esc）と何も落とさない・覚えない。同意は会社ごとに置き場に覚え、画面を開き直しても次からは聞かない。聞いていない会社の同意は受けない', async ({ page }) => {
+        const h = homeWithIcons();
+        process.env.HOME = h.home;
+        const z = buildZip([{ name: 'Architecture-Service-Icons_07312026/Arch_Compute/64/Arch_AWS-Lambda_64.svg', data: svgIcon('#FF9900') }]);
+        const web = fakeIconWeb({ [AWS_PAGE_URL]: { body: awsPage([AWS_ZIP('07312026')]) }, [AWS_ZIP('07312026')]: { body: z } });
+        const m = await openManager(page, h.home, 'ja', { fetch: web.fetch });
+        const vendor = (id: string) => page.locator(`.il-vendor[data-vendor="${id}"]`);
+        const confirm = (id: string) => vendor(id).locator('.il-terms-confirm');
+        const consent = () => (fs.existsSync(h.file) ? JSON.parse(fs.readFileSync(h.file, 'utf8')).termsAccepted : undefined);
+        await expect(confirm('aws')).toBeHidden();
+        // 押す → 落とさずに聞く（文・規約のリンク・同意して取り込む・やめる）
+        await vendor('aws').locator('[data-action="import"]').click();
+        await expect(confirm('aws')).toBeVisible();
+        await expect(confirm('aws').locator('.il-terms-text')).toHaveText('AWS のアイコンを取り込む前に、AWS の利用規約を読んで同意してください。同意はこの PC に覚え、次からは聞きません。');
+        await expect(confirm('aws').locator('button')).toHaveText(['利用規約を読む', '利用規約に同意して取り込む', 'やめる']);
+        await expect(confirm('aws').locator('[data-action="read-terms"]')).toBeFocused();
+        await expect(confirm('aws').locator('[data-action="read-terms"]')).toHaveAttribute('title', 'https://aws.amazon.com/jp/trademark-guidelines/');
+        expect(web.calls, '同意する前は何も取りに行かない').toEqual([]);
+        await confirm('aws').locator('[data-action="read-terms"]').click();
+        await expect.poll(() => m.opened).toEqual(['https://aws.amazon.com/jp/trademark-guidelines/']);
+        // やめる → 何も落とさない・覚えない
+        await confirm('aws').locator('[data-action="decline"]').click();
+        await expect(confirm('aws')).toBeHidden();
+        await expect(page.locator('#ilNotice')).toHaveText('取り込みませんでした（AWS の利用規約に同意していません）。');
+        await expect(vendor('aws').locator('[data-action="import"]')).toBeFocused();
+        // Esc でもやめる
+        await vendor('aws').locator('[data-action="import"]').click();
+        await expect(confirm('aws')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(confirm('aws')).toBeHidden();
+        expect(web.calls).toEqual([]);
+        expect(consent()).toBeUndefined();
+        // 聞いていない会社の同意（画面から来ても）は受けない
+        await m.core.receive({ type: 'iconLibrariesVendor', vendor: 'azure', action: 'accept' });
+        expect(consent()).toBeUndefined();
+        expect(web.calls).toEqual([]);
+        // 同意して取り込む → 会社ごとに覚える（日時・そのとき添えた規約のページ）
+        await vendor('aws').locator('[data-action="import"]').click();
+        await vendor('aws').locator('[data-action="accept"]').click();
+        await expect(page.locator('#ilNotice')).toHaveText('AWS（版 07312026）を取り込みました — アイコンのファイル 1 個。', { timeout: 15_000 });
+        expect(consent()).toEqual({ aws: { acceptedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/), url: 'https://aws.amazon.com/jp/trademark-guidelines/' } });
+        const today = new Date().toISOString().slice(0, 10);
+        await expect(vendor('aws').locator('.il-vendor-status')).toHaveText(`版 07312026・${today} に取り込み · ${today} に利用規約に同意`);
+        // ほかの会社は別に聞く
+        await vendor('azure').locator('[data-action="import"]').click();
+        await expect(confirm('azure')).toBeVisible();
+        await expect(confirm('azure').locator('.il-terms-text')).toContainText('Azure の利用規約');
+        await confirm('azure').locator('[data-action="decline"]').click();
+        expect(Object.keys(consent())).toEqual(['aws']);
+        // 画面を開き直しても（新しい host の中身）、同意した会社は聞かない（最新です）
+        const page2 = await page.context().newPage();
+        const m2 = await openManager(page2, h.home, 'ja', { fetch: web.fetch });
+        await page2.locator('.il-vendor[data-vendor="aws"] [data-action="import"]').click();
+        await expect(page2.locator('#ilNotice')).toHaveText('AWS は最新です（版 07312026）。');
+        await expect(page2.locator('.il-vendor[data-vendor="aws"] .il-terms-confirm')).toBeHidden();
+        expect(m2.received.filter((x) => x.type === 'iconLibrariesVendor').map((x) => x.action)).toEqual(['import']);
+        expect(web.calls.filter((u) => u === AWS_ZIP('07312026'))).toHaveLength(1);
+        await page2.close();
     });
 
     test('ICL-AC-2 D5: リンクは画面の言語に合わせる（7 言語 — 英語のページ・各言語のページ・利用規約）。画面の文はその言語', async ({ page }) => {
