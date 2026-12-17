@@ -5,6 +5,12 @@ All notable changes to the "Fractal" extension extension will be documented in t
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-18
+
+### Changed
+- Marketplace / Open VSX: the extension's description and tags now mention the Gantt chart, DB links and the canvas
+- README: key visuals for Database, Mindmap, Gantt chart and Canvas; shorter Gantt chart section; a DB link section. Translation and opening draw.io in an external editor are no longer listed as missing from the desktop app (only automatic updates are)
+
 ## [1.5.0] - 2026-12-18
 
 ### Added
