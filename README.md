@@ -62,8 +62,6 @@ Fractal Note as a standalone app — no VS Code needed. It runs the very same co
   - **New** — **File → New File → Markdown… / Outliner… / Canvas…** asks where to save the file first, then opens it
   - **Open Files** — these files are listed at the bottom of the sidebar: ● while there are unsaved changes, × closes, right-click for **Open in New Window**, **Reveal in Finder** and **Close**. The list stays when you switch to another `.fractal`
   - **Saving** — about 1 second after you stop typing, and ⌘S saves at once; changes another app or an AI agent makes are merged into the open file. If a file cannot be saved when you close it (or its window, or quit), Fractal does not close it but tells you why and asks: **Save Again**, **Save As…**, **Close Without Saving** or **Cancel**
-- **Not in the desktop app yet** — translation, opening draw.io diagrams in an external editor, automatic updates. (S3 and Google Drive sync and their auto sync work as in VS Code, with the AWS and Google Drive settings of the settings screen; **File → Open Note from S3 / Google Drive…** brings a note to this Mac.)
-
 ![The desktop app with a markdown file opened from outside any note — Open Files at the bottom of the sidebar lists a .canvas, an .out and an .md](assets/images/desktop-open-files.png)
 
 - **Uninstall** — Delete `Fractal.app`. The app's own data is in `~/Library/Application Support/Fractal`. Your notes are never touched.
@@ -162,6 +160,22 @@ It also supports Notion-style **subpages** (distinct from plain links), so you c
 A Dynalist-class outliner. Folders, tags, and full-text search across both outline node text and markdown bodies.
 The same outline can also be switched into **Database mode** (a Notion-like table) and **Mindmap mode** (an editable SVG mindmap).
 ![Outliner with the note tree and a page in the side panel](assets/images/1785071780563.png)
+
+### Database
+The same outline as a Notion-like table — text, tag, date and DB link columns.
+![Database mode in the desktop app, with a page open in the side panel](assets/images/kv-database.png)
+
+### Mindmap
+The same outline again, as an editable mindmap.
+![Mindmap mode in the desktop app, with a page open in the side panel](assets/images/kv-mindmap.png)
+
+### Gantt chart
+A time axis next to the Database table — bars, dependencies, assignees and parent bars.
+![The Gantt chart next to the Database table in the desktop app](assets/images/kv-gantt.png)
+
+### Canvas
+A free-form board for sticky notes, shapes, flowcharts and cloud diagrams, with link cards to your pages.
+![A canvas with an architecture diagram, sticky notes and link cards in the desktop app](assets/images/kv-canvas.png)
 
 ---
 
@@ -270,17 +284,25 @@ A Dynalist-like outliner. The same data from four perspectives.
 The tag next to the search box shows the current mode (for example **Database Mode ⇄**); click it to switch to the next one (Outliner → Database → Mindmap):
 
 1. **Outliner mode** — Classic bullet tree. Unlimited nesting, collapse/expand, subtree scoping with breadcrumbs
-2. **Database mode** — Your outline as a Notion-like database (tree table). Text and tag (multi-select) columns, plus optional **Date / Date & Time columns** with a native date picker. An experimental **DB link** column links rows of two outlines (`.out`) in the same note both ways, like a Notion relation: adding the column also adds a reverse column to the other outline, and a link picked on either side shows on both. The links live in the note's `outline.relations` file (not in the cells), clicking a link in the selected cell jumps to that row (Cmd/Ctrl+click: new tab), a column can be hidden from its menu, and deleting it removes the link on both sides
+2. **Database mode** — Your outline as a Notion-like database (tree table). Text and tag (multi-select) columns, plus optional **Date / Date & Time columns** with a native date picker. **DB link** columns link rows of two outlines (see below)
 3. **Mindmap mode** — The same `.out` rendered as an SVG mindmap. Four layouts (radial / left / right / balanced), keyboard-centric editing (navigation, sibling/child insert, swap, type-to-edit, copy/cut/paste with descendants), node colors and shapes, boundaries (groups), relationship lines — plus image attach/delete and drag & drop of 📄/📎 nodes to and from the note tree and markdown editors
 
-**Gantt chart in Database mode** — the **Show Gantt chart** button next to the mode tag shows a time axis to the right of the Database table (remembered for each `.out`). The table on the left is the Database table itself — column widths, adding columns, Tab / Shift+Tab, dragging nodes and the cell keys all work as usual — and every row of the chart lines up with its row of the table (wrapped text, collapsing, scrolling). Drag the border between them to change the width. Showing the chart adds the start / end date and assignee columns (columns with the same name are used); while it is shown the start and end columns cannot be removed. Drag on a row to draw a bar, drag it to move, drag an end to stretch; bars show the node's text (it runs past the end of a short bar), day / week / month scales and a line for today. Parent bars span their children (drawn as tall as the others, with the name inside and small notches at both ends). Drag from the end of a bar to another bar to link them ("when this finishes, that starts") — the links are drawn with right angles only (down from under the bar, then right into the start of the next one); moving a task — or typing a later date in the table — pushes the tasks after it so they never overlap, and links that would go round in a circle are refused. A link that stops making sense later (the task was moved under the one it waits for, or two computers added opposite links) is drawn red and dashed and ignored; right-click it to remove it. An outline saved in the Gantt mode of 1.4.3-rc.13 / rc.14 opens in Database mode with the chart shown
-
-**Parent bars: auto or independent** — a parent without dates of its own follows its children (its start / end cells show their first to last day in lighter text and are saved that way); a parent with its own dates is independent (📌) and keeps them when children are added, moved or removed — a thin line under its bar shows its children's span, red with a ⚠ where they run outside it (a later task waits for the parent's own end). Drag the middle of a parent bar to move it with its children; drag an end (or Option / Alt + drag) to give it its own dates; right-click it or its ⚠ to fit it to its children again (Delete does the same), and right-click a child to align its start / end with its parent's. Typing a parent's date in the table also makes it independent (the other date keeps the value shown). Outlines from 1.4.3-rc.13 – rc.17 whose parents already had both dates (hidden behind the bar drawn from the children) now show those parents as independent; a date typed in rc.13 – rc.17 on a parent this version keeps auto is computed from its children again here — to keep it, type it again or drag the bar's end in this version
+### Gantt chart
+**Show Gantt chart** (next to the mode tag in Database mode) puts a time axis to the right of the table; each bar sits on its row.
+- **Bars** — drag on a row to draw a bar, drag it to move, drag an end to change the dates. Day / week / month scales and a line for today. The start / end date and assignee columns are added for you
+- **Dependencies** — drag from the end of a bar to another bar ("when this finishes, that starts"). Moving a task, or typing a later date, pushes the tasks after it; circular links are refused
+- **Parent bars** — a parent without dates follows its children; give it its own dates (drag an end) and it stays put (📌), with a ⚠ where children run outside it. Right-click to fit it to its children again
 
 ![Database mode with the Gantt chart: start / end dates, assignees and status in the table, bars with dependency lines and parent bars on the right](assets/images/gantt-chart.png)
 
-![A DB link column: each beta partner is linked to rows of the Launch Schedule outline — the list of that outline's rows is open on one cell](assets/images/db-link.png)
+### DB link (experimental)
+Link rows of two outlines in the same note both ways, like a Notion relation — for example customers ⇄ tasks.
+- **Add** — add a column and choose **DB link (experimental)**, then the outline to link (it can be the same outline). The other outline gets a reverse column
+- **Link** — in a cell, pick rows of the other outline from the list (search by name). A link made on either side shows on both
+- **Jump** — click a link in the selected cell to go to that row (Cmd/Ctrl+click: new tab)
+- **Remove** — a column can be hidden from its menu; deleting it removes the links on both sides. The links are kept in the note's `outline.relations` file, not in the cells
 
+![A DB link column: each beta partner is linked to rows of the Launch Schedule outline — the list of that outline's rows is open on one cell](assets/images/db-link.png)
 
 ### Organize with tags & search
 - `#tag` and `@tag` are auto-highlighted; click to filter instantly
