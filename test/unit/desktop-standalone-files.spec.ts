@@ -328,8 +328,12 @@ test.describe('DSF — the shell steps without the extension', () => {
     });
 
     test('DSF-AC-3 the sidebar page (jsdom): Open Files at the bottom — rows, ●, × closes, click shows, right-click asks the native menu, keys; switching the .fractal keeps it; none = no section', async () => {
-        const pageJs = path.join(REPO_ROOT, 'electron', 'out', 'renderer', 'sidebar-page.js');
-        expect(fs.existsSync(pageJs), 'electron/out/renderer/sidebar-page.js is missing — run `cd electron && npm run build:shim`').toBe(true);
+        // 画面の script は試験の中で src から作る（tsconfig.renderer.json と同じ設定 — 組み立て済みの electron/out が古いと、古い画面を試して
+        // しまう: 2026-12-17 の gate で、main に残っていた前の版の out を読んで落ちた）
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const ts = require('typescript');
+        const pageSrc = fs.readFileSync(path.join(REPO_ROOT, 'electron', 'src', 'renderer', 'sidebar-page.ts'), 'utf8');
+        const pageJsText: string = ts.transpileModule(pageSrc, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const { JSDOM } = require(path.join(REPO_ROOT, 'node_modules', 'jsdom'));
         const contributes = readSidebarContributes(PKG, NLS);
@@ -369,7 +373,7 @@ test.describe('DSF — the shell steps without the extension', () => {
             setWidth: () => undefined,
             setSectionExpanded: (v: string, e: boolean) => void calls.push(`fold:${v}:${e}`),
         };
-        w.eval(fs.readFileSync(pageJs, 'utf8'));
+        w.eval(pageJsText);
         const doc = w.document;
         await expect.poll(() => doc.querySelectorAll('.pane.files .row.file').length).toBe(2);
         const panes = Array.from(doc.querySelectorAll('.sections > .pane')) as HTMLElement[];
@@ -453,8 +457,12 @@ test.describe('DSF — the shell steps without the extension', () => {
 
     test('DSF-AC-6 the built app (when it was built — electron-builder --dir): its Info.plist lists the three as Alternate editors and imports the two types', () => {
         test.skip(process.platform !== 'darwin', 'macOS builds only');
-        const candidates = ['mac-arm64', 'mac', 'e2e/mac-arm64', 'e2e/mac'].map((d) => path.join(REPO_ROOT, 'electron', 'dist', d, 'Fractal.app', 'Contents', 'Info.plist')).filter((p) => fs.existsSync(p));
-        test.skip(candidates.length === 0, 'no built app — cd electron && ELECTRON_RUN_AS_NODE= CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --dir --arm64 --config electron-builder.config.js -c.mac.identity=- -c.mac.notarize=false');
+        // 作ったアプリのうち、設定（electron-builder.config.js）より新しいものだけを見る（設定を変えた後の古いアプリ — 前の版の rc — は見ない:
+        // 2026-12-17 の gate で、main に残っていた前の版のアプリを読んで落ちた）
+        const cfgTime = fs.statSync(path.join(REPO_ROOT, 'electron', 'electron-builder.config.js')).mtimeMs;
+        const candidates = ['mac-arm64', 'mac', 'e2e/mac-arm64', 'e2e/mac'].map((d) => path.join(REPO_ROOT, 'electron', 'dist', d, 'Fractal.app', 'Contents', 'Info.plist'))
+            .filter((p) => fs.existsSync(p) && fs.statSync(p).mtimeMs >= cfgTime);
+        test.skip(candidates.length === 0, 'no app built after the config — cd electron && ELECTRON_RUN_AS_NODE= CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --dir --arm64 --config electron-builder.config.js -c.mac.identity=- -c.mac.notarize=false');
         for (const plistPath of candidates) {
             const info = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', plistPath], { encoding: 'utf8' }));
             const docs = info.CFBundleDocumentTypes as Array<{ CFBundleTypeExtensions?: string[]; LSHandlerRank?: string; CFBundleTypeRole?: string }>;
