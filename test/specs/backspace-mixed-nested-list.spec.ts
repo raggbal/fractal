@@ -2,6 +2,10 @@
  * ネストされた異種リスト間のBackspace統合テスト
  * 親liの中に異なるタイプのリストが並んでいるとき、
  * 後のリストの先頭でBackspaceを押すと、前のリストの最後のliに統合される
+ *
+ * タスク（チェックボックス）の項目の行頭の Backspace は 2 段（2026-04-07 1dcc1cb から）:
+ * 1 回目でチェックボックスを外して普通の黒丸にし、2 回目で上の項目につなげる（ol の格下げ ADRL-0026 と同じ形）。
+ * 1 回でつなげる前の決まりの試験 6 本は、2026-12-17 に今の動きへ直した（ユーザーの判断）。
  */
 
 import { test, expect } from '@playwright/test';
@@ -83,7 +87,7 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
         expect(html).toContain('a');
     });
 
-    test('バレット→タスク: ul>li "b" の後に ul(task)>li "|c" でBackspace → "b"に統合', async ({ page }) => {
+    test('バレット→タスク: ul>li "b" の後に ul(task)>li "|c" でBackspace → 1回目でチェックボックスを外し、2回目で "b" に統合', async ({ page }) => {
         // DOM: <ul><li>a<ul><li>b</li></ul><ul><li><input type="checkbox">c</li></ul></li></ul>
         await page.evaluate(() => {
             const editor = document.getElementById('editor')!;
@@ -104,13 +108,15 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
             window.getSelection()!.addRange(range);
         });
 
+        // 1 回目: チェックボックスだけ外れて普通の黒丸になる（つなげない）
         await page.keyboard.press('Backspace');
         await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li>a<ul><li>b</li></ul><ul><li>c</li></ul></li></ul>');
 
-        const html = await editor.getHtml();
-        // bの後にcが統合されている（checkboxは除外される）
-        expect(html).toContain('bc');
-        expect(html).toContain('a');
+        // 2 回目: b の末尾につなげる
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li>a<ul><li>bc</li></ul></li></ul>');
     });
 
     test('タスク→バレット: ul(task)>li "b" の後に ul>li "|c" でBackspace → "b"に統合', async ({ page }) => {
@@ -142,7 +148,7 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
         expect(html).toContain('a');
     });
 
-    test('数字→タスク: ol>li "b" の後に ul(task)>li "|c" でBackspace → "b"に統合', async ({ page }) => {
+    test('数字→タスク: ol>li "b" の後に ul(task)>li "|c" でBackspace → 1回目でチェックボックスを外し、2回目で "b" に統合', async ({ page }) => {
         // DOM: <ul><li>a<ol><li>b</li></ol><ul><li><input type="checkbox">c</li></ul></li></ul>
         await page.evaluate(() => {
             const editor = document.getElementById('editor')!;
@@ -161,13 +167,15 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
             window.getSelection()!.addRange(range);
         });
 
+        // 1 回目: チェックボックスだけ外れて普通の黒丸になる（つなげない）
         await page.keyboard.press('Backspace');
         await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li>a<ol><li>b</li></ol><ul><li>c</li></ul></li></ul>');
 
-        const html = await editor.getHtml();
-        expect(html).toContain('bc');
-        expect(html).toMatch(/<ol>.*bc.*<\/ol>/s);
-        expect(html).toContain('a');
+        // 2 回目: ol の b の末尾につなげる
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li>a<ol><li>bc</li></ol></li></ul>');
     });
 
     // sprint 20260730-071730 (TU-LST-01, 許可: test_update): 2 段階化（1回目格下げ→2回目統合）
@@ -235,7 +243,7 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
         expect(html).toContain('a');
     });
 
-    test('タスクリスト: チェックボックス前カーソルでBackspace → 兄弟リストの末尾に統合', async ({ page }) => {
+    test('タスクリスト: チェックボックス前カーソルでBackspace → 1回目でチェックボックスを外し、2回目で兄弟リストの末尾に統合', async ({ page }) => {
         // DOM: <ul><li>a<ul><li>b</li></ul><ul><li><input type="checkbox">c</li></ul></li></ul>
         // カーソルをcheckboxの前（liのoffset 0）に置いてBackspace
         await page.evaluate(() => {
@@ -256,16 +264,18 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
             window.getSelection()!.addRange(range);
         });
 
+        // 1 回目: チェックボックスだけ外れて普通の黒丸になる（つなげない）
         await page.keyboard.press('Backspace');
         await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li>a<ul><li>b</li></ul><ul><li>c</li></ul></li></ul>');
 
-        const html = await editor.getHtml();
-        // bとcが統合されている（checkboxは除外される）
-        expect(html).toContain('bc');
-        expect(html).toContain('a');
+        // 2 回目: b の末尾につなげる
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li>a<ul><li>bc</li></ul></li></ul>');
     });
 
-    test('タスクリスト: チェックボックス直後カーソルでBackspace → 兄弟リストの末尾に統合', async ({ page }) => {
+    test('タスクリスト: チェックボックス直後カーソルでBackspace → 1回目でチェックボックスを外し、2回目で兄弟リストの末尾に統合', async ({ page }) => {
         // DOM: <ul><li>a<ol><li>b</li></ol><ul><li><input type="checkbox">c</li></ul></li></ul>
         // カーソルをcheckboxの直後（liのoffset 1）に置いてBackspace
         await page.evaluate(() => {
@@ -284,14 +294,15 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
             window.getSelection()!.addRange(range);
         });
 
+        // 1 回目: チェックボックスだけ外れて普通の黒丸になる（つなげない）
         await page.keyboard.press('Backspace');
         await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li>a<ol><li>b</li></ol><ul><li>c</li></ul></li></ul>');
 
-        const html = await editor.getHtml();
-        // bとcが統合されている
-        expect(html).toContain('bc');
-        expect(html).toMatch(/<ol>.*bc.*<\/ol>/s);
-        expect(html).toContain('a');
+        // 2 回目: ol の b の末尾につなげる
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li>a<ol><li>bc</li></ol></li></ul>');
     });
 
     test('前に兄弟リストがない場合は従来通り親liに統合', async ({ page }) => {
@@ -397,7 +408,7 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
         expect(html).toContain('a');
     });
 
-    test('深いネスト ul→task: bの子cがある場合、taskのdはcの末尾に統合', async ({ page }) => {
+    test('深いネスト ul→task: bの子cがある場合、taskのdは1回目でチェックボックスを外し、2回目でcの末尾に統合', async ({ page }) => {
         // - a
         //   - b
         //     - c
@@ -420,13 +431,15 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
             window.getSelection()!.addRange(range);
         });
 
+        // 1 回目: チェックボックスだけ外れて普通の黒丸になる（つなげない）
         await page.keyboard.press('Backspace');
         await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li>a<ul><li>b<ul><li>c</li></ul></li></ul><ul><li>d</li></ul></li></ul>');
 
-        const html = await editor.getHtml();
-        expect(html).toContain('cd');
-        expect(html).toContain('b');
-        expect(html).toContain('a');
+        // 2 回目: 見た目で 1 つ上の行（b の子の c）の末尾につなげる
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li>a<ul><li>b<ul><li>cd</li></ul></li></ul></li></ul>');
     });
 
     test('深いネスト task→ol: bの子cがある場合、olのdはcの末尾に統合', async ({ page }) => {
@@ -466,7 +479,7 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
         expect(html).toContain('a');
     });
 
-    test('深いネスト ol→task: bの子cがある場合、taskのdはcの末尾に統合', async ({ page }) => {
+    test('深いネスト ol→task: bの子cがある場合、taskのdは1回目でチェックボックスを外し、2回目でcの末尾に統合', async ({ page }) => {
         // 1. a
         //   1. b
         //     1. c
@@ -488,13 +501,15 @@ test.describe('ネストされた異種リスト間のBackspace統合', () => {
             window.getSelection()!.addRange(range);
         });
 
+        // 1 回目: チェックボックスだけ外れて普通の黒丸になる（つなげない）
         await page.keyboard.press('Backspace');
         await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ol><li>a<ol><li>b<ol><li>c</li></ol></li></ol><ul><li>d</li></ul></li></ol>');
 
-        const html = await editor.getHtml();
-        expect(html).toContain('cd');
-        expect(html).toContain('b');
-        expect(html).toContain('a');
+        // 2 回目: 見た目で 1 つ上の行（b の子の c）の末尾につなげる
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ol><li>a<ol><li>b<ol><li>cd</li></ol></li></ol></li></ol>');
     });
 
     test('深いネスト task→ul: bの子cがある場合、ulのdはcの末尾に統合', async ({ page }) => {

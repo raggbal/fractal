@@ -89,14 +89,18 @@ walk(d.get('suites', []))
 try:
     b = json.load(open(baseline_path))
     baseline = set((t['file'], t['title']) for t in b['tests'])
+    reasons = {(t['file'], t['title']): t['reason'] for t in b['tests'] if t.get('reason')}
 except FileNotFoundError:
     baseline = set()
+    reasons = {}
 
 new_fails = sorted(current - baseline)
 fixed = sorted(baseline - current)
 
 if update:
-    out = [{"file": f, "title": t} for f, t in sorted(current)]
+    # 足した項目の理由（reason — .harness/gate.sh が新しい項目に求める）は作り直しても残す
+    out = [dict({"file": f, "title": t}, **({"reason": reasons[(f, t)]} if (f, t) in reasons else {}))
+           for f, t in sorted(current)]
     json.dump({"note": "pre-existing red baseline. Regenerate with scripts/check-known-red.sh --update <json>",
                "count": len(out), "tests": out},
               open(baseline_path, 'w'), indent=1, ensure_ascii=False)

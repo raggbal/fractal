@@ -1,95 +1,7 @@
 {
  "note": "pre-existing red baseline. Regenerate with scripts/check-known-red.sh --update <json>",
- "count": 95,
+ "count": 72,
  "tests": [
-  {
-   "file": "specs/backspace-list.spec.ts",
-   "title": "トップレベル: 空項目でBackspace×2 → 段落変換後、リスト統合"
-  },
-  {
-   "file": "specs/backspace-list.spec.ts",
-   "title": "ネストリスト: 空項目でBackspace×2 → 段落変換後、リスト統合"
-  },
-  {
-   "file": "specs/backspace-list.spec.ts",
-   "title": "中間の項目: 前後に兄弟あり → リストを分割し段落を中間に挿入"
-  },
-  {
-   "file": "specs/backspace-list.spec.ts",
-   "title": "最初の項目: 後ろに兄弟あり → 段落をリストの前に挿入"
-  },
-  {
-   "file": "specs/backspace-list.spec.ts",
-   "title": "最後の項目: 前に兄弟あり → 段落をリストの後に挿入"
-  },
-  {
-   "file": "specs/backspace-list.spec.ts",
-   "title": "深いネスト: 空項目でBackspace×3 → 段落変換→統合→段落変換（バグ再現防止）"
-  },
-  {
-   "file": "specs/backspace-list.spec.ts",
-   "title": "深いネスト: 連続Backspaceでリスト構造が維持される"
-  },
-  {
-   "file": "specs/backspace-mixed-nested-list.spec.ts",
-   "title": "タスクリスト: チェックボックス前カーソルでBackspace → 兄弟リストの末尾に統合"
-  },
-  {
-   "file": "specs/backspace-mixed-nested-list.spec.ts",
-   "title": "タスクリスト: チェックボックス直後カーソルでBackspace → 兄弟リストの末尾に統合"
-  },
-  {
-   "file": "specs/backspace-mixed-nested-list.spec.ts",
-   "title": "バレット→タスク: ul>li \"b\" の後に ul(task)>li \"|c\" でBackspace → \"b\"に統合"
-  },
-  {
-   "file": "specs/backspace-mixed-nested-list.spec.ts",
-   "title": "数字→タスク: ol>li \"b\" の後に ul(task)>li \"|c\" でBackspace → \"b\"に統合"
-  },
-  {
-   "file": "specs/backspace-mixed-nested-list.spec.ts",
-   "title": "深いネスト ol→task: bの子cがある場合、taskのdはcの末尾に統合"
-  },
-  {
-   "file": "specs/backspace-mixed-nested-list.spec.ts",
-   "title": "深いネスト ul→task: bの子cがある場合、taskのdはcの末尾に統合"
-  },
-  {
-   "file": "specs/backspace-nested-li-children.spec.ts",
-   "title": "混在 task→ol: b(task) の子 c(ul), 兄弟 d(ol)"
-  },
-  {
-   "file": "specs/backspace-nested-li-children.spec.ts",
-   "title": "混在 task→ul: b(task) の子 c(ul), 兄弟 d(ul)"
-  },
-  {
-   "file": "specs/blockquote-backspace-multiline.spec.ts",
-   "title": "1行の引用ブロック先頭でBackspace → 1つの段落に変換"
-  },
-  {
-   "file": "specs/blockquote-backspace-multiline.spec.ts",
-   "title": "2行の引用ブロック先頭でBackspace → 2つの段落に変換"
-  },
-  {
-   "file": "specs/blockquote-backspace-multiline.spec.ts",
-   "title": "Backspace後カーソルが最初の段落の先頭にある"
-  },
-  {
-   "file": "specs/blockquote-backspace-multiline.spec.ts",
-   "title": "複数行の引用ブロック先頭でBackspace → 各行が個別の段落に変換"
-  },
-  {
-   "file": "specs/blockquote-codeblock-backspace-fix.spec.ts",
-   "title": "1行の引用ブロックで先頭Backspace → 1つの段落に変換"
-  },
-  {
-   "file": "specs/blockquote-codeblock-backspace-fix.spec.ts",
-   "title": "2行の引用ブロックで先頭Backspace → 2つの段落に変換"
-  },
-  {
-   "file": "specs/blockquote-codeblock-backspace-fix.spec.ts",
-   "title": "3行の引用ブロックで先頭Backspace → 3つの段落に変換"
-  },
   {
    "file": "specs/codeblock-display-edit-mode.spec.ts",
    "title": "コピーボタンをクリックしても編集モードにならない"
@@ -157,10 +69,6 @@
   {
    "file": "specs/command-palette.spec.ts",
    "title": "フィルタ入力でアイテムが絞り込まれる"
-  },
-  {
-   "file": "specs/debug-empty-li.spec.ts",
-   "title": "Empty li with siblings - should convert to paragraph"
   },
   {
    "file": "specs/integration-copy-file-assets.spec.ts",

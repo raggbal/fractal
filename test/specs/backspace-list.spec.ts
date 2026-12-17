@@ -7,7 +7,10 @@
 import { test, expect } from '@playwright/test';
 import { EditorTestHelper } from '../utils/editor-test-helper';
 
-test.describe('【要件1】空のネストリスト項目でBackspace → 段落に変換', () => {
+// 2026-04-07（a8456ab「mdのリストで空行にて、backspaceした時、空の段落にしていたが辞めた」）から、
+// 空の項目の Backspace は 1 回で項目を消して上の行の末尾へ移る（段落にしない・リストを分けない）。
+// 前の決まり（まず段落にする）の試験を 2026-12-17 に今の動きへ直した（ユーザーの判断）。
+test.describe('【要件1】空のネストリスト項目でBackspace → 項目を消して上の行の末尾へ', () => {
     let editor: EditorTestHelper;
 
     test.beforeEach(async ({ page }) => {
@@ -17,7 +20,7 @@ test.describe('【要件1】空のネストリスト項目でBackspace → 段�
         await editor.focus();
     });
 
-    test('中間の項目: 前後に兄弟あり → リストを分割し段落を中間に挿入', async ({ page }) => {
+    test('中間の項目: 前後に兄弟あり → 項目を消し、上の兄弟（dd）の末尾にカーソル（リストは分けない）', async ({ page }) => {
         // 初期状態:
         // - ccc
         //   - dd
@@ -43,19 +46,15 @@ test.describe('【要件1】空のネストリスト項目でBackspace → 段�
         // Backspaceを押す
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        const html = await editor.getHtml();
-        // 段落が作成されていること
-        expect(html).toContain('<p>');
-        // ddとfffが残っていること
-        expect(html).toContain('dd');
-        expect(html).toContain('fff');
-        // リストが分割されていること（2つのulがcccの子として存在）
-        const nestedUlCount = (html.match(/<li>ccc.*?<ul>/gs) || []).length;
-        expect(nestedUlCount).toBeGreaterThanOrEqual(1);
+
+        // 空の項目だけが消え、dd と fff は 1 つのリストのまま
+        expect(await editor.getHtml()).toBe('<ul><li>ccc<ul><li>dd</li><li>fff</li></ul></li></ul>');
+        // カーソルは dd の末尾（打った文字が dd の後ろに入る）
+        await page.keyboard.type('X');
+        expect(await editor.getHtml()).toBe('<ul><li>ccc<ul><li>ddX</li><li>fff</li></ul></li></ul>');
     });
 
-    test('最初の項目: 後ろに兄弟あり → 段落をリストの前に挿入', async ({ page }) => {
+    test('最初の項目: 後ろに兄弟あり → 項目を消し、親（bbb）の末尾にカーソル', async ({ page }) => {
         // 初期状態:
         // - bbb
         //   - | (空、カーソル)
@@ -81,16 +80,15 @@ test.describe('【要件1】空のネストリスト項目でBackspace → 段�
         // Backspaceを押す
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        const html = await editor.getHtml();
-        // 段落が作成されていること
-        expect(html).toContain('<p>');
-        // ddとfffが残っていること
-        expect(html).toContain('dd');
-        expect(html).toContain('fff');
+
+        // 空の項目だけが消え、dd と fff は bbb の子のまま
+        expect(await editor.getHtml()).toBe('<ul><li>bbb<ul><li>dd</li><li>fff</li></ul></li></ul>');
+        // カーソルは親 bbb の末尾
+        await page.keyboard.type('X');
+        expect(await editor.getHtml()).toBe('<ul><li>bbbX<ul><li>dd</li><li>fff</li></ul></li></ul>');
     });
 
-    test('最後の項目: 前に兄弟あり → 段落をリストの後に挿入', async ({ page }) => {
+    test('最後の項目: 前に兄弟あり → 項目を消し、上の兄弟（dd）の末尾にカーソル', async ({ page }) => {
         // 初期状態:
         // - bbb
         //   - dd
@@ -115,12 +113,12 @@ test.describe('【要件1】空のネストリスト項目でBackspace → 段�
         // Backspaceを押す
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        const html = await editor.getHtml();
-        // 段落が作成されていること
-        expect(html).toContain('<p>');
-        // ddが残っていること
-        expect(html).toContain('dd');
+
+        // 空の項目だけが消える（後ろに段落を作らない）
+        expect(await editor.getHtml()).toBe('<ul><li>bbb<ul><li>dd</li></ul></li></ul>');
+        // カーソルは dd の末尾
+        await page.keyboard.type('X');
+        expect(await editor.getHtml()).toBe('<ul><li>bbb<ul><li>ddX</li></ul></li></ul>');
     });
 });
 
@@ -293,7 +291,8 @@ test.describe('【要件2】親li内の空の段落でBackspace → リスト統
     });
 });
 
-test.describe('【要件3】トップレベルの空リスト項目でBackspace → 段落に変換', () => {
+// 【要件1】と同じく 2026-04-07 から段落にしない（ユーザーが 2026-12-17 に実際の画面で確かめた動き）
+test.describe('【要件3】トップレベルの空リスト項目でBackspace → 項目を消して上の行の末尾へ', () => {
     let editor: EditorTestHelper;
 
     test.beforeEach(async ({ page }) => {
@@ -303,7 +302,7 @@ test.describe('【要件3】トップレベルの空リスト項目でBackspace 
         await editor.focus();
     });
 
-    test('中間の項目: 前後に兄弟あり → リストを分割し段落を中間に挿入', async ({ page }) => {
+    test('中間の項目: 前後に兄弟あり → 項目を消し、上の項目（aaa）の末尾にカーソル（リストは分けない）', async ({ page }) => {
         // 初期状態:
         // - aaa
         // - | (空、カーソル)
@@ -313,7 +312,7 @@ test.describe('【要件3】トップレベルの空リスト項目でBackspace 
             editor.innerHTML = '<ul><li>aaa</li><li><br></li><li>ccc</li></ul>';
         });
         await page.waitForTimeout(100);
-        
+
         // 空の項目にカーソルを移動
         await page.evaluate(() => {
             const emptyLi = document.querySelectorAll('li')[1]; // 2番目のli（空）
@@ -323,20 +322,16 @@ test.describe('【要件3】トップレベルの空リスト項目でBackspace 
             window.getSelection().removeAllRanges();
             window.getSelection().addRange(range);
         });
-        
+
         // Backspaceを押す
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        const html = await editor.getHtml();
-        // 段落が作成されていること
-        expect(html).toContain('<p>');
-        // aaaとcccが残っていること
-        expect(html).toContain('aaa');
-        expect(html).toContain('ccc');
-        // リストが分割されていること（2つのulが存在）
-        const ulCount = (html.match(/<ul>/g) || []).length;
-        expect(ulCount).toBe(2);
+
+        // 空の項目だけが消え、aaa と ccc は 1 つのリストのまま
+        expect(await editor.getHtml()).toBe('<ul><li>aaa</li><li>ccc</li></ul>');
+        // カーソルは aaa の末尾
+        await page.keyboard.type('X');
+        expect(await editor.getHtml()).toBe('<ul><li>aaaX</li><li>ccc</li></ul>');
     });
 });
 
@@ -632,7 +627,8 @@ test.describe('【統合テスト】Backspace連続操作', () => {
         await editor.focus();
     });
 
-    test('ネストリスト: 空項目でBackspace×2 → 段落変換後、リスト統合', async ({ page }) => {
+    // 2026-04-07 から 1 回目で項目が消える（段落の段は無い）。2 回目は上の項目の文字を普通に 1 文字消す
+    test('ネストリスト: 空項目でBackspace×2 → 1回目で項目を消して dd の末尾へ、2回目は dd の文字を消す', async ({ page }) => {
         // 初期状態:
         // - ccc
         //   - dd
@@ -655,26 +651,18 @@ test.describe('【統合テスト】Backspace連続操作', () => {
             window.getSelection().addRange(range);
         });
         
-        // 1回目のBackspace → 段落に変換
+        // 1回目のBackspace → 項目を消し、dd の末尾へ（dd と fff は 1 つのリストのまま）
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        let html = await editor.getHtml();
-        // 段落が作成されていること
-        expect(html).toContain('<p>');
-        
-        // 2回目のBackspace → リスト統合
+        expect(await editor.getHtml()).toBe('<ul><li>ccc<ul><li>dd</li><li>fff</li></ul></li></ul>');
+
+        // 2回目のBackspace → dd の最後の文字を消す（段落も分かれたリストも出てこない）
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        html = await editor.getHtml();
-        // 段落がなくなっていること
-        expect(html).not.toContain('<p>');
-        // ddとfffが同じリストに統合されていること
-        expect(html).toMatch(/<li>dd<\/li>.*<li>fff<\/li>/s);
+        expect(await editor.getHtml()).toBe('<ul><li>ccc<ul><li>d</li><li>fff</li></ul></li></ul>');
     });
 
-    test('トップレベル: 空項目でBackspace×2 → 段落変換後、リスト統合', async ({ page }) => {
+    test('トップレベル: 空項目でBackspace×2 → 1回目で項目を消して aaa の末尾へ、2回目は aaa の文字を消す', async ({ page }) => {
         // 初期状態:
         // - aaa
         // - | (空、カーソル)
@@ -695,31 +683,15 @@ test.describe('【統合テスト】Backspace連続操作', () => {
             window.getSelection().addRange(range);
         });
         
-        // 1回目のBackspace → 段落に変換
+        // 1回目のBackspace → 項目を消し、aaa の末尾へ（ccc は aaa と同じ段のまま）
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        let html = await editor.getHtml();
-        // 段落が作成されていること
-        expect(html).toContain('<p>');
-        // リストが分割されていること
-        const ulCount1 = (html.match(/<ul>/g) || []).length;
-        expect(ulCount1).toBe(2);
-        
-        // 2回目のBackspace → 要件5-5 (updated): 次のリストの項目が前のリストに同じレベルで統合
+        expect(await editor.getHtml()).toBe('<ul><li>aaa</li><li>ccc</li></ul>');
+
+        // 2回目のBackspace → aaa の最後の文字を消す
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        html = await editor.getHtml();
-        // 段落がなくなっていること
-        expect(html).not.toContain('<p>');
-        // aaaとcccが存在すること
-        expect(html).toContain('aaa');
-        expect(html).toContain('ccc');
-        // cccがaaaと同じレベルにあること（ネストされていない）
-        expect(html).toMatch(/<li>aaa<\/li>.*<li>ccc<\/li>/s);
-        // ネストされていないことを確認
-        expect(html).not.toMatch(/<li>aaa<ul>.*<li>ccc<\/li>.*<\/ul><\/li>/s);
+        expect(await editor.getHtml()).toBe('<ul><li>aa</li><li>ccc</li></ul>');
     });
 });
 
@@ -1267,100 +1239,68 @@ test.describe('【要件11】深いネストリストでのBackspace連続操作
         await editor.focus();
     });
 
-    test('深いネスト: 空項目でBackspace×3 → 段落変換→統合→段落変換（バグ再現防止）', async ({ page }) => {
-        // 報告されたバグケース:
+    // 2026-04-07 から空の項目は段落にせず 1 回で消える（【要件1】）。前の決まりで報告されたバグ
+    // （3 回目で「- - |」と崩れる）は、今の動きでも 1 回ごとに見張る
+    test('深いネスト: 空項目でBackspace×3 → 1回ごとに空の項目が 1 つ消え、子は上の行の下へ（「- - |」と崩れない）', async ({ page }) => {
+        // 報告されたバグケース（前の決まり）:
         // (最初)
         // - 
         //   - 
         //     - 
         //   - |    ← カーソル位置
         //     - 
-        // (1回目 Backspace) 段落になる → OK
-        // (2回目 Backspace) 段落削除し、上のリストに合流 → OK
-        // (3回目 Backspace) 段落にならず、上のリストに合流。その際、- - | とバグる → NG
-        
-        // HTMLで初期状態を設定（より正確な構造）
+        // (1回目) 段落 → (2回目) 上のリストに合流 → (3回目) 段落にならず合流し「- - |」と崩れた
+
+        // 構造:
+        // - (空)
+        //   - (空)
+        //     - (空)
+        //   - (空) ← カーソル位置
+        //     - (空)
         await page.evaluate(() => {
             const editor = document.getElementById('editor');
-            // 構造:
-            // - (空)
-            //   - (空)
-            //     - (空)
-            //   - (空) ← カーソル位置
-            //     - (空)
             editor.innerHTML = '<ul><li><br><ul><li><br><ul><li><br></li></ul></li><li><br><ul><li><br></li></ul></li></ul></li></ul>';
         });
         await page.waitForTimeout(100);
-        
+
         // 4番目のli（2番目のネストの2番目の項目）にカーソルを設定
         await page.evaluate(() => {
-            const editor = document.getElementById('editor');
-            const allLis = editor.querySelectorAll('li');
-            // 0: 最初のトップレベルli
-            // 1: 2番目のネストli（最初の子）
-            // 2: 3番目のネストli（最深）
-            // 3: 4番目のli（2番目のネストの2番目の項目）← ここにカーソル
-            // 4: 5番目のli（4番目のliのネスト）
-            const targetLi = allLis[3];
-            if (targetLi) {
-                const range = document.createRange();
-                range.selectNodeContents(targetLi);
-                range.collapse(true);
-                window.getSelection().removeAllRanges();
-                window.getSelection().addRange(range);
-            }
+            const targetLi = document.getElementById('editor').querySelectorAll('li')[3];
+            const range = document.createRange();
+            range.selectNodeContents(targetLi);
+            range.collapse(true);
+            window.getSelection().removeAllRanges();
+            window.getSelection().addRange(range);
         });
         await page.waitForTimeout(100);
-        
-        // 1回目のBackspace: 段落に変換
-        await editor.press('Backspace');
-        await page.waitForTimeout(100);
-        
-        let html = await editor.getHtml();
-        // 段落が作成されていること
-        expect(html).toContain('<p>');
-        
-        // 2回目のBackspace: 段落削除、上のリストに合流
-        await editor.press('Backspace');
-        await page.waitForTimeout(100);
-        
-        html = await editor.getHtml();
-        // 構造が壊れていないこと（「- - 」のような表示にならない）
-        const hasBrokenLi = await page.evaluate(() => {
-            const lis = document.querySelectorAll('#editor li');
-            for (const li of lis) {
+
+        // li の直下に「- 」の文字が出ていない（「- - |」の崩れ）
+        const hasBrokenLi = () => page.evaluate(() => {
+            for (const li of document.querySelectorAll('#editor li')) {
                 for (const child of li.childNodes) {
-                    if (child.nodeType === 3) {
-                        if (child.textContent.includes('- ')) {
-                            return true;
-                        }
-                    }
+                    if (child.nodeType === 3 && child.textContent.includes('- ')) return true;
                 }
             }
             return false;
         });
-        expect(hasBrokenLi).toBe(false);
-        
-        // 3回目のBackspace
+
+        // 1回目: カーソルの項目が消え、その子は上の行（最も深い項目）の下へ
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        html = await editor.getHtml();
-        // 構造が壊れていないこと
-        const hasBrokenLi2 = await page.evaluate(() => {
-            const lis = document.querySelectorAll('#editor li');
-            for (const li of lis) {
-                for (const child of li.childNodes) {
-                    if (child.nodeType === 3) {
-                        if (child.textContent.includes('- ')) {
-                            return true;
-                        }
-                    }
-                }
-            }
-            return false;
-        });
-        expect(hasBrokenLi2).toBe(false);
+        expect(await editor.getHtml()).toBe('<ul><li><br><ul><li><br><ul><li><br><ul><li><br></li></ul></li></ul></li></ul></li></ul>');
+        expect(await hasBrokenLi()).toBe(false);
+
+        // 2回目: もう 1 つ上の空の項目が消える
+        await editor.press('Backspace');
+        await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li><br><ul><li><br><ul><li><br></li></ul></li></ul></li></ul>');
+        expect(await hasBrokenLi()).toBe(false);
+
+        // 3回目: さらに 1 つ消える（段落は出てこない）
+        await editor.press('Backspace');
+        await page.waitForTimeout(100);
+        expect(await editor.getHtml()).toBe('<ul><li><br><ul><li><br></li></ul></li></ul>');
+        expect(await hasBrokenLi()).toBe(false);
     });
 
     test('深いネスト: 連続Backspaceでリスト構造が維持される', async ({ page }) => {
@@ -1369,13 +1309,13 @@ test.describe('【要件11】深いネストリストでのBackspace連続操作
         //   - child1
         //   - |  ← 空のchild2にカーソル
         //     - grandchild
-        
+
         await page.evaluate(() => {
             const editor = document.getElementById('editor');
             editor.innerHTML = '<ul><li>parent<ul><li>child1</li><li><br><ul><li>grandchild</li></ul></li></ul></li></ul>';
         });
         await page.waitForTimeout(100);
-        
+
         // 空のchild2にカーソルを設定
         await page.evaluate(() => {
             const editor = document.getElementById('editor');
@@ -1391,25 +1331,15 @@ test.describe('【要件11】深いネストリストでのBackspace連続操作
             }
         });
         await page.waitForTimeout(100);
-        
-        // 1回目のBackspace: 段落に変換
+
+        // 1回目のBackspace: child2 が消え、grandchild は child1 の下へ（深さは同じ）・カーソルは child1 の末尾
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        let html = await editor.getHtml();
-        expect(html).toContain('<p>');
-        expect(html).toContain('parent');
-        expect(html).toContain('child1');
-        expect(html).toContain('grandchild');
-        
-        // 2回目のBackspace: 段落削除、child1の末尾に統合
+        expect(await editor.getHtml()).toBe('<ul><li>parent<ul><li>child1<ul><li>grandchild</li></ul></li></ul></li></ul>');
+
+        // 2回目のBackspace: child1 の最後の文字を消す（構造はそのまま）
         await editor.press('Backspace');
         await page.waitForTimeout(100);
-        
-        html = await editor.getHtml();
-        expect(html).not.toContain('<p>');
-        expect(html).toContain('parent');
-        expect(html).toContain('child1');
-        expect(html).toContain('grandchild');
+        expect(await editor.getHtml()).toBe('<ul><li>parent<ul><li>child<ul><li>grandchild</li></ul></li></ul></li></ul>');
     });
 });

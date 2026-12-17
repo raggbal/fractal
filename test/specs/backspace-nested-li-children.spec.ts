@@ -204,6 +204,8 @@ test.describe('Backspace: ネスト li マージ時の子リスト行順序保�
         expect(order).toEqual(['ab', 'c', 'd']);
     });
 
+    // タスクの行頭は 2 段（2026-04-07 1dcc1cb から。1 回でつなげる前の決まりの試験を 2026-12-17 に今の動きへ直した）:
+    // 1 回目でチェックボックスを外す（行の順は変えない）、2 回目で a につなげる
     test('混在 task→ul: b(task) の子 c(ul), 兄弟 d(ul)', async ({ page }) => {
         // - a
         //   - [ ] |b
@@ -215,10 +217,18 @@ test.describe('Backspace: ネスト li マージ時の子リスト行順序保�
         });
         await page.waitForTimeout(100);
         await setCursorToLiStart(page, 'b');
+
+        // 1 回目: チェックボックスだけ外れる（行の順はそのまま）
         await page.keyboard.press('Backspace');
         await page.waitForTimeout(200);
+        expect(await page.locator('#editor input[type="checkbox"]').count()).toBe(0);
+        let order = await getVisualOrder(page);
+        expect(order).toEqual(['a', 'b', 'c', 'd']);
 
-        const order = await getVisualOrder(page);
+        // 2 回目（カーソルは b の先頭のまま）: a につなげる。c は d より前のまま
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(200);
+        order = await getVisualOrder(page);
         expect(order).toEqual(['ab', 'c', 'd']);
     });
 
@@ -265,6 +275,8 @@ test.describe('Backspace: ネスト li マージ時の子リスト行順序保�
         expect(order).toEqual(['ab', 'c', 'd']);
     });
 
+    // タスクの行頭は 2 段（2026-04-07 1dcc1cb から。1 回でつなげる前の決まりの試験を 2026-12-17 に今の動きへ直した）:
+    // 1 回目でチェックボックスを外す（行の順は変えない）、2 回目で a につなげる
     test('混在 task→ol: b(task) の子 c(ul), 兄弟 d(ol)', async ({ page }) => {
         // - a
         //   - [ ] |b
@@ -276,10 +288,18 @@ test.describe('Backspace: ネスト li マージ時の子リスト行順序保�
         });
         await page.waitForTimeout(100);
         await setCursorToLiStart(page, 'b');
+
+        // 1 回目: チェックボックスだけ外れる（行の順はそのまま）
         await page.keyboard.press('Backspace');
         await page.waitForTimeout(200);
+        expect(await page.locator('#editor input[type="checkbox"]').count()).toBe(0);
+        let order = await getVisualOrder(page);
+        expect(order).toEqual(['a', 'b', 'c', 'd']);
 
-        const order = await getVisualOrder(page);
+        // 2 回目（カーソルは b の先頭のまま）: a につなげる。c は d より前のまま
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(200);
+        order = await getVisualOrder(page);
         expect(order).toEqual(['ab', 'c', 'd']);
     });
 
