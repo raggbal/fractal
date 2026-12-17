@@ -8047,16 +8047,30 @@ class EditorInstance {
                     remaining = 0;
                     continue;
                 }
-                // マーカーが要素内で終わることは通常ない（マーカーは行頭の生テキスト）が、
-                // 要素の text 長ぶんは消費して安全側に倒す
+                // マーカーが要素の中で終わる: 行の頭が書式の要素（**sss** など）だと、行の頭で打った # がその要素の中に入る（2026-12-17
+                // ユーザー指摘: **sss** の行で # + space が # **#sss** になった — 前は要素を丸ごと写して、中の # が残った）。写しの頭から
+                // remaining 文字を除く（見出し・リスト・タスク・引用の印のどれでも）。印を除いて空になった要素は持ち込まない
                 if (t.length <= remaining) { remaining -= t.length; continue; }
-                frag.appendChild(child.cloneNode(true));
+                var cl = child.cloneNode(true);
+                stripLeadingText(cl, remaining);
                 remaining = 0;
+                if ((cl.textContent || '') !== '' || (cl.querySelector && cl.querySelector('img, input, iframe'))) { frag.appendChild(cl); }
                 continue;
             }
             frag.appendChild(child.cloneNode(true));
         }
         return frag;
+    }
+
+    /** el の中の文字を頭から n 文字除く（文書の順の文字のノード — 空になったノードは外す） */
+    function stripLeadingText(el, n) {
+        var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        var nodes = [];
+        while (walker.nextNode()) { nodes.push(walker.currentNode); }
+        for (var k = 0; k < nodes.length && n > 0; k++) {
+            var tn = nodes[k], len = tn.data.length;
+            if (len <= n) { n -= len; tn.parentNode.removeChild(tn); } else { tn.data = tn.data.slice(n); n = 0; }
+        }
     }
 
     /** extractContentAfterMarker の結果を el に流し込む（空なら <br>）。 */

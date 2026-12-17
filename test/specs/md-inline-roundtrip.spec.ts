@@ -1554,6 +1554,29 @@ test.describe('16. 打ってすぐの書式（space / Enter — 2026-12-17 ユ�
     });
 });
 
+test.describe('17. 行の頭が書式の行で、行の頭の印を打って space（2026-12-17 ユーザー指摘）', () => {
+    test('TC-MIR-29 **sss**・*sss*・[sss](u) の行の頭で # / ## / - / 1. / > を打って space → 印が書式の中に入っても外して見出し・リスト・引用に（書式は残る — 前は # **#sss** になった）', async ({ page }) => {
+        const lines: Array<[string, string]> = [['**sss**', '**sss**'], ['*sss*', '*sss*'], ['[sss](https://example.com/)', '[sss](https://example.com/)']];
+        const marks: Array<[string, string]> = [['#', '# '], ['##', '## '], ['-', '- '], ['1.', '1. '], ['>', '> ']];
+        for (const [md, inner] of lines) {
+            for (const [typed, prefix] of marks) {
+                await openEditor(page);
+                await page.evaluate((m) => (window as any).__testApi.setMarkdown(m + '\n'), md);
+                await page.evaluate(() => {
+                    const p = document.querySelector('#editor p')!;
+                    const r = document.createRange(); r.setStart(p, 0); r.collapse(true);
+                    const s = window.getSelection()!; s.removeAllRanges(); s.addRange(r);
+                    (document.getElementById('editor') as HTMLElement).focus();
+                });
+                await page.keyboard.type(typed);
+                await page.keyboard.press('Space');
+                const out = await page.evaluate(() => (window as any).__testApi.getMarkdown());
+                expect(out.split('\n')[0], `${md} の頭で ${typed} + space`).toBe(prefix + inner);
+            }
+        }
+    });
+});
+
 test.describe('12. HTML の貼り付け（取り消し線・コードブロック）', () => {
     test.beforeEach(async ({ page }) => { await openEditor(page); });
 
