@@ -1,9 +1,9 @@
-<img src="media/icon.png" alt="Fractal Note" width="48" align="absmiddle"> Fractal Note — Markdown, Outliner, Database, Mindmap — and all your files, in one place
+<img src="media/icon.png" alt="Fractal Note" width="48" align="absmiddle"> Fractal Note — Markdown, Outliner, Database, Mindmap, Canvas — and all your files, in one place
 =
 
 > **Designed to feel like Notion — and to stay fully local and fast, like Obsidian.**
 
-**A complete note-taking environment inside VS Code.** Fractal Note combines a **Notion-like WYSIWYG markdown editor** and a **Dynalist-like outliner (with Database / Mindmap modes)** in a single workspace. And **your notes and your documents live in one place** — keep any file (PDF, Word, Excel, PowerPoint, …) in the file tree, or **embed it directly into a markdown document or an outline node**, and **search its contents full-text** along with everything else. If your files have outgrown your folders — scattered across directories, always separated from the notes that reference them — **this is built for exactly that problem**. Organize it all into **Notes**, sync it to S3 — and it's built from the ground up for **working alongside AI coding assistants**.
+**A complete note-taking environment inside VS Code.** Fractal Note combines a **Notion-like WYSIWYG markdown editor**, a **Dynalist-like outliner (with Database / Mindmap modes)** and a **free-form canvas** (sticky notes, shapes, diagrams) in a single workspace. And **your notes and your documents live in one place** — keep any file (PDF, Word, Excel, PowerPoint, …) in the file tree, or **embed it directly into a markdown document or an outline node**, and **search its contents full-text** along with everything else. If your files have outgrown your folders — scattered across directories, always separated from the notes that reference them — **this is built for exactly that problem**. Organize it all into **Notes**, sync it to S3 or Google Drive — and it's built from the ground up for **working alongside AI coding assistants**.
 
 ![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/imaken.fractal?label=VS%20Code%20Marketplace)
 ![Open VSX](https://img.shields.io/open-vsx/v/imaken/fractal?label=Open%20VSX)
@@ -21,12 +21,13 @@
 - ✍️ **WYSIWYG Markdown** — Edit and read at the same time. No split preview, no raw markup. Tables (Excel-like editing, **cell merging included**), code blocks, Mermaid, math, draw.io — all rendered live.
 - 🌲 **A real outliner** — Dynalist / Workflowy-style tree editing, with tag management, smooth filtering, and three modes: **Outliner / Database / Mindmap** — plus a **Gantt chart** next to the Database table.
 - 📄 **Subpages** — Embed markdown pages as children of outline nodes or of other markdown pages. Build hierarchical documents like a Notion database.
+- 🗺 **A canvas for boards and diagrams** — Sticky notes, shapes, flowcharts, UML and cloud architecture icons, lines that stay attached, frames and layers — plus link cards that jump to your pages. Keep a canvas in the tree, in a markdown page or on an outline node, and let AI agents draw on it too.
 - 🤖 **AI-friendly by design** — External file changes are reflected on screen **in real time**. Let Claude Code, Cursor, or Kiro edit your notes while you keep working — your cursor position and in-progress edits are preserved.
 - 🗂 **Notes** — Organize by folder ("note"). Files stay flat on disk while a virtual folder/file tree keeps everything structured on screen — including **arbitrary file attachments** (PDF, Excel, …). Cross-file full-text search — **including inside attached PDF / Word / Excel / PowerPoint files and any text-based attachment (HTML, JSON, …)**, with page / slide / sheet-cell hit locations and backlinks to the referencing nodes — tabs and history, Daily Notes.
 - ☁️ **Sync with S3 or Google Drive** — Sync each note with your own AWS S3 bucket or with your Google Drive (sign in with Google), merge edits from several computers, and open the note on another computer.
 - 🧩 **Beyond the editor** — A Chrome extension for clipping web pages, Amazon Translate integration, and published **AI skills** that let AI agents read and write your notes in Fractal Note (use Fractal Note instead of Obsidian).
 
-`.md` and `.out` files work standalone, but Fractal Note shines when everything is connected in the **Notes manager**.
+`.md`, `.out` and `.canvas` files work standalone (in VS Code and in the desktop app), but Fractal Note shines when everything is connected in the **Notes manager**.
 
 ---
 
@@ -38,7 +39,7 @@ Pick what you need — they all work on the same notes:
 | --- | --- | --- |
 | 🖥 [Desktop app (macOS)](#desktop-app-macos) | Fractal Note as a standalone app, no VS Code needed | [Apple Silicon `.dmg`](https://github.com/raggbal/fractal/releases/latest/download/Fractal-mac-arm64.dmg) · [Intel `.dmg`](https://github.com/raggbal/fractal/releases/latest/download/Fractal-mac-x64.dmg) |
 | 🧩 [VS Code extension](#vs-code-extension) | Fractal Note inside VS Code and compatible editors | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=imaken.fractal) · [Open VSX](https://open-vsx.org/extension/imaken/fractal) |
-| 🤖 [AI agent plugin](#ai-agent-plugin) | Lets Claude Code, Codex and Kiro search, read and edit your notes | this repository (`agent-capability/install.sh`) |
+| 🤖 [AI agent plugin](#ai-agent-plugin) | Lets Claude Code, Codex and Kiro search, read and edit your notes — and draw on canvases | this repository (`agent-capability/install.sh`) |
 | 🌐 [Web clipper](#web-clipper-chrome-extension) | Saves web pages into a note from Chrome or Edge | this repository (`chrome-extension/`) |
 
 The same steps, with screenshots of the app, are on [the website](https://raggbal.github.io/fractal/).
@@ -56,6 +57,11 @@ Fractal Note as a standalone app — no VS Code needed. It runs the very same co
 
 - **Update** — Quit Fractal, download the new dmg and replace `Fractal.app` in Applications. There are no automatic updates yet — see [Releases](https://github.com/raggbal/fractal/releases).
 - **Settings** — **Fractal → Settings…** (⌘,) opens the settings screen: the same `fractal.*` settings as in VS Code, applied as you change them. They are saved in the app's own `settings.json` (**Help → Open Settings File**); VS Code's settings are not read.
+- **Files outside a note** — the app also opens a `.md`, `.out` or `.canvas` that is not in a note, with the same editors and keys as in VS Code:
+  - **Open** — **File → Open File…**, or in Finder **Open With → Fractal** (Fractal is offered there but is not made the default app — you can change that yourself in Finder's **Get Info**). A file opened while Fractal is running goes to the window you used last; one that is already open comes to the front. A file that belongs to a note opens in that note instead, so its links and images work
+  - **New** — **File → New File → Markdown… / Outliner… / Canvas…** asks where to save the file first, then opens it
+  - **Open Files** — these files are listed at the bottom of the sidebar: ● while there are unsaved changes, × closes, right-click for **Open in New Window**, **Reveal in Finder** and **Close**. The list stays when you switch to another `.fractal`
+  - **Saving** — about 1 second after you stop typing, and ⌘S saves at once; changes another app or an AI agent makes are merged into the open file. If a file cannot be saved when you close it (or its window, or quit), Fractal does not close it but tells you why and asks: **Save Again**, **Save As…**, **Close Without Saving** or **Cancel**
 - **Not in the desktop app yet** — translation, opening draw.io diagrams in an external editor, automatic updates. (S3 and Google Drive sync and their auto sync work as in VS Code, with the AWS and Google Drive settings of the settings screen; **File → Open Note from S3 / Google Drive…** brings a note to this Mac.)
 - **Uninstall** — Delete `Fractal.app`. The app's own data is in `~/Library/Application Support/Fractal`. Your notes are never touched.
 
@@ -81,7 +87,7 @@ The same Fractal Note inside VS Code and VS Code–compatible editors — on mac
   ```
 
 ### AI agent plugin
-An MCP server and a skill that let **Claude Code, Codex and Kiro** search, read and edit your notes — outlines, markdown pages, attachments — with the same code as the app, so the result is the same as doing it on screen ([🤖 AI skills](#-ai-skills--make-fractal-note-your-agents-notebook)).
+An MCP server and a skill that let **Claude Code, Codex and Kiro** search, read and edit your notes — outlines, markdown pages, databases, canvases, attachments — with the same code as the app, so the result is the same as doing it on screen ([🤖 AI skills](#-ai-skills--make-fractal-note-your-agents-notebook)).
 
 - Node.js 18 or later, git
 - Built from this repository
@@ -158,7 +164,7 @@ The same outline can also be switched into **Database mode** (a Notion-like tabl
 
 ## ✨ Core concept
 
-**Manage Markdown, Outliner, Database, and Mindmap in one place — like Notion.** In Fractal Note these four kinds of content aren't separate tools; they connect inside the same note — hang markdown pages off outline nodes, view the same outline as a database or a mindmap, and search across all of it. And your data stays plain `.md` files and JSON.
+**Manage Markdown, Outliner, Database, Mindmap and Canvas in one place — like Notion.** In Fractal Note these five kinds of content aren't separate tools; they connect inside the same note — hang markdown pages and canvases off outline nodes, view the same outline as a database or a mindmap, put link cards to your pages on a canvas, and search across all of it. And your data stays plain `.md` files and JSON.
 
 | Content | Storage | Summary |
 | --- | --- | --- |
@@ -166,10 +172,11 @@ The same outline can also be switched into **Database mode** (a Notion-like tabl
 | **Outliner** | `.out` | Dynalist-like tree editing. Tags, tasks, search |
 | **Database** | `.out` (view) | The same outline as a Notion-like table. Text / tag / date columns |
 | **Mindmap** | `.out` (view) | The same outline rendered and edited as an SVG mindmap |
+| **Canvas** | `.canvas` | A free-form board: sticky notes, shapes, lines, frames, layers, images and link cards. On its own, in a markdown page or on an outline node |
 
-Tying it all together is **Notes** — a folder-scoped workspace (virtual tree, cross-file search, tabs, Daily Notes, S3 sync). Markdown pages open from both the markdown editor and the outliner. Subpages open in the **side panel** by default, or as standalone documents in a **new tab**.
+Tying it all together is **Notes** — a folder-scoped workspace (virtual tree, cross-file search, tabs, Daily Notes, S3 / Google Drive sync). Markdown pages open from both the markdown editor and the outliner. Subpages open in the **side panel** by default, or as standalone documents in a **new tab**.
 
-**Every file lives in one place, and moves freely.** Not just `.md` and `.out` — attach any file (PDF, Excel, images, …) to a note, and move it between the **note tree, outliner nodes, and markdown documents** with simple drag & drop or copy/cut/paste shortcuts. Ownership follows the move automatically, links keep working, and cross-note moves copy the assets for you — no manual file wrangling.
+**Every file lives in one place, and moves freely.** Not just `.md`, `.out` and `.canvas` — attach any file (PDF, Excel, images, …) to a note, and move it between the **note tree, outliner nodes, and markdown documents** with simple drag & drop or copy/cut/paste shortcuts. Ownership follows the move automatically, links keep working, and cross-note moves copy the assets for you — no manual file wrangling.
 
 ---
 
@@ -197,7 +204,7 @@ A Notion-style WYSIWYG editor. What you see is exactly what's in the file.
 - **Smart page breaks** — Breaks before `h1`/`h2` by default, but not before the first `h1` or the first `h2` right after an `h1` — chapters flow naturally
 - **Your own stylesheet** — `fractal.pdfStyles` (array of CSS file paths) is applied after the built-in print style, so your rules win. Page breaks are plain CSS (`break-before`), so you can disable or extend them freely
 - **Local & dependency-free** — Uses your installed Chrome/Edge headlessly; no network access during export, nothing added to the extension bundle
-- **Canvases too** — The canvas toolbar's **Export** menu has **Copy as image**, **Save as image…** (PNG / SVG) and **Save as PDF…** for the whole canvas (every visible layer — nothing needs to be selected, and read-only canvases work too). The PDF is one page the size of the drawing and stays vector (text, lines and shadows are not turned into pictures), so it stays sharp when you zoom in. It uses the same installed Chrome / Edge as markdown export (`fractal.pdfBrowserPath`). The long side of the page is capped at 200 inches (a larger canvas is scaled down on the page); a canvas too large to print in time tells you to use **Save as image…** instead
+- **Canvases too** — A canvas saves itself as PNG, SVG or a one-page PDF from the **Export** menu of its toolbar, with the same Chrome / Edge — see [Canvas → Export](#-canvas-canvas)
 
 ### Export bundle — take a document out of the note
 Notes keep files flat with note-relative links, so copying a single `.md` out by hand breaks its images and subpages. **Export bundle** packs everything into one portable folder:
@@ -228,6 +235,7 @@ Embed markdown pages inside markdown pages, like Notion. A subpage isn't a mere 
 - `Cmd+Shift+click` (Windows / Linux: `Ctrl+Shift+click`) to open it in a **new tab** — the same modifier works on note-tree rows (anywhere on the row) and on the outliner's 📄 / 📎 icons, or use **Open in new tab** from the right-click menu
 - Pages within pages — build hierarchies as deep as you like
 - **Subpages travel with their parent** — copy a parent (node copy/paste, cross-note paste, "Move to Other Note") and its subpages are duplicated or moved along with it, images and attachments included, with links rewritten so nothing breaks. Delete the parent and orphaned subpages are collected by Clean Unused Files
+- **Canvases in a page** — in a note, `Cmd+/` → **Add Canvas** creates a canvas that belongs to the page, like a subpage, and shows a picture of it at the cursor (redrawn whenever the canvas changes). Double-click the picture (or its **Open** button) to edit the canvas; `Cmd+Shift+click` or a middle-click opens it in a new tab ([🗺 Canvas](#-canvas-canvas))
 
 ### AI-friendly: live sync of external changes
 When an AI assistant (Claude Code, Cursor, Kiro, …) — or anything else — modifies the file you have open:
@@ -237,7 +245,8 @@ When an AI assistant (Claude Code, Cursor, Kiro, …) — or anything else — m
 - `Cmd+L` — send the selected text to the AI chat. `Cmd+Shift+.` opens the file in the VS Code text editor
 
 ### Standalone mode
-- Set Fractal Note as your **default editor for **`.md` and edit any markdown on your machine — no note workspace required
+- **In VS Code**, set Fractal Note as your **default editor for `.md`** (or pick it with **Open With…**) and edit any markdown on your machine — no note workspace required. `.out` and `.canvas` files open in Fractal Note by default
+- **In the desktop app**, open markdown, outlines and canvases outside a note from Finder or **File → Open File…** — see [Files outside a note](#desktop-app-macos)
 - For standalone files you can **choose where images and attachments are saved** (stored in a hidden `.fractal.json` file next to the markdown — the markdown body itself is never touched, so other editors never see it)
 
 ---
@@ -274,6 +283,7 @@ The tag next to the search box shows the current mode (for example **Database Mo
 - **Markdown subpages** — Turn any bullet into a page (`@page`) and edit it in the side panel's full WYSIWYG editor. Manage hierarchical markdown like a **Notion database**
 - **Images** — Paste with `Cmd+V`, or drop image files onto a node (Finder / Explorer). Thumbnails appear under the node; drag to reorder, double-click to zoom. Dropped between two nodes, each image becomes its own 📎 node instead (stored in `files/`)
 - **Files** — Attach any file type to a node. 📎 nodes open Office / PDF / HTML / images / text in the built-in viewer, everything else in the OS default app
+- **Canvases** — In a note, right-click a node → **Make Canvas** (or type `@canvas`, like `@page`) to give it a canvas. The node shows the canvas icon and title (in the mindmap too): click the icon (or press `Cmd+Enter`) to open it; `Cmd+Shift+click`, a middle-click or `Cmd+/` opens it in a new tab. Right-click it for **Open Canvas**, **Open canvas in new tab**, **Reveal in Finder**, **Copy Canvas Path** (like **Copy Md Path** of a page and **Copy File Path** of a 📎 file) and **Remove Canvas** (the file stays until Clean Unused Files collects it)
 - `.md`** import** — Import Notion / Obsidian exports as page nodes. Images are copied automatically and paths rewritten
 - **Import a whole folder** — Pick any folder and its contents come in as a node hierarchy: subfolders become nodes, `.md` files become page nodes, everything else becomes 📎 attachments. The files are **copied into the note** (not referenced), so the outline is self-contained. Hidden entries and symlinks are skipped
 - **Export a folder** — The mirror image: write any subtree back out as **real folders and files**. Nodes with children become folders, leaf nodes become `<node text>.md` or their attachment, and a node's own attachments land directly in its folder. Existing files at the destination are never overwritten (a counter is appended instead)
@@ -290,12 +300,61 @@ Enter / Tab / Shift+Tab work the way you expect. Multi-select indenting, node mo
 
 ---
 
+## 🗺 Canvas (.canvas)
+The third kind of file next to markdown (`.md`) and outlines (`.out`): a free-form board for sticky notes, text, shapes, diagrams, images and links to your pages — with pan, zoom (10–400%), box select, copy & paste, undo / redo and a minimap. It is saved as you edit.
+
+- **Create one** — in a note: **+canvas** or **New Canvas** in the tree, `Cmd+/` → **Add Canvas** in a markdown page, or **Make Canvas** (or `@canvas`) on an outline node. Outside a note: **Fractal: New Canvas** in VS Code, **File → New File → Canvas…** in the desktop app. A canvas opens in a Notes tab, as a VS Code editor for `.canvas` files, and in the desktop app
+
+### Placing things
+- **Toolbar** — **Shapes**, **Sticky note**, **Text**, **Rectangle**, **Ellipse**, **Diamond**, **Frame**, **Image**, **File** and **Line (L)**. Click a sticky note, text, shape or frame to place it in the middle of the view, or drag it onto the spot you want (Esc cancels); **Image** and **File** let you pick files, and **Shapes** opens the shape list
+- **Right-click an empty spot** — a row of buttons places a sticky note, text, rectangle, ellipse, diamond, **Shapes…**, frame, line, image, file or **Place link…** right there, on the current layer; a sticky note or text is ready to type (←→, Enter and Esc work too). Double-clicking an empty spot adds a sticky note there
+- **Connection handles on four sides** — a selected item shows a handle on each side: drag it onto another item (or a line) to connect them, drop it on an empty spot to pick what to create and connect there (including **Line only**), or just click it to add a connected item on that side
+- **Drawing with the keyboard** — with one item selected, `Cmd+arrow` (two arrows for a diagonal) lists what to add in that direction; `↑↓` and `Enter` add it 60 px away, connected and selected, so you can keep going. `Option+arrow` selects the nearest item that way, `Tab` / `Shift+Tab` the next / previous one
+- **Just start typing** — with one sticky note, text, shape or frame selected, type to add to the end of its text (Japanese, Chinese and other input methods work from the first character); `Enter` edits, `Esc` stops editing
+
+### Sticky notes, shapes, flowcharts and UML
+- **Shapes panel** (**Shapes** in the toolbar) — **Basic** (rounded rectangle, triangle, parallelogram, hexagon, cylinder, cloud, callout), **Flowchart** (process, decision, terminator, data, document, database) and **UML** (class, interface, actor, use case, component, package, note, lifeline, activation, initial / final node, fork / join bar), searchable by name. Click a shape to place it in the middle of the view or drag it where you want it — or pick **Shapes…** from a connection handle to place one already connected. The floating panel's **Shape** switches a shape to any other
+- **Floating panel** — selecting something shows a small panel above it with just what you can do with that selection (color, shape, layer, stacking order, open, line style…)
+- **UML** — a class has name, attributes and operations compartments you edit separately (`Tab` moves to the next). A lifeline's length changes with the handle at its bottom; messages attach at the height where you let go and stay there, and activation boxes snap onto a lifeline and move with it
+
+### Lines
+- **Draw anywhere** with **Line (L)** — each end attaches to the item under it (at that spot, kept when the item is resized; near the center it snaps to the center), to another line, or stays free. A selected line shows its ends: drag one onto an item or a line to re-attach it, onto an empty spot to detach it (hold Option/Alt to skip lines)
+- **Styles** — right-click a line (or use the floating panel): arrowheads at the start and at the end (arrow, hollow triangle for generalization, hollow diamond for aggregation, filled diamond for composition, or none), **Reverse direction**, solid / dashed / dotted, thin / normal / thick, color, a label (`Enter` on a selected line edits it) and **Line shape**: straight, elbow or curved. Two lines between the same two items are drawn apart
+- **Bend points** — set **Shape (automatic / manual)** to **Manual** to shape a line by hand: drag the small dot in the middle of a segment to add a bend point (on an elbow line it moves the segment in parallel), drag a point to move it, double-click it to delete it; **Reset shape** starts over
+- **Straight with Shift** — hold Shift while dragging an item and it snaps to where its lines become horizontal or vertical (a guide shows; an item without lines moves only across or only down); hold Shift while drawing a line or dragging an end to snap it to 0°, 45° or 90°
+- **Lines on lines** — an end attached to another line keeps its place when you lengthen or shorten that line, and moves along when the line moves — so a message between two lifelines drawn as lines stays level
+
+### Frames, layers and several items
+- **Frames** — click the empty area inside a frame to select it (the innermost one when frames are nested), or drag there to move it with everything inside (Option/Alt+drag box-selects inside it instead). The floating panel sets its **Corners** (rounded / square), **Color…** (line and fill together or separately — 20 colors, transparent or any other color) and line style (dashed / solid). Frames are always drawn under what is in them
+- **Icon frames** — right-click a placed icon → **Make into a frame**: a square frame with the icon small in its top-left corner, colored with the icon's main color — like the groups of a cloud architecture diagram. **Remove icon** takes the icon off the frame
+- **Layers** — the **Layers** panel adds, renames, reorders, hides, locks and deletes layers; new items go to the current layer, and **Move to layer** (right-click or the floating panel) moves the selection. Hidden layers are not drawn or selected; locked layers are drawn but cannot be selected, moved or connected to
+- **Several items** — drag on an empty spot to box-select, Shift+click to add. The floating panel aligns them (left, center, right, top, middle, bottom — from 2 items) and spaces them evenly (horizontally or vertically — from 3 items)
+- **Stacking order** — **Bring to front**, **Bring forward**, **Send backward**, **Send to back** (toolbar, floating panel, right-click, `Cmd+]` / `Cmd+[`); frames stack by themselves
+
+### Images, icons, files and link cards
+- **Images** — paste, drop or pick (**Image**) images, or paste an image file's path; they are copied into the note's `images/` (up to 20 MB each)
+- **Icons** — **Shapes → Icons** lists your icon libraries (the AWS, Azure and Google Cloud icons, or your own SVG / PNG folders) with a search box; a placed icon keeps its name under the picture and connects like any item. Setting up the libraries: [Canvas icon libraries](#-settings) under Settings
+- **Files** — drop, paste or pick (**File**) any file to place a file card (icon, name and size), copied into the note's `files/` (up to 50 MB); double-click opens it like an attachment in the tree
+- **Link cards** — drag a markdown, an outline, a canvas or an attachment from the Notes tree (or from search results), right-click → **Place link…** (a searchable list of the note's files, outline pages and — with **Include subpages** — subpages), or paste an In-App link or a file's path. The card shows the document's current title (and the beginning of a markdown); double-click opens it, `Cmd+click` opens it in a new tab, and in Notes **Open in side panel** (`Cmd+/`) shows a markdown or a viewable file next to the canvas. A card whose document is gone stays and says *Not found*
+
+### Export
+- **The whole canvas** — the toolbar's **Export** menu has **Copy as image**, **Save as image…** (PNG / SVG) and **Save as PDF…** for every visible layer — nothing needs to be selected, and read-only canvases work too. The PDF is one page the size of the drawing and stays vector (text, lines and shadows are not turned into pictures), so it stays sharp when you zoom in. It uses the same installed Chrome / Edge as markdown export (`fractal.pdfBrowserPath`). The long side of the page is capped at 200 inches (a larger canvas is scaled down on the page); a canvas too large to print in time tells you to use **Save as image…** instead
+- **Just the selection** — right-click a selection (or **More actions** in its floating panel) → **Copy as image** / **Save as image…** exports the selected items and the lines between them
+
+### In notes, search and AI
+- **Canvases travel like subpages** — drag a canvas, or copy / cut and paste it, between the tree, outlines, markdown pages and other notes; its images and files go with it (the documents behind its link cards do not). Clean Unused Files keeps the images and files a canvas uses
+- **Search** — the Notes search finds text on canvases (sticky notes, shapes, frame names, line labels) in its own **Canvas results** section; a click opens the canvas with that item selected in the middle of the view. `ext:canvas` searches only canvases
+- **Changes from outside** — when an AI agent, another window or a sync writes a canvas you have open, the change is merged with yours: your last edit and your undo history are kept. A canvas whose file is broken shows *This canvas cannot be opened.* and is never overwritten; one made by a newer version of Fractal opens read-only
+- **AI agents can draw** — with the [plugin](#-ai-skills--make-fractal-note-your-agents-notebook), `fractal_canvas` writes sticky notes, shapes, lines, frames and layers through the same code as the screen, and `fractal_diagram` draws whole diagrams — architecture, flowchart, tree, mindmap, sequence, timeline, cards, class / ER — laid out and styled by Fractal, then checks them and looks at them as a picture
+
+---
+
 ## 🗂 Notes — where everything connects
 
 Fractal Note organizes information into **notes**. Just register any folder from the activity bar.
 ![Notes in VS Code: a note in Database mode](assets/images/1785087018130.png)
 
-- **Structure without lock-in** — Files are stored **flat** on disk while you organize `.out`, `.md`, and **any other files** in a **virtual folder/file tree** with drag & drop. Your data stays plain files
+- **Structure without lock-in** — Files are stored **flat** on disk while you organize `.out`, `.md`, `.canvas` and **any other files** in a **virtual folder/file tree** with drag & drop. Your data stays plain files
 - **Import anything** — drag a .md from Finder **or the VS Code Explorer** (hold Shift for Explorer drops) onto the file tree to copy & register it into the note; drop **any file** (PDF, Excel, zip, …) to store it in the note's shared `files/` folder — click to open (Office / PDF / HTML / images / text in the built-in viewer, anything else in the OS default app; on a remote VS Code server this becomes a browser download)
 - **Files flow everywhere** — drag a tree file, an outliner 📎/page node, or a markdown 📎/subpage link onto any outliner or markdown editor (main pane, side panel, or tree item) — or back into the tree. Grab an outliner **node's bullet** and that node's own attachments (md page / 📎 files) travel with it — no need to aim at the small icons; a node's descendants' attachments stay where they are. Within a note the physical file never moves (only its owner changes); across notes the file is copied to the destination and the source copy is kept until Clean Notes collects it
 - **Markdown moves carry their assets** — when a markdown file travels across notes, between the tree and a linked folder, or between folders inside a folder view (drag & drop or Duplicate), its images, 📎 attachments, and subpage markdowns (recursively) are copied along with it, and the layout converts automatically: a note's flat shared `images/` / `files/` ⇄ `images/` / `files/` folders next to the md in a linked folder. **Safety rule**: only files inside the source's own territory are followed — a note's asset folders, or anywhere inside the linked folder for moves out of a folder link. References that escape it (absolute paths or `../` beyond the boundary) are never copied; the link text is left untouched. This stops a crafted markdown from smuggling arbitrary local files (SSH keys, password files, …) into a note, where they would otherwise ride the S3 sync. Plain clipboard copy & paste of markdown text is unaffected
@@ -307,10 +366,10 @@ Fractal Note organizes information into **notes**. Just register any folder from
 - **Walk the file tree from the keyboard** — click a row, then `↑↓` to move. **The content pane does not change while you move**; only `Enter` opens (on a virtual folder row `Enter` expands / collapses). Focus stays in the tree afterwards, so `↓ Enter ↓ Enter` walks through your files
 - **Open in a new tab** — `Cmd+Shift+click` (Windows / Linux: `Ctrl+Shift+click`) works the same on file-tree rows, the outliner's 📄 / 📎 / canvas icons (the mindmap's canvas icon too), links in the markdown body and canvas pictures in a markdown page (on icons, links and canvas pictures a plain `Cmd/Ctrl+click` opens normally — on a file-tree row it toggles the selection; a middle-click also opens a canvas in a new tab), and the right-click menu offers it too (an outliner node lists the md page and the 📎 file as separate entries). Formats the viewer cannot render, and files over 50MB, open in the OS default app instead
 - **Send to the other side** — right-click in a folder view → **Send to Outliner** imports the selection at the top of the outliner root; right-click an outliner node → **Send to linkedfd** writes the selected nodes out as a real folder tree into one of your registered folder links (picked from a submenu). Dropping a folder onto an outliner editor imports it the same way as *Import folder*
-- **Full-text search** — Search across every outline, subpage, and standalone markdown file in the note — **and inside attached PDF / Word / Excel / PowerPoint files, plus any text-based attachment (HTML, JSON, CSV, source code, …)** — with page / slide / sheet-cell hit locations and backlinks to the referencing nodes. Streaming results, click to jump
-- **Filter by file type** — start the query with `ext:` to narrow the search: `ext:pdf invoice` searches only PDFs, `ext:pdf,docx report` covers both, `ext:md` / `ext:out` limit to markdown or outlines. Case and a leading dot don't matter (`ext:PDF` = `ext:.pdf`); put `ext:` anywhere else in the query and it's treated as literal text. The same syntax works in the `fractal-search` CLI (combines with `--scope`)
-- **Tabs** — Switch between outliners and markdown files inside a note with browser-like tabs. Tab names follow the title / H1, and you can right-click an md tab to open it as a VS Code tab as well
-- **Recent** — Jump back to a recently opened file with one click — markdowns and outlines, plus linked folders (🔗) and viewer/attachment files (📎). The `<` `>` at the top of the Notes panel work like a browser's Back / Forward: go back, open something else, and Back returns to where you were (the forward part is dropped; the Recent list still keeps everything you opened). Each tab has its own Back / Forward: switching tabs is not a step, a new tab starts with just what it opened, and what you open in the side panel belongs to the tab it is in (Recent lists the files of every tab). Like a browser's downloads, files that open in another app (ones Fractal can't show) stay in Recent but aren't Back / Forward steps
+- **Full-text search** — Search across every outline, subpage, standalone markdown file and canvas in the note — **and inside attached PDF / Word / Excel / PowerPoint files, plus any text-based attachment (HTML, JSON, CSV, source code, …)** — with page / slide / sheet-cell hit locations and backlinks to the referencing nodes. Streaming results, click to jump
+- **Filter by file type** — start the query with `ext:` to narrow the search: `ext:pdf invoice` searches only PDFs, `ext:pdf,docx report` covers both, `ext:md` / `ext:out` / `ext:canvas` limit to markdown, outlines or canvases. Case and a leading dot don't matter (`ext:PDF` = `ext:.pdf`); put `ext:` anywhere else in the query and it's treated as literal text. The same syntax works in the `fractal-search` CLI (combines with `--scope`)
+- **Tabs** — Switch between outliners, markdown files and canvases inside a note with browser-like tabs. Tab names follow the title / H1, and you can right-click an md tab to open it as a VS Code tab as well
+- **Recent** — Jump back to a recently opened file with one click — markdowns, outlines and canvases, plus linked folders (🔗) and viewer/attachment files (📎). The `<` `>` at the top of the Notes panel work like a browser's Back / Forward: go back, open something else, and Back returns to where you were (the forward part is dropped; the Recent list still keeps everything you opened). Each tab has its own Back / Forward: switching tabs is not a step, a new tab starts with just what it opened, and what you open in the side panel belongs to the tab it is in (Recent lists the files of every tab). Like a browser's downloads, files that open in another app (ones Fractal can't show) stay in Recent but aren't Back / Forward steps
 - **Daily Notes** — One-click daily journal. Auto-creates a year/month/day hierarchy, with `<` `>` navigation and a calendar picker
 - **In-app links** — Copy a link to any node or page (right-click a node / tree item → **Copy In-App Link**, or 🔗 in the side-panel header) and paste it anywhere in Fractal Note. Click to jump
 - **Cross-note copy & paste with assets** — Copy markdown containing images, 📎 attachments, or subpage links and paste it into another note (md or outliner): the linked files are duplicated into the destination note and links keep working. Pasting into an outliner turns whole-line links into proper attachment / image / page nodes
@@ -332,9 +391,10 @@ Sync a note with your own AWS S3 bucket or with your Google Drive. Each note syn
 - **Whole-note sync (Tools tab)** — Bidirectional sync of the entire note folder, or upload-all / download-all / clean rebuild
 - **Where notes go** — a `Fractal` folder with one folder per note: on S3 `<S3 location>/Fractal/<note folder name>/` (the S3 location of the note's Fractal in the Fractal Settings; a note without an S3 path gets this path suggested in the Tools tab — press **Save** to keep it, as before. When the Fractal has no S3 location, or the note is in no Fractal — opened with **File › Open Note Folder…** — nothing is suggested and you type the S3 path in the Tools tab), on Google Drive `My Drive › Fractal › <note folder name>` (created by **Google Drive Sync** the first time). A note that already has an S3 path keeps it, and the path of each note can still be changed
 - **A note with the same name is already there** — when you start syncing a note and S3 / Google Drive already has a note with the same name (with files in it) that this computer never synced with, Fractal asks instead of merging the two — also when the note already has that S3 path or Google Drive folder saved (pressing **Save** on the suggested path does not make two different notes one): **Same Note** (the same note from another computer — when this note is still empty, the other note is downloaded here, so the empty note cannot overwrite it, and the empty note's files go to the OS trash; when this note has content, the two are merged as if both were made after an empty last sync — markdown line by line, outliners, `outline.note` and canvases node by node, other files changed on both sides kept as a conflict copy — so nothing is overwritten or deleted) or **Different Note** (this note uses `<name>-2`; the path is not saved for you, but the Tools tab suggests `<name>-2` from then on — press **Save** to keep it — and a saved path that pointed at the other note is changed to `<name>-2`). An empty Google Drive folder with the same name is used without asking
+- **The first send to a new destination asks first** — when this computer has never synced a note with its destination (an S3 path or a Google Drive folder — whoever chose it: you, another computer or an AI assistant), the Sync button shows where the note would go (`s3://…/` or *Google Drive (My Drive › Fractal › …)*) and sends only when you press **Send**; closing the question sends nothing. **Sync All Notes** asks once for all such notes before it starts (closing the question skips them; the other notes still sync), and asks again for a note whose destination changed after you confirmed. When the same-name question appears it already shows the destination, so this one is not added. Auto sync never makes a first send — it starts only after that first sync
 - **Open a note on another computer** — **Fractal Note: Open Note from S3 / Google Drive…** (also the ☁ button of the Notes view, the empty Notes view, the Fractal Settings and **File** in the desktop app — it is a Fractal tool, not in the Tools tab of a note) lists the notes in `Fractal/` of the Fractal's S3 location (or `My Drive › Fractal`), downloads the one you pick into a new note — or into an empty folder — adds it to the Fractal (the one shown in the Notes view, or the one whose Fractal Settings you are in) and keeps that note synced there. If this computer already has that note, it offers to open it. If the download stops part way (no network, Google's request limit), nothing on this computer changes and the note is not opened, so its folder stays empty — run the command again and choose the same empty folder
 - **Fractal Settings** — each Fractal (a `.fractal` of the Fractal List) has its own sync settings: press ⚙ on its row in the Fractal List, or ⚙ in the header of the Notes view for the Fractal shown there (the same in the desktop app). There you turn on **Sync the notes of this Fractal**, choose where its notes that have no sync location yet go — **S3** or **Google Drive** (`My Drive › Fractal › <note folder name>`, with Sign in / Sign out) — and turn **Auto sync on this computer** on or off (after `fractal.s3AutoSyncDelay` seconds — the same for every Fractal); **Sync All Notes** and **Open Note from S3 / Google Drive…** there work on that Fractal. For S3, enter the Fractal's **S3 location** — `bucket` or `bucket/folder` (`s3://` and slashes at the ends are dropped) — and press **Save** (or Enter); the screen shows where notes go (`s3://<S3 location>/Fractal/<note folder name>/`), and while the field is empty it asks you to enter the S3 location for the notes — until then the Fractal's notes without a sync location are not synced with S3, and **Sync All Notes**, **Use the Fractal's Sync Location** and **Open Note from S3 / Google Drive…** ask you to set it, with a button to this field. So each Fractal can keep its notes in its own bucket or folder, and **Open Note from S3 / Google Drive…** from a Fractal's settings lists that Fractal's S3 location (from the Notes header and the command, the Fractal shown in the Notes view). While sync is off, the sync location, S3 location, Google sign-in and auto sync are shown dimmed and cannot be used (*Available when sync is on*); turning sync on makes them usable at once. The settings are kept in the `.fractal` file (its `sync` entry) on this computer — VS Code and the desktop app on the same computer use the same `.fractal` files (`~/.fractal/default.fractal` and the others in the Fractal List), so they follow the same Fractal Settings. A note follows the Fractal shown in the Notes view when it is in it, else the first Fractal of the Fractal List that has it. A note without a sync location syncs with the Fractal's location the first time and keeps it (it is written into the note, so other computers use it too, and changing the Fractal's settings later does not move it); **Use the Fractal's Sync Location** in the note's Tools tab moves it, with the same questions as a first sync; your other computers follow — once the sync finishes, Fractal also writes the new location into the note at the previous location, and each computer moves at its next sync with it (its first sync with the new location asks, like any first sync, and auto sync starts after that). When the previous location cannot be written, Fractal tells you once, and you press the button on the other computers too. When the Fractal's location cannot be used (no S3 location in the Fractal Settings, not signed in), the note does not sync and the Tools tab says why
-- **Sync All Notes** — **Fractal Note: Sync All Notes** (also the ⟳ button of the Notes view, the Fractal Settings and **File** in the desktop app) syncs the notes of the Fractal one by one, with the same steps as the Sync button of each note (saving pending edits, asking about unsaved editors — *Discard and continue* throws their changes away — the same-name question, the delete check; each question starts with the note's name): open notes lock their editor like the button, notes that are not open sync without opening. A note without a sync location syncs with the Fractal's location when the Fractal syncs its notes, else it is skipped. One failure does not stop the others, and **Cancel** in its progress notification stops before the next note (in the desktop app the progress and Cancel show also while the window shows no note). The notes do not show their own messages meanwhile: at the end one message tells you which notes were synced, which are on hold (deletes held back, or a question you closed — not counted as synced), which were skipped (with the reason) and which failed, followed by each note's messages with its name
+- **Sync All Notes** — **Fractal Note: Sync All Notes** (also the ⟳ button of the Notes view, the Fractal Settings and **File** in the desktop app) syncs the notes of the Fractal one by one, with the same steps as the Sync button of each note (saving pending edits, asking about unsaved editors — *Discard and continue* throws their changes away — the same-name question, the first-send question — asked once for all the notes going to a new destination — and the delete check; each question starts with the note's name): open notes lock their editor like the button, notes that are not open sync without opening. A note without a sync location syncs with the Fractal's location when the Fractal syncs its notes, else it is skipped. One failure does not stop the others, and **Cancel** in its progress notification stops before the next note (in the desktop app the progress and Cancel show also while the window shows no note). The notes do not show their own messages meanwhile: at the end one message tells you which notes were synced, which are on hold (deletes held back, or a question you closed — not counted as synced), which were skipped (with the reason) and which failed, followed by each note's messages with its name
 - **Auto sync (optional, off by default)** — with **Auto sync on this computer** on in the Fractal Settings (or for one note in its Tools tab, below), a note that is open in Fractal and has a saved S3 bucket path or a Google Drive folder syncs by itself: `fractal.s3AutoSyncDelay` seconds (default 30, 5–3600) after the last change in the note — every change while waiting starts the count again — and once when you open the note, to bring in what other computers changed. It starts only after this computer has synced the note to that S3 path once with the Sync button (on a new computer, use Local Delete & Download for a note that is already on S3): without that record of the last sync the newer copy of each file would win, and a freshly created note could overwrite what is on S3. The same holds for a Google Drive note and its folder; on a new computer, **Open Note from S3 / Google Drive** brings a note with that record already made. It is the same sync as the button, but it never locks the editor, never reopens the note and never asks: changes it brings in show up in the open editors and the tree like changes from outside (MCP), files that change during the sync, files written in the last two seconds and files with unsaved changes in an editor wait for the next sync, and syncing one note runs one sync at a time (pressing Sync cancels the waiting auto sync and runs after the one in progress). It tells you only when it kept both versions, could not delete something, or held back deletes (below), and once while it keeps failing (no network, wrong key, missing bucket — once for all notes with the same problem; it tries again at your next change). In the desktop app these messages wait until the note is on screen. The Tools tab shows its state under the Sync button: *Auto sync in N s*, *Syncing…*, *Synced at HH:MM*, *Sync failed* (point at it for the reason — also when the note folder cannot be watched), *Deletes held* or *Press S3 Sync once* (*Press Google Drive Sync once* for a Google Drive note). Closing a note does not wait for a pending sync — the next opening sends it. The delay is a user setting (a workspace cannot change it). **Each note can choose on this computer** (Tools tab › *Auto sync on this computer*: *As the Fractal* / *On* / *Off*, with the setting in effect and the Fractal it comes from shown below it, and *Not running yet* with the reason when it is on but cannot run — no sync location yet, or not synced on this computer yet) — the choice is kept on this computer only, never in the note, so turning it on for a note here does not make another computer sync that note by itself (a note removed from every Fractal drops its choice; a note folder moved and added again keeps it). **At startup**, the notes of every Fractal of the Fractal List that are not open and have auto sync on sync once in the background (the same sync — no lock, no questions; when several VS Code windows start together, one of them runs it — starting again later or Reload Window runs it again). What happened to them (both versions kept, could not delete, held deletes, failures) is told once at the end with the note names, and shown under the Sync button when you open the note; a note this computer never synced is skipped, and its Tools tab says to sync it once with the button. The old setting `fractal.s3AutoSync` is not used and not moved into the Fractal Settings — a Fractal starts with sync and auto sync off, also on a computer where the old setting was on; to keep syncing by itself, turn **Auto sync on this computer** on in the Fractal Settings
 - **Edits from two places are merged, not lost** — each computer remembers the last synced state (the *sync baseline*, kept outside the note in `~/.fractal/sync-base/`). A file changed on one side is copied; a file changed on both sides is merged line by line (markdown), node by node (outliners, `outline.note`) or card by card (canvases). When both changed the same spot, both versions are kept. Images and other files changed on both sides keep the S3 version under the original name and yours as `name (conflict <date time>).ext`
 - **Deletes are synced too** — a file deleted on one side is deleted on the other: on this computer it goes to the OS trash; on S3 it is deleted when bucket versioning is on, otherwise it is first copied to `<prefix>/.fractal-trash/<date>/` under the note's prefix (never emptied automatically — use **Fractal Note: Empty S3 Sync Trash**). Deletes are not confirmed by count any more (deleting many images with Clean Unused Files syncs without a dialog — everything deleted stays in the trash / S3 versions / `.fractal-trash/`). Fractal stops only when every synced file disappeared on one side (an empty or unplugged folder, an emptied prefix, a wrong path — `outline.note` does not count, because Fractal may write it back from the open note) or `outline.note` disappeared: the Sync button asks first (delete / restore / leave — restore also takes `outline.note` from the side that still has the files), and auto sync deletes nothing, syncs the changes to other files and tells you, so the next Sync decides. Until you decide, every sync keeps holding those deletes and neither sends nor receives `outline.note` — auto sync without asking, the Sync button by asking again each time. Folders that cannot be read (permissions, an unplugged disk) are never treated as deleted. Without a baseline (first sync, or after **Fractal Note: Clean Up S3 Sync Baselines**) the newer copy wins and nothing is deleted — auto sync waits for that first Sync
@@ -375,10 +435,33 @@ Translate a selection or the whole document with **Amazon Translate**, including
 
 ## 🤖 AI skills — make Fractal Note your agent's notebook
 
-Fractal Note ships everything AI agents need in [`agent-capability/`](agent-capability/README.md): an **MCP server** whose tools search, read, and edit notes / outliners / markdown with the same code as the extension, and a **skill** that teaches agents how to use them.
+Fractal Note ships everything AI agents need in [`agent-capability/`](agent-capability/README.md): an **MCP server** whose tools search, read, and edit notes, outlines, markdown pages, databases and canvases with the same code as the app, and a **skill** that teaches agents how to use them. What an agent writes goes through the same functions as the screen, and an editor you have open merges it with your own edits.
 
-- **Tools**: `fractal_resolve` / `fractal_get` (identify and read notes, outliners, md) / `fractal_search` / `fractal_summary` / `fractal_add` / `fractal_modify` / `fractal_attach` / `fractal_tree` (nodes, pages, attachments, tree operations, moves) / `fractal_canvas` (write canvases — sticky notes, shapes, lines, frames, layers, images — through the same code as the canvas editor) / `fractal_diagram` (draw diagrams on a canvas — architecture, flow, tree, mindmap, sequence, timeline, cards, class / ER — laid out and styled by Fractal, then tidy, check and see them as a PNG; icons from your icon libraries) / `fractal_database` (write an outliner's Database columns, cells and options, the Gantt chart and DB links — through the same code as the screen) / `fractal_icon_libraries` (the canvas icon libraries — list, add, rename, reorder and remove them, and import the AWS, Azure or Google Cloud icons; the same list as the icon library screen) / `fractal_doctor` (integrity checks)
+| Tool | What it does |
+| --- | --- |
+| `fractal_structure` | Explains Fractal's data model (notes, outlines, `outline.note`, pages, canvases, images and files) — agents read it first |
+| `fractal_list_folders` | The registered note folders and Fractal lists (`.fractal`), with each Fractal's sync settings |
+| `fractal_list_notes` | The notes and the items of each note's tree (outlines, markdown, canvases, attachments, folders, folder links), with their sync destination |
+| `fractal_resolve` | Finds a note, tree item, node, page or heading by its title and returns its path and id (lists the candidates when there are several) |
+| `fractal_get` | Reads one thing: a note's tree, an outline's nodes (with Database cells and Gantt dates), a markdown page or a canvas |
+| `fractal_search` | Searches outlines, pages, markdown, canvases and attachments (PDF / Office / text contents too) |
+| `fractal_summary` | Returns a whole outline or markdown page (with its subpages) as one Markdown text |
+| `fractal_add` | Adds nodes, imports markdown as pages, creates outlines, markdown pages and subpages, and writes into Daily Notes |
+| `fractal_modify` | Changes a node: text, checkbox, delete, move, make / remove a page, subtext, collapse, indent / outdent, duplicate, split / merge, … |
+| `fractal_attach` | Brings images and files into a node or a markdown page (an HTML with its images and files), and moves pages, attachments and canvases between the tree, nodes and markdown like drag & drop |
+| `fractal_tree` | Works on a note's tree: rename, delete (to the trash), move, folders, duplicate, move to another note, colors, favorites, import, folder links |
+| `fractal_outliner` | An outline's settings (view mode, task mode, hiding and archiving completed tasks, pinned tags) and its mindmap (layout, node colors and shapes, groups, relationship lines) |
+| `fractal_database` | Writes an outline's Database columns, cells and options, the Gantt chart and DB links |
+| `fractal_canvas` | Writes canvases — sticky notes, text, shapes, frames, lines, layers, images, file and link cards, stacking order, align / distribute — and creates new ones in the tree, on a node or in a markdown page |
+| `fractal_diagram` | Draws diagrams on a canvas — architecture, flowchart, tree, mindmap, sequence, timeline, cards, class / ER — laid out and styled by Fractal; tidies and checks them, shows them as a PNG, and places icons from your icon libraries (a group with a matching icon becomes an icon frame) |
+| `fractal_icon_libraries` | The canvas icon libraries: list, add, rename, reorder and remove them, and import the AWS, Azure or Google Cloud icons (only from a company whose terms you have agreed to in the app) |
+| `fractal_notes` | Changes the Fractal lists (`~/.fractal/<name>.fractal`) and the sync settings — of a Fractal, and each note's S3 / Google Drive destination |
+| `fractal_folder` | Changes what is inside a linked folder: create folders and markdown, rename, move, duplicate, delete (to the trash), import into the note's tree |
+| `fractal_cleanup` | Finds unused files and broken DB link pairs with the same check as Clean Unused Files — only lists them unless asked to move them to the trash |
+| `fractal_doctor` | Checks a note's integrity (read-only) |
+
 - **Claude Code** and **Codex** install it as a plugin; **Kiro** installs the same plugin folder as a Power
+- The plugin does not sync by itself. When an agent sets a new sync destination, Fractal asks you before this computer first sends a note there (see [Sync](#️-sync-with-s3-or-google-drive))
 
 ```bash
 agent-capability/install.sh   # Claude Code / Codex: plugin / Kiro: Power
@@ -411,7 +494,7 @@ See `chrome-extension/README.md` for details.
 | **Windows** | ⚠️ Implemented, not guaranteed |
 | **Linux** | ⚠️ Implemented, not guaranteed |
 
-The Windows / Linux implementations (path handling, clipboard, launching external apps, and so on) are in place, but day-to-day verification only happens on macOS, so **behavior cannot be guaranteed**. If you hit a problem, please file a request in [GitHub Issues](https://github.com/raggbal/fractal/issues) — I'll get to it when time allows. Reproduction steps plus your OS / VS Code version are much appreciated.
+This is for the VS Code extension — the desktop app is for macOS only (Apple Silicon and Intel). The Windows / Linux implementations (path handling, clipboard, launching external apps, and so on) are in place, but day-to-day verification only happens on macOS, so **behavior cannot be guaranteed**. If you hit a problem, please file a request in [GitHub Issues](https://github.com/raggbal/fractal/issues) — I'll get to it when time allows. Reproduction steps plus your OS / VS Code version are much appreciated.
 
 ---
 
@@ -419,25 +502,27 @@ The Windows / Linux implementations (path handling, clipboard, launching externa
 
 ### 1. Create your first note (recommended)
 1. Click the **Fractal Note** icon in the activity bar (left edge of VS Code)
-2. Click **+ Add Notes Folder** and pick (or create) an empty folder — say `~/notes/work`. That folder is now a **note**
-3. Click the note name — the three-pane UI opens: **file tree (left) / editor (center) / outline & side panel (right)**
+2. In the Notes view, click **New Note**, choose where to create it and type a name — say `work` in `~/notes`. That folder is now a **note** (for a folder you already have, use **Add Existing Note Folder**)
+3. The note opens (later, click its name in the Notes view) — the three-pane UI: **file tree (left) / editor (center) / outline & side panel (right)**
 
 ### 2. Add content to the note
-Everything is created from the file tree on the left — right-click it (or a folder inside it):
-- **New Outline here** — creates an outliner (`.out`). Start typing; Enter adds a node, Tab indents
-- **New Markdown here** — creates a markdown page and opens it in the WYSIWYG editor
-- **New Subfolder** — folders are virtual (the files on disk stay flat), so reorganize freely
+Everything is created from the file tree on the left — right-click it (or a folder inside it), or use the **+out** / **+md** / **+canvas** buttons above it:
+- **New Outline** — creates an outliner (`.out`). Start typing; Enter adds a node, Tab indents
+- **New Markdown** — creates a markdown page and opens it in the WYSIWYG editor
+- **New Canvas** — creates a canvas (`.canvas`): place sticky notes and shapes from its toolbar, or right-click an empty spot
+- **New Folder** — folders are virtual (the files on disk stay flat), so reorganize freely
 - Or just **drag files in** — drop a `.md` from Finder / VS Code Explorer (hold Shift for Explorer) to import it; drop a PDF, Excel, or any other file to attach it
 
-From an outliner, type `@page` at the end of a node (or press `Cmd+Enter`) to hang a markdown page off that node — this is the core Fractal Note workflow: **outline the structure, write the details in pages**.
+From an outliner, type `@page` at the end of a node (or press `Cmd+Enter`) to hang a markdown page off that node — this is the core Fractal Note workflow: **outline the structure, write the details in pages** (and `@canvas` hangs a canvas off it).
 
 ### 3. Find it again
-- `Cmd+P`-style cross-note search lives at the top of the file tree — press `Cmd+K` from anywhere in Notes to jump into it; results open in a **Results** tab. It matches node text, markdown bodies, and the contents of attached PDF / Word / Excel / PowerPoint files. Drag a file name in the results into a markdown page, an outline or a canvas to insert a link to it (the file itself stays where it is), or right-click it for **Copy Link** / **Copy File**
+- `Cmd+P`-style cross-note search lives at the top of the file tree — press `Cmd+K` from anywhere in Notes to jump into it; results open in a **Results** tab. It matches node text, markdown bodies, text on canvases, and the contents of attached PDF / Word / Excel / PowerPoint files. Drag a file name in the results into a markdown page, an outline or a canvas to insert a link to it (the file itself stays where it is), or right-click it for **Copy Link** / **Copy File**
 - Click any `#tag` to filter; pin frequent tags for one-click filtering
 - Tabs and navigation history (`Opt+←/→`) work like a browser
 
-### Using the markdown editor standalone (without Notes)
-Right-click any `.md` → **"Open with Fractal Note"**. To make it the default: right-click → **Open With…** → **Configure default editor** → **Fractal Note**
+### Using single files (without Notes)
+- **VS Code** — right-click any `.md` → **Open With…** → **Fractal Note**. To make it the default: right-click → **Open With…** → **Configure default editor** → **Fractal Note**. `.out` and `.canvas` files open in Fractal Note by default; **Fractal Note: New Outliner File** and **Fractal: New Canvas** create new ones
+- **Desktop app** — **File → Open File…**, Finder's **Open With → Fractal**, or **File → New File → Markdown… / Outliner… / Canvas…**; the files are listed under **Open Files** at the bottom of the sidebar ([details](#desktop-app-macos))
 
 ### Learning the ropes
 - **`Cmd+Shift+/` (Ctrl+Shift+/ on Windows)** — toggles a shortcut overlay (HUD) for the current view (Markdown / Outliner / Mindmap / Database / the Gantt chart). Press again, hit Esc, or click anywhere to dismiss. This is the fastest way to discover features
@@ -469,6 +554,7 @@ A quick reference. (Mac notation; almost every shortcut also works with `Ctrl` i
 | `Cmd+S` / `Cmd+Z` / `Cmd+Shift+Z` | Save / undo / redo |
 | `Tab` / `Shift+Tab` | Tables: move between cells (Tab on the last cell adds a row); lists: indent / outdent |
 | `Shift+Enter` | Lists: line break within the item (continuation line) |
+| `Backspace` at the start of a quote | First line: turn the quote back into paragraphs, one per line (one `Cmd+Z` brings the quote back) / a later line: join it to the line above |
 | `Opt+←` / `Opt+→` | Side-panel back / forward (side panel only) |
 
 Tables have an Excel-like **select mode** (click a cell to enter it):
@@ -491,7 +577,7 @@ Tables have an Excel-like **select mode** (click a cell to enter it):
 | `Shift+Cmd+Enter` | Open / close subtext (note) |
 | `Tab` / `Shift+Tab` | Indent / outdent (multi-select supported) |
 | `Cmd+Enter` | Open the page (creates one if missing; file attachments open in an external app) |
-| `Cmd+/` | Open the page or the attached file in the side panel (never creates a page; files Fractal can't show open in their app) |
+| `Cmd+/` | Open the page or the attached file in the side panel (never creates a page; files Fractal can't show open in their app; a canvas opens in a new tab) |
 | `↑` / `↓`, `Shift+↑/↓` | Move between nodes / extend multi-selection |
 | `Cmd+Shift+↑/↓` | Move node up / down |
 | `←` / `→` | Collapse / expand (at start / end of line) |
@@ -542,7 +628,7 @@ Date columns: type digits (`20261106` → `2026-11-06`) or use the calendar / cl
 | `Option+↑/↓` | Swap with sibling |
 | `Cmd+Shift+L` | Cycle layout (radial → right → left → balanced) |
 | `Cmd+Enter` | Open / create the page |
-| `Cmd+/` | Open the page / attached file in the side panel |
+| `Cmd+/` | Open the page / attached file in the side panel (a canvas: in a new tab) |
 | `Cmd+Shift+X` / `Cmd+Shift+Option+X` | Add / toggle checkbox — remove checkbox |
 | `Cmd+C` / `Cmd+X` / `Cmd+V` | Copy / cut the node with all descendants / paste as children of the focused node (same asset rules as the outliner) |
 | `Cmd+V` (image in clipboard) | Attach a pasted image to the node |
@@ -570,9 +656,36 @@ Task Mode works in Mindmap too: click checkboxes to toggle completion, and use t
 | Drag the border between the table and the chart | Change the width of the table |
 | `Cmd+Z` / `Cmd+Shift+Z` | Undo / redo (showing / hiding the chart is undone with the columns it added; the scale and the mode are not undone) |
 
+### Canvas
+
+| Shortcut | Action |
+| --- | --- |
+| `↑↓←→` / `Shift+↑↓←→` | Move the selection 10 px / 50 px (holding a key down is one undo) |
+| `Cmd+↑↓←→` (two arrows for a diagonal) | With one item selected: list what to add in that direction — `↑↓` and `Enter` add it 60 px away, connected and selected |
+| `Option+↑↓←→` | Select the nearest item in that direction |
+| `Tab` / `Shift+Tab` | Select the next / previous item |
+| `Enter` / double-click | Edit the selected item's text (a line: its label). Double-click a link card or a file card to open it, an empty spot to add a sticky note there |
+| Type a character | Start typing into the one selected sticky note, text, shape or frame (added to the end of its text) |
+| `Esc` / `Cmd+Enter` (while editing) | Stop editing — the item stays selected (`Enter` too for a line's label) |
+| `Tab` / `Shift+Tab` (editing a UML class) | Next / previous compartment (name, attributes, operations) |
+| `Esc` | Cancel drawing a line or picking a shape / turn **Line (L)** off / deselect |
+| `L` | **Line (L)** on / off — draw a line anywhere |
+| `Delete` / `Backspace` | Delete the selection |
+| `Space` + drag / middle-button drag / scroll | Pan (dragging on an empty spot box-selects) |
+| `Cmd+wheel` / pinch | Zoom at the pointer (`Cmd+=` / `Cmd+-` / `Cmd+0`: zoom in / out / 100%) |
+| `Shift` + drag | An item: snap so that its lines become horizontal / vertical (no lines: move only across or only down). A line or a line end: snap to 0° / 45° / 90° |
+| `Option` + drag | Inside a frame: box-select instead of moving the frame. A line end: do not attach to lines |
+| `Shift+click` | Add to / remove from the selection |
+| `Cmd+A` | Select everything |
+| `Cmd+C` / `Cmd+X` / `Cmd+V` | Copy / cut / paste (pasted text becomes a sticky note; In-App links and file paths become link cards or images) |
+| `Cmd+Z` / `Cmd+Shift+Z` | Undo / redo (`Cmd+Y` too) |
+| `Cmd+]` / `Cmd+[` | Bring forward / send backward (with `Shift`: to the front / to the back) — not for frames |
+| `Cmd+/` | Notes: open the selected markdown link card or file card in the side panel |
+| `Cmd+click` a link card | Open it in a new tab |
+
 ### Markdown syntax shortcuts
 
-Type a markdown pattern and it converts in place: `# ` for headings, `- ` for lists, `- [ ] ` for tasks, `> ` for quotes, ````` ``` ````` for code blocks, `**bold**`, `*italic*`, ``` `code` ```, and more.
+Type a markdown pattern and it converts in place: `# ` for headings, `- ` for lists, `- [ ] ` for tasks, `> ` for quotes, ````` ``` ````` for code blocks, `**bold**` / `__bold__`, `*italic*` / `_italic_`, `***bold italic***`, ``` `code` ```, and more.
 
 <details>
 <summary>Full markdown element reference</summary>
@@ -591,16 +704,21 @@ Type a markdown pattern and it converts in place: `# ` for headings, `- ` for li
 | Table | `| col1 | col2 |` + Enter | `Cmd+T` |
 | Horizontal rule | `---` + Space/Enter | `Cmd+Shift+-` |
 
+Backspace at the very start of a quote's first line turns the quote back into paragraphs, one per line (in a list item: continuation lines of the item); one `Cmd+Z` brings the quote back.
+
 #### Inline elements
 
 | Element | Pattern | Shortcut |
 | --- | --- | --- |
-| Bold | `**text**` + Space | `Cmd+B` |
-| Italic | `*text*` + Space | `Cmd+I` |
-| Strikethrough | `~~text~~` + Space | `Cmd+Shift+S` |
-| Inline code | ``` `text` ``` + Space | ``` Cmd+`  ``` |
+| Bold | `**text**` or `__text__` + Space/Enter | `Cmd+B` |
+| Italic | `*text*` or `_text_` + Space/Enter | `Cmd+I` |
+| Bold italic | `***text***` or `___text___` + Space/Enter | — |
+| Strikethrough | `~~text~~` + Space/Enter | `Cmd+Shift+S` |
+| Inline code | ``` `text` ``` + Space/Enter | ``` Cmd+`  ``` |
 | Link | `[text](url)` | Toolbar / `Cmd+/` palette |
 | Image | `![text](url)` | `Cmd+Shift+I` |
+
+The `_` forms stay `_` when the file is saved; a `_` between letters or digits (`snake_case`) is left as it is.
 
 </details>
 
@@ -661,6 +779,8 @@ In VS Code: **Settings → Extensions → Fractal Note**. In the desktop app: **
 | Setting | Description | Default |
 | --- | --- | --- |
 | `fractal.s3AutoSyncDelay` | Seconds after the last change before the auto sync (5–3600, the same for every Fractal — whether a note syncs by itself is set in the Fractal Settings) | `30` |
+
+Whether and where notes sync — on / off, S3 or Google Drive, the S3 location, auto sync on this computer — is not a setting here: it is set for each Fractal in its **Fractal Settings** (⚙ on its row in the Fractal List, or in the header of the Notes view), and each note's destination in its Tools tab ([Sync](#️-sync-with-s3-or-google-drive)).
 
 **Advanced**
 

@@ -1,8 +1,8 @@
 # agent-capability — AI エージェントから Fractal を使うためのもの
 
-Claude Code / Codex / Kiro の AI エージェントが、Fractal の Notes（outline.note・Outliner の `.out`・page md・画像 / 添付）を探して、読んで、画面と同じ規則で書けるようにするための一式。3 つとも同じ `plugin/` を plugin（Kiro は Power）として入れる。
+Claude Code / Codex / Kiro の AI エージェントが、Fractal の Notes（outline.note・Outliner の `.out`・page md・キャンバスの `.canvas`・画像 / 添付）を探して、読んで、画面と同じ規則で書けるようにするための一式。3 つとも同じ `plugin/` を plugin（Kiro は Power）として入れる。
 
-- **操作は MCP**: 構造を変える操作（ノード・ツリー・ページ化・添付・移動・改名と H1 の同期）は MCP の tool で行う。tool は VS Code 拡張機能と同じコード（`src/shared` の正典）を通るので、画面で操作したのと同じ結果になる（ADR-0012）
+- **操作は MCP**: 構造を変える操作（ノード・ツリー・ページ化・添付・移動・改名と H1 の同期・キャンバスの中身と図・Database・リンクしたフォルダ・Fractal の一覧と同期の設定・アイコン集）は MCP の tool で行う。tool は VS Code 拡張機能と同じコード（`src/shared` の正典）を通るので、画面で操作したのと同じ結果になる（ADR-0012）
 - **知識は skill**: 使い方（手順・規約・してはいけないこと）は skill で教える。md の本文はエージェントが直接編集してよい（拡張機能が入力中の外部変更を合成する）
 
 ## 配置（どこがソースで、どこが入る物か）
@@ -86,21 +86,25 @@ codex plugin add fractal@fractal-local
 
 - Codex は plugin を `~/.codex/plugins/cache/` に写すので、MCP のコードを直したら build のあと `codex plugin add fractal@fractal-local` を流し直す（`install.sh --update`）。新しいセッションで有効
 
-## MCP の tool（14 本）
+## MCP の tool（20 本）
 
 | tool | 用途 |
 |---|---|
 | `fractal_structure` | データモデルの説明（`plugin/skills/fractal/references/structure.md`） |
-| `fractal_list_folders` / `fractal_list_notes` | Notes フォルダ・note・ツリーの項目の一覧 |
+| `fractal_list_folders` / `fractal_list_notes` | Notes フォルダ・note・ツリーの項目の一覧（Fractal の一覧 `.fractal` と同期の設定も） |
 | `fractal_resolve` | タイトル・名前から対象を特定（完全一致が既定。曖昧なら候補を返して止まる） |
-| `fractal_get` | .out のノード木・md の本文 / H1 / subpage・contentHash |
+| `fractal_get` | .out のノード木・md の本文 / H1 / subpage・キャンバスの中身・contentHash |
 | `fractal_search` / `fractal_summary` | 横断検索 / 全内容を 1 本の md に |
-| `fractal_add` / `fractal_modify` / `fractal_attach` | ノード・page・.out / md・subpage の追加、ノードの変更・ページ化 / 解除・移動、画像 / 添付 |
-| `fractal_tree` | ツリーの改名・削除（ゴミ箱）・並べ替え・フォルダ・複製・別 note への移動 |
+| `fractal_add` / `fractal_modify` / `fractal_attach` | ノード・page・.out / md・subpage の追加・日のノート（Daily Notes）、ノードの変更・ページ化 / 解除・移動と細かい操作（`fractal_modify` の op — サブテキスト・折りたたみ・インデント・複製・分割 / 結合など）、画像 / 添付・付け替え（ツリーの項目 ⇄ ノードの添付 ⇄ md のリンク — 画面の D&D と同じ）・draw.io・In-App リンク |
+| `fractal_tree` | ツリーの改名・削除（ゴミ箱）・並べ替え・フォルダ・複製・別 note への移動・色・お気に入り・フォルダの開閉・ノートの名前・まとめて動かす・外のファイル / md / フォルダの取り込み・フォルダのリンク（link-folder / relink-folder） |
+| `fractal_folder` | リンクしたフォルダの中を変える（フォルダ / md を作る・改名・移動・複製・削除（ゴミ箱）・note のツリーへ取り込む）。画面のフォルダビューと同じ関数を通り、リンクしたフォルダの外には書かない |
+| `fractal_notes` | Fractal の一覧（`~/.fractal/<名前>.fractal` — 中のノートの並び）と同期の設定（Fractal ごと・ノートごとの同期先 S3 / Google Drive）を変える |
+| `fractal_cleanup` | 使われていないファイル（md・ツリーに無いキャンバス・画像・添付）と DB リンクの見つからない組を探す・消す（画面の Clean Unused Files と同じ数え方。既定は一覧だけ。消すのはユーザーに確かめてから OS のゴミ箱へ） |
 | `fractal_outliner` | .out の表示モード・タスクモード・完了を隠す・完了を Daily Notes へアーカイブ・ピン留めのタグ・検索のフォーカス・マインドマップ（レイアウト・色と形・グループ・関係線）。ノードのサブテキスト・折りたたみ・インデント・複製・分割 / 結合・md を行ごとにノードへなどは `fractal_modify` の op。どれも画面と同じ関数を通る（`plugin/skills/fractal/references/outliner.md`） |
 | `fractal_canvas` | キャンバスの中身を書く（付箋・図形・線・フレーム・レイヤー・画像 / ファイル / リンクカード・写す・揃える・等間隔）・新しいキャンバス（ツリー・ノード・md に）。画面と同じ関数を通り、ops は全部通るか何も書かないか |
 | `fractal_diagram` | キャンバスに図を描く（構成図・流れ図・木・マインドマップ・シーケンス図・時間の流れ・カード・クラス図 / ER 図 — 並べるのは ELK・見た目の型 3 つ・8px の格子）・並べ直す（tidy）・確かめる（check）・絵（PNG）で見る（preview）・アイコン集のアイコンを探す / 置く。書き込みは `fractal_canvas` と同じ決まり（手引き: `plugin/skills/fractal/references/diagram.md`） |
 | `fractal_database` | .out の Database の列・セル・選択肢・ガントチャート（日付・依存関係・親の状態・担当者・欄の設定）・DB リンク（列を作る・つなぐ・外す — 相手の .out と outline.relations も）。画面と同じ関数を通り、ops は全部通るか何も書かないか（`plugin/skills/fractal/references/database.md`） |
+| `fractal_icon_libraries` | キャンバスのアイコン集（`~/.fractal/icon-libraries.json` — VS Code・デスクトップ版のアイコン集の画面と同じもの）を見る・足す・名前を変える・外す・並べ替える・AWS / Azure / Google Cloud から取り込む（各社の利用規約にユーザーが画面で同意していない会社は断る。同意は書かない） |
 | `fractal_doctor` | 整合性チェック（読むだけ。孤児の判定は画面の Cleanup と同じ） |
 
 書き込みは `expectedHash`（読んだときの contentHash）で競合を検出し（違えば `CONFLICT`）、tmp に書いて rename する。Notes フォルダの外には書かない。削除・移動は `dryRun` で先に確かめられる。
