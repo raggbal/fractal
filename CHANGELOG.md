@@ -5,7 +5,7 @@ All notable changes to the "Fractal" extension extension will be documented in t
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.0] - 2026-12-18
 
 ### Added
 - **Canvas** — a third kind of file next to outlines and markdown: a free-form board (`.canvas`) for sticky notes, text, shapes, arrows with labels, frames and images, with pan, zoom (10–400%), box select, copy & paste, undo / redo and a minimap. Create one with **+canvas** or **New Canvas** in the Notes tree, or **Fractal: New Canvas**; it opens in a Notes tab, as a VS Code editor for `.canvas` files and in the desktop app, and is saved as you edit (a canvas whose file is broken shows "cannot open" and is never overwritten)

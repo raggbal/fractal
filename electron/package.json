@@ -1,6 +1,6 @@
 {
   "name": "fractal-desktop",
-  "version": "0.195.607",
+  "version": "1.5.0",
   "private": true,
   "description": "Fractal Notes for desktop — runs the VS Code extension's own Notes code on a vscode API shim (ADR-0013)",
   "main": "out/main/main.js",
