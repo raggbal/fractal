@@ -36,6 +36,7 @@ import { translateText, TRANSLATE_LANGUAGES } from './shared/aws-translate';
 import { handleTranslateRequest } from './shared/translate-host';
 import { getTranslateLangs, onDidChangeTranslateLangs, setTranslateLangs } from './shared/translate-langs';
 import { getCurrentTheme } from './shared/vscode-settings-provider';
+import { hostCapabilities } from './shared/host-capabilities';
 import { parseDataUrl } from './shared/data-url-image-extractor';
 import { buildLlmsTxt, LlmsTxtTreeNode } from './shared/llms-txt-builder';
 import { copyImageToClipboard, openImageInNewTab } from './shared/image-clipboard';
@@ -269,7 +270,9 @@ export class OutlinerProvider implements vscode.CustomTextEditorProvider {
                         webviewMessages: getWebviewMessages() as unknown as Record<string, string>,
                         enableDebugLogging: config.get<boolean>('enableDebugLogging', false),
                         imageMaxWidth: config.get<number>('imageMaxWidth', 400),
-                        showOpenInTextEditor: config.get<boolean>('showOpenInTextEditor', true),
+                        // spec 20261217-1248-desktop-standalone-files D7: only what this host can do (the desktop app has no text editor / chat)
+                        showOpenInTextEditor: hostCapabilities(vscode).textEditor && config.get<boolean>('showOpenInTextEditor', true),
+                        hostChat: hostCapabilities(vscode).textEditor,
                         documentBaseUri: docBaseUri
                     },
                     document.uri.fsPath

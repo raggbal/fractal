@@ -6175,6 +6175,17 @@ export class NotesEditorProvider {
         }
     }
 
+    /**
+     * spec 20261217-1248-desktop-standalone-files D5: a page md of THIS note (opened from Finder in the desktop app) in that
+     * note's side panel — not the panel another window shows (openPageInCurrentPanel). Nothing when the note is not open.
+     */
+    async openPageInNote(folderPath: string, filePath: string): Promise<void> {
+        const entry = this.openPanels.get(folderPath);
+        if (!entry || !entry.openPage) { return; }
+        entry.panel.reveal(vscode.ViewColumn.One);
+        await entry.openPage(filePath);
+    }
+
     async navigateToLink(folderPath: string, params: { outFileId?: string; nodeId?: string; pageId?: string; mdFileId?: string; fileId?: string; canvasId?: string }): Promise<void> {
         const entry = this.openPanels.get(folderPath);
         if (!entry) return;

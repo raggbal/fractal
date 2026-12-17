@@ -48,6 +48,12 @@ export const SIDEBAR_CH = {
     titleMenu: 'fractal-sidebar:title-menu',
     /** renderer → main: (handle) close the open note of this row (its ● → ×) */
     closeNote: 'fractal-sidebar:close-note',
+    /** renderer → main: (handle) show this file of its own in the window (Open Files — spec 20261217-1248 D1) */
+    showFile: 'fractal-sidebar:show-file',
+    /** renderer → main: (handle) close this file (its ×; saving first — D2) */
+    closeFile: 'fractal-sidebar:close-file',
+    /** renderer → main: (handle) the file row's right-click menu */
+    fileMenu: 'fractal-sidebar:file-menu',
     /** renderer → main: (collapsed) */
     setCollapsed: 'fractal-sidebar:set-collapsed',
     /** renderer → main: (width, done) while dragging the edge / at the end */

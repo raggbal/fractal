@@ -48,6 +48,16 @@ export const SIDEBAR_ICONS: Readonly<Record<string, IconDef>> = {
     file: { paths: [{ d: page }, { d: fold }] },
     notebook: { paths: [{ d: 'M3.5 1.5h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-8z' }, { d: 'M5.5 1.5v13M8 5h2.5M8 7.5h2.5' }] },
     folder: { paths: [{ d: 'M1.5 4a1 1 0 0 1 1-1h3.6l1.5 1.5h5.9a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z' }] },
+    // the files opened on their own (spec 20261217-1248-desktop-standalone-files D1 — sidebar-model OPEN_FILE_ICONS)
+    markdown: {
+        paths: [
+            { d: 'M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z' },
+            { d: 'M4 10V6l1.75 2L7.5 6v4' },
+            { d: 'M11 6v4M9.5 8.5L11 10l1.5-1.5' },
+        ],
+    },
+    'list-tree': { paths: [{ d: 'M2.5 3.5h11M6 8h7.5M6 12.5h7.5' }, { d: 'M3.5 3.5v9h2.5M3.5 8h2.5' }] },
+    layout: { paths: [{ d: 'M1.5 2.5h13v11h-13z' }, { d: 'M1.5 6.5h13M6.5 6.5v7' }] },
     // the sidebar's own chrome
     'chevron-right': { paths: [{ d: 'M6 3.5l4.5 4.5L6 12.5' }] },
     'chevron-down': { paths: [{ d: 'M3.5 6l4.5 4.5L12.5 6' }] },
@@ -66,4 +76,8 @@ export const SIDEBAR_CHROME_ICONS: readonly string[] = [
     'circle-filled',
     'close',
     'ellipsis',
+    // the Open Files section (D1): drawn by the shell, not by the extension's views
+    'markdown',
+    'list-tree',
+    'layout',
 ];

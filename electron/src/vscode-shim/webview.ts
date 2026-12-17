@@ -23,12 +23,14 @@
  *   After dispose, panel.webview / title / reveal and the html / options setters throw like VS Code.
  * - notesFolder(): the note folder a Notes panel shows, fixed when the panel is created (see
  *   identifyNotesFolder) — the shell remembers / reopens notes and matches panels with it.
+ * - customEditor(): the file of a custom editor panel (custom-editor.ts — a file opened on its own, spec
+ *   20261217-1248-desktop-standalone-files); the shell lists it in its window and saves it through this handle.
  */
 import * as path from 'path';
 import { EventEmitter, reportListenerError } from './events';
 import { Uri } from './uri';
 import { ViewColumn } from './types';
-import type { PanelBinding, PanelController, PanelViewState, ShimLogger, WebviewHostAdapter } from './adapters';
+import type { CustomEditorHandle, PanelBinding, PanelController, PanelViewState, ShimLogger, WebviewHostAdapter } from './adapters';
 
 export const WEBVIEW_RESOURCE_BASE_HOST = 'vscode-cdn.net';
 export const WEBVIEW_RESOURCE_AUTHORITY = `vscode-resource.${WEBVIEW_RESOURCE_BASE_HOST}`;
@@ -275,6 +277,8 @@ export class ShimWebviewPanel {
     private _visible = true;
     private _disposed = false;
     private readonly _notesFolder: string | undefined;
+    /** the file of a custom editor panel — a file opened on its own (custom-editor.ts) */
+    private readonly _customEditor: CustomEditorHandle | undefined;
     private _generation = 0;
     private _readyGeneration = -1;
     private readonly _queue: unknown[] = [];
@@ -294,7 +298,8 @@ export class ShimWebviewPanel {
         title: string,
         showOptions: number | { viewColumn?: number; preserveFocus?: boolean } | undefined,
         options: (WebviewPanelOptions & WebviewOptions) | undefined,
-        private readonly services: PanelServices
+        private readonly services: PanelServices,
+        extra?: { customEditor?: CustomEditorHandle }
     ) {
         this.panelId = `panel-${++panelCounter}`;
         this.viewType = viewType;
@@ -312,6 +317,7 @@ export class ShimWebviewPanel {
             portMapping: opts.portMapping,
         });
         this._notesFolder = viewType === NOTES_VIEW_TYPE ? identifyNotesFolder(this._title, opts.localResourceRoots, services) : undefined;
+        this._customEditor = extra?.customEditor;
         this.controller = this.createController();
         this._binding = services.host.createPanel({
             panelId: this.panelId,
@@ -322,6 +328,7 @@ export class ShimWebviewPanel {
             enableScripts: !!opts.enableScripts,
             retainContextWhenHidden: !!opts.retainContextWhenHidden,
             notesFolder: this._notesFolder,
+            customEditor: this._customEditor ? { viewType: this._customEditor.viewType, fsPath: this._customEditor.fsPath } : undefined,
             controller: this.controller,
         });
         services.onCreated(this);
@@ -412,6 +419,11 @@ export class ShimWebviewPanel {
     /** The note folder of a Notes panel (fixed at creation, identifyNotesFolder); undefined for other panels. */
     notesFolder(): string | undefined {
         return this._notesFolder;
+    }
+
+    /** The file of a custom editor panel (a file opened on its own); undefined for other panels. */
+    customEditor(): CustomEditorHandle | undefined {
+        return this._customEditor;
     }
 
     _assertNotDisposed(): void {
@@ -551,6 +563,7 @@ export class ShimWebviewPanel {
                 }
             },
             disposeByUser: () => panel.dispose(),
+            customEditor: panel._customEditor,
         };
     }
 }

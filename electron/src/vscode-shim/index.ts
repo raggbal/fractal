@@ -28,7 +28,9 @@ import { createWindowNamespace, type TreeViewRecord } from './window';
 import { CommandRegistry, createDefaultOpener } from './commands';
 import { createEnvNamespace } from './env';
 import { createExtensionContext, type ShimExtensionContext } from './extension-context';
-import { NOTES_VIEW_TYPE, ShimWebviewPanel } from './webview';
+import { CustomEditorService, readCustomEditorContributions } from './custom-editor';
+import { findFiles } from './find-files';
+import { NOTES_VIEW_TYPE, ShimWebviewPanel, type PanelServices } from './webview';
 import { consoleLogger, type ShimHost, type ShimLogger } from './adapters';
 
 export * from './adapters';
@@ -47,6 +49,7 @@ export { ShimTextDocument } from './text-document';
 export type { ShimExtensionContext } from './extension-context';
 export type { TreeViewRecord } from './window';
 export { ShimTreeView } from './window';
+export { CustomEditorService, readCustomEditorContributions, matchesFilenamePattern, type OpenEditorInfo } from './custom-editor';
 
 export const DEFAULT_EXTENSION_ID = 'imaken.fractal';
 
@@ -108,6 +111,18 @@ export interface ShimController {
     /** createTreeView / registerTreeDataProvider registrations by view id (the shell's sidebar draws them). */
     treeViews(): ReadonlyMap<string, TreeViewRecord>;
     customEditors(): ReadonlyMap<string, { provider: unknown; options: unknown }>;
+    /**
+     * Opens (or reveals) a file with a custom editor of its own (window.registerCustomEditorProvider — a file opened on its
+     * own, spec 20261217-1248-desktop-standalone-files) — viewType default: the contributed editor whose filenamePattern
+     * matches. Resolves with the panel, or undefined.
+     */
+    openCustomEditor(target: Uri | string, viewType?: string, options?: { preserveFocus?: boolean }): Promise<ShimWebviewPanel | undefined>;
+    /** The contributed + registered custom editor for a file (among `only` when given). */
+    customEditorViewTypeFor(fsPath: string, only?: readonly string[]): string | undefined;
+    /** The open custom editors (and whether their document has unsaved edits). */
+    customEditorPanels(): Array<{ viewType: string; uri: Uri; panel: ShimWebviewPanel; dirty: boolean }>;
+    /** A custom editor opened or closed, or its document became dirty / clean. */
+    readonly onDidChangeCustomEditors: Event<void>;
     contextKeys(): ReadonlyMap<string, unknown>;
     /** The user settings file currently has syntax errors (its last good values are used). */
     settingsError(): string | undefined;
@@ -200,6 +215,29 @@ export function createVscodeShim(options: ShimOptions): VscodeShim {
         return undefined;
     };
 
+    const windowPanelServices: PanelServices = {
+        host: host.webviewHost,
+        log,
+        implicitResourceRoots,
+        appAssetRoots: appAssetRoots(extensionRoot),
+        claimRequestedNotesFolder,
+        onCreated: (p) => {
+            livePanels.add(p);
+            onDidCreateWebviewPanel.fire(p);
+        },
+        onRevealed: (p) => {
+            // the folder was open already: its request is answered by this reveal
+            const folder = p.notesFolder();
+            if (folder) {
+                forgetRequests((r) => r.folder === path.resolve(folder));
+            }
+            onDidRevealWebviewPanel.fire(p);
+        },
+        onDisposed: (p) => {
+            livePanels.delete(p);
+            onDidDisposeWebviewPanel.fire(p);
+        },
+    };
     const { windowNs, treeViews, customEditors } = createWindowNamespace({
         ui: host.ui,
         log,
@@ -207,33 +245,29 @@ export function createVscodeShim(options: ShimOptions): VscodeShim {
         onDidChangeTreeViews,
         onDidChangeTreeView,
         contributedViewNames: readContributedViewNames(path.join(extensionRoot, 'package.json')),
-        panelServices: {
-            host: host.webviewHost,
-            log,
-            implicitResourceRoots,
-            appAssetRoots: appAssetRoots(extensionRoot),
-            claimRequestedNotesFolder,
-            onCreated: (p) => {
-                livePanels.add(p);
-                onDidCreateWebviewPanel.fire(p);
-            },
-            onRevealed: (p) => {
-                // the folder was open already: its request is answered by this reveal
-                const folder = p.notesFolder();
-                if (folder) {
-                    forgetRequests((r) => r.folder === path.resolve(folder));
-                }
-                onDidRevealWebviewPanel.fire(p);
-            },
-            onDisposed: (p) => {
-                livePanels.delete(p);
-                onDidDisposeWebviewPanel.fire(p);
-            },
-        },
+        panelServices: windowPanelServices,
     });
     showError = (m) => {
         void windowNs.showErrorMessage(m);
     };
+
+    // custom editors as editors of their own — a file opened on its own (custom-editor.ts, spec 20261217-1248)
+    let packageJson: unknown;
+    try {
+        packageJson = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'package.json'), 'utf8'));
+    } catch {
+        packageJson = undefined;
+    }
+    const customEditorService = new CustomEditorService({
+        log,
+        documents,
+        panelServices: windowPanelServices,
+        registrations: customEditors,
+        contributions: readCustomEditorContributions(packageJson),
+        // D2: an auto save that cannot write — told once per run of failures; the edits stay (the sidebar's ●, closing asks)
+        reportSaveFailure: (fsPath, reason) =>
+            showError(`Failed to save '${path.basename(fsPath)}': ${reason}. Your changes are kept in the editor and saved once the file can be written.`),
+    });
 
     const commands = new CommandRegistry({
         log,
@@ -295,7 +329,8 @@ export function createVscodeShim(options: ShimOptions): VscodeShim {
         getWorkspaceFolder: (_uri: Uri) => undefined,
         asRelativePath: (pathOrUri: string | Uri) => (typeof pathOrUri === 'string' ? pathOrUri : pathOrUri.fsPath),
         updateWorkspaceFolders: () => false,
-        findFiles: async () => [] as Uri[],
+        // a bounded walk under a RelativePattern's base (find-files.ts) — the md editor's link search
+        findFiles: (include: unknown, exclude?: unknown, maxResults?: number, token?: { isCancellationRequested?: boolean }) => findFiles(include, exclude, maxResults, token),
         registerTextDocumentContentProvider: () => new Disposable(() => undefined),
         registerFileSystemProvider: () => new Disposable(() => undefined),
         registerTaskProvider: () => new Disposable(() => undefined),
@@ -450,6 +485,10 @@ export function createVscodeShim(options: ShimOptions): VscodeShim {
         panels: () => Array.from(livePanels),
         treeViews: () => treeViews,
         customEditors: () => customEditors,
+        openCustomEditor: (target, viewType, opts) => customEditorService.openEditor(target, viewType, opts),
+        customEditorViewTypeFor: (fsPath, only) => customEditorService.viewTypeFor(fsPath, only),
+        customEditorPanels: () => customEditorService.editors().map(({ viewType, uri, panel, dirty }) => ({ viewType, uri, panel, dirty })),
+        onDidChangeCustomEditors: customEditorService.onDidChangeEditors.event,
         contextKeys: () => commands.contextKeys,
         settingsError: () => configuration.settingsError,
         openNotesFolder: (folderPath: string, timeoutMs = 20000) => {
@@ -501,6 +540,7 @@ export function createVscodeShim(options: ShimOptions): VscodeShim {
             }
         },
         dispose: () => {
+            customEditorService.dispose();
             watchers.dispose();
             configuration.dispose();
             documents.dispose();

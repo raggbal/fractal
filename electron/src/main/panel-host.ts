@@ -38,7 +38,7 @@ import {
 import * as fs from 'fs';
 import { Readable } from 'stream';
 import { contentTypeFor, resolveResourceRequest, webviewResourcePath } from '../vscode-shim/resource-resolver';
-import type { PanelBinding, PanelController, PanelInit, ShimLogger, WebviewHostAdapter } from '../vscode-shim/adapters';
+import type { PanelBinding, PanelController, PanelInit, SaveResult, ShimLogger, WebviewHostAdapter } from '../vscode-shim/adapters';
 import { PANEL_CH, PANEL_SCHEME } from './ipc';
 import { GUARDED_URL_PATTERNS, mayLoadInPanelSession, WEBVIEW_RESOURCE_BASE_HOST } from './request-guard';
 import { surfaceColors } from './theme';
@@ -239,6 +239,8 @@ export class PanelView {
     readonly binding: PanelBinding;
     /** The note folder of a Notes panel (fixed at creation). */
     readonly notesFolder: string | undefined;
+    /** The file of a custom editor panel — a file opened on its own (spec 20261217-1248-desktop-standalone-files) */
+    readonly customEditor: { readonly viewType: string; readonly fsPath: string } | undefined;
     /** The window that holds the view (undefined while closing / moving). */
     container: PanelContainer | undefined;
     lastFocusedAt = 0;
@@ -262,6 +264,7 @@ export class PanelView {
         this.viewType = init.viewType;
         this.controller = init.controller;
         this.notesFolder = init.notesFolder;
+        this.customEditor = init.customEditor;
         this._title = init.title;
         this.host = init.panelId.toLowerCase().replace(/[^a-z0-9-]/g, '-');
         this.origin = `${PANEL_SCHEME}://${this.host}`;
@@ -436,6 +439,22 @@ export class PanelView {
         });
     }
 
+    /**
+     * Before a file of its own closes (spec 20261217-1248 D2 — file-close.ts): the page's pending edits now, then the file
+     * once the provider's own pending edits have landed; why it could not be written otherwise. Other panels: ok.
+     */
+    async saveForClose(overwrite = false): Promise<SaveResult> {
+        const file = this.controller.customEditor;
+        if (!file || this.controller.disposed) {
+            return { ok: true };
+        }
+        if (!this.isClosingOrGone && !this.rendererGone) {
+            await this.flushRenderer('save');
+            await this.controller.drainMessageHandlers(DRAIN_TIMEOUT_MS);
+        }
+        return file.saveWhenSettled({ overwrite });
+    }
+
     /** File > Save: the page's pending edits now, then the extension's own 'save' (flushes its debounce). */
     async saveNow(): Promise<boolean> {
         if (this.isClosingOrGone || this.controller.disposed) {
@@ -447,6 +466,10 @@ export class PanelView {
             // the same message the md editor's host.save() posts: NotesFileManager.flushSave()
             this.controller.receiveMessage({ type: 'save' });
             await this.controller.drainMessageHandlers(DRAIN_TIMEOUT_MS);
+        }
+        // a file opened on its own (custom editor): its document, once the provider's pending edits have landed
+        if (this.controller.customEditor && !this.controller.disposed) {
+            return (await this.controller.customEditor.saveWhenSettled()).ok && ok;
         }
         return ok;
     }
@@ -480,6 +503,14 @@ export class PanelView {
                 log.warn(`[panel ${this.panelId}] the page did not confirm its flush in time; closing anyway`);
             }
             await this.controller.drainMessageHandlers(DRAIN_TIMEOUT_MS);
+            // a file opened on its own is saved before it closes (the shell asked first when it could not be — D2;
+            // "close without saving" skips this)
+            if (this.controller.customEditor) {
+                const saved = await this.controller.customEditor.saveWhenSettled();
+                if (!saved.ok) {
+                    log.warn(`[panel ${this.panelId}] ${this.controller.customEditor.fsPath} could not be saved before closing: ${saved.reason}`);
+                }
+            }
         }
         await this.unloadContents();
         if (!this.controller.disposed) {

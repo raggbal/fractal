@@ -12,6 +12,8 @@ interface OutlinerConfig {
     documentBaseUri?: string;
     imageMaxWidth?: number;
     showOpenInTextEditor?: boolean;
+    /** The host has a chat for Cmd+L in the side panel md (host-capabilities.ts — spec 20261217-1248 D7). */
+    hostChat?: boolean;
 }
 
 /**
@@ -220,7 +222,7 @@ export function getOutlinerWebviewContent(
     const sidePanelHtml = generateSidePanelHtml(msg);
 
     return `<!DOCTYPE html>
-<html lang="en" data-theme="${config.theme}" data-fr-theme="${config.theme}" data-toolbar-mode="${config.toolbarMode || 'full'}" data-show-open-in-text-editor="${String(config.showOpenInTextEditor ?? true)}">
+<html lang="en" data-theme="${config.theme}" data-fr-theme="${config.theme}" data-toolbar-mode="${config.toolbarMode || 'full'}" data-show-open-in-text-editor="${String(config.showOpenInTextEditor ?? true)}" data-host-chat="${String(config.hostChat ?? true)}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">

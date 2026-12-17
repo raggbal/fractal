@@ -6,6 +6,8 @@
  *     link the page was given (runAction(token)), open an item's / a header's native menu, close a
  *     note's view (closeNote(handle)) — by handle / token only: the main process maps them to what
  *     package.json declares and refuses anything else
+ *   - the files opened on their own in this window (Open Files — spec 20261217-1248 D1): show / close / right-click one
+ *     by the handle the model gave (main resolves it to a file this window holds)
  *   - the sidebar's own UI state (collapsed, width, which sections are expanded)
  *   - progress cards while the window shows no note (onProgress) and their Cancel (cancelProgress(id) —
  *     only the id of a card main sent)
@@ -21,6 +23,9 @@ const CH = {
     itemMenu: 'fractal-sidebar:item-menu',
     titleMenu: 'fractal-sidebar:title-menu',
     closeNote: 'fractal-sidebar:close-note',
+    showFile: 'fractal-sidebar:show-file',
+    closeFile: 'fractal-sidebar:close-file',
+    fileMenu: 'fractal-sidebar:file-menu',
     setCollapsed: 'fractal-sidebar:set-collapsed',
     setWidth: 'fractal-sidebar:set-width',
     setSection: 'fractal-sidebar:set-section',
@@ -57,6 +62,9 @@ contextBridge.exposeInMainWorld('fractalSidebar', {
     showItemMenu: (handle: string): void => ipcRenderer.send(CH.itemMenu, String(handle)),
     showTitleMenu: (viewId: string): void => ipcRenderer.send(CH.titleMenu, String(viewId)),
     closeNote: (handle: string): void => ipcRenderer.send(CH.closeNote, String(handle)),
+    showFile: (handle: string): void => ipcRenderer.send(CH.showFile, String(handle)),
+    closeFile: (handle: string): void => ipcRenderer.send(CH.closeFile, String(handle)),
+    showFileMenu: (handle: string): void => ipcRenderer.send(CH.fileMenu, String(handle)),
     setCollapsed: (collapsed: boolean): void => ipcRenderer.send(CH.setCollapsed, collapsed === true),
     setWidth: (width: number, done: boolean): void => ipcRenderer.send(CH.setWidth, Number(width), done === true),
     setSectionExpanded: (viewId: string, expanded: boolean): void => ipcRenderer.send(CH.setSection, String(viewId), expanded === true),

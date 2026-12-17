@@ -17,13 +17,15 @@
  *                                                   E2E build only; the release build removes them)
  *   FRACTAL_NO_EXTERNAL=1                           log instead of opening other apps (automated tests)
  *   FRACTAL_LANG=<lang>                             the extension's display language (default: the OS locale)
+ *   <file>.md | .markdown | .out | .canvas          open these files (on their own, or in their note — spec
+ *                                                   20261217-1248-desktop-standalone-files; also from a second launch)
  */
 import { app, dialog, protocol } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { DesktopShell } from './desktop-shell';
 import { PANEL_SCHEME, UI_SCHEME } from './ipc';
-import { argValue, resolveLaunchOptions } from './launch-options';
+import { argValue, fileArgs, resolveLaunchOptions } from './launch-options';
 
 /** The E2E build (electron-builder.e2e.config.js) marks its packaged package.json (inside app.asar). */
 function isTestBuild(): boolean {
@@ -45,6 +47,8 @@ const launch = resolveLaunchOptions({
     resourcesPath: process.resourcesPath,
     mainDir: __dirname,
     hasChromiumSwitch: (name) => app.commandLine.hasSwitch(name),
+    defaultApp: !!process.defaultApp,
+    cwd: process.cwd(),
 });
 // the release build opens no DevTools protocol endpoint (spec 20261106-1312 D4b): Chromium starts it
 // after this script has run, from the switches still on its command line
@@ -76,6 +80,8 @@ function run(): void {
     if (launch.openNote) {
         requested.push(launch.openNote);
     }
+    // files named on the command line: opened like Finder's "Open With" (desktop-shell openRequested / start)
+    requested.push(...launch.openFiles);
 
     // log and keep running (Electron's default is a blocking error dialog)
     process.on('uncaughtException', (err) => {
@@ -86,7 +92,8 @@ function run(): void {
     });
 
     // macOS: a folder dropped on the dock icon / "Open With" (before and after 'ready').
-    // A note's .out / .md / .canvas opens that note and the item in it (desktop-shell openRequested)
+    // A note's .out / .md / .canvas opens that note and the item in it; any other .md / .out / .canvas opens on its own in
+    // the window last used (desktop-shell openRequested — spec 20261217-1248 D5 / D6)
     app.on('open-file', (e, p) => {
         e.preventDefault();
         if (desktop) {
@@ -97,7 +104,7 @@ function run(): void {
     });
     app.on('second-instance', (_e, argv, workingDirectory) => {
         const note = argValue(argv, 'fractal-open-note');
-        void desktop?.openRequested(note ? [path.resolve(workingDirectory, note)] : []);
+        void desktop?.openRequested([...(note ? [path.resolve(workingDirectory, note)] : []), ...fileArgs(argv, workingDirectory, !!process.defaultApp)]);
     });
     app.on('window-all-closed', () => {
         // macOS: stay in the dock (the menu and the dock icon reopen a note); elsewhere quit

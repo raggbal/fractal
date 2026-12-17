@@ -1187,12 +1187,15 @@ test.describe('electron desktop shell — development / test switches', () => {
             hasChromiumSwitch: (name: string) => debugging.has(name),
         };
         const bundled = '/Applications/Fractal.app/Contents/Resources/ext';
+        // openFiles: the .md / .out / .canvas named on the command line (spec 20261217-1248-desktop-standalone-files AC-1 —
+        // none here; desktop-standalone-files.spec.ts DSF-AC-1 reads them)
         // the release build: only the note to open is taken; the DevTools protocol switches are removed (spec 20261106-1312 D4b)
         expect(resolveLaunchOptions({ ...base, ...hostile, isPackaged: true, testBuild: false })).toEqual({
             extensionRoot: bundled,
             userData: undefined,
             devProfile: false,
             openNote: '/notes/n1',
+            openFiles: [],
             removeSwitches: ['remote-debugging-port', 'remote-debugging-pipe'],
             ignored: ['FRACTAL_EXTENSION_ROOT', '--fractal-user-data', 'FRACTAL_USER_DATA', '--remote-debugging-port', '--remote-debugging-pipe'],
         });
@@ -1208,6 +1211,7 @@ test.describe('electron desktop shell — development / test switches', () => {
             userData: '/tmp/other-profile',
             devProfile: false,
             openNote: '/notes/n1',
+            openFiles: [],
             removeSwitches: [],
             ignored: ['FRACTAL_EXTENSION_ROOT'],
         });
@@ -1218,6 +1222,7 @@ test.describe('electron desktop shell — development / test switches', () => {
             userData: '/tmp/other-profile',
             devProfile: false,
             openNote: '/notes/n1',
+            openFiles: [],
             removeSwitches: [],
             ignored: [],
         });
@@ -1227,6 +1232,7 @@ test.describe('electron desktop shell — development / test switches', () => {
             userData: undefined,
             devProfile: true,
             openNote: undefined,
+            openFiles: [],
             removeSwitches: [],
             ignored: [],
         });
@@ -1235,6 +1241,7 @@ test.describe('electron desktop shell — development / test switches', () => {
             userData: undefined,
             devProfile: false,
             openNote: undefined,
+            openFiles: [],
             removeSwitches: [],
             ignored: [],
         });

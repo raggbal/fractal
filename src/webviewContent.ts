@@ -25,6 +25,11 @@ interface EditorConfig {
     isOutlinerPage?: boolean;
     showTranslateButtons?: boolean;
     showOpenInTextEditor?: boolean;
+    /**
+     * The host has a chat to send the selected lines to (Cmd+L — VS Code's text editor selection). False in the desktop app
+     * (host-capabilities.ts — spec 20261217-1248-desktop-standalone-files D7): the page leaves Cmd+L alone.
+     */
+    hostChat?: boolean;
     imageMaxWidth?: number;
 }
 
@@ -64,6 +69,7 @@ export function getWebviewContent(
         isOutlinerPage: config?.isOutlinerPage ?? false,
         showTranslateButtons: config?.showTranslateButtons ?? false,
         showOpenInTextEditor: config?.showOpenInTextEditor ?? true,
+        hostChat: config?.hostChat ?? true,
         imageMaxWidth: typeof config?.imageMaxWidth === 'number' && config!.imageMaxWidth >= 100
             ? config!.imageMaxWidth : 600
     };
@@ -160,7 +166,7 @@ export function getWebviewContent(
         .replace('__CONTENT__', `'${base64Content}'`);
 
     return `<!DOCTYPE html>
-<html lang="en" data-theme="${safeConfig.theme}" data-fr-theme="${safeConfig.theme}" data-toolbar-mode="${safeConfig.toolbarMode}" data-show-translate-buttons="${String(safeConfig.showTranslateButtons)}" data-show-open-in-text-editor="${String(safeConfig.showOpenInTextEditor ?? true)}">
+<html lang="en" data-theme="${safeConfig.theme}" data-fr-theme="${safeConfig.theme}" data-toolbar-mode="${safeConfig.toolbarMode}" data-show-translate-buttons="${String(safeConfig.showTranslateButtons)}" data-show-open-in-text-editor="${String(safeConfig.showOpenInTextEditor ?? true)}" data-host-chat="${String(safeConfig.hostChat ?? true)}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">

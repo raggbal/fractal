@@ -14,6 +14,11 @@
  *   supported (resolve false).
  * - save(): writes the buffer in place when dirty (one save at a time per document) and clears
  *   isDirty unless the document changed while writing; a failing write shows an error and resolves false.
+ * - Shim-internal, for the editors of files opened on their own (custom-editor.ts — spec
+ *   20261217-1248-desktop-standalone-files D2 / D8): _saveQuietly() saves without the error message and
+ *   says why it failed (the caller asks / tells once), _diskChangedSinceSync() tells whether another app
+ *   wrote the file since this buffer read / wrote it, and revert() (registry) drops the unsaved edits
+ *   ("close without saving").
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -99,6 +104,17 @@ export interface DocumentServices {
     fireSaved(doc: ShimTextDocument): void;
 }
 
+/** A save whose failure the caller reports itself (ShimTextDocument._saveQuietly). */
+export interface SaveOutcome {
+    ok: boolean;
+    /** why it failed: the OS's words (e.g. "EACCES: permission denied, open '…'") */
+    error?: string;
+}
+
+function errorText(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+}
+
 export class ShimTextDocument {
     readonly uri: Uri;
     readonly fileName: string;
@@ -117,6 +133,8 @@ export class ShimTextDocument {
     private _saving = 0;
     /** mtime / size of the file as last read or written by this document */
     private _disk: { mtimeMs: number; size: number } | undefined;
+    /** the file's text (no BOM) as last read or written by this document — tells a touch from another app's change */
+    private _diskText: string;
 
     constructor(uri: Uri, text: string, hadBom: boolean, private readonly services: DocumentServices) {
         this.uri = uri;
@@ -124,6 +142,7 @@ export class ShimTextDocument {
         this.isUntitled = uri.scheme === 'untitled';
         this.languageId = languageIdFor(this.fileName);
         this._hadBom = hadBom;
+        this._diskText = text;
         this._eol = detectEol(text);
         this._setText(normalizeEol(text, this._eol));
     }
@@ -271,32 +290,53 @@ export class ShimTextDocument {
         if (this.isClosed) {
             return Promise.reject(new Error('Document has been closed'));
         }
-        const run = this._saveChain.then(() => this._doSave());
+        return this._queueSave(true).then((r) => r.ok);
+    }
+
+    /**
+     * Shim-internal: save like save(), but a failure is not shown \u2014 it is logged and its reason returned (the auto
+     * save of an editor tells once per run of failures, a close asks what to do \u2014 custom-editor.ts / spec
+     * 20261217-1248 D2).
+     */
+    _saveQuietly(): Promise<SaveOutcome> {
+        if (this.isClosed) {
+            return Promise.resolve({ ok: false, error: 'the document has been closed' });
+        }
+        return this._queueSave(false);
+    }
+
+    private _queueSave(report: boolean): Promise<SaveOutcome> {
+        const run = this._saveChain.then(() => this._doSave(report));
         this._saveChain = run.catch(() => undefined);
         return run;
     }
 
-    private async _doSave(): Promise<boolean> {
+    private async _doSave(report: boolean): Promise<SaveOutcome> {
         if (!this.isDirty) {
-            return true; // nothing to write (VS Code resolves true for a clean document)
+            return { ok: true }; // nothing to write (VS Code resolves true for a clean document)
         }
         if (this.uri.scheme !== 'file') {
-            return false;
+            return { ok: false, error: `a ${this.uri.scheme}: document cannot be saved` };
         }
         const versionAtSave = this.version;
-        const data = (this._hadBom ? '\uFEFF' : '') + this.getText();
+        const data = this._bytesText();
         this._saving++;
         try {
             await fs.promises.mkdir(path.dirname(this.uri.fsPath), { recursive: true });
             await fs.promises.writeFile(this.uri.fsPath, data, 'utf8');
+            this._diskText = data.charCodeAt(0) === 0xfeff ? data.slice(1) : data;
             try {
                 this._noteDiskState(await fs.promises.stat(this.uri.fsPath));
             } catch {
                 this._disk = undefined;
             }
         } catch (err) {
-            this.services.onSaveError(this, err);
-            return false;
+            if (report) {
+                this.services.onSaveError(this, err);
+            } else {
+                this.services.log.warn(`[vscode-shim] could not save ${this.fileName}:`, err);
+            }
+            return { ok: false, error: errorText(err) };
         } finally {
             this._saving--;
         }
@@ -304,7 +344,82 @@ export class ShimTextDocument {
             this.isDirty = false;
         }
         this.services.fireSaved(this);
+        return { ok: true };
+    }
+
+    /** Shim-internal: the text save() writes (the buffer, with the BOM it was read with). */
+    _bytesText(): string {
+        return (this._hadBom ? '\uFEFF' : '') + this.getText();
+    }
+
+    /**
+     * Shim-internal: another app wrote the file since this buffer read or wrote it (its mtime / size are not the ones
+     * this document last saw). A file that is gone counts as unchanged (a save writes it again, like VS Code), and so does
+     * a document that never saw the file.
+     */
+    async _diskChangedSinceSync(): Promise<boolean> {
+        if (this.uri.scheme !== 'file' || !this._disk) {
+            return false;
+        }
+        let st: fs.Stats;
+        try {
+            st = await fs.promises.stat(this.uri.fsPath);
+        } catch {
+            return false;
+        }
+        if (st.mtimeMs === this._disk.mtimeMs && st.size === this._disk.size) {
+            return false;
+        }
+        // written again with the text it had (a touch, a sync tool): not a change
+        try {
+            const bytes = await fs.promises.readFile(this.uri.fsPath);
+            const hadBom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+            if (new TextDecoder('utf-8').decode(hadBom ? bytes.subarray(3) : bytes) === this._diskText) {
+                this._noteDiskState(st);
+                return false;
+            }
+        } catch {
+            return false;
+        }
         return true;
+    }
+
+    /**
+     * Shim-internal (TextDocumentRegistry.revert): the buffer becomes the file on disk again and the document is clean
+     * (VS Code's revert \u2014 "close without saving"). Returns the content change to fire (undefined: the text was already
+     * the file's), or 'unreadable' when the file cannot be read \u2014 the buffer and its unsaved edits are then kept.
+     */
+    async _revert(): Promise<TextDocumentContentChangeEvent | undefined | 'unreadable'> {
+        if (this.uri.scheme !== 'file') {
+            return 'unreadable';
+        }
+        let bytes: Buffer;
+        let st: fs.Stats;
+        try {
+            await this._whenSaved();
+            bytes = await fs.promises.readFile(this.uri.fsPath);
+            st = await fs.promises.stat(this.uri.fsPath);
+        } catch {
+            return 'unreadable';
+        }
+        const hadBom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+        const raw = new TextDecoder('utf-8').decode(hadBom ? bytes.subarray(3) : bytes);
+        const eol = detectEol(raw);
+        const text = normalizeEol(raw, eol);
+        this._noteDiskState(st);
+        this._diskText = raw;
+        this._hadBom = hadBom;
+        this.isDirty = false;
+        const oldText = this.getText();
+        if (eol === this._eol && text === oldText) {
+            return undefined;
+        }
+        const oldEnd = this.positionAt(oldText.length);
+        const range = new Range(0, 0, oldEnd.line, oldEnd.character);
+        this._eol = eol;
+        this._setText(text);
+        this.version++;
+        return { range, rangeOffset: 0, rangeLength: oldText.length, text };
     }
 
     /** Shim-internal: remember the file state this buffer corresponds to. */
@@ -339,6 +454,7 @@ export class ShimTextDocument {
         const eol = detectEol(raw);
         const text = normalizeEol(raw, eol);
         this._noteDiskState(st);
+        this._diskText = raw;
         this._hadBom = hadBom;
         const oldText = this.getText();
         if (eol === this._eol && text === oldText) {
@@ -587,6 +703,23 @@ export class TextDocumentRegistry {
             if (changes.length > 0) {
                 this.onDidChange.fire({ document: doc, contentChanges: changes, reason: undefined });
             }
+        }
+        return true;
+    }
+
+    /**
+     * Shim-internal ("close without saving" of a file opened on its own — custom-editor.ts): drops the document's unsaved
+     * edits, so the file opens as it is on disk next time (documents stay open for the whole session). Fires the change.
+     * False when the file cannot be read (the unsaved text is kept).
+     */
+    async revert(doc: ShimTextDocument): Promise<boolean> {
+        const change = await doc._revert();
+        if (change === 'unreadable') {
+            this.log.warn(`[vscode-shim] could not read ${doc.fileName} to drop its unsaved edits; they are kept`);
+            return false;
+        }
+        if (change) {
+            this.onDidChange.fire({ document: doc, contentChanges: [change], reason: undefined });
         }
         return true;
     }

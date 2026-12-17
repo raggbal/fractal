@@ -427,7 +427,8 @@ test.describe('desktop app (Electron) — the sidebar (spec 20261107-0431)', () 
                 // the list is empty: viewsWelcome (when fractal.hasNotesRegistry), its links as buttons
                 const welcome = sidebar.locator('.pane[data-view="notesExplorer"] .welcome');
                 await expect(welcome.locator('p')).toHaveText(['This .fractal has no notes yet. A note is a folder.']);
-                await expect(welcome.locator('.button')).toHaveText(['New Note', 'Add Existing Note Folder']);
+                // spec 20261214-0000-gdrive-sync D7 added the third link to package.json viewsWelcome (this check had not been updated)
+                await expect(welcome.locator('.button')).toHaveText(['New Note', 'Add Existing Note Folder', 'Open Note from S3 / Google Drive']);
                 // a welcome button runs its command: Add Existing Note Folder → the extension's addFolder (folder picker answered)
                 await app.evaluate(({ dialog }, answer) => {
                     (dialog as unknown as { showOpenDialog: unknown }).showOpenDialog = async () => ({ canceled: false, filePaths: [answer] });

@@ -9,7 +9,9 @@
  *   sends a command id: a click runs the TreeItem.command of an item it was given, a button / menu /
  *   welcome link runs a command package.json declares for that view (when-clause true). Handles and
  *   tokens carry the snapshot revision, so one from an older snapshot resolves to nothing.
- * decorateSidebar() adds the per-window part (open / shown note, collapsed, width, empty view).
+ * decorateSidebar() adds the per-window part (open / shown note, collapsed, width, empty view) and the window's own
+ * "Open Files" section (spec 20261217-1248-desktop-standalone-files D1 — the files it holds that were opened on their own:
+ * not a view of the extension, so switching the .fractal leaves it as it is; none = no section).
  * acceptSidebarSender() is the IPC rule: only the top frame of that window's sidebar page.
  */
 import * as path from 'path';
@@ -34,6 +36,15 @@ export const SIDEBAR_COLLAPSED_WIDTH = 28;
 export const SIDEBAR_PAGE_URL = 'fractal-ui://sidebar/index.html';
 /** The command whose TreeItem rows are notes (● / shown / Open in New Window / Close). */
 export const NOTE_OPEN_COMMAND = 'fractal.openNotesFolder';
+/** The window's own section of the files opened on their own (D1) — at the bottom; its expanded state is kept like a view's. */
+export const OPEN_FILES_SECTION = 'fractal.desktop.openFiles';
+export const OPEN_FILES_TITLE = 'Open Files';
+/** The icon of a file of its own, by its editor (sidebar-icons.ts) */
+export const OPEN_FILE_ICONS: Readonly<Record<string, string>> = {
+    'fractal.editor': 'markdown',
+    'fractal.outliner': 'list-tree',
+    'fractal.canvas': 'layout',
+};
 
 const MAX_ITEMS_PER_VIEW = 2000;
 const MAX_LABEL = 400;
@@ -86,10 +97,38 @@ export interface PageSection {
     expanded?: boolean;
 }
 
+/** A file opened on its own that this window holds (D1). */
+export interface PageFile {
+    /** opaque: the page sends it back (show / close / right-click); main resolves it to a file this window holds */
+    handle: string;
+    /** stable across models (focus restore): the file's path */
+    key: string;
+    /** the file name */
+    label: string;
+    /** the folder it is in */
+    description?: string;
+    /** the full path */
+    tooltip: string;
+    icon?: string;
+    /** edits not yet on disk (●) */
+    dirty: boolean;
+    /** the file this window shows */
+    shown: boolean;
+}
+
+export interface PageFiles {
+    viewId: string;
+    title: string;
+    expanded: boolean;
+    items: PageFile[];
+}
+
 export interface SidebarPageModel {
     rev: number;
     containerTitle: string;
     sections: PageSection[];
+    /** the files opened on their own in this window, at the bottom (D1); undefined = none (no section) */
+    files?: PageFiles;
     icons: Record<string, IconDef>;
     collapsed: boolean;
     width: number;
@@ -377,6 +416,15 @@ export async function buildSidebarSnapshot(input: SnapshotInput): Promise<Sideba
 
 // --- per window ------------------------------------------------------------------------------
 
+/** A file opened on its own that a window holds (the shell's panels → filesSection). */
+export interface OpenFileState {
+    /** resolves to the panel in this window (the shell's fileHandle) */
+    handle: string;
+    fsPath: string;
+    viewType: string;
+    dirty: boolean;
+}
+
 export interface SidebarWindowState {
     collapsed: boolean;
     width: number;
@@ -386,6 +434,12 @@ export interface SidebarWindowState {
     openNotes: ReadonlySet<string>;
     /** the note folder this window shows */
     shownNote?: string;
+    /** the window shows a panel (a note, a file of its own, another screen); undefined = it shows `shownNote` if any */
+    shownPanel?: boolean;
+    /** the files opened on their own that this window holds, in the order they were opened (D1) */
+    openFiles?: readonly OpenFileState[];
+    /** the file this window shows */
+    shownFile?: string;
     /** notes are being opened into this window */
     opening?: boolean;
     theme: 'light' | 'dark' | 'auto';
@@ -396,6 +450,34 @@ function samePath(a: string, b: string): boolean {
     return path.resolve(a) === path.resolve(b);
 }
 
+/**
+ * D1: the "Open Files" section of a window — a row per file (name, the folder it is in, ● while it has unsaved edits, the
+ * one it shows); undefined when it holds none (no section).
+ */
+export function filesSection(files: readonly OpenFileState[] | undefined, shownFile: string | undefined, expanded: boolean): PageFiles | undefined {
+    if (!files || files.length === 0) {
+        return undefined;
+    }
+    return {
+        viewId: OPEN_FILES_SECTION,
+        title: OPEN_FILES_TITLE,
+        expanded,
+        items: files.map((f) => {
+            const folder = path.basename(path.dirname(f.fsPath));
+            return {
+                handle: f.handle,
+                key: `${OPEN_FILES_SECTION}\u0000${f.fsPath}`,
+                label: clip(path.basename(f.fsPath), MAX_LABEL),
+                description: folder ? clip(folder, MAX_DESCRIPTION) : undefined,
+                tooltip: clip(f.fsPath, MAX_TOOLTIP),
+                icon: OPEN_FILE_ICONS[f.viewType],
+                dirty: !!f.dirty,
+                shown: !!shownFile && samePath(shownFile, f.fsPath),
+            };
+        }),
+    };
+}
+
 export function decorateSidebar(snapshot: SidebarSnapshot, w: SidebarWindowState): SidebarPageModel {
     const open = new Set([...w.openNotes].map((p) => path.resolve(p)));
     return {
@@ -404,7 +486,9 @@ export function decorateSidebar(snapshot: SidebarSnapshot, w: SidebarWindowState
         icons: snapshot.icons,
         collapsed: w.collapsed,
         width: clampSidebarWidth(w.width) ?? SIDEBAR_DEFAULT_WIDTH,
-        showEmpty: !w.shownNote,
+        // a file of its own (or any other panel) shown is not the empty view either (the sidebar view is only the sidebar then)
+        showEmpty: w.shownPanel === undefined ? !w.shownNote : !w.shownPanel,
+        files: filesSection(w.openFiles, w.shownFile, w.sections[OPEN_FILES_SECTION] !== false),
         opening: !!w.opening,
         theme: w.theme,
         platform: w.platform,
@@ -470,6 +554,11 @@ export class SnapshotHistory {
 /** The view ids the snapshot shows (a "…" menu / section toggle for anything else is refused). */
 export function hasSection(snapshot: SidebarSnapshot | undefined, viewId: unknown): viewId is string {
     return !!snapshot && typeof viewId === 'string' && snapshot.sections.some((s) => s.viewId === viewId);
+}
+
+/** The sections a window may fold: the snapshot's views and the window's own Open Files (D1). */
+export function isFoldableSection(snapshot: SidebarSnapshot | undefined, viewId: unknown): viewId is string {
+    return viewId === OPEN_FILES_SECTION || hasSection(snapshot, viewId);
 }
 
 export function clampSidebarWidth(v: unknown): number | undefined {

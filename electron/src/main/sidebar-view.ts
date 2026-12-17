@@ -4,7 +4,8 @@
  * a dedicated in-memory session that serves only that host.
  *
  * D4: sandbox + contextIsolation, no Node; the preload exposes the list model, handle / token based
- * calls and the sidebar's UI state only. Every IPC message is answered only for the top frame of a
+ * calls (also the window's own Open Files rows — spec 20261217-1248-desktop-standalone-files D1) and the sidebar's UI
+ * state only. Every IPC message is answered only for the top frame of a
  * window's own sidebar page (acceptSidebarSender) — anything else is dropped (and logged). The page
  * never navigates and opens nothing; its CSP allows only its own script and style (sidebar.css is the
  * extension's tokens.css + fr-base.css and the page's own CSS, one file of this origin).
@@ -40,6 +41,10 @@ export interface SidebarOwner {
     showItemMenu(handle: unknown): void;
     showTitleMenu(viewId: unknown): void;
     closeNote(handle: unknown): void;
+    /** Open Files (spec 20261217-1248 D1): a file this window holds, by the handle of its row */
+    showFile(handle: unknown): void;
+    closeFile(handle: unknown): void;
+    showFileMenu(handle: unknown): void;
     setCollapsed(collapsed: unknown): void;
     setSidebarWidth(width: unknown, done: unknown): void;
     setSectionExpanded(viewId: unknown, expanded: unknown): void;
@@ -284,6 +289,9 @@ export class SidebarService {
         ipcMain.on(SIDEBAR_CH.itemMenu, (e, handle: unknown) => this.ownerFor(e)?.showItemMenu(handle));
         ipcMain.on(SIDEBAR_CH.titleMenu, (e, viewId: unknown) => this.ownerFor(e)?.showTitleMenu(viewId));
         ipcMain.on(SIDEBAR_CH.closeNote, (e, handle: unknown) => this.ownerFor(e)?.closeNote(handle));
+        ipcMain.on(SIDEBAR_CH.showFile, (e, handle: unknown) => this.ownerFor(e)?.showFile(handle));
+        ipcMain.on(SIDEBAR_CH.closeFile, (e, handle: unknown) => this.ownerFor(e)?.closeFile(handle));
+        ipcMain.on(SIDEBAR_CH.fileMenu, (e, handle: unknown) => this.ownerFor(e)?.showFileMenu(handle));
         ipcMain.on(SIDEBAR_CH.setCollapsed, (e, collapsed: unknown) => this.ownerFor(e)?.setCollapsed(collapsed));
         ipcMain.on(SIDEBAR_CH.setWidth, (e, width: unknown, done: unknown) => this.ownerFor(e)?.setSidebarWidth(width, done));
         ipcMain.on(SIDEBAR_CH.setSection, (e, viewId: unknown, expanded: unknown) => this.ownerFor(e)?.setSectionExpanded(viewId, expanded));

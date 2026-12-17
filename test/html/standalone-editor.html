@@ -29019,8 +29019,9 @@ class EditorInstance {
             return;
         }
 
-        // Send selection to chat (Cmd+L / Ctrl+L)
-        if (isMod && keyIs('l')) {
+        // Send selection to chat (Cmd+L / Ctrl+L) — only where the host has a chat (the host's mark data-host-chat:
+        // the desktop app has none — spec 20261217-1248-desktop-standalone-files D7; the page does not tell the surface)
+        if (isMod && keyIs('l') && document.documentElement.getAttribute('data-host-chat') !== 'false') {
             var chatSel = window.getSelection();
             if (!chatSel || chatSel.isCollapsed || !chatSel.rangeCount) return;
             e.preventDefault();

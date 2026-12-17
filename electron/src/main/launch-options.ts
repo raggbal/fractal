@@ -22,7 +22,9 @@
  * The release build also turns off Electron's RunAsNode / NODE_OPTIONS / --inspect fuses
  * (package.json build.electronFuses); no fuse covers the two Chromium switches above.
  * Harmless everywhere: --fractal-open-note=<dir> | FRACTAL_OPEN_NOTE (a note to open),
- * FRACTAL_NO_EXTERNAL=1, FRACTAL_LANG.
+ * FRACTAL_NO_EXTERNAL=1, FRACTAL_LANG, and the .md / .markdown / .out / .canvas files named on the command line
+ * (openFiles — spec 20261217-1248-desktop-standalone-files AC-1: opened like Finder's "Open With" does; any local
+ * process can already ask the OS to open a file with the app).
  */
 import * as path from 'path';
 
@@ -38,6 +40,10 @@ export interface LaunchContext {
     mainDir: string;
     /** Chromium's own parse of the command line (app.commandLine.hasSwitch); absent = no switch given. */
     hasChromiumSwitch?(name: string): boolean;
+    /** process.defaultApp: an unpackaged run (`electron .`) — argv[1] is the app's folder, not a file to open */
+    defaultApp?: boolean;
+    /** the folder relative paths on the command line are relative to */
+    cwd?: string;
 }
 
 /** Chromium switches that open the app's pages to the DevTools protocol (CDP). */
@@ -52,10 +58,21 @@ export interface LaunchOptions {
     devProfile: boolean;
     /** A note folder to open at start. */
     openNote?: string;
+    /** .md / .markdown / .out / .canvas files named on the command line (absolute; existence is checked when opening). */
+    openFiles: string[];
     /** Chromium switches main.ts removes from app.commandLine before 'ready' (listed in `ignored` too). */
     removeSwitches: string[];
     /** Switches that were given but are not honored by this build (to log). */
     ignored: string[];
+}
+
+/** The files a command line names (not a switch; a .md / .markdown / .out / .canvas) — absolute, relative to `cwd`. */
+export function fileArgs(argv: readonly string[], cwd: string, defaultApp: boolean): string[] {
+    // argv[0] is the executable; an unpackaged run also has the app's folder at argv[1]
+    return argv
+        .slice(defaultApp ? 2 : 1)
+        .filter((a) => typeof a === 'string' && a !== '' && !a.startsWith('-') && /\.(md|markdown|out|canvas)$/i.test(a))
+        .map((a) => path.resolve(cwd, a));
 }
 
 export function argValue(argv: readonly string[], name: string): string | undefined {
@@ -112,6 +129,7 @@ export function resolveLaunchOptions(ctx: LaunchContext): LaunchOptions {
         userData,
         devProfile: !ctx.isPackaged && !userData,
         openNote: openNote ? path.resolve(openNote) : undefined,
+        openFiles: fileArgs(ctx.argv, ctx.cwd ?? process.cwd(), !!ctx.defaultApp),
         removeSwitches,
         ignored,
     };

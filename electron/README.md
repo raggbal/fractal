@@ -175,7 +175,15 @@ save an S3 location; two-machine use is checked by hand). Auto sync messages wai
 the note is shown in the window you work in (no message box). While that window shows no note, progress (Sync All
 Notes, with Cancel) is a card in its sidebar page instead of a toast. PDF export is the extension's own (headless Chrome / Edge `--print-to-pdf`, found on the machine);
 it worked once by hand but is not covered by the tests.
-VS Code's standalone .md / .out editors do not exist here: "open in a VS Code tab" opens the item inside its
-note when it can, else with the OS app (spec D6).
+Files on their own (spec 20261217-1248-desktop-standalone-files): a .md / .out / .canvas outside a note opens with the
+extension's own custom editor (VS Code's standalone editors, on the shim — `src/vscode-shim/custom-editor.ts`) in the
+window you work in, from File > Open File…, Finder's "Open With" (the app is an Alternate editor for the three — never the
+default app), a path on the command line, a second launch, or a link ("open in a VS Code tab"); one editor per file (an
+open one comes forward). It is listed at the bottom of that window's sidebar (Open Files: ● while unsaved, × closes,
+right-click Open in New Window / Reveal in Finder / Close — it stays when the .fractal changes). Saved about 1 s after an
+edit and on ⌘S; closing it, its window or the app saves first and asks when the file cannot be written (Save Again / Save
+As… / Close Without Saving / Cancel). File > New File makes a Markdown / Outliner / Canvas where the save panel says. A
+note's own file (an item of its outline.note, or a node's page) opens inside its note instead. The editors' keys of
+package.json (⌘. for the md source …) are in the View menu; "Open in Text Editor" and ⌘L (VS Code's chat) are not offered.
 Non-modal messages (VS Code's notifications) are toasts in the note the window you work in shows; while it shows
 none (the empty view) they are message boxes on it — never toasts in another window's note.

@@ -12,6 +12,10 @@
  * - keyboard: ↑↓ Home End move between rows, Enter / Space run, Shift+F10 / the menu key = right-click
  * - progress cards (withProgress while the window shows no note — progress-surface.ts): a spinner, the
  *   text, Cancel when cancellable, at the bottom right (the same card as a note's progress toast)
+ * - "Open Files" at the bottom (spec 20261217-1248-desktop-standalone-files D1): the files opened on their own in this
+ *   window — name, folder, ● while unsaved; on hover the ● / the empty slot is a × that closes it; click shows it (back and
+ *   forth with the notes); right-click = the native menu (Open in New Window / Reveal in Finder / Close). Only when the
+ *   window holds one; it is the window's, so switching the .fractal does not touch it
  *
  * Every string from the model is set with textContent / attributes (labels and tooltips come from the
  * user's notes). The page only holds handles / tokens; the main process decides what they run.
@@ -55,10 +59,27 @@
         welcome: PageWelcomeLine[];
         expanded?: boolean;
     }
+    interface PageFile {
+        handle: string;
+        key: string;
+        label: string;
+        description?: string;
+        tooltip: string;
+        icon?: string;
+        dirty: boolean;
+        shown: boolean;
+    }
+    interface PageFiles {
+        viewId: string;
+        title: string;
+        expanded: boolean;
+        items: PageFile[];
+    }
     interface Model {
         rev: number;
         containerTitle: string;
         sections: PageSection[];
+        files?: PageFiles;
         icons: Record<string, { paths: IconPath[] }>;
         collapsed: boolean;
         width: number;
@@ -75,6 +96,9 @@
         showItemMenu(handle: string): void;
         showTitleMenu(viewId: string): void;
         closeNote(handle: string): void;
+        showFile?(handle: string): void;
+        closeFile?(handle: string): void;
+        showFileMenu?(handle: string): void;
         setCollapsed(collapsed: boolean): void;
         setWidth(width: number, done: boolean): void;
         setSectionExpanded(viewId: string, expanded: boolean): void;
@@ -160,7 +184,7 @@
         return b;
     }
 
-    function isExpanded(s: PageSection): boolean {
+    function isExpanded(s: { viewId: string; expanded?: boolean }): boolean {
         const local = localExpanded.get(s.viewId);
         return local !== undefined ? local : s.expanded !== false;
     }
@@ -259,6 +283,119 @@
             }
         });
         return row;
+    }
+
+    // D1: a file of its own — the slot left of its icon is ● while unsaved; on hover it is the × that closes the file
+    function renderFileRow(f: PageFile): HTMLElement {
+        const row = el('div', `row file${f.shown ? ' shown' : ''}${f.dirty ? ' dirty' : ''}`);
+        row.setAttribute('role', 'treeitem');
+        row.setAttribute('aria-selected', f.shown ? 'true' : 'false');
+        row.tabIndex = -1;
+        row.dataset.handle = f.handle;
+        row.dataset.key = f.key;
+        row.dataset.file = '1';
+        row.title = f.tooltip;
+        const slot = el('span', 'dot-slot');
+        const close = el('button', 'dot file-close');
+        close.type = 'button';
+        close.tabIndex = -1;
+        close.title = f.dirty ? 'Close (unsaved changes)' : 'Close';
+        close.setAttribute('aria-label', `Close ${f.label}`);
+        const glyph = icon('circle-filled');
+        const x = icon('close');
+        if (glyph) {
+            glyph.classList.add('dot-glyph');
+            close.appendChild(glyph);
+        }
+        if (x) {
+            x.classList.add('close-glyph');
+            close.appendChild(x);
+        }
+        close.addEventListener('mousedown', (e) => e.stopPropagation());
+        close.addEventListener('click', (e) => {
+            e.stopPropagation();
+            api.closeFile?.(f.handle);
+        });
+        slot.appendChild(close);
+        row.appendChild(slot);
+        const ic = icon(f.icon);
+        const iconSlot = el('span', 'item-icon');
+        if (ic) {
+            iconSlot.appendChild(ic);
+        }
+        row.appendChild(iconSlot);
+        row.appendChild(el('span', 'label', f.label));
+        if (f.description) {
+            row.appendChild(el('span', 'description', f.description));
+        }
+        if (f.dirty) {
+            row.setAttribute('aria-description', 'unsaved changes');
+        }
+        row.appendChild(el('span', 'spacer'));
+        row.addEventListener('mousedown', () => {
+            focusKey = f.key;
+        });
+        row.addEventListener('click', () => {
+            focusKey = f.key;
+            api.showFile?.(f.handle);
+        });
+        row.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            focusKey = f.key;
+            row.focus();
+            api.showFileMenu?.(f.handle);
+        });
+        row.addEventListener('focus', () => {
+            focusKey = f.key;
+            for (const r of Array.from(root.querySelectorAll<HTMLElement>('.row'))) {
+                r.tabIndex = r === row ? 0 : -1;
+            }
+        });
+        return row;
+    }
+
+    function renderFilesSection(files: PageFiles, grow: boolean): HTMLElement {
+        const expanded = isExpanded(files);
+        const pane = el('section', `pane files${expanded ? ' expanded' : ''}${expanded ? (grow ? ' grow' : ' fit') : ''}`);
+        pane.dataset.view = files.viewId;
+        const header = el('div', 'pane-header');
+        header.tabIndex = 0;
+        header.setAttribute('role', 'button');
+        header.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        const twistie = el('span', 'twistie');
+        const chevron = icon(expanded ? 'chevron-down' : 'chevron-right');
+        if (chevron) {
+            twistie.appendChild(chevron);
+        }
+        header.appendChild(twistie);
+        header.appendChild(el('span', 'name', files.title));
+        header.appendChild(el('span', 'spacer'));
+        const toggle = () => {
+            const next = !isExpanded(files);
+            localExpanded.set(files.viewId, next);
+            api.setSectionExpanded(files.viewId, next);
+            render();
+        };
+        header.addEventListener('click', toggle);
+        header.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggle();
+            }
+        });
+        header.addEventListener('contextmenu', (e) => e.preventDefault());
+        pane.appendChild(header);
+        if (expanded) {
+            const body = el('div', 'pane-body');
+            body.setAttribute('role', 'tree');
+            body.setAttribute('aria-label', files.title);
+            for (const f of files.items) {
+                body.appendChild(renderFileRow(f));
+            }
+            pane.appendChild(body);
+        }
+        return pane;
     }
 
     function renderWelcome(s: PageSection, body: HTMLElement): void {
@@ -478,9 +615,14 @@
             aside.appendChild(top);
             const sections = el('div', 'sections');
             const expandedIds = m.sections.filter((s) => isExpanded(s)).map((s) => s.viewId);
-            const growId = expandedIds[expandedIds.length - 1];
+            // the lists keep the room; Open Files (at the bottom) takes it only when no list is open
+            const files = m.files && m.files.items.length > 0 ? m.files : undefined;
+            const growId = expandedIds[expandedIds.length - 1] ?? (files && isExpanded(files) ? files.viewId : undefined);
             for (const s of m.sections) {
                 sections.appendChild(renderSection(s, s.viewId === growId));
+            }
+            if (files) {
+                sections.appendChild(renderFilesSection(files, files.viewId === growId));
             }
             aside.appendChild(sections);
             const sash = el('div', 'sash');
@@ -533,6 +675,7 @@
             }
         };
         const handle = active.dataset.handle || '';
+        const isFile = active.dataset.file === '1';
         switch (e.key) {
             case 'ArrowDown':
                 e.preventDefault();
@@ -553,20 +696,28 @@
             case 'Enter':
             case ' ':
                 e.preventDefault();
-                if (handle) {
+                if (handle && isFile) {
+                    api.showFile?.(handle);
+                } else if (handle) {
                     api.runItem(handle);
                 }
                 break;
             case 'ContextMenu':
                 e.preventDefault();
-                if (handle) {
+                if (handle && isFile) {
+                    api.showFileMenu?.(handle);
+                } else if (handle) {
                     api.showItemMenu(handle);
                 }
                 break;
             case 'F10':
                 if (e.shiftKey && handle) {
                     e.preventDefault();
-                    api.showItemMenu(handle);
+                    if (isFile) {
+                        api.showFileMenu?.(handle);
+                    } else {
+                        api.showItemMenu(handle);
+                    }
                 }
                 break;
             default:

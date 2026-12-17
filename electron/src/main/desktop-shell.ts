@@ -10,6 +10,14 @@
  * active .fractal (~/.fractal/default.fractal on the first run, created by the extension), else the
  * sidebar's welcome content. Quit in VS Code's order: every window closes every note it holds (each
  * flushed) → extension deactivate → state flush.
+ *
+ * Files on their own (spec 20261217-1248-desktop-standalone-files): a .md / .out / .canvas outside a note — from File >
+ * Open File…, Finder (open-file), the command line or a second launch, all through open-request.ts — opens in the window
+ * the user works in with the extension's custom editor (D1 / D6; one editor per file — an open one comes forward), listed
+ * at the bottom of that window's sidebar (Open Files: ● unsaved, × close, right-click Open in New Window / Reveal in
+ * Finder / Close). A note's own file opens in its note (D5). Saved about 1 s after an edit and on Cmd+S; its ×, Close
+ * File, closing its window and quitting save it first and ask when it cannot be written (D2 — file-close.ts). File > New
+ * File makes one where the save panel says (D4). The extension's keys for the editor shown are in the View menu (D7).
  */
 import { app, BaseWindow, clipboard, dialog, Menu, nativeTheme, safeStorage, shell, type MenuItemConstructorOptions } from 'electron';
 import * as fs from 'fs';
@@ -21,8 +29,12 @@ import type { ShimWebviewPanel } from '../vscode-shim/webview';
 import { AppStateStore, notesToReopen } from './app-state';
 import { AppWindow, WindowManager, type AppWindowDelegate, type SidebarUiState } from './app-window';
 import { createFileLogger, type FileLogger } from './log';
-import { buildMenu, type ListMenuEntry, type MenuActions, type NoteMenuEntry, type OpenNoteMenuEntry } from './menu';
-import { createOpener, noteItemForFile } from './opener';
+import { APP_MENU_ACCELERATORS, buildMenu, type ListMenuEntry, type MenuActions, type NoteMenuEntry, type OpenNoteMenuEntry } from './menu';
+import { createOpener, standaloneEditorChooser } from './opener';
+import { openPaths } from './open-request';
+import { createFileOnItsOwn, NEW_FILE_KINDS, type NewFileKind } from './new-file';
+import { settleUnsavedBeforeClose, UNSAVED_CHOICES, unsavedCloseMessage, writeTextCopy, type UnsavedChoice } from './file-close';
+import { canonicalAccelerator, editorKeyContext, editorKeysFor, readEditorKeybindings, type EditorKeybinding } from './keybindings';
 import { PanelHost, type PanelContainer, type PanelView } from './panel-host';
 import { PromptService } from './prompt-window';
 import { SettingsWindow, type SettingsWorkspace } from './settings-window';
@@ -31,6 +43,7 @@ import {
     buildSidebarSnapshot,
     decorateSidebar,
     hasSection,
+    isFoldableSection,
     SIDEBAR_DEFAULT_WIDTH,
     SnapshotHistory,
     type ResolvedCommand,
@@ -46,7 +59,7 @@ export interface DesktopShellOptions {
     extensionRoot: string;
     /** Electron's userData; the extension's settings / state live in <userData>/User. */
     userData: string;
-    /** Note folders asked for on the command line / by the OS (open-file). */
+    /** Note folders and files asked for on the command line / by the OS (open-file) before the start (open-request.ts). */
     requestedNotes: string[];
     /** Log instead of launching other apps (automated tests). */
     noExternal: boolean;
@@ -54,7 +67,7 @@ export interface DesktopShellOptions {
     ignoredSwitches?: readonly string[];
 }
 
-type QuitPhase = 'running' | 'closing' | 'done';
+type QuitPhase = 'running' | 'confirming' | 'closing' | 'done';
 
 /** How long an "open this note in that window" request waits for the extension to create the panel. */
 const PLACEMENT_TTL_MS = 60000;
@@ -100,6 +113,17 @@ function samePath(a: string, b: string): boolean {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** The Open Files row of a panel (opaque to the page; resolved against the files of its window — fileOf). */
+function fileHandle(p: PanelView): string {
+    return `f.${p.panelId}`;
+}
+
+/** The order panels were made in (panel-N): the Open Files rows stay in the order the files were opened. */
+function panelSeq(p: PanelView): number {
+    const m = /(\d+)$/.exec(p.panelId);
+    return m ? Number(m[1]) : 0;
+}
+
 export class DesktopShell implements AppWindowDelegate {
     readonly log: FileLogger;
     private readonly state: AppStateStore;
@@ -127,6 +151,12 @@ export class DesktopShell implements AppWindowDelegate {
     /** note folder → the window its panel goes to, while that open is under way (openInWindow) */
     private readonly placements = new Map<string, { win: AppWindow; at: number }>();
     private refusedLogged = 0;
+    /** the extension's keybindings (package.json — D7) */
+    private keybindings: EditorKeybinding[] = [];
+    /** a window whose close is waiting for its files to be saved / the user's answer (D2) */
+    private readonly closingWindows = new Map<AppWindow, Promise<void>>();
+    /** the folder of the last file opened / made on its own (the save panel of File > New File starts there) */
+    private lastFileFolder: string | undefined;
 
     constructor(private readonly o: DesktopShellOptions) {
         this.log = createFileLogger(path.join(o.userData, 'logs'));
@@ -209,7 +239,10 @@ export class DesktopShell implements AppWindowDelegate {
         if (this.o.ignoredSwitches && this.o.ignoredSwitches.length > 0) {
             this.log.warn(`[shell] ignored ${this.o.ignoredSwitches.join(', ')}: development / test switches are not honored by this build`);
         }
-        this.contributes = readSidebarContributes(this.readExtensionPackageJson(), this.readExtensionNls());
+        const pkg = this.readExtensionPackageJson();
+        const nls = this.readExtensionNls();
+        this.contributes = readSidebarContributes(pkg, nls);
+        this.keybindings = readEditorKeybindings(pkg, nls, process.platform);
         const shellAdapter: ShellAdapter = {
             openExternal: (url) => this.openExternalUrl(url),
             openPath: async (p) => {
@@ -260,7 +293,9 @@ export class DesktopShell implements AppWindowDelegate {
                 shell: shellAdapter,
                 log: this.log,
                 executeCommand: (id, ...args) => this.command(id, ...args),
-                registeredNotes: async () => (await this.noteEntries()).map((n) => n.folderPath),
+                // a .md / .out / .canvas outside a note → the extension's custom editor, on its own (D1)
+                customEditorFor: (p, viewType) => (this.ext ? standaloneEditorChooser(this.ext.controller)(p, viewType) : undefined),
+                openCustomEditor: async (p, viewType) => this.openFileOnItsOwn(p, viewType),
             }),
             workbench: (id, args) => this.workbench(id, args),
             log: this.log,
@@ -275,6 +310,8 @@ export class DesktopShell implements AppWindowDelegate {
             this.pushSidebars();
         });
         ctl.onDidChangeTreeViews(() => this.watchTrees());
+        // D1 / D2: a file of its own opened / closed / became dirty or clean — the window's Open Files and its title
+        ctl.onDidChangeCustomEditors(() => this.onFilesChanged());
         ctl.onDidChangeTreeView(() => this.scheduleSidebar());
         ctl.onDidChangeContextKeys(() => this.scheduleSidebar());
         const ws = this.ext.api.workspace as { onDidChangeConfiguration?: (l: (e: { affectsConfiguration(s: string): boolean }) => void) => unknown };
@@ -291,7 +328,19 @@ export class DesktopShell implements AppWindowDelegate {
         this.setAboutPanel();
         this.refreshMenu();
         this.started = true;
-        await this.openStartupNotes(this.o.requestedNotes);
+        // asked for at the start (the command line, Finder's open-file before 'ready'): the note folders as the start's notes,
+        // then everything else where it goes (open-request.ts) — a file shown in the first window (D6; the last notes still
+        // open, so the session is kept)
+        const asked = this.o.requestedNotes.splice(0);
+        await this.openStartupNotes(asked.filter(isDir));
+        const rest = asked.filter((p) => !isDir(p));
+        if (rest.length > 0) {
+            const first = this.windows.all()[0];
+            if (first) {
+                this.windows.noteFocused(first);
+            }
+            await this.openPathsHere(rest);
+        }
     }
 
     private readExtensionPackageJson(): unknown {
@@ -491,12 +540,21 @@ export class DesktopShell implements AppWindowDelegate {
             return null;
         }
         const open = new Set(this.openPanels().map((p) => p.notesFolder).filter((f): f is string => !!f));
+        const shown = w.activePanel && !w.activePanel.isClosingOrGone ? w.activePanel : undefined;
         return decorateSidebar(this.snapshots.current, {
             collapsed: w.collapsed,
             width: w.width,
             sections: w.sections,
             openNotes: open,
-            shownNote: w.activePanel?.notesFolder,
+            shownNote: shown?.notesFolder,
+            shownPanel: !!shown,
+            openFiles: this.filesOf(w).map((p) => ({
+                handle: fileHandle(p),
+                fsPath: p.customEditor!.fsPath,
+                viewType: p.customEditor!.viewType,
+                dirty: this.isPanelDirty(p),
+            })),
+            shownFile: shown?.customEditor?.fsPath,
             opening: w.opening,
             theme: this.themeSetting(),
             platform: process.platform,
@@ -504,7 +562,206 @@ export class DesktopShell implements AppWindowDelegate {
     }
 
     isSection(viewId: unknown): boolean {
-        return hasSection(this.snapshots.current, viewId);
+        return isFoldableSection(this.snapshots.current, viewId);
+    }
+
+    // --- files on their own (spec 20261217-1248-desktop-standalone-files) -----------------------
+
+    /** D1: the files opened on their own that a window holds, in the order they were opened. */
+    private filesOf(w: AppWindow): PanelView[] {
+        return w
+            .heldPanels()
+            .filter((p) => !!p.customEditor && !p.isClosingOrGone)
+            .sort((a, b) => panelSeq(a) - panelSeq(b));
+    }
+
+    /** The file of this window behind an Open Files row's handle (a made-up / stale one → undefined). */
+    private fileOf(w: AppWindow, handle: unknown): PanelView | undefined {
+        const p = typeof handle === 'string' ? this.filesOf(w).find((x) => fileHandle(x) === handle) : undefined;
+        if (!p) {
+            this.refused('file', handle);
+        }
+        return p;
+    }
+
+    isPanelDirty(p: PanelView): boolean {
+        try {
+            return !p.controller.disposed && !!p.controller.customEditor?.isDirty();
+        } catch {
+            return false;
+        }
+    }
+
+    /** A row's click: the window shows that file (and the notes stay — D1). */
+    showFile(w: AppWindow, handle: unknown): void {
+        const p = this.fileOf(w, handle);
+        if (p && !w.isDestroyed) {
+            w.showPanel(p, true);
+        }
+    }
+
+    /** A row's ×: closed — saved first, asking when it cannot be (D2). */
+    closeFile(w: AppWindow, handle: unknown): void {
+        const p = this.fileOf(w, handle);
+        if (p) {
+            void this.closeFilePanel(p);
+        }
+    }
+
+    showFileMenu(w: AppWindow, handle: unknown): void {
+        const p = this.fileOf(w, handle);
+        if (!p || w.isDestroyed) {
+            return;
+        }
+        const template: MenuItemConstructorOptions[] = [
+            { label: 'Open in New Window', click: () => this.moveFileToNewWindow(p) },
+            { label: 'Reveal in Finder', click: () => this.revealInFinder(p.customEditor!.fsPath) },
+            { type: 'separator' },
+            { label: 'Close', click: () => void this.closeFilePanel(p) },
+        ];
+        Menu.buildFromTemplate(template).popup({ window: w.win });
+    }
+
+    /** Right-click > Open in New Window: the file — page and all — moves to a new window (as a note does — D1). */
+    private moveFileToNewWindow(p: PanelView): void {
+        if (p.isClosingOrGone) {
+            return;
+        }
+        const w = this.windows.create();
+        this.panels.move(p, w);
+        this.pushSidebars();
+        this.scheduleMenu();
+    }
+
+    private revealInFinder(fsPath: string): void {
+        if (this.o.noExternal) {
+            this.log.info(`[shell] (no-external) showItemInFolder ${fsPath}`);
+            return;
+        }
+        shell.showItemInFolder(fsPath);
+    }
+
+    /** A file of its own closes once it is saved — or the user chose otherwise (D2). */
+    private async closeFilePanel(p: PanelView): Promise<void> {
+        if (p.isClosingOrGone) {
+            return;
+        }
+        if (await this.settleFilesBeforeClose([p])) {
+            await p.closeGracefully();
+        }
+    }
+
+    /**
+     * D2: before files of their own close (their ×, Close File, their window, quit) — each saved, or the user told why it
+     * could not be and asked (Save Again / Save As… / Close Without Saving / Cancel). False = Cancel: nothing closes.
+     */
+    private async settleFilesBeforeClose(files: readonly PanelView[]): Promise<boolean> {
+        for (const p of files) {
+            const file = p.controller.customEditor;
+            if (!file || p.isClosingOrGone || p.controller.disposed) {
+                continue;
+            }
+            const ok = await settleUnsavedBeforeClose({
+                save: (overwrite) => p.saveForClose(overwrite),
+                ask: (reason) => this.askUnsaved(p, reason),
+                pickSaveAsPath: () => this.pickSaveAsPath(file.fsPath),
+                writeCopy: (dest) => writeTextCopy(dest, file.textForSave()),
+                discard: () => file.discardOnClose(),
+            });
+            if (!ok) {
+                this.log.info(`[shell] kept ${file.fsPath} open: it could not be saved and the close was cancelled`);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The question of D2 — on the file's window, which shows the file first (so it is clear which one). */
+    private async askUnsaved(p: PanelView, reason: string): Promise<UnsavedChoice> {
+        const w = p.container instanceof AppWindow && p.container.alive ? p.container : undefined;
+        if (w) {
+            w.showPanel(p, true);
+        }
+        const text = unsavedCloseMessage(p.customEditor?.fsPath ?? p.title, reason);
+        const opts = {
+            type: 'warning' as const,
+            message: text.message,
+            detail: text.detail,
+            buttons: UNSAVED_CHOICES.map((c) => c.label),
+            defaultId: 0,
+            cancelId: UNSAVED_CHOICES.length - 1,
+            noLink: true,
+        };
+        const r = w && !w.isDestroyed ? await dialog.showMessageBox(w.win, opts) : await dialog.showMessageBox(opts);
+        return UNSAVED_CHOICES[r.response]?.choice ?? 'cancel';
+    }
+
+    /** Save As… of D2: the panel starts in Documents (the file's own folder may be the one that cannot be written). */
+    private async pickSaveAsPath(fsPath: string): Promise<string | undefined> {
+        const parent = this.ui.parentWindow();
+        const ext = path.extname(fsPath).slice(1) || 'md';
+        const opts = {
+            title: 'Save As',
+            message: `Save the changes of “${path.basename(fsPath)}” to another file`,
+            buttonLabel: 'Save',
+            defaultPath: path.join(app.getPath('documents'), path.basename(fsPath)),
+            filters: [{ name: path.basename(fsPath), extensions: [ext] }],
+            properties: ['createDirectory' as const, 'showOverwriteConfirmation' as const],
+        };
+        const r = parent ? await dialog.showSaveDialog(parent, opts) : await dialog.showSaveDialog(opts);
+        return r.canceled || !r.filePath ? undefined : r.filePath;
+    }
+
+    /** D1 / D6: a file on its own — in the window the user works in (an open one comes forward). */
+    private async openFileOnItsOwn(file: string, viewType?: string): Promise<boolean> {
+        const ctl = this.ext?.controller;
+        const vt = ctl ? standaloneEditorChooser(ctl)(file, viewType) : undefined;
+        if (!ctl || !vt) {
+            return false;
+        }
+        const panel = await ctl.openCustomEditor(file, vt);
+        if (panel) {
+            this.lastFileFolder = path.dirname(file);
+        }
+        return !!panel;
+    }
+
+    /** Every way in (File > Open File…, the OS, the command line, a second launch) opens paths this way (AC-1). */
+    private openPathsHere(paths: readonly string[]): Promise<{ opened: number; other: string[] }> {
+        return openPaths(paths, {
+            openNote: async (dir) => {
+                await this.ext?.controller.openNotesFolder(dir);
+            },
+            // D5: the note — wherever it is listed (or not) — then the file in it
+            openNoteFile: async (noteDir, link) => {
+                await this.command('fractal.navigateInAppLink', link, this.registeredSpelling(noteDir));
+            },
+            openFile: (file) => this.openFileOnItsOwn(file),
+            log: this.log,
+        });
+    }
+
+    /** A note folder as the lists spell it, when it is one of them (the extension keys its open notes by that string). */
+    private registeredSpelling(dir: string): string {
+        const open = this.panelForFolder(dir)?.notesFolder;
+        if (open) {
+            return open;
+        }
+        try {
+            const lists = (this.ext?.controller.treeViews().get('notesExplorer')?.provider as { getAllFolders?: () => unknown } | undefined)?.getAllFolders?.();
+            const hit = Array.isArray(lists) ? lists.find((f): f is string => typeof f === 'string' && samePath(f, dir)) : undefined;
+            return hit ?? dir;
+        } catch {
+            return dir;
+        }
+    }
+
+    /** D1 / D2: a file opened / closed / its unsaved state — the sidebars and the title bar of the window showing it. */
+    private onFilesChanged(): void {
+        for (const w of this.windows.all()) {
+            w.updateTitle();
+        }
+        this.pushSidebars();
     }
 
     /** Click on a row: the TreeItem.command of an item this snapshot gave the page (D4). */
@@ -641,11 +898,23 @@ export class DesktopShell implements AppWindowDelegate {
         this.scheduleMenu();
     }
 
-    private async closeWindow(w: AppWindow): Promise<void> {
-        await w.closeGracefully();
-        await this.ext?.controller.flush();
-        this.scheduleMenu();
-        this.pushSidebars();
+    /** The window with every note and file it holds — its files saved first, asking when one cannot be (D2). */
+    private closeWindow(w: AppWindow): Promise<void> {
+        const pending = this.closingWindows.get(w);
+        if (pending) {
+            return pending; // the red button again while the window still waits for its files
+        }
+        const run = (async () => {
+            if (!(await this.settleFilesBeforeClose(this.filesOf(w)))) {
+                return; // Cancel: the window stays
+            }
+            await w.closeGracefully();
+            await this.ext?.controller.flush();
+            this.scheduleMenu();
+            this.pushSidebars();
+        })().finally(() => this.closingWindows.delete(w));
+        this.closingWindows.set(w, run);
+        return run;
     }
 
     /** Runs a command for a window's sidebar: the notes it opens go to that window (it is the one the user works in). */
@@ -822,7 +1091,7 @@ export class DesktopShell implements AppWindowDelegate {
         const opts = {
             type: 'warning' as const,
             message: 'This note stopped unexpectedly.',
-            detail: `${folder ?? p.panelId} (${reason}). What was already saved is on disk; reopen the note to continue.`,
+            detail: `${folder ?? p.customEditor?.fsPath ?? p.panelId} (${reason}). What was already saved is on disk; reopen the note to continue.`,
             buttons: ['Reopen', 'Close'],
             defaultId: 0,
             cancelId: 1,
@@ -830,6 +1099,14 @@ export class DesktopShell implements AppWindowDelegate {
         };
         const r = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts);
         await p.closeGracefully();
+        // a file opened on its own comes back (its document kept what the page had sent)
+        if (r.response === 0 && p.customEditor) {
+            if (container?.alive) {
+                this.windows.noteFocused(container);
+            }
+            await this.ext?.controller.openCustomEditor(p.customEditor.fsPath, p.customEditor.viewType);
+            return;
+        }
         if (r.response === 0 && folder) {
             if (container?.alive) {
                 await this.openInWindow(folder, container);
@@ -934,8 +1211,17 @@ export class DesktopShell implements AppWindowDelegate {
         void (async () => {
             const [notes, lists] = await Promise.all([this.noteEntries(), this.listEntries()]);
             const current = this.windows.current();
-            const hasPanel = !!current?.activePanel && !current.activePanel.isClosingOrGone;
-            const model = { notes, lists, hasPanel, hasWindow: this.windows.all().length > 0, openNotes: this.openNoteMenuEntries() };
+            const shown = current?.activePanel && !current.activePanel.isClosingOrGone ? current.activePanel : undefined;
+            const hasPanel = !!shown;
+            const model = {
+                notes,
+                lists,
+                hasPanel,
+                hasWindow: this.windows.all().length > 0,
+                openNotes: this.openNoteMenuEntries(),
+                shownKind: shown ? (shown.customEditor ? ('file' as const) : shown.notesFolder ? ('note' as const) : ('other' as const)) : undefined,
+                editorKeys: this.editorKeys(shown),
+            };
             Menu.setApplicationMenu(buildMenu(model, this.menuActions()));
         })().catch((err) => this.log.warn('[shell] menu update failed:', err));
     }
@@ -964,6 +1250,20 @@ export class DesktopShell implements AppWindowDelegate {
         }
     }
 
+    /** D7: the extension's keys for the panel shown (keybindings.ts — package.json, minus what the app menu has). */
+    private editorKeys(shown: PanelView | undefined): Array<{ label: string; accelerator: string; run(): void }> {
+        if (!shown) {
+            return [];
+        }
+        const taken = new Set(APP_MENU_ACCELERATORS.map((a) => canonicalAccelerator(a, process.platform)));
+        const ctx = editorKeyContext({ viewType: shown.customEditor?.viewType ?? shown.viewType, customEditor: !!shown.customEditor });
+        return editorKeysFor(this.keybindings, ctx, taken, process.platform).map((k) => ({
+            label: k.title,
+            accelerator: k.accelerator,
+            run: () => void this.command(k.command),
+        }));
+    }
+
     private menuActions(): MenuActions {
         const current = () => this.panels.current();
         return {
@@ -974,6 +1274,8 @@ export class DesktopShell implements AppWindowDelegate {
             openNoteFromRemote: () => void this.command('fractal.openNoteFromRemote'),
             // spec 20261214-1335-sync-global-defaults D6: すべて同期（拡張機能のコマンド — Notes に出ている一覧のノートを順に。左の一覧の見出しにも出る）
             syncAllNotes: () => void this.command('fractal.syncAllNotes'),
+            openFile: () => void this.openFileDialog(),
+            newFile: (kind) => void this.newFile(kind),
             openNote: (folder) => void this.command('fractal.openNotesFolder', folder),
             activateList: (file) => void this.command('fractal.activateNotesRegistry', file),
             addExistingList: () => void this.command('fractal.openNotesRegistry'),
@@ -981,19 +1283,17 @@ export class DesktopShell implements AppWindowDelegate {
             removeList: () => void this.command('fractal.removeNotesRegistry'),
             save: () => {
                 const p = current();
-                if (p) {
+                if (p?.customEditor) {
+                    void this.saveFileNow(p);
+                } else if (p) {
                     void p.saveNow().then(() => this.ext?.controller.flush());
                 }
             },
             revealNote: () => {
                 const p = current();
-                const folder = p?.notesFolder;
-                if (folder) {
-                    if (this.o.noExternal) {
-                        this.log.info(`[shell] (no-external) showItemInFolder ${folder}`);
-                    } else {
-                        shell.showItemInFolder(folder);
-                    }
+                const target = p?.notesFolder ?? p?.customEditor?.fsPath;
+                if (target) {
+                    this.revealInFinder(target);
                 }
             },
             closeNote: () => {
@@ -1007,7 +1307,9 @@ export class DesktopShell implements AppWindowDelegate {
                     return;
                 }
                 const shown = key.app.activePanel;
-                if (shown && !shown.isClosingOrGone) {
+                if (shown && !shown.isClosingOrGone && shown.customEditor) {
+                    void this.closeFilePanel(shown); // D2: saved first, asking when it cannot be
+                } else if (shown && !shown.isClosingOrGone) {
                     void shown.closeGracefully();
                 } else {
                     void this.closeWindow(key.app);
@@ -1059,7 +1361,16 @@ export class DesktopShell implements AppWindowDelegate {
     private async reloadNote(p: PanelView): Promise<void> {
         const folder = p.notesFolder;
         const container = p.container instanceof AppWindow ? p.container : undefined;
+        const file = p.customEditor;
         await p.closeGracefully();
+        if (file) {
+            // a file opened on its own comes back in the window it was in
+            if (container?.alive) {
+                this.windows.noteFocused(container);
+            }
+            await this.ext?.controller.openCustomEditor(file.fsPath, file.viewType);
+            return;
+        }
         if (folder) {
             if (container?.alive) {
                 await this.openInWindow(folder, container);
@@ -1087,6 +1398,82 @@ export class DesktopShell implements AppWindowDelegate {
             return;
         }
         await this.command('fractal.openNotesFolder', dir);
+    }
+
+    /**
+     * File > Open File…: a .md / .markdown / .out / .canvas. A note's own file opens in its note (D5); any other such file
+     * opens on its own with the extension's custom editor for it (D1) — open-request.ts, as from Finder.
+     */
+    async openFileDialog(): Promise<void> {
+        const parent = this.ui.parentWindow();
+        const opts = {
+            title: 'Open File',
+            buttonLabel: 'Open',
+            properties: ['openFile' as const, 'multiSelections' as const],
+            filters: [
+                { name: 'Markdown, Outliner, Canvas', extensions: ['md', 'markdown', 'out', 'canvas'] },
+                { name: 'Markdown', extensions: ['md', 'markdown'] },
+                { name: 'Outliner', extensions: ['out'] },
+                { name: 'Canvas', extensions: ['canvas'] },
+            ],
+        };
+        const r = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts);
+        if (r.canceled || r.filePaths.length === 0) {
+            return;
+        }
+        await this.openPathsHere(r.filePaths);
+    }
+
+    /** D4: File > New File > Markdown / Outliner / Canvas (new-file.ts — the save panel first; cancelled = nothing made). */
+    async newFile(kind: NewFileKind): Promise<void> {
+        const vscodeApi = this.ext?.api as { Uri: { file(p: string): unknown } } | undefined;
+        if (!vscodeApi) {
+            return;
+        }
+        try {
+            const file = await createFileOnItsOwn(kind, {
+                pickPath: async (k) => {
+                    const spec = NEW_FILE_KINDS[k];
+                    const parent = this.ui.parentWindow();
+                    const opts = {
+                        title: spec.title,
+                        message: spec.title,
+                        buttonLabel: 'Create',
+                        defaultPath: path.join(this.lastFileFolder ?? app.getPath('documents'), spec.name),
+                        filters: [spec.filter],
+                        properties: ['createDirectory' as const, 'showOverwriteConfirmation' as const],
+                    };
+                    const r = parent ? await dialog.showSaveDialog(parent, opts) : await dialog.showSaveDialog(opts);
+                    return r.canceled || !r.filePath ? undefined : r.filePath;
+                },
+                writeEmpty: (f) => fs.promises.writeFile(f, '', 'utf8'),
+                runCommand: (id, f) => this.command(id, vscodeApi.Uri.file(f)),
+                open: (f) => this.openPathsHere([f]),
+            });
+            if (file) {
+                this.lastFileFolder = path.dirname(file);
+            }
+        } catch (err) {
+            this.log.warn(`[shell] could not make a new ${kind} file:`, err);
+            void this.ui.showMessage({ severity: 'error', message: `Could not create the file: ${err instanceof Error ? err.message : String(err)}`, modal: false, items: [] });
+        }
+    }
+
+    /** File > Save on a file of its own: written now; told why when it cannot be (the edits stay — D2). */
+    private async saveFileNow(p: PanelView): Promise<void> {
+        const r = await p.saveForClose(false);
+        await this.ext?.controller.flush();
+        if (!r.ok && p.customEditor) {
+            const w = p.container instanceof AppWindow && p.container.alive && !p.container.isDestroyed ? p.container.win : undefined;
+            const opts = {
+                type: 'warning' as const,
+                message: `“${path.basename(p.customEditor.fsPath)}” could not be saved.`,
+                detail: `${r.reason ?? 'The file could not be written.'}\n\nYour changes are still in the editor.\n${p.customEditor.fsPath}`,
+                buttons: ['OK'],
+                noLink: true,
+            };
+            void (w ? dialog.showMessageBox(w, opts) : dialog.showMessageBox(opts));
+        }
     }
 
     /** Opening a folder that is not a note yet turns it into one (outline.note + a first outline): ask first. */
@@ -1179,29 +1566,19 @@ export class DesktopShell implements AppWindowDelegate {
 
     // --- app events --------------------------------------------------------------------------
 
-    /** A note folder from a second launch / the OS (dock drop, open-file). */
+    /**
+     * Paths from a second launch / the OS (a drop on the dock icon, Finder's "Open With" — open-file): a note folder, a
+     * note's own file (that note, then the file — D5), a .md / .out / .canvas on its own in the window last used (D6 — an
+     * open one comes forward). Before the start they wait for it (start() opens them).
+     */
     async openRequested(paths: string[]): Promise<void> {
-        // a note's .out / .md / .canvas ("Open With" on the file) → that note, then the item in it
-        const items = paths.filter((p) => !isDir(p)).map((p) => noteItemForFile(p)).filter((x): x is { noteDir: string; link: string } => !!x);
-        const dirs = uniqueResolved([...paths.filter(isDir), ...items.map((x) => x.noteDir)]);
         if (!this.started) {
-            this.o.requestedNotes.push(...dirs);
+            this.o.requestedNotes.push(...paths);
             return;
         }
-        if (dirs.length === 0) {
+        const r = await this.openPathsHere(uniqueResolved(paths));
+        if (r.opened === 0) {
             this.focusSomething();
-            return;
-        }
-        for (const d of dirs) {
-            await this.ext?.controller.openNotesFolder(d);
-        }
-        if (items.length) {
-            const registered = (await this.noteEntries()).map((n) => path.resolve(n.folderPath));
-            for (const it of items) {
-                if (registered.includes(path.resolve(it.noteDir))) {
-                    await this.command('fractal.navigateInAppLink', it.link);
-                }
-            }
         }
     }
 
@@ -1238,9 +1615,27 @@ export class DesktopShell implements AppWindowDelegate {
             return;
         }
         e.preventDefault();
-        if (this.quitPhase === 'closing') {
+        if (this.quitPhase !== 'running') {
             return;
         }
+        // D2: the files of their own first — one that cannot be saved asks, and Cancel keeps the app running
+        this.quitPhase = 'confirming';
+        void this.settleFilesBeforeClose(this.openPanels().filter((p) => !!p.customEditor)).then(
+            (ok) => {
+                if (!ok) {
+                    this.quitPhase = 'running';
+                    return;
+                }
+                this.runQuit();
+            },
+            (err) => {
+                this.log.error('[shell] saving the files before quitting failed:', err);
+                this.quitPhase = 'running';
+            }
+        );
+    }
+
+    private runQuit(): void {
         this.quitPhase = 'closing';
         const hardStop = setTimeout(() => {
             this.log.error('[shell] quit timed out; exiting');

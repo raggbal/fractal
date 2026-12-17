@@ -1,9 +1,12 @@
 /**
- * vscode.open / vscode.openWith (spec D6): what Notes can show opens in Notes, the rest with the OS.
+ * vscode.open / vscode.openWith (spec 20261106-1312 D6): what the app can show opens in the app, the rest with the OS.
+ * Where a local file goes is open-request.ts (the same as File > Open File… and the OS — spec
+ * 20261217-1248-desktop-standalone-files AC-1):
  * - a note folder (has outline.note), or its outline.note → that note
- * - <note>/<id>.out / <note>/<id>.md / <note>/<id>.canvas that is an item of that note's outline.note → the item inside
- *   its note (an In-App link through the extension's own fractal.navigateInAppLink when the note is in
- *   the active notes list; otherwise the note is just opened)
+ * - a .out / .md / .canvas of a note (an item of its outline.note, or the page md of a node) → that note, then the file in
+ *   it (D5 — fractal.navigateInAppLink(link, noteDir): the note need not be in the active list)
+ * - any other .md / .markdown / .out / .canvas → the extension's own custom editor for it, as an editor of its own
+ *   (vscode-shim/custom-editor.ts — D1); also vscode.openWith(uri, '<one of those viewTypes>') for such a file
  * - viewType 'default' (= "open as text"), anything else local → the OS default app
  * - http / https / mailto → the OS browser / mail client; other schemes are refused
  * Read-only: outline.note is only parsed here.
@@ -11,13 +14,41 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { OpenerAdapter, ShellAdapter, ShimLogger } from '../vscode-shim/adapters';
+import { classifyOpenPath, noteItemForFile } from './open-request';
+
+export { noteItemForFile };
 
 export interface OpenerDeps {
     shell: ShellAdapter;
     log: ShimLogger;
     executeCommand(id: string, ...args: unknown[]): Promise<unknown>;
-    /** Note folders of the active notes list (the In-App link resolver only knows registered notes). */
-    registeredNotes(): Promise<string[]>;
+    /**
+     * The custom editor (viewType) that opens this file on its own, among STANDALONE_EDITOR_VIEW_TYPES — undefined when
+     * none takes it (the file then goes to the OS app).
+     */
+    customEditorFor?(fsPath: string, viewType?: string): string | undefined;
+    /** Opens the file on its own with that custom editor (resolves false when it could not). */
+    openCustomEditor?(fsPath: string, viewType: string): Promise<boolean>;
+}
+
+/** The custom editors the desktop app opens files with (the three text editors; the file viewers stay with the OS). */
+export const STANDALONE_EDITOR_VIEW_TYPES: readonly string[] = ['fractal.editor', 'fractal.outliner', 'fractal.canvas'];
+
+/**
+ * OpenerDeps.customEditorFor over the shim controller — an explicit viewType (vscode.openWith) counts when it is one of
+ * STANDALONE_EDITOR_VIEW_TYPES, else (vscode.open) the contributed editor whose filenamePattern matches.
+ * (.md: VS Code's priority "option" — the desktop app has no text editor, so the md editor takes it.)
+ */
+export function standaloneEditorChooser(controller: {
+    customEditorViewTypeFor(fsPath: string, only?: readonly string[]): string | undefined;
+    customEditors(): ReadonlyMap<string, unknown>;
+}): (fsPath: string, viewType?: string) => string | undefined {
+    return (fsPath, viewType) => {
+        if (viewType !== undefined) {
+            return STANDALONE_EDITOR_VIEW_TYPES.includes(viewType) && controller.customEditors().has(viewType) ? viewType : undefined;
+        }
+        return controller.customEditorViewTypeFor(fsPath, STANDALONE_EDITOR_VIEW_TYPES);
+    };
 }
 
 function isDir(p: string): boolean {
@@ -28,81 +59,25 @@ function isDir(p: string): boolean {
     }
 }
 
-function readItems(noteDir: string): Record<string, { ext?: string; type?: string }> | undefined {
-    try {
-        const s = JSON.parse(fs.readFileSync(path.join(noteDir, 'outline.note'), 'utf8')) as { items?: unknown };
-        return s && typeof s.items === 'object' && s.items ? (s.items as Record<string, { ext?: string; type?: string }>) : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
-function noteLink(folderName: string, kind: 'out' | 'md' | 'canvas', id: string): string {
-    const f = encodeURIComponent(folderName);
-    if (kind === 'md') {
-        return `fractal://note/${f}/md/${encodeURIComponent(id)}`;
-    }
-    if (kind === 'canvas') {
-        // spec 20261201-1713-canvas D4
-        return `fractal://note/${f}/canvas/${encodeURIComponent(id)}`;
-    }
-    return `fractal://note/${f}/${encodeURIComponent(id)}`;
-}
-
-/** Is `ext` (outline.note item.ext) the kind of a <id>.<out|md|canvas> file? (.out items may omit ext) */
-function itemMatchesKind(ext: string | undefined, kind: 'out' | 'md' | 'canvas'): boolean {
-    if (kind === 'out') {
-        return !ext || ext === 'out';
-    }
-    return ext === kind;
-}
-
-/**
- * <note>/<id>.out|md|canvas that is an item of that note's outline.note → the note folder and the item's In-App link.
- * Shared by vscode.open (below) and the OS "open file" (desktop-shell openRequested).
- */
-export function noteItemForFile(p: string): { noteDir: string; link: string } | undefined {
-    const dir = path.dirname(p);
-    const m = /^(.+)\.(out|md|canvas)$/i.exec(path.basename(p));
-    if (!m) {
-        return undefined;
-    }
-    const item = readItems(dir)?.[m[1]];
-    const kind = m[2].toLowerCase() as 'out' | 'md' | 'canvas';
-    if (!item || !itemMatchesKind(item.ext, kind)) {
-        return undefined;
-    }
-    return { noteDir: dir, link: noteLink(path.basename(dir), kind, m[1]) };
-}
-
 export function createOpener(d: OpenerDeps): OpenerAdapter {
-    const openInNote = async (noteDir: string, link?: string) => {
-        const registered = (await d.registeredNotes()).map((p) => path.resolve(p));
-        if (link && registered.includes(path.resolve(noteDir))) {
-            await d.executeCommand('fractal.navigateInAppLink', link);
-        } else {
-            await d.executeCommand('fractal.openNotesFolder', noteDir);
-        }
-    };
-
     return {
         open: async ({ command, uri, viewType }) => {
             if (uri.scheme === 'file') {
                 const p = uri.fsPath;
                 if (viewType !== 'default') {
-                    if (isDir(p) && fs.existsSync(path.join(p, 'outline.note'))) {
-                        await d.executeCommand('fractal.openNotesFolder', p);
+                    const t = classifyOpenPath(p);
+                    if (t.kind === 'note' && fs.existsSync(path.join(t.dir, 'outline.note'))) {
+                        await d.executeCommand('fractal.openNotesFolder', t.dir);
                         return;
                     }
-                    const dir = path.dirname(p);
-                    const base = path.basename(p);
-                    if (base === 'outline.note') {
-                        await d.executeCommand('fractal.openNotesFolder', dir);
+                    if (t.kind === 'noteFile') {
+                        // D5: in its note, wherever the note is listed (or not)
+                        await d.executeCommand('fractal.navigateInAppLink', t.link, t.noteDir);
                         return;
                     }
-                    const hit = noteItemForFile(p);
-                    if (hit) {
-                        await openInNote(hit.noteDir, hit.link);
+                    // outside a note → the custom editor (an explicit viewType must be one of them)
+                    const vt = d.customEditorFor?.(p, viewType);
+                    if (vt && d.openCustomEditor && !isDir(p) && (await d.openCustomEditor(p, vt))) {
                         return;
                     }
                 }

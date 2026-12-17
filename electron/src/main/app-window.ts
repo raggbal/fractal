@@ -40,6 +40,12 @@ export interface AppWindowDelegate {
     showItemMenu(w: AppWindow, handle: unknown): void;
     showTitleMenu(w: AppWindow, viewId: unknown): void;
     closeNote(w: AppWindow, handle: unknown): void;
+    /** Open Files (spec 20261217-1248-desktop-standalone-files D1): a row's click / × / right-click */
+    showFile(w: AppWindow, handle: unknown): void;
+    closeFile(w: AppWindow, handle: unknown): void;
+    showFileMenu(w: AppWindow, handle: unknown): void;
+    /** The shown file of its own has unsaved edits (macOS: the dot in the close button). */
+    isPanelDirty(panel: PanelView): boolean;
     /** Valid section ids (the sidebar shows them). */
     isSection(viewId: unknown): boolean;
     /** collapsed / width / sections changed (`persist`: the end of a change, not a drag step). */
@@ -256,6 +262,21 @@ export class AppWindow implements PanelContainer, SidebarOwner {
         this.d.closeNote(this, handle);
     }
 
+    showFile(handle: unknown): void {
+        this.markInteraction();
+        this.d.showFile(this, handle);
+    }
+
+    closeFile(handle: unknown): void {
+        this.markInteraction();
+        this.d.closeFile(this, handle);
+    }
+
+    showFileMenu(handle: unknown): void {
+        this.markInteraction();
+        this.d.showFileMenu(this, handle);
+    }
+
     setCollapsed(collapsed: unknown): void {
         if (typeof collapsed !== 'boolean' || !this.alive) {
             return;
@@ -346,6 +367,13 @@ export class AppWindow implements PanelContainer, SidebarOwner {
     updateTitle(): void {
         if (!this.isDestroyed) {
             this.win.setTitle(this.shown ? this.shown.title : 'Fractal');
+            // a file opened on its own (spec 20261217-1248 D1): macOS shows its proxy icon in the title bar, and the dot in
+            // the close button while it has unsaved edits (D2)
+            if (process.platform === 'darwin') {
+                const file = this.shown?.customEditor;
+                this.win.setRepresentedFilename(file?.fsPath ?? '');
+                this.win.setDocumentEdited(!!file && !!this.shown && this.d.isPanelDirty(this.shown));
+            }
         }
     }
 

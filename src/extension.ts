@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import * as fs from 'fs';
 import { AnyMarkdownEditorProvider } from './editorProvider';
 import { OutlinerProvider, buildPdfExportDeps } from './outlinerProvider';
 import { CanvasProvider } from './canvasProvider';
@@ -26,6 +27,7 @@ import { awsErrorTexts } from './shared/translate-host';
 import { initTranslateLangs, setTranslateLangs, TRANSLATE_LANGS_KEY } from './shared/translate-langs';
 import { applySettingsMigration, MigrationNotice, MigrationScope } from './shared/settings-migration';
 import { runExportMdToPdf } from './shared/pdf-export-host';
+import { newCanvasFileText, newOutlinerFileText } from './shared/standalone-new-file';
 
 interface FractalLinkParams {
     noteFolderName: string;
@@ -42,6 +44,23 @@ function parseFractalLink(url: string): FractalLinkParams | null {
     // parse は最長一致順 page → md → node → out。2 実装非対称を防ぐため委譲する）
     const { parseFractalLink: parseShared } = require('./shared/inapp-link-utils');
     return parseShared(url);
+}
+
+/** spec 20261217-1248 D5: a note folder given with a link (a folder with outline.note, named as the link says) */
+function isNoteFolderNamed(folder: unknown, name: string): folder is string {
+    if (typeof folder !== 'string' || !folder || path.basename(folder) !== name) { return false; }
+    try {
+        return fs.statSync(folder).isDirectory() && fs.existsSync(path.join(folder, 'outline.note'));
+    } catch {
+        return false;
+    }
+}
+
+/** spec 20261217-1248 D4: the file a caller (the desktop app's save panel) chose for a new file — a file: Uri with the extension */
+function newFileTarget(target: unknown, ext: string): vscode.Uri | undefined {
+    const u = target as vscode.Uri | undefined;
+    if (!u || typeof u !== 'object' || u.scheme !== 'file' || typeof u.fsPath !== 'string') { return undefined; }
+    return u.fsPath.toLowerCase().endsWith(ext) ? u : undefined;
 }
 
 /** 設定の整理（ADRL-0141）の移行の版。globalState（ユーザーの設定）と workspaceState（ワークスペースの設定）に 1 回ずつ */
@@ -528,15 +547,18 @@ export function activate(context: vscode.ExtensionContext) {
 
     // In-app link navigation command
     context.subscriptions.push(
-        vscode.commands.registerCommand('fractal.navigateInAppLink', async (linkUrl: string) => {
+        vscode.commands.registerCommand('fractal.navigateInAppLink', async (linkUrl: string, noteFolder?: string) => {
             const parsed = parseFractalLink(linkUrl);
             if (!parsed) {
                 vscode.window.showErrorMessage('Invalid in-app link format');
                 return;
             }
+            // spec 20261217-1248-desktop-standalone-files D5: a file of a note opened from Finder (the desktop app knows its note
+            // folder — it need not be in any list, and another listed note may have the same name): that note, then the file
+            const explicit = isNoteFolderNamed(noteFolder, parsed.noteFolderName) ? noteFolder : undefined;
             // D10: リンクは登録した全一覧の Note で解決する
             const folders = notesFolderProvider.getAllFolders();
-            const folderPath = folders.find(f => path.basename(f) === parsed.noteFolderName);
+            const folderPath = explicit ?? folders.find(f => path.basename(f) === parsed.noteFolderName);
             if (!folderPath) {
                 vscode.window.showErrorMessage(`Notes folder "${parsed.noteFolderName}" not found. Register it in the Notes panel first.`);
                 return;
@@ -545,7 +567,11 @@ export function activate(context: vscode.ExtensionContext) {
                 // Page link: open md in CURRENT note's sidepanel (no note/outliner switch)
                 // Resolve file path from target note's folder, then open in current panel
                 const pagePath = notesEditorProvider.resolvePagePath(folderPath, parsed.outFileId!, parsed.pageId!);
-                if (pagePath) {
+                if (pagePath && explicit) {
+                    // D5: the page of that note — its note opens (or comes forward), then the page in its side panel
+                    await notesEditorProvider.openNotesFolder(folderPath);
+                    await notesEditorProvider.openPageInNote(folderPath, pagePath);
+                } else if (pagePath) {
                     notesEditorProvider.openPageInCurrentPanel(pagePath);
                 } else {
                     vscode.window.showWarningMessage('Page file not found');
@@ -587,7 +613,17 @@ export function activate(context: vscode.ExtensionContext) {
 
     // New outliner file
     context.subscriptions.push(
-        vscode.commands.registerCommand('fractal.newOutliner', async () => {
+        vscode.commands.registerCommand('fractal.newOutliner', async (target?: vscode.Uri) => {
+            // spec 20261217-1248-desktop-standalone-files D4: the desktop app's File > New File > Outliner… asks where with the
+            // save panel (its own check asks before replacing a file that is there) and passes that place — the same file,
+            // opened the same way
+            const placed = newFileTarget(target, '.out');
+            if (placed) {
+                const basename = path.basename(placed.fsPath).replace(/\.out$/i, '');
+                await vscode.workspace.fs.writeFile(placed, Buffer.from(newOutlinerFileText(basename), 'utf8'));
+                await vscode.commands.executeCommand('vscode.openWith', placed, 'fractal.outliner');
+                return;
+            }
             const name = await vscode.window.showInputBox({
                 prompt: 'Enter outliner file name (without .out extension)',
                 placeHolder: 'my-notes',
@@ -625,26 +661,24 @@ export function activate(context: vscode.ExtensionContext) {
                 // File doesn't exist — good
             }
 
-            // Notes mode と同じ命名規則で初期化:
-            //   pageDir = ./<basename>, fileDir = ./<basename>/files, imageDir = ./<basename>/images
-            // (全アセットを <basename>/ 配下に集約する self-contained 構造)
+            // Notes mode と同じ命名規則で初期化（standalone-new-file.ts — デスクトップ版の File > New File と同じ中身）
             const basename = name.trim().replace(/\.out$/, '');
-            const emptyData = JSON.stringify({
-                version: 1,
-                pageDir: `./${basename}`,
-                fileDir: `./${basename}/files`,
-                imageDir: `./${basename}/images`,
-                rootIds: [],
-                nodes: {}
-            }, null, 2);
-            await vscode.workspace.fs.writeFile(fileUri, Buffer.from(emptyData, 'utf8'));
+            await vscode.workspace.fs.writeFile(fileUri, Buffer.from(newOutlinerFileText(basename), 'utf8'));
             await vscode.commands.executeCommand('vscode.openWith', fileUri, 'fractal.outliner');
         })
     );
 
     // New canvas file（spec 20261201-1713-canvas。fractal.newOutliner と同じ流れ）
     context.subscriptions.push(
-        vscode.commands.registerCommand('fractal.newCanvas', async () => {
+        vscode.commands.registerCommand('fractal.newCanvas', async (target?: vscode.Uri) => {
+            // spec 20261217-1248 D4: the place the desktop app's save panel chose (see fractal.newOutliner)
+            const placed = newFileTarget(target, '.canvas');
+            if (placed) {
+                const title = path.basename(placed.fsPath).replace(/\.canvas$/i, '');
+                await vscode.workspace.fs.writeFile(placed, Buffer.from(newCanvasFileText(title), 'utf8'));
+                await vscode.commands.executeCommand('vscode.openWith', placed, 'fractal.canvas');
+                return;
+            }
             const name = await vscode.window.showInputBox({
                 prompt: 'Enter canvas file name (without .canvas extension)',
                 placeHolder: 'my-board',
@@ -683,13 +717,10 @@ export function activate(context: vscode.ExtensionContext) {
                 // File doesn't exist — good
             }
 
-            // 中身は正典（canvas-model）で作る（L-20261109-new-out-node-format）
-            // eslint-disable-next-line @typescript-eslint/no-var-requires
-            const CanvasModel = require('./shared/canvas-model');
+            // 中身は正典（canvas-model）で作る（L-20261109-new-out-node-format — standalone-new-file.ts）
             const title = trimmed.replace(/\.canvas$/, '');
             // id = ファイル名（In-App リンクの canvasId = ファイル名と揃える — D4。Notes の createCanvasFile と同じ）
-            const text: string = CanvasModel.serializeCanvas(CanvasModel.createCanvas({ id: title, title }));
-            await vscode.workspace.fs.writeFile(fileUri, Buffer.from(text, 'utf8'));
+            await vscode.workspace.fs.writeFile(fileUri, Buffer.from(newCanvasFileText(title), 'utf8'));
             await vscode.commands.executeCommand('vscode.openWith', fileUri, 'fractal.canvas');
         })
     );

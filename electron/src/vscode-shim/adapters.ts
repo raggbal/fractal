@@ -137,6 +137,34 @@ export interface PanelViewState {
     visible: boolean;
 }
 
+/** A save of a file opened on its own (custom-editor.ts): ok, or why it could not be written. */
+export interface SaveResult {
+    ok: boolean;
+    /** why the file could not be written (shown when closing asks what to do — spec 20261217-1248 D2) */
+    reason?: string;
+}
+
+/**
+ * The file a custom editor panel edits — a .md / .out / .canvas opened on its own (custom-editor.ts, spec
+ * 20261217-1248-desktop-standalone-files). Saved by itself about 1 s after an edit; the shell saves it on File > Save
+ * and before it closes, and asks what to do when it cannot be written (D2).
+ */
+export interface CustomEditorHandle {
+    readonly viewType: string;
+    readonly fsPath: string;
+    /** the document has edits not yet on disk (the sidebar's ●) */
+    isDirty(): boolean;
+    /**
+     * Saves once the provider's pending edits have landed (the document stopped changing). Another app's change on disk
+     * is first merged in by the editor itself (it watches the file — D8); `overwrite` writes even when it was not.
+     */
+    saveWhenSettled(options?: { overwrite?: boolean }): Promise<SaveResult>;
+    /** what a save would write now (Save As… when the file itself cannot be written) */
+    textForSave(): string | undefined;
+    /** close without saving: the edits are dropped once the editor is gone (the file opens as it is on disk) */
+    discardOnClose(): void;
+}
+
 /** The shim side of one panel, handed to the host so the window can call back into the shim. */
 export interface PanelController {
     readonly panelId: string;
@@ -161,6 +189,8 @@ export interface PanelController {
     drainMessageHandlers(timeoutMs?: number): Promise<void>;
     /** The user closed the window (after the shell's flush): fires onDidDispose like VS Code. */
     disposeByUser(): void;
+    /** Set for a custom editor panel (a file opened on its own — custom-editor.ts). */
+    readonly customEditor?: CustomEditorHandle;
 }
 
 export interface PanelInit {
@@ -173,6 +203,8 @@ export interface PanelInit {
     readonly retainContextWhenHidden: boolean;
     /** The note folder of a Notes panel (ShimWebviewPanel.notesFolder()); the shell places the panel by it. */
     readonly notesFolder?: string;
+    /** The file of a custom editor panel (a file opened on its own — custom-editor.ts); the shell lists it in its window. */
+    readonly customEditor?: { readonly viewType: string; readonly fsPath: string };
     readonly controller: PanelController;
 }
 

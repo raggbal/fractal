@@ -32,7 +32,8 @@ export const SIDEBAR_PAGE_HTML = `<!DOCTYPE html>
  * bg-panel with a 1px divider on its right; the empty view on bg-app. Rows: 26px, the fill 6px in from
  * the panel's edges (transparent borders + background-clip, so the whole width is the row), corners 6px;
  * hover fill-hover, the shown note fill-active + 500, the keyboard focus row selection-bg (no ring —
- * FR-TKN-01/06). Section headers: 28px, 12px / 600 secondary, not uppercased, the name at 17px (the
+ * FR-TKN-01/06). Open Files (spec 20261217-1248 D1): the slot left of a file's icon is ● (primary) while it has unsaved
+ * edits, and the × that closes it while the row is hovered / focused (VS Code's Open Editors). Section headers: 28px, 12px / 600 secondary, not uppercased, the name at 17px (the
  * rows' first column), buttons always shown, the chevron at the right end (as Recent in the note's
  * panel). The top row is 36px with its middle at 19px, like the note panel's header row next to it
  * (the collapsed bar's button sits at the same height).
@@ -90,6 +91,12 @@ svg.icon path.fill { fill: currentColor; stroke: none; }
 .dot:hover .dot-glyph, .dot:focus-visible .dot-glyph { display: none; }
 .dot:hover .close-glyph, .dot:focus-visible .close-glyph { display: inline; }
 .dot:hover, .dot:focus-visible { background: var(--fr-color-fill-hover); color: var(--fr-color-text-primary); }
+.row.file .dot { color: var(--fr-color-text-secondary); }
+.row.file.dirty .dot { color: var(--fr-color-primary-strong); }
+.row.file .dot .dot-glyph { display: none; }
+.row.file.dirty .dot .dot-glyph { display: inline; }
+.row.file:hover .dot .dot-glyph, .row.file:focus-visible .dot .dot-glyph { display: none; }
+.row.file:hover .dot .close-glyph, .row.file:focus-visible .dot .close-glyph { display: inline; }
 .item-icon { width: 14px; height: 14px; flex: none; display: inline-flex; color: var(--fr-color-text-secondary); }
 .row .label { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
 .row .description { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; margin-left: 2px; font-size: var(--fr-text-sm);

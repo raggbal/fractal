@@ -33,9 +33,10 @@ import { translateText, TRANSLATE_LANGUAGES } from './shared/aws-translate';
 import { handleTranslateRequest } from './shared/translate-host';
 import { getTranslateLangs, onDidChangeTranslateLangs, setTranslateLangs } from './shared/translate-langs';
 import { DrawioWatcherRegistry, extractDrawioReferences, createDrawioFileWatcher } from './shared/drawioWatcher';
-import { setupExternalMdWatcher, reconcileStandaloneMd } from './shared/external-md-watcher';
+import { setupExternalMdWatcher, reconcileStandaloneMd, mergeLateEdit } from './shared/external-md-watcher';
 import { recordSelfWrite, clearSelfWrites } from './shared/self-write-registry';
 import { getCurrentTheme } from './shared/vscode-settings-provider';
+import { hostCapabilities } from './shared/host-capabilities';
 import { copyImageToClipboard, openImageInNewTab } from './shared/image-clipboard';
 import { buildPlaceholderDrawioSvg, buildUniqueDrawioName } from './shared/drawioTemplate';
 import { parseDataUrl, mimeToExt } from './shared/data-url-image-extractor';
@@ -337,6 +338,13 @@ export const fileDirectoryManager = new FileDirectoryManager();
 
 // detectStandaloneOutlinerPage は src/shared/save-dir-directive.ts に移動（pure・unit 直接 require 用）。
 
+/**
+ * spec 20261217-1248-desktop-standalone-files D8: how many edits of a page that has not taken an outside change yet are
+ * merged onto the document (mergeLateEdit) — after that the page's text is applied as it is (the page merges the change
+ * itself when it takes the update; this only bounds the work)
+ */
+const MAX_LATE_EDITS = 50;
+
 export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private static readonly viewType = 'fractal.editor';
 
@@ -518,7 +526,9 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                         enableDebugLogging: config.get<boolean>('enableDebugLogging', false),
                         isOutlinerPage: isOutlinerPage,
                         showTranslateButtons: config.get<boolean>('showTranslateButtons', false),
-                        showOpenInTextEditor: config.get<boolean>('showOpenInTextEditor', true),
+                        // spec 20261217-1248-desktop-standalone-files D7: only what this host can do (the desktop app has no text editor / chat)
+                        showOpenInTextEditor: hostCapabilities(vscode).textEditor && config.get<boolean>('showOpenInTextEditor', true),
+                        hostChat: hostCapabilities(vscode).textEditor,
                         imageMaxWidth: config.get<number>('imageMaxWidth', 400)
                     },
                     webviewNonce
@@ -752,6 +762,16 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
         let webviewHasFocus = false;
         let isActivelyEditing = false;
         let isApplyingOwnEdit = false;
+        // spec 20261217-1248-desktop-standalone-files D8（L-20261027-stale-model-overwrites-external — ノートの md と同じ 3-way）:
+        // diskBase = disk にあった中身（開いた / 保存した / 取り込んだ — 外の変更を混ぜる基準。開いたとき保存していない編集があれば分からない）。
+        // outstandingBase = 画面へ外の変更を知らせたときの基準（それを見る前の画面から届く編集は今の文書に 3-way で重ねる — mergeLateEdit）
+        let diskBase: string | undefined = document.isDirty ? undefined : document.getText();
+        let outstandingBase: string | undefined;
+        let lateEdits = 0;
+        let lastDocText = document.getText();
+        const saveDocumentSubscription = vscode.workspace.onDidSaveTextDocument((d) => {
+            if (d.uri.toString() === document.uri.toString()) { diskBase = d.getText(); }
+        });
 
         // --- drawio watcher (MD-48): 既存 fileWatcher / fileChangeSubscription とは完全分離 ---
         // NT-14 / OL-22 / MD-24 を破壊しないため、document 経路には触らない。
@@ -794,6 +814,8 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
         const changeDocumentSubscription = vscode.workspace.onDidChangeTextDocument(e => {
             if (e.document.uri.toString() !== document.uri.toString()) return;
             if (e.contentChanges.length === 0) return; // Skip metadata-only changes
+            const prevText = lastDocText;
+            lastDocText = document.getText();
 
             // Skip our own edits — they are already reflected in the webview
             if (isApplyingOwnEdit) return;
@@ -803,10 +825,17 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
             const currentContent = document.getText();
             const content = convertImagePaths(currentContent);
 
+            // D8: with what it is a change of (the document before it — what the page last had), so the page merges its edits
+            // not sent yet 3-way (editor.js update — the same as a note's md). A clean document changed from the file (VS Code
+            // read it again): that is on disk
             webviewPanel.webview.postMessage({
                 type: 'update',
-                content: content
+                content: content,
+                externalBase: convertImagePaths(prevText)
             });
+            outstandingBase = prevText;
+            lateEdits = 0;
+            if (!document.isDirty) { diskBase = currentContent; }
 
             // Update image dir status
             sendImageDirStatus();
@@ -830,20 +859,34 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
             fsNs: fs,
             // FR-LV-06 (sprint 20260825-055613): 照合ボディは reconcileStandaloneMd（seam）へ抽出。
             // 自己保存の残響（自分が直近に書いた内容の遅延イベント）は台帳照合で no-op になる。
-            onFsEvent: () => reconcileStandaloneMd({
+            onFsEvent: () => { void reconcileNow(); }
+        });
+        // D8: one reconcile at a time (a second FS event while one reads the file must not merge into a half-applied document)
+        let reconcileChain: Promise<void> = Promise.resolve();
+        const reconcileNow = (): Promise<void> => {
+            reconcileChain = reconcileChain.then(() => reconcileStandaloneMd({
                 filePath: document.uri.fsPath,
                 vscodeNs: vscode,
                 document,
                 setIsApplying: (b: boolean) => { isApplyingOwnEdit = b; },
                 convertContent: convertImagePaths,
-                postUpdate: (content: string) => {
+                postUpdate: (content: string, externalBase?: string) => {
                     webviewPanel.webview.postMessage({
                         type: 'update',
-                        content: content
+                        content: content,
+                        ...(externalBase !== undefined ? { externalBase: convertImagePaths(externalBase) } : {})
                     });
+                    if (externalBase !== undefined) {
+                        outstandingBase = externalBase;
+                        lateEdits = 0;
+                    }
                 },
-            })
-        });
+                getDiskBase: () => diskBase,
+                setDiskBase: (text: string) => { diskBase = text; },
+                flushPendingEdit: () => flushPendingEdit(),
+            })).catch((err) => console.error('[Any MD] reconcile failed:', err));
+            return reconcileChain;
+        };
 
         // --- サイドパネル管理 (SidePanelManager で共通化) ---
         const sidePanel = new SidePanelManager(
@@ -880,6 +923,43 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
         let editDebounceTimer: NodeJS.Timeout | null = null;
         let applyEditQueue: Promise<void> = Promise.resolve();
 
+        const enqueueEdit = (pageContent: string) => {
+            applyEditQueue = applyEditQueue.then(async () => {
+                try {
+                    let contentToApply = pageContent;
+                    // D8: an edit of a page that had not seen the outside change yet: the change stays (3-way onto the document)
+                    if (outstandingBase !== undefined) {
+                        const late = mergeLateEdit(outstandingBase, pageContent, document.getText());
+                        if (late.caughtUp || ++lateEdits > MAX_LATE_EDITS) {
+                            outstandingBase = undefined;
+                            lateEdits = 0;
+                        }
+                        contentToApply = late.content;
+                    }
+                    // FR-LV-06: 自分が document に書く内容を台帳に記録（この内容が autosave で disk に
+                    // 落ち、その残響イベントを reconcileStandaloneMd が no-op にする）。記録は冪等の
+                    // ため identical-content skip の前でよい（skip される内容も「自分の内容」）。
+                    recordSelfWrite(document.uri.fsPath, contentToApply);
+                    // Skip if content is identical — prevents unnecessary dirty marking
+                    const normalize = (s: string) => s.replace(/\r\n/g, '\n');
+                    if (normalize(contentToApply) === normalize(document.getText())) return;
+
+                    isApplyingOwnEdit = true;
+                    const edit = new vscode.WorkspaceEdit();
+                    edit.replace(
+                        document.uri,
+                        new vscode.Range(0, 0, document.lineCount, 0),
+                        contentToApply
+                    );
+                    await vscode.workspace.applyEdit(edit);
+                } catch (e) {
+                    console.log('[Any MD] Edit error (ignored):', e);
+                } finally {
+                    isApplyingOwnEdit = false;
+                }
+            });
+        };
+
         const scheduleEdit = (content: string) => {
             pendingContent = content;
             if (editDebounceTimer) {
@@ -890,32 +970,22 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                 const contentToApply = pendingContent;
                 pendingContent = null;
                 if (contentToApply === null) return;
-
-                applyEditQueue = applyEditQueue.then(async () => {
-                    try {
-                        // FR-LV-06: 自分が document に書く内容を台帳に記録（この内容が autosave で disk に
-                        // 落ち、その残響イベントを reconcileStandaloneMd が no-op にする）。記録は冪等の
-                        // ため identical-content skip の前でよい（skip される内容も「自分の内容」）。
-                        recordSelfWrite(document.uri.fsPath, contentToApply);
-                        // Skip if content is identical — prevents unnecessary dirty marking
-                        const normalize = (s: string) => s.replace(/\r\n/g, '\n');
-                        if (normalize(contentToApply) === normalize(document.getText())) return;
-
-                        isApplyingOwnEdit = true;
-                        const edit = new vscode.WorkspaceEdit();
-                        edit.replace(
-                            document.uri,
-                            new vscode.Range(0, 0, document.lineCount, 0),
-                            contentToApply
-                        );
-                        await vscode.workspace.applyEdit(edit);
-                    } catch (e) {
-                        console.log('[Any MD] Edit error (ignored):', e);
-                    } finally {
-                        isApplyingOwnEdit = false;
-                    }
-                });
+                enqueueEdit(contentToApply);
             }, 100);
+        };
+
+        /** The page's edit waiting for its 100 ms debounce, applied now (Cmd+S / a merge must see it); resolves once applied. */
+        const flushPendingEdit = async (): Promise<void> => {
+            if (editDebounceTimer) {
+                clearTimeout(editDebounceTimer);
+                editDebounceTimer = null;
+                const contentToApply = pendingContent;
+                pendingContent = null;
+                if (contentToApply !== null) {
+                    enqueueEdit(contentToApply);
+                }
+            }
+            await applyEditQueue;
         };
 
         // Handle messages from the webview
@@ -930,6 +1000,11 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
                     break;
 
                 case 'save':
+                    // Cmd+S in the page (editor.js sends its last 'edit' right before this): that edit first — it lands 100 ms
+                    // later otherwise and the save wrote the text before it (spec 20261217-1248 D2) — and another app's change
+                    // that is not merged in yet (D8: written over otherwise), then the document
+                    await flushPendingEdit();
+                    await reconcileNow();
                     await document.save();
                     break;
 
@@ -1814,6 +1889,7 @@ export class AnyMarkdownEditorProvider implements vscode.CustomTextEditorProvide
             // outlinerページ追跡をクリーンアップ
             OutlinerProvider.outlinerPagePaths.delete(document.uri.fsPath);
             changeDocumentSubscription.dispose();
+            saveDocumentSubscription.dispose();
             changeConfigSubscription.dispose();
             externalWatcher.dispose();
             // FR-LV-06: 台帳のメモリ解放（watcher dispose と同所）
