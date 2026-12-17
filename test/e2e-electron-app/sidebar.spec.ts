@@ -485,7 +485,12 @@ test.describe('desktop app (Electron) — the sidebar (spec 20261107-0431)', () 
                 await acceptPrompt(prompt);
                 await expect(row(sidebar, 'notesLists', 'work.fractal')).toBeVisible();
                 await expect(sidebar.locator('.pane[data-view="notesExplorer"] .welcome p')).toHaveText(['This .fractal has no notes yet. A note is a folder.']);
-                await expect(sidebar.locator('.pane[data-view="notesExplorer"] .title-action')).toHaveCount(2);
+                // Notes の上のボタン = package.json の view/title の navigation のうち、.fractal があるとき（fractal.hasNotesRegistry）の数
+                // （2026-12-17: 前は 2 と書いていた — 同期の機能で S3 / Drive から開く・すべて同期・Fractal の設定の 3 つが増えて古くなっていた）
+                const pkgMenus = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')).contributes.menus['view/title'] as Array<{ when?: string; group?: string }>;
+                const navCount = pkgMenus.filter((m) => /view == notesExplorer/.test(m.when || '') && /^navigation/.test(m.group || '')).length;
+                expect(navCount).toBeGreaterThanOrEqual(2);
+                await expect(sidebar.locator('.pane[data-view="notesExplorer"] .title-action')).toHaveCount(navCount);
                 expect(fs.existsSync(path.join(dir, 'work.fractal'))).toBe(true);
             } finally {
                 await app.close();
