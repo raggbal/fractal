@@ -1,0 +1,200 @@
+{
+  "version": 1,
+  "rootIds": [
+    "nmxrrjwswc457yl",
+    "nmxrrjwsxjju6qu",
+    "nmxrrjwsykpdazl",
+    "nmxrrjwt06bpda7",
+    "nmxrrjwt1f58z67"
+  ],
+  "nodes": {
+    "nmxrrjwswc457yl": {
+      "id": "nmxrrjwswc457yl",
+      "parentId": null,
+      "children": [],
+      "text": "Northwind Labs",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_8lj2gv2v": [
+          "opt_g39ar50i"
+        ],
+        "col_uu5i6pge": [
+          "opt_bcbxmjdr"
+        ],
+        "col_e3uzvvst": "Hana Mori"
+      }
+    },
+    "nmxrrjwsxjju6qu": {
+      "id": "nmxrrjwsxjju6qu",
+      "parentId": null,
+      "children": [],
+      "text": "Blue Harbor Co.",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_8lj2gv2v": [
+          "opt_kgq2kfya"
+        ],
+        "col_uu5i6pge": [
+          "opt_kr9gcj42"
+        ],
+        "col_e3uzvvst": "Leo Park"
+      }
+    },
+    "nmxrrjwsykpdazl": {
+      "id": "nmxrrjwsykpdazl",
+      "parentId": null,
+      "children": [],
+      "text": "Lumen Health",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_8lj2gv2v": [
+          "opt_g39ar50i"
+        ],
+        "col_uu5i6pge": [
+          "opt_kr9gcj42"
+        ],
+        "col_e3uzvvst": "Sara Kim"
+      }
+    },
+    "nmxrrjwt06bpda7": {
+      "id": "nmxrrjwt06bpda7",
+      "parentId": null,
+      "children": [],
+      "text": "Maple Retail",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_8lj2gv2v": [
+          "opt_t10cpgqj"
+        ],
+        "col_uu5i6pge": [
+          "opt_1kg51e6d"
+        ],
+        "col_e3uzvvst": "Tom Reyes"
+      }
+    },
+    "nmxrrjwt1f58z67": {
+      "id": "nmxrrjwt1f58z67",
+      "parentId": null,
+      "children": [],
+      "text": "Orbit Logistics",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_8lj2gv2v": [
+          "opt_kgq2kfya"
+        ],
+        "col_uu5i6pge": [
+          "opt_bcbxmjdr"
+        ],
+        "col_e3uzvvst": "Mia Chen"
+      }
+    }
+  },
+  "title": "Beta Partners",
+  "columns": [
+    {
+      "id": "col_outliner",
+      "type": "outliner",
+      "name": "Outline",
+      "width": 220
+    },
+    {
+      "id": "col_8lj2gv2v",
+      "type": "multiselect",
+      "name": "Plan",
+      "width": 200,
+      "options": [
+        {
+          "id": "opt_t10cpgqj",
+          "label": "#Starter",
+          "color": "zinc"
+        },
+        {
+          "id": "opt_kgq2kfya",
+          "label": "#Team",
+          "color": "blue"
+        },
+        {
+          "id": "opt_g39ar50i",
+          "label": "#Enterprise",
+          "color": "purple"
+        }
+      ]
+    },
+    {
+      "id": "col_uu5i6pge",
+      "type": "multiselect",
+      "name": "Stage",
+      "width": 200,
+      "options": [
+        {
+          "id": "opt_1kg51e6d",
+          "label": "#Invited",
+          "color": "yellow"
+        },
+        {
+          "id": "opt_kr9gcj42",
+          "label": "#Onboarding",
+          "color": "orange"
+        },
+        {
+          "id": "opt_bcbxmjdr",
+          "label": "#Active",
+          "color": "green"
+        }
+      ]
+    },
+    {
+      "id": "col_e3uzvvst",
+      "type": "text",
+      "name": "Contact",
+      "width": 200
+    },
+    {
+      "id": "col_5qp3aaghk7pr",
+      "type": "dblink",
+      "name": "Launch tasks",
+      "width": 380,
+      "relation": "rel_jxvphovck7pr",
+      "side": "a"
+    }
+  ],
+  "viewMode": "database",
+  "pageDir": ".",
+  "imageDir": "./images",
+  "fileDir": "./files"
+}

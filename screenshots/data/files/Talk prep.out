@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "title": "Talk prep",
+  "rootIds": [
+    "n1",
+    "n5"
+  ],
+  "nodes": {
+    "n1": {
+      "id": "n1",
+      "parentId": null,
+      "children": [
+        "n2",
+        "n3",
+        "n4"
+      ],
+      "text": "Rehearsal plan",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null
+    },
+    "n2": {
+      "id": "n2",
+      "parentId": "n1",
+      "children": [],
+      "text": "Dry run on Monday",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": false,
+      "subtext": "",
+      "images": [],
+      "filePath": null
+    },
+    "n3": {
+      "id": "n3",
+      "parentId": "n1",
+      "children": [],
+      "text": "Full run with slides on Wednesday",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": false,
+      "subtext": "",
+      "images": [],
+      "filePath": null
+    },
+    "n4": {
+      "id": "n4",
+      "parentId": "n1",
+      "children": [],
+      "text": "Final check at the venue",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": false,
+      "subtext": "",
+      "images": [],
+      "filePath": null
+    },
+    "n5": {
+      "id": "n5",
+      "parentId": null,
+      "children": [
+        "n6",
+        "n7",
+        "n8"
+      ],
+      "text": "Demo checklist",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null
+    },
+    "n6": {
+      "id": "n6",
+      "parentId": "n5",
+      "children": [],
+      "text": "Fresh note with sample data",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": false,
+      "subtext": "",
+      "images": [],
+      "filePath": null
+    },
+    "n7": {
+      "id": "n7",
+      "parentId": "n5",
+      "children": [],
+      "text": "Font size 18 pt",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": false,
+      "subtext": "",
+      "images": [],
+      "filePath": null
+    },
+    "n8": {
+      "id": "n8",
+      "parentId": "n5",
+      "children": [],
+      "text": "Notifications off",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": false,
+      "subtext": "",
+      "images": [],
+      "filePath": null
+    }
+  }
+}

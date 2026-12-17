@@ -1,0 +1,451 @@
+{
+  "version": 1,
+  "rootIds": [
+    "nmxrrjws98jl0qa",
+    "nmxrrjwshitj72r",
+    "nmxrrjwsnvufaby",
+    "nmxrrjwsrxl3szo"
+  ],
+  "nodes": {
+    "nmxrrjws98jl0qa": {
+      "id": "nmxrrjws98jl0qa",
+      "parentId": null,
+      "children": [
+        "nmxrrjwsd97ht5j",
+        "nmxrrjwsfaxzaxh"
+      ],
+      "text": "Design",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "gantt": {
+        "auto": true
+      },
+      "columnValues": {
+        "col_gantt_start": "2026-12-07",
+        "col_gantt_end": "2026-12-16"
+      }
+    },
+    "nmxrrjwsd97ht5j": {
+      "id": "nmxrrjwsd97ht5j",
+      "parentId": "nmxrrjws98jl0qa",
+      "children": [],
+      "text": "Pricing page wireframes",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_gantt_start": "2026-12-07",
+        "col_gantt_end": "2026-12-11",
+        "col_gantt_assignee": [
+          "opt_aff0yk15"
+        ],
+        "col_897e6a3w": [
+          "opt_d7i67lvh"
+        ]
+      }
+    },
+    "nmxrrjwsfaxzaxh": {
+      "id": "nmxrrjwsfaxzaxh",
+      "parentId": "nmxrrjws98jl0qa",
+      "children": [],
+      "text": "Visual design review",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_gantt_start": "2026-12-14",
+        "col_gantt_end": "2026-12-16",
+        "col_gantt_assignee": [
+          "opt_aff0yk15",
+          "opt_9e7o1ieo"
+        ],
+        "col_897e6a3w": [
+          "opt_d7i67lvh"
+        ]
+      },
+      "gantt": {
+        "deps": [
+          "nmxrrjwsd97ht5j"
+        ]
+      }
+    },
+    "nmxrrjwshitj72r": {
+      "id": "nmxrrjwshitj72r",
+      "parentId": null,
+      "children": [
+        "nmxrrjwsix6o541",
+        "nmxrrjwskfmowpb",
+        "nmxrrjwslcd2yyd"
+      ],
+      "text": "Build",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "gantt": {
+        "auto": true
+      },
+      "columnValues": {
+        "col_gantt_start": "2026-12-14",
+        "col_gantt_end": "2027-01-06"
+      }
+    },
+    "nmxrrjwsix6o541": {
+      "id": "nmxrrjwsix6o541",
+      "parentId": "nmxrrjwshitj72r",
+      "children": [],
+      "text": "Billing integration",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_gantt_start": "2026-12-14",
+        "col_gantt_end": "2026-12-24",
+        "col_gantt_assignee": [
+          "opt_bjgjcycq"
+        ],
+        "col_897e6a3w": [
+          "opt_32ioh6c0"
+        ]
+      }
+    },
+    "nmxrrjwskfmowpb": {
+      "id": "nmxrrjwskfmowpb",
+      "parentId": "nmxrrjwshitj72r",
+      "children": [],
+      "text": "Onboarding wizard",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_gantt_start": "2026-12-17",
+        "col_gantt_end": "2026-12-30",
+        "col_gantt_assignee": [
+          "opt_9e7o1ieo"
+        ],
+        "col_897e6a3w": [
+          "opt_32ioh6c0"
+        ]
+      }
+    },
+    "nmxrrjwslcd2yyd": {
+      "id": "nmxrrjwslcd2yyd",
+      "parentId": "nmxrrjwshitj72r",
+      "children": [],
+      "text": "Pricing page",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_gantt_start": "2026-12-28",
+        "col_gantt_end": "2027-01-06",
+        "col_gantt_assignee": [
+          "opt_aff0yk15",
+          "opt_bjgjcycq"
+        ],
+        "col_897e6a3w": [
+          "opt_jkaaewm2"
+        ]
+      },
+      "gantt": {
+        "deps": [
+          "nmxrrjwsfaxzaxh",
+          "nmxrrjwsix6o541"
+        ]
+      }
+    },
+    "nmxrrjwsnvufaby": {
+      "id": "nmxrrjwsnvufaby",
+      "parentId": null,
+      "children": [
+        "nmxrrjwso85aimf",
+        "nmxrrjwsqvgqf5h"
+      ],
+      "text": "Beta",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "gantt": {
+        "auto": true
+      },
+      "columnValues": {
+        "col_gantt_start": "2027-01-07",
+        "col_gantt_end": "2027-01-22"
+      }
+    },
+    "nmxrrjwso85aimf": {
+      "id": "nmxrrjwso85aimf",
+      "parentId": "nmxrrjwsnvufaby",
+      "children": [],
+      "text": "Invite beta partners",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_gantt_start": "2027-01-07",
+        "col_gantt_end": "2027-01-08",
+        "col_gantt_assignee": [
+          "opt_gayo2358"
+        ],
+        "col_897e6a3w": [
+          "opt_jkaaewm2"
+        ]
+      },
+      "gantt": {
+        "deps": [
+          "nmxrrjwslcd2yyd",
+          "nmxrrjwskfmowpb"
+        ]
+      }
+    },
+    "nmxrrjwsqvgqf5h": {
+      "id": "nmxrrjwsqvgqf5h",
+      "parentId": "nmxrrjwsnvufaby",
+      "children": [],
+      "text": "Collect feedback",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_gantt_start": "2027-01-11",
+        "col_gantt_end": "2027-01-22",
+        "col_gantt_assignee": [
+          "opt_gayo2358",
+          "opt_aff0yk15"
+        ],
+        "col_897e6a3w": [
+          "opt_jkaaewm2"
+        ]
+      },
+      "gantt": {
+        "deps": [
+          "nmxrrjwso85aimf"
+        ]
+      }
+    },
+    "nmxrrjwsrxl3szo": {
+      "id": "nmxrrjwsrxl3szo",
+      "parentId": null,
+      "children": [
+        "nmxrrjwst7xuhmy",
+        "nmxrrjwsu9dk9jh"
+      ],
+      "text": "Launch",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "gantt": {
+        "auto": true
+      },
+      "columnValues": {
+        "col_gantt_start": "2027-01-25",
+        "col_gantt_end": "2027-01-29"
+      }
+    },
+    "nmxrrjwst7xuhmy": {
+      "id": "nmxrrjwst7xuhmy",
+      "parentId": "nmxrrjwsrxl3szo",
+      "children": [],
+      "text": "Release notes & docs",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_gantt_start": "2027-01-25",
+        "col_gantt_end": "2027-01-28",
+        "col_gantt_assignee": [
+          "opt_9e7o1ieo"
+        ],
+        "col_897e6a3w": [
+          "opt_jkaaewm2"
+        ]
+      },
+      "gantt": {
+        "deps": [
+          "nmxrrjwsqvgqf5h"
+        ]
+      }
+    },
+    "nmxrrjwsu9dk9jh": {
+      "id": "nmxrrjwsu9dk9jh",
+      "parentId": "nmxrrjwsrxl3szo",
+      "children": [],
+      "text": "Public launch",
+      "tags": [],
+      "isPage": false,
+      "pageId": null,
+      "collapsed": false,
+      "checked": null,
+      "subtext": "",
+      "images": [],
+      "filePath": null,
+      "columnValues": {
+        "col_gantt_start": "2027-01-29",
+        "col_gantt_end": "2027-01-29",
+        "col_gantt_assignee": [
+          "opt_gayo2358"
+        ],
+        "col_897e6a3w": [
+          "opt_jkaaewm2"
+        ]
+      },
+      "gantt": {
+        "deps": [
+          "nmxrrjwst7xuhmy"
+        ]
+      }
+    }
+  },
+  "title": "Launch Schedule",
+  "columns": [
+    {
+      "id": "col_outliner",
+      "type": "outliner",
+      "name": "Outline",
+      "width": 230
+    },
+    {
+      "id": "col_gantt_start",
+      "type": "date",
+      "name": "Start date",
+      "width": 120
+    },
+    {
+      "id": "col_gantt_end",
+      "type": "date",
+      "name": "End date",
+      "width": 120
+    },
+    {
+      "id": "col_gantt_assignee",
+      "type": "multiselect",
+      "name": "Assignee",
+      "width": 150,
+      "options": [
+        {
+          "id": "opt_aff0yk15",
+          "label": "#Aiko",
+          "color": "red"
+        },
+        {
+          "id": "opt_9e7o1ieo",
+          "label": "#Ben",
+          "color": "orange"
+        },
+        {
+          "id": "opt_bjgjcycq",
+          "label": "#Carla",
+          "color": "yellow"
+        },
+        {
+          "id": "opt_gayo2358",
+          "label": "#Dev",
+          "color": "green"
+        }
+      ]
+    },
+    {
+      "id": "col_897e6a3w",
+      "type": "multiselect",
+      "name": "Status",
+      "width": 130,
+      "options": [
+        {
+          "id": "opt_jkaaewm2",
+          "label": "#Todo",
+          "color": "zinc"
+        },
+        {
+          "id": "opt_32ioh6c0",
+          "label": "#In-progress",
+          "color": "blue"
+        },
+        {
+          "id": "opt_d7i67lvh",
+          "label": "#Done",
+          "color": "green"
+        }
+      ]
+    },
+    {
+      "id": "col_ooogm6qak7ps",
+      "type": "dblink",
+      "name": "Beta partners",
+      "width": 200,
+      "relation": "rel_jxvphovck7pr",
+      "side": "b",
+      "hidden": true
+    }
+  ],
+  "viewMode": "database",
+  "gantt": {
+    "show": true,
+    "start": "col_gantt_start",
+    "end": "col_gantt_end",
+    "assignee": "col_gantt_assignee",
+    "scale": "week"
+  },
+  "pageDir": ".",
+  "imageDir": "./images",
+  "fileDir": "./files"
+}

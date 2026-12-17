@@ -4,8 +4,8 @@ README の画像（VS Code）とホームページの画像（デスクトップ
 
 | コマンド | アプリ | 書き出す画像 |
 |---|---|---|
-| `npm run shots:readme` | VS Code（`/Applications/Visual Studio Code.app`） | `assets/images/` の 12 枚（README.md・README.ja.md） |
-| `npm run shots:site` | デスクトップアプリ（リポジトリの `electron/`） | `site/images/` の 8 枚（ホームページ） |
+| `npm run shots:readme` | VS Code（`/Applications/Visual Studio Code.app`） | `assets/images/` の 15 枚（README.md・README.ja.md） |
+| `npm run shots:site` | デスクトップアプリ（リポジトリの `electron/`） | `site/images/` の 13 枚（ホームページ） |
 | `npm run shots` | 両方 | |
 
 撮ったら `git status assets/images site/images` で変わった画像を確かめ、目で見てから commit します。
@@ -26,6 +26,11 @@ README（`readme.shots.ts`）。WIN = ウィンドウ全体（3200 x 1720）、C
 | `outliner-mode` | CROP | `1785071590698.png` | Outliner mode |
 | `database-mode` | CROP | `1785071543294.png` | Database mode with a page in the side panel |
 | `mindmap-mode` | CROP | `1785071464193.png` | Mindmap mode |
+| `gantt-chart` | CROP | `gantt-chart.png` | Database mode with the Gantt chart |
+| `db-link` | CROP | `db-link.png` | A DB link column（相手の行の一覧を開いた形） |
+| `canvas` | CROP | `canvas.png` | A canvas with an architecture diagram |
+
+README の `desktop-open-files.png`・`sync-google-drive.png` はホームページの `shot-open-files.png`・`shot-gdrive.png` の写し（デスクトップ版で撮る。撮り直したらコピーし直す）。
 
 ホームページ（`site.shots.ts`）。
 
@@ -38,6 +43,13 @@ README（`readme.shots.ts`）。WIN = ウィンドウ全体（3200 x 1720）、C
 | `database-sidepanel` | `shot-database-sidepanel.png` | Database + サイドパネルのページ |
 | `mindmap-sidepanel` | `shot-mindmap-sidepanel.png` | Mindmap + サイドパネルのページ |
 | `outliner-html` | `shot-outliner-html.png` | Outliner + サイドパネルの HTML ファイル |
+| `gantt` | `shot-gantt.png` | Launch Schedule（データベース + ガントチャート、週の目盛り）。欄を最初のタスクまで左へ |
+| `dblink` | `shot-dblink.png` | Beta Partners の DB リンクの列で、Maple Retail のセルの相手の行の一覧を開く |
+| `canvas` | `shot-canvas.png` | System Map のキャンバス（画面に合わせる） |
+| `gdrive` | `shot-gdrive.png` | note の Tools タブで Google Drive を選ぶ。撮影用のビルドには Google の OAuth のクライアントが無いので、形だけのクライアントを設定に置く（サインインはしない） |
+| `open-files` | `shot-open-files.png` | `data/files` の .canvas・.out・.md を File → Open File… で開く（サイドバーは畳まない） |
+
+ガントチャートの「今日の線」は撮った日に引かれる。Launch Schedule の日付は 2026-12〜2027-01 なので、ずっと後に撮り直すなら日付を今に合わせて直す。
 
 ## 前提
 
@@ -86,8 +98,9 @@ screenshots/
     vscode_profile.py     撮影用の VS Code のプロファイルを作る（設定と Fractal の globalState）
     image.py              画像の後処理（ビューの画像をつなぐ・縮める・減色する）
   data/
-    notes/projects/       note「Projects」（Team Tasks・Product Roadmap 2026・Meeting Minutes など）
-    notes/webapp1/        note「WebApp1 Dev Docs」（Developer Onboarding Guide・Architecture Notes・Sprint Board など）
+    notes/projects/       note「Projects」（Team Tasks・Product Roadmap 2026・Meeting Minutes・Launch Schedule（ガント）・Beta Partners（DB リンク）など）
+    notes/webapp1/        note「WebApp1 Dev Docs」（Developer Onboarding Guide・Architecture Notes・Sprint Board・System Map（キャンバス）など）
+    files/                ノートの外のファイル（open-files 用: Conference talk.md・Talk prep.out・Talk storyboard.canvas）
     launch-dashboard.html ホームページの outliner-html 用（撮るときに Team Tasks のノードに付ける）
 ```
 
@@ -100,7 +113,7 @@ screenshots/
 
 ## 撮影用の note を直す
 
-- md と .out（JSON）は直接直してかまいません。
+- md と .out（JSON）は直接直してかまいません。Database・ガント・DB リンク・キャンバスの中身は、AI の plugin（`agent-capability`）の tool（`fractal_database`・`fractal_canvas`・`fractal_diagram`）で作業フォルダのコピーに書いてからコピーし戻すと、画面と同じ形になります（DB リンクの組は `outline.relations` にあるので一緒に戻す）
 - `outline.note` の `history`（Recent の並び）は note のフォルダからの相対パスで持ち、撮るときに絶対パスに直します。`data/notes` を Fractal で直接開かないでください（history が絶対パスで書かれます）。アプリで直したいときは作業フォルダのコピー（例: `/private/tmp/fractal-shots/vscode/Notes/projects`）を開いて直し、変わったファイルを `data/notes` へコピーし戻します（`outline.note` を戻すなら history を相対パスに戻す）。
 - 中身は架空のチーム・架空のプロダクト（URL は example.com）です。本物の名前・URL・鍵を入れないでください（公開のリポジトリに入り、画像にも写ります）。
 

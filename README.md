@@ -63,6 +63,9 @@ Fractal Note as a standalone app — no VS Code needed. It runs the very same co
   - **Open Files** — these files are listed at the bottom of the sidebar: ● while there are unsaved changes, × closes, right-click for **Open in New Window**, **Reveal in Finder** and **Close**. The list stays when you switch to another `.fractal`
   - **Saving** — about 1 second after you stop typing, and ⌘S saves at once; changes another app or an AI agent makes are merged into the open file. If a file cannot be saved when you close it (or its window, or quit), Fractal does not close it but tells you why and asks: **Save Again**, **Save As…**, **Close Without Saving** or **Cancel**
 - **Not in the desktop app yet** — translation, opening draw.io diagrams in an external editor, automatic updates. (S3 and Google Drive sync and their auto sync work as in VS Code, with the AWS and Google Drive settings of the settings screen; **File → Open Note from S3 / Google Drive…** brings a note to this Mac.)
+
+![The desktop app with a markdown file opened from outside any note — Open Files at the bottom of the sidebar lists a .canvas, an .out and an .md](assets/images/desktop-open-files.png)
+
 - **Uninstall** — Delete `Fractal.app`. The app's own data is in `~/Library/Application Support/Fractal`. Your notes are never touched.
 
 ### VS Code extension
@@ -274,6 +277,11 @@ The tag next to the search box shows the current mode (for example **Database Mo
 
 **Parent bars: auto or independent** — a parent without dates of its own follows its children (its start / end cells show their first to last day in lighter text and are saved that way); a parent with its own dates is independent (📌) and keeps them when children are added, moved or removed — a thin line under its bar shows its children's span, red with a ⚠ where they run outside it (a later task waits for the parent's own end). Drag the middle of a parent bar to move it with its children; drag an end (or Option / Alt + drag) to give it its own dates; right-click it or its ⚠ to fit it to its children again (Delete does the same), and right-click a child to align its start / end with its parent's. Typing a parent's date in the table also makes it independent (the other date keeps the value shown). Outlines from 1.4.3-rc.13 – rc.17 whose parents already had both dates (hidden behind the bar drawn from the children) now show those parents as independent; a date typed in rc.13 – rc.17 on a parent this version keeps auto is computed from its children again here — to keep it, type it again or drag the bar's end in this version
 
+![Database mode with the Gantt chart: start / end dates, assignees and status in the table, bars with dependency lines and parent bars on the right](assets/images/gantt-chart.png)
+
+![A DB link column: each beta partner is linked to rows of the Launch Schedule outline — the list of that outline's rows is open on one cell](assets/images/db-link.png)
+
+
 ### Organize with tags & search
 - `#tag` and `@tag` are auto-highlighted; click to filter instantly
 - **Pinned tags** — Turn frequent tags into one-click filters
@@ -304,6 +312,8 @@ Enter / Tab / Shift+Tab work the way you expect. Multi-select indenting, node mo
 The third kind of file next to markdown (`.md`) and outlines (`.out`): a free-form board for sticky notes, text, shapes, diagrams, images and links to your pages — with pan, zoom (10–400%), box select, copy & paste, undo / redo and a minimap. It is saved as you edit.
 
 - **Create one** — in a note: **+canvas** or **New Canvas** in the tree, `Cmd+/` → **Add Canvas** in a markdown page, or **Make Canvas** (or `@canvas`) on an outline node. Outside a note: **Fractal: New Canvas** in VS Code, **File → New File → Canvas…** in the desktop app. A canvas opens in a Notes tab, as a VS Code editor for `.canvas` files, and in the desktop app
+
+![A canvas with an architecture diagram drawn by an AI agent (fractal_diagram), sticky notes in a frame and link cards to pages of the note](assets/images/canvas.png)
 
 ### Placing things
 - **Toolbar** — **Shapes**, **Sticky note**, **Text**, **Rectangle**, **Ellipse**, **Diamond**, **Frame**, **Image**, **File** and **Line (L)**. Click a sticky note, text, shape or frame to place it in the middle of the view, or drag it onto the spot you want (Esc cancels); **Image** and **File** let you pick files, and **Shapes** opens the shape list
@@ -405,6 +415,8 @@ Sync a note with your own AWS S3 bucket or with your Google Drive. Each note syn
 - The sync baseline keeps copies of the contents of markdown files, outliners, `outline.note` and canvases (not encrypted; readable only by you on macOS / Linux). Even for a note on an encrypted disk, the copies are stored in `~/.fractal/sync-base/` in your home folder. **Fractal Note: Clean Up S3 Sync Baselines** shows their sizes and deletes the ones you choose (baselines of unregistered notes and of notes whose S3 path was cleared are removed automatically; baselines of notes whose folder is missing are kept, because the disk may just be unplugged; switching a note from Google Drive to S3 keeps both its baselines, so switching back merges as before)
 
 #### Google Drive
+![The Tools tab of a note: Sync with S3 or Google Drive — Google Drive chosen, Sign in with Google, the note's folder My Drive › Fractal › projects and Auto sync](assets/images/sync-google-drive.png)
+
 - **Sign in with Google** — press **Sign in with Google** in the Tools tab (or run **Fractal Note: Sign In to Google Drive**). Your browser opens Google's sign-in page; Fractal receives the answer on this computer only (127.0.0.1) and stops waiting after 3 minutes. Fractal asks only for access to the files it creates (the `drive.file` scope) — it cannot see the rest of your Drive, and it never shares anything. The sign-in is kept in the system's secure storage (VS Code's SecretStorage; the desktop app encrypts it with the system keychain), never in settings or note files. The Tools tab shows the account you are signed in with (in every open note, also while another window waits for the browser); **Sign out** also revokes Fractal's access at Google — for that Google account and client, so the other computers signed in with the same account are signed out too (sign in again there). Signing in again with the same account only replaces the sign-in
 - **The same sync as S3** — 3-way merge, deletes, conflict copies, held deletes and auto sync work the same way (auto sync uses the same Fractal Settings and the same choice of each note on this computer). Differences: deleted files go to the Google Drive trash; Google Drive has no conditional upload, so Fractal checks the file's revision right before and right after writing, and a version another computer wrote in between is put back on top and merged again (when the check after writing cannot finish — no network — Fractal remembers it and checks at the next sync, merging such a version then); Google Drive allows two files with the same name — the older one is used, and a newer duplicate is trashed when it is equal or renamed `name (duplicate …)` when it differs; when Google limits requests, Fractal waits and retries, then stops and tells you (once while it lasts). A note folder that is in the Google Drive trash or gone stops the sync before anything is deleted
 - **"Not available in this build"** — a build without Fractal's Google client says so in the Tools tab. You can create your own client (below) and enter it in `fractal.googleDrive.clientId` / `fractal.googleDrive.clientSecret`

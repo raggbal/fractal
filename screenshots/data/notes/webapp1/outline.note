@@ -5,7 +5,8 @@
     "msdemoonboard1",
     "msdemorelease1",
     "msdemosprint01",
-    "msdemoarch0001"
+    "msdemoarch0001",
+    "mxrrlhsx7tr8"
   ],
   "items": {
     "msdemoschema01": {
@@ -35,6 +36,12 @@
       "type": "file",
       "id": "msdemoarch0001",
       "title": "Architecture Notes"
+    },
+    "mxrrlhsx7tr8": {
+      "type": "file",
+      "id": "mxrrlhsx7tr8",
+      "title": "System Map",
+      "ext": "canvas"
     }
   },
   "noteTitle": "WebApp1 Dev Docs",

@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "id": "mxrrmum9c68u",
+  "title": "Talk storyboard",
+  "items": [
+    {
+      "id": "imxrrmumcuhv60h9u",
+      "type": "sticky",
+      "x": 0,
+      "y": 0,
+      "w": 180,
+      "h": 120,
+      "text": "Stories",
+      "color": "yellow"
+    },
+    {
+      "id": "imxrrmumcd9jbeglj",
+      "type": "sticky",
+      "x": 240,
+      "y": 0,
+      "w": 180,
+      "h": 120,
+      "text": "Plain files",
+      "color": "blue"
+    },
+    {
+      "id": "imxrrmumd37nzu8ay",
+      "type": "sticky",
+      "x": 480,
+      "y": 0,
+      "w": 180,
+      "h": 120,
+      "text": "Live demo",
+      "color": "green"
+    },
+    {
+      "id": "imxrrmumdebtzn7if",
+      "type": "sticky",
+      "x": 720,
+      "y": 0,
+      "w": 180,
+      "h": 120,
+      "text": "AI agents",
+      "color": "pink"
+    },
+    {
+      "id": "imxrrmumdaaqcwp34",
+      "type": "sticky",
+      "x": 960,
+      "y": 0,
+      "w": 180,
+      "h": 120,
+      "text": "Q&A",
+      "color": "purple"
+    }
+  ],
+  "edges": [
+    {
+      "id": "emxrrmumdx1akx63e",
+      "from": "imxrrmumcuhv60h9u",
+      "to": "imxrrmumcd9jbeglj"
+    },
+    {
+      "id": "emxrrmumdm605delu",
+      "from": "imxrrmumcd9jbeglj",
+      "to": "imxrrmumd37nzu8ay"
+    },
+    {
+      "id": "emxrrmumdm3erhs08",
+      "from": "imxrrmumd37nzu8ay",
+      "to": "imxrrmumdebtzn7if"
+    },
+    {
+      "id": "emxrrmumdkgyomvp1",
+      "from": "imxrrmumdebtzn7if",
+      "to": "imxrrmumdaaqcwp34"
+    }
+  ]
+}

@@ -1,0 +1,434 @@
+{
+  "version": 3,
+  "id": "mxrrlhsx7tr8",
+  "title": "System Map",
+  "items": [
+    {
+      "id": "imxrrllcksivlq3bk",
+      "type": "frame",
+      "x": 0,
+      "y": 470,
+      "w": 1000,
+      "h": 300,
+      "text": "Open questions"
+    },
+    {
+      "id": "imxrrlhszcrpwdqz3",
+      "type": "frame",
+      "x": 1736,
+      "y": 56,
+      "w": 200,
+      "h": 240,
+      "text": "Data",
+      "color": "slate",
+      "corner": "square",
+      "lineStyle": "solid"
+    },
+    {
+      "id": "imxrrlhszv8vsh637",
+      "type": "frame",
+      "x": 536,
+      "y": 192,
+      "w": 1128,
+      "h": 160,
+      "text": "Application",
+      "color": "slate",
+      "corner": "square",
+      "lineStyle": "solid"
+    },
+    {
+      "id": "imxrrlhszlyave5uv",
+      "type": "frame",
+      "x": 280,
+      "y": 216,
+      "w": 184,
+      "h": 120,
+      "text": "Edge",
+      "color": "slate",
+      "corner": "square",
+      "lineStyle": "solid"
+    },
+    {
+      "id": "imxrrlhsz9cnhxmm6",
+      "type": "frame",
+      "x": 0,
+      "y": 0,
+      "w": 2272,
+      "h": 400,
+      "text": "WebApp1 — system map",
+      "corner": "square",
+      "lineStyle": "solid"
+    },
+    {
+      "id": "imxrrlhszmf11g0an",
+      "type": "shape",
+      "x": 32,
+      "y": 224,
+      "w": 64,
+      "h": 96,
+      "text": "Customers",
+      "color": "gray",
+      "shape": "uml-actor"
+    },
+    {
+      "id": "imxrrlhszm03a06et",
+      "type": "shape",
+      "x": 312,
+      "y": 240,
+      "w": 128,
+      "h": 64,
+      "text": "CDN",
+      "color": "blue",
+      "shape": "rect"
+    },
+    {
+      "id": "imxrrlhszlbrzn3bv",
+      "type": "shape",
+      "x": 568,
+      "y": 240,
+      "w": 176,
+      "h": 64,
+      "text": "Web app (Next.js)",
+      "color": "blue",
+      "shape": "rect"
+    },
+    {
+      "id": "imxrrlhszit1urv0r",
+      "type": "shape",
+      "x": 920,
+      "y": 240,
+      "w": 128,
+      "h": 64,
+      "text": "API server",
+      "color": "blue",
+      "shape": "rect"
+    },
+    {
+      "id": "imxrrlhszsfd162mx",
+      "type": "shape",
+      "x": 1488,
+      "y": 256,
+      "w": 144,
+      "h": 64,
+      "text": "Billing worker",
+      "color": "blue",
+      "shape": "rect"
+    },
+    {
+      "id": "imxrrlhszlbhi8n2x",
+      "type": "shape",
+      "x": 1232,
+      "y": 264,
+      "w": 192,
+      "h": 48,
+      "text": "Job queue",
+      "color": "teal",
+      "shape": "parallelogram"
+    },
+    {
+      "id": "imxrrlhsz0ztou5v5",
+      "type": "shape",
+      "x": 1760,
+      "y": 80,
+      "w": 128,
+      "h": 96,
+      "text": "PostgreSQL",
+      "color": "teal",
+      "shape": "cylinder"
+    },
+    {
+      "id": "imxrrlhszp2e6ytyp",
+      "type": "shape",
+      "x": 1760,
+      "y": 208,
+      "w": 144,
+      "h": 64,
+      "text": "Object storage",
+      "color": "teal",
+      "shape": "flow-document"
+    },
+    {
+      "id": "imxrrlhszyv372bxr",
+      "type": "shape",
+      "x": 1992,
+      "y": 288,
+      "w": 240,
+      "h": 80,
+      "text": "Payment provider",
+      "color": "orange",
+      "shape": "cloud"
+    },
+    {
+      "id": "imxrrllck6cgr3nc2",
+      "type": "sticky",
+      "x": 40,
+      "y": 530,
+      "w": 200,
+      "h": 150,
+      "text": "Retry webhooks with backoff? (see billing-webhook-retry)",
+      "color": "yellow"
+    },
+    {
+      "id": "imxrrllck82prewtx",
+      "type": "sticky",
+      "x": 280,
+      "y": 530,
+      "w": 200,
+      "h": 150,
+      "text": "Move file uploads to signed URLs",
+      "color": "blue"
+    },
+    {
+      "id": "imxrrllclp6zk1ngv",
+      "type": "sticky",
+      "x": 520,
+      "y": 530,
+      "w": 200,
+      "h": 150,
+      "text": "Read replica for reports before launch",
+      "color": "green"
+    },
+    {
+      "id": "imxrrllcld8i8mv6v",
+      "type": "sticky",
+      "x": 760,
+      "y": 530,
+      "w": 200,
+      "h": 150,
+      "text": "Rate limits per API key",
+      "color": "pink"
+    },
+    {
+      "id": "imxrrllco55r2u9nh",
+      "type": "link",
+      "x": 1100,
+      "y": 490,
+      "w": 260,
+      "h": 104,
+      "link": "fractal://note/webapp1/msdemoarch0001"
+    },
+    {
+      "id": "imxrrllcqn0b1lrzd",
+      "type": "link",
+      "x": 1100,
+      "y": 630,
+      "w": 260,
+      "h": 104,
+      "link": "fractal://note/webapp1/md/msdemoschema01"
+    }
+  ],
+  "edges": [
+    {
+      "id": "emxrrlhsznnynb4hz",
+      "from": "imxrrlhszmf11g0an",
+      "fromAnchor": {
+        "x": 1,
+        "y": 0.5,
+        "item": "imxrrlhszmf11g0an"
+      },
+      "to": "imxrrlhszm03a06et",
+      "toAnchor": {
+        "x": 0,
+        "y": 0.5,
+        "item": "imxrrlhszm03a06et"
+      },
+      "label": "HTTPS",
+      "route": "elbow"
+    },
+    {
+      "id": "emxrrlht00arx9j78",
+      "from": "imxrrlhszm03a06et",
+      "fromAnchor": {
+        "x": 1,
+        "y": 0.5,
+        "item": "imxrrlhszm03a06et"
+      },
+      "to": "imxrrlhszlbrzn3bv",
+      "toAnchor": {
+        "x": 0,
+        "y": 0.5,
+        "item": "imxrrlhszlbrzn3bv"
+      },
+      "route": "elbow"
+    },
+    {
+      "id": "emxrrlht0m8g80fye",
+      "from": "imxrrlhszlbrzn3bv",
+      "fromAnchor": {
+        "x": 1,
+        "y": 0.5,
+        "item": "imxrrlhszlbrzn3bv"
+      },
+      "to": "imxrrlhszit1urv0r",
+      "toAnchor": {
+        "x": 0,
+        "y": 0.5,
+        "item": "imxrrlhszit1urv0r"
+      },
+      "label": "REST",
+      "route": "elbow"
+    },
+    {
+      "id": "emxrrlht00usc0zkb",
+      "from": "imxrrlhszit1urv0r",
+      "fromAnchor": {
+        "x": 1,
+        "y": 0.25,
+        "item": "imxrrlhszit1urv0r"
+      },
+      "to": "imxrrlhsz0ztou5v5",
+      "toAnchor": {
+        "x": 0,
+        "y": 0.5,
+        "item": "imxrrlhsz0ztou5v5"
+      },
+      "route": "elbow",
+      "points": [
+        {
+          "x": 1060,
+          "y": 256
+        },
+        {
+          "x": 1060,
+          "y": 216
+        },
+        {
+          "x": 1683,
+          "y": 216
+        },
+        {
+          "x": 1683,
+          "y": 128
+        }
+      ],
+      "manual": true,
+      "pointsEnds": {
+        "from": {
+          "x": 1048,
+          "y": 256,
+          "item": "imxrrlhszit1urv0r"
+        },
+        "to": {
+          "x": 1760,
+          "y": 128,
+          "item": "imxrrlhsz0ztou5v5"
+        },
+        "hash": "1npofshejqh"
+      }
+    },
+    {
+      "id": "emxrrlht04ci7c8ji",
+      "from": "imxrrlhszit1urv0r",
+      "fromAnchor": {
+        "x": 1,
+        "y": 0.75,
+        "item": "imxrrlhszit1urv0r"
+      },
+      "to": "imxrrlhszlbhi8n2x",
+      "toAnchor": {
+        "x": 0,
+        "y": 0.5,
+        "item": "imxrrlhszlbhi8n2x"
+      },
+      "label": "enqueue",
+      "route": "elbow"
+    },
+    {
+      "id": "emxrrlht0bsue2mz8",
+      "from": "imxrrlhszlbhi8n2x",
+      "fromAnchor": {
+        "x": 1,
+        "y": 0.5,
+        "item": "imxrrlhszlbhi8n2x"
+      },
+      "to": "imxrrlhszsfd162mx",
+      "toAnchor": {
+        "x": 0,
+        "y": 0.5,
+        "item": "imxrrlhszsfd162mx"
+      },
+      "route": "elbow"
+    },
+    {
+      "id": "emxrrlht0c75wkpe8",
+      "from": "imxrrlhszsfd162mx",
+      "fromAnchor": {
+        "x": 1,
+        "y": 0.5,
+        "item": "imxrrlhszsfd162mx"
+      },
+      "to": "imxrrlhszyv372bxr",
+      "toAnchor": {
+        "x": 0,
+        "y": 0.5,
+        "item": "imxrrlhszyv372bxr"
+      },
+      "label": "charge",
+      "route": "elbow",
+      "points": [
+        {
+          "x": 1683,
+          "y": 288
+        },
+        {
+          "x": 1683,
+          "y": 328
+        }
+      ],
+      "manual": true,
+      "pointsEnds": {
+        "from": {
+          "x": 1632,
+          "y": 288,
+          "item": "imxrrlhszsfd162mx"
+        },
+        "to": {
+          "x": 1992,
+          "y": 328,
+          "item": "imxrrlhszyv372bxr"
+        },
+        "hash": "4518rf149b"
+      }
+    },
+    {
+      "id": "emxrrlht01y0107oa",
+      "from": "imxrrlhszit1urv0r",
+      "fromAnchor": {
+        "x": 1,
+        "y": 0.5,
+        "item": "imxrrlhszit1urv0r"
+      },
+      "to": "imxrrlhszp2e6ytyp",
+      "toAnchor": {
+        "x": 0,
+        "y": 0.5,
+        "item": "imxrrlhszp2e6ytyp"
+      },
+      "route": "elbow",
+      "points": [
+        {
+          "x": 1076,
+          "y": 272
+        },
+        {
+          "x": 1076,
+          "y": 240
+        }
+      ],
+      "manual": true,
+      "pointsEnds": {
+        "from": {
+          "x": 1048,
+          "y": 272,
+          "item": "imxrrlhszit1urv0r"
+        },
+        "to": {
+          "x": 1760,
+          "y": 240,
+          "item": "imxrrlhszp2e6ytyp"
+        },
+        "hash": "1qi73zgyvtm"
+      }
+    }
+  ]
+}

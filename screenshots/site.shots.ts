@@ -10,10 +10,10 @@ import { expect, test, type Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { NotesFileManager } from '../src/shared/notes-file-manager';
-import { nextPanelPage, sidebarPages } from '../test/e2e-electron-app/harness';
+import { clickMenu, nextPanelPage, sidebarPages } from '../test/e2e-electron-app/harness';
 import { attachDashboard, copyDemoNotes, image, outputDir, sleep, workDir, writeRegistry } from './lib/demo';
 import { launchDesktop, makeDesktopFixture, noteRow, setWindowSize, shootDesktopWindow } from './lib/desktop';
-import { clickNodeIcon, closeSideToc, fitMindmapBesideSidePanel, openSubpage, openTreeItem, switchMode } from './lib/fractal-ui';
+import { clickNodeIcon, closeSideToc, collapseTree, fitCanvas, fitMindmapBesideSidePanel, openDbLinkPicker, scrollGanttBack, openSubpage, openTreeItem, switchMode } from './lib/fractal-ui';
 
 const WORK = path.join(workDir(), 'site');
 const RAW = path.join(WORK, 'raw');
@@ -113,7 +113,7 @@ for (const theme of ['light', 'dark'] as const) {
 const GALLERY = { w: 1440, h: 840 };
 
 /** note: サイドバーの note の名前。run: その note のビューで画面を作る */
-const SCENES: Record<string, { note: string; run(page: Page): Promise<void> }> = {
+const SCENES: Record<string, { note: string; settings?: Record<string, unknown>; run(page: Page): Promise<void> }> = {
     // Outliner + サイドパネルのページ（md）
     'outliner-sidepanel': { note: 'Projects', async run(p) {
         await openTreeItem(p, 'Product Roadmap 2026');
@@ -161,11 +161,41 @@ const SCENES: Record<string, { note: string; run(page: Page): Promise<void> }> =
         await sleep(2500);
         await closeSideToc(p);
     } },
+    // Database + ガントチャート（Launch Schedule は欄を出した形で保存してある。依存関係・担当者・親のバー）
+    gantt: { note: 'Projects', async run(p) {
+        await openTreeItem(p, 'Launch Schedule');
+        await collapseTree(p);
+        await sleep(2500);
+        await scrollGanttBack(p);
+    } },
+    // DB リンク（Beta Partners の Launch tasks の列 ⇄ Launch Schedule の Beta partners の列）
+    dblink: { note: 'Projects', async run(p) {
+        await openTreeItem(p, 'Beta Partners');
+        await collapseTree(p);
+        await sleep(2500);
+        await openDbLinkPicker(p, 'Maple Retail'); // Launch tasks のセルで相手の行の一覧を開く
+    } },
+    // キャンバス（構成図・付箋・リンクカード — 撮影用の note の System Map は AI の plugin の fractal_diagram で描いた）
+    canvas: { note: 'WebApp1 Dev Docs', async run(p) {
+        await openTreeItem(p, 'System Map');
+        await collapseTree(p);
+        await sleep(2000);
+        await fitCanvas(p);
+    } },
+    // Google Drive の同期（note の Tools タブ。サインインの前の形）
+    // 撮影用のビルド（リポジトリの electron/）には Google の OAuth のクライアントが無いので、形だけのものを設定に置く（サインインはしない）
+    gdrive: { note: 'Projects', settings: { 'fractal.googleDrive.clientId': 'screenshots.apps.googleusercontent.com', 'fractal.googleDrive.clientSecret': 'screenshots' }, async run(p) {
+        await openTreeItem(p, 'Launch Schedule');
+        await p.locator('.file-panel-tab[data-tab="tools"]').click();
+        await sleep(800);
+        await p.locator('#syncTargetGDrive').click();
+        await sleep(2000);
+    } },
 };
 
 for (const [name, sc] of Object.entries(SCENES)) {
     test(`site ${name}`, async () => {
-        const fx = makeDesktopFixture(path.join(WORK, name), 'light');
+        const fx = makeDesktopFixture(path.join(WORK, name), 'light', sc.settings);
         // note は HOME の下に（画像・添付を読んでよいフォルダの既定が HOME の下だけ）
         const notes = copyDemoNotes(path.join(fx.home, 'notes'));
         attachDashboard(notes.projects);
@@ -196,3 +226,40 @@ for (const [name, sc] of Object.entries(SCENES)) {
         }
     });
 }
+
+// ---- note の外のファイル（.md・.out・.canvas）を File → Open File… で開く。サイドバーは畳まない（下の Open Files を写す）
+
+test('site open-files', async () => {
+    const name = 'open-files';
+    const fx = makeDesktopFixture(path.join(WORK, name), 'light');
+    const notes = copyDemoNotes(path.join(fx.home, 'notes'));
+    writeRegistry(path.join(fx.home, '.fractal', 'default.fractal'), [notes.projects, notes.webapp1]);
+    // note の外のファイル（data/files）を HOME の下の Documents へ
+    const docs = path.join(fx.home, 'Documents', 'talk');
+    fs.cpSync(path.join(__dirname, 'data', 'files'), docs, { recursive: true });
+    const files = ['Talk storyboard.canvas', 'Talk prep.out', 'Conference talk.md'].map((f) => path.join(docs, f));
+    const app = await launchDesktop(fx);
+    try {
+        const [sidebar] = await sidebarPages(app);
+        await expect(sidebar.locator('.pane[data-view="notesExplorer"] .pane-header')).toBeVisible({ timeout: 30000 });
+        await nextPanelPage(app);
+        await setWindowSize(app, GALLERY.w, GALLERY.h);
+        for (const f of files) {
+            await app.evaluate(({ dialog }, answer) => {
+                (dialog as unknown as { showOpenDialog: unknown }).showOpenDialog = async () => ({ canceled: false, filePaths: answer });
+            }, [f]);
+            await clickMenu(app, 'File', 'Open File…');
+            await sleep(2500);
+        }
+        await expect(sidebar.locator('.pane.files .row.file')).toHaveCount(files.length, { timeout: 15000 });
+        await sidebar.mouse.move(5, GALLERY.h - 5);
+        await sleep(1500);
+        const raw = path.join(RAW, `${name}.png`);
+        await shootDesktopWindow(app, raw);
+        const out = path.join(outputDir('site/images'), `shot-${name}.png`);
+        image('fit', raw, out, '2000', '256');
+        checkHtmlSize(out);
+    } finally {
+        await app.close();
+    }
+});

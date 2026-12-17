@@ -3,7 +3,9 @@
   "rootIds": [
     "msdemominutes1",
     "msdemotasks001",
-    "msdemoroadmap1"
+    "msdemoroadmap1",
+    "mxrrjikh8tge",
+    "mxrrjikl7jbb"
   ],
   "items": {
     "msdemominutes1": {
@@ -21,6 +23,16 @@
       "type": "file",
       "id": "msdemoroadmap1",
       "title": "Product Roadmap 2026"
+    },
+    "mxrrjikh8tge": {
+      "type": "file",
+      "id": "mxrrjikh8tge",
+      "title": "Launch Schedule"
+    },
+    "mxrrjikl7jbb": {
+      "type": "file",
+      "id": "mxrrjikl7jbb",
+      "title": "Beta Partners"
     }
   },
   "noteTitle": "Projects",

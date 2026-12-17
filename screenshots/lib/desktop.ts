@@ -17,14 +17,14 @@ export interface DesktopFixture {
     userData: string;
 }
 
-/** 一時 HOME と userData を root の下に作り直す。theme は fractal.theme */
-export function makeDesktopFixture(root: string, theme: 'light' | 'dark'): DesktopFixture {
+/** 一時 HOME と userData を root の下に作り直す。theme は fractal.theme、settings はほかの設定（User/settings.json に足す） */
+export function makeDesktopFixture(root: string, theme: 'light' | 'dark', settings: Record<string, unknown> = {}): DesktopFixture {
     rmrf(root);
     const home = path.join(root, 'home');
     const userData = path.join(root, 'userData');
     fs.mkdirSync(path.join(userData, 'User'), { recursive: true });
     fs.mkdirSync(home, { recursive: true });
-    fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({ 'fractal.theme': theme }));
+    fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({ 'fractal.theme': theme, ...settings }));
     return { home, userData };
 }
 

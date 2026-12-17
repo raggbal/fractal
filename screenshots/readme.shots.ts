@@ -8,7 +8,7 @@ import { test, type Frame, type Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { outputDir, workDir } from './lib/demo';
-import { closeSideToc, collapseTree, openNodePage, openSideInTab, openSubpage, openTreeItem, scrollToHeading, switchMode } from './lib/fractal-ui';
+import { closeSideToc, collapseTree, fitCanvas, openDbLinkPicker, openNodePage, openSideInTab, openSubpage, openTreeItem, scrollGanttBack, scrollToHeading, switchMode } from './lib/fractal-ui';
 import {
     buildVsix, installExtension, launchVsCode, openNote, park, quitVsCode, resetNotes, resetProfile, shootVsCodeWindow, shootWebview, vscodeProfile,
 } from './lib/vscode';
@@ -115,6 +115,30 @@ const SCENES: Record<string, Scene> = {
         await switchMode(f, 'mindmap');
         await f.locator('[data-mm-action="fit"]').first().click();
         await new Promise((r) => setTimeout(r, 1200));
+        return f;
+    } },
+    // 「Database mode with the Gantt chart」
+    'gantt-chart': { size: CROP, window: false, out: ['gantt-chart.png'], async run(page) {
+        const f = await openNote(page, 'projects');
+        await openTreeItem(f, 'Launch Schedule');
+        await collapseTree(f);
+        await scrollGanttBack(f);
+        return f;
+    } },
+    // 「A DB link column: rows of another outline, linked both ways」
+    'db-link': { size: CROP, window: false, out: ['db-link.png'], async run(page) {
+        const f = await openNote(page, 'projects');
+        await openTreeItem(f, 'Beta Partners');
+        await collapseTree(f);
+        await openDbLinkPicker(f, 'Maple Retail');
+        return f;
+    } },
+    // 「A canvas: an architecture diagram, sticky notes and link cards」
+    canvas: { size: CROP, window: false, out: ['canvas.png'], async run(page) {
+        const f = await openNote(page, 'webapp1');
+        await openTreeItem(f, 'System Map');
+        await collapseTree(f);
+        await fitCanvas(f);
         return f;
     } },
 };

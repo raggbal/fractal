@@ -147,3 +147,54 @@ export async function fitMindmapBesideSidePanel(page: Page): Promise<void> {
     await page.evaluate(() => window.getSelection()?.removeAllRanges());
     await sleep(600);
 }
+
+/** ガントチャートの欄は今日の辺りを見せて開くので、最初のタスクが入るまで左へ動かす */
+export async function scrollGanttBack(v: View, px = 160): Promise<void> {
+    await v.evaluate((px) => {
+        for (const el of Array.from(document.querySelectorAll('[class*="gantt"]')) as HTMLElement[]) {
+            if (el.scrollWidth > el.clientWidth + 4 && /(auto|scroll)/.test(getComputedStyle(el).overflowX)) {
+                el.scrollLeft = Math.max(0, el.scrollLeft - px);
+            }
+        }
+    }, px);
+    await sleep(800);
+}
+
+/** Database の行（本文が rowText）の DB リンクのセルで、相手の行の一覧を開く（ダブルクリックで編集 → ▾） */
+export async function openDbLinkPicker(v: View, rowText: string): Promise<void> {
+    const ok = await v.evaluate((rowText) => {
+        const text = Array.from(document.querySelectorAll('.outliner-text')).find((e) => (e.textContent || '').trim() === rowText);
+        if (!text) {
+            return false;
+        }
+        const r = text.getBoundingClientRect();
+        const y = (r.top + r.bottom) / 2;
+        const cell = Array.from(document.querySelectorAll('.outliner-cell-dblink')).find((c) => {
+            const b = c.getBoundingClientRect();
+            return b.top <= y && y <= b.bottom;
+        });
+        if (!cell) {
+            return false;
+        }
+        cell.setAttribute('data-shot-target', '1');
+        return true;
+    }, rowText);
+    if (!ok) {
+        throw new Error(`no DB link cell for "${rowText}"`);
+    }
+    const cell = v.locator('[data-shot-target="1"]').first();
+    const box = await cell.boundingBox();
+    await cell.dblclick({ position: { x: (box?.width ?? 200) - 40, y: (box?.height ?? 20) / 2 } });
+    await sleep(800);
+    const pick = v.locator('.outliner-cell-dblink-btn').first();
+    if (await pick.isVisible().catch(() => false)) {
+        await pick.click();
+    }
+    await sleep(1500);
+}
+
+/** キャンバスを画面に合わせる（ツールバーの ⤢） */
+export async function fitCanvas(v: View): Promise<void> {
+    await v.locator('[data-canvas-action="fit"]').first().click();
+    await sleep(1500);
+}

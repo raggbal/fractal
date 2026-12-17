@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fractal Note — Markdown, Outliner, Database, Mindmap &amp; Files</title>
-<meta name="description" content="Fractal Note: a WYSIWYG markdown editor and an outliner with Database (with a Gantt chart) and Mindmap modes, with all your files in one place. Desktop app for macOS and VS Code extension.">
+<title>Fractal Note — Markdown, Outliner, Database, Mindmap, Canvas &amp; Files</title>
+<meta name="description" content="Fractal Note: a WYSIWYG markdown editor, an outliner with Database (with a Gantt chart and DB links) and Mindmap modes, and a canvas for boards and diagrams — with all your files in one place, synced with S3 or Google Drive. Desktop app for macOS and VS Code extension.">
 <meta property="og:title" content="Fractal Note">
-<meta property="og:description" content="Markdown, outliner, database, mindmap — and all your files, in one place. Desktop app for macOS and VS Code extension.">
+<meta property="og:description" content="Markdown, outliner, database, mindmap, canvas — and all your files, in one place. Desktop app for macOS and VS Code extension.">
 <meta property="og:image" content="https://raggbal.github.io/fractal/images/desktop-light.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <script>
@@ -154,8 +154,8 @@
         <span lang="ja">Notion のような使い心地のまま、<br>Obsidian のようにローカルで完結 &amp; 高速を目指しました。</span>
       </p>
       <p class="lead">
-        <span lang="en">Fractal Note puts a Notion-like WYSIWYG markdown editor and a Dynalist-like outliner — with Database (and a Gantt chart next to the table) and Mindmap modes — in one workspace. Keep PDF, Word, Excel and PowerPoint files next to your notes, and search inside them.</span>
-        <span lang="ja">Notion のように書ける Markdown エディタと、Dynalist のようなアウトライナー（データベース — 表の右にガントチャート — とマインドマップのモードつき）をひとつに。PDF・Word・Excel・PowerPoint などのファイルもノートの隣に置けて、中身まで全文検索できます。</span>
+        <span lang="en">Fractal Note puts a Notion-like WYSIWYG markdown editor, a Dynalist-like outliner — with Database (a Gantt chart next to the table, DB links between outlines) and Mindmap modes — and a free-form canvas for boards and diagrams in one workspace. Keep PDF, Word, Excel and PowerPoint files next to your notes, search inside them, and sync each note with S3 or Google Drive.</span>
+        <span lang="ja">Notion のように書ける Markdown エディタ、Dynalist のようなアウトライナー（データベース — 表の右にガントチャート・アウトラインどうしをつなぐ DB リンク — とマインドマップのモードつき）、付箋や図を自由に置けるキャンバスをひとつに。PDF・Word・Excel・PowerPoint などのファイルもノートの隣に置けて、中身まで全文検索。ノートごとに S3 か Google Drive と同期できます。</span>
       </p>
       <div class="cta">
         <a class="btn primary" href="https://github.com/raggbal/fractal/releases/latest/download/Fractal-mac-arm64.dmg">
@@ -216,6 +216,26 @@
         <figure>
           <a href="images/shot-outliner-html.png" target="_blank" rel="noopener"><img src="images/shot-outliner-html.png" width="2000" height="1167" loading="lazy" alt="Files next to your notes — an HTML file shown in the side panel"></a>
           <figcaption><span lang="en">Files next to your notes — an HTML file shown in the side panel</span><span lang="ja">ファイルもノートの隣に — HTML のファイルをサイドパネルで表示</span></figcaption>
+        </figure>
+        <figure>
+          <a href="images/shot-gantt.png" target="_blank" rel="noopener"><img src="images/shot-gantt.png" width="2000" height="1167" loading="lazy" alt="Gantt chart next to the Database table — dependencies, assignees and parent bars"></a>
+          <figcaption><span lang="en">Gantt chart next to the Database table — dependencies, assignees and parent bars</span><span lang="ja">データベースの表の右にガントチャート — 依存関係・担当者・親のバー</span></figcaption>
+        </figure>
+        <figure>
+          <a href="images/shot-dblink.png" target="_blank" rel="noopener"><img src="images/shot-dblink.png" width="2000" height="1167" loading="lazy" alt="DB links — rows of two outlines linked both ways, like a Notion relation"></a>
+          <figcaption><span lang="en">DB links — rows of two outlines linked both ways, like a Notion relation</span><span lang="ja">DB リンク — 2 つのアウトラインの行を両方向につなぐ（Notion のリレーションのように）</span></figcaption>
+        </figure>
+        <figure>
+          <a href="images/shot-canvas.png" target="_blank" rel="noopener"><img src="images/shot-canvas.png" width="2000" height="1167" loading="lazy" alt="Canvas — diagrams, sticky notes and link cards to your pages (this diagram was drawn by an AI agent)"></a>
+          <figcaption><span lang="en">Canvas — diagrams, sticky notes and link cards to your pages (this diagram was drawn by an AI agent)</span><span lang="ja">キャンバス — 図・付箋・ページへのリンクカード（この構成図は AI エージェントが描いたもの）</span></figcaption>
+        </figure>
+        <figure>
+          <a href="images/shot-gdrive.png" target="_blank" rel="noopener"><img src="images/shot-gdrive.png" width="2000" height="1167" loading="lazy" alt="Sync each note with S3 or Google Drive — edits from several computers are merged"></a>
+          <figcaption><span lang="en">Sync each note with S3 or Google Drive — edits from several computers are merged</span><span lang="ja">ノートごとに S3 か Google Drive と同期 — 複数のパソコンの編集をマージ</span></figcaption>
+        </figure>
+        <figure>
+          <a href="images/shot-open-files.png" target="_blank" rel="noopener"><img src="images/shot-open-files.png" width="2000" height="1167" loading="lazy" alt="The desktop app opens .md, .out and .canvas files outside your notes, too"></a>
+          <figcaption><span lang="en">The desktop app opens .md, .out and .canvas files outside your notes, too</span><span lang="ja">デスクトップ版はノートの外の .md・.out・.canvas も開けます</span></figcaption>
         </figure>
       </div>
     </div>
@@ -284,10 +304,24 @@
         <div class="card">
           <h3><span lang="en">Not in the desktop app yet</span><span lang="ja">デスクトップ版でまだできないこと</span></h3>
           <ul class="plain">
-            <li><span lang="en">S3 sync and translation</span><span lang="ja">S3 の同期と翻訳</span></li>
+            <li><span lang="en">Translation</span><span lang="ja">翻訳</span></li>
             <li><span lang="en">Opening draw.io diagrams in an external editor</span><span lang="ja">draw.io を外のエディタで開く</span></li>
             <li><span lang="en">Automatic updates</span><span lang="ja">自動の更新</span></li>
           </ul>
+        </div>
+        <div class="card">
+          <h3><span lang="en">Files outside a note</span><span lang="ja">ノートの外のファイル</span></h3>
+          <p>
+            <span lang="en">Open any <code>.md</code>, <code>.out</code> or <code>.canvas</code> with <b>File → Open File…</b> or Finder's <b>Open With → Fractal</b>, or make one with <b>File → New File</b>. They are listed under <b>Open Files</b> at the bottom of the sidebar and saved as you type (⌘S saves at once).</span>
+            <span lang="ja"><b>File → Open File…</b> か Finder の <b>このアプリケーションで開く → Fractal</b> で、どこにある <code>.md</code>・<code>.out</code>・<code>.canvas</code> も開けます。<b>File → New File</b> で新しく作ることも。サイドバーの下の <b>Open Files</b> に並び、打つそばから保存します（⌘S ですぐ保存）。</span>
+          </p>
+        </div>
+        <div class="card">
+          <h3><span lang="en">Sync with S3 or Google Drive</span><span lang="ja">S3・Google Drive と同期</span></h3>
+          <p>
+            <span lang="en">Works as in VS Code, with the AWS and Google Drive settings of the settings screen. <b>File → Open Note from S3 / Google Drive…</b> brings a note from another computer to this Mac.</span>
+            <span lang="ja">VS Code 版と同じように使えます（設定の画面の AWS・Google Drive の欄）。<b>File → Open Note from S3 / Google Drive…</b> で、ほかのパソコンのノートをこの Mac に持ってこられます。</span>
+          </p>
         </div>
         <div class="card">
           <h3><span lang="en">Uninstall</span><span lang="ja">消すとき</span></h3>
@@ -333,8 +367,8 @@
     <div class="wrap">
       <h2><span lang="en">AI agent plugin</span><span lang="ja">AI エージェントの plugin</span></h2>
       <p class="sub">
-        <span lang="en">An MCP server and a skill that let Claude Code, Codex and Kiro search, read and edit your notes — outlines, markdown pages, attachments — with the same code as the app, so the result is the same as doing it on screen.</span>
-        <span lang="ja">Claude Code・Codex・Kiro が、ノート（アウトライン・Markdown のページ・添付）を探して、読んで、書けるようにする MCP サーバーと skill です。アプリと同じコードで動くので、画面で操作したのと同じ結果になります。</span>
+        <span lang="en">An MCP server and a skill that let Claude Code, Codex and Kiro search, read and edit your notes — outlines, markdown pages, databases and Gantt charts, attachments — and draw diagrams on canvases, with the same code as the app, so the result is the same as doing it on screen.</span>
+        <span lang="ja">Claude Code・Codex・Kiro が、ノート（アウトライン・Markdown のページ・データベースとガントチャート・添付）を探して、読んで、書き、キャンバスに図を描けるようにする MCP サーバーと skill です。アプリと同じコードで動くので、画面で操作したのと同じ結果になります。</span>
       </p>
       <ul class="req">
         <li><span lang="en">Node.js 18 or later</span><span lang="ja">Node.js 18 以降</span></li>
@@ -482,8 +516,8 @@
         <div class="card feature">
           <h3><span class="ico">🌲</span><span lang="en">A real outliner</span><span lang="ja">本格的なアウトライナー</span></h3>
           <p>
-            <span lang="en">Dynalist-style tree editing with tags, tasks and filters — and the same outline as a Database table, a Mindmap or a Gantt chart.</span>
-            <span lang="ja">Dynalist のような木の編集に、タグ・タスク・絞り込み。同じアウトラインを Database の表・Mindmap・ガントチャートでも見られます。</span>
+            <span lang="en">Dynalist-style tree editing with tags, tasks and filters — and the same outline as a Database table (with a Gantt chart and DB links to other outlines) or a Mindmap.</span>
+            <span lang="ja">Dynalist のような木の編集に、タグ・タスク・絞り込み。同じアウトラインを Database の表（ガントチャート・ほかのアウトラインへの DB リンクつき）や Mindmap でも見られます。</span>
           </p>
         </div>
         <div class="card feature">
@@ -494,10 +528,24 @@
           </p>
         </div>
         <div class="card feature">
+          <h3><span class="ico">🗺</span><span lang="en">A canvas for boards and diagrams</span><span lang="ja">ボードと図のキャンバス</span></h3>
+          <p>
+            <span lang="en">Sticky notes, shapes, flowcharts, UML and cloud icons, lines that stay attached, frames and layers — plus link cards to your pages. Export as PNG, SVG or PDF.</span>
+            <span lang="ja">付箋・図形・フローチャート・UML・クラウドのアイコン、つながったままの線、フレームとレイヤー、ページへのリンクカード。PNG・SVG・PDF に書き出せます。</span>
+          </p>
+        </div>
+        <div class="card feature">
+          <h3><span class="ico">☁️</span><span lang="en">Sync with S3 or Google Drive</span><span lang="ja">S3・Google Drive と同期</span></h3>
+          <p>
+            <span lang="en">Sync each note with your own S3 bucket or your Google Drive. Edits from several computers are merged line by line, node by node and card by card — deletes too.</span>
+            <span lang="ja">ノートごとに自分の S3 バケットか Google Drive と同期。複数のパソコンの編集は行・ノード・カードの単位でマージし、削除も伝えます。</span>
+          </p>
+        </div>
+        <div class="card feature">
           <h3><span class="ico">🤖</span><span lang="en">Works with AI assistants</span><span lang="ja">AI と一緒に使える</span></h3>
           <p>
-            <span lang="en">Changes made by Claude Code, Codex or Kiro show up on screen in real time, while your cursor and edits stay put.</span>
-            <span lang="ja">Claude Code・Codex・Kiro が書き換えた内容はすぐ画面に出ます。カーソルの位置や書きかけの内容はそのままです。</span>
+            <span lang="en">Changes made by Claude Code, Codex or Kiro show up on screen in real time, while your cursor and edits stay put. With the plugin, agents can also fill databases and draw diagrams.</span>
+            <span lang="ja">Claude Code・Codex・Kiro が書き換えた内容はすぐ画面に出ます。カーソルの位置や書きかけの内容はそのままです。plugin を入れれば、データベースを埋めたり図を描いたりもできます。</span>
           </p>
         </div>
       </div>

@@ -150,7 +150,11 @@ export async function quitVsCode(p: VsCodeProfile, app: ElectronApplication): Pr
 
 /** サイドバーの Notes の note（フォルダ名 dirName）を開き、その webview の frame を返す */
 export async function openNote(page: Page, dirName: string): Promise<Frame> {
-    await page.locator(`.sidebar .monaco-list-row[aria-label*="/Notes/${dirName},"]`).first().click();
+    // 行の aria-label はパスを持たない版がある（今は note の題）ので、data の outline.note の noteTitle でも探す
+    const title = JSON.parse(fs.readFileSync(path.join(SHOTS_DIR, 'data', 'notes', dirName, 'outline.note'), 'utf8')).noteTitle as string;
+    const byPath = page.locator(`.sidebar .monaco-list-row[aria-label*="/Notes/${dirName},"]`);
+    const row = (await byPath.count()) ? byPath : page.locator('.sidebar .monaco-list-row', { hasText: new RegExp(`^\\s*${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`) });
+    await row.first().click();
     const end = Date.now() + 40000;
     while (Date.now() < end) {
         for (const f of page.frames()) {
