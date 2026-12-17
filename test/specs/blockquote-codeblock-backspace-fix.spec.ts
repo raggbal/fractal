@@ -6,6 +6,80 @@
 import { test, expect } from '@playwright/test';
 import { EditorTestHelper } from '../utils/editor-test-helper';
 
+test.describe('引用の Backspace（2026-12-17 ユーザー確認 — 先頭行の先頭でだけ引用を外す）', () => {
+    test.beforeEach(async ({ page }) => {
+        await page.goto('/standalone-editor.html');
+        await page.waitForFunction(() => (window as any).__testApi?.ready);
+    });
+    const caretAt = (page: any, sel: string, nth: number) => page.evaluate(({ sel, nth }: any) => {
+        const el = document.querySelector(sel) as HTMLElement;
+        // nth 番目の行（<br> で区切った行）の先頭
+        let line = 0, node: Node | null = null;
+        for (const c of Array.from(el.childNodes)) {
+            if (line === nth && c.nodeType === 3) { node = c; break; }
+            if (c.nodeName === 'BR') { line++; }
+        }
+        const r = document.createRange();
+        r.setStart(node!, 0);
+        r.collapse(true);
+        const s = window.getSelection()!;
+        s.removeAllRanges();
+        s.addRange(r);
+        (document.getElementById('editor') as HTMLElement).focus();
+    }, { sel, nth });
+
+    test('2 行目以降の先頭で Backspace → 引用は外さず、前の行とつなげる。先頭行の先頭で Backspace → 各行を段落に・Cmd+Z 1 回で引用に戻る', async ({ page }) => {
+        await page.evaluate(() => (window as any).__testApi.setMarkdown('> 一行目\n> 二行目\n> 三行目\n'));
+        await page.evaluate(() => { const ed = document.getElementById('editor')!; const bq = ed.querySelector('blockquote')!; bq.innerHTML = '一行目<br>二行目<br>三行目'; });
+        await caretAt(page, '#editor blockquote', 1);
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(200);
+        let s = await page.evaluate(() => ({ bq: document.querySelectorAll('#editor blockquote').length, text: document.querySelector('#editor blockquote')?.textContent, ps: document.querySelectorAll('#editor > p').length }));
+        expect(s.bq).toBe(1);
+        expect(s.text).toBe('一行目二行目三行目');   // 2 行目の先頭の Backspace は前の行とつなげる（<br> を消す）
+        // 先頭行の先頭
+        await caretAt(page, '#editor blockquote', 0);
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(200);
+        s = await page.evaluate(() => ({ bq: document.querySelectorAll('#editor blockquote').length, text: Array.from(document.querySelectorAll('#editor > p')).map((p) => p.textContent).filter((x) => x) as any, ps: 0 }));
+        expect(s.bq).toBe(0);
+        expect(s.text).toEqual(['一行目二行目', '三行目']);
+        // Cmd+Z 1 回で引用に戻る
+        await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
+        await page.waitForTimeout(300);
+        s = await page.evaluate(() => ({ bq: document.querySelectorAll('#editor blockquote').length, text: document.querySelector('#editor blockquote')?.textContent as any, ps: 0 }));
+        expect(s.bq).toBe(1);
+        // 戻った引用の行（行の区切りは読み直した形では \n の文字 — <br> と同じ 2 行）
+        expect(String(s.text).split('\n')).toEqual(['一行目二行目', '三行目']);
+    });
+
+    test('リストの中の引用の先頭行の先頭で Backspace → 引用を外して、項目の続きの行に（文字は消えない）', async ({ page }) => {
+        await page.evaluate(() => (window as any).__testApi.setMarkdown('- 項目\n  > 引用A\n  > 引用B\n'));
+        const before = await page.evaluate(() => document.querySelector('#editor li blockquote') ? true : false);
+        expect(before).toBe(true);
+        await page.evaluate(() => {
+            const bq = document.querySelector('#editor li blockquote')!;
+            const walker = document.createTreeWalker(bq, NodeFilter.SHOW_TEXT);
+            const first = walker.nextNode()!;
+            const r = document.createRange();
+            r.setStart(first, 0);
+            r.collapse(true);
+            const s = window.getSelection()!;
+            s.removeAllRanges();
+            s.addRange(r);
+            (document.getElementById('editor') as HTMLElement).focus();
+        });
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(300);
+        const r = await page.evaluate(() => ({ bq: !!document.querySelector('#editor li blockquote'), li: document.querySelector('#editor li')?.textContent, md: (window as any).__testApi.getMarkdown() }));
+        expect(r.bq).toBe(false);
+        expect(r.li).toContain('項目');
+        expect(r.li).toContain('引用A');
+        expect(r.li).toContain('引用B');
+        expect(r.md).not.toContain('>');
+    });
+});
+
 test.describe('《修正1》引用ブロック先頭Backspace → 各行が個別段落に変換', () => {
     let editor: EditorTestHelper;
 

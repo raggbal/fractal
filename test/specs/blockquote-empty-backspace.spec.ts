@@ -43,8 +43,8 @@ test.describe('Empty blockquote backspace (FR-QB-01)', () => {
         expect(state.hasP).toBe(true);
     });
 
-    // TC-QB-02: <img> のみの blockquote → 消えない(img=content 番人)
-    test('TC-QB-02 blockquote containing only an image survives backspace', async ({ page }) => {
+    // TC-QB-02: <img> のみの blockquote → 画像は消えない(img=content 番人)。2026-12-17: 先頭の Backspace は引用を外す（ユーザー確認）ので、画像は段落の中に残る
+    test('TC-QB-02 blockquote containing only an image: backspace unquotes and keeps the image', async ({ page }) => {
         await page.evaluate(() => {
             const editor = document.getElementById('editor')!;
             editor.innerHTML = '<blockquote><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="></blockquote>';
@@ -54,14 +54,14 @@ test.describe('Empty blockquote backspace (FR-QB-01)', () => {
         await page.waitForTimeout(300);
         const state = await page.evaluate(() => ({
             hasBq: !!document.querySelector('#editor blockquote'),
-            hasImg: !!document.querySelector('#editor blockquote img'),
+            hasImg: !!document.querySelector('#editor p img'),
         }));
-        expect(state.hasBq).toBe(true);
+        expect(state.hasBq).toBe(false);
         expect(state.hasImg).toBe(true);
     });
 
-    // TC-QB-03: checkbox(input)のみの blockquote → 消えない
-    test('TC-QB-03 blockquote containing only a checkbox survives backspace', async ({ page }) => {
+    // TC-QB-03: checkbox(input)のみの blockquote → checkbox は消えない（2026-12-17: 引用を外して段落の中に残る）
+    test('TC-QB-03 blockquote containing only a checkbox: backspace unquotes and keeps the checkbox', async ({ page }) => {
         await page.evaluate(() => {
             const editor = document.getElementById('editor')!;
             editor.innerHTML = '<blockquote><input type="checkbox"></blockquote>';
@@ -71,14 +71,15 @@ test.describe('Empty blockquote backspace (FR-QB-01)', () => {
         await page.waitForTimeout(300);
         const state = await page.evaluate(() => ({
             hasBq: !!document.querySelector('#editor blockquote'),
-            hasInput: !!document.querySelector('#editor blockquote input'),
+            hasInput: !!document.querySelector('#editor p input'),
         }));
-        expect(state.hasBq).toBe(true);
+        expect(state.hasBq).toBe(false);
         expect(state.hasInput).toBe(true);
     });
 
     // TC-QB-04: 非空 blockquote 先頭で Backspace → 現行 guard 維持(何もしない)
-    test('TC-QB-04 non-empty blockquote start keeps current guard behavior', async ({ page }) => {
+    // 2026-12-17 ユーザー確認: 中身のある引用の先頭行の先頭で Backspace → 引用を外して段落に戻す（Notion・Typora と同じよくある動き。前の守り — 何もしない — をやめた）
+    test('TC-QB-04 non-empty blockquote start: backspace unquotes into a paragraph (text kept)', async ({ page }) => {
         await page.evaluate(() => {
             const editor = document.getElementById('editor')!;
             editor.innerHTML = '<blockquote>quoted text</blockquote>';
@@ -95,10 +96,10 @@ test.describe('Empty blockquote backspace (FR-QB-01)', () => {
         await page.waitForTimeout(300);
         const state = await page.evaluate(() => ({
             hasBq: !!document.querySelector('#editor blockquote'),
-            text: document.querySelector('#editor blockquote')?.textContent,
+            text: document.querySelector('#editor p')?.textContent,
         }));
-        expect(state.hasBq).toBe(true);
-        expect(state.text).toBe('quoted text'); // 段落分解しない・文字も消えない
+        expect(state.hasBq).toBe(false);
+        expect(state.text).toBe('quoted text'); // 文字は消えない
     });
 });
 

@@ -8860,6 +8860,36 @@ class EditorInstance {
      * 打った印を書式にする（tagName = 'strong' など・['strong', 'em'] = 外から内への入れ子。opts.underscore = _ の印 — data-md-underscore を付けて
      * 保存でも _ のまま）。カーソルは、印とカーソルの間にあった文字の後ろ（前はその文字の前に置いて、続けて打った文字の順が入れ替わった — 2026-12-17）
      */
+    /**
+     * 引用の中身を行（<br> と \n の文字で分ける — 読み取りの \n・Enter の <br> のどちらでも）ごとの段落 <p> の並びに（空の行は <p><br></p>）。
+     * 引用を外す Backspace（top-level は段落・li 内は続きの行）が使う（2026-12-17 — 前の版の分け方）
+     */
+    function blockquoteLinesToParagraphs(bq) {
+        const lines = [];
+        let frag = document.createDocumentFragment();
+        Array.from(bq.childNodes).forEach(function (node) {
+            if (node.nodeName === 'BR' && !(node.hasAttribute && node.hasAttribute('data-trailing-br'))) {
+                lines.push(frag);
+                frag = document.createDocumentFragment();
+            } else if (node.nodeType === 3 && node.textContent.indexOf('\n') >= 0) {
+                const parts = node.textContent.split('\n');
+                parts.forEach(function (part, i) {
+                    if (i > 0) { lines.push(frag); frag = document.createDocumentFragment(); }
+                    if (part !== '') { frag.appendChild(document.createTextNode(part)); }
+                });
+            } else if (!(node.nodeName === 'BR')) {
+                frag.appendChild(node.cloneNode(true));
+            }
+        });
+        lines.push(frag);
+        return lines.map(function (f) {
+            const p = document.createElement('p');
+            const empty = f.childNodes.length === 0 || (f.childNodes.length === 1 && f.firstChild.nodeType === 3 && f.firstChild.textContent === '');
+            if (empty) { p.innerHTML = '<br>'; } else { p.appendChild(f); }
+            return p;
+        });
+    }
+
     function replaceInlinePatternAnywhere(textNode, match, tagName, cursorOffset, hasSpaceAfter, opts) {
         const fullMatch = match[0];
         const innerText = match[1];
@@ -14923,13 +14953,35 @@ class EditorInstance {
                         syncMarkdown();
                         return;
                     }
-                    // 非空 blockquote: 絶対先頭 guard(top-level :12172 系と同型)
+                    // 非空 blockquote: 絶対先頭なら引用を外して、各行を項目の続きの行にする（top-level と同じ — 2026-12-17 ユーザー確認）
                     const bsCr = document.createRange();
                     bsCr.selectNodeContents(bsBlock);
                     bsCr.setEnd(range.startContainer, range.startOffset);
                     const bsB = bsCr.cloneContents();
                     if ((bsB.textContent || '').length === 0 && !bsB.querySelector('br')) {
                         e.preventDefault();
+                        const bsLines = blockquoteLinesToParagraphs(bsBlock);
+                        const bsFrag = document.createDocumentFragment();
+                        // 前に項目の文字があれば、引用の行は次の行から（ブロックの前の <br> は行を作らない — 継続行の行モデル）
+                        const bsPrev = bsBlock.previousSibling;
+                        const bsNeedBr = !!bsPrev && !(bsPrev.nodeName === 'BR');
+                        if (bsNeedBr) { bsFrag.appendChild(document.createElement('br')); }
+                        let bsFirst = null;
+                        bsLines.forEach(function (lp, li) {
+                            if (li > 0) { bsFrag.appendChild(document.createElement('br')); }
+                            const kids = Array.from(lp.childNodes).filter(function (n) { return !(n.nodeName === 'BR' && lp.childNodes.length === 1); });
+                            const marker = document.createTextNode('');
+                            bsFrag.appendChild(marker);
+                            if (!bsFirst) { bsFirst = marker; }
+                            kids.forEach(function (n) { bsFrag.appendChild(n); });
+                        });
+                        bsBlock.replaceWith(bsFrag);
+                        const bsR = document.createRange();
+                        bsR.setStart(bsFirst, 0);
+                        bsR.collapse(true);
+                        sel.removeAllRanges();
+                        sel.addRange(bsR);
+                        syncMarkdown();
                         return;
                     }
                     return; // default に任せる
@@ -16118,7 +16170,14 @@ class EditorInstance {
                     const hasTextBefore = (before.textContent || '').length > 0;
                     const hasBrBefore = !!before.querySelector('br');
                     if (!hasTextBefore && !hasBrBefore) {
+                        // 絶対先頭（先頭行の先頭 — 前に文字も <br> も無い）: 引用を外して、各行を段落にする（2026-12-17 ユーザー確認: Notion・Typora と
+                        // 同じよくある動き。前の ae57510 は外さない守りにしていた）。Cmd+Z 1 回で引用に戻る（Backspace の前の状態を undo が持つ）。
+                        // 2 行目以降の先頭は下の既定の動き（前の行とつなげる — 引用は外さない）
                         e.preventDefault();
+                        const paragraphs = blockquoteLinesToParagraphs(currentLine);
+                        currentLine.replaceWith(...paragraphs);
+                        setCursorToStart(paragraphs[0]);
+                        syncMarkdown();
                         return;
                     }
                     // Otherwise, let default backspace behavior handle it (delete previous char/br)
