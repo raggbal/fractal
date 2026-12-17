@@ -8797,10 +8797,29 @@ class EditorInstance {
             return true;
         }
 
+        // 太字斜体 ***text*** / ___text___ + space/enter（開いたときの読み取りと同じ <strong><em> — 2026-12-17 ユーザー指摘: 前は **text** だけを
+        // 太字にして前後の * が文字のまま残り、保存して開き直すと後ろに打った文字まで斜体になった）。_ は data-md-underscore（保存でも _ のまま）
+        const boldItalicMatch = beforeCursor.match(/\*\*\*([^*]+)\*\*\*/);
+        if (boldItalicMatch) {
+            replaceInlinePatternAnywhere(node, boldItalicMatch, ['strong', 'em'], checkOffset, false);
+            return true;
+        }
+        const boldItalicUnderscore = underscoreInlineMatch(beforeCursor, 3);
+        if (boldItalicUnderscore) {
+            replaceInlinePatternAnywhere(node, boldItalicUnderscore, ['strong', 'em'], checkOffset, false, { underscore: true });
+            return true;
+        }
+
         // Bold **text** + space/enter (anywhere in text)
         const boldMatch = beforeCursor.match(/\*\*([^*]+)\*\*/);
         if (boldMatch) {
             replaceInlinePatternAnywhere(node, boldMatch, 'strong', checkOffset, false);
+            return true;
+        }
+        // 太字 __text__（2026-12-17 — 開いたときの読み取りと同じ <strong data-md-underscore>）
+        const boldUnderscore = underscoreInlineMatch(beforeCursor, 2);
+        if (boldUnderscore) {
+            replaceInlinePatternAnywhere(node, boldUnderscore, 'strong', checkOffset, false, { underscore: true });
             return true;
         }
 
@@ -8808,6 +8827,12 @@ class EditorInstance {
         const italicMatch = beforeCursor.match(/(?<!\*)\*([^*]+)\*(?!\*)/);
         if (italicMatch) {
             replaceInlinePatternAnywhere(node, italicMatch, 'em', checkOffset, false);
+            return true;
+        }
+        // 斜体 _text_（2026-12-17 — 開いたときの読み取りと同じ <em data-md-underscore>）
+        const italicUnderscore = underscoreInlineMatch(beforeCursor, 1);
+        if (italicUnderscore) {
+            replaceInlinePatternAnywhere(node, italicUnderscore, 'em', checkOffset, false, { underscore: true });
             return true;
         }
 
@@ -8821,7 +8846,21 @@ class EditorInstance {
         return false;
     }
 
-    function replaceInlinePatternAnywhere(textNode, match, tagName, cursorOffset, hasSpaceAfter) {
+    /**
+     * _ の書式の印（n = 1 斜体・2 太字・3 太字斜体）: 中は _ を含まず、前後に空白のない文字。英数字・_ にはさまれた _（a_b_c — 開いたときの
+     * 読み取りも書式にしない）は印にしない（2026-12-17）。match と同じ形（[0] 全体・[1] 中・index）か null
+     */
+    function underscoreInlineMatch(s, n) {
+        const u = '_'.repeat(n);
+        const re = new RegExp('(?<![A-Za-z0-9_])' + u + '([^_\\s](?:[^_]*[^_\\s])?)' + u + '(?![A-Za-z0-9_])');
+        return s.match(re);
+    }
+
+    /**
+     * 打った印を書式にする（tagName = 'strong' など・['strong', 'em'] = 外から内への入れ子。opts.underscore = _ の印 — data-md-underscore を付けて
+     * 保存でも _ のまま）。カーソルは、印とカーソルの間にあった文字の後ろ（前はその文字の前に置いて、続けて打った文字の順が入れ替わった — 2026-12-17）
+     */
+    function replaceInlinePatternAnywhere(textNode, match, tagName, cursorOffset, hasSpaceAfter, opts) {
         const fullMatch = match[0];
         const innerText = match[1];
         const matchIndex = match.index; // Where the match starts in the string
@@ -8841,8 +8880,15 @@ class EditorInstance {
             parent.insertBefore(beforeNode, textNode);
         }
 
-        const element = document.createElement(tagName);
-        element.textContent = innerText;
+        const tags = Array.isArray(tagName) ? tagName : [tagName];
+        let element = null, innermost = null;
+        tags.forEach(function (tg) {
+            const el = document.createElement(tg);
+            if (opts && opts.underscore) { el.setAttribute('data-md-underscore', ''); }
+            if (!element) { element = el; } else { innermost.appendChild(el); }
+            innermost = el;
+        });
+        innermost.textContent = innerText;
         parent.insertBefore(element, textNode);
 
         // Create text node after the element with remaining text
@@ -8859,7 +8905,7 @@ class EditorInstance {
         // Set cursor after the zero-width space
         const newRange = document.createRange();
         const sel = window.getSelection();
-        newRange.setStart(afterNode, 1); // After ZWSP
+        newRange.setStart(afterNode, 1 + after.length); // After ZWSP + 印とカーソルの間にあった文字（カーソルの元の所）
         newRange.collapse(true);
         sel.removeAllRanges();
         sel.addRange(newRange);
@@ -10447,6 +10493,9 @@ class EditorInstance {
         let pendingBreak = false;
         for (const c of chars) {
             if (c.isBarrier) { pendingBreak = true; continue; }
+            // 幅 0 の空白（その場の変換がカーソルを書式の外に置くために入れる — 保存の最後に消す）は先に除く。残すと、_ の印の後ろが英数字でも
+            // 「英数字でない」と見て _ のまま書き、消した後は _x_text になって開き直すと書式にならない（2026-12-17）
+            if (c.char === '\u200B') { continue; }
             if (c.char !== '' || c.isImage || c.isFileLink) {
                 if (pendingBreak) { c.breakBefore = true; pendingBreak = false; }
                 filtered.push(c);

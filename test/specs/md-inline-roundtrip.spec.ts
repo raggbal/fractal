@@ -1493,6 +1493,67 @@ const CONVERTER_CASES: Array<{ html: string; md: string }> = [
     { html: '<a href="https://example.com"><b>a <i>b</i> c</b></a>', md: '**[a](https://example.com) *[b](https://example.com)* [c](https://example.com)**' },
 ];
 
+test.describe('16. 打ってすぐの書式（space / Enter — 2026-12-17 ユーザー指摘）', () => {
+    /** 空の md に打って key（Space / Enter）→ 続けて after を打つ。画面・保存した md・開き直した画面・もう一度保存した md */
+    async function typeAndReopen(page: Page, typed: string, key: string, after: string) {
+        await openEditor(page);
+        await page.evaluate(() => (window as any).__testApi.setMarkdown(''));
+        await page.click('#editor');
+        await page.keyboard.type(typed);
+        await page.keyboard.press(key);
+        await page.keyboard.type(after);
+        return page.evaluate(() => {
+            const api = (window as any).__testApi;
+            const ed = document.getElementById('editor')!;
+            const strip = (h: string) => h.replace(/\u200B/g, '');
+            const html1 = strip(ed.querySelector('p')!.innerHTML);
+            const md = api.getMarkdown();
+            api.setMarkdown(md);
+            const html2 = strip(ed.querySelector('p')!.innerHTML);
+            return { html1, md, html2, md2: api.getMarkdown() };
+        });
+    }
+
+    test('TC-MIR-28 _斜体_・__太字__・***太字斜体***・___太字斜体___ も *斜体*・**太字** と同じく space / Enter で書式になる（前後の印が文字で残らない・続けて打った文字は書式の外）。保存は打った印のまま、開き直しても同じ画面', async ({ page }) => {
+        const cases: Array<[string, string]> = [
+            ['_斜体_', '<em data-md-underscore="">斜体</em>あと'],
+            ['__太字__', '<strong data-md-underscore="">太字</strong>あと'],
+            ['***太字斜体***', '<strong><em>太字斜体</em></strong>あと'],
+            ['___太字斜体___', '<strong data-md-underscore=""><em data-md-underscore="">太字斜体</em></strong>あと'],
+            ['*斜体*', '<em>斜体</em>あと'],
+            ['**太字**', '<strong>太字</strong>あと'],
+        ];
+        for (const key of ['Space', 'Enter']) {
+            for (const [typed, html] of cases) {
+                const r = await typeAndReopen(page, typed, key, 'あと');
+                const what = `${key} ${typed}`;
+                expect(r.html1, `${what}: 画面`).toBe(html);
+                expect(r.md, `${what}: 保存`).toBe(`${typed}あと\n`);
+                expect(r.html2, `${what}: 開き直した画面`).toBe(html);
+                expect(r.md2, `${what}: もう一度保存`).toBe(r.md);
+            }
+        }
+    });
+
+    test('TC-MIR-28 _ の印の後ろに英数字を続けて打つと、保存は * の印（_x_text は書式にならない — 開き直しても斜体のまま）。英数字にはさまれた _（a_b_c・snake_case）は書式にしない。印とカーソルの間にあった文字の後ろで続けて打てる', async ({ page }) => {
+        let r = await typeAndReopen(page, '_italic_', 'Space', 'text');
+        expect(r.md).toBe('*italic*text\n');
+        expect(r.html2).toBe('<em>italic</em>text');
+        r = await typeAndReopen(page, '__bold__', 'Space', 'text');
+        expect(r.md).toBe('**bold**text\n');
+        expect(r.html2).toBe('<strong>bold</strong>text');
+        r = await typeAndReopen(page, 'a_b_c', 'Space', 'x');
+        expect(r.html1).toBe('a_b_c x');
+        expect(r.md).toBe('a_b_c x\n');
+        r = await typeAndReopen(page, 'snake_case_name', 'Space', 'x');
+        expect(r.md).toBe('snake_case_name x\n');
+        // **a** の後ろに b を打ってから space: **a** が太字になり、カーソルは b の後ろのまま（続けて打った c は b の後ろ）
+        r = await typeAndReopen(page, '**a**b', 'Space', 'c');
+        expect(r.html1).toBe('<strong>a</strong>bc');
+        expect(r.md).toBe('**a**bc\n');
+    });
+});
+
 test.describe('12. HTML の貼り付け（取り消し線・コードブロック）', () => {
     test.beforeEach(async ({ page }) => { await openEditor(page); });
 
